@@ -938,13 +938,28 @@ class LoginUnreadable(Exception):
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
-    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
-    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
-    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
-    a role binding and a default take any slot."""
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over, one crossing
+    agents) may take ``account``: every slot that needs no opt-in (:func:`needs_opt_in`), and
+    one that does once the owner opted it in (``accounts enable``:
+    ``agent_adapters.claude_kimi.auto_selectable``). A flag, a role binding and a default take
+    any slot."""
     from aisquare.core.agent_adapters import claude_kimi
 
     return claude_kimi.auto_selectable(account)
+
+
+def needs_opt_in(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick takes ``account`` only once the owner opted it in: a
+    Kimi-backed Claude Code slot (decision 9) and every slot of an agent whose accounts slot
+    says so (``AgentAccounts.opt_in``: Kimi Code CLI's, decision 100). An account of an agent
+    with no slots (a later release's) needs none: no pick lists it."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    try:
+        held = kind(account.agent).opt_in
+    except ValueError:
+        held = False
+    return held or claude_provider.is_kimi(account)
 
 
 def provider_fingerprint(account: ClaudeAccount) -> str | None:
@@ -2463,6 +2478,7 @@ class ClaudeCodeAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
 

@@ -687,6 +687,7 @@ class GeminiShapedAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
 

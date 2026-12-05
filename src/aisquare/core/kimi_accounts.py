@@ -593,6 +593,7 @@ class KimiAccounts:
 
     browser_sign_in_hint = ""
 
+    opt_in = True  # decision 100: never an automatic pick until the owner enables it
     limits_from_errors = True  # an idle slot's token is renewed by its next session alone
     regions: tuple[str, ...] = tuple(KIMI_REGIONS)  # global first: a new slot's unless told
 

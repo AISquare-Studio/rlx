@@ -459,18 +459,21 @@ BILLING_CYCLE: Final = "resets with the billing cycle"
 # --- automatic selection ---------------------------------------------------------------------
 
 AUTO_FIELD: Final = "provider_auto"
-"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot into
-automatic selection (``accounts enable``). Absent on a new slot, which only a flag, a role
-binding or a default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not
-know it would spend it. Beside the ``provider`` record, not in it: replacing the slot's key
-(``accounts add --kimi --slot``) writes that record afresh and keeps the rest of the marker, so
-the owner's choice outlives a new key."""
+"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot, or a Kimi Code
+CLI one (decision 100), into automatic selection (``accounts enable``). Absent on a new slot,
+which only a flag, a role binding or a default runs: a Kimi plan's quota is no Anthropic plan's,
+and a pick that does not know it would spend it. Beside the ``provider`` record, not in it:
+replacing the slot's key (``accounts add --kimi --slot``) writes that record afresh and keeps
+the rest of the marker, so the owner's choice outlives a new key."""
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
-    if provider_of(account) is None:
+    every slot that needs no opt-in (an Anthropic-backed one, a Codex one), and a Kimi-backed
+    or Kimi Code CLI one the owner opted in (``core.claude_accounts.needs_opt_in``)."""
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
@@ -489,11 +492,14 @@ def _opted(path: Any, text: str) -> bool:
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, through
-    the one locked, atomic marker update (``claude_provider.update_marker``), every other field
+    """Record the owner's opt-in (``on``) or opt-out on the marker of a slot that needs one (a
+    Kimi-backed slot, a Kimi Code CLI slot: ``core.claude_accounts.needs_opt_in``), through the
+    one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock."""
-    if provider_of(account) is None:
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return False
     from aisquare.core.agent_adapters.claude_provider import update_marker
 

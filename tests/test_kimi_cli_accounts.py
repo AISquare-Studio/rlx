@@ -11,6 +11,7 @@ Kimi Code 2.9.0 wrote under tmux when its model answered with Kimi's monthly-quo
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,14 +24,16 @@ from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
 from aisquare.core.agent_adapters import claude_kimi, get_adapter
+from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamSession, UsageCause
-from aisquare.services import agent_events
+from aisquare.services import agent_events, handoff
 from aisquare.services import claude_accounts as service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
 from tests import fakebin
+from tests.test_adapter_contract import _moments, _written
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     _command,
@@ -41,9 +44,13 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     repo,
     tmux,
 )
+from tests.test_hand_off_across_agents import _ran, _ready_as
 from tests.test_kimi_accounts_usage import _kimi_slot, _usages
+from tests.test_usage_aware_accounts import _payload, _Usage
+from tests.test_usage_aware_accounts import _slot as _claude_account
 
 KIMI = get_adapter("kimi")
+WIRE = "wire.jsonl"
 GLOBAL_API = "https://api.kimi.ai/coding/v1"
 CHINA_API = "https://api.kimi.com/coding/v1"
 QUOTA = (
@@ -178,6 +185,62 @@ def test_add_takes_a_region_for_kimi_alone(fake_home: Path) -> None:
     result = runner.invoke(app, ["accounts", "add", "--agent", "kimi", "--region", "moon"])
     assert result.exit_code != 0 and "--region is global or china for Kimi Code" in result.output
     assert core.managed_accounts() == []
+
+
+@pytest.fixture
+def stub_kimi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A ``kimi`` on PATH whose ``login`` writes a login (fake tokens) into ``$KIMI_CODE_HOME``,
+    keeping beside it the region marker it found there (``stub-saw-region``)."""
+    helper = tmp_path / "stub-kimi.py"
+    helper.write_text(
+        "import json, os, sys\n"
+        "if sys.argv[1:2] == ['login']:\n"
+        "    home = os.environ['KIMI_CODE_HOME']\n"
+        "    with open(os.path.join(home, 'region')) as f:\n"
+        "        saw = f.read()\n"
+        "    with open(os.path.join(home, 'stub-saw-region'), 'w') as f:\n"
+        "        f.write(saw)\n"
+        f"    config = {_config(CHINA_API)!r}\n"
+        "    with open(os.path.join(home, 'config.toml'), 'w') as f:\n"
+        "        f.write(config)\n"
+        "    os.makedirs(os.path.join(home, 'credentials'), exist_ok=True)\n"
+        "    login = {'access_token': 'kimi-test-access-stub', 'refresh_token': 'kimi-test-r',\n"
+        "             'expires_at': 4102444800.0, 'expires_in': 900}\n"
+        "    with open(os.path.join(home, 'credentials', 'kimi-code.json'), 'w') as f:\n"
+        "        json.dump(login, f)\n"
+        "    print('signed in')\n",
+        encoding="utf-8",
+    )
+    script = fakebin.executable_fake(
+        tmp_path / "kimi-bin",
+        "kimi",
+        posix=f'"{sys.executable}" "{helper}" "$@"',
+        windows=f'"{sys.executable}" "{helper}" %*',
+    )
+    fakebin.prepend_to_path(script.parent, monkeypatch)
+    return script
+
+
+def test_add_signs_a_new_slot_in_to_the_region_it_names_and_holds_it_out(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, stub_kimi: Path
+) -> None:
+    """``accounts add --agent kimi --region china``: the slot's marker names the region
+    before ``kimi login`` runs in it, the login lands, and the add ends saying the slot is
+    out of automatic selection until the owner enables it (decision 100)."""
+    from aisquare.cli import accounts as accounts_cli
+
+    monkeypatch.setattr(accounts_cli, "not_interactive_reason", lambda: None)
+
+    result = CliRunner().invoke(app, ["accounts", "add", "--agent", "kimi", "--region", "china"])
+
+    assert result.exit_code == 0, result.output
+    [slot] = core.managed_accounts("kimi")
+    assert (slot.config_dir / "stub-saw-region").read_text(encoding="utf-8") == "mainland-cn\n"
+    assert f"Added Kimi Code account {slot.slot}: {kimi.PENDING_IDENTITY}" in result.stderr
+    assert f"out of automatic selection until you opt in: rlx accounts enable {slot.slot}" in (
+        " ".join(result.stderr.split())
+    )
+    assert not core.auto_selectable(slot) and "kimi-test-" not in result.output
 
 
 # --- the login: landing, its states ----------------------------------------------------------
@@ -446,6 +509,60 @@ def kimi_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return script
 
 
+def _limited_kimi_agent(board: ProjectInfo, on: ClaudeAccount) -> tuple[FleetAgent, Path]:
+    """A Kimi agent spawned on ``on`` whose session its monthly quota parked ``limited``, its
+    wire in the slot's home ending on the failed turn."""
+    agent = fleet_service.spawn(
+        board, "coder", agent="kimi", worktree=False, account=str(on.slot)
+    ).agent
+    assert agent.agent == "kimi" and agent.account_slot == on.slot
+    wire = _wire(
+        on.config_dir / "sessions" / "wd_repo_000000000000" / "s1" / "agents" / "main" / WIRE,
+        QUOTA_TURN_ENDED,
+    )
+    now = datetime.now(UTC)
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id="kimi-session-one",
+                project_id=board.id,
+                role="coder",
+                started_at=now,
+                last_seen_at=now,
+                transcript_path=str(wire),
+                agent="kimi",
+                account=str(on.config_dir),
+            )
+        )
+        stored = store.get_fleet_agent(agent.id)
+        assert stored is not None
+        store.upsert_fleet_agent(stored.model_copy(update={"session_id": "kimi-session-one"}))
+        store.mark_limited("kimi-session-one", now + timedelta(days=31))
+    return agent, wire
+
+
+def _monthly(account: ClaudeAccount) -> None:
+    until = datetime.now(UTC) + timedelta(days=31)
+    service.remember_limit(account.slot, claude_kimi.MONTHLY, until, agent="kimi")
+
+
+def _enable(account: ClaudeAccount) -> None:
+    """The owner's opt-in, as ``accounts enable`` and asq's Enable make it."""
+    service.set_disabled(service.ref_for(account), False)
+
+
+def _route(monkeypatch: pytest.MonkeyPatch, anthropic: dict[str, Any], kimi_api: _Kimi) -> None:
+    """One fetch for both providers: Kimi's hosts to ``kimi_api``, Anthropic's to a scripted
+    endpoint answering ``anthropic`` by token."""
+    claude = _Usage(anthropic)
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        route = kimi_api if ".kimi." in url else claude
+        return route(url, headers, timeout)
+
+    monkeypatch.setattr(service, "http_get", fetch)
+
+
 @pytest.mark.parametrize("idle", [False, True], ids=["read", "idle-past-its-token"])
 def test_a_limited_kimi_agent_is_handed_to_the_kimi_slot_with_room_fresh(
     tmux: FakeTmux,  # noqa: F811 - pytest resolves fixtures by NAME
@@ -456,19 +573,18 @@ def test_a_limited_kimi_agent_is_handed_to_the_kimi_slot_with_room_fresh(
     idle: bool,
 ) -> None:
     """Only among Kimi Code CLI slots: never the Kimi-backed Claude Code slot or the Claude
-    Code slot beside them, with room as they have, nor a Kimi slot whose login Kimi revoked.
-    Its session lives in the home it leaves, so it starts fresh there with the hand-off brief
-    (``resumes_across_homes`` False). A slot idle past its access token's life reads
-    ``token_expired``, which its next session renews: with no limit mark it has room
-    (``AgentAccounts.limits_from_errors``), as an unread Kimi-backed slot has."""
+    Code slot beside them, with room as they have, nor a Kimi slot whose login Kimi revoked,
+    and only one the owner enabled (decision 100: a new Kimi slot is no automatic pick until
+    then). Its session lives in the home it leaves, so it starts fresh there with the
+    hand-off brief (``resumes_across_homes`` False). A slot idle past its access token's
+    life reads ``token_expired``, which its next session renews: with no limit mark it has
+    room (``AgentAccounts.limits_from_errors``), as an unread Kimi-backed slot has."""
     full = _slot("full")
     _slot("revoked", revoked=True)  # before the roomy one on the ladder: never the target
     _kimi_slot("route-a")  # a Kimi-backed Claude Code slot on the ladder: never the target
     core.create_account()  # a Claude Code slot: never the target either
     roomy = _slot("roomy", expires_at=datetime.now(UTC) - timedelta(minutes=5) if idle else None)
-    service.remember_limit(
-        full.slot, claude_kimi.MONTHLY, datetime.now(UTC) + timedelta(days=31), agent="kimi"
-    )
+    _monthly(full)
     api = _Kimi(
         {
             "kimi-test-access-roomy": _usages(0.1, month=0.2),
@@ -476,38 +592,13 @@ def test_a_limited_kimi_agent_is_handed_to_the_kimi_slot_with_room_fresh(
         }
     )
     monkeypatch.setattr(service, "http_get", api)
-    agent = fleet_service.spawn(
-        project, "coder", agent="kimi", worktree=False, account=str(full.slot)
-    ).agent
-    assert agent.agent == "kimi" and agent.account_slot == full.slot
-    wire = _wire(
-        full.config_dir
-        / "sessions"
-        / "wd_repo_000000000000"
-        / "s1"
-        / "agents"
-        / "main"
-        / "wire.jsonl",
-        QUOTA_TURN_ENDED,
-    )
-    now = datetime.now(UTC)
-    with store_session() as store:
-        store.upsert_session(
-            TeamSession(
-                id="kimi-session-one",
-                project_id=project.id,
-                role="coder",
-                started_at=now,
-                last_seen_at=now,
-                transcript_path=str(wire),
-                agent="kimi",
-                account=str(full.config_dir),
-            )
-        )
-        stored = store.get_fleet_agent(agent.id)
-        assert stored is not None
-        store.upsert_fleet_agent(stored.model_copy(update={"session_id": "kimi-session-one"}))
-        store.mark_limited("kimi-session-one", now + timedelta(days=31))
+    agent, wire = _limited_kimi_agent(project, full)
+
+    # Held out until the owner enables it: the hand-over finds nowhere, and stops nothing.
+    with pytest.raises(fleet_service.FleetError, match="no account under the line"):
+        fleet_service.switch(project, agent.label, reason="monthly limit", automatic=True)
+    assert len(tmux.spawned) == 1
+    _enable(roomy)
 
     receipt = fleet_service.switch(project, agent.label, reason="monthly limit", automatic=True)
 
@@ -515,6 +606,101 @@ def test_a_limited_kimi_agent_is_handed_to_the_kimi_slot_with_room_fresh(
     assert receipt.to_agent == "kimi" and not receipt.crossed and receipt.resumed is False
     assert _flag(_command(tmux), "--account") == str(roomy.slot)
     assert str(wire) not in " ".join(_command(tmux))  # fresh: the old wire is never resumed
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["held", "enabled"])
+def test_a_hand_over_crosses_onto_a_kimi_slot_only_once_the_owner_enabled_it(
+    tmux: FakeTmux,  # noqa: F811 - pytest resolves fixtures by NAME
+    kimi_on_path: Path,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    enabled: bool,
+) -> None:
+    """Decision 100: a Claude Code agent whose own accounts are all full crosses onto a Kimi
+    Code CLI slot with room only once the owner enabled that slot; held, it is nowhere to go,
+    for the hook's gate and the hand-over alike, and nothing is stopped."""
+    full = _claude_account("full@example.com", "tok-full", expires_in=timedelta(days=3650))
+    target = _slot("roomy")
+    _route(
+        monkeypatch,
+        {"tok-full": _payload(97)},
+        _Kimi({"kimi-test-access-roomy": _usages(0.1, month=0.2)}),
+    )
+    if enabled:
+        _enable(target)
+    agent = fleet_service.spawn(project, "coder", worktree=False, account=str(full.slot)).agent
+    _ran(agent, _written(_moments(get_adapter("claude-code"))["asked"], tmp_path / "t.jsonl"))
+    _ready_as(tmux, monkeypatch, "kimi")
+
+    assert handoff.somewhere_across(full.slot, "claude-code") is enabled
+    if not enabled:
+        with pytest.raises(fleet_service.FleetError, match="no account under the line"):
+            fleet_service.switch(project, agent.label, reason="5h limit", automatic=True)
+        assert len(tmux.spawned) == 1
+        return
+    receipt = fleet_service.switch(project, agent.label, reason="5h limit", automatic=True)
+    assert receipt.crossed and (receipt.to_agent, receipt.to_slot) == ("kimi", target.slot)
+    assert _flag(_command(tmux), "--account") == str(target.slot)
+
+
+@pytest.mark.parametrize("crossing", [True, False], ids=["setting-on", "setting-off"])
+def test_a_kimi_agent_crosses_off_kimi_once_every_kimi_slot_is_full_as_the_setting_says(
+    tmux: FakeTmux,  # noqa: F811 - pytest resolves fixtures by NAME
+    kimi_on_path: Path,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    crossing: bool,
+) -> None:
+    """Decision 100: off Kimi, like any agent. Every enabled Kimi slot marked full, the
+    hand-over crosses to the Claude Code account with room while ``[accounts]
+    cross_agent_handover`` is on (fresh, with the brief), and refuses while it is off."""
+    if not crossing:
+        config = load_config()
+        config.accounts.cross_agent_handover = False
+        save_config(config)
+    full, other = _slot("full"), _slot("other")
+    for account in (full, other):
+        _enable(account)
+        _monthly(account)
+    claude = _claude_account("roomy@example.com", "tok-roomy", expires_in=timedelta(days=3650))
+    _route(monkeypatch, {"tok-roomy": _payload(20)}, _Kimi())
+    agent, _wire_path = _limited_kimi_agent(project, full)
+    _ready_as(tmux, monkeypatch, "claude")
+
+    assert handoff.somewhere_across(full.slot, "kimi") is crossing
+    if not crossing:
+        with pytest.raises(fleet_service.FleetError, match="no account under the line"):
+            fleet_service.switch(project, agent.label, reason="monthly limit", automatic=True)
+        assert len(tmux.spawned) == 1
+        return
+    receipt = fleet_service.switch(project, agent.label, reason="monthly limit", automatic=True)
+    assert receipt.crossed and (receipt.to_agent, receipt.to_slot) == ("claude-code", claude.slot)
+    assert receipt.resumed is False
+
+
+def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> None:
+    """Decision 100's rule, at its one predicate: every Kimi Code CLI slot needs the opt-in, a
+    Claude Code or Codex one none; ``accounts enable`` gives it and says so, ``disable``
+    takes it back, and a launch with no ``--account`` is refused while the only slot is
+    held (``HeldOut``), naming both ways to run it."""
+    slot = _slot("one")
+    claude, codex = core.create_account(), core.create_account("codex")
+    assert [core.needs_opt_in(a) for a in (slot, claude, codex)] == [True, False, False]
+    assert service.auto_pickable([slot, claude, codex]) == [claude, codex]
+    with pytest.raises(service.HeldOut, match=f"accounts enable {slot.slot}"):
+        service.choose(None, agent="kimi")
+
+    result = CliRunner().invoke(app, ["accounts", "enable", str(slot.slot)])
+    assert result.exit_code == 0 and claude_kimi.ENABLED_NOTE in result.output, result.output
+    assert core.auto_selectable(slot) and service.auto_pickable([slot]) == [slot]
+    marker = json.loads((slot.config_dir / core.MARKER).read_text(encoding="utf-8"))
+    assert marker[claude_kimi.AUTO_FIELD] is True and marker["agent"] == "kimi"
+
+    assert CliRunner().invoke(app, ["accounts", "disable", str(slot.slot)]).exit_code == 0
+    assert not core.auto_selectable(slot)
 
 
 # --- a hook names its transcript ----------------------------------------------------------------

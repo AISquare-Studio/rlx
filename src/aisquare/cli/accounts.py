@@ -1142,7 +1142,7 @@ def default(
             f"✓ machine default: {_who(chosen)} — moved to rank 1 of the priority order",
             markup=False,
         )
-        if claude_provider.is_kimi(chosen):
+        if core.needs_opt_in(chosen):
             # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
             stdout_console().print(
                 f"  · it runs on {claude_provider.LABEL}: as the default it is in automatic "
@@ -1290,7 +1290,7 @@ def _toggle(ref: str, *, disabled: bool) -> None:
         )
     else:
         said = f"✓ {_who(account)} is enabled"
-        if claude_provider.is_kimi(account):
+        if core.needs_opt_in(account):
             said += f" — {claude_kimi.ENABLED_NOTE}"  # the enable is the slot's opt-in too
         stdout_console().print(said, markup=False)
 
@@ -1438,6 +1438,11 @@ def add(
         f"as a role: {prog.word()} launch {as_role} --account {account.slot}",
         style="dim",
     )
+    if not core.auto_selectable(account):  # a Kimi Code CLI slot's (decision 100)
+        ref = accounts_service.ref_for(account)
+        console.print(
+            "  " + claude_kimi.opt_in_hint(account, program=prog.word(), ref=ref), style="dim"
+        )
 
 
 def _read_key(key_file: Path | None) -> str:

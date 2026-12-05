@@ -2649,6 +2649,15 @@ class AgentAccounts(Protocol):
     Codex's names where device-code sign-in is turned on. ``""`` for an agent with no browser
     sign-in to choose."""
 
+    opt_in: bool
+    """Whether an automatic pick (headroom, the order's rank 1, a hand-over, one crossing onto
+    it from another agent) takes an account of it only once the owner opted it in: ``accounts
+    enable``, or naming it the machine's default (``core.claude_accounts.needs_opt_in``,
+    whose marker field is a Kimi-backed slot's, ``claude_kimi.AUTO_FIELD``). A flag and a
+    role binding run it all the same. Kimi Code's (decision 100, as a Kimi-backed Claude
+    Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
+    for Claude Code's and Codex's."""
+
     limits_from_errors: bool
     """Whether an account of it whose usage cannot be read now still has room in a pick while
     no limit mark is in force on it (``services.claude_accounts.headroom_decision``), as a
