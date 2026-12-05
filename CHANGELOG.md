@@ -114,7 +114,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
   it, as it always does.
   Its row follows its turns, whatever order its hooks land in: an approval refused with Esc
-  no longer leaves it reading working while Kimi Code waits at its prompt. A spawn's first
+  no longer leaves it reading working while Kimi Code waits at its prompt. Its subagents'
+  approvals read as needing you, with their line on the board, whatever turn they come in.
+  A spawn's first
   prompt waits for Kimi Code to draw its prompt, up to 20 s, and is read back off its input
   box: an Enter that left it there is pressed once more, and one still there after that is
   reported as unsent, with how to send it. Typed as Kimi Code started, a machine under load

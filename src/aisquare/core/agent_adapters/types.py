@@ -394,7 +394,9 @@ class AgentCapabilities:
     ``stop`` or ``interrupt``) is recorded before it writes ``waiting``, and a ``tool_done`` or
     an ``attention`` of a turn already over changes no state (``services.agent_events``): a
     ``PermissionResult`` that landed after its own turn's end, an approval refused with Esc,
-    left the row ``working`` while the agent waited at its prompt (#117)."""
+    left the row ``working`` while the agent waited at its prompt (#117). Only the session's
+    own agent's turns are ordered, by hooks that say they are its (:attr:`AgentEvent.own_turn`):
+    its subagents number their turns afresh, each its own clock under the same session."""
     command_prefixes: tuple[str, ...] = ()
     """The characters that make a line typed into the agent one of its own commands, not a
     message, where the fleet cannot see what the command opens: rlx types into it no line
@@ -805,6 +807,10 @@ class AgentEvent:
     reason: str | None = None
     stop_hook_active: bool = False
     turn_id: str | None = None
+    own_turn: bool = False
+    """``turn_id`` is a turn of the session's own agent, not of a subagent it runs, as the hook
+    itself says: the turns an agent that ``orders_its_turns`` orders (Kimi Code numbers each
+    agent's turns apart, and a subagent's hooks come under the session's id, #117)."""
     error: str | None = None
     message: str | None = None
     details: str | None = None

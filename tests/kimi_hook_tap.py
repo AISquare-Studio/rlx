@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -31,7 +32,8 @@ HELD = "--held"
 """The detached copy's flag, after ``<log>``."""
 HOLD_SECONDS = 30.0
 """How long a held run waits for its turn's end before it runs anyway (its log says so)."""
-_FIELDS = ("hook_event_name", "session_id", "turn_id", "decision", "reason")
+_FIELDS = ("hook_event_name", "session_id", "agent_id", "turn_id", "decision", "reason")
+_JOURNAL_PARTS = re.compile(r"[\\/]")
 
 
 def command(log: Path, program: Sequence[str]) -> list[str]:
@@ -66,7 +68,12 @@ def _fields(payload: bytes) -> dict[str, Any]:
         return {"payload": "not JSON"}
     if not isinstance(data, dict):
         return {"payload": type(data).__name__}
-    return {key: data[key] for key in _FIELDS if data.get(key) is not None}
+    fields = {key: data[key] for key in _FIELDS if data.get(key) is not None}
+    journal = data.get("transcript_path")
+    if isinstance(journal, str) and _JOURNAL_PARTS.split(journal)[-3:-2] == ["agents"]:
+        # A Stop names no agent_id: its agent is its journal's folder, agents/<agent>/ (#117).
+        fields["journal_agent"] = _JOURNAL_PARTS.split(journal)[-2]
+    return fields
 
 
 def _write(log: Path, phase: str, fields: dict[str, Any], **more: Any) -> None:
