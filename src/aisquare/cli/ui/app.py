@@ -221,6 +221,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
 )
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.cli.ui.views.settings_captain import CaptainSwitched, RemoteSwitched
+from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import clipboard, experimental, feature_use, instances, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
@@ -5074,6 +5075,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("resources")
 
+    def watch_app_focus(self, focused: bool) -> None:
+        """asq has the terminal's focus again (the terminal said so, or a key or a click landed
+        while it was away): the person may have signed in or out in another terminal, or
+        unlocked the Keychain, meanwhile. Each account's Keychain item is read once more, by
+        the frame this asks for, and the status line follows it (AC4). The two-second frame
+        reads none by itself: a read stands until something can have changed the item
+        (``core.claude_accounts.forget_keychain_reads``)."""
+        if not focused:
+            return
+        accounts_core.forget_keychain_reads()
+        if self._accounts is None:
+            return
+        self._headroom_due = True
+        self.refresh_accounts()
+
     def on_accounts_changed(self, event: AccountsChanged) -> None:
         """The page added, removed or signed in something: the status line follows once the
         frame that shows it is read (a slot signed out or in counts in the ⚠ from it)."""
@@ -5733,6 +5749,7 @@ def _waited_reads() -> dict[str, str]:
         resources.SAMPLE_WORKER: "Agent resources' read of the agents",
         tmux_page.READ_WORKER: "Settings ▸ tmux's read of the windows",
         app_settings.ACCOUNTS_WORKER: "App settings' accounts",
+        app_settings.SIZE_WORKER: "App settings' disk size",
         welcome.worker_name("look"): "Welcome's checks",
         welcome.worker_name("candidates"): "Welcome's folder list",
         welcome.worker_name("validate"): "Welcome's folder check",

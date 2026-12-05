@@ -110,6 +110,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.ids import new_agent_id
 from aisquare.core.locking import holding
+from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
@@ -4953,9 +4954,20 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
             # nobody typed into — a window the human opened first, or a refused key.
             return SECURITY_NOTES_DETAIL
         if adapter is not None and not pane_screen.ready(agent, lines):
-            # Any other dialog it holds its start at, which its screen reader names (RA9):
-            # an MCP server's question, its auto-mode setup, one rlx does not know.
-            asking = pane_screen.modal_showing(agent, lines)
+            # Any dialog its screen names holds its start (RA9b): a dialog it put up by itself,
+            # which no hook tells of (RA9: its auto-mode setup, a chooser rlx knows only by its
+            # box; its questions at its start, the .mcp.json servers' and the first-run theme's,
+            # by their words); a question it asks (a chooser with a Yes: one whose hooks never
+            # run reads "no hook since it began" all its life, and its permission chooser has no
+            # Notification); and one rlx does not know. All but a picker the person opened
+            # (``/model``, ``/hooks``…: ``AgentScreen.picker_on_screen``), which they are at:
+            # an agent held for good with no row and no bell is worse than one bell for an odd
+            # picker.
+            asking = (
+                pane_screen.unhooked_dialog(agent, lines)
+                or _asked_of_the_person(agent, lines)
+                or _not_a_picker(agent, lines)
+            )
             if asking is not None:
                 return unread_dialog_detail(asking)
         return None
@@ -4966,6 +4978,27 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
     if prompt is not None and (asked := prompt(lines)) is not None and asked.shape == "trust":
         return trust_prompt_detail(agent.cwd)
     return f"{AT_A_DIALOG}: {words}"
+
+
+def _asked_of_the_person(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a chooser on ``lines`` with a Yes
+    among its options (``ScreenPrompt.yes_key``), or ``None``: a question ``agent``'s agent
+    asks, as Claude Code's permission chooser is (:func:`_start_dialog`, RA9b). Its pickers ask
+    nothing: ``/model``'s models say no Yes, and the rest are no chooser at all. Read before
+    :func:`_not_a_picker`, so a chooser with a Yes is a need wherever it is drawn (#7998)."""
+    asked = pane_screen.prompt_showing(agent, lines)
+    if asked is None or asked.shape != "chooser" or asked.yes_key is None:
+        return None
+    return pane_screen.modal_showing(agent, lines)
+
+
+def _not_a_picker(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a dialog on ``lines`` that is no
+    picker the person opened (``AgentScreen.picker_on_screen``), or ``None``: before the first
+    hook, an unknown dialog defaults to a need (:func:`_start_dialog`, RA9b)."""
+    if pane_screen.picker_showing(agent, lines):
+        return None
+    return pane_screen.modal_showing(agent, lines)
 
 
 def _with_first_prompts(
@@ -7439,8 +7472,7 @@ def _chosen_persona(
             f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — "
             + prog.shell_advice(
                 "fix the key or pass --persona",
-                app=f"change {role}'s persona in Settings ▸ App settings, or choose another "
-                "Persona",
+                app=f"change {role}'s persona in {APP_SETTINGS}, or choose another Persona",
             )
         ) from exc
     # ``harness.base_role``: a seat of a profiled role counts as it, and a declared role
@@ -7512,7 +7544,7 @@ _CHOSEN_IN_APP = {
 """Where a role's binary came from (``harness.BinaryResolution.source``), as the app says it:
 a flag is the Spawn dialog's Binary there, and a binding the role's preset (#79)."""
 
-IN_THE_PRESET = "change the role's preset in Settings ▸ App settings"
+IN_THE_PRESET = f"change the role's preset in {APP_SETTINGS}"
 """Where the app changes the binary a role launches: its preset (Q15), where a shell says
 "the role's binding" (tester #5056 on #26)."""
 
@@ -11223,7 +11255,7 @@ def _statuses(
     # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
     # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
     statuses = [
-        status.model_copy(update={"handover_failed": True})
+        _with_handover_failed(status)
         if status.session is not None
         and status.session.id in listing.failed
         and status.state in PROCESS_STATES
@@ -11233,6 +11265,39 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
+    )
+
+
+def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
+    """``status`` flagged as a failed hand-over (``FleetAgentStatus.handover_failed``), with
+    whether another account of its agent can take it by hand now, and if not when one can
+    (``claude_accounts.move_room``, RA16): asked of these rows alone, so a listing with no
+    failed hand-over reads no account. ``leaving`` and ``family`` are read as asq's *Move*
+    offer reads them (``views.agent.move_offer``)."""
+    agent, session = status.agent, status.session
+    adapter = recorded_adapter(agent.agent)
+    family = (
+        harness.model_family(session.model if session is not None else None)
+        if adapter is not None and adapter.capabilities.model_ladders
+        else None
+    )
+    leaving = claude_accounts_service.leaving_slot(
+        agent.account_slot, session.account if session is not None else None
+    )
+    try:
+        room = claude_accounts_service.move_room(
+            leaving, agent=agent.agent or claude_accounts_core.AGENT, family=family
+        )
+    except Exception:
+        # Nothing read: no *Move* promised, as for a registry that cannot be read, since the
+        # view's pick reads the same and may offer none (review of #787, n4).
+        room = claude_accounts_service.MoveRoom(False)
+    return status.model_copy(
+        update={
+            "handover_failed": True,
+            "handover_no_room": not room.open,
+            "handover_room_at": room.at,
+        }
     )
 
 

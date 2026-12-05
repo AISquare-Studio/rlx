@@ -2179,8 +2179,7 @@ def usage(
     Claude Code's reading carries the per-family weeks too (#277:
     :attr:`ClaudeUsage.family_week_percent`), and folds ``limits[]`` and a
     ``locked_reason`` into its windows. ``fresh`` reads the login again rather
-    than take a Keychain read from the last ``core.KEYCHAIN_MEMO_SECONDS``: after a
-    refresh, the token it left.
+    than take the Keychain read this process kept: after a refresh, the token it left.
     """
     # The clock is this module's (``_now``), which a test or a caller pins: the adapter reads
     # a 429's wait, a token's expiry and a rollout's age against it, not against its own.
@@ -2531,10 +2530,11 @@ other's figure (review of #461, item 1)."""
 LOGIN_NOTE_SECONDS = 60.0
 """How long a login this process said in a row goes unsaid again while it reads the same:
 the Mac's asq looks at every slot on its two-second tick. Another login read is said at once."""
-LOGIN_ROW_SECONDS = core.KEYCHAIN_MEMO_SECONDS
+LOGIN_ROW_SECONDS = 10.0
 """How long a row read for a slot whose Keychain is locked here answers the next look without
 the store: the SSH asq's two-second tick opened it twice where it had opened it once (review
-of #461, item 3). As stale as a Keychain read is for a process that can read it."""
+of #461, item 3). A look at the store, never the Keychain, which is locked here: the row is
+what a process that can read the item said, and changes whenever its read does."""
 _NOTED: dict[tuple[str, str], tuple[str | None, float]] = {}
 """What this process last said in each row, by (store, row): the login and when
 (``time.monotonic``). Keyed on the store too, as a test's home is another store each time."""
@@ -2616,12 +2616,15 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     """Say in ``account``'s row that it holds the login ``seen`` names, read here: written
     only when the row says another (or nothing), compared and set.
 
-    Before a row naming another login is overwritten the login is read again, fresh: this
-    process's read can be :data:`core.KEYCHAIN_MEMO_SECONDS` old, and the row a newer login
-    another process has read since, which an older one written back would hide behind the
-    last login's figure. What the fresh read says is written, if it still differs. Noted as
-    said only when the row ends up holding it: a write that lost the race to another login
-    is looked at again next time (review of #461, item 4)."""
+    Before a row naming a login this process did not say there is overwritten, the login is
+    read again, fresh: this process's read is kept until something can have changed the item
+    here (``core.forget_keychain_reads``), and the row can be a newer login another process
+    has read since, which an older one written back would hide behind the last login's
+    figure. What the fresh read says is written, if it still differs. A row that still says
+    what this process said last is older than what it reads now, and is written without
+    asking the Keychain again (AC4: one read per sign-in, not two). Noted as said only when
+    the row ends up holding it: a write that lost the race to another login is looked at
+    again next time (review of #461, item 4)."""
     key = _seen_key(account)
     memo = _memo_key(account, key)
     if key is None or memo is None:
@@ -2629,10 +2632,13 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     raw = store.ui_state(key)
     held = SeenLogin.load(raw)
     if held is not None and held.token != seen.token:
-        fresh = _seen_in(core.item_login(account, fresh=True))
-        if fresh is None:
-            return
-        seen = fresh
+        with _NOTED_LOCK:
+            said = _NOTED.get(memo)
+        if said is None or said[0] != held.token:  # another process said it: maybe newer
+            fresh = _seen_in(core.item_login(account, fresh=True))
+            if fresh is None:
+                return
+            seen = fresh
     if (held is None or held.token != seen.token) and not store.replace_ui_state(
         key, raw, seen.dump()
     ):
@@ -3342,11 +3348,12 @@ def _stale_login(account: ClaudeAccount) -> str | None:
     """The login a stale reading of ``account`` belongs to, which its quiet refresh is claimed
     for (:func:`_refresh_stale`): as the reading's own cache key reads it
     (:func:`_token_fingerprint`), for Claude Code the token it was read with, through the
-    Keychain read of the last few seconds (no second read of the item per round). For an
-    agent whose usage is read off its own home (``network_usage`` False), whose readings have
-    no cache key, the fingerprint its accounts slot answers (``login_fingerprint``), so its
-    ``refresh_args`` run as a request-reading agent's do. ``None`` when no login is stored or
-    the store would not say: no claim then, and nothing is run."""
+    Keychain read this process kept (``core.forget_keychain_reads``: no second read of the
+    item per round). For an agent whose usage is read off its own home (``network_usage``
+    False), whose readings have no cache key, the fingerprint its accounts slot answers
+    (``login_fingerprint``), so its ``refresh_args`` run as a request-reading agent's do.
+    ``None`` when no login is stored or the store would not say: no claim then, and nothing
+    is run."""
     token = _token_fingerprint(account)
     if token is not None or core.kind(account.agent).network_usage:
         return token
@@ -3633,8 +3640,9 @@ def read_usage(
 # account, the other was asked to look now. The move `[accounts] before_limit` makes,
 # of an agent that hit no limit, picks from the cache like a launch (F2 of #400).
 
-USAGE_MAX_AGE_SECONDS = 300.0
-"""How old a recorded reading may be and still be served instead of a fetch: five minutes."""
+USAGE_MAX_AGE_SECONDS = core.USAGE_MAX_AGE_SECONDS
+"""How old a recorded reading may be and still be served instead of a fetch: five minutes,
+which a Keychain read of a login that failed stands for too (core's)."""
 LAST_GOOD_LOOKBACK = timedelta(days=7)
 """How far back a failed read looks for the last good reading to show: the history's
 whole retention (``core.store._USAGE_RETENTION``)."""
@@ -6315,6 +6323,95 @@ def room_on_record(
         if used is None or used < switch_at:
             return True
     return False
+
+
+@dataclass(frozen=True)
+class MoveRoom:
+    """Whether a limited agent can be moved to another account of its agent by hand, and if
+    not, when it can (:func:`move_room`)."""
+
+    open: bool
+    """An account *Move* may take it to (asq's agent view offers it)."""
+    at: datetime | None = None
+    """With none open: when the first of those accounts' limits lifts, and one is; ``None``
+    when none is shut by a limit (it has no other account enabled and signed in)."""
+
+
+def move_room(
+    leaving: int | None,
+    *,
+    agent: str = AGENT,
+    family: str | None = None,
+    now: datetime | None = None,
+) -> MoveRoom:
+    """Whether an account of ``agent`` other than ``leaving`` can take a limited agent of
+    ``family`` by hand: one enabled and signed in (:func:`_move_candidates`), at no limit it
+    named for ``family`` (its limit mark). A move by hand takes the least-bad of those whatever
+    their usage reads (:func:`choose_for_handover`, not ``automatic``), so no usage is read
+    here: the registry, the logins and the marks. The logins are read through the memo that
+    keeps each Keychain read a few seconds: a cold read asks the Keychain once for each of
+    ``agent``'s accounts with a recorded login, a read the memo still holds asks nothing, and
+    it is read only for a failed hand-over's row. With none open, when the first of them is
+    again: its marks' latest end. A registry that cannot be read has none open, and no time,
+    as the pick takes nothing from it.
+
+    The needs-you lane's words for a failed hand-over (RA16) are read off this, so they say
+    what asq's agent view offers when it is opened: *Move*, or the time it is offered, or that
+    no account can take the agent. The view's pick leaves out every account this does not
+    count (:func:`kept_from_a_move`), so the two read one rule."""
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return MoveRoom(False)
+    moment = now or _now()
+    candidates = _move_candidates(accounts, leaving, agent=agent, now=moment)
+    if not candidates:
+        return MoveRoom(False)
+    marks = limit_marks(now=moment)
+    lifts: list[datetime] = []
+    for account in candidates:
+        shut = [mark.until for mark in marks_on(account, marks) if mark.blocks(family)]
+        if not shut:
+            return MoveRoom(True)
+        lifts.append(max(shut))
+    return MoveRoom(False, min(lifts))
+
+
+def _move_candidates(
+    accounts: Sequence[ClaudeAccount], leaving: int | None, *, agent: str, now: datetime
+) -> list[ClaudeAccount]:
+    """The accounts a move by hand may take an agent of ``agent`` on ``leaving`` to: that
+    agent's (a Codex agent's are Codex accounts), enabled, signed in by their own login
+    (:func:`signed_in_keys`), and not the one it leaves. The one rule :func:`move_room` (the
+    lane's words) and :func:`kept_from_a_move` (the view's *Move*) read."""
+    theirs = [account for account in accounts if account.agent == agent]
+    signed = signed_in_keys(theirs, now=now)
+    return [
+        account
+        for account in theirs
+        if not account.disabled and account.slot != leaving and account_key(account) in signed
+    ]
+
+
+def kept_from_a_move(
+    leaving: int | None, *, agent: str = AGENT, now: datetime | None = None
+) -> frozenset[int]:
+    """The numbers of ``agent``'s accounts a move by hand may not take an agent on ``leaving``
+    to: ``leaving`` itself, and each one :func:`move_room` does not count (disabled, or not
+    signed in: :func:`_move_candidates`). asq's *Move* leaves them out of its pick
+    (``choose_for_handover``'s ``exclude``), so a role binding or a project default on an
+    account that is signed out is skipped there as the lane's words skip it, and *Move* names
+    the account the next rung picks, or none (review of #787, m1). A registry that cannot be
+    read keeps only ``leaving``: the pick takes nothing from it either."""
+    kept = {leaving} if leaving is not None else set()
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return frozenset(kept)
+    takes = {
+        account.slot
+        for account in _move_candidates(accounts, leaving, agent=agent, now=now or _now())
+    }
+    kept.update(account.slot for account in accounts if account.agent == agent)
+    return frozenset(kept - takes)
 
 
 def account_pin(role: str | None, *, named: bool, agent: str = AGENT) -> str | None:

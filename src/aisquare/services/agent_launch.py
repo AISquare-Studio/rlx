@@ -27,6 +27,7 @@ from aisquare.core.agent_adapters.types import (
     merged_settings,
 )
 from aisquare.core.config import AppConfig, config_snapshot, load_config, save_config
+from aisquare.core.places import APP_SETTINGS
 from aisquare.core.spawn import LAUNCH_AGENT_ENV as LAUNCH_AGENT_ENV
 from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.store import store_session
@@ -465,7 +466,7 @@ def _undeclared_binding(
             f"{app_where}, not from the Spawn dialog, and its agent family is unknown. To run "
             f"{adapter.label} itself, name its executable ({adapter.binary}) in Binary; to run "
             f"{chosen.binary!r} as {adapter.label}, set Agent {adapter.label} and Binary "
-            f"{chosen.binary!r} in {role}'s preset in Settings ▸ App settings.",
+            f"{chosen.binary!r} in {role}'s preset in {APP_SETTINGS}.",
         )
     )
 

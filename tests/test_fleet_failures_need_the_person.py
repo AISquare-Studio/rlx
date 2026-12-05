@@ -35,13 +35,21 @@ from textual.pilot import Pilot
 from aisquare.cli.ui import app as app_mod
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
-from aisquare.cli.ui.sidebar import CardChips, bells_of, group_header_text
+from aisquare.cli.ui.sidebar import (
+    GROUP_NEEDS_YOU_TIP,
+    GROUP_TIP,
+    NEEDS_YOU_TIP,
+    CardChips,
+    GroupHeader,
+    bells_of,
+    group_header_text,
+)
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import autostop, needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
-from aisquare.services.project_groups import arrange
+from aisquare.services.project_groups import arrange, create_group
 from tests import windows_timers
 from tests.test_board_needs_you import (  # noqa: F401 - the fixture, by name
     MANAGER,
@@ -380,24 +388,20 @@ def test_a_recovered_state_clears_its_row_and_rings_nothing(now: datetime) -> No
         assert not needs.rings(before, after), after
 
 
-def test_a_question_to_a_manager_on_standby_is_the_manager_s(now: datetime) -> None:
+def test_a_manager_on_standby_is_no_need(now: datetime) -> None:
     """RA10's false stale: a manager on standby (its fleet row waiting) or at its limit fires
-    no hook for longer than 30 minutes, and the queue read it as absent, so a coder's question
-    to it fell to the person. It is the manager's: a manager truly down is ``manager_down``'s,
-    one row for the project, never a row per question."""
+    no hook for longer than 30 minutes, and the queue read it as absent. It is no need: a
+    manager truly down is ``manager_down``'s, one row for the project. (A coder's question to
+    it raises none either way since RA7: its ❓ line on the Stream says it.)"""
     stale = _manager_session(now)
-    coder, asked = _coder_asks_the_manager(now)
-    seen = needs.BoardSeen(PROJECT, [stale, coder], [], [asked], 1)
-    to_the_person = asked.model_copy(update={"to_role": None})
+    coder, _asked = _coder_asks_the_manager(now)
 
     for state in ("waiting", "limited"):
         rows = [
             _row(now, "manager", state, session=stale),
             _row(now, "coder-1", "working", session=coder),
         ]
-        assert needs.project_needs(rows, seen, now=now) == [], state
-    asking = needs.BoardSeen(PROJECT, [stale, coder], [], [to_the_person], 1)
-    assert [n.kind for n in needs.project_needs([], asking, now=now)] == [needs.QUESTION]
+        assert needs.project_needs(rows, now=now) == [], state
 
 
 def _manager_session(now: datetime, **changes: Any) -> TeamSession:
@@ -423,55 +427,48 @@ def _coder_asks_the_manager(now: datetime) -> tuple[TeamSession, TeamEvent]:
 
 
 NO_MANAGER_READS = {
-    "the manager stopped on purpose": [needs.QUESTION],
-    "never a manager": [needs.QUESTION],
+    "the manager stopped on purpose": [],
+    "never a manager": [],
     "a manager started by hand": [],
     "the manager down": [needs.MANAGER_DOWN],
     "the manager being restarted": [],
 }
-"""Who reads a coder's question to the manager, by what the fleet's rows say of the manager:
-the person (its row), the manager, or ``manager_down``'s one row."""
+"""What the fleet's rows raise, by what they say of the manager, while a coder's question to it
+is open: ``manager_down``'s one row for a manager down, else nothing. Before RA7 the question
+itself was the person's row in the first two (review of #769, MINOR 2); it is its ❓ line on
+the Stream now, whoever reads it."""
 
 
 @pytest.mark.parametrize("case", list(NO_MANAGER_READS))
-def test_a_question_to_the_manager_is_the_person_s_when_no_manager_reads_it(
+def test_only_a_manager_down_raises_a_need_while_a_question_to_it_is_open(
     case: str, now: datetime
 ) -> None:
-    """A question to the manager is the manager's while a manager holds the seat, and while
-    ``manager_down`` says it is down (one row for the project). With neither, nobody else
-    reads it, and it is the person's again, as before RA5 (review of #769, MINOR 2): the
-    manager stopped on purpose (its row and session ended), or the project never had one. A
-    manager started by hand, with no fleet row, is read off its live session, however long it
-    has been quiet; one a restart is moving holds the seat through the move."""
-    coder, asked = _coder_asks_the_manager(now)
-    sessions: list[TeamSession] = [coder]
+    """A manager down is ``manager_down``'s one row for the project. A manager stopped on
+    purpose (its row and session ended), a project that never had one, a manager started by
+    hand (no fleet row) and one a restart is moving raise nothing, and the coder's open
+    question to it raises nothing in any of them (RA7)."""
+    coder, _asked = _coder_asks_the_manager(now)
     rows = [_row(now, "coder-1", "working", session=coder)]
     if case == "the manager stopped on purpose":
         ended = _manager_session(now, ended_at=now - timedelta(minutes=30))
-        sessions.append(ended)
         rows.append(
             _row(now, "manager", "exited", exit_status=0, ended_by="stopped", session=ended)
         )
     elif case == "a manager started by hand":
-        sessions.append(_manager_session(now))
+        pass  # its live session is on the board, which raises nothing; it has no fleet row
     elif case == "the manager down":
         live = _manager_session(now)
-        sessions.append(live)
         rows.append(_row(now, "manager", "exited", exit_status=1, ended_by="died", session=live))
     elif case == "the manager being restarted":
         moving = _manager_session(
             now, state=team_service.HANDOVER_STATE, last_seen_at=now - timedelta(minutes=1)
         )
-        sessions.append(moving)
         rows.append(_row(now, "manager", "lost", detail="pane gone", session=moving))
-    seen = needs.BoardSeen(PROJECT, sessions, [], [asked], 1)
 
-    found = needs.project_needs(rows, seen, now=now)
+    found = needs.project_needs(rows, now=now)
 
     assert [need.kind for need in found] == NO_MANAGER_READS[case], case
-    if NO_MANAGER_READS[case] == [needs.QUESTION]:
-        assert found[0].subject == "coder-1"
-    assert needs.project_needs(None, seen, now=now) == [], "no frame yet: the fleet says nothing"
+    assert needs.project_needs(None, now=now) == [], "no frame yet: the fleet says nothing"
 
 
 def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> None:
@@ -479,7 +476,7 @@ def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> Non
     to do (review of #769, MINOR 3), plain words naming no command (R13). An agent's start with
     its name whole, which the lane cuts in its middle when the row is too narrow, never the
     rest (``board_parts.fit_need``); a project's name no agent. At a 10-character name each is
-    at most 48 cells, as #766's are: whole with its key's words at 100 columns."""
+    at most 48 cells, as #766's are: whole at 100 columns."""
     name = "coder-1234"
     rows = [
         _row(now, name, "lost", detail="pane gone"),
@@ -510,11 +507,11 @@ def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> Non
 
 
 def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
-    """The board tick's cost: the rule reads the rows the fleet already derived for the
-    sidebar, and the questions off what the tick read, and asks tmux and the store nothing of
-    its own, whatever the rows hold. Refused where any read would have to go, not by the
-    names a read goes through today (review of #769, MINOR 4): no database is opened
-    (``sqlite3.connect``) and no process started (``subprocess.Popen``, ``os.posix_spawn``)."""
+    """The board tick's cost: the rule reads the rows the fleet already derived for the sidebar,
+    and asks tmux and the store nothing of its own, whatever the rows hold. Refused where any
+    read would have to go, not by the names a read goes through today (review of #769, MINOR 4):
+    no database is opened (``sqlite3.connect``) and no process started (``subprocess.Popen``,
+    ``os.posix_spawn``)."""
 
     def refused(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the needs model asked for a read")
@@ -523,7 +520,7 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
     monkeypatch.setattr(subprocess, "Popen", refused)
     monkeypatch.setattr(os, "posix_spawn", refused, raising=False)
     monkeypatch.setattr(os, "system", refused)
-    coder, asked = _coder_asks_the_manager(now)
+    coder, _asked = _coder_asks_the_manager(now)
     rows = [
         _row(now, "manager", "exited", exit_status=1, ended_by="died"),
         _row(now, "coder-1", "lost", detail="pane gone", session=coder),
@@ -531,8 +528,6 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
         _row(now, "coder-3", "unknown", held=True),
         _row(now, "manager", "working", unheard=True, project_id=OTHER),
     ]
-    alone = [rows[1]]  # no manager seated: the question is the person's
-
     assert [n.kind for n in needs.project_needs(rows, now=now)] == [
         needs.FLEET_DOWN,
         needs.MANAGER_DOWN,
@@ -541,11 +536,6 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
         needs.CRASHED,
     ]
     assert needs.frame(rows, now=now)[needs.PROJECT_KEY + OTHER] == needs.FLEET_DOWN
-    seen = needs.BoardSeen(PROJECT, [coder], [], [asked], 1)
-    assert [n.kind for n in needs.project_needs(alone, seen, now=now)] == [
-        needs.LOST,
-        needs.QUESTION,
-    ]
 
 
 # --- through the fleet's own read (a fake tmux server) ----------------------------------
@@ -944,6 +934,7 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
         await _flip(app, panel)
         seen["lane"] = _lane(panel)
         seen["chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["tip"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["rung"] = list(bells)
         await _flip(app, panel)
         seen["still"] = list(bells)
@@ -955,10 +946,11 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
     seen = drive(go)
     assert seen["before"] == [], seen["before"]
     assert seen["lane"] == [
-        "1  ✗ coder-1 is lost: open it to restart it   selects it",
-        "2  💤 coder-2 crashed: open it to restart it   selects it",
+        "1  ✗ coder-1 is lost: open it to restart it",
+        "2  💤 coder-2 crashed: open it to restart it",
     ], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP, seen["tip"]
     assert seen["rung"] == ["rung"] and seen["still"] == ["rung"], "one bell for the one flip"
     assert seen["opened"] == "agent-agt_alpha_coder-2"
 
@@ -983,6 +975,7 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         seen: dict[str, Any] = {
             "lane": _lane(panel),
             "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "tip": card_for(app, "prj_alpha").query_one(CardChips).tooltip,
             "rung": list(bells),
         }
         await pilot.press("1")
@@ -996,17 +989,18 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         await _flip(app, panel)
         seen["replaced"] = _lane(panel)
         seen["replaced chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["replaced tip"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["after"] = list(bells)
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it   selects it"], seen[
-        "lane"
-    ]
+    assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP and "agent" not in seen["tip"], "the project's need (OA3b)"
     assert seen["rung"] == ["rung"]
     assert seen["opened"] == "agent-agt_alpha_manager"
     assert seen["replaced"] == [] and "●" not in seen["replaced chips"], seen["replaced"]
+    assert seen["replaced tip"] is None, "no need, no words"
     assert seen["after"] == ["rung"], "a need going rings nothing"
 
 
@@ -1031,6 +1025,7 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         seen: dict[str, Any] = {
             "lane": _lane(panel),
             "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "tip": card_for(app, "prj_alpha").query_one(CardChips).tooltip,
             "rung": list(bells),
         }
         await pilot.press("1")
@@ -1040,19 +1035,85 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         script["prj_alpha"] = _alpha_rows()
         await _flip(app, panel)
         seen["back"] = _lane(panel)
+        seen["tip back"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["after"] = list(bells)
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
-        seen["lane"]
-    )
+    assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP and "agent" not in seen["tip"], "the project's need (OA3b)"
+    assert seen["tip back"] is None, "no need, no words"
     assert seen["rung"] == ["rung"]
     assert seen["detail"].startswith("✗ tmux isn't answering"), seen["detail"]
     assert "Doctor says what is missing" in seen["detail"], "what to do (#7523, NIT 5)"
     assert seen["stayed"], "no agent to select"
     assert seen["back"] == [] and seen["after"] == ["rung"], seen
+
+
+def _no_agent_in_need(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
+    """Alpha's rows as ``case`` fails the project with no agent the one in need: tmux not
+    answering (``fleet_down``), or the manager crashed with none to replace it
+    (``manager_down``)."""
+    if case == "tmux silent":
+        return [row.model_copy(update={"unheard": True, "state": "unknown"}) for row in rows]
+    return [_crashed(rows[0]), *rows[1:]]
+
+
+def _need_cleared(failing: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
+    """Alpha's rows once ``case``'s need clears: tmux answering again, or a new manager spawned
+    in the crashed one's place, its ended row still listed (as in
+    :func:`test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell`)."""
+    if case == "tmux silent":
+        return _alpha_rows()
+    fresh = _scripted("prj_alpha", "manager", "manager", "working", minute=10)
+    fresh = fresh.model_copy(
+        update={"agent": fresh.agent.model_copy(update={"id": "agt_alpha_manager_2"})}
+    )
+    return [*failing, fresh]
+
+
+@pytest.mark.parametrize("case", ["tmux silent", "the manager down"])
+def test_a_folded_group_s_mark_says_a_project_needs_you_while_it_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, case: str
+) -> None:
+    """Review of #768, m1 and n1 (OA3b): alpha in a folded group, its fleet failing with no
+    agent in need. The group's line shows the dot and its tooltip says so in words true of it,
+    a project here, not an agent; once the need clears, the line's tooltip is its own again.
+    OA3's rule (an agent's own need, ``rings_the_bell``) found nothing here for tmux silent,
+    and with a new manager in the crashed one's place it still read a need: the crashed
+    manager's row, still listed, has one of its own (review of #836, NIT 1)."""
+    _alpha(tmp_path, monkeypatch, script)
+    with store_session() as store:
+        group, _undo = create_group(store, "folded", ["prj_alpha"])
+        store.update_project_group(group.id, collapsed=True)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        app.bell = lambda: None  # type: ignore[method-assign]
+        panel = await _alphas_board(pilot)  # alpha in a view: the folded group reads its rows
+
+        def line() -> tuple[str, object]:
+            header = next(h for h in app.sidebar.query(GroupHeader) if h.group.name == "folded")
+            return shown(header), header.tooltip
+
+        seen: dict[str, Any] = {"before": line()}
+        failing = _no_agent_in_need(_alpha_rows(), case)
+        script["prj_alpha"] = failing
+        await _flip(app, panel)
+        seen["failing"] = line()
+        script["prj_alpha"] = _need_cleared(failing, case)
+        await _flip(app, panel)
+        seen["back"] = line()
+        return seen
+
+    seen = drive(go)
+    assert seen["before"][1] == GROUP_TIP and "●" not in seen["before"][0], seen["before"]
+    drawn, tip = seen["failing"]
+    assert drawn.rstrip().endswith("●"), drawn
+    assert tip == f"{GROUP_NEEDS_YOU_TIP} · {GROUP_TIP}", tip
+    assert "agent" not in GROUP_NEEDS_YOU_TIP, "a project here needs the person, no agent"
+    assert seen["back"][1] == GROUP_TIP and "●" not in seen["back"][0], seen["back"]
 
 
 @pytest.fixture
@@ -1076,8 +1137,9 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
     """The run that found it (CI's windows-py3.12, run 47182580166), emulated on this host
     (:func:`on_windows`): ``board -w`` drew a first lane row ``tmux isn't answering`` over the
     five limited coders. They read the board's word now: the card's needs-you mark is for
-    ``coder-1``'s failed hand-over alone, the lane has its one row, nothing rings over a second
-    frame, and ``board -w`` draws that same one row."""
+    ``coder-1``'s failed hand-over alone and its ⏳ for the four others (``coder-1``'s row draws
+    🚫, RA11), the lane has its one row, nothing rings over a second frame, and ``board -w``
+    draws that same one row."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1089,11 +1151,11 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
         return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["rung"] == []
     lane, _detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+    assert lane == [FAILED_ROW], "the same row: what its key does is the heading's (BF8)"
 
 
 def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
@@ -1142,8 +1204,6 @@ def _failed(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
 
 
 GLYPHS = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
-KEYS = ("   selects it", "   shows it", "   shows why")
-"""What a lane row's key does, after its words: all a row may draw after them, or its start."""
 
 
 def _rows_on_screen(app: Any, panel: BoardPanel) -> list[tuple[str, int]]:
@@ -1176,8 +1236,8 @@ def _cut(app: Any, panel: BoardPanel) -> dict[str, list[str]]:
         at = line.find(words)
         named = subject in line or (at >= 0 and "…" in line[:at])
         after = line[at + len(words) :].rstrip().removesuffix("…") if at >= 0 else ""
-        keyed = any(key.startswith(after) for key in KEYS)  # the words end the sentence
-        if at < 0 or not named or not keyed or cell_len(line.rstrip()) > width:
+        ends = not after  # the words end the row: no key words after them (BF8)
+        if at < 0 or not named or not ends or cell_len(line.rstrip()) > width:
             cut.append(said)
     return {"rows": [line for line, _width in on_screen], "cut": cut}
 
@@ -1196,7 +1256,7 @@ def test_asq_draws_each_row_s_action_whole_at_60_70_80_and_100_columns(
     whole (review of #769, MINOR 3; #7547), its name whole or cut in its middle (#766's
     ``fit_need``). Where even a 5-cell name leaves no room for the whole sentence, at 70 and
     80, the row says its short form, which ends at the action (``is lost: open it``). Only the
-    name, and the key's words after the sentence, may give."""
+    name may give; no row draws what its key does after the sentence (BF8)."""
     seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
     _alpha_board(monkeypatch, [], [], [])
     working = [
@@ -1295,7 +1355,7 @@ def test_board_w_rings_once_for_a_crash_and_its_pick_shows_it(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it   shows it"], seen["lane"]
+    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it"], seen["lane"]
     assert seen["bells"] == 1, "one bell for the one flip, over two reads"
     assert seen["detail"].splitlines()[:2] == [
         "💤 coder-2 crashed: open it to restart it",
@@ -1334,9 +1394,9 @@ def test_board_w_says_tmux_silent_once_and_clears_it_without_a_bell(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["silent"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
-        seen["silent"]
-    )
+    assert seen["silent"] == ["1  ✗ tmux isn't answering: open it to see what to do"], seen[
+        "silent"
+    ]
     assert seen["rung"] == 1
     assert seen["back"] == [] and seen["after"] == 1, seen
 
@@ -1387,8 +1447,8 @@ def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
     how: str,
 ) -> None:
     """``manager_down``'s row is fitted as an agent's is (review of #769, MINOR 3): in a lane
-    too narrow for its whole sentence, the key's words go, then ``the manager`` is cut in its
-    middle; what to do stays whole."""
+    too narrow for its whole sentence, ``the manager`` is cut in its middle; what to do stays
+    whole."""
     sessions = [MANAGER, CODER_2]
     working = [_board_row(session, "working") for session in sessions]
     board["sessions"] = sessions

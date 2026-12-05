@@ -43,6 +43,7 @@ from aisquare.core import program as prog
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.types import UsageFetch
+from aisquare.core.places import APP_SETTINGS
 from aisquare.models import ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
 
@@ -265,7 +266,7 @@ def _merge_plain_permissions(account: ClaudeAccount) -> tuple[str, ...]:
             f"the plain claude's permissions were not merged into it ({exc})"
             + prog.shell_advice(
                 f" — fix that, then run: {prog.word()} accounts settings --sync",
-                app=" — fix that, then turn on App settings' share settings.json",
+                app=f" — fix that, then turn on share settings.json in {APP_SETTINGS}",
             ),
         )
     return ()
