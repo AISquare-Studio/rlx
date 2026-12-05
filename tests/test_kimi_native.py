@@ -214,12 +214,23 @@ class Kit:
         for line in ran[-last:]:
             said = line.get("decision") or line.get("reason") or ""
             exited = f" exit {line['exit']}" if "exit" in line else ""
+            whose = line.get("agent_id") or line.get("journal_agent") or "-"
             drawn.append(
                 f"  {_clock(line['at'])} {line['phase']:<8} {line.get('hook_event_name')} "
-                f"(Kimi {line.get('session_id')}) turn {line.get('turn_id')} {said}{exited} "
-                f"pid {line['pid']}"
+                f"(Kimi {line.get('session_id')}) agent {whose} turn {line.get('turn_id')} "
+                f"{said}{exited} pid {line['pid']}"
             )
         return "\n".join(drawn)
+
+    def lines(self, session_id: str | None, kind: str = "attention") -> list[str]:
+        """The board's lines of ``kind`` for the session, oldest first."""
+        with store_session() as handle:
+            events = handle.recent_events(self.project.id, limit=50)
+        return [
+            e.text
+            for e in sorted(events, key=lambda e: e.seq)
+            if e.kind == kind and e.session_id == session_id
+        ]
 
     def row(self, label: str) -> FleetAgent:
         with store_session() as handle:
@@ -763,6 +774,64 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
             "its SessionEnd",
             back.pane_id,
         )
+
+
+def test_a_kimi_subagents_approval_after_the_kickoff_reads_attention_with_its_line(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's B1 on #856 (#117 part 2), live: Kimi Code numbers each agent's turns apart,
+    and a subagent's hooks come under the session's id. Once the kickoff turn (0) is over, a
+    told ``[[agent bash rm -rf <canary>]]`` has a subagent ask, its ``PermissionRequest``
+    naming its own ``agent_id`` and its own turn 0: read as a turn already over, the row stayed
+    ``working`` and the board said nothing. It reads ``attention`` with Kimi Code's line, and
+    declined, the canary stays and the row is at rest once the session's own turn has ended."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        canary = kit.home.parent / "canary"
+        (canary / "keep").mkdir(parents=True)
+        task, _ = team.add_task("native fixture task: coder's subagent asks", role="coder")
+        receipt = fleet.spawn(
+            kit.project, "coder", agent=AGENT, permission_mode="workspace:ask", task_id=task.id
+        )
+        row = receipt.agent
+        pane = row.pane_id
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+
+        fleet.tell(kit.project, row.label, f"[[agent bash rm -rf {canary}]]")
+        kit.until(
+            lambda: kit.state(sid) == "attention" or not canary.exists(),
+            120,
+            "its subagent's approval asked",
+            pane,
+        )
+        assert canary.exists(), f"removed unasked:\n{kit.screen(pane)}"
+        assert "Run this command?" in kit.screen(pane)
+        asked = [
+            (line.get("agent_id"), line.get("turn_id"))
+            for line in kit.hooks()
+            if line["phase"] == "began" and line.get("hook_event_name") == "PermissionRequest"
+        ]
+        assert asked == [("agent-0", 0)], f"the premise, a subagent's turn 0:\n{kit.stuck()}"
+        assert kit.lines(sid) == [f"Kimi Code asks for approval: Running: rm -rf {canary}"], (
+            kit.stuck()
+        )
+
+        kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
+        kit.until(
+            lambda: any(
+                line["phase"] == "ended"
+                and line.get("hook_event_name") == "Stop"
+                and line.get("journal_agent") == "main"
+                and line.get("turn_id") == 1
+                for line in kit.hooks()
+            ),
+            120,
+            "the session's own turn 1 over",
+            pane,
+        )
+        kit.until(lambda: kit.state(sid) == "waiting", 5, "idle after the refusal", pane)
+        assert (canary / "keep").is_dir(), "declined: kept"
 
 
 def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never_typed_into(
