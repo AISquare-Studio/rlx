@@ -324,3 +324,18 @@ removal is refused, because the agent's next request needs that key. Stop the ag
 `--force` to remove it anyway: the removal then names the agents left without a key, and
 their next request fails with Claude Code's "Not logged in". To revoke the key itself,
 delete it in the Kimi Code Console.
+
+## Rolling back to 0.10.2.1
+
+rlx 0.10.2.1 doesn't know Kimi accounts. It reads one as signed out, so it never picks it on
+its own and never asks you to sign in to it. It still launches it when something names it,
+though: `--account <slot>`, a role binding or a default that names the slot, or a restart of
+an agent that ran on it. That launch has none of what this page describes: no Kimi model
+names in place of Anthropic's, no `acceptEdits` in place of auto mode, and your shell's
+Anthropic credentials and tracing headers aren't left out, so Claude Code may send them to
+Kimi.
+
+So before you roll back, remove each Kimi account (`rlx accounts remove <slot>`, above).
+If you keep one, make sure nothing names it after the rollback: no `--account`, role binding
+or default, and no restart of an agent that ran on it. After upgrading again, add it back
+with `rlx accounts add --kimi`.
