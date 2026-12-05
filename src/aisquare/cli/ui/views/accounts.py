@@ -859,10 +859,17 @@ def kept_tooltip(
     return said if fix is None else f"{said}\n{fix}"
 
 
+DISABLED_WORD = "disabled"
+"""What a disabled account's name cell says on its second line (:func:`name_text`)."""
+
+
 def name_text(status: ClaudeAccountStatus) -> Text:
     """The name's cell: ``me@example.com``, or ``work`` and the email after it, dim; a slot
     signed in as no one by its built-in name, ``account 3`` (``accounts_service.display_name``).
-    Cyan, dim while the account is disabled."""
+    Cyan, dim while the account is disabled, and :data:`DISABLED_WORD` under it, dim: in words,
+    at every width. At #824's head a disabled row said so by its dimmed name alone wherever the
+    table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
+    K2b's addendum 3); the row is two lines tall, so the name is never cut for it."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -871,6 +878,8 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     email = status.identity.email if status.identity is not None else None
     if account.alias and email:
         text.append(f" {email}", style="dim")
+    if account.disabled:
+        text.append(f"\n{DISABLED_WORD}", style="dim")
     return text
 
 
@@ -1409,7 +1418,7 @@ class AccountRow(Vertical, can_focus=True):
     AccountRow:focus { background: $boost; }
     AccountRow:focus-within { background: $boost; }
     AccountRow .col-name { layout: horizontal; }
-    AccountRow NameCell { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    AccountRow NameCell { width: 1fr; height: 2; text-wrap: nowrap; text-overflow: ellipsis; }
     AccountRow .account-agent { width: auto; height: 1; margin: 0 1 0 0; text-wrap: nowrap; }
     AccountRow AliasInput { width: 1fr; height: 1; }
     AccountRow Button { height: 1; min-width: 1; margin: 0 1 0 0; }
@@ -1775,7 +1784,8 @@ class AccountRow(Vertical, can_focus=True):
                 if not core.auto_selectable(account)
                 else ""
             )
-            said = f"{text.plain}{disabled} — double-click (or Enter / F2) to rename"
+            name = text.plain.split("\n", 1)[0]  # its first line: the second says disabled
+            said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
             provider = self.status.provider
             model = f" · {provider.model}" if provider is not None else ""
