@@ -29,6 +29,7 @@ import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -41,7 +42,9 @@ from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
 from aisquare.services import fleet, remote_actions, team
+from aisquare.services.agent_events import _TURN_ENDED
 from aisquare.services.remote_server import RequestError
+from tests import kimi_hook_tap
 from tests.test_claude_native import DONE, Stub, Turn, _Messages, end_server, scrub_agent_env
 
 pytestmark = [
@@ -168,17 +171,55 @@ class Kit:
     home: Path
     """``KIMI_CODE_HOME``: the test's own."""
     workspace: Path
+    tap: Path | None = None
+    """Where :mod:`tests.kimi_hook_tap` writes every hook Kimi Code ran, as it began and ended."""
 
     def screen(self, pane: str) -> str:
         return self.srv.run("capture-pane", "-p", "-t", pane)
 
     def until(self, check: Callable[[], T | None], seconds: float, what: str, pane: str) -> T:
+        """``check()`` once it holds; past ``seconds``, an error naming ``what``, with the pane,
+        the board's state and the last hooks that ran (:meth:`stuck`)."""
         deadline = time.monotonic() + seconds
         while not (found := check()):
             if time.monotonic() >= deadline:
-                raise AssertionError(f"{what}:\n{self.screen(pane)}")
+                raise AssertionError(f"{what}:\n{self.screen(pane)}\n{self.stuck()}")
             time.sleep(0.5)
         return found
+
+    def hooks(self) -> list[dict[str, Any]]:
+        """Every line of the hook tap so far (:mod:`tests.kimi_hook_tap`)."""
+        return kimi_hook_tap.read(self.tap) if self.tap is not None else []
+
+    def stuck(self, last: int = 14) -> str:
+        """What the board holds now (each session's state, when it was last seen, the last turn
+        it recorded over: #117 part 2's ordering) and the last ``last`` hook runs, each with
+        Kimi Code's own session id and turn: a wait that ran out names the state it was stuck
+        in, and the hooks that left it there."""
+        drawn = [f"the board at {_clock(time.time())}:"]
+        with store_session() as handle:
+            for session in handle.team_sessions(self.project.id):
+                over = handle.get_meta(_TURN_ENDED + session.id)
+                drawn.append(
+                    f"  session {session.id} {session.label or session.role} (Kimi "
+                    f"{session.native_session_id}): {session.state}, last seen "
+                    f"{_clock(session.last_seen_at)}, turns over to {over}"
+                )
+            for agent in handle.fleet_agents(self.project.id):
+                drawn.append(
+                    f"  row {agent.label}: session {agent.session_id}, kickoff {agent.first_prompt}"
+                )
+        ran = self.hooks()
+        drawn.append(f"the last {min(last, len(ran))} of {len(ran)} hook runs:")
+        for line in ran[-last:]:
+            said = line.get("decision") or line.get("reason") or ""
+            exited = f" exit {line['exit']}" if "exit" in line else ""
+            drawn.append(
+                f"  {_clock(line['at'])} {line['phase']:<8} {line.get('hook_event_name')} "
+                f"(Kimi {line.get('session_id')}) turn {line.get('turn_id')} {said}{exited} "
+                f"pid {line['pid']}"
+            )
+        return "\n".join(drawn)
 
     def row(self, label: str) -> FleetAgent:
         with store_session() as handle:
@@ -222,6 +263,12 @@ def model_env(stub: Stub) -> dict[str, str]:
     }
 
 
+def _clock(at: float | datetime) -> str:
+    """``at`` as a UTC time of day to the millisecond, the board's and the tap's alike."""
+    when = at if isinstance(at, datetime) else datetime.fromtimestamp(at, UTC)
+    return when.astimezone(UTC).strftime("%H:%M:%S.%f")[:-3]
+
+
 @contextmanager
 def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
     """A Kimi Code home, a git workspace with one commit, a project and a tmux server of the
@@ -258,9 +305,10 @@ def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
             monkeypatch.setenv(key, value)
         monkeypatch.chdir(workspace)
         monkeypatch.setenv("AISQUARE_HOME", str(outside / "h"))
-        monkeypatch.setattr(
-            agents, "_aisquare_command", lambda *a, **k: shlex.join(selfcli.argv_for([]))
-        )
+        # Each hook through the tap, which records it and runs `aisquare hook` as it was.
+        tap = outside / "hooks.jsonl"
+        tapped = shlex.join(kimi_hook_tap.command(tap, selfcli.argv_for([])))
+        monkeypatch.setattr(agents, "_aisquare_command", lambda *a, **k: tapped)
         # The owner's one `rlx agents connect kimi` in their home: a spawn installs hooks
         # itself only in a slot's home rlx made (`fleet._hooks_installed_first`).
         home.mkdir()
@@ -271,8 +319,9 @@ def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
         save_config(config)
         project = team.activate(workspace)
         srv = fleet.server(config.fleet)
-        yield Kit(project, srv, stub, home, workspace)
+        yield Kit(project, srv, stub, home, workspace, tap)
     finally:
+        kimi_hook_tap.release(outside / "hooks.jsonl")
         if srv is not None:
             end_server(srv)
         shutil.rmtree(outside, ignore_errors=True)
@@ -586,7 +635,10 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
     Now a told line that opens with ``/`` or ``!`` (its shell mode) is refused plainly and
     typed nothing, past whatever Kimi Code drops before it reads one (round 4's ``\x01/auto``,
     ``\ufeff/auto``, ``\x01!touch``), and so is the remote's ``interrupt`` of ``/auto``: the mode
-    holds, the ``rm -rf`` is asked for and declined, and no shell ran.
+    holds, the ``rm -rf`` is asked for and declined, and no shell ran. The refusal's
+    ``PermissionResult`` (rejected) is held until its turn's ``Stop`` has run
+    (``tests/kimi_hook_tap.py``), the order in which the board missed ``waiting`` after an
+    approval panel (#31857), and the row stays ``waiting`` (#117 part 2).
     A restart that resumes it with no mode flag (``workspace:ask``) says, in one line, the mode
     the session keeps, read from it; one with ``--yolo`` sets it again and says nothing."""
     with kimi_kit(stub, monkeypatch) as kit:
@@ -646,8 +698,44 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
         )
         assert canary.exists(), f"removed unasked:\n{kit.screen(pane)}"
         assert "Run this command?" in kit.screen(pane)
+        # The refusal's PermissionResult held back until its turn's end has run: the order in
+        # which the board missed `waiting` after an approval panel (#855 round 3's third
+        # sighting, #31857), which #117 part 2 orders, forced on every run.
+        assert kit.tap is not None
+        kimi_hook_tap.hold(kit.tap, "PermissionResult", ("Interrupt", "Stop"))
         kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
         kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+        released = kit.until(
+            lambda: next(
+                (
+                    line
+                    for line in kit.hooks()
+                    if line["phase"] == "released"
+                    and line.get("hook_event_name") == "PermissionResult"
+                ),
+                None,
+            ),
+            kimi_hook_tap.HOLD_SECONDS + 30,
+            "the refusal's PermissionResult, held",
+            pane,
+        )
+        kimi_hook_tap.release(kit.tap)
+        assert released["ended"], (
+            f"no Interrupt or Stop of its turn ({released.get('turn_id')}) in "
+            f"{kimi_hook_tap.HOLD_SECONDS} s: the board's `waiting` would wait on a hook Kimi "
+            f"Code never ran, which no ordering mends:\n{kit.stuck()}"
+        )
+        kit.until(
+            lambda: any(
+                line["phase"] == "ended" and line["pid"] == released["pid"] for line in kit.hooks()
+            ),
+            30,
+            "the refusal's PermissionResult run, after its turn's end",
+            pane,
+        )
+        kit.until(
+            lambda: kit.state(sid) == "waiting", 5, "idle after the refusal's late result", pane
+        )
         assert (canary / "keep").is_dir(), "declined: kept"
         assert not by_its_shell.exists(), "its shell mode ran nothing"
         assert refused == ["/auto", "\x01/auto", "\ufeff/auto", shell, "the remote's /auto"]
