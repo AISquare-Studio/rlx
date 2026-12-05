@@ -23,7 +23,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
-from aisquare.core.agent_adapters import claude_kimi, get_adapter
+from aisquare.core.agent_adapters import claude_kimi, claude_provider, get_adapter
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamSession, UsageCause
@@ -317,7 +317,7 @@ def test_usages_reads_its_windows_and_me_names_the_slot_once_a_day(fake_home: Pa
     ]
     who = accounts.identity(account)
     assert who is not None and (who.email, who.account_uuid) == ("owner@example.com", None)
-    assert accounts.subscription(account) == "Allegretto"
+    assert accounts.subscription(account) == "Kimi Allegretto"  # as a Kimi key slot's (#112)
     kept = (account.config_dir / kimi.PROFILE_FILE).read_bytes()
     assert b"kimi-test-" not in kept and b"+10000000000" not in kept  # no token, no phone
     assert b"d1kimi000test" not in kept  # no id (decision 104)
@@ -328,14 +328,33 @@ def test_usages_reads_its_windows_and_me_names_the_slot_once_a_day(fake_home: Pa
     assert [url for url, _ in api.calls].count(f"{GLOBAL_API}/me") == 2  # a day on: asked
 
 
+def test_its_plan_reads_as_a_kimi_key_slots_does(fake_home: Path) -> None:
+    """A Kimi Code CLI slot's plan column says its tier as a Kimi-backed Claude Code slot's does,
+    so the two read alike side by side on the Accounts page and in ``accounts list`` (#112):
+    ``claude_kimi.tier_label``. While ``/me`` has not been asked it is the brand, ``Kimi Code``;
+    a slot with no sign-in has none."""
+    accounts = KIMI.accounts
+    assert accounts is not None
+    assert accounts.subscription(core.create_account("kimi")) is None
+    assert accounts.subscription(_slot("one")) == claude_provider.LABEL == "Kimi Code"
+    named = ("Allegretto", "Ultra", "Kimi Ultra", None)
+    assert [claude_kimi.tier_label(tier) for tier in named] == [
+        "Kimi Allegretto",
+        "Kimi Ultra",
+        "Kimi Ultra",
+        "Kimi Code",
+    ]
+
+
 def test_a_new_login_never_reads_as_the_last_and_its_landing_asks_who_it_is(
     fake_home: Path,
 ) -> None:
     """A profile names the login it was read for (by its refresh token's digest). Kimi's
     renewal of the access token keeps the refresh token: the same name, ``/me`` not asked
     again. A log-in over the slot, as another account, never reads as the last one, its name
-    or its plan: until ``/me`` says, it is :data:`kimi.PENDING_IDENTITY`, and the landing asks
-    (``refresh_profile``, which the add command and the Accounts page run)."""
+    or its plan: until ``/me`` says, it is :data:`kimi.PENDING_IDENTITY` on the brand's plan
+    (``Kimi Code``, #112), and the landing asks (``refresh_profile``, which the add command and
+    the Accounts page run)."""
     now = datetime.now(UTC)
     account = _slot("one", expires_at=now + timedelta(days=3))
     accounts = KIMI.accounts
@@ -349,10 +368,10 @@ def test_a_new_login_never_reads_as_the_last_and_its_landing_asks_who_it_is(
         me={"kimi-test-access-one": ME, "kimi-test-access-two": second},
     )
     accounts.usage(account, now=now, fetch=api)
-    assert _named(account) == ("owner@example.com", "Allegretto")
+    assert _named(account) == ("owner@example.com", "Kimi Allegretto")
 
     _sign_in(account.config_dir, "renewed", expires_at=now + timedelta(days=3), refresh=_one())
-    assert _named(account) == ("owner@example.com", "Allegretto")
+    assert _named(account) == ("owner@example.com", "Kimi Allegretto")
     accounts.usage(account, now=now + timedelta(minutes=5), fetch=api)
     assert [url for url, _ in api.calls].count(f"{GLOBAL_API}/me") == 1
 
@@ -360,12 +379,12 @@ def test_a_new_login_never_reads_as_the_last_and_its_landing_asks_who_it_is(
     _sign_in(account.config_dir, "two", expires_at=now + timedelta(days=3))
     landed = service.sign_in_landed(account, since=before)
     assert landed is not None and landed.email == kimi.PENDING_IDENTITY
-    assert _named(account) == (kimi.PENDING_IDENTITY, None)
+    assert _named(account) == (kimi.PENDING_IDENTITY, "Kimi Code")
 
     service.refresh_profile(account, fetch=api)
 
     assert api.calls[-1] == (f"{GLOBAL_API}/me", "kimi-test-access-two")
-    assert _named(account) == ("second@example.com", "Moderato")
+    assert _named(account) == ("second@example.com", "Kimi Moderato")
 
 
 def _one() -> str:

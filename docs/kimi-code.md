@@ -27,8 +27,8 @@ rlx accounts add --kimi
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
 It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
 couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
-Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
-which does the same.
+Accounts page's *+ Add account* ▾ lists *Kimi (Claude Code on a Kimi key)*, which does the
+same.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -342,8 +342,7 @@ permission modes, not Claude Code.
   itself and asks only about the rest, so an agent can work through a task with no one
   watching.
 - **Choose Claude Code on a Kimi account** to keep Claude Code's tools, skills and
-  settings, and rlx's account slots for it: their usage, their limits and the move to
-  another Kimi account when one runs out. It suits work someone is around to answer.
+  settings. It suits work someone is around to answer.
 
 ### Set it up
 
@@ -357,8 +356,21 @@ rlx doctor                       # kimi-version: the release, and whether it is 
 ```
 
 Kimi Code keeps its login and settings in one folder: `KIMI_CODE_HOME` when your shell sets
-it, `~/.kimi-code` otherwise. In this beta, rlx runs Kimi Code on that folder: it doesn't
-keep Kimi Code account slots yet, read their usage, or move an agent between them at a limit.
+it, `~/.kimi-code` otherwise. rlx can also keep Kimi Code accounts of its own, each in a
+folder of its own, as it does for Claude Code:
+
+```sh
+rlx accounts add --agent kimi    # a new account, signed in by Kimi Code's device code
+rlx accounts enable <slot>       # let rlx pick it automatically too
+```
+
+The sign-in is on kimi.ai unless you add `--region china` (kimi.com). A new account stays
+out of automatic selection until you enable it; `--account <slot>` runs it before that.
+`rlx accounts list` and the Accounts page show its 5-hour and monthly windows, the name it
+signed in as and its plan. In the TUI, the Accounts page's *+ Add account* ▾ lists *Kimi Code
+(native, beta)* beside *Kimi (Claude Code on a Kimi key)*. When an agent's account reaches its
+monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where it
+starts fresh with a hand-off brief.
 
 ### Use it for agents
 

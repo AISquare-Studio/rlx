@@ -435,7 +435,7 @@ def test_a_claude_only_machine_lists_codex_in_the_add_menu_dim_with_how_to_insta
     seen = drive(go, overview=overview)
     install = "install it from https://developers.openai.com/codex/cli"
     assert list(seen["entries"]) == [core.AGENT, CODEX, KIMI_KEY]
-    assert seen["entries"][CODEX].endswith(f"Codex        not installed · {install}")
+    assert seen["entries"][CODEX].endswith(f"{'Codex':32}  not installed · {install}")
     assert core.kind(CODEX).install_command not in seen["entries"][CODEX]  # R13
     assert seen["closed"], "Esc closes the menu"
     assert seen["notice"] == f"Codex is not installed — {install}, then add the account again"
