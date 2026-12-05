@@ -73,6 +73,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
@@ -518,6 +519,10 @@ PROBLEM_MARK = "!"
 """What a row with no usage to show reads across its usage cells first, then why in words
 (:func:`problem_words`); the whole reason and the fix are its tooltip."""
 
+NO_KEY_WORDS = "no key found"
+"""A key slot's (a Kimi account's) words for a missing or broken key file, where an account
+that signs in says "no login found"."""
+
 PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.not_signed_in: "not signed in",
     UsageCause.token_missing: "no login found",
@@ -886,6 +891,8 @@ def problem_words(
             if until > moment
             else "rate limit ended"
         )
+    elif cause is UsageCause.token_missing and status.provider is not None:
+        words = NO_KEY_WORDS  # a key slot: a key is what it lacks, never a login (#106)
     elif cause is UsageCause.token_missing and not core.kind(status.account.agent).network_usage:
         words = "login incomplete"
     elif cause is not None:
@@ -933,7 +940,7 @@ def account_cells(
     cells["agent"] = agent_mark(account.agent, dark)  # the theme's darkness picks its colour
     cells["name"] = name_text(status)
     if status.identity is not None and status.subscription:
-        cells["plan"] = Text(status.subscription, style="dim")
+        cells["plan"] = plan_cell(status.subscription)
     problem = accounts_service.usage_problem(status, usage) is not None
     if status.identity is not None and not problem:
         age = (
@@ -961,6 +968,22 @@ def account_cells(
         text.no_wrap = True
         text.overflow = "ellipsis"
     return cells
+
+
+def plan_cell(plan: str) -> Text:
+    """The plan cell: ``max 5x``, and a plan wider than its column on two lines, as many of its
+    words on the first as fit and the rest under them (``Kimi`` / ``Allegretto``): the row is
+    two lines tall, so a Kimi tier past ``Ultra`` reads whole rather than cut (the tester on
+    #106). A word wider than the column is still cut, its whole in the tooltip."""
+    width = next(column.width for column in COLUMNS if column.key == "plan")
+    words = plan.split()
+    if cell_len(plan) <= width or len(words) < 2:
+        return Text(plan, style="dim")
+    first = words[0]
+    rest = words[1:]
+    while rest and cell_len(f"{first} {rest[0]}") <= width:
+        first = f"{first} {rest.pop(0)}"
+    return Text(f"{first}\n{' '.join(rest)}", style="dim") if rest else Text(plan, style="dim")
 
 
 def _two_lines(bar: Text, reset: Text) -> Text:
@@ -2594,11 +2617,13 @@ class AccountsView(SavesAsYouGo, Vertical):
         """A narrow row's ⋯: its action and its arranging buttons, in one menu."""
         from aisquare.cli.ui.account_menus import AccountRowMenu
 
-        def chosen(what: str | None) -> None:
+        # A name no other function has: tests/test_config_writes_stay_in_the_cli.py links calls
+        # by bare name, and a `chosen` the hook paths call would reach act_on_row through it.
+        def row_menu_closed(what: str | None) -> None:
             if what is not None and row.is_mounted:
                 self.act_on_row(row, what)
 
-        self.app.push_screen(AccountRowMenu(button.region, row.menu_entries()), chosen)
+        self.app.push_screen(AccountRowMenu(button.region, row.menu_entries()), row_menu_closed)
 
     def act_on_row(self, row: AccountRow, what: str) -> None:
         """What a row's button (or its ⋯ entry) does: ``login`` (its action: *Log in*, *Log in

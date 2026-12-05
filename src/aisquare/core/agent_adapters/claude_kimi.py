@@ -299,6 +299,21 @@ def _unread(cause: UsageCause, reason: str, now: datetime | None) -> ClaudeUsage
     return ClaudeUsage(available=False, reason=reason, cause=cause, fetched_at=now)
 
 
+NO_KEY: Final = "no Kimi Code key in the slot"
+"""Why a slot whose key file is missing or empty reads no usage, and signs no request."""
+
+
+def key_file_reason(provider: SlotProvider) -> str:
+    """Why the slot has no key to send: none there (:data:`NO_KEY`), or a file that is not one
+    key (:data:`KEY_FLAW_WORDS`). The usage read's reason, and the Accounts page's and
+    ``accounts usage``'s for a slot that is not signed in (#106: never Claude Code's "no
+    credentials file")."""
+    flaw = key_file_flaw(provider)
+    if flaw is None or flaw in ("missing", "empty"):
+        return NO_KEY
+    return f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}"
+
+
 def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
     """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
 
@@ -310,15 +325,10 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
     an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
     key = read_key(provider)
     if key is None:
-        flaw = key_file_flaw(provider)
-        if flaw in (None, "missing", "empty"):
-            return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
-        return _unread(
-            UsageCause.token_missing,
-            f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}: "
-            "nothing was sent — re-add the key",
-            now,
-        )
+        said = key_file_reason(provider)
+        if said == NO_KEY:
+            return _unread(UsageCause.token_missing, said, now)
+        return _unread(UsageCause.token_missing, f"{said}: nothing was sent — re-add the key", now)
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
     reading, status = answer.reading, answer.status
     if status is None:

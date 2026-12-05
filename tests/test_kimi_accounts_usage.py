@@ -309,6 +309,46 @@ def test_the_claude_code_slot_reads_a_kimi_slot_from_kimi_and_an_anthropic_one_a
     ]
 
 
+def test_a_kimi_slot_with_no_key_is_given_a_key_never_a_login(
+    fake_home: Path, runner: CliRunner
+) -> None:
+    """The tester on #106: with its key file gone, a Kimi row said Claude Code's "no credentials
+    file — not signed in", fix "press Log in (… then /login)", beside its one button, *Replace
+    key*. Now it says what its key file says, and a refused key's fix: a new key, the re-key
+    command at a shell and the row's *Replace key* in asq. The '!' words say a key, not a
+    login."""
+    from aisquare.cli.ui.views import accounts as accounts_view
+    from aisquare.core import program
+
+    kimi = _kimi_slot("a")
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    key.unlink()
+    status = service.describe(kimi)
+    problem = service.usage_problem(status, None)
+    assert problem is not None and problem.cause is UsageCause.token_missing
+    assert problem.reason == claude_kimi.NO_KEY == "no Kimi Code key in the slot"
+    assert problem.fix is not None and f"accounts add --kimi --slot {kimi.slot}" in problem.fix
+    assert "/login" not in problem.fix and "Log in" not in problem.fix
+    assert accounts_view.problem_words(status, None).plain == "! no key found"
+    program.enter_app()
+    try:
+        in_app = service.usage_problem(status, None)
+    finally:
+        program.leave_app()
+    assert in_app is not None and in_app.fix is not None
+    assert in_app.fix.startswith("press Replace key on its row"), in_app.fix
+
+    key.write_text("sk-kimi-test one two\n", encoding="utf-8")  # not one key
+    broken = service.usage_problem(service.describe(kimi), None)
+    assert broken is not None and broken.reason is not None
+    assert broken.reason.startswith("the slot's Kimi Code key file is not one key")
+
+    result = runner.invoke(app, ["accounts", "usage", str(kimi.slot)], env={"COLUMNS": "250"})
+    text = " ".join(result.output.split())
+    assert "is not one key" in text and f"accounts add --kimi --slot {kimi.slot}" in text, text
+    assert "/login" not in text and "no credentials file" not in text, text
+
+
 def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

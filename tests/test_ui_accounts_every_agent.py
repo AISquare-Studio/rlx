@@ -334,6 +334,25 @@ Replace key  Disable Remove
     )
 
 
+def test_a_tier_past_ultra_reads_whole_on_the_rows_second_line() -> None:
+    """The tester on #106: the plan column is 10 cells, so ``Kimi Allegretto`` read
+    ``Kimi Alle…``. The row is two lines tall: the words that do not fit go under the first, and
+    a plan that fits stays on one line."""
+    assert accounts_view.plan_cell("Kimi Allegretto").plain == "Kimi\nAllegretto"
+    assert accounts_view.plan_cell("Kimi Pro Max Plus").plain == "Kimi Pro\nMax Plus"
+    for fits in ("max 20x", "Kimi Ultra", "Kimi Code", "plus"):
+        assert accounts_view.plan_cell(fits).plain == fits
+    table, _, _ = _snapshot(_overview(_kimi(4, tier="Kimi Allegretto")))
+    assert (
+        table
+        == """\
+↑ ↓ #  account                  session used     week used  month used plan
+↑ ↓ 4  Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi       \
+Replace key  Disable Remove
+                                ↻ 2h 05m                    ↻ 18d 16h  Allegretto"""
+    )
+
+
 @pytest.fixture
 def broken(monkeypatch: pytest.MonkeyPatch) -> AccountsOverview:
     """Every agent's machine with a Claude login expired and a Kimi key refused."""

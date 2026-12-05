@@ -2056,17 +2056,20 @@ def unreadable_usage(
     *,
     slot: int | None = None,
     agent: str | None = None,
+    fix_of: UsageCause | None = None,
     **fields: Any,
 ) -> ClaudeUsage:
     """A reading with nothing to show: ``reason`` says what is wrong, and ``cause`` and its
     fix (:func:`usage_fix`, in the words of the slot's ``agent``) are stamped here, the one
-    place they are."""
+    place they are. ``fix_of`` is the cause whose fix it takes instead, where the slot's
+    remedy is not its agent's: a key slot with no key to send is given a key, never signed in
+    (#106)."""
     until = fields.get("rate_limited_until") or fields.get("refresh_retry_at")
     return ClaudeUsage(
         available=False,
         reason=reason,
         cause=cause,
-        fix=usage_fix(cause, slot=slot, until=until, agent=agent),
+        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent),
         **fields,
     )
 
@@ -2143,6 +2146,8 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if status.identity is None:
         return unreadable_usage(UsageCause.not_signed_in, "not signed in", slot=slot, agent=agent)
     if not status.signed_in:
+        if status.provider is not None:  # a key slot: its key is gone, no login is (#106)
+            return _no_key(status)
         return unreadable_usage(
             UsageCause.token_missing, _no_login_reason(), slot=slot, agent=agent
         )
@@ -2153,6 +2158,23 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if reading is not None and not reading.available:
         return reading
     return None
+
+
+def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
+    """A key slot (``status.provider``) with no key to send: what its file says
+    (``claude_kimi.key_file_reason``), and a refused key's fix, a new key (its row's *Replace
+    key* in asq; ``accounts add --kimi --slot N`` at a shell), never Claude Code's sign-in."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    found = claude_provider.provider_of(status.account)
+    reason = claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+    return unreadable_usage(
+        UsageCause.token_missing,
+        reason,
+        slot=status.account.slot,
+        agent=status.account.agent,
+        fix_of=UsageCause.key_refused,
+    )
 
 
 def usage(
