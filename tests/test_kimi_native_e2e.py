@@ -17,16 +17,17 @@ The steps (:data:`STEPS`), each asserting what the owner would see:
 2. its kickoff lands: the brief, the task in it, at the model;
 3. it claims the task with ``aisquare task claim``, unasked;
 4. an ``rm -rf`` is asked for: ``attention``, a needs-you row in ``fleet status`` and a
-   permission card on Remote, the command its words;
-5. Remote's quick answer, Approve once, runs it;
+   permission card on Remote's page (``GET /api/needs``), the command its words;
+5. the card's quick answer, Approve once, sent as the page sends it (``POST /api/needs/answer``,
+   through every check of its route), runs it;
 6. the model's API answers Kimi's monthly-quota 429: the session ``limited``, its slot marked;
 7. the agent is handed over to the other slot, with a fresh brief naming the limit;
 8. it posts its note and puts the task up for review;
-9. ``fleet top``, ``metrics tokens``, ``metrics stats`` and the Transcript tab show the run: its
-   row on the slot it was handed to; its tokens by model and by account (both slots), those of
-   ``k3.1-pro`` included in the Kimi plan; its brief and its note. (``accounts usage`` reads a
-   slot's percentages off Kimi's own API, which rlx sends a token to on Kimi's hosts alone: a
-   slot on the stub has no reading, as it should.)
+9. ``fleet top``, ``metrics tokens``, ``metrics stats``, the Transcript tab
+   (``GET /api/transcript/<agent>``) and ``accounts usage`` show the run: its row on the slot it
+   was handed to; its tokens by model and by account (both slots), those of ``k3.1-pro``
+   included in the Kimi plan; its brief and its note; and each slot read off nothing, as rlx
+   sends a slot's token to Kimi's own hosts alone: "nothing was sent", the stub never asked.
 
 A step that fails says which, what the owner should have seen, and every agent's pane. Each has a
 knock-out (``tests/kimi_e2e_site/sitecustomize.py``): ``AISQUARE_KIMI_E2E_KNOCK_OUT=<step>`` breaks
@@ -45,12 +46,12 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
@@ -61,8 +62,9 @@ from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, TeamTask
 from aisquare.services import claude_accounts as accounts
-from aisquare.services import fleet, remote_needs, team
-from aisquare.services.remote_server import _live_transcript as live_transcript
+from aisquare.services import fleet, team
+from aisquare.services.remote_server import build_app
+from tests.remote_kit_helpers import base, make_client, make_runtime, unlock
 from tests.test_claude_native import Stub, Turn
 from tests.test_kimi_cli_accounts import _sign_in
 from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit
@@ -97,13 +99,13 @@ STEPS: dict[str, str] = {
     "spawn": "`fleet spawn` puts a Kimi coder on an enabled Kimi Code CLI slot, in a worktree",
     "kickoff": "its kickoff lands: the brief, its task in it, at the model",
     "claim": "it claims its task with `aisquare task claim`, unasked",
-    "ask": "an `rm -rf` is asked for: a needs-you row in `fleet status`, a card on Remote",
-    "approve": "Remote's Approve once runs it",
+    "ask": "an `rm -rf` is asked for: a needs-you row in `fleet status`, a card on Remote's page",
+    "approve": "the card's Approve once, sent through Remote's page, runs it",
     "quota": "Kimi's quota 429 parks the session limited and marks its slot",
     "hand-over": "it is handed over to the other Kimi Code CLI slot, with a fresh brief",
     "review": "it posts its note and puts its task up for review",
-    "seen": "`fleet top`, `metrics` and the Transcript tab show the run: its tokens by model and "
-    "by account, included in the Kimi plan",
+    "seen": "`fleet top`, `metrics`, the Transcript tab and `accounts usage` show the run: its "
+    "tokens by model and by account, included in the Kimi plan, and no token sent to the stub",
 }
 """Each step, as what the owner sees: the order the scenario runs them in."""
 
@@ -188,6 +190,52 @@ class Run:
         return "\n".join(shown) or "(no agent)"
 
 
+@dataclass
+class Page:
+    """Remote's page as a phone drives it: its app on the run's home, unlocked, its writes
+    allowed (``tests/test_codex_native.py``'s Remote round trip)."""
+
+    client: TestClient
+    api: str
+
+    @classmethod
+    def opened(cls, where: Path) -> Page:
+        runtime = make_runtime()
+        runtime.set_allow_write(True)
+        where.mkdir()
+        client = make_client(build_app(runtime, dist_dir=where))
+        assert unlock(client, runtime).status_code == 200
+        return cls(client, f"{base(runtime)}/api")
+
+    def cards(self, label: str) -> list[dict[str, Any]]:
+        """``GET /api/needs``: the needs-you cards about ``label``."""
+        said = self.client.get(f"{self.api}/needs")
+        assert said.status_code == 200, said.text
+        return [item for item in said.json()["items"] if item["agent"] == label]
+
+    def answer(self, card: dict[str, Any], keys: list[str]) -> None:
+        """``POST /api/needs/answer``: ``keys`` on ``card``, again while the page says its prompt
+        is not drawn yet (409), as a phone taps again."""
+        deadline = time.monotonic() + 20
+        while True:
+            body = {"id": card["id"], "keys": keys}
+            said = self.client.post(f"{self.api}/needs/answer", json=body)
+            if said.status_code == 200:
+                assert said.json()["sent"] is True, said.text
+                return
+            assert said.status_code == 409, said.text
+            assert "shows no prompt now" in said.json()["message"], said.text
+            assert time.monotonic() < deadline, said.text
+            time.sleep(0.5)
+
+    def transcript(self, label: str, project: str) -> dict[str, Any]:
+        """``GET /api/transcript/<label>``: the Transcript tab's page."""
+        said = self.client.get(f"{self.api}/transcript/{label}", params={"project": project})
+        assert said.status_code == 200, said.text
+        shown: dict[str, Any] = said.json()
+        return shown
+
+
 @contextmanager
 def step(run: Run, name: str) -> Iterator[None]:
     """One step of :data:`STEPS`: on a failure, which it was, what the owner should have seen,
@@ -244,8 +292,7 @@ def _knocked_out(monkeypatch: pytest.MonkeyPatch) -> None:
     if not asked:
         return
     assert asked in STEPS, f"{asked!r} is not a step: {', '.join(STEPS)}"
-    held = os.environ.get("PYTHONPATH")
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(SITE), held))))
+    monkeypatch.setenv("PYTHONPATH", KNOCK_OUTS.pythonpath(os.environ.get("PYTHONPATH")))
     KNOCK_OUTS.knock_out(asked, monkeypatch.setattr)
 
 
@@ -293,27 +340,28 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
 
         canary = kit.home.parent / "canary"
         (canary / "keep").mkdir(parents=True)
+        page = Page.opened(kit.home.parent / "page")
+
+        def permission() -> dict[str, Any] | None:
+            return next((card for card in page.cards(label) if card["kind"] == "permission"), None)
+
         with step(run, "ask"):
             fleet.tell(kit.project, label, f"[[bash rm -rf {canary}]]")
             kit.until(lambda: kit.state(sid) == "attention", 120, "its approval asked", pane)
             assert canary.is_dir(), "removed unasked"
             status = _cli("fleet", "status", "--project", kit.project.id)
             assert label in status and "needs you" in status.lower(), status
-            snap = remote_needs.needs_agent_now(kit.project, label)
-            assert [item.kind for item in snap.items] == ["permission"], snap.items
-            card = snap.items[0]
-            assert f"rm -rf {canary}" in f"{card.reason} {card.excerpt}", card
+            card = kit.until(permission, 30, "its card on Remote's page", pane)
+            assert [card["kind"] for card in page.cards(label)] == ["permission"]
+            assert f"rm -rf {canary}" in f"{card['reason']} {card['excerpt']}", card
 
         with step(run, "approve"):
-            approve = next(answer for answer in card.answers if answer.label == "1")
+            approve = next(answer["keys"] for answer in card["answers"] if answer["label"] == "1")
             for _tap in range(3):  # a tap Kimi Code dropped is tapped again (#847)
-                shown = remote_needs.needs_prompt_now(snap, card, datetime.now(UTC))
-                assert shown is not None and card.id in {item.id for item in shown}, shown
-                assert snap.status is not None
-                wrote = remote_needs._needs_send(snap.status, approve.keys, "", False)
-                assert wrote.typed == "yes", wrote
+                page.answer(card, approve)
                 if _soon(lambda: not canary.exists(), 10):
                     break
+                card = kit.until(permission, 30, "its card back on Remote's page", pane)
             assert not canary.exists(), "approved, and not run"
             kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", pane)
 
@@ -388,14 +436,35 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             for slot in (leaving, other):
                 assert re.search(rf"^account {slot.slot}\s+\S+\s+\d", stats, re.M), stats
             # The Transcript tab: the brief it was handed over with, and its note.
-            page = live_transcript(label, kit.project.id, 200, None, 60)
-            drawn = page["lines"]
-            assert isinstance(drawn, list), page
+            tab_page = page.transcript(label, kit.project.id)
+            drawn = tab_page["lines"]
+            assert isinstance(drawn, list), tab_page
             tab = "\n".join(str(line) for line in drawn)
             assert "taking over from a previous" in tab and "aisquare note" in tab, tab
+            # `accounts usage`: a slot whose API is not Kimi's is read off nothing, and no token
+            # is sent there (rlx asks Kimi's own hosts alone); the stub was never asked.
+            usage = json.loads(_cli("accounts", "usage", "--json"))
+            read = {
+                entry["account"]["slot"]: (entry["usage"] or {}).get("reason")
+                for entry in usage
+                if entry["account"]["agent"] == AGENT
+            }
+            for slot in run.slots:
+                assert read.get(slot.slot) == (
+                    "the slot's managed:kimi-code provider names a host that is not Kimi's: "
+                    "nothing was sent"
+                ), read
+            asked = [path for path in stub.asked if path.endswith(("/usages", "/me"))]
+            assert not asked, asked
 
         fleet.stop(kit.project, label)
     assert FAKE_KEY not in json.dumps([turn.said for turn in kit.turns()])
+
+
+def waiting_reason(pull: str) -> str:
+    """The skip of the step that waits for ``pull`` (:data:`WAITING`): the one reason
+    ``tests/run_kimi_native.py --no-skips`` takes, on that test alone."""
+    return f"waits for {pull}: {WAITING[pull].step}"
 
 
 @pytest.mark.parametrize("pull", list(WAITING))
@@ -405,4 +474,8 @@ def test_a_step_still_in_review_waits_for_its_pull_request(pull: str) -> None:
     waiting = WAITING[pull]
     if waiting.landed is not None and waiting.landed():
         pytest.fail(f"{pull} has landed: add its step to the scenario: {waiting.step}")
-    pytest.skip(f"waits for {pull}: {waiting.step}")
+    pytest.skip(waiting_reason(pull))
+
+
+WAITING_TEST = test_a_step_still_in_review_waits_for_its_pull_request.__name__
+"""The test whose skips CI's runner takes (``tests/run_kimi_native.waiting_skips``)."""
