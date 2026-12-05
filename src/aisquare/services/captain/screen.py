@@ -100,3 +100,11 @@ def unhooked_dialog(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     screen = _screen(agent)
     read = screen.unhooked_dialog if screen is not None else None
     return read(strip_escapes(lines)) if read is not None else None
+
+
+def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
+    """Whether ``agent``'s pane shows a picker the person opened and is at, which asks nothing of
+    them (``AgentScreen.picker_on_screen``); ``False`` for an agent that reads none."""
+    screen = _screen(agent)
+    read = screen.picker_on_screen if screen is not None else None
+    return read is not None and read(strip_escapes(lines))

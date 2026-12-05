@@ -49,6 +49,7 @@ Kimi plan.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import stat
@@ -93,7 +94,7 @@ TIMEOUT_SECONDS: Final = 10.0
 """How long one request to Kimi may take (:func:`ask`): a usage read, the doctor's, the add
 command's key check alike."""
 
-NOT_REPORTED: Final = "Kimi reports usage to its own CLI only"
+NOT_REPORTED: Final = "Kimi's usage endpoint has no figures for this key"
 """What a slot shows in place of figures when ``/usages`` has none for its key (a 404, an answer
 with no window this reader knows): its limits come from the errors its sessions hit (a limit
 mark), never from a number nobody read."""
@@ -305,7 +306,45 @@ def _unread(cause: UsageCause, reason: str, now: datetime | None) -> ClaudeUsage
     return ClaudeUsage(available=False, reason=reason, cause=cause, fetched_at=now)
 
 
-def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
+NO_KEY: Final = "no Kimi Code key in the slot"
+"""Why a slot whose key file is missing or empty reads no usage, and signs no request."""
+
+
+def key_file_reason(provider: SlotProvider) -> str:
+    """Why the slot has no key to send: none there (:data:`NO_KEY`), or a file that is not one
+    key (:data:`KEY_FLAW_WORDS`). The usage read's reason, and the Accounts page's and
+    ``accounts usage``'s for a slot that is not signed in (#106: never Claude Code's "no
+    credentials file")."""
+    flaw = key_file_flaw(provider)
+    if flaw is None or flaw in ("missing", "empty"):
+        return NO_KEY
+    return f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}"
+
+
+REKEY_FIX: Final = "re-add the key: {program} accounts add --kimi --slot {slot}"
+"""The one way to give a Kimi slot a good key, as the doctor's rows and a key file's reason say
+it, and as the shell's usage fix does (``services.claude_accounts.USAGE_FIXES[key_refused]``):
+plain ``accounts add`` starts an Anthropic sign-in (R2 S6 on #109)."""
+
+
+REKEY_IN_APP: Final = "replace its key on the Accounts page"
+"""asq's way to the same new key, which names no command (R13)."""
+
+
+def rekey_fix(slot: int | None) -> str:
+    """:data:`REKEY_FIX` for ``slot`` (``<slot>`` when not known), in the program's own word, at
+    a shell; :data:`REKEY_IN_APP` in asq (``program.shell_advice``)."""
+    from aisquare.core import program
+
+    return program.shell_advice(
+        REKEY_FIX.format(program=program.word(), slot="<slot>" if slot is None else slot),
+        REKEY_IN_APP,
+    )
+
+
+def usage(
+    provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch, slot: int | None = None
+) -> ClaudeUsage:
     """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
 
     The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
@@ -314,14 +353,11 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
     ``key_refused``); the rest of the answer is read as :func:`usage_from` reads it."""
     key = read_key(provider)
     if key is None:
-        flaw = key_file_flaw(provider)
-        if flaw in (None, "missing", "empty"):
-            return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
+        said = key_file_reason(provider)
+        if said == NO_KEY:
+            return _unread(UsageCause.token_missing, said, now)
         return _unread(
-            UsageCause.token_missing,
-            f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}: "
-            "nothing was sent — re-add the key",
-            now,
+            UsageCause.token_missing, f"{said}: nothing was sent — {rekey_fix(slot)}", now
         )
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
     return usage_from(answer, now=now, refused=UsageCause.key_refused, refused_words=KEY_REFUSED)
@@ -375,9 +411,119 @@ def account_usage(
     account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch
 ) -> ClaudeUsage | None:
     """:func:`usage` for a Kimi-backed ``account``; ``None`` for any other, whose reader is its
-    own (``ClaudeCodeAccounts.usage``)."""
+    own (``ClaudeCodeAccounts.usage``). A reading Kimi answered also refreshes the slot's plan
+    tier when it is a day old (:func:`refresh_plan`): the one other request a usage read makes,
+    at most once a day per key."""
     provider = provider_of(account)
-    return None if provider is None else usage(provider, now=now, fetch=fetch)
+    if provider is None:
+        return None
+    reading = usage(provider, now=now, fetch=fetch, slot=account.slot)
+    if reading.available:
+        refresh_plan(account, provider, now=now, fetch=fetch)
+    return reading
+
+
+# --- the plan tier (#106) ----------------------------------------------------------------------
+
+ME_PATH: Final = "/me"
+"""Under :attr:`SlotProvider.api_base`: ``https://api.kimi.ai/coding/v1/me``. It answers a Kimi
+Code Console key (measured 2026-12-04 with the owner's dev key, global region: HTTP 200 with
+``user_level`` 30 and ``user_level_name`` ``Ultra``), beside the person's email, nickname, ids
+and avatar, none of which rlx reads past the answer: :func:`plan_tier` takes the level's name
+alone."""
+
+PLAN_FILE: Final = "kimi-plan.json"
+"""In the slot's folder (``config_dir``), beside its key: the tier ``/me`` named, the digest of
+the key it named it for, and when. Removed with the slot."""
+
+PLAN_MAX_AGE: Final = timedelta(days=1)
+"""How long a tier read (or a ``/me`` that named none) stands before a usage read asks again: a
+membership changes by the month, and every request draws on nothing but Kimi's patience."""
+
+_TIER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+-]{0,23}")
+"""A level name as the plan cell shows it (``Ultra``, ``Allegretto``): a word or two, never a
+sentence or a markup string. Anything else is no tier."""
+
+
+def plan_tier(provider: SlotProvider, key: str, *, fetch: UsageFetch) -> str | None:
+    """The membership tier ``GET {api_base}/me`` names (``user_level_name``), or ``None`` when it
+    answered nothing usable: not 200, not JSON, no name, a name the plan cell would not show.
+    Nothing else of the answer is read, kept or said."""
+    answer = ask(provider.base_url, ME_PATH, key, fetch=fetch)
+    if answer.status != 200:
+        return None
+    try:
+        payload = json.loads(answer.body)
+    except ValueError:
+        return None
+    name = payload.get("user_level_name") if isinstance(payload, dict) else None
+    if not isinstance(name, str) or not _TIER_NAME.fullmatch(name.strip()):
+        return None
+    return name.strip()
+
+
+@dataclass(frozen=True)
+class PlanRead:
+    """What :data:`PLAN_FILE` holds: the tier (``None`` when ``/me`` named none), the digest of
+    the key it was read for, and when."""
+
+    tier: str | None
+    digest: str
+    read_at: datetime
+
+
+def read_plan(account: ClaudeAccount) -> PlanRead | None:
+    """The slot's :data:`PLAN_FILE`, or ``None`` when there is none or it cannot be read."""
+    try:
+        found = json.loads((account.config_dir / PLAN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict):
+        return None
+    tier, digest, when = found.get("tier"), found.get("digest"), _when(found.get("read_at"))
+    if not isinstance(digest, str) or when is None:
+        return None
+    return PlanRead(tier if isinstance(tier, str) else None, digest, when)
+
+
+def _key_digest(account: ClaudeAccount) -> str | None:
+    """The slot's key digest, the one its readings are cached under (``provider_fingerprint``)."""
+    from aisquare.core.claude_accounts import provider_fingerprint
+
+    return provider_fingerprint(account)
+
+
+def refresh_plan(
+    account: ClaudeAccount, provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch
+) -> None:
+    """Ask ``/me`` for the slot's tier when :data:`PLAN_FILE` is missing, older than
+    :data:`PLAN_MAX_AGE`, or was read for another key (a re-key may be another membership), and
+    write what it named. A ``/me`` that named nothing is written too, so it is asked again a day
+    later, not at every read; a file that cannot be written is asked again at the next read."""
+    digest = _key_digest(account)
+    key = read_key(provider)
+    if digest is None or key is None:
+        return
+    moment = now or datetime.now(UTC)
+    kept = read_plan(account)
+    if kept is not None and kept.digest == digest and moment - kept.read_at < PLAN_MAX_AGE:
+        return
+    from aisquare.core import atomic
+
+    record = {"tier": plan_tier(provider, key, fetch=fetch), "digest": digest}
+    record["read_at"] = moment.astimezone(UTC).isoformat()
+    with contextlib.suppress(OSError):
+        atomic.write_replacing(account.config_dir / PLAN_FILE, json.dumps(record), durable=False)
+
+
+def plan_label(account: ClaudeAccount) -> str:
+    """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
+    current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
+    slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
+    kept = read_plan(account)
+    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+        return LABEL
+    return kept.tier if kept.tier.lower().startswith("kimi") else f"Kimi {kept.tier}"
 
 
 # --- limits ------------------------------------------------------------------------------------
@@ -803,20 +949,22 @@ class Check:
     fix: str | None = None
 
 
-def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
+def checks(
+    provider: SlotProvider, *, fetch: UsageFetch | None, slot: int | None = None
+) -> list[Check]:
     """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
     the key file there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``);
     the endpoint answering; the key accepted (:func:`key_refused`); the pinned model in
     ``{api_base}/models``. ``fetch`` ``None`` (a doctor that stays on this machine) stops after
-    the key file. Never says the key."""
+    the key file. Every fix that needs a new key names the one command (:func:`rekey_fix`) for
+    ``slot``. Never says the key."""
     found: list[Check] = []
+    rekey = rekey_fix(slot)
     path = provider.key_path
     try:
         restricted = paths.owner_only(path)
     except OSError:
-        found.append(
-            Check("key file", False, f"{path} is missing", "re-add the key (accounts add)")
-        )
+        found.append(Check("key file", False, f"{path} is missing", rekey))
         return found
     windows = sys.platform == "win32"
     if restricted is False and windows:
@@ -826,13 +974,20 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
                 "key file",
                 False,
                 f"{path} is readable by other accounts on this machine",
-                "re-add the key (accounts add), which writes it owner-only",
+                f"{rekey}, which writes it owner-only",
             )
         )
         return found
     if restricted is False:
         mode = stat.S_IMODE(path.stat().st_mode)
         found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
+        return found
+    key = read_key(provider)
+    if key is None:
+        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
+        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
+        # the file beside a ✗ for what is in it (the tester's verdict on #785).
+        found.append(Check("key file", False, key_file_reason(provider), rekey))
         return found
     if restricted is None:
         # Windows would not give the DACL back: the add set it owner-only, but nothing here
@@ -847,12 +1002,6 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
         )
     else:
         found.append(Check("key file", True, f"{path.name} present, owner-only"))
-    key = read_key(provider)
-    if key is None:
-        flaw = key_file_flaw(provider) or "empty"
-        words = KEY_FLAW_WORDS[flaw]
-        found.append(Check("key file", False, f"{path.name} {words}", "re-add the key"))
-        return found
     if fetch is None:
         return found
     answer = ask(provider.base_url, MODELS_PATH, key, fetch=fetch)
@@ -870,7 +1019,12 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
     if answer.reading == "refused":
         found.append(
-            Check("key", False, f"Kimi refused the key (HTTP {status})", "re-add a Console key")
+            Check(
+                "key",
+                False,
+                f"Kimi refused the key (HTTP {status})",
+                f"make a key in the Kimi Code Console, then {rekey}",
+            )
         )
         return found
     if status != 200:
@@ -904,7 +1058,7 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     provider = provider_of(account)
     if provider is None:
         return None
-    found = checks(provider, fetch=fetch)
+    found = checks(provider, fetch=fetch, slot=account.slot)
     said = "; ".join(f"{check.name} {'✓' if check.ok else '✗'} {check.detail}" for check in found)
     ok = all(check.ok for check in found)
     if fetch is None and ok:
@@ -935,6 +1089,7 @@ __all__ = [
     "INCLUDED",
     "KIMI_IDS",
     "NOT_REPORTED",
+    "REKEY_FIX",
     "Check",
     "LaunchModel",
     "ModelRefused",

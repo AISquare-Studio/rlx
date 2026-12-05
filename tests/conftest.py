@@ -35,10 +35,16 @@ import aisquare
 from aisquare.core import agents as agent_core
 from aisquare.core import code_index, experimental, insights, instance_scan, login_session, program
 from aisquare.core.paths import HOME_ENV_VAR
-from aisquare.core.spawn import OUTER_TMPDIR_ENV
+from aisquare.core.spawn import (
+    LAUNCH_PID_ENV,
+    MARKER_ENV_VARS,
+    OUTER_TMPDIR_ENV,
+    TEAM_ENV_VARS,
+    agent_identity_env_vars,
+)
 from aisquare.core.state import reset_state
 from aisquare.models import ProjectInfo
-from aisquare.services import ci_client
+from aisquare.services import ci_client, explainability_ops, store_broker
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
 from tests import private_fleets, shards
@@ -270,6 +276,14 @@ AMBIENT_ENV_VARS = (
     # Exported on every fleet window since P1 WS-2 (#279): a reviewer running the suite
     # reads the board as `none`, and every delta test read nothing.
     "AISQUARE_BOARD_CONTEXT",
+    # The agent's own temporary directory's key and the TMPDIR its launch inherited, the
+    # last two variables of a fleet window's seat (`spawn.TEAM_ENV_VARS`, `OUTER_TMPDIR_ENV`).
+    # Left set, `test_agent_tmp`'s launch by hand took the session's outer TMPDIR for its
+    # own (#8068). `AGENT_SESSION_ENV_VARS` below already takes both out of the run when
+    # conftest loads, for every child too; here they are cleared per test as well, so this
+    # tuple stays the one answer the guards read (TP2, #8132).
+    "AISQUARE_TMP_KEY",
+    "AISQUARE_OUTER_TMPDIR",
     # Read off the ambient env by `services/mcp_server.py` to attribute remote
     # calls — same family as the two above, and missed for the same reason.
     "AISQUARE_SERVE_CLIENT",
@@ -461,6 +475,39 @@ AMBIENT_ENV_VARS = (
 #: ``cli.launch.ROLES``' eight roles; tester, reviewer, manager and ui-tester
 #: were read and not cleared.
 AMBIENT_ENV_PREFIXES = ("AISQUARE_BIN_", "AISQUARE_MODEL_", "AISQUARE_EFFORT_")
+
+#: An agent's session, as rlx's own code names it (TP2, item 2): the seat a fleet window is
+#: given (``TEAM_ENV_VARS``: its board, role, persona and temporary directory's key), its
+#: launch (``MARKER_ENV_VARS`` and the launch's pid), the ``TMPDIR`` that launch inherited
+#: (``OUTER_TMPDIR_ENV``), each agent's process identity (``agent_identity_env_vars``:
+#: ``CLAUDECODE``, ``CODEX_THREAD_ID``, …), a sandboxed launch's broker (its directory and
+#: nonce, "in the agent's environment and so its tools' shells") and the deployment a window
+#: is given (``AISQUARE_EXPLAINABILITY_TARGET``, blank for none). A run typed in an agent's
+#: tool shell inherited them. ``isolated_home`` clears most only while a test runs, keeps the
+#: temporary directory's as it found them, and no session fixture or child gets its clearing:
+#: ``test_agent_tmp``'s launch by hand read the session's ``AISQUARE_OUTER_TMPDIR`` as its
+#: own outer ``TMPDIR``. The run is no agent's session, so they leave its environment before
+#: its first test, for it and every child. A test that needs one sets it, and its own wins.
+#: Not here, each on purpose: the home a window is given (the run names its own, and the
+#: guard refuses the shell's: :data:`SHELL_HOME`), the experimental switches (a person's
+#: choice, which their own fixtures clear), and what is never in an agent's shell (the
+#: ``AISQUARE_BROKERED_*`` of a command a broker runs, the launch's settings layer).
+AGENT_SESSION_ENV_VARS = tuple(
+    dict.fromkeys(
+        (
+            *TEAM_ENV_VARS,
+            *MARKER_ENV_VARS,
+            LAUNCH_PID_ENV,
+            OUTER_TMPDIR_ENV,
+            *agent_identity_env_vars(),
+            store_broker.DIR_ENV,
+            store_broker.NONCE_ENV,
+            explainability_ops.TARGET_ENV_VAR,
+        )
+    )
+)
+for _name in AGENT_SESSION_ENV_VARS:
+    os.environ.pop(_name, None)
 
 #: The Keychain guard's directory (``tests/keychain_guard``): first on every child's
 #: ``PYTHONPATH``, so its ``sitecustomize`` installs the guard there (:func:`keychain_guard`).
@@ -998,10 +1045,18 @@ def no_tidy_of_the_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
 
     Nor does a watcher's tick run tidy's periodic job (#59), nor start its thread: a test that
     ticks a watcher over a sandbox fleet of ended agents would have that fleet tidied under it.
-    The job's own tests put it back (``tests/test_tidy_tick.py``)."""
+    The job's own tests put it back (``tests/test_tidy_tick.py``).
+
+    Nor is this machine's free space read (OA6's limit, ``tidy._volume_free``): what a row
+    said would hang on the disk the suite ran on. No volume answers, so the automatic limit is
+    unknown; a test that wants one sets the free space (``tests/test_tidy_size_limit.py``)."""
     from aisquare.services import tidy
 
+    def no_free_space(path: Path) -> tuple[int, int]:
+        raise OSError(f"the suite reads no free space of this machine's disks: {path}")
+
     system = tmp_path / "system-temp"
+    monkeypatch.setattr(tidy, "_volume_free", no_free_space)
     monkeypatch.setattr(tidy, "_system_temp_dirs", lambda: [system])
     monkeypatch.setattr(tidy, "_command_lines", lambda: [])
     monkeypatch.setattr(tidy, "pass_due", lambda at, *, last_attempt=None: False)
@@ -1780,7 +1835,8 @@ def roomy_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     ``min_free_mb`` is on by default, so a CI runner short of 2 GB would otherwise refuse
     the spawn a test is about. A test of admission sets its own headroom; the probes'
-    own tests call ``linux_headroom`` / ``darwin_headroom`` with their fixtures.
+    own tests call ``linux_headroom`` / ``darwin_headroom`` with their fixtures. A child the
+    run starts reads the same headroom (``tests/keychain_guard/rlx_machine_readings.py``, TP2).
     """
     from aisquare.core import memory
 
@@ -1797,7 +1853,8 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     project at ``busy_floor`` while the machine reads busy, and a loaded CI runner or a
     laptop running a fleet would hold the third agent a test spawns. A test of auto
     admission sets its own readings; the probes' own tests call ``darwin_thermal`` /
-    ``psi_some_avg60`` with their fixtures.
+    ``psi_some_avg60`` with their fixtures. A child the run starts reads the same
+    (``tests/keychain_guard/rlx_machine_readings.py``, TP2).
     """
     from aisquare.core import load
 
@@ -1811,7 +1868,10 @@ def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
     fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
-    whatever the runner's fseventsd holds. Their own tests set a stand-in listing.
+    whatever the runner's fseventsd holds. Their own tests set a stand-in listing. A child the
+    run starts reads nothing either: the guard's ``sitecustomize`` puts the same stand-in in
+    the child's ``_ps`` (``tests/keychain_guard/rlx_machine_readings.py``, TP2), and a test
+    gives a child a listing with ``RLX_TESTS_FILE_EVENTS``.
     """
     from aisquare.core import file_events
     from aisquare.services import file_events as file_events_service

@@ -182,6 +182,7 @@ from typing import TYPE_CHECKING, Any
 from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
 from aisquare.core.names import undecodable_argument
+from aisquare.core.places import CONNECT_ON_WELCOME
 from aisquare.core.spawn import AGENT_TREE_ENV, MANAGER_DIR_ENV
 
 _log = logging.getLogger(__name__)
@@ -888,7 +889,7 @@ def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None)
     if not roots:
         raise OutOfScope(
             f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
-            "in (an rlx before #103 started it, its environment lost its tree, or it runs in "
+            "in (an earlier rlx started it, its environment lost its tree, or it runs in "
             "the home): relaunch it in its project",
             kind="path",
         )
@@ -2321,7 +2322,7 @@ def _remedy(inside: Path, writes: SandboxWrites) -> str:
     # _refuse_an_install_the_sandbox_writes), rlx's installer, never an install command, a
     # flag or a setting's key (R13; manager #5704 on #86). The agent reads the shell's.
     installer = "with rlx's installer"
-    connect = "Connect, on Welcome's agent step"  # the place in rlx, said twice
+    connect = CONNECT_ON_WELCOME  # the place in rlx, said twice; on the phone, in words
     if root is not None and root in real.temporary:
         return prog.shell_advice(
             f"install rlx outside {root}, which every such sandbox may write "

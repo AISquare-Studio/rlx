@@ -33,11 +33,13 @@ from typing import Any, TypeVar
 import pytest
 from rich.cells import cell_len
 from rich.segment import Segment
+from rich.text import Text
 from textual import events
 from textual.color import Color
 from textual.containers import Vertical
 from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 from typer.testing import CliRunner
@@ -70,6 +72,7 @@ from aisquare.core.state_file import update_state
 from aisquare.core.store import store_session
 from aisquare.core.tmux import Completed, TmuxServer, WindowInfo
 from aisquare.models import (
+    SESSION_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -77,6 +80,7 @@ from aisquare.models import (
     ClaudeInstall,
     ClaudeUsage,
     UsageCause,
+    UsageWindow,
 )
 from aisquare.services import auth as auth_service
 from aisquare.services import claude_accounts as accounts_service
@@ -323,14 +327,55 @@ def row(view: AccountsView, slot: int) -> AccountRow:
 
 
 def cells(view: AccountsView, slot: int) -> dict[str, str]:
-    """What each of the row's cells shows, keyed like ``COLUMNS``."""
-    return {column.key: shown(row(view, slot).cell(column.key)) for column in COLUMNS}
+    """What each of the row's cells shows on its first line, keyed like ``COLUMNS``: a
+    window's bar and percent (its reset is the line under it, :func:`resets`)."""
+    return {
+        column.key: shown(row(view, slot).cell(column.key)).split("\n", 1)[0] for column in COLUMNS
+    }
+
+
+def resets(view: AccountsView, slot: int) -> dict[str, str]:
+    """Each window cell's second line, ``↻ 3h 10m``, keyed by window (``""`` for none): when
+    it resets, under its bar (#106)."""
+    return {
+        window: (shown(row(view, slot).cell(window)).split("\n", 1)[1:] or [""])[0]
+        for window in accounts_view.WINDOWS
+    }
+
+
+async def add_account_of(pilot: Pilot[None], kind: str) -> None:
+    """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI_KEY``) as a person does:
+    open *+ Add account*'s ▾ and choose its entry (#106)."""
+    from textual.widgets import OptionList
+
+    app = fleet_app(pilot)
+    await press(pilot, "#accounts-add-kinds")
+    await settle_until(app, lambda: bool(app.screen.query("#accounts-add-options")))
+    options = app.screen.query_one("#accounts-add-options", OptionList)
+    ids = [options.get_option_at_index(index).id for index in range(options.option_count)]
+    options.highlighted = ids.index(kind)
+    await pilot.press("enter")
+    await settle(app)
 
 
 def line(view: AccountsView, slot: int) -> str:
-    """The row's non-empty cells but its agent's (the table's column every row fills, which
-    the Codex rows' tests read), two spaces apart: one string to search."""
-    return "  ".join(text for key, text in cells(view, slot).items() if text and key != "agent")
+    """The row's non-empty cells as shown but its agent's (the table's column every row fills,
+    which the Codex rows' tests read), two spaces apart: one string to search. A window's reset
+    follows its bar (its cell's second line, #106); a cell the table hides is left out (the
+    month column where no Kimi account is listed); a row with no usage says why in their place
+    (``PROBLEM_COLUMN``)."""
+    shown_row = row(view, slot)
+    problem = shown_row.cell(accounts_view.PROBLEM_COLUMN.key)
+    words: list[str] = []
+    for column in COLUMNS:
+        if column.key == "agent":
+            continue
+        if column.key == SESSION_WINDOW and problem.display:
+            words.append(shown(problem))
+        cell = shown_row.cell(column.key)
+        if cell.display:
+            words.append(shown(cell).replace("\n", "  "))
+    return "  ".join(word for word in words if word)
 
 
 def why(view: AccountsView, slot: int) -> str:
@@ -373,11 +418,18 @@ def test_usage_bar_fills_five_cells_and_colours_by_pressure() -> None:
 def test_every_reset_a_window_can_show_fits_its_column_whole() -> None:
     """Review of PR 454: a week ``in 15h 30m`` away is 10 cells and a kept reading's
     ``reset 45m ago`` 13, so 9-cell columns cut them. Every minute a week can be from its
-    reset, and every minute of a five-hour session window, fits its column; a kept reading
-    whose window has reset reads ``reset``, with its age on hover."""
+    reset, and every minute of a five-hour session window, fits its column on its cell's
+    second line (#106: ``↻ 3h 10m`` under the bar), and so does every hour of a month; a kept
+    reading whose window has reset reads ``reset``, with its age on hover."""
     widths = {column.key: column.width for column in COLUMNS}
     status = _status(2, "two@example.com")
-    longest = {"session-resets": "", "week-resets": ""}
+    longest = {"session": "", "week": "", "month": ""}
+
+    def fits(cells: dict[str, Text], key: str, when: int) -> None:
+        bar, reset = cells[key].plain.split("\n")
+        assert len(bar) <= widths[key] and len(reset) <= widths[key], (when, key, reset)
+        longest[key] = max(longest[key], reset, key=len)
+
     for minutes in range(0, 7 * 24 * 60 + 1):
         usage = ClaudeUsage(
             available=True,
@@ -387,17 +439,24 @@ def test_every_reset_a_window_can_show_fits_its_column_whole() -> None:
             week_resets_at=NOW + timedelta(minutes=minutes, seconds=30),
         )
         cells = account_cells(status, usage, now=NOW)
-        for key, text in longest.items():
-            shown = cells[key].plain
-            assert len(shown) <= widths[key], (minutes, key, shown)
-            longest[key] = max(text, shown, key=len)
-    assert longest == {"session-resets": "in 1h 01m", "week-resets": "in 10h 01m"}  # the widest
+        fits(cells, "session", minutes)
+        fits(cells, "week", minutes)
+    for hours in range(0, 31 * 24 + 1):  # a Kimi Code plan's month, its billing cycle
+        month = UsageWindow(
+            name="month", used_percent=10, resets_at=NOW + timedelta(hours=hours, seconds=30)
+        )
+        fits(
+            account_cells(status, ClaudeUsage(available=True, windows=(month,)), now=NOW),
+            "month",
+            hours,
+        )
+    assert longest == {"session": "↻ 1h 01m", "week": "↻ 10h 01m", "month": "↻ 10d 10h"}
 
     kept = ClaudeUsage(
         available=True, session_resets_at=NOW - timedelta(minutes=45), week_percent=10
     )
     cells = account_cells(status, kept, now=NOW)
-    assert cells["session-resets"].plain == "reset"
+    assert cells["session"].plain == "reset"
     assert accounts_view.reset_tooltip(kept, "session", now=NOW) == "reset 45m ago"
 
 
@@ -414,9 +473,9 @@ def test_account_cells_say_who_how_much_what_is_wrong_and_the_plan_last() -> Non
     # Named by its email (the 0.10.2 UX audit's Q1): no "account 2" beside a column of its own.
     assert signed["slot"] == "2" and signed["name"] == "two@example.com"
     assert "email" not in signed and signed["plan"] == "max 5x"
-    assert signed["session"] == "▮▯▯▯▯ 12%" and signed["week"] == "▮▮▯▯▯ 40%"  # USED
-    assert signed["session-resets"] == "in 3h 10m"  # the distance; the clock is the tooltip
-    assert signed["week-resets"] == "in 6d 12h"
+    # USED, each reset under its bar (#106): the distance; the clock is the tooltip.
+    assert signed["session"] == "▮▯▯▯▯ 12%\n↻ 3h 10m" and signed["week"] == "▮▮▯▯▯ 40%\n↻ 6d 12h"
+    assert signed["month"] == "—"  # a Claude plan has no month: a dim dash
     assert list(signed) == [column.key for column in COLUMNS]
     # Rank 1 is the default (#8 on the board): no ★ column, and no status column either.
     assert "default" not in signed and "status" not in signed
@@ -586,7 +645,8 @@ def test_the_status_line_opens_the_page_with_settings_selected_and_the_sign_in_i
         view = await open_accounts(pilot)
         rows = [line(view, 1), line(view, 2)]
         status = shown(view.query_one("#aisquare-status", Static))
-        claude = shown(view.query_one("#claude-title", Static))
+        # Claude Code's install, said in *+ Add account*'s menu (#106: its section's title).
+        claude = accounts_view.account_kinds(view.overview)[0].detail
         return signed_in, before, rows, status, claude, app.sidebar.selected_key, app.focused
 
     signed_in, before, rows, status, claude, selected, focused = drive(go, overview=overview)
@@ -599,7 +659,7 @@ def test_the_status_line_opens_the_page_with_settings_selected_and_the_sign_in_i
     assert rows[0].startswith("1  me@example.com") and "plain claude" not in rows[0]
     assert rows[1].startswith("2  two@example.com") and "account 2" not in rows[1]
     assert "Signed in as me@aisquare.studio" in status
-    assert claude.startswith("Claude Code 2.1.266")
+    assert claude.startswith("2.1.266 · /opt/bin/claude")
 
 
 def _claude_count(app: FleetApp) -> int | None:
@@ -916,6 +976,13 @@ def test_a_tick_the_app_handles_before_a_reads_answer_still_lets_that_answer_pai
     assert held == [1, 2], held
 
 
+def on_page(widget: Widget) -> bool:
+    """Whether ``widget`` is laid out on the page: neither it nor a widget it is in is
+    ``display: none``. A narrow row's ⋯ and a problem row's inline fix (#106) are always in the
+    row, and laid out only where the table shows them."""
+    return all(node.display for node in widget.ancestors_with_self if isinstance(node, Widget))
+
+
 def offered(view: AccountsView, slot: int, stem: str) -> bool:
     """Whether the row offers button ``stem``: shown and pressable. A button that does not
     apply keeps its place (invisible, disabled), so the action column stays aligned."""
@@ -1174,24 +1241,28 @@ def test_buttons_follow_each_slots_state(no_network: dict[str, Any]) -> None:
     assert buttons[6] == (True, "Log in", True)  # a login recorded, its token gone
 
 
-def test_without_claude_code_the_page_says_how_to_install_and_add_is_disabled() -> None:
+def test_without_claude_code_add_account_says_where_to_install_it_and_makes_nothing() -> None:
+    """#106: *+ Add account* (a Claude Code account) says Claude Code is not installed and links
+    its install page, as the page's Claude Code line did before, and opens no sign-in."""
     overview = _overview(_status(1, None, signed_in=False), installed=False)
 
-    async def go(pilot: Pilot[None]) -> tuple[str, bool, str]:
+    async def go(pilot: Pilot[None]) -> tuple[str, object, str]:
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
+        await press(pilot, "#claude-add")
+        await settle(app)
         return (
-            shown(view.query_one("#claude-title", Static)),
-            view.query_one("#claude-add", Button).disabled,
+            notice(view),
+            view.login,
             shown(app.query_one(StatusLine)) + shown(view.query_one("#aisquare-status", Static)),
         )
 
-    claude, disabled, signed_in = drive(go, overview=overview)
+    claude, login, signed_in = drive(go, overview=overview)
     assert "Claude Code is not installed" in claude
     # Its install page, linked; asq names no command to type (R13, ruled Q1).
     assert "install it from https://code.claude.com/docs/en/setup" in claude
     assert core.INSTALL_COMMAND not in claude
-    assert disabled
+    assert login is None
     line, page = signed_in.split("Not signed in", 1)  # the page's, never the sidebar's (R21)
     assert "aisquare" not in line.lower() and "AISquare" in page, signed_in
 
@@ -2526,7 +2597,8 @@ def _arranged(
 def test_the_row_starts_with_its_arrows_ends_with_its_plan_and_has_no_default_or_status() -> None:
     """Rank 1 is the default (#8 on the board): no ★ column, no *Default* button and no status
     column. *↑*/*↓* are the first columns of the header and of every row, before ``#``; the
-    plan is the last."""
+    plan is the last of its facts, then the row's action and its arranging buttons (and the
+    narrow table's ⋯, #106)."""
     overview = _overview(
         _arranged(_status(2, "two@example.com"), alias="work", position=1),
         _arranged(_status(1, "me@example.com"), position=2),
@@ -2549,8 +2621,8 @@ def test_the_row_starts_with_its_arrows_ends_with_its_plan_and_has_no_default_or
             if any(c.startswith("col-") for c in child.classes)
         ]
         ids = [button.id or "" for button in view.query(Button)]
-        # After the plan: the arranging buttons, and nothing else.
-        tail = list(first.children)[-1]
+        # After the plan and the row's action: the arranging buttons, and nothing else.
+        tail = first.query_one(".account-actions")
         drawn.append("|" + " ".join(str(b.label) for b in tail.query(Button)))
         order = [r.slot for r in view.rows()]
         buttons = {
@@ -2566,8 +2638,9 @@ def test_the_row_starts_with_its_arrows_ends_with_its_plan_and_has_no_default_or
     lines, titles, drawn, ids, buttons = drive(go, overview=overview)
     assert titles[:3] == ["↑", "↓", "#"], titles
     assert drawn[:3] == ["up", "down", "slot"], drawn
-    # ↑ ↓ # name … resets … plan [Disable] [Remove] — the owner's order.
-    assert drawn[-2:] == ["plan", "|Disable Remove"] and titles[-1] == "plan", drawn
+    # ↑ ↓ # name … plan [action] [Disable] [Remove] — the owner's order (⋯ when narrow).
+    assert drawn[-4:] == ["plan", "login", "more", "|Disable Remove"], drawn
+    assert titles[-3:] == ["plan", "", ""], titles
     assert "default" not in drawn and "status" not in drawn and "status" not in titles
     assert not any(i.startswith("account-default-") for i in ids)  # no Default button
     assert lines[0].startswith("2  work") and "two@example.com" in lines[0]  # rank 1, first
@@ -3577,27 +3650,25 @@ def _table_usage(account: ClaudeAccount) -> ClaudeUsage:
     )
 
 
-_BUTTON_COLUMNS = ("up", "down", "login")
-"""The columns of :data:`accounts_view.LAYOUT` a row fills with a button, not a cell."""
+_BUTTON_COLUMNS = ("up", "down", "login", "more")
+"""The columns of :data:`accounts_view.LAYOUT` (and the narrow table's ⋯) a row fills with a
+button, not a cell."""
 
 
 def _columns_at(view: AccountsView) -> dict[str, list[tuple[int, int]]]:
     """Each line's ``(x, width)`` per data column — the header's first, then each row's — and
-    every button's, by id stem, so the columns of buttons (*↑*, *↓*, *Log in*) and the
-    arranging buttons are held to the same rule (``header-up`` is the header's ``↑`` over the
-    *↑* buttons, ``header-login`` its gap over *Log in*)."""
+    every button's, by id stem, so the columns of buttons (*↑*, *↓*, *Log in*, the narrow
+    table's ⋯) and the arranging buttons are held to the same rule (``header-up`` is the
+    header's ``↑`` over the *↑* buttons, ``header-login`` its gap over *Log in*); a column the
+    table does not draw (the narrow one's *Log in*, a Claude-only one's month) has none."""
     header = view.query_one("#accounts-header")
     lines: dict[str, list[tuple[int, int]]] = {
-        "header": [
-            (cell.region.x, cell.region.width)
-            for cell in header.query(".cell")
-            if not any(cell.has_class(f"col-{key}") for key in _BUTTON_COLUMNS) and cell.display
-        ],
+        "header": [(cell.region.x, cell.region.width) for cell in _header_data(view)],
     }
     for key in _BUTTON_COLUMNS:
-        lines[f"header-{key}"] = [
-            (cell.region.x, cell.region.width) for cell in header.query(f".col-{key}")
-        ]
+        drawn = [cell for cell in header.query(f".col-{key}") if cell.display]
+        if drawn:
+            lines[f"header-{key}"] = [(cell.region.x, cell.region.width) for cell in drawn]
     for account_row in view.rows():
         line = account_row.query_one(".account-line")  # its cells; its windows go under it
         spans = [
@@ -3607,22 +3678,36 @@ def _columns_at(view: AccountsView) -> dict[str, list[tuple[int, int]]]:
         ]
         lines[f"row {account_row.slot}"] = spans
         for button in account_row.query(Button):
-            if button.visible:  # a hidden one keeps its place but has no region to measure
+            if button.visible and on_page(button):  # a hidden one has no region to measure
                 stem = (button.id or "").rsplit("-", 1)[0]
                 lines.setdefault(stem, []).append((button.region.x, button.region.width))
     return lines
 
 
-def _with_the_problem_span(
-    header: list[tuple[int, int]], layout: Sequence[accounts_view.Column] = accounts_view.LAYOUT
-) -> list[tuple[int, int]]:
-    """The header's ``(x, width)`` spans as a row with no usage to show draws them: the session
-    and week columns as ONE span, from the session's x to the week's right edge. ``layout`` is
-    the table's (the narrow one leaves columns out)."""
-    keys = [column.key for column in layout if column.key not in _BUTTON_COLUMNS]
-    session, week = keys.index("session"), keys.index("week")
-    (x, _), (week_x, week_width) = header[session], header[week]
-    return [*header[:session], (x, week_x + week_width - x), *header[week + 1 :]]
+def _header_data(view: AccountsView) -> list[Widget]:
+    """The header's drawn cells over data columns (not over a column of buttons), in order."""
+    return [
+        cell
+        for cell in view.query_one("#accounts-header").query(".cell")
+        if not any(cell.has_class(f"col-{key}") for key in _BUTTON_COLUMNS) and cell.display
+    ]
+
+
+def _header_keys(view: AccountsView) -> list[str]:
+    """The keys of :func:`_header_data`'s columns, as drawn: ``month`` only with a Kimi row."""
+    return [
+        next(c[4:] for c in cell.classes if c.startswith("col-")) for cell in _header_data(view)
+    ]
+
+
+def _with_the_problem_span(header: list[tuple[int, int]], keys: list[str]) -> list[tuple[int, int]]:
+    """The header's ``(x, width)`` spans as a row with no usage to show draws them: the usage
+    columns as ONE span, from the session's x to the last window's right edge (the month's
+    where the table draws one, else the week's). ``keys`` is :func:`_header_keys`."""
+    session = keys.index("session")
+    last = keys.index("month") if "month" in keys else keys.index("week")
+    (x, _), (last_x, last_width) = header[session], header[last]
+    return [*header[:session], (x, last_x + last_width - x), *header[last + 1 :]]
 
 
 @pytest.mark.parametrize("size", [(100, 40), (140, 40), (240, 40)], ids=["100", "140", "240"])
@@ -3633,11 +3718,12 @@ def test_the_table_lines_its_columns_up_on_every_row_whatever_the_values(
     """The human: "the usage of daily and weekly although correct is rendered as a string
     making it very messy, instead put it into a neat table so everything is well aligned".
     Measured, not looked at: every column starts at the same x on the header and on every
-    row, at its fixed width, one line high; a long name ends in "…" rather than wrapping or
-    pushing the next column; the name's field, open, covers the name's cell and moves
-    nothing; scrolled sideways, the header moves with the rows. Of one agent's accounts and of
-    both (the mark and its header are the second's alone). At 240 columns the whole table;
-    at 140 and 100 the narrow one (Q19 of the 0.10.2 UX audit), which 140 shows whole."""
+    row, at its fixed width, two lines high (the bar, and its reset under it: #106); a long
+    name ends in "…" rather than wrapping or pushing the next column; the name's field, open,
+    covers the name's cell and moves nothing; scrolled sideways, the header moves with the
+    rows. Of one agent's accounts and of both (the mark and its header are the second's
+    alone). At 240 and 140 columns the whole table; at 100 the narrow one, its buttons in each
+    row's ⋯ (#106; Q19 of the 0.10.2 UX audit before)."""
     no_network["usage"] = _table_usage
     frame = _table_frame if agents == "one" else _mixed_frame
 
@@ -3647,7 +3733,7 @@ def test_the_table_lines_its_columns_up_on_every_row_whatever_the_values(
             await settle(app)
             view = await open_accounts(pilot)
             await settle_until(app, lambda: painted(view, 1, 2, 4))
-            out: dict[str, Any] = {"closed": _columns_at(view)}
+            out: dict[str, Any] = {"closed": _columns_at(view), "keys": _header_keys(view)}
             out["heights"] = [r.region.height for r in view.rows()]
             out["header"] = [
                 shown(c) for c in view.query_one("#accounts-header").query(Static) if c.display
@@ -3682,17 +3768,21 @@ def test_the_table_lines_its_columns_up_on_every_row_whatever_the_values(
 
     out = asyncio.run(run())
     closed = out["closed"]
-    assert out["narrow"] == (size[0] < 240)  # 240's page has the whole line, 140's does not
-    layout = accounts_view.NARROW_LAYOUT if out["narrow"] else accounts_view.LAYOUT
-    widths = [column.width for column in layout if column.key not in _BUTTON_COLUMNS]
+    assert out["narrow"] == (size[0] < 140)  # 140's page has the whole line, 100's does not
+    keys = out["keys"]
+    assert "month" not in keys  # no Kimi row: no month column (#106)
+    by_key = {column.key: column for column in accounts_view.LAYOUT}
+    widths = [by_key[key].width for key in keys]
     # A row with no usage to show (2: rejected, 3: unsigned, 4: expired) draws one cell of
-    # why from the session column's x to the week column's right edge, in place of the two.
+    # why from the session column's x to the last window's right edge, in place of them.
     header = closed["header"]
-    merged = _with_the_problem_span(header, layout)
+    merged = _with_the_problem_span(header, keys)
     assert len(merged) == len(header) - 1
-    assert accounts_view.PROBLEM_COLUMN.width in [width for _, width in merged]
+    assert accounts_view.problem_width(months=False) in [width for _, width in merged]
     for name, spans in closed.items():
-        if name.startswith("account-"):  # one button on every row that offers it
+        if name == "account-fix":  # the narrow row's fix ends where the '!' span ends
+            assert len({x + width for x, width in spans}) == 1, spans
+        elif name.startswith("account-"):  # one button on every row that offers it
             assert len(set(spans)) == 1, name  # the action column lines up too
         elif name.startswith("header-"):  # the header's ↑, ↓ and gap are over their buttons
             assert spans == closed[f"account-{name.removeprefix('header-')}"][:1], name
@@ -3703,7 +3793,7 @@ def test_the_table_lines_its_columns_up_on_every_row_whatever_the_values(
             assert [width for _, width in spans] == widths, name
     starts = [x for x, _ in closed["header"]]
     assert starts == sorted(starts) and len(set(starts)) == len(starts)  # left to right
-    assert out["heights"] == [1, 1, 1, 1]  # never wrapped onto a second line
+    assert out["heights"] == [2, 2, 2, 2]  # the bar's line and the reset's, never a third
     # The arrows first (#8 on the board); the agent is the first word of the name's column.
     title = "agent account" if agents == "both" else "account"  # the mark is a second agent's
     number = [] if out["narrow"] else ["#"]  # the narrow table's name tooltip says it
@@ -3711,20 +3801,23 @@ def test_the_table_lines_its_columns_up_on_every_row_whatever_the_values(
     assert out["header"][: len(prefix)] == prefix
     assert out["marks"] == [agents == "both"] * 4  # a closed rename gives it back, or not
     usage_at = 3 + len(number)
-    assert out["header"][usage_at : usage_at + 3] == ["session used", "week used", ""]  # Log in
-    tail = [] if out["narrow"] else ["5h resets", "wk resets", "plan"]  # the plan last
-    assert out["header"][usage_at + 3 :] == tail
+    # The windows, the plan, and the gap over the row's one button: Log in, or the ⋯.
+    assert out["header"][usage_at:] == ["session used", "week used", "plan", ""], out["header"]
     assert out["name 2"].rstrip().endswith("…")
     assert out["open"] == closed  # the open field moved no column on any row…
     field_region, name_box = out["field"]
-    assert field_region == name_box  # …and sits exactly in the name's cell
-    # Log in on the rejected, unsigned and expired rows; Log in again on the healthy one.
-    assert len(closed["account-login"]) == 4
+    # …and sits exactly on the name's line of its two-line cell (#106)
+    assert field_region == name_box._replace(height=1), (field_region, name_box)
+    if out["narrow"]:  # each row's ⋯, and the fix on the three that cannot be read
+        assert (len(closed["account-more"]), len(closed["account-fix"])) == (4, 3)
+        assert "account-login" not in closed and "account-toggle" not in closed
+    else:  # Log in on the rejected, unsigned and expired rows; Log in again on the healthy one
+        assert len(closed["account-login"]) == 4 and "account-more" not in closed
     for name, spans in out["scrolled"].items():  # scrolled sideways, all lines moved as one
         if name == "row 1":
             assert spans == out["scrolled"]["header"], name
         elif name.startswith("row "):
-            assert spans == _with_the_problem_span(out["scrolled"]["header"], layout), name
+            assert spans == _with_the_problem_span(out["scrolled"]["header"], keys), name
     if size[0] >= 140:
         assert out["scrolls"] == 0  # it fits: nothing scrolls
     else:
@@ -3739,7 +3832,8 @@ def test_an_expired_rows_mark_and_log_in_are_on_screen_at_160_columns_unscrolled
     its default width the status and *Log in* sat past the right edge, behind both resets
     columns (the tester's measure). The row's '!' and why stand where the usage would (#8 on
     the board: no status column; Q19 of the 0.10.2 UX audit: the reason as text, the whole
-    of it and the fix on hover), *Log in* right after them, before the resets: no scroll."""
+    of it and the fix on hover), *Log in* after them and the plan (#106: the page's columns
+    are the windows, then the plan, then the row's action): no scroll."""
     no_network["usage"] = _table_usage
 
     async def run() -> dict[str, Any]:
@@ -3773,7 +3867,8 @@ def test_an_expired_rows_mark_and_log_in_are_on_screen_at_160_columns_unscrolled
     assert status_seen
     offered_here, login_seen, on_screen, gap = out["login"]
     assert offered_here and login_seen and on_screen
-    assert gap == 1  # right beside the usage cells: one cell apart
+    plan = next(column for column in accounts_view.LAYOUT if column.key == "plan")
+    assert gap == plan.width + 2  # past the plan alone, a gutter each side
 
 
 def _mixed_frame() -> AccountsOverview:
@@ -3803,7 +3898,9 @@ def test_every_button_of_a_row_is_on_screen_at_200_columns_unscrolled(
             view = await open_accounts(pilot)
             await settle_until(app, lambda: painted(view, 1, 2, 4))
             table = view.query_one("#accounts-table")
-            buttons = [b for each in view.rows() for b in each.query(Button) if b.visible]
+            buttons = [
+                b for each in view.rows() for b in each.query(Button) if b.visible and on_page(b)
+            ]
             seen = table.scrollable_content_region
             return {
                 "screen": app.size.width,
@@ -3856,7 +3953,9 @@ def test_a_machines_names_keep_their_cells_until_a_second_agent_marks_the_rows(
     frames = [one]
 
     async def look(app: FleetApp, view: AccountsView) -> dict[str, Any]:
-        buttons = [b for each in view.rows() for b in each.query(Button) if b.visible]
+        buttons = [
+            b for each in view.rows() for b in each.query(Button) if b.visible and on_page(b)
+        ]
         seen = view.query_one("#accounts-table").scrollable_content_region
         return {
             "header": shown(view.query_one("#accounts-header").query_one(".col-name", Static)),
@@ -4013,7 +4112,8 @@ def test_both_agents_marks_keep_every_name_in_one_column(
     names, marks = out["names"], out["marks"]
     assert len({region.x for region in names.values()}) == 1, names
     assert out["narrow"] == (width < 200)
-    column = accounts_view.NARROW_NAME if out["narrow"] else accounts_view.COLUMNS[2]
+    # The name keeps its whole column on a narrow table too (#106: the buttons fold into ⋯).
+    column = accounts_view.COLUMNS[2]
     assert column.key == "name"
     assert {region.width for region in names.values()} == {column.width - 3}, names
     assert {(region.x, region.width) for region in marks.values()} == {(marks[1].x, 2)}, marks
@@ -4038,8 +4138,9 @@ def test_a_claude_only_machine_shows_no_agent_mark_at_any_width(
     no_network: dict[str, Any], width: int
 ) -> None:
     """R16-C's bar: with Claude Code's accounts alone no row carries a mark, the name column
-    says ``account`` and keeps all its cells (the narrow table's 22 below 154 columns, the
-    whole one's 24 at 200), and no agent's mark is anywhere on the screen."""
+    says ``account`` and keeps all its 24 cells at every width (#106: a narrow table folds the
+    row's buttons into its ⋯, never the names), and no agent's mark is anywhere on the
+    screen."""
     no_network["usage"] = _table_usage
     glyphs = {adapter.mark.glyph for adapter in adapters() if adapter.mark is not None}
 
@@ -4059,7 +4160,7 @@ def test_a_claude_only_machine_shows_no_agent_mark_at_any_width(
 
     out = asyncio.run(run())
     assert out["header"] == "account" and out["marked"] == [False] * 4
-    assert out["names"] == {24 if width >= 154 else 22}
+    assert out["names"] == {24}
     assert not [glyph for glyph in glyphs if glyph in out["screen"]], out["screen"]
 
 
@@ -4183,14 +4284,13 @@ def test_an_unreadable_account_says_why_in_words_across_its_usage_and_the_fix_on
     assert out["kept"] == "▮▮▯▯▯ 33% · 12m" and "!" not in out["rows"][2]
     assert "▯▯▯▯▯ 7%" in out["rows"][1] and "!" not in out["rows"][1]
     # 160 columns: nothing scrolled, the arrows first, and right of the usage the mark's
-    # row is drawn exactly as a read row: Log in, both resets, the plan, Disable, Remove.
+    # row is drawn exactly as a read row: the plan, Log in, Disable, Remove (#106: each reset
+    # under its bar, no month column on a machine with no Kimi account).
     assert out["scroll"] == 0 and out["header"] == ["↑", "↓", "#"]
     assert out["after"][3] == out["after"][2], out["after"]
     assert [where.split("@")[0] for where in out["after"][3]] == [
-        "account-login",
-        "account-cell-session-resets",
-        "account-cell-week-resets",
         "account-cell-plan",
+        "account-login",
         "account-toggle",
         "account-remove",
     ]
@@ -4233,11 +4333,12 @@ def test_the_table_fits_120_columns_with_nothing_to_scroll(
     no_network: dict[str, Any], agents: str
 ) -> None:
     """Q19 of the 0.10.2 UX audit: "the table fits at 120 columns". The page beside the default
-    sidebar is 83 cells there, and the whole line 117: the table drops the columns another
-    cell's tooltip says (the number, the resets, the plan) and keeps the account, its usage
-    or why not, *Log in* and the arranging buttons. Nothing scrolls, every header and every
-    button is drawn whole on screen, and each row's reason reads whole. The dropped facts are
-    on hover: the resets on the usage cells, the number and the plan on the name."""
+    sidebar is 83 cells there, and the whole line 99 (110 with a month): the table drops the
+    number (the name's tooltip says it) and folds each row's buttons into its ⋯ (#106, the
+    owner's pick: the names keep their cells), and keeps the account, its usage or why not,
+    its plan, and on a row that cannot be read the fix, after the words that say why. Nothing
+    scrolls, every header and every button is drawn whole on screen, and each row's reason
+    reads whole. Each reset is under its bar; its clock time is on hover."""
     no_network["usage"] = _table_usage
     frame = _table_frame if agents == "one" else _mixed_frame
 
@@ -4252,7 +4353,9 @@ def test_the_table_fits_120_columns_with_nothing_to_scroll(
             header = view.query_one("#accounts-header")
             screen = _painted(app)
             seen = table.scrollable_content_region
-            buttons = [b for each in view.rows() for b in each.query(Button) if b.visible]
+            buttons = [
+                b for each in view.rows() for b in each.query(Button) if b.visible and on_page(b)
+            ]
             return {
                 "sidebar": app.sidebar.outer_size.width,
                 "narrow": table.narrow,
@@ -4272,18 +4375,20 @@ def test_the_table_fits_120_columns_with_nothing_to_scroll(
 
     out = asyncio.run(run())
     assert out["sidebar"] == 30 and out["narrow"]  # the default sidebar, the narrow table
-    assert out["table"] == accounts_view.NARROW_WIDTH == 83
+    assert out["table"] == 83 and accounts_view.NARROW_WIDTH <= 83  # a month column fits too
     assert max(out["widths"]) <= out["table"] and out["scrolls"] == 0, out
     assert out["whole"] and out["right"] <= 120
     title = "agent account" if agents == "both" else "account"
-    for words in ("↑ ↓", title, "session used", "week used"):
+    for words in ("↑ ↓", title, "session used", "week used", "plan"):
         assert words in out["header"], (words, out["header"])
-    for left_out in ("#", "5h resets", "wk resets", "plan"):
+    for left_out in ("#", "resets"):
         assert left_out not in out["header"], (left_out, out["header"])
     lines = out["lines"]
-    assert "me@example.com" in lines[1] and "Log in again" in lines[1] and "Disable" in lines[1]
-    assert "! not signed in" in lines[3] and "Log in" in lines[3] and "Remove" in lines[3]
-    assert "! login expired" in lines[4] and "Enable" in lines[4] and "Remove" in lines[4]
+    # Each row's buttons in its ⋯; a row that cannot be read keeps its fix in view.
+    assert "me@example.com" in lines[1] and lines[1].rstrip().endswith("⋯"), lines[1]
+    assert "Log in again" not in lines[1] and "Disable" not in lines[1], lines[1]
+    assert "! not signed in" in lines[3] and "Log in" in lines[3] and "Remove" not in lines[3]
+    assert "! login expired" in lines[4] and "Log in" in lines[4] and "Enable" not in lines[4]
     session_tip, week_tip, name_tip = out["tips"]
     for tip in (session_tip, week_tip):  # the fixture's resets are past by the wall clock
         assert tip.splitlines()[1] in ("resets now", "reset"), tip
@@ -4341,7 +4446,7 @@ def test_the_whole_table_fits_160_by_48_with_no_sideways_scroll(
             table = view.query_one("#accounts-table")
             header = view.query_one("#accounts-header")
             screen = _painted(app)
-            week = row(view, 1).cell("week-resets")
+            week = row(view, 1).cell("week")
             return {
                 "rows": len(view.rows()),
                 "table": table.scrollable_content_region.width,
@@ -4357,8 +4462,9 @@ def test_the_whole_table_fits_160_by_48_with_no_sideways_scroll(
     assert out["rows"] == 4
     assert max(out["widths"]) <= out["table"] == 123, out["widths"]
     assert out["max_scroll_x"] == 0 and not out["scrollbar"], out
-    for title in ("account", "session used", "week used", "5h resets", "wk resets", "plan"):
+    for title in ("account", "session used", "week used", "plan"):
         assert title in out["header"], (title, out["header"])
+    assert "resets" not in out["header"]  # each reset is under its bar (#106)
     assert "signed in as" not in out["header"]  # the email is the name now (Q1, 0.10.2)
     lines = out["lines"]
     assert "Log in again" in lines[1] and "Disable" in lines[1], lines[1]  # slot 1: no Remove
@@ -4367,8 +4473,9 @@ def test_the_whole_table_fits_160_by_48_with_no_sideways_scroll(
         assert "Remove" in lines[slot], lines[slot]
     assert "Enable" in lines[4] and "Remove" in lines[4], lines[4]  # slot 4 is disabled
     text, tip = out["week"]
-    assert text == "in 15h 30m", text  # the distance alone, whole in the 10-cell column
-    assert tip is not None and tip.startswith("in 15h 30m (") and tip.endswith(")"), tip
+    # Under its bar (#106): the distance alone, whole in the 10-cell column.
+    assert text.split("\n")[1] == "↻ 15h 30m", text
+    assert tip is not None and "\nresets in 15h 30m (" in tip and tip.endswith(")"), tip
     marked = accounts_view.MARKED_NAME_TITLE in out["header"]
     assert marked is codex, out["header"]
     if codex:
@@ -4384,7 +4491,8 @@ def test_408s_cells_and_login_read_whole_with_301s_update_row_in_the_sidebar(
     """Merged in #401 for 0.9.0: #408's 16-wide session cell (a kept reading's age) and 14-wide
     *Log in again* on #406's layout, with #301's ⬆ row in the sidebar. The row takes no width
     from the page: the sidebar is as wide with it as without, the session cell reads whole,
-    and *Log in again*, focused, is whole and in view (scrolled to at 100 columns)."""
+    and *Log in again*, focused, is whole and in view; at 100 columns the narrow table's ⋯
+    that holds it is (#106), scrolled to."""
     from aisquare.cli.ui.sidebar import UpdateRow
     from aisquare.services import updates
 
@@ -4416,9 +4524,11 @@ def test_408s_cells_and_login_read_whole_with_301s_update_row_in_the_sidebar(
             await settle(app)
             view = await open_accounts(pilot)
             await settle_until(app, lambda: "33%" in cells(view, 1)["session"])
-            table = view.query_one("#accounts-table")
+            table = view.query_one("#accounts-table", accounts_view.AccountsTable)
             session = row(view, 1).cell("session")
-            login = row(view, 1).query_one("#account-login-1", Button)
+            # The narrow table's Log in again is the first entry of the row's ⋯.
+            stem = "more" if table.narrow else "login"
+            login = row(view, 1).query_one(f"#account-{stem}-1", Button)
             login.focus()
             await pilot.pause()
             await pilot.wait_for_scheduled_animations()
@@ -4427,7 +4537,8 @@ def test_408s_cells_and_login_read_whole_with_301s_update_row_in_the_sidebar(
                 "update row": app.query_one(UpdateRow).display,
                 "sidebar": app.sidebar.outer_size.width,
                 "session": (session.region.width, session.render_line(0).text.rstrip()),
-                "login": (login_label(view, 1), line),
+                "login": (row(view, 1).menu_entries()[0][1], line),
+                "narrow": table.narrow,
                 "in view": table.scrollable_content_region.contains_region(login.region)
                 and login.region.right <= view.region.right,
             }
@@ -4439,7 +4550,9 @@ def test_408s_cells_and_login_read_whole_with_301s_update_row_in_the_sidebar(
     assert out["sidebar"] == without["sidebar"], "the ⬆ row widens nothing"
     assert out["session"] == (16, "▮▮▯▯▯ 33% · 6d"), out["session"]
     label, line = out["login"]
-    assert label == "Log in again" and "Log in again" in line and "…" not in line, line
+    assert out["narrow"] == (size[0] < 140)
+    assert label == "Log in again" and "…" not in line, line
+    assert ("⋯" if out["narrow"] else "Log in again") in line, line
     assert out["in view"]
 
 
@@ -4460,18 +4573,18 @@ def test_every_button_can_be_reached_at_any_width(
         update_state(SIDEBAR_WIDTH_KEY, sidebar)  # restored at launch, as a drag left it
     no_network["usage"] = _table_usage
 
-    async def run() -> tuple[int, int, list[str], int]:
+    async def run() -> tuple[int, int, list[str], int, bool]:
         app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=_table_frame)
         async with app.run_test(size=size) as pilot:
             await settle(app)
             view = await open_accounts(pilot)
             await settle_until(app, lambda: painted(view, 1, 2, 4))
-            table = view.query_one("#accounts-table")
+            table = view.query_one("#accounts-table", accounts_view.AccountsTable)
             unreachable: list[str] = []
             reached = 0
             for account_row in view.rows():
                 for button in account_row.query(Button):
-                    if not (button.visible and not button.disabled):
+                    if not (button.visible and on_page(button) and not button.disabled):
                         continue
                     button.focus()  # Textual scrolls the focused widget into view…
                     await pilot.pause()
@@ -4485,12 +4598,20 @@ def test_every_button_can_be_reached_at_any_width(
                             f"{button.id} at {button.region}, the table shows {seen}"
                         )
                     reached += 1
-            return app.sidebar.outer_size.width, table.max_scroll_x, unreachable, reached
+            return (
+                app.sidebar.outer_size.width,
+                table.max_scroll_x,
+                unreachable,
+                reached,
+                (table.narrow),
+            )
 
-    width, scrolls, unreachable, reached = asyncio.run(run())
+    width, scrolls, unreachable, reached, narrow = asyncio.run(run())
     if sidebar is not None:
         assert width == sidebar  # the precondition: the sidebar really was that wide
-    assert reached >= 15  # both arrows on four rows, Log in on three, Disable, Remove…
+    # Whole: both arrows on four rows, Log in on three, Disable, Remove… Narrow (#106): the
+    # arrows, each row's ⋯, and the fix of each row that cannot be read.
+    assert reached >= (12 if narrow else 15), (reached, narrow)
     assert unreachable == []  # every button, focused, is wholly in view
     if size[0] >= 140 and sidebar is None:
         assert scrolls == 0

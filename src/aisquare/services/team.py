@@ -40,6 +40,7 @@ from aisquare.core import (
     launch_seal,
     orchestrator,
     paths,
+    procs,
     workspace,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
@@ -62,6 +63,7 @@ from aisquare.core.version import PRODUCT_NAME
 from aisquare.models import (
     CLOSED_STATUSES,
     FleetAgent,
+    FleetAgentStatus,
     ProjectInfo,
     TaskStatus,
     TeamEvent,
@@ -323,6 +325,13 @@ IN_FLIGHT: frozenset[TaskStatus] = frozenset({"doing", "review"})
 STANDBY_META = "standby:"
 """``team_meta`` key prefix, then a manager's session id: its standby (:func:`standby_of`)."""
 
+STALE_MARK = "(stale)"
+"""What a board writes after a session quiet past :data:`_STALE_AFTER` and not on standby."""
+
+STANDBY_MARK = "(on standby)"
+"""What a board writes in its place after one on standby (:func:`standing_by`, RA10): quiet by
+design, waiting on its person, and present."""
+
 STANDBY_OFF_META = "standby-off:"
 """``team_meta`` key prefix, then a manager's session id: its ``team standby --off``. Until its
 next turn begins, the question its last turn ended on does not put it back in standby
@@ -330,6 +339,11 @@ next turn begins, the question its last turn ended on does not put it back in st
 
 WORK_RETURNS_KINDS: frozenset[str] = frozenset({"task_claimed", "task_reopened", "task_review"})
 """A task going back into flight after a standby began: work is back, and standby ends."""
+
+HAND_STANDBY_QUIET = timedelta(hours=24)
+"""How long a manager no fleet row holds stands by when its standby names no process of its own
+(:attr:`Standby.process`: an agent that exports no pid, Codex's, or a mark set from a shell no
+agent of its own runs): quiet past it, it reads gone (:func:`standing_by`)."""
 
 
 def is_echo(store: ContextStore, event: TeamEvent, me: TeamSession) -> bool:
@@ -467,9 +481,14 @@ class Standby:
 
     since: datetime
     why: str
+    process: procs.ProcessRef | None = None
+    """The agent process of a manager no fleet row holds, which ``team standby`` ran under
+    (:func:`_agent_process`): the standby holds only while it runs (:func:`standing_by`).
+    ``None`` for a manager a fleet row holds (its row says whether it runs), and where no pid
+    could be told."""
 
 
-def standby_of(store: ContextStore, me: TeamSession) -> Standby | None:
+def standby_of(store: ContextStore, me: TeamSession, *, tidy: bool = True) -> Standby | None:
     """``me``'s standby while it holds, else ``None``.
 
     One its manager asked for (``team standby``, ``explicit``) holds with tasks in flight,
@@ -478,35 +497,226 @@ def standby_of(store: ContextStore, me: TeamSession) -> Standby | None:
     question to its person (``asked``) holds while nothing is in flight on its board
     (:func:`work_in_flight`), and ends for good when work comes back after it began
     (:data:`WORK_RETURNS_KINDS`): a fleet at work reaches a manager that did not ask for
-    quiet. The person's next prompt ends it too."""
+    quiet. The person's next prompt ends it too.
+
+    A mark that no longer holds for good is deleted, unless ``tidy`` is false: a reader of
+    presence (:func:`standing_by`) writes nothing, the board panel's among them, which reads on
+    the event loop."""
     raw = store.get_meta(STANDBY_META + me.id)
     if not raw:
         return None
     try:
         data = json.loads(raw)
-        standby = Standby(since=datetime.fromisoformat(data["since"]), why=str(data["why"]))
+        standby = Standby(
+            since=datetime.fromisoformat(data["since"]),
+            why=str(data["why"]),
+            process=_process_in(data),
+        )
     except (ValueError, KeyError, TypeError):
-        store.delete_meta(STANDBY_META + me.id)
+        if tidy:
+            store.delete_meta(STANDBY_META + me.id)
         return None
     if standby.why == "explicit":
         return standby
     returned = store.filtered_events(me.project_id, since_iso=standby.since.isoformat(), limit=200)
     if any(e.kind in WORK_RETURNS_KINDS and e.created_at > standby.since for e in returned):
-        store.delete_meta(STANDBY_META + me.id)
+        if tidy:
+            store.delete_meta(STANDBY_META + me.id)
         return None
     if work_in_flight(store, me.project_id):
         return None
     return standby
 
 
-def begin_standby(store: ContextStore, me: TeamSession, *, why: str) -> Standby:
-    """Put ``me`` in standby from now (:func:`standby_of`)."""
-    standby = Standby(since=_now(), why=why)
-    store.set_meta(
-        STANDBY_META + me.id,
-        json.dumps({"since": standby.since.isoformat(), "why": standby.why}),
+def standing_by(
+    store: ContextStore,
+    sessions: Iterable[TeamSession],
+    *,
+    now: datetime | None = None,
+    quiet_after: timedelta = _STALE_AFTER,
+    rows: Iterable[FleetAgentStatus] | None = None,
+    ask: bool = True,
+) -> frozenset[str]:
+    """The ids of ``sessions`` quiet past ``quiet_after`` that are on standby, and so present
+    however long they stay quiet (RA10): a manager waiting on its person fires no hook, and
+    read as gone at 30 minutes to every reader of presence. The one rule they read, through
+    :func:`present`.
+
+    Standby is known by its mark (``standby:<id>``, :func:`begin_standby`: ``team standby``, or
+    watch's look at a turn that ended on a question to its person) while :func:`standby_of`
+    says it holds. A session really gone never stands by, whatever mark outlived it:
+    - one ended (``SessionEnd``, a prune, ``fleet stop``);
+    - one the fleet started whose row has ended: stopped, paused, reaped, or a death a listing
+      recorded (a crash, its window standing: ``fleet._end_dead_rows``);
+    - one whose fleet row reads gone in ``rows``, the listing the caller holds
+      (:func:`gone_in`: its pane gone, held by another tmux server, exited or paused).
+      Without ``rows`` each candidate's own live row is asked when ``ask`` holds
+      (``fleet.status_of``: one tmux call, only for a session with a mark, quiet past the
+      window, with a live row); a caller that will hold the listing itself passes
+      ``ask=False`` and takes :func:`gone_in` off at its paint, as the board panel does.
+
+    A session no fleet row ever held (started by hand) has no row to say it went, so its standby
+    is bound by the process ``team standby`` ran under (:attr:`Standby.process`), and it is
+    gone at once when that process is: killed with no ``SessionEnd``, its terminal closed. A
+    process whose pid went to another is told by when it started (``procs.inspect``: one ``ps``
+    on macOS, a ``/proc`` read on Linux), asked only when ``ask`` holds; a caller that passes
+    ``ask=False`` asks whether the pid runs (``procs.alive``), no process started. Where no
+    process could be told (Codex exports no pid), it stands by for :data:`HAND_STANDBY_QUIET`
+    of quiet, then reads gone. Gone, the captain's queue raises its coders' questions to the
+    owner again, and a prune ends it.
+
+    Only a manager stands by (``base_role``), as ``team standby`` allows only a manager: a mark
+    on any other session holds nothing.
+
+    Reads only, never writes (``tidy=False``): the board panel reads it on its event loop. One
+    query when no manager is quiet with a mark, which is nearly always."""
+    when = now or _now()
+    quiet = [
+        s
+        for s in sessions
+        if s.ended_at is None
+        and base_role(s.role) == MANAGER_ROLE
+        and when - s.last_seen_at > quiet_after
+    ]
+    if not quiet:
+        return frozenset()
+    marked = store.list_meta(STANDBY_META)
+    quiet = [s for s in quiet if STANDBY_META + s.id in marked]
+    if not quiet:
+        return frozenset()
+    in_fleet = store.fleet_labels_for_sessions([s.id for s in quiet])
+    held: list[TeamSession] = []
+    live_rows: list[FleetAgent] = []
+    for session in quiet:
+        row = store.fleet_agent_for_session(session.id) if session.id in in_fleet else None
+        if session.id in in_fleet and row is None:
+            continue  # the fleet started it, and its row has ended
+        standby = standby_of(store, session, tidy=False)
+        if standby is None:
+            continue
+        if row is None and not _hand_standby_holds(standby, session, when, ask=ask):
+            continue  # started by hand, and its process is gone or its quiet too long
+        held.append(session)
+        if row is not None:
+            live_rows.append(row)
+    if not held:
+        return frozenset()
+    if rows is None and ask and live_rows:
+        rows = _asked_rows(live_rows)
+    gone = gone_in(rows) if rows is not None else frozenset()
+    return frozenset(s.id for s in held if s.id not in gone)
+
+
+def _hand_standby_holds(
+    standby: Standby, session: TeamSession, when: datetime, *, ask: bool
+) -> bool:
+    """Whether the standby of ``session``, which no fleet row holds, still holds at ``when``:
+    while the process it names runs (:func:`_still_runs`), else for :data:`HAND_STANDBY_QUIET`
+    of quiet."""
+    if standby.process is None:
+        return when - session.last_seen_at <= HAND_STANDBY_QUIET
+    return _still_runs(standby.process, ask=ask)
+
+
+def _still_runs(process: procs.ProcessRef, *, ask: bool) -> bool:
+    """Whether ``process`` runs: its pid does, and, when ``ask`` holds, it started when
+    ``process`` did, so a pid that went to another process is not it. One that cannot be read
+    is read as gone, as ``mcp_host`` reads it: it is the manager's own, this user's."""
+    if not procs.alive(process.pid):
+        return False
+    if not ask:
+        return True
+    info = procs.inspect(process.pid)
+    return info is not None and info.started == process.started
+
+
+def _asked_rows(rows: Iterable[FleetAgent]) -> list[FleetAgentStatus]:
+    """Each live fleet row's derived state, as a listing reads it (``fleet.status_of``); one
+    tmux could not be asked about is left out, so it stands by as its store says."""
+    from aisquare.services import fleet as fleet_service  # lazy: fleet imports this module
+
+    asked: list[FleetAgentStatus] = []
+    for row in rows:
+        try:
+            asked.append(fleet_service.status_of(row))
+        except Exception:
+            _log.debug("could not ask tmux about %s's standby", row.label, exc_info=True)
+    return asked
+
+
+def gone_in(rows: Iterable[FleetAgentStatus]) -> frozenset[str]:
+    """The sessions whose fleet rows all read gone in ``rows``, a listing: each with no process
+    there (not one of ``fleet.PROCESS_STATES``: exited, lost or paused) or held by another tmux
+    server, out of reach (``FleetAgentStatus.held``, as RA4 reads it). A session one of whose
+    rows has a process (a resume that kept its id beside the row it ended) is there."""
+    from aisquare.services import fleet as fleet_service  # lazy: fleet imports this module
+
+    seen: set[str] = set()
+    there: set[str] = set()
+    for status in rows:
+        session_id = status.agent.session_id
+        if not session_id:
+            continue
+        seen.add(session_id)
+        if not status.held and status.state in fleet_service.PROCESS_STATES:
+            there.add(session_id)
+    return frozenset(seen - there)
+
+
+def present(
+    session: TeamSession,
+    now: datetime,
+    standing: Collection[str] = frozenset(),
+    *,
+    window: timedelta = _STALE_AFTER,
+) -> bool:
+    """Whether ``session`` is present on its board: not ended, and seen within ``window`` or on
+    standby (``standing``, :func:`standing_by`). What every reader of "stale" and "no manager
+    live" asks."""
+    return session.ended_at is None and (
+        now - session.last_seen_at <= window or session.id in standing
     )
+
+
+def begin_standby(store: ContextStore, me: TeamSession, *, why: str) -> Standby:
+    """Put ``me`` in standby from now (:func:`standby_of`). For a manager no fleet row holds,
+    with the agent process this runs under (:func:`_agent_process`), which bounds it
+    (:func:`standing_by`)."""
+    hand = store.fleet_agent_for_session(me.id) is None
+    standby = Standby(since=_now(), why=why, process=_agent_process(me) if hand else None)
+    mark: dict[str, object] = {"since": standby.since.isoformat(), "why": standby.why}
+    if standby.process is not None:
+        mark |= {"pid": standby.process.pid, "started": standby.process.started}
+    store.set_meta(STANDBY_META + me.id, json.dumps(mark))
     return standby
+
+
+def _agent_process(me: TeamSession) -> procs.ProcessRef | None:
+    """The process of ``me``'s agent that this command runs under, as rlx tells it: the pid
+    its adapter exports (``pid_env``, read as ``orchestrator.env_agent_pid`` reads it: Claude
+    Code's ``CLAUDE_PID``, which it writes into every process it starts, its tool shells'
+    included), with its start, and only while that pid is one of this process's own ancestors
+    (``mcp_host.claude_process``): a shell that inherited another agent's value names a
+    process this command does not run under. ``None`` for an agent that exports no pid
+    (Codex), and where none can be told."""
+    adapter = recorded_adapter(me.agent)
+    variable = adapter.capabilities.pid_env if adapter is not None else None
+    if variable is None:
+        return None
+    try:
+        return mcp_host.claude_process(names=(variable,))
+    except Exception:
+        _log.debug("could not tell the agent process of %s", me.id, exc_info=True)
+        return None
+
+
+def _process_in(mark: Mapping[str, object]) -> procs.ProcessRef | None:
+    """The process a standby mark names (:func:`begin_standby`), or ``None``: none recorded,
+    or not a pid and a start token."""
+    pid, started = mark.get("pid"), mark.get("started")
+    if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(started, str):
+        return None
+    return procs.ProcessRef(pid, started)
 
 
 def standby_on_its_question(store: ContextStore, me: TeamSession) -> Standby | None:
@@ -1804,6 +2014,23 @@ OPEN_STATUSES: frozenset[TaskStatus] = frozenset({"todo", "doing", "review", "bl
 """Every status but :data:`CLOSED_STATUSES`: the tasks a paged board reads at each tick."""
 
 
+TASK_MOVES = frozenset(
+    {
+        "task_added",
+        "task_claimed",
+        "task_review",
+        "task_done",
+        "task_blocked",
+        "task_reopened",
+        "task_released",
+        "task_dropped",
+    }
+)
+"""The kinds of a task's moves, whose text is its title, then a note (``title — note``) or why
+(``title (why)``): the lines a run of one task's moves is made of, whose later ones the Board
+draws with the task's ``#n`` in its title's place (BF4), and the reader says without it."""
+
+
 class BoardRead(NamedTuple):
     """What a painted board shows: :func:`board_data`'s four, the ``fleet switch`` of each
     limited session's chip (:func:`fleet_switches`), and each session's fleet row's label, live
@@ -1825,6 +2052,13 @@ class BoardRead(NamedTuple):
     failed: frozenset[str] = frozenset()
     """The live sessions whose failed hand-over needs the person (:func:`handover_failures`),
     read from the store, as the fleet's ● reads them, not from the lines the read holds."""
+    standing: frozenset[str] = frozenset()
+    """The sessions on standby by the store (:func:`standing_by`, ``ask=False``): a painter
+    takes off those its fleet rows read gone (:func:`gone_in`), so no tmux is asked here."""
+    heads: dict[str, tuple[int | None, str]] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
+    """The number and title, by id, of each task the read's task moves name (:data:`TASK_MOVES`)
+    that it did not read and the board does not hold (:func:`board_read`'s ``known_heads``):
+    what a Stream line says in a title's place on a run's later lines (``#12``, BF4)."""
 
 
 def board_read(
@@ -1837,6 +2071,7 @@ def board_read(
     closed: bool = True,
     sessions: Collection[str] | None = None,
     task_ids: Collection[str] = (),
+    known_heads: Collection[str] | None = None,
 ) -> BoardRead:
     """:func:`board_data` for a board that paints its sessions, with their chips' switches,
     in its one store session.
@@ -1859,6 +2094,11 @@ def board_read(
     - ``statuses`` holds the status of every task read, every task their ``needs`` name,
       every task the events read name, and ``task_ids``: what a line shows of a task it
       names, the feed's earlier lines' among them, which the board passes.
+    - ``heads``, asked for with ``known_heads`` (the tasks whose number and title the board
+      holds), holds the number and title of every other task the task moves read name
+      (:data:`TASK_MOVES`, the lines a run is made of) that the read did not hold (BF4), in one
+      read by id, inside this one store session; one no longer on the board, ``(None, "")``,
+      so the board holds it too and never asks again. Not asked for, none are read.
     """
     _require_enabled()
     with store_session() as store:
@@ -1879,6 +2119,7 @@ def board_read(
                 {task.id: str(task.status) for task in tasks},
                 _closed_counts(tasks),
                 handover_failures(store, read[1]),
+                standing_by(store, read[1], ask=False),
             )
         return _paged_board(
             store,
@@ -1890,6 +2131,7 @@ def board_read(
             closed=closed,
             sessions=sessions or (),
             task_ids=task_ids,
+            known_heads=known_heads,
         )
 
 
@@ -1912,6 +2154,7 @@ def _paged_board(
     closed: bool,
     sessions: Collection[str],
     task_ids: Collection[str],
+    known_heads: Collection[str] | None = None,
 ) -> BoardRead:
     """:func:`board_read`'s paged read: what one tick of a board shows, and no more (#44)."""
     resolved = project if project is not None else _project(store, cwd)
@@ -1931,6 +2174,14 @@ def _paged_board(
     named = {*task_ids, *(event.task_id for event in fetched if event.task_id)}
     named.update(need for task in tasks for need in task.needs)
     statuses.update(store.team_task_statuses(resolved.id, named - statuses.keys()))
+    heads: dict[str, tuple[int | None, str]] = {}
+    if known_heads is not None:
+        moved = {event.task_id for event in fetched if event.task_id and event.kind in TASK_MOVES}
+        unknown = moved - {task.id for task in tasks} - set(known_heads)
+        if unknown:
+            # One the board no longer has is said to have no number, so it is asked once.
+            heads = {task_id: (None, "") for task_id in unknown}
+            heads.update(store.team_task_heads(resolved.id, unknown))
     wanted = {*sessions, *(event.session_id for event in fetched if event.session_id)}
     wanted.update(task.claimed_by for task in tasks if task.claimed_by)
     read_sessions, labels = board_sessions(store, resolved.id, wanted)
@@ -1944,6 +2195,8 @@ def _paged_board(
         statuses,
         counts,
         handover_failures(store, read_sessions),
+        standing_by(store, read_sessions, ask=False),
+        heads,
     )
 
 
@@ -3697,9 +3950,10 @@ def hook_session_start(
             )
         # Presence is board state, not feed traffic: /clear cycles, resumes and
         # ephemeral `claude -p` children would otherwise spam join/left pairs.
+        sessions = store.team_sessions(project.id)
         board = collision + _render_board(
             project,
-            store.team_sessions(project.id),
+            sessions,
             store.team_tasks(project.id),
             _briefing_events(store, project.id, session),
             me=session,
@@ -3710,6 +3964,7 @@ def hook_session_start(
             labels=lambda: slot_labels_via(store),
             fleet=fleet,
             links=_link_marks(project.id, store),
+            standing=standing_by(store, sessions),
         )
         # The block takes only the room the session start has left: ``reserve`` is what
         # the caller puts before the board. Given a fixed share, it took a busy board's
@@ -3915,9 +4170,10 @@ def hook_prompt_heartbeat(
             assigned = _assignment(store, session.id, project.id, named=named)
             store.renew_leases(session.id, now + timedelta(minutes=orchestrator.lease_minutes()))
             _settle_owed_persona(store, session)  # this injection briefs the persona itself
+            sessions = store.team_sessions(project.id)
             return _render_board(
                 project,
-                store.team_sessions(project.id),
+                sessions,
                 store.team_tasks(project.id),
                 _briefing_events(store, project.id, session),
                 me=session,
@@ -3927,6 +4183,7 @@ def hook_prompt_heartbeat(
                 labels=lambda: slot_labels_via(store),
                 fleet=_cycle_project(store, project, cwd, session.id, named=named),
                 cwd=cwd,
+                standing=standing_by(store, sessions),
             )
         session = agent_sessions.adopt_local_session(store, session)
         # What this turn runs with, where the start said nothing of it (Codex's effort).
@@ -4045,15 +4302,17 @@ def _brief_when_a_team_forms(store: ContextStore, session: TeamSession, cwd: Pat
     project = store.get_project(session.project_id) or orchestrator.team_project(cwd)
     named = _hook_named_row(store)
     assigned = _assignment(store, session.id, session.project_id, named=named)
+    sessions = store.team_sessions(session.project_id)
     return _render_board(
         project,
-        store.team_sessions(session.project_id),
+        sessions,
         store.team_tasks(session.project_id),
         _briefing_events(store, session.project_id),
         me=session,
         assigned=assigned,
         labels=lambda: slot_labels_via(store),
         fleet=_cycle_project(store, project, cwd, session.id, named=named),
+        standing=standing_by(store, sessions),
     )
 
 
@@ -4810,7 +5069,7 @@ def _newest_line(store: ContextStore, session: TeamSession) -> TeamEvent | None:
 def handover_failed_said(label: str) -> str:
     """The one thing the person can do about :func:`handover_failed`, in the feed's words for
     its line (``watch``: 🚫 "could not be moved"): short enough that the lane draws its row
-    whole at 100 columns, its key's "selects it" too (its Move is in the agent's view)."""
+    whole at 100 columns (its Move is in the agent's view)."""
     return f"{label} couldn't be moved: open it to move it"
 
 
@@ -5167,7 +5426,12 @@ def prune_sessions(
     change; tasks, notes and events are untouched.
     ``dry_run`` reports what would go without ending anything. ``keep`` spares
     one session (id prefix); a still-warm session is spared automatically (it
-    is not past the threshold).
+    is not past the threshold), and so is one on standby (:func:`standing_by`,
+    RA10): a manager waiting on its person is quiet by design, and present. A
+    ghost whose standby mark outlived it is no standby: its session or its fleet
+    row ended, or its pane is gone, or, started by hand, the process its
+    ``team standby`` ran under ended (or, where none could be told, it has been
+    quiet a day), and it goes as any ghost does.
     """
     _require_enabled()
     _DELIVERY.set(None)
@@ -5187,8 +5451,10 @@ def prune_sessions(
         project = _project(store, cwd)
         spare = _resolve_session(store, keep, acting=False) if keep else None
         spare_id = spare.id if spare else None
-        for session in store.team_sessions(project.id):
-            if session.ended_at is not None or session.id == spare_id:
+        sessions = store.team_sessions(project.id)
+        standing = standing_by(store, sessions, now=now, quiet_after=threshold)
+        for session in sessions:
+            if session.ended_at is not None or session.id in (spare_id, *standing):
                 continue
             idle = now - session.last_seen_at
             if idle <= threshold:
@@ -5312,6 +5578,7 @@ def render_board(
             names=names,
             labels=accounts_service.slot_labels,
             links=_link_marks(project.id),
+            standing=_standing(sessions),
         )
     return _render_board(
         project,
@@ -5322,7 +5589,23 @@ def render_board(
         labels=accounts_service.slot_labels,
         links=_link_marks(project.id),
         names=names,
+        standing=_standing(sessions),
     )
+
+
+def _standing(sessions: Sequence[TeamSession]) -> frozenset[str]:
+    """:func:`standing_by` for a board read without a store session; none when the store
+    cannot be read, so a board that read its sessions still prints. No store opens while every
+    live session is fresh."""
+    now = _now()
+    if all(present(session, now) for session in sessions if session.ended_at is None):
+        return frozenset()
+    try:
+        with store_session() as store:
+            return standing_by(store, sessions, now=now)
+    except Exception:
+        _log.debug("could not read the board's standby marks", exc_info=True)
+        return frozenset()
 
 
 def read_by_an_agent() -> bool:
@@ -5391,13 +5674,16 @@ def _human_board(
     names: Mapping[str, str],
     labels: Mapping[int, str] | Callable[[], Mapping[int, str]] | None,
     links: Mapping[str, str] | None,
+    standing: Collection[str] = frozenset(),
 ) -> str:
     """``aisquare board`` for a person (B1 #14): a title, then the team, the open tasks and the
     recent updates, each a section under a plain heading, in columns — no ``<aisquare-team>``
     block, which is how an agent's board is fenced in its prompt.
 
     One row per agent: its name (``names``), its state in words, its account once several are
-    in play, its model, its persona, how long ago it was seen and its focus. A task by its
+    in play, its model, its persona, how long ago it was seen (``(stale)`` past
+    :data:`_STALE_AFTER`, ``(on standby)`` for one in ``standing``, :func:`standing_by`) and its
+    focus. A task by its
     number, its status in words, its title, who has it, what it waits on and its link mark.
     An update by its time, dated when it is not today's (``core.event_time``), then the line the
     agents' text writes for it, named (:func:`event_line`); a text of several lines keeps them,
@@ -5429,8 +5715,10 @@ def _human_board(
             if session.persona:
                 facts.append(f"persona {session.persona}")
             seen = f"{age_text(session.last_seen_at, now)} ago"
-            if now - session.last_seen_at > _STALE_AFTER:
-                seen += " (stale)"
+            if not present(session, now, standing):
+                seen += f" {STALE_MARK}"
+            elif session.id in standing:
+                seen += f" {STANDBY_MARK}"
             facts.append(seen)
             if session.focus:
                 facts.append(f"focus: {' '.join(session.focus.split())}")
@@ -5499,6 +5787,7 @@ def _render_board(
     cwd: Path | None = None,
     links: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
+    standing: Collection[str] = frozenset(),
 ) -> str:
     """The board as an agent reads it, and for ``me`` the protocol and its role's cycle, whose
     fleet commands name ``fleet`` (:func:`_cycle_project`). ``briefing`` is a session's first
@@ -5508,7 +5797,8 @@ def _render_board(
     (§3.1).
     ``persona_note`` is the one line saying why no attached persona was read. ``cwd`` is the
     session's directory, whose project's layer the persona comes from when ``fleet`` is
-    ``None``."""
+    ``None``. ``standing``: the sessions on standby (:func:`standing_by`), marked
+    ``(on standby)`` where a quiet one is ``(stale)``."""
     now = _now()
     numbers = {t.id: t.number for t in tasks if t.number is not None}
     lines = ["<aisquare-team>"]
@@ -5529,7 +5819,7 @@ def _render_board(
     if live:
         lines.append("sessions:")
         for session in live:
-            stale = now - session.last_seen_at > _STALE_AFTER
+            stale = not present(session, now, standing)
             named = names.get(session.id) if names is not None else None
             parts = [f"  - {named}" if named else f"  - {short_id(session.id)} {session.role}"]
             if me is not None and session.id == me.id:
@@ -5563,7 +5853,9 @@ def _render_board(
                 parts.append(f"— focus: {session.focus}")
             parts.append(f"— {age_text(session.last_seen_at, now)} ago")
             if stale:
-                parts.append("(stale)")
+                parts.append(STALE_MARK)
+            elif session.id in standing:
+                parts.append(STANDBY_MARK)
             lines.append(" ".join(parts))
     open_tasks = [t for t in tasks if t.status in ("todo", "doing", "review", "blocked")]
     if tasks:

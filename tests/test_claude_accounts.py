@@ -1409,7 +1409,7 @@ def test_accounts_usage_shows_each_family_week_beside_the_week() -> None:
         family_week_percent={"opus": 100.0},
         family_week_resets_at={"opus": NOW + timedelta(days=1)},
     )
-    _session, week = _usage_cells(reading, now=NOW)
+    _session, week, _month = _usage_cells(reading, now=NOW)
     assert week.startswith("20% · resets in 2d")
     assert " · opus 100% resets in 1d" in week
 
@@ -1432,7 +1432,7 @@ def test_a_family_week_whose_reset_has_passed_says_reset_not_resets_now() -> Non
             "sonnet": NOW - timedelta(hours=1),
         },
     )
-    _session, week = _usage_cells(reading, now=NOW)
+    _session, week, _month = _usage_cells(reading, now=NOW)
     assert " · sonnet reset 1h ago" in week, week
     assert "45%" not in week and "resets now" not in week
     assert " · opus 60% resets in 1d" in week, "a family week still running is as before"

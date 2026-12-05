@@ -3308,17 +3308,22 @@ def remote_board_text(kind: str, text: str) -> str:
     it on with rlx config set experimental.captain true" (tester #5639).
 
     What asq's board says of them (``watch.shown_text``): its rule, then rlx's words for them
-    (``board_words.said_in_rlx``: where in rlx to act, and a net that never shows a command).
-    The reset stays: the page tells it by the phone's clock (``RESET_SAID``). An agent's line
-    is its own, whole. The stored text and the CLI's are byte for byte what they were: this is
-    a person's alone, so it says the same whichever process asks."""
+    (``board_words.said_in_rlx``: where in rlx to act, and a net that never shows a command),
+    each of asq's places said as rlx's, on the machine (``places.on_the_machine``, PL7): the
+    phone has none of asq's pages. The reset stays: the page tells it by the phone's clock
+    (``RESET_SAID``). An agent's line is its own, whole. The stored text and the CLI's are
+    byte for byte what they were: this is a person's alone, so it says the same whichever
+    process asks."""
     from aisquare.cli.watch import STORED_TAILS
+    from aisquare.core.places import on_the_machine
     from aisquare.services import board_words
 
     if kind not in board_words.SAID_IN_RLX:
         return text
     tail = STORED_TAILS.get(kind)
-    return board_words.said_in_rlx(kind, text if tail is None else tail.sub("", text))
+    return on_the_machine(
+        board_words.said_in_rlx(kind, text if tail is None else tail.sub("", text))
+    )
 
 
 def remote_board_payload(project: str | None = None, *, glance: bool = False) -> dict[str, object]:

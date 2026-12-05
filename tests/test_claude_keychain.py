@@ -582,15 +582,13 @@ def test_the_token_never_appears_in_any_output_or_exception(
 
 
 @POSIX_ONLY
-def test_a_read_stands_for_a_few_seconds_and_a_refusal_until_someone_asks_again(
-    keychain: FakeKeychain, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_read_and_a_refusal_stand_until_someone_asks_again(keychain: FakeKeychain) -> None:
     """The tester: a locked Keychain in a desktop session puts its unlock dialog up for each
-    read, and asq read every slot each tick. A refusal is asked again only when someone asks:
-    a forced refresh or the page opened (``forget_keychain_reads``), a sign-in's check
-    (``fresh``), or a command of its own (a new process)."""
-    clock = [1000.0]
-    monkeypatch.setattr(core, "_monotonic", lambda: clock[0])
+    read, and asq read every slot each tick. A read, a refusal too, is asked again only when
+    something can have changed the item (AC4: rc read it again every ten seconds): the app's
+    focus, a forced refresh or the page opened (``forget_keychain_reads``), a sign-in's
+    check (``fresh``), or a command of its own (a new process).
+    tests/test_keychain_read_on_events.py counts them in the shell and the CLI."""
     two, three = core.create_account(), core.create_account()
     _identity(two, "two@example.com")
     _identity(three, "three@example.com")
@@ -604,22 +602,14 @@ def test_a_read_stands_for_a_few_seconds_and_a_refusal_until_someone_asks_again(
     service.describe(two)  # credentials and signed_in: one read
     service.describe(three)
     assert (asked(two), asked(three)) == (1, 1)
-    clock[0] += core.KEYCHAIN_MEMO_SECONDS - 1
-    service.describe(two)
-    service.describe(three)
-    assert (asked(two), asked(three)) == (1, 1)
-    clock[0] += 2  # past a read's few seconds
-    service.describe(two)
-    service.describe(three)
-    assert (asked(two), asked(three)) == (2, 1)
     for _ in range(100):  # a day of the sidebar's minute ticks and the page's two seconds
-        clock[0] += 900
+        service.describe(two)
         service.describe(three)
         service.cached_usage([three], now=NOW, fetch=_Usage({}))
         service.read_fleet_headroom([three], now=NOW, fetch=_Usage({}))
-    assert asked(three) == 1, "a refusal is never asked again by a tick"
+    assert (asked(two), asked(three)) == (1, 1), "nothing is asked again by a tick"
     core.credentials(two, fresh=True)  # a sign-in's check asks again
-    assert asked(two) == 3
+    assert asked(two) == 2
     core.forget_keychain_reads()  # a forced refresh, or the page opened
     service.describe(three)
     assert asked(three) == 2
@@ -846,8 +836,8 @@ def test_a_log_in_over_a_login_that_cannot_be_read_is_refused_with_why(
 def test_the_sign_in_reads_ask_the_keychain_not_a_read_of_a_moment_ago(
     keychain: FakeKeychain,
 ) -> None:
-    """Review m4: an item stored within KEYCHAIN_MEMO_SECONDS of a read that found none is
-    seen by the window's poll, by the fingerprint a Log in opens over and by the discard."""
+    """Review m4: an item stored after a read that found none, which stands, is seen by the
+    window's poll, by the fingerprint a Log in opens over and by the discard."""
     two, three, four = (core.create_account() for _ in range(3))
     for account in (two, three, four):
         _identity(account, f"slot{account.slot}@example.com")
