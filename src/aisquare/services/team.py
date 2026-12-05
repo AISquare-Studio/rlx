@@ -1194,12 +1194,18 @@ def _scoped() -> bool:
     return brokered() or _LAUNCHED.get()
 
 
+def launch_board() -> str | None:
+    """:func:`_launch_board`, with a store of its own: what rlx's MCP server binds its tools
+    to for an agent rlx launched (``mcp_server._launch_board``)."""
+    with store_session() as store:
+        return _launch_board(store)
+
+
 def _launch_board(store: ContextStore) -> str | None:
-    """The board of the agent rlx launched that runs this command: its launch's own sessions'
-    (:func:`_launch_sessions`), else its fleet row's; ``None`` when neither says, so it names
-    no task. ``None`` too for a command no launch scopes."""
-    if not _LAUNCHED.get():
-        return None
+    """The board of the agent rlx launched that this process runs for, by its launch's tokens
+    in its environment: its launch's own sessions' (:func:`_launch_sessions`), else its fleet
+    row's; ``None`` when neither says. A command it runs then names no task
+    (:func:`_own_task`)."""
     for session_id in _launch_sessions(store):
         session = store.get_session(session_id)
         if session is not None:

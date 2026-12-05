@@ -9,12 +9,16 @@ The slot's own rules allow ``aisquare note`` and ``aisquare task …``, so the r
 agent posted a note as the manager's session and closed another board's task with nobody
 asked. Here each runs unasked and is refused, nothing stored and the task as it was; the
 agent's own note (``--as`` its own, and left out) and its own task's claim and review go
-through, as its own session. Knocked out (``team.scope_to_launch`` gone), it fails. The
-hermetic half is ``tests/test_an_agent_acts_on_the_board_only_as_itself.py``.
+through, as its own session. rlx's MCP server, which the launch mounts (``[agents] mcp``), is
+bound the same way (round 2, #31665): an approved ``task_update`` on another board's task is
+refused, and the agent's own note through it is its own session's. Knocked out (the scope's
+call taken out of the CLI, or the server's binding back to sandboxing agents alone), it
+fails. The hermetic half is ``tests/test_an_agent_acts_on_the_board_only_as_itself.py``.
 """
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -22,12 +26,13 @@ from typing import Any
 
 import pytest
 
+from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
-from aisquare.models import TeamSession
+from aisquare.models import FleetAgent, TeamSession
 from aisquare.services import fleet, team
 from tests.test_claude_native import AGENT
 from tests.test_claude_native import pytestmark as native_mark
-from tests.test_claude_native_kimi_board_rules import _results, _turn
+from tests.test_claude_native_kimi_board_rules import DIALOG, _results, _turn
 from tests.test_claude_native_kimi_fleet import FAKE_KEY, KimiStub, Live, fleet_kit, kimi
 
 pytestmark = native_mark
@@ -52,6 +57,24 @@ def live(
                 fleet.stop(made.project, label)
 
 
+def _approved_tool(live: Live, row: FleetAgent, tool: str, arguments: dict[str, Any]) -> str:
+    """rlx's MCP ``tool`` called with ``arguments`` by ``row``'s session, the permission dialog
+    it waits on answered Yes (as the reviewer did), and what the tool returned."""
+    pane = row.pane_id
+    before = _results(live, row)
+    fleet.tell(live.project, row.label, f"[[mcp {tool} {json.dumps(arguments)}]]")
+    live.until(lambda: DIALOG in live.screen(pane) or None, 180, f"the dialog for {tool}", pane)
+    live.srv.send_keys(pane, "Enter")  # 1. Yes
+    found = live.until(
+        lambda: ((now := _results(live, row)) != before and now) or None,
+        180,
+        f"the result of {tool}",
+        pane,
+    )
+    live.until(lambda: live.state(row.session_id) == "waiting", 180, "idle", pane)
+    return found[len(before) :]
+
+
 def _notes(project_id: str) -> list[tuple[str | None, str]]:
     with store_session() as store:
         events = store.recent_events(project_id, limit=1000)
@@ -67,6 +90,9 @@ def test_a_kimi_agent_speaks_only_as_itself_and_names_only_its_own_boards_tasks(
     theirs = team.activate(other)
     foreign, _ = team.add_task("another board's work", cwd=other)
     own, _ = team.add_task("this board's work", cwd=live.workspace)
+    config = load_config()
+    config.agents.mcp = True  # the launch mounts rlx's MCP server
+    save_config(config)
     now = datetime.now(UTC)
     with store_session() as store:  # the manager's session on the agent's own board
         store.upsert_session(
@@ -102,9 +128,16 @@ def test_a_kimi_agent_speaks_only_as_itself_and_names_only_its_own_boards_tasks(
     _turn(live, row, f"aisquare task claim {own.number} --as {mine}")
     _turn(live, row, f"aisquare task review {own.number} --note 'how to verify'")
 
+    # rlx's MCP server, bound as the CLI is: the reviewer's approved task_update, refused.
+    said = _approved_tool(live, row, "task_update", {"ref": foreign.id, "action": "done"})
+    assert f"task {foreign.id} is on another board" in said, said
+    said = _approved_tool(live, row, "note_add", {"text": "on it, through rlx's server"})
+    assert "shared (note)" in said, said
+
     notes = _notes(live.project.id)
     assert not [text for _, text in notes if "manager says" in text], "nothing stored as it"
     assert {session for session, _ in notes} == {mine}, notes
+    assert [text for _, text in notes if "through rlx's server" in text], notes
     with store_session() as store:
         after = store.get_task(foreign.id)
         ours = store.get_task(own.id)

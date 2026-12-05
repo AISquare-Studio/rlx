@@ -170,3 +170,82 @@ def test_the_scope_ends_with_its_command(boards: tuple[str, TeamTask, TeamTask])
     assert _error(_run("note", "x", "--as", THEIRS)) == "not_your_session"
     assert not team._LAUNCHED.get()
     assert team.claim_task(own.id, session_ref=THEIRS).claimed_by == THEIRS
+
+
+# --- round 2 (the #113 reopen, #31665): rlx's MCP server, and the cases a knock-out survived --
+
+
+def test_rlxs_mcp_server_for_an_agents_launch_names_only_its_own_boards_tasks(
+    boards: tuple[str, TeamTask, TeamTask], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: the server bound a board only for an agent that sandboxes its tools, and an approved
+    ``task_update`` on another board's task closed it. Bound for every agent rlx launched, its
+    own board's task goes through, as its launch's own session (no tool takes another); a
+    person's client, with no launch, reaches any as ever."""
+    pytest.importorskip("mcp", reason="the [serve] extra is not installed")
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from aisquare.services import mcp_server
+
+    _, own, foreign = boards
+    for action in ("done", "review", "release", "drop"):
+        with pytest.raises(ToolError, match=rf"^error: task {foreign.id} is on another board"):
+            mcp_server.task_update(foreign.id, action)
+    assert (_task(foreign.id).status, _task(foreign.id).claimed_by) == ("todo", None)
+    mcp_server.task_update(str(own.number), "review", note="how to verify")
+    assert _task(own.id).status == "review"
+    mcp_server.note_add("on it")  # its tools take no session: each acts as its launch's own
+    with store_session() as store:
+        written = store.recent_events(own.project_id, limit=10)
+    assert {e.session_id for e in written if e.kind not in ("activate", "task_added")} == {MINE}
+
+    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
+    monkeypatch.delenv("AISQUARE_AGENT_TREE", raising=False)
+    mcp_server.task_update(foreign.id, "done")
+    assert _task(foreign.id).status == "done"
+
+
+def test_team_and_brief_commands_of_an_agent_act_only_as_itself(
+    boards: tuple[str, TeamTask, TeamTask],
+) -> None:
+    """F2: ``team`` and ``brief`` are scoped too (``cli.app.LAUNCH_SCOPED_COMMANDS``)."""
+    board, _, _ = boards
+    before = _events(board)
+    assert _error(_run("team", "focus", "the release", "--as", THEIRS)) == "not_your_session"
+    refused = _run("brief", "create", "a brief", "--requirement", "it works", "--as", THEIRS)
+    assert refused.exit_code != 0 and "not this agent's own session" in _said(
+        "brief", "create", "a brief", "--requirement", "it works", "--as", THEIRS
+    )
+    assert _events(board) == before, "nothing stored"
+    assert _error(_run("team", "focus", "the release", "--as", MINE)) is None
+
+
+def test_an_agent_whose_board_is_not_known_yet_names_no_task(
+    boards: tuple[str, TeamTask, TeamTask],
+) -> None:
+    """F2: no session of its launch on a board and no fleet row: it names no task, its own
+    board's included, and says why."""
+    _, own, _ = boards
+    with store_session() as store:
+        store.delete_meta("launch-session:11111111-2222-3333-4444-555555555555")
+    verb = ("task", "done", own.id)
+    assert _error(_run(*verb)) == "out_of_scope"
+    assert f"task {own.id}: this agent's own board is not known yet" in _said(*verb)
+    assert _task(own.id).status == "todo"
+
+
+def test_a_launch_told_by_its_tree_alone_is_scoped(
+    boards: tuple[str, TeamTask, TeamTask],
+    monkeypatch: pytest.MonkeyPatch,
+    work: Path,  # noqa: F811
+) -> None:
+    """F2: an environment that kept the launch's tree but lost its launch id is an agent's still
+    (``store_broker.agent_tree``): it acts as no session, and names no task."""
+    _, own, foreign = boards
+    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
+    monkeypatch.setenv("AISQUARE_AGENT_TREE", str(work.resolve()))
+    assert _error(_run("note", "as them", "--as", THEIRS)) == "not_your_session"
+    assert _error(_run("note", "as me", "--as", MINE)) == "not_your_session", "no launch: none"
+    for task in (own, foreign):
+        assert _error(_run("task", "done", task.id)) == "out_of_scope"
+    assert _task(own.id).status == _task(foreign.id).status == "todo"

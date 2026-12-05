@@ -32,7 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file by name, and its refusal says to give the text with `--detail`. Such an agent also acts
   on the board only as itself: its `note`, `task`, `team` and `brief` commands take `--as`
   only for its own session (left out, it is its own), and name only its own board's tasks;
-  anything else is refused with nothing written. A manager keeps its powers over its own
+  anything else is refused with nothing written. rlx's MCP server, when its launch mounts it
+  (`[agents] mcp`), is bound the same way: its tools act as the agent's own session and name
+  only its own board's tasks, an approved one too. A manager keeps its powers over its own
   board, and a person at a shell of their own is unchanged. Remote Control, explainability tracing and Claude Code's auto mode stand
   aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
   agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
