@@ -661,6 +661,35 @@ def test_the_manager_is_told_only_of_its_own_project_s_held_folders_and_given_no
 
 
 @asks_here
+def test_the_ask_names_its_project_s_three_largest_held_folders_and_counts_the_rest(
+    disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
+) -> None:
+    """T2 (review of #867, MINOR 1): past three, the asked project's held folders are counted,
+    not named, largest first: five held, three named, "and 2 more". The file names all five."""
+    for number, size in enumerate((8, 7, 6, 5, 4), start=1):
+        disk.add(f"coder-{number}", size * GB)
+        _row(f"coder-{number}", "coder", disk.trees / f"coder-{number}")
+    _seat_manager(project)
+
+    done = tidy.periodic_pass(T0)
+
+    assert done is not None and done.asked == fleet_service.MANAGER_LABEL
+    assert done.held == 30 * GB
+    [ask] = _asks()
+    assert ask.text == (
+        "rlx's folders are over their 25.0 GB limit: 30.0 GB after tidy freed what it may by "
+        "itself. Of that, the work of this project (proj) holds 30.0 GB, which rlx frees none "
+        "of by itself: coder-1's worktree, 8.0 GB (coder-1 is live); coder-2's worktree, 7.0 GB "
+        "(coder-2 is live); coder-3's worktree, 6.0 GB (coder-3 is live); and 2 more. Every "
+        f"held folder, with its path, size and why: {paths.shown(tidy.held_path())}"
+    ), ask.text
+    assert "coder-4" not in ask.text and "coder-5" not in ask.text, "counted, not named"
+    listed = tidy.held_path().read_text()
+    for number in range(1, 6):
+        assert paths.shown(disk.trees / f"coder-{number}") in listed, number
+
+
+@asks_here
 def test_no_event_written_is_of_a_kind_that_reaches_the_person(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
