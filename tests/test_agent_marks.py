@@ -126,6 +126,7 @@ def test_an_agent_with_no_mark_keeps_its_letters_and_every_mark_pads_to_the_wide
     assert {agent: (mark.plain, str(mark.style)) for agent, mark in marks.items()} == {
         "claude-code": ("✻     ", "#DF8B70"),
         "codex": (">_    ", "#6BA1F8"),
+        "kimi": ("⬢     ", "#4ADE80"),
         "fake-agent": ("Fa    ", "dim"),
         "codexy-agent": ("Codexy", "dim"),
     }
@@ -137,8 +138,12 @@ def test_the_agents_marks_take_two_cells_each() -> None:
     them start in one column and keep the 9 cells the letters left them."""
     marks = accounts_view.agent_marks()
     assert [cell_len(_mark(adapter).glyph) for adapter in MARKED] == [1, 2, 1]
-    # The Accounts page's: Kimi Code has no slots of its own yet (KB2).
-    assert {agent: mark.cell_len for agent, mark in marks.items()} == {"claude-code": 2, "codex": 2}
+    # The Accounts page's: every agent with slots of its own (Kimi Code's since KB2, #111).
+    assert {agent: mark.cell_len for agent, mark in marks.items()} == {
+        "claude-code": 2,
+        "codex": 2,
+        "kimi": 2,
+    }
 
 
 def test_an_account_of_an_agent_no_adapter_has_is_marked_by_its_ids_start() -> None:

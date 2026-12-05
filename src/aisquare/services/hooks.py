@@ -559,9 +559,15 @@ def turn_failed(
     if session_id is None:
         return
     if notice is None and (error or "").strip() == "rate_limit":
-        # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
-        # plan and the board alike.
-        notice = _provider_notice(session_id, message)
+        # A Kimi quota names no time: the slot's reading on record does, once, for the plan
+        # and the board alike. Words that name no window are read off the session's own
+        # transcript, its newest turn's error (Kimi Code's wire.jsonl); a wire that names none
+        # either leaves the window the slot's usage shows spent, or a short mark.
+        notice = (
+            _provider_notice(session_id, message)
+            or _transcript_notice(agent, transcript_path)
+            or _unnamed_notice(session_id, agent)
+        )
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -610,7 +616,19 @@ def _provider_notice(
 
     if claude_kimi.limit_window(message) is None:
         return None
+    slot, whose = _limited_slot(session_id)
+    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
+    return claude_accounts_service.provider_limit_notice(
+        slot, message, now=datetime.now(tz=UTC), agent=whose
+    )
+
+
+def _limited_slot(session_id: str) -> tuple[int | None, str | None]:
+    """The slot the session runs on and whose it is, as :func:`_plan_hand_over` marks it: the
+    fleet row's agent, else the session's (another agent may hold the same number). Best
+    effort: ``(None, None)`` when the store cannot be read."""
     slot: int | None = None
+    whose: str | None = None
     with contextlib.suppress(sqlite3.Error), store_session() as store:
         session = store.get_session(session_id)
         if session is not None:
@@ -618,8 +636,44 @@ def _provider_notice(
             slot = claude_accounts_service.leaving_slot(
                 agent.account_slot if agent is not None else None, session.account
             )
-    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
-    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
+            whose = (agent.agent if agent is not None else None) or session.agent
+    return slot, whose
+
+
+def _unnamed_notice(session_id: str, agent: str | None) -> claude_accounts_core.LimitNotice | None:
+    """A ``rate_limit`` neither its words nor its transcript put a window to, on an agent whose
+    limits come from its errors (``AgentAccounts.limits_from_errors``: Kimi Code's): the
+    window the slot's usage shows spent, else a short mark
+    (``claude_accounts.unnamed_limit_notice``), so the slot is marked all the same. ``None``
+    for every other agent, without a store read (Claude Code's message names its reset)."""
+    try:
+        if not agent or not claude_accounts_core.kind(agent).limits_from_errors:
+            return None
+    except ValueError:
+        return None
+    slot, whose = _limited_slot(session_id)
+    try:
+        return claude_accounts_service.unnamed_limit_notice(
+            slot, agent=whose or agent, now=datetime.now(tz=UTC)
+        )
+    except Exception:  # a hook never fails on a mark it could not make
+        return None
+
+
+def _transcript_notice(
+    agent: str | None, transcript_path: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """The usage limit ``agent``'s reader finds at the end of the session's transcript
+    (``AgentAccounts.limit_from_transcript``): Kimi Code's, a ``turn.ended`` its quota failed;
+    ``None`` for every agent that reports its limit in the hook itself (Claude Code's always
+    reads none) and for an agent with no slots or no transcript. Best effort: a transcript that
+    cannot be read is no limit."""
+    if not agent or not transcript_path:
+        return None
+    try:
+        return claude_accounts_core.kind(agent).limit_from_transcript(Path(transcript_path))
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)

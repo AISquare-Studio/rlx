@@ -110,6 +110,7 @@ if TYPE_CHECKING:
         AgentAccounts,
         SharedMemory,
         SharePart,
+        SlotProfile,
         UsageFetch,
     )
 
@@ -176,6 +177,44 @@ def account_agents() -> tuple[str, ...]:
     from aisquare.core.agent_adapters import adapters
 
     return tuple(adapter.id for adapter in adapters() if adapter.accounts is not None)
+
+
+def offered_agents() -> tuple[str, ...]:
+    """:func:`account_agents` as rlx offers them to a person or a hand-over: each, but an opt-in
+    agent's (``AgentAccounts.opt_in``: Kimi Code's, in beta) only where it is installed or has
+    a slot here (decision 103). ``aisquare accounts`` lists the installs of these and names
+    their ``--agent``, and the SSH refusal names these, so a machine with no such agent reads
+    as it did before it had accounts."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    return tuple(
+        agent
+        for agent in account_agents()
+        if not kind(agent).opt_in
+        or has_accounts(agent)
+        or shutil.which(get_adapter(agent).binary) is not None
+    )
+
+
+def has_accounts(agent: str) -> bool:
+    """Whether ``agent`` has an account here: a slot rlx made, or its plain home once rlx took
+    it on (:func:`plain_home_counts`)."""
+    return bool(managed_accounts(agent)) or plain_home_counts(
+        default_account(agent=agent), managed=False
+    )
+
+
+def account_agents_named(word: str = "or") -> str:
+    """Every agent with account slots by its name, the last after ``word``: ``Claude Code,
+    Codex or Kimi Code``. What a help that says whose accounts an option takes names."""
+    labels = [agent_label(agent) for agent in account_agents()]
+    return f"{', '.join(labels[:-1])} {word} {labels[-1]}" if len(labels) > 1 else labels[0]
+
+
+def account_homes_named() -> str:
+    """The variable each agent with account slots reads its home from: ``CLAUDE_CONFIG_DIR,
+    CODEX_HOME``."""
+    return ", ".join(kind(agent).home_env for agent in account_agents())
 
 
 def agent_label(agent: str) -> str:
@@ -636,13 +675,16 @@ def next_free_slot() -> int:
     return slot
 
 
-def create_account(agent: str = AGENT) -> ClaudeAccount:
-    """Make the next slot's directories (0700) and its marker; nothing is signed in yet."""
+def create_account(agent: str = AGENT, *, region: str | None = None) -> ClaudeAccount:
+    """Make the next slot's directories (0700) and its marker; nothing is signed in yet. Its
+    agent readies the home first (``AgentAccounts.prepare_slot``: Kimi Code's names the
+    ``region``, one of its ``regions``, its sign-in goes to)."""
     account = _managed(next_free_slot(), agent)
     paths.ensure_home()
     account.config_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     if account.tmp_dir is not None:
         account.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kind(agent).prepare_slot(account.config_dir, region)
     marker: dict[str, Any] = {
         "slot": account.slot,
         "created_at": _now().isoformat(),
@@ -935,13 +977,28 @@ class LoginUnreadable(Exception):
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
-    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
-    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
-    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
-    a role binding and a default take any slot."""
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over, one crossing
+    agents) may take ``account``: every slot that needs no opt-in (:func:`needs_opt_in`), and
+    one that does once the owner opted it in (``accounts enable``:
+    ``agent_adapters.claude_kimi.auto_selectable``). A flag, a role binding and a default take
+    any slot."""
     from aisquare.core.agent_adapters import claude_kimi
 
     return claude_kimi.auto_selectable(account)
+
+
+def needs_opt_in(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick takes ``account`` only once the owner opted it in: a
+    Kimi-backed Claude Code slot (decision 9) and every slot of an agent whose accounts slot
+    says so (``AgentAccounts.opt_in``: Kimi Code CLI's, decision 100). An account of an agent
+    with no slots (a later release's) needs none: no pick lists it."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    try:
+        held = kind(account.agent).opt_in
+    except ValueError:
+        held = False
+    return held or claude_provider.is_kimi(account)
 
 
 def provider_fingerprint(account: ClaudeAccount) -> str | None:
@@ -1765,6 +1822,40 @@ def kimi_limit_notice(
     return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
 
 
+UNNAMED_LIMIT_WAIT = timedelta(minutes=30)
+"""How long a Kimi quota error whose words name no window keeps its slot out of picks when the
+slot's reading shows no window spent, or none could be read (:func:`unnamed_limit_notice`): a
+short mark of the session window, the shortest one, so a guess costs little and the next
+automatic pick does not take the slot straight back (decision 32: every Kimi limit marks)."""
+
+
+def unnamed_limit_notice(
+    reading: ClaudeUsage | None, *, now: datetime | None = None
+) -> LimitNotice:
+    """A Kimi quota error whose words name no window (``APIProviderQuotaExhaustedError`` in
+    words outside Kimi's three, another language's): the window ``reading`` shows spent, 100 %
+    used and resetting ahead of ``now``, with that reset (the latest of several, which binds),
+    else :data:`UNNAMED_LIMIT_WAIT` of the session window."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    moment = now or _now()
+    spent: list[tuple[datetime, str]] = []
+    for name, shown in claude_kimi.READING_WINDOWS.items():
+        found = reading.window(shown) if reading is not None and reading.available else None
+        if (
+            found is not None
+            and found.used_percent is not None
+            and found.used_percent >= 100
+            and found.resets_at is not None
+            and found.resets_at > moment
+        ):
+            spent.append((found.resets_at, name))
+    if spent:
+        until, name = max(spent)
+        return LimitNotice(name, until)
+    return LimitNotice(claude_kimi.SESSION, moment + UNNAMED_LIMIT_WAIT)
+
+
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
     clock = _RESET_TIME.match(when.strip())
     if clock is None:
@@ -2459,6 +2550,14 @@ class ClaudeCodeAccounts:
         return ()  # one sign-in, its TUI's: `accounts add --browser` is refused for it
 
     browser_sign_in_hint = ""
+
+    opt_in = False  # every slot of it is an automatic pick's from the start
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+    profile: SlotProfile | None = None  # its `.claude.json` names its person
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
 
     def refresh_args(self) -> tuple[str, ...]:
         return TOKEN_REFRESH_ARGS

@@ -6,7 +6,7 @@ Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is 
 *Experimental* (App settings again, its *Agent settings* scrolled to *Experimental*, its last
 section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46), *Accounts*
 (the AISquare sign-in
-and the Claude Code and Codex accounts, ``views.accounts``), *Personas* (yours and the
+and every agent's accounts, ``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
 stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Agent
 resources* (what each live agent consumes, ``views.resources``), *tmux* (every window on rlx's
@@ -61,6 +61,7 @@ from aisquare.cli.ui.views.fleet_bulk import (
     report_toast,
 )
 from aisquare.core import experimental
+from aisquare.core.claude_accounts import account_agents_named
 from aisquare.services import fleet as fleet_service
 
 LINKS: tuple[tuple[str, str, str], ...] = (
@@ -75,7 +76,11 @@ LINKS: tuple[tuple[str, str, str], ...] = (
         "Experimental",
         "the captain and Remote, each off until you turn it on (App settings, last)",
     ),
-    ("accounts", "Accounts", "the AISquare sign-in and the Claude Code and Codex accounts"),
+    (
+        "accounts",
+        "Accounts",
+        f"the AISquare sign-in and the {account_agents_named('and')} accounts",
+    ),
     ("personas", "Personas", "who an agent can be: browse, edit and import personas"),
     (
         "usage-stats",

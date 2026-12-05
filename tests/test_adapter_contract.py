@@ -1094,7 +1094,8 @@ def test_an_accounts_slot_shares_a_folders_trust_between_its_accounts(
     assert trust.grant(one, scope.key) == [scope.key]
     assert trust.grant(one, scope.key) == [], "a key already trusted is left out"
     assert trusted_by(trust.read(one), scope) == scope.key
-    assert (one.config_dir / trust.file_name).is_file(), "file_name names the file in the home"
+    # The file that holds them, or the folder (Kimi Code's workspace-trust/, a record a root).
+    assert (one.config_dir / trust.file_name).exists(), "file_name names it in the home"
     login = (accounts_core.identity(two), slot.login_fingerprint(two))
 
     notes = accounts_service.share_for_launch(repo / "src", account=two)

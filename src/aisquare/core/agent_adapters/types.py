@@ -2649,6 +2649,49 @@ class AgentAccounts(Protocol):
     Codex's names where device-code sign-in is turned on. ``""`` for an agent with no browser
     sign-in to choose."""
 
+    opt_in: bool
+    """Whether an automatic pick (headroom, the order's rank 1, a hand-over, one crossing onto
+    it from another agent) takes an account of it only once the owner opted it in: ``accounts
+    enable``, or naming it the machine's default (``core.claude_accounts.needs_opt_in``,
+    whose marker field is a Kimi-backed slot's, ``claude_kimi.AUTO_FIELD``). A flag and a
+    role binding run it all the same. Kimi Code's (decision 100, as a Kimi-backed Claude
+    Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
+    for Claude Code's and Codex's.
+
+    Nor does rlx offer such an agent where it is not here (decision 103): until it is
+    installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
+    names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
+    it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
+    names it never. A machine without it reads as it did before it had accounts."""
+
+    limits_from_errors: bool
+    """Whether an account of it whose usage cannot be read now still has room in a pick while
+    no limit mark is in force on it (``services.claude_accounts.headroom_decision``), as a
+    Kimi-backed Claude Code slot has: its limits come from the errors its sessions hit (each
+    quota its ``StopFailure`` names marks the account), and a reading is a figure on top.
+    Kimi Code's: it renews its access token in its own sessions alone, so a slot idle past
+    the token's life reads ``token_expired`` until one starts there. False for Claude Code's
+    and Codex's, whose readings are their limits."""
+
+    regions: tuple[str, ...]
+    """The regions its sign-in can be pointed at, in rlx's names (``global``, ``china``) as
+    ``accounts add --region`` takes them, the first the one a new slot gets unless told
+    (:meth:`prepare_slot`): Kimi Code's, whose ``kimi login`` signs in to one of two. ``()``
+    for an agent whose one sign-in serves everywhere (Claude Code's, Codex's): ``--region``
+    is refused for it."""
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        """Ready a new slot's ``home`` before its first sign-in runs (``core.claude_accounts.
+        create_account``): Kimi Code's names the region its ``kimi login`` signs in to,
+        ``region`` (one of :attr:`regions`) or the first of them. Nothing for an agent with no
+        :attr:`regions`. ``OSError`` when the home cannot be written."""
+        ...
+
+    profile: SlotProfile | None
+    """What rlx itself keeps in a slot to say who is signed in there, when the agent's own
+    login names nobody: Kimi Code's ``/me`` answer (decision 104). ``None`` for an agent whose
+    login file names its person (Claude Code's ``.claude.json``, Codex's ``auth.json``)."""
+
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
         ...
@@ -2745,7 +2788,8 @@ class FolderTrust(Protocol):
     (``services.claude_accounts.share_for_launch``), so an agent on an account that was
     never asked does not stop at the question a yes on another account answered.
 
-    ``file_name`` names the file that holds them in a note. A scope's ``folder`` is the
+    ``file_name`` names the file that holds them in a note, or the folder (Kimi Code's
+    ``workspace-trust/``, one record a trusted root). A scope's ``folder`` is the
     folder resolved and its ``key`` what a yes there records, the canonical repository
     root in a git checkout, else the folder (``core.claude_sharing.trust_scope``, which
     both Claude Code and Codex 0.162.1 record by): :meth:`scope` reads it in the agent's
@@ -2770,6 +2814,27 @@ class FolderTrust(Protocol):
         """Record a yes for each of ``keys`` in the account's file; those written. A key
         already trusted is left out, and nothing else in the file changes. Raises
         ``core.claude_sharing.SharingError``, the file left as it was."""
+        ...
+
+
+class SlotProfile(Protocol):
+    """Who a slot is signed in as, kept by rlx in the slot (:attr:`AgentAccounts.profile`):
+    the name a person reads there (an email, else a nickname) and the plan tier, for display
+    alone (decision 104). Never an id, never a token; and what it names never reaches the
+    store, a log, the board or metrics: a usage wait is keyed by a digest of it
+    (``services.claude_accounts._login_key``), a removed slot's role bindings are not
+    retargeted to it, and the slot's removal deletes :attr:`files` rather than keep them in
+    the retired folder."""
+
+    files: tuple[str, ...]
+    """The files it is kept in, by their names in the slot's home."""
+
+    def refresh(self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch) -> None:
+        """Ask the agent's service who ``account``'s login is, when the profile is missing, old
+        or another login's, and keep the answer: what a sign-in that landed runs
+        (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
+        once. Best effort: a refusal, the network or a file that cannot be written leave the
+        profile as it was."""
         ...
 
 

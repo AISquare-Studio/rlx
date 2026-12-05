@@ -1072,6 +1072,13 @@ class _ClaudeLogin:
     same way (:meth:`AccountsView._login_polled`)."""
 
 
+def _complete_landed(account: ClaudeAccount) -> ClaudeAccountStatus:
+    """A sign-in that landed, completed off the UI thread: who it is asked first where the
+    agent's login names nobody (``refresh_profile``: Kimi Code's ``/me``), then wired."""
+    accounts_service.refresh_profile(account)
+    return accounts_service.complete_sign_in(account)
+
+
 def _poll_sign_in(login: _ClaudeLogin) -> tuple[_ClaudeLogin, ClaudeIdentity | Exception | None]:
     """Whether ``login``'s sign-in landed, off the UI thread: the window it was asked for,
     with the identity, ``None`` for not yet, or what the read raised. Caught here, so that a
@@ -2411,9 +2418,9 @@ class AccountsView(SavesAsYouGo, Vertical):
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             if not disabling:
-                from aisquare.core.agent_adapters import claude_kimi, claude_provider
+                from aisquare.core.agent_adapters import claude_kimi
 
-                if claude_provider.is_kimi(row.status.account):
+                if core.needs_opt_in(row.status.account):
                     outcome += f" — {claude_kimi.ENABLED_NOTE}"  # as `accounts enable` says
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
@@ -2816,7 +2823,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 f"✓ {self._name_of(account)} signed in as {email} — wiring its hooks…", "ok"
             )
         self.run_worker(
-            lambda: accounts_service.complete_sign_in(account),
+            lambda: _complete_landed(account),
             name=COMPLETE_WORKER,
             group=COMPLETE_WORKER,
             thread=True,

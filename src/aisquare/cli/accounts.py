@@ -55,6 +55,7 @@ from aisquare.models import (
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
+    ClaudeIdentity,
     ClaudeUsage,
     ProjectInfo,
 )
@@ -92,25 +93,33 @@ ProjectOpt = Annotated[
 def whose_account_help() -> str:
     """``--agent``'s help: the default agent, then every other agent with account slots, by
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
-    claude-code (the default) or codex.``"""
+    claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
+    Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
+    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at
+    (decision 103). ``--agent`` takes it all the same."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
         for each in adapters()
-        if each.accounts is not None and each is not first
+        if each.accounts is not None and each is not first and not each.accounts.opt_in
     ]
     return f"Whose account: {' or '.join(named)}."
 
 
-def _other_agents_choice() -> str:
+def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
-    a beta one's with its mark (``types.stage_mark``); ``""`` with none."""
+    a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
+    (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
+    installed or has a slot (``core.offered_agents``, decision 103)."""
     first = default_adapter()
+    offered = overview.installs if overview is not None else {}
     others = [
         f"{each.id}{stage_mark(each)}"
         for each in adapters()
-        if each.accounts is not None and each is not first
+        if each.accounts is not None
+        and each is not first
+        and (not each.accounts.opt_in or each.id in offered)
     ]
     return f" [--agent {' | '.join(others)}]" if others else ""
 
@@ -217,6 +226,15 @@ def _resolve(ref: str) -> ClaudeAccount:
         fail(str(exc), error="ambiguous_account", ref=ref, detail=str(exc))
     except accounts_service.NoSuchAccount as exc:
         fail(str(exc), error="unknown_account", ref=ref)
+
+
+def _signed_in_as(described: ClaudeAccountStatus, landed: ClaudeIdentity) -> str:
+    """Who an added slot signed in as: who the login landed as, or for an agent whose login
+    names nobody, who its profile, asked as the sign-in completed, says (Kimi Code's ``/me``,
+    ``AgentAccounts.profile``)."""
+    if core.kind(described.account.agent).profile is not None and described.identity is not None:
+        return described.identity.email
+    return landed.email
 
 
 def _fail_not_installed(exc: Exception, agent: str = core.AGENT) -> NoReturn:
@@ -464,7 +482,7 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             )
     console.print(
         Text(
-            f"add one: {prog.word()} accounts add{_other_agents_choice()} · open one: "
+            f"add one: {prog.word()} accounts add{_other_agents_choice(overview)} · open one: "
             f"{prog.word()} "
             "accounts run <slot> · the Accounts page in rlx does both",
             style="dim",
@@ -1141,7 +1159,7 @@ def default(
             f"✓ machine default: {_who(chosen)} — moved to rank 1 of the priority order",
             markup=False,
         )
-        if claude_provider.is_kimi(chosen):
+        if core.needs_opt_in(chosen):
             # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
             stdout_console().print(
                 f"  · it runs on {claude_provider.LABEL}: as the default it is in automatic "
@@ -1289,7 +1307,7 @@ def _toggle(ref: str, *, disabled: bool) -> None:
         )
     else:
         said = f"✓ {_who(account)} is enabled"
-        if claude_provider.is_kimi(account):
+        if core.needs_opt_in(account):
             said += f" — {claude_kimi.ENABLED_NOTE}"  # the enable is the slot's opt-in too
         stdout_console().print(said, markup=False)
 
@@ -1326,7 +1344,6 @@ def add(
     """
     kimi_only = {
         "--key-file": key_file is not None,
-        "--region": region is not None,
         "--model": model is not None,
         "--slot": slot is not None,
         "--new": new,
@@ -1335,10 +1352,22 @@ def add(
         _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
         return
     stray = [flag for flag, given in kimi_only.items() if given]
-    if stray:
-        fail(f"{', '.join(stray)} go with --kimi only", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
+    if region is not None and not slots.regions:
+        stray.append("--region")
+    if stray:
+        regional = [f"--agent {a}" for a in core.account_agents() if core.kind(a).regions]
+        also = ""
+        if "--region" in stray and regional:
+            also = f" (--region also with {' or '.join(regional)})"
+        fail(f"{', '.join(stray)} go with --kimi only{also}", error="usage")
+    if region is not None and region not in slots.regions:
+        fail(
+            f"--region is {' or '.join(slots.regions)} for {core.agent_label(whose)}",
+            error="usage",
+            ref=whose,
+        )
     if browser and not slots.browser_sign_in_args():
         choosing = [a for a in core.account_agents() if core.kind(a).browser_sign_in_args()]
         fail(
@@ -1362,7 +1391,7 @@ def add(
             detail=reason,
         )
     try:
-        account = accounts_service.begin_sign_in(None, agent=whose)
+        account = accounts_service.begin_sign_in(None, agent=whose, region=region)
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc, whose)
     console = stderr_console()
@@ -1403,11 +1432,11 @@ def add(
             browser_add = f"{prog.word()} accounts add --agent {whose} --browser"
             said += f". {slots.browser_sign_in_hint}: {browser_add}"
         fail(said, error="not_signed_in")
+    accounts_service.refresh_profile(account)  # who it is, where the login names nobody
     described = accounts_service.complete_sign_in(account)
     name = core.kind(whose).noun
-    console.print(
-        Text.assemble(("✓ ", "green"), f"Added {name} account {account.slot}: {landed.email}")
-    )
+    who = _signed_in_as(described, landed)
+    console.print(Text.assemble(("✓ ", "green"), f"Added {name} account {account.slot}: {who}"))
     if described.detail:
         console.print(described.detail, markup=False, style="yellow")
     if not described.hooks_installed:
@@ -1426,6 +1455,11 @@ def add(
         f"as a role: {prog.word()} launch {as_role} --account {account.slot}",
         style="dim",
     )
+    if not core.auto_selectable(account):  # a Kimi Code CLI slot's (decision 100)
+        ref = accounts_service.ref_for(account)
+        console.print(
+            "  " + claude_kimi.opt_in_hint(account, program=prog.word(), ref=ref), style="dim"
+        )
 
 
 def _read_key(key_file: Path | None) -> str:

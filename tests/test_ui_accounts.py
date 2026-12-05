@@ -3954,6 +3954,7 @@ def test_an_agents_mark_is_its_adapters_own_in_its_colour() -> None:
     assert {agent: (mark.plain, str(mark.style)) for agent, mark in marks.items()} == {
         "claude-code": ("✻ ", "#DF8B70"),  # textual-dark's, the default theme
         "codex": (">_", "#6BA1F8"),
+        "kimi": ("⬢ ", "#4ADE80"),  # its slots since KB2 (#111)
     }
 
 

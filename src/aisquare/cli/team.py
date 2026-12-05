@@ -1193,9 +1193,10 @@ def bind(
         str | None,
         typer.Option(
             "--account",
-            help="Account this role launches under, one of its agent's own (Claude Code or "
-            "Codex): a slot, alias or email (see `rlx accounts`). Wins over the "
-            "agent's home in --env (CLAUDE_CONFIG_DIR, CODEX_HOME).",
+            help="Account this role launches under, one of its agent's own "
+            f"({claude_accounts_core.account_agents_named()}): a slot, alias or email (see "
+            "`rlx accounts`). Wins over the agent's home in --env "
+            f"({claude_accounts_core.account_homes_named()}).",
             metavar="ACCOUNT",
         ),
     ] = None,

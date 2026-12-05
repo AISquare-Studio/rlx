@@ -8245,7 +8245,7 @@ def _file_login_agents() -> str:
     refusal: what an SSH login may start the fleet's server with. ``""`` when none is."""
     names = [
         claude_accounts_core.agent_label(agent)
-        for agent in claude_accounts_core.account_agents()
+        for agent in claude_accounts_core.offered_agents()
         if _keychain_login(agent) is False
     ]
     return " or ".join(f"a {name} agent" for name in names)

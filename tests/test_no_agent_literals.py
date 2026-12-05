@@ -181,6 +181,7 @@ BASELINE: dict[str, dict[Shape, int]] = {
     "core/claude_sharing.py": {"env": 7, "dir": 1},
     "core/codex_sharing.py": {"dir": 1},  # config.toml, Codex's
     "core/codex_accounts.py": {"binary": 1, "env": 1, "dir": 3},
+    "core/kimi_accounts.py": {"binary": 1, "env": 1, "dir": 3},  # as Codex's (#111)
     "core/config.py": {"flag": 3},
     "core/harness.py": {"env": 30, "dir": 1, "flag": 6},  # + MODEL_FLAG and EFFORT_FLAG
     "core/paths.py": {"dir": 1},  # config.toml, aisquare's home's

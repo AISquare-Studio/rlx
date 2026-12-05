@@ -214,18 +214,25 @@ class KimiAnswer:
 
 
 def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
-    """THE request to Kimi: ``GET`` the region at ``base_url`` (its Claude-style base,
-    ``…/coding``) for ``path`` under its API base (:data:`USAGES_PATH`, :data:`MODELS_PATH`),
-    with :func:`request_headers` and :data:`TIMEOUT_SECONDS`, through ``fetch``. What came back,
-    or what kept it from coming (an ``OSError``: the network, TLS, a timeout; or the HTTP
-    layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
+    """THE request to Kimi for a region at ``base_url``, its Claude-style base (``…/coding``):
+    :func:`ask_api` under its API base."""
+    return ask_api(api_base(base_url), path, key, fetch=fetch)
+
+
+def ask_api(api: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
+    """THE request to Kimi: ``GET`` ``path`` under the API base ``api`` (``…/coding/v1``:
+    :data:`USAGES_PATH`, :data:`MODELS_PATH`, ``/me``) with :func:`request_headers` and
+    :data:`TIMEOUT_SECONDS`, through ``fetch``, on ``key``: a Console key (a Kimi-backed slot's)
+    or a Kimi Code CLI login's OAuth access token (``core.kimi_accounts``), both a bearer.
+    What came back, or what kept it from coming (an ``OSError``: the network, TLS, a timeout;
+    or the HTTP layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
     (``services.claude_accounts.http_get``) or a test's fake: core opens no socket. The key is
     sent and never said."""
     # Here, not at module scope: http.client pulls in ssl, which the import-cost ratchet keeps
     # out of a plain `rlx` start (tests/test_iam_single_reader.py). Only a request needs it.
     import http.client
 
-    url = api_base(base_url) + path
+    url = api.rstrip("/") + path
     try:
         answer = fetch(url, request_headers(key), TIMEOUT_SECONDS)
     except (OSError, http.client.HTTPException) as exc:
@@ -303,10 +310,8 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
 
     The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
     GET: core opens no socket), and into no reason. A Console key is answered (HTTP 200,
-    measured 2026-12-03), so a refusal of the key (:attr:`KimiAnswer.reading`) is
-    :data:`KEY_REFUSED` (cause ``key_refused``); a 404, or an answer with no window, is
-    :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
-    an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
+    measured 2026-12-03), so a refusal of the key is :data:`KEY_REFUSED` (cause
+    ``key_refused``); the rest of the answer is read as :func:`usage_from` reads it."""
     key = read_key(provider)
     if key is None:
         flaw = key_file_flaw(provider)
@@ -319,6 +324,18 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
             now,
         )
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
+    return usage_from(answer, now=now, refused=UsageCause.key_refused, refused_words=KEY_REFUSED)
+
+
+def usage_from(
+    answer: KimiAnswer, *, now: datetime | None, refused: UsageCause, refused_words: str
+) -> ClaudeUsage:
+    """THE reading of a ``/usages`` answer (:attr:`KimiAnswer.reading`), the same for a
+    Kimi-backed Claude Code slot's key (:func:`usage`) and a Kimi Code CLI slot's login
+    (``core.kimi_accounts.usage``), which differ only in what a refusal is: ``refused``, said
+    as ``refused_words``. A 404, or an answer with no window, is :data:`NOT_REPORTED` (cause
+    ``not_reported``). A 429 is a wait, as on Anthropic's endpoint; an edge's 403, a 5xx or
+    no answer is a reading not taken now, said as what it is."""
     reading, status = answer.reading, answer.status
     if status is None:
         return _unread(
@@ -327,7 +344,7 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
             now,
         )
     if reading == "refused":
-        return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status})", now)
+        return _unread(refused, f"{refused_words} (HTTP {status})", now)
     if reading == "not_there":
         return _unread(UsageCause.not_reported, NOT_REPORTED, now)
     if reading == "rate_limited":
@@ -442,18 +459,21 @@ BILLING_CYCLE: Final = "resets with the billing cycle"
 # --- automatic selection ---------------------------------------------------------------------
 
 AUTO_FIELD: Final = "provider_auto"
-"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot into
-automatic selection (``accounts enable``). Absent on a new slot, which only a flag, a role
-binding or a default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not
-know it would spend it. Beside the ``provider`` record, not in it: replacing the slot's key
-(``accounts add --kimi --slot``) writes that record afresh and keeps the rest of the marker, so
-the owner's choice outlives a new key."""
+"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot, or a Kimi Code
+CLI one (decision 100), into automatic selection (``accounts enable``). Absent on a new slot,
+which only a flag, a role binding or a default runs: a Kimi plan's quota is no Anthropic plan's,
+and a pick that does not know it would spend it. Beside the ``provider`` record, not in it:
+replacing the slot's key (``accounts add --kimi --slot``) writes that record afresh and keeps
+the rest of the marker, so the owner's choice outlives a new key."""
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
-    if provider_of(account) is None:
+    every slot that needs no opt-in (an Anthropic-backed one, a Codex one), and a Kimi-backed
+    or Kimi Code CLI one the owner opted in (``core.claude_accounts.needs_opt_in``)."""
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
@@ -472,11 +492,14 @@ def _opted(path: Any, text: str) -> bool:
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, through
-    the one locked, atomic marker update (``claude_provider.update_marker``), every other field
+    """Record the owner's opt-in (``on``) or opt-out on the marker of a slot that needs one (a
+    Kimi-backed slot, a Kimi Code CLI slot: ``core.claude_accounts.needs_opt_in``), through the
+    one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock."""
-    if provider_of(account) is None:
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return False
     from aisquare.core.agent_adapters.claude_provider import update_marker
 
