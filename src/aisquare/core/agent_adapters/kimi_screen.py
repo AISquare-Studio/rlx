@@ -57,6 +57,10 @@ _KEY_HINT = re.compile(r"↑/?↓ \w+ · .*(?:Enter|↵) \w+")
 #: A line sent into a running turn waits in its own pane above the box, this its last row.
 _SENT_HINT = "ctrl-s to steer immediately"
 _COUNTDOWN = re.compile(r" \(\d+s\)$")
+PASTE_CHIP = re.compile(r"^\[paste #\d+(?: \+\d+ lines?)?\]")
+"""What its box shows for a long paste in place of the text (``[paste #1 +60 lines]``, a
+60-line kickoff; one of a few lines sits there a row each), whose Enter sends it whole: measured
+on 2.9.0 (#117, ``tests/fixtures/agent_screens/kimi_kickoff.json``)."""
 
 
 def _lines(rows: Sequence[str]) -> list[str]:
@@ -107,6 +111,24 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
         and inside[3:].rstrip("│").strip() == ""
         and (_under_box_is_footer(lines, bottom))
     )
+
+
+def composer_text(rows: Sequence[str]) -> str | None:
+    """What sits in Kimi Code's input box on ``rows``, its visible screen, as typed
+    (``AgentScreen.composer_on_screen``): the rows inside its prompt's box, the ``>`` of the
+    first and the indent of the rest dropped, joined with a space; ``""`` for its empty box,
+    ``None`` with no box drawn (a dialog in its place, a screen before its start). Measured on
+    2.9.0 (#117): a bracketed paste of a few lines sits there a row each (``│ > first``, then
+    ``│   next``, a blank line a blank row), a long one as its :data:`PASTE_CHIP`, until its
+    Enter takes it and leaves the box empty."""
+    lines = _lines(rows)
+    box = _input_box(lines)
+    if box is None:
+        return None
+    top, bottom = box
+    body = [row.strip().removeprefix("│").removesuffix("│") for row in lines[top + 1 : bottom]]
+    body[0] = body[0].strip().removeprefix(">")
+    return " ".join(" ".join(body).split())
 
 
 def working_on_screen(rows: Sequence[str]) -> bool:
@@ -239,8 +261,11 @@ SCREEN = AgentScreen(
     dialog_on_screen=dialog_on_screen,
     start_dialog_mark=SKIP_UPGRADE,
     screen_prompt=screen_prompt,
+    composer_on_screen=composer_text,
+    paste_chip=PASTE_CHIP,
 )
 """Kimi Code's screen reader (``KimiAdapter.screen``). Ready for a typed line is its empty
 prompt with no turn running (``AgentScreen.ready``'s default), and what a line must not go
-into is a dialog of its own (``AgentScreen.modal``'s): Codex's shape. No ``ready_on_screen``:
-a spawn types its first prompt once its process runs, as before (KB1)."""
+into is a dialog of its own (``AgentScreen.modal``'s): Codex's shape. No ``ready_on_screen``.
+A spawn's first prompt waits for that empty prompt and is read back off its box
+(``composer_on_screen``, #117): typed as its process started, a kickoff was lost under load."""

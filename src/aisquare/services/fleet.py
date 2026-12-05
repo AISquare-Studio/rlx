@@ -1058,6 +1058,7 @@ class PlacedPane:
         last_wait: float = delivery.LAST_WAIT,
         origin: str | None = None,
         gap: float = _KEY_GAP,
+        ack_grace: float = 0.0,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1084,6 +1085,7 @@ class PlacedPane:
             last_wait=last_wait,
             gap=gap,
             origin=origin,
+            ack_grace=ack_grace,
         )
 
     def type_line(self, text: str, *, agent: str | None, command: bool = False) -> None:
@@ -10336,7 +10338,8 @@ def _type_prompt(
     if refused is not None:
         notes.append(f"the prompt was NOT typed: {refused}")
         return "no", None
-    box = _input_box_of(adapter)
+    box = _input_box_of(adapter, kickoff=True)
+    who = adapter.label if adapter is not None else "the agent"
     if (
         adapter is not None
         and (
@@ -10406,7 +10409,9 @@ def _type_prompt(
             return "no", None
         # Past the trust question and the Security notes: each is drawn where the box would
         # be, and the box comes only once it is answered.
-        if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
+        if box is not None and not _at_input_box(
+            pane, box, notes, done, folder=folder, to=to, who=who
+        ):
             return "no", None
     elif "\n" in prompt:
         notes.append(
@@ -10420,7 +10425,7 @@ def _type_prompt(
         if not _past_trust_prompt(pane, notes, folder=folder, to=to, wait=False):
             return "no", None
         if box is not None and not _at_input_box(
-            pane, box, notes, done, folder=folder, to=to, wait=False
+            pane, box, notes, done, folder=folder, to=to, wait=False, who=who
         ):
             return "no", None
         notes.append(
@@ -10453,15 +10458,26 @@ def _typed_command_noted(notes: list[str]) -> Iterator[list[str]]:
         notes.append(f"the prompt was NOT typed: {exc}")
 
 
-def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
+def _input_box_of(adapter: AgentAdapter | None, *, kickoff: bool = False) -> AgentScreen | None:
     """The screen a spawn's prompt waits on and is read back off (:func:`_at_input_box`,
     ``delivery.deliver_typed``; #32), or ``None``: an agent whose screen reads its own box ready
     (``AgentScreen.ready_on_screen``), Claude Code's input box. An agent that declares none
-    (Codex) is typed into as before, once its process runs."""
+    (Codex) is typed into as before, once its process runs. With ``kickoff`` (a spawn's first
+    prompt alone, :func:`_type_prompt`), also an agent whose screen reads what sits in its box
+    (``AgentScreen.composer_on_screen``): Kimi Code's, whose kickoff typed as its process
+    started was lost under load (#117); its tells and nudges are typed as before."""
     if adapter is None:
         return None
     screen = screen_of(adapter)
-    return screen if screen.ready_on_screen is not None else None
+    if screen.ready_on_screen is not None:
+        return screen
+    return screen if kickoff and screen.composer_on_screen is not None else None
+
+
+KICKOFF_RE_PRESS: tuple[float, ...] = (5.0,)
+"""The wait before the one Enter pressed again into a first prompt read back off an agent's
+own box (``AgentScreen.composer_on_screen``: Kimi Code's), only while it provably still holds
+it; past it and ``delivery.LAST_WAIT`` the prompt is said to be still in the box (#117)."""
 
 
 def _typed_prompt(
@@ -10482,6 +10498,8 @@ def _typed_prompt(
     ``yes``: the last step of :func:`_type_prompt` and :func:`_type_at_its_start`.
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it."""
+    adapter = recorded_adapter(runs)
+    own_box = reads_box and screen_of(adapter).composer_on_screen is not None
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
     with store_session() as store, _typed_command_noted(notes) as refused:
         delivered = pane.deliver_typed(
@@ -10495,6 +10513,12 @@ def _typed_prompt(
             guard=guard,
             origin=prompt_origin.SPAWN,
             gap=gap,
+            # An agent whose box is read by its own screen gets ONE more Enter, then is said
+            # plainly to hold it (#117); Claude Code's schedule is delivery.RE_PRESS's.
+            re_press=KICKOFF_RE_PRESS if own_box else delivery.RE_PRESS,
+            # Its first prompt makes its session: two hooks before the acknowledgement, which a
+            # loaded machine keeps waiting past the box letting go of it (#117).
+            ack_grace=delivery.LAST_WAIT if own_box else 0.0,
         )
     if refused:
         return "no", None
@@ -10520,9 +10544,8 @@ def _typed_prompt(
     if told.typed != "yes" or delivered.acked is False:
         notes.append(f"the prompt: {told.how}")
     if told.typed == "yes" and delivered.presses > 1 and done is not None:
-        done.append(
-            "the prompt sat in Claude Code's input box after its Enter — pressed Enter again"
-        )
+        who = adapter.label if adapter is not None else "the agent"
+        done.append(f"the prompt sat in {who}'s input box after its Enter — pressed Enter again")
     return told.typed, delivered.acked
 
 
@@ -10589,9 +10612,12 @@ def _at_input_box(
     folder: Path | None = None,
     to: tuple[ProjectInfo, str],
     wait: bool = True,
+    who: str = "Claude Code",
 ) -> bool:
     """Whether Claude Code is at its input box, with no dialog over it, ready for the prompt:
     waited for (bounded). The one wait for the box a typed prompt is given (P0-W0, #32 L3).
+    So is Kimi Code at its empty prompt (``screen``'s :meth:`AgentScreen.ready`, #117), whose
+    first prompt waits there too; ``who`` is the agent the note past the wait names.
 
     On the way, Claude Code's first-run Security notes screen ("Press Enter to continue")
     is pressed past, up to :data:`_SECURITY_PRESSES` times: typed there, the prompt was
@@ -10656,7 +10682,7 @@ def _at_input_box(
                 return False
             if wait:
                 notes.append(
-                    f"Claude Code did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
+                    f"{who} did not draw its input box within {PROMPT_TIMEOUT:.0f} s "
                     "— prompt typed anyway"
                 )
             return True

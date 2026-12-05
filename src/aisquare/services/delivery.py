@@ -41,7 +41,7 @@ import os
 import re
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -302,11 +302,12 @@ class Delivered:
     then, but the text was typed, and a caller says that, not "nothing types over" (#337)."""
 
 
-def holds(composer: str | None, text: str) -> bool:
+def holds(composer: str | None, text: str, *, chip: re.Pattern[str] | None = _PASTE_CHIP) -> bool:
     """Whether the input box (``composer``, :func:`screen.composer_text`) holds ``text`` as it
-    was pasted and nothing else: all of it, a part of it a wrapped box shows, or Claude
-    Code's chip for a long paste. A box a human cleared, or typed into, holds something
-    else, and is never pressed again.
+    was pasted and nothing else: all of it, a part of it a wrapped box shows, or the agent's
+    chip for a long paste (``chip``: Claude Code's unless its reader names another, Kimi
+    Code's, :class:`_BoxReader`). A box a human cleared, or typed into, holds something else,
+    and is never pressed again.
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -316,14 +317,49 @@ def holds(composer: str | None, text: str) -> bool:
     Claude Code 2.1.318, as 0.9.2 read it too (#95, the manager's tell to a busy coder)."""
     if not composer:
         return False
-    if _PASTE_CHIP.match(composer):
-        return not _PASTE_CHIP.sub("", composer, count=1).strip()
+    if chip is not None and chip.match(composer):
+        return not chip.sub("", composer, count=1).strip()
     shown, ours = _squashed(composer), _squashed(text)
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
 
 def _squashed(text: str) -> str:
     return "".join(text.split())
+
+
+@dataclass(frozen=True)
+class _BoxReader:
+    """How a typed delivery reads an agent's input box off its screen (escapes kept): what sits
+    in it, what dialog is drawn over it, and what it draws for a long paste."""
+
+    composer: Callable[[Sequence[str]], str | None]
+    modal: Callable[[Sequence[str]], str | None]
+    chip: re.Pattern[str] | None
+
+
+_CLAUDE_BOX = _BoxReader(screen.composer_text, screen.modal_showing, _PASTE_CHIP)
+"""Claude Code's input box, read by its own module: every box a delivery reads but an agent's
+that reads its own (:func:`_box_reader`)."""
+
+
+def _box_reader(agent: str | None) -> _BoxReader:
+    """The reader of ``agent``'s input box: its own where its screen declares one
+    (``AgentScreen.composer_on_screen``: Kimi Code's, #117), read off its rows with the escapes
+    stripped, as each reader of its screen is, its dialogs its screen's (``AgentScreen.
+    modal``) and its paste its chip; else Claude Code's (:data:`_CLAUDE_BOX`), as before."""
+    adapter = recorded_adapter(agent)
+    own = adapter.screen if adapter is not None else None
+    if own is None or own.composer_on_screen is None:
+        return _CLAUDE_BOX
+    found, reads = own, own.composer_on_screen
+
+    def composer(lines: Sequence[str]) -> str | None:
+        return reads(screen.strip_escapes(lines))
+
+    def modal(lines: Sequence[str]) -> str | None:
+        return found.modal(screen.strip_escapes(lines))
+
+    return _BoxReader(composer, modal, own.paste_chip)
 
 
 def _box(server: TmuxServer, pane_id: str) -> list[str] | None:
@@ -353,6 +389,7 @@ def deliver_typed(
     last_wait: float = LAST_WAIT,
     gap: float = ENTER_GAP,
     origin: str | None = None,
+    ack_grace: float = 0.0,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
@@ -366,7 +403,8 @@ def deliver_typed(
 
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
-    module reads (:func:`screen.composer_text`). Then:
+    module reads (:func:`screen.composer_text`), or the agent's screen reads its own
+    (:func:`_box_reader`: Kimi Code's, for a spawn's first prompt, #117). Then:
 
     1. Paste (bracketed, as every paste is).
     2. Render check: read the box every :data:`RENDER_POLL`, up to :data:`RENDER_WAIT`,
@@ -382,6 +420,11 @@ def deliver_typed(
        no acknowledgement has come, the box still holds the text, and no dialog is drawn.
        Stop at once when the box is empty, holds anything else, or a dialog shows: a human
        is typing, or the Enter brought up a question an Enter would answer.
+
+    ``ack_grace``: once the box no longer holds the text, how long its acknowledgement may still
+    take before none is said to have come; ``0`` asks once, as before. Kimi Code's first prompt
+    makes its session, two hooks of their own before the acknowledgement, which took longer than
+    the first wait on a loaded machine though the box had let go of it (#117).
 
     ``origin``, when given, is the kind of prompt this is (``core.prompt_origin``: ``tell``,
     ``spawn``, ``wake``…): a marker for the text is left before the paste, so the turn it starts
@@ -403,9 +446,10 @@ def deliver_typed(
             return Delivered(TellResult("no", why), None, 0, refused=why)
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
     # past its wait): nothing can prove the text still waits there, so one Enter, as before.
-    box = _composer(server, pane_id) if reads_box else None
+    reader = _box_reader(agent)
+    box = _composer(server, pane_id, reader) if reads_box else None
     reads_box = reads_box and box is not None
-    waiting = guard is not None and reads_box and holds(box, text)
+    waiting = guard is not None and reads_box and holds(box, text, chip=reader.chip)
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
         PaneWrite("yes", what)
@@ -418,7 +462,9 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.composer_text(_box(server, pane_id) or []), text):
+        while not holds(
+            shown := reader.composer(_box(server, pane_id) or []), text, chip=reader.chip
+        ):
             if monotonic() >= deadline:
                 if shown:
                     # A human typed between the guard and the paste: their keys sit beside
@@ -450,13 +496,15 @@ def deliver_typed(
         if lines is None:
             stopped = "tmux would not show its screen"
             break
-        dialog = screen.modal_showing(lines)
+        dialog = reader.modal(lines)
         if dialog is not None:
             stopped = f"{dialog} came up"
             break
-        if not holds(screen.composer_text(lines), text):
+        if not holds(reader.composer(lines), text, chip=reader.chip):
             if acked is None:  # no hook to ask: the box let go of it
                 return Delivered(TellResult("yes", done), None, presses)
+            if ack_grace and _ack_within(ack_grace, acked, sleep=sleep, monotonic=monotonic):
+                return Delivered(TellResult("yes", done), True, presses)
             stopped = "its input box no longer holds it"
             break
     if acked is not None and acked():
@@ -478,9 +526,9 @@ def deliver_typed(
     )
 
 
-def _composer(server: TmuxServer, pane_id: str) -> str | None:
+def _composer(server: TmuxServer, pane_id: str, reader: _BoxReader = _CLAUDE_BOX) -> str | None:
     lines = _box(server, pane_id)
-    return screen.composer_text(lines) if lines is not None else None
+    return reader.composer(lines) if lines is not None else None
 
 
 # --- the draft guard (P0-W2, #276) ----------------------------------------------------------

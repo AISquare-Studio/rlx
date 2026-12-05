@@ -689,6 +689,20 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    composer_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """What sits in the agent's input box (its visible rows, escapes stripped), as typed and
+    joined with a space, ``""`` for an empty box, ``None`` with no box drawn: what a spawn's
+    first prompt is read back off (``services.delivery.deliver_typed``), in the box after its
+    paste and gone after its Enter. An agent that declares it has that prompt typed once its
+    empty prompt is drawn (:meth:`ready`, no :meth:`modal` over it), not once its process runs,
+    and its Enter pressed again ONCE while the box provably still holds it, then said plainly
+    (``services.fleet._type_prompt``; #117). Kimi Code's (``kimi_screen.composer_text``): a
+    kickoff typed as it started was lost under load. ``None``: Claude Code's box is read by its
+    own module (``claude_screen.composer_text``), Codex's by none, each as before."""
+    paste_chip: re.Pattern[str] | None = None
+    """What the agent draws in its input box for a long paste, in place of its text (Kimi Code's
+    ``[paste #1 +60 lines]``), read as the paste itself by :attr:`composer_on_screen`'s reader
+    (``services.delivery.holds``); ``None`` with :attr:`composer_on_screen`: none is drawn."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

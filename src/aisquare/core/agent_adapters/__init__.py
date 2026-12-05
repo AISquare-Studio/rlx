@@ -224,7 +224,7 @@ none of its hooks, Codex's 0.8.2: an upgrade or move back to it leaves them and 
 option of `aisquare launch`'s, Codex's `-a`, is named in launch's refusal of a value that is
 none of launch's), `switch_options`.
 
-Its screen is read through one optional reader, `screen`, an `AgentScreen` (`types.py`): ten parts, each optional, and three readings derived from them where the agent declares nothing more of its own, `AgentScreen.ready` (a typed line lands as a prompt: `ready_on_screen`, else its empty prompt with no turn running on it), `AgentScreen.drawn` (its prompt drawn, busy or not: `prompt_on_screen`, else its empty prompt) and `AgentScreen.modal` (what a line must not go into: `modal_on_screen`, else `dialog_on_screen`'s words, else `screen_prompt`'s question). An adapter with no screen (`screen = None`) reads as `types.NO_SCREEN`, never at its prompt and never ready (`types.screen_of`): the third agent of the suite runs so. Remote reads its empty prompt by `idle_on_screen` and `idle_prompt_mark` alone (`AgentScreen.reads_empty_prompt`, `at_empty_prompt`), never by `ready_on_screen`. The parts: `idle_prompt_mark` (what the last line of the screen starts with at an empty prompt,
+Its screen is read through one optional reader, `screen`, an `AgentScreen` (`types.py`): thirteen parts, each optional, and three readings derived from them where the agent declares nothing more of its own, `AgentScreen.ready` (a typed line lands as a prompt: `ready_on_screen`, else its empty prompt with no turn running on it), `AgentScreen.drawn` (its prompt drawn, busy or not: `prompt_on_screen`, else its empty prompt) and `AgentScreen.modal` (what a line must not go into: `modal_on_screen`, else `dialog_on_screen`'s words, else `screen_prompt`'s question). An adapter with no screen (`screen = None`) reads as `types.NO_SCREEN`, never at its prompt and never ready (`types.screen_of`): the third agent of the suite runs so. Remote reads its empty prompt by `idle_on_screen` and `idle_prompt_mark` alone (`AgentScreen.reads_empty_prompt`, `at_empty_prompt`), never by `ready_on_screen`. The parts: `idle_prompt_mark` (what the last line of the screen starts with at an empty prompt,
 Codex's `? for shortcuts`: where a pane its hooks say nothing fresh about is typed into,
 and what a pane whose hooks say waiting, or one `fleet stop` would `/exit`, must show too),
 `idle_on_screen` (the agent's own reading of that empty prompt, for a layout without the
@@ -277,7 +277,15 @@ leaves its screen unread for one after its start),
 nothing of them: before its first hook the fleet reads every other dialog `modal_on_screen`
 names as a need, one it does not know included, RA9b. Claude Code's
 `claude_screen.picker_opened`, a panel under its edge or one of the two it draws with none;
-`None`, Codex's, has no picker, so each such dialog is a need).
+`None`, Codex's, has no picker, so each such dialog is a need),
+`composer_on_screen` (what sits in its input box, as typed and joined with a space, `""` for an
+empty box, `None` with no box drawn: an agent that declares it has a spawn's first prompt typed
+once its empty prompt is drawn (`ready`, no `modal` over it), read back off the box after its
+paste, and its Enter pressed again once while the box provably still holds it, then said
+plainly (`fleet._type_prompt`, `delivery.deliver_typed`; #117): Kimi Code's
+`kimi_screen.composer_text`; `None`, Claude Code's box read by its own module and Codex's by
+none, as before; its tells and nudges are typed as before) and `paste_chip` (what its box draws
+for a long paste in place of the text, read as the paste: Kimi Code's `[paste #1 +60 lines]`).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`
