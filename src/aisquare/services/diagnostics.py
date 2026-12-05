@@ -3343,15 +3343,16 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
-    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
+    """``service`` (SV1): whether rlx's service runs, which the tray shows with, whether it
+    starts at login, and whether its icon is up, or why not (SV3, ``service_tray.icon_words``).
+    Read-only: the registry, the service's status and the OS's login tools. ``None`` on native
     Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
     one button that starts it: rlx failed there, and the person acts (the owner's relax
     principle; no bell, no need). Turned off by the person, it is an ok row whose button is
     quiet."""
     if sys.platform == "win32":
         return None
-    from aisquare.services import service_host, service_login
+    from aisquare.services import service_host, service_login, service_tray
 
     name = "service"  # not "rlx service", which reads as a command in asq (R13)
     try:
@@ -3366,9 +3367,11 @@ def _check_service() -> DoctorCheck | None:
     )
     start = prog.words("service", "start")
     if found.instance is not None:
+        icon = service_tray.icon_words((getattr(found, "status", None) or {}).get("parts"))
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}; "
+            f"{icon}",
         )
     if at_login.on:
         return _warn(name, f"not running, so the tray does not show; {login}", start)

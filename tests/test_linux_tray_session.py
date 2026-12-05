@@ -22,6 +22,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -413,3 +414,79 @@ def test_the_tray_finds_kdes_terminal_by_the_session_it_was_handed() -> None:
         programs=programs,
     )
     assert detect("linux", handed) == Found("kitty", "KDE's settings", lead=("kitty",))
+
+
+# --- rule 5: the Doctor says whether the icon is up, or why not ---------------------------------
+
+GNOME_WORDS = (
+    "this session has no place for a tray icon: GNOME shows one only with the AppIndicator "
+    "extension"
+)
+
+
+@pytest.mark.parametrize(
+    ("parts", "platform", "said"),
+    [
+        (
+            {"tray": {"state": "ok", "detail": "the tray runs (pid 7)"}},
+            "linux",
+            "its tray icon shows",
+        ),
+        ({"tray": {"state": "ok"}}, "darwin", "its menu bar icon shows"),
+        ({"tray": {"state": "off", "detail": NO_DESKTOP}}, "linux", f"no tray icon: {NO_DESKTOP}"),
+        (
+            {"tray": {"state": "off", "detail": GNOME_WORDS}},
+            "linux",
+            f"no tray icon: {GNOME_WORDS}",
+        ),
+        (
+            {"tray": {"state": "off", "detail": "off in App settings"}},
+            "linux",
+            "no tray icon: off in App settings",
+        ),
+        ({"tray": {"state": "waiting", "detail": "not started"}}, "linux", None),
+        ({}, "linux", None),
+        (None, "darwin", None),
+    ],
+    ids=[
+        "shows",
+        "mac-shows",
+        "no-desktop",
+        "gnome",
+        "switched-off",
+        "first-tick",
+        "none",
+        "unread",
+    ],
+)
+def test_the_icon_is_said_up_or_why_not(
+    parts: dict[str, Any] | None, platform: str, said: str | None
+) -> None:
+    icon = "menu bar icon" if platform == "darwin" else "tray icon"
+    words = service_tray.icon_words(parts, platform=platform)
+    assert words == (said or f"its {icon} has not said how it is yet")
+    assert not COMMAND_NAMED.search(words)
+
+
+def test_the_doctors_service_row_says_the_service_runs_and_why_there_is_no_icon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner could not tell whether the service ran: the row says it runs, and why its icon
+    is not up. An ok row: no bell, no needs-you item, nothing to press (RELAX)."""
+    from aisquare.core.version import __version__
+    from aisquare.models import CheckStatus
+    from aisquare.services import diagnostics
+    from tests.test_a_stopped_service_is_said import AnInstance, _at_login
+
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+    status = {"parts": {"tray": {"state": "off", "detail": GNOME_WORDS}}}
+    found = SimpleNamespace(instance=AnInstance(4242, __version__), status=status)
+    monkeypatch.setattr(service_host, "service_status", lambda: found)
+    monkeypatch.setattr(service_login, "at_login_state", lambda: _at_login(on=True))
+    row = diagnostics._check_service()
+    assert row is not None and row.status is CheckStatus.ok
+    icon = "menu bar icon" if sys.platform == "darwin" else "tray icon"
+    assert row.detail == (
+        f"runs (pid 4242), rlx {__version__}; it starts at login; no {icon}: {GNOME_WORDS}"
+    )
+    assert row.fix is None and row.offer is None

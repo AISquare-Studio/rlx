@@ -286,6 +286,22 @@ def no_host_words(env: Mapping[str, str]) -> str:
     return said
 
 
+def icon_words(parts: Mapping[str, object] | None, *, platform: str = sys.platform) -> str:
+    """Whether the running service's icon is up, in plain words, from its status's tray part
+    (``status.json``): what the Doctor's service row says of it (SV3's rule 5, shared with
+    SV2). Why not is the part's own detail: no desktop, no place for an icon (naming GNOME's
+    extension there), the tray extra missing, off in App settings, started over SSH. Never a
+    need: no bell, no needs-you item (the owner's relax principle)."""
+    icon = "menu bar icon" if platform == "darwin" else "tray icon"
+    tray = (parts or {}).get("tray")
+    detail = tray.get("detail") if isinstance(tray, Mapping) else None
+    if isinstance(tray, Mapping) and tray.get("state") == "ok":
+        return f"its {icon} shows"
+    if not isinstance(detail, str) or not detail or detail == "not started":
+        return f"its {icon} has not said how it is yet"
+    return f"no {icon}: {detail}"
+
+
 def _enabled() -> bool:
     return tray_settings()[0]
 

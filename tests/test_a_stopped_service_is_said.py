@@ -89,7 +89,10 @@ def test_the_doctor_reads_a_running_service_as_ok_with_nothing_to_press(
     row = _row(monkeypatch, runs=True, on=True)
 
     assert row.status is CheckStatus.ok
-    assert row.detail == f"runs (pid 4242), rlx {__version__}; it starts at login"
+    assert row.detail == (
+        f"runs (pid 4242), rlx {__version__}; it starts at login; "
+        f"its {'menu bar' if sys.platform == 'darwin' else 'tray'} icon has not said how it is yet"
+    )
     assert row.fix is None and row.offer is None
     assert _buttons(row) == []
 
