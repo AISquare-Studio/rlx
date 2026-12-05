@@ -226,11 +226,11 @@ command can do. This holds for every agent rlx starts (by `rlx launch`, the flee
   the same way. A manager keeps its powers over its own board.
 - A command you type at a shell no agent started is unchanged: it reads any file you name.
 
-**After upgrading, restart your running agents, managers first.** An agent an earlier rlx
-started has no tree, so every `--detail-file` it passes is refused ("this agent's launch
-named no tree …: restart it in its project from rlx …, managers first") until it is
-restarted (the agent's Restart, or Restart all… under ⚙ Settings), and a manager passes its
-contracts by path.
+**After upgrading, restart your running agents:** Restart all… under ⚙ Settings does every
+one, or use each agent's Restart, managers first. An agent an earlier rlx started has no
+tree, so every `--detail-file` it passes is refused ("this agent's launch named no tree …:
+restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's Restart,
+managers first)") until it is restarted, and a manager passes its contracts by path.
 
 ## What else stands aside on a Kimi account
 

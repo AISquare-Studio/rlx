@@ -835,13 +835,14 @@ def read_in_tree(
 
 
 RESTART_IN_ITS_PROJECT = (
-    "restart it in its project from rlx (the agent's Restart, or Restart all… under ⚙ "
-    "Settings), managers first"
+    "restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's "
+    "Restart, managers first)"
 )
 """What :func:`read_named` asks of an agent whose launch named no tree: an rlx before 0.10.3
 started it, and a restart names one. In the words of the in-app note after an update into
-0.10.3 (``cli.ui.app.RESTART_AFTER_UPDATE``, UP1 #83, PR #868), managers first, as a manager
-passes its contracts by path (K2b's addendum 2)."""
+0.10.3 (``cli.ui.app.RESTART_AFTER_UPDATE``, UP1 #83, PR #868): *Restart all…* brings the
+managers back last by itself, so "managers first" is for restarts one by one, as a manager
+passes its contracts by path (K2b's addendum 2; the manager's note, board seq 8728)."""
 
 
 def _unresolved(path: Path, reader: str = BROKER_READER) -> str:

@@ -53,11 +53,12 @@ POSIX_READS = pytest.mark.skipif(
     "an agent's board command reads no file by name there, and #103's refusal holds fail-closed",
 )
 NO_TREE = "this agent's launch named no tree"
-#: What it asks for (K2b's addendum 2): a restart from rlx, managers first, in the words of the
-#: in-app note after an update (UP1 #83).
+#: What it asks for (K2b's addendum 2, board seq 8728): a restart from rlx, in the words of the
+#: in-app note after an update (UP1 #83): Restart all… does every one, managers last by itself,
+#: so "managers first" is for restarts one by one.
 RESTART = (
-    "restart it in its project from rlx (the agent's Restart, or Restart all… under ⚙ "
-    "Settings), managers first"
+    "restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's "
+    "Restart, managers first)"
 )
 
 
