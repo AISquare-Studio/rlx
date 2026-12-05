@@ -31,6 +31,7 @@ No value of a key, a token or a header is ever read into a message here: names a
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,6 +72,13 @@ class Routed:
     def where(self) -> str:
         """``account 8 runs on Kimi Code (api.kimi.ai)``."""
         return f"{self.name} runs on {self.label} ({self.host})"
+
+
+def one_answer_each() -> AbstractContextManager[None]:
+    """One "is this slot another provider's" answer a slot for what runs within, ``rlx launch``
+    (``claude_provider.one_answer_each``): a launch on slots made a moment ago reads each
+    marker once, as one on older slots does (#115, R2 S2)."""
+    return claude_provider.one_answer_each()
 
 
 def of_account(account: ClaudeAccount | None) -> Routed | None:
