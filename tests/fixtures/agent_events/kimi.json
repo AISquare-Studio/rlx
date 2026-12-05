@@ -202,5 +202,15 @@
         true
       ]
     ]
+  },
+  "accounts": {
+    "login": {
+      "config.toml": "[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\nbase_url = \"https://api.kimi.ai/coding/v1\"\napi_key = \"\"\noauth = { storage = \"file\", key = \"oauth/kimi-code\" }\n",
+      "credentials/kimi-code.json": "{\n  \"access_token\": \"kimi-test-access-one\",\n  \"refresh_token\": \"kimi-test-refresh-one\",\n  \"expires_at\": 4102444800.0,\n  \"scope\": \"kimi-code\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 900\n}\n"
+    },
+    "relogin": {
+      "config.toml": "[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\nbase_url = \"https://api.kimi.ai/coding/v1\"\napi_key = \"\"\noauth = { storage = \"file\", key = \"oauth/kimi-code\" }\n",
+      "credentials/kimi-code.json": "{\n  \"access_token\": \"kimi-test-access-two\",\n  \"refresh_token\": \"kimi-test-refresh-two\",\n  \"expires_at\": 4102444800.0,\n  \"scope\": \"kimi-code\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 900\n}\n"
+    }
   }
 }

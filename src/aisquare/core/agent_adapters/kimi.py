@@ -38,7 +38,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import harness
+from aisquare.core import harness, kimi_accounts
 from aisquare.core.agent_adapters import kimi_config
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
@@ -86,10 +86,10 @@ from aisquare.core.config import FleetSettings
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.shell_line import command_line
 
-AGENT = "kimi"
+AGENT = kimi_accounts.AGENT
 LABEL = "Kimi Code"
-HOME_ENV = "KIMI_CODE_HOME"
-HOME = ".kimi-code"
+HOME_ENV = kimi_accounts.HOME_VAR
+HOME = kimi_accounts.HOME_DIR
 CONFIG = "config.toml"
 TUI = "tui.toml"
 MCP = "mcp.json"
@@ -327,14 +327,14 @@ class KimiAdapter:
     exit_command = "/exit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = MappingProxyType({})
-    accounts: AgentAccounts | None = None  # KB2
+    accounts: AgentAccounts | None = kimi_accounts.KimiAccounts()
     plugin: AgentPlugin | None = None
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
-    transcript_reader: AgentTranscript | None = None  # KB2
+    transcript_reader: AgentTranscript | None = None  # #111's transcript half
     price_table: PriceTable | None = None
     screen: AgentScreen | None = None  # KB3
     model_flags: tuple[str, ...] = ("--model", "-m")
@@ -419,7 +419,7 @@ class KimiAdapter:
             reason=payload_text(payload, "reason"),
             stop_hook_active=payload.get("stop_hook_active") is True,
             turn_id=str(turn) if isinstance(turn, int | str) and str(turn) else None,
-            error=payload_text(payload, "error_type") if kind == "turn_failed" else None,
+            error=_failure(payload) if kind == "turn_failed" else None,
             message=message,
         )
 
@@ -717,6 +717,15 @@ class KimiAdapter:
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:
         return None
+
+
+def _failure(payload: Mapping[str, Any]) -> str | None:
+    """The error a ``StopFailure`` names, as a ``turn_failed`` event says it: ``rate_limit``
+    for the quota Kimi ran out of (``kimi_accounts.QUOTA_ERROR``, measured on 2.9.0: never
+    retried, the turn failed), as Claude Code's ``StopFailure`` says a usage limit, so the
+    session parks ``limited`` and its slot takes a limit mark; any other its own name."""
+    named = payload_text(payload, "error_type")
+    return "rate_limit" if named == kimi_accounts.QUOTA_ERROR else named
 
 
 def _prompt_text(prompt: object) -> str | None:

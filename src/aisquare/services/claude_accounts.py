@@ -3591,10 +3591,12 @@ def read_usage(
     }
     for slot, held in started.items():
         readings[slot] = held.reading(moment)
-    # A provider-backed slot (Kimi's): its refused key is remembered and its monthly limit
-    # lifted by what this round read, in the same store session.
+    # A provider-backed slot (Kimi's): its refused key is remembered by what this round read,
+    # in the same store session; and any slot whose reading has a month (Kimi's, a Kimi-backed
+    # Claude Code slot's or a Kimi Code CLI one's) has its monthly limit lifted by it.
     provided = [account for account in asked if claude_provider.is_kimi(account)]
-    if answered or started or cleared or settled or provided:
+    monthly = [account for account in asked if _has_month(readings.get(account.slot))]
+    if answered or started or cleared or settled or provided or monthly:
         with contextlib.suppress(sqlite3.Error), store_session() as store:
             for slot, (claim, becomes) in settled.items():  # only the claim this round made
                 store.replace_ui_state(_TOKEN_REFRESH_KEY.format(slot=slot), claim, becomes)
@@ -3605,7 +3607,7 @@ def read_usage(
             for slot, held in started.items():
                 _record_backoff(store, held, backoffs.get(slot))
             _remember_refusals(store, provided, readings)
-            _lift_monthly(store, provided, readings)
+            _lift_monthly(store, monthly, readings)
     return readings
 
 
@@ -4814,13 +4816,18 @@ def _write_limit(
         store.delete_meta(f"{LIMIT_MARK_PREFIX}{slot}:{window.lower()}")
 
 
+def _has_month(reading: ClaudeUsage | None) -> bool:
+    """Whether ``reading`` is an answer with a monthly window: Kimi's alone have one."""
+    return reading is not None and reading.available and reading.window(MONTH_WINDOW) is not None
+
+
 def _lift_monthly(
     store: ContextStore, accounts: Sequence[ClaudeAccount], readings: Mapping[int, ClaudeUsage]
 ) -> None:
-    """Drop the monthly limit mark of each Kimi-backed slot whose reading shows its month under
-    100 %: a monthly quota refreshes with a billing cycle Kimi names no date for, so its mark is
-    held to a bound (``claude_kimi.WINDOW_BOUNDS``) that a reading of a fresh month ends
-    sooner."""
+    """Drop the monthly limit mark of each slot whose reading shows its month under 100 %
+    (decision 32): a Kimi monthly quota refreshes with a billing cycle Kimi names no date for,
+    so its mark is held to a bound (``claude_kimi.WINDOW_BOUNDS``) that a reading of a fresh
+    month ends sooner. A Kimi-backed Claude Code slot's and a Kimi Code CLI slot's alike."""
     from aisquare.core.agent_adapters import claude_kimi
 
     for account in accounts:
@@ -4877,21 +4884,29 @@ def _mark_key(key: str) -> tuple[str, str, str]:
 
 
 def provider_limit_notice(
-    slot: int | None, message: str | None, *, now: datetime | None = None
+    slot: int | None,
+    message: str | None,
+    *,
+    now: datetime | None = None,
+    agent: str | None = None,
 ) -> core.LimitNotice | None:
-    """A Kimi-backed slot's quota message (``core.kimi_limit_notice``) as a notice whose reset
-    is the slot's own reading on record, when one is (no request: a hook's read); ``None`` for
-    any other message, which :func:`core.parse_limit_notice` reads as it always did. A slot
-    that cannot be found, or a store that cannot be read, costs the reading: the reset is
-    then the window's bound."""
+    """A Kimi quota message (``core.kimi_limit_notice``), from a Kimi-backed Claude Code slot
+    or a Kimi Code CLI one, as a notice whose reset is the slot's own reading on record, when
+    one is (no request: a hook's read); ``None`` for any other message, which
+    :func:`core.parse_limit_notice` reads as it always did. The slot is ``agent``'s (the
+    session's: another agent may hold the same number), any agent's when ``None``. A slot that
+    cannot be found, or a store that cannot be read, costs the reading: the reset is then the
+    window's bound."""
     from aisquare.core.agent_adapters import claude_kimi
 
     if claude_kimi.limit_window(message) is None:
         return None
     moment = now or _now()
     reading: ClaudeUsage | None = None
-    account = core.find_account(slot) if slot is not None else None
-    if account is not None and core.provider_fingerprint(account) is not None:
+    account = core.find_account(slot, agent) if slot is not None else None
+    if account is not None and (
+        core.provider_fingerprint(account) is not None or core.kind(account.agent).network_usage
+    ):
         with contextlib.suppress(sqlite3.Error, OSError):
             reading = _on_record(
                 [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
@@ -4948,11 +4963,15 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
         UsageCause.rate_limited,
         UsageCause.tls_bundle,
         UsageCause.tls_cert,
+        UsageCause.token_expired,
     }
 )
-"""A Kimi-backed slot's readings with no figures that still leave it room when it has no limit
-mark (:func:`headroom_decision`): nothing said of its key or its quota. Not ``key_refused``
-(every request on it would fail) nor ``token_missing`` (no key file)."""
+"""The readings with no figures that still leave an account room when it has no limit mark
+(:func:`headroom_decision`), for a Kimi-backed slot and an agent whose limits come from its
+errors (``AgentAccounts.limits_from_errors``): nothing said of its login or its quota. A
+token past its expiry is one its agent renews in the session the pick starts (a Kimi Code
+CLI slot idle past the token's life; a Console key never expires). Not ``key_refused`` or
+``token_rejected`` (every request on it would fail) nor ``token_missing`` (no login)."""
 
 PICK_MAX_AGE_SECONDS = 60.0
 """How old a reading a LAUNCH's headroom pick may use (:func:`choose`): one minute.
@@ -5279,12 +5298,15 @@ def headroom_decision(
                     f"{describe_age(recorded, now=moment)} is over the {switch_at}%-used line "
                     f"{_floor_words(reading, family, moment)}, so it counts as full"
                 )
-        elif reading.cause in _UNREAD_ROOM and claude_provider.is_kimi(account):
-            # A Kimi-backed slot with no figures now: none reported for its key (a 404, no
-            # window), or none taken (an edge's 403, a 5xx, a timeout, no network). Its limits
-            # come from the errors its sessions hit, and an account with one in force was
-            # passed over above, so it has room. Unmeasured, it keeps its place in the order
-            # (manager's decisions, board seq 31237 and 31309). Never a key Kimi refused
+        elif reading.cause in _UNREAD_ROOM and (
+            claude_provider.is_kimi(account) or core.kind(account.agent).limits_from_errors
+        ):
+            # A Kimi-backed slot, or a Kimi Code CLI one, with no figures now: none reported
+            # for its key (a 404, no window), or none taken (an edge's 403, a 5xx, a timeout,
+            # no network, a CLI slot's token its next session renews). Its limits come from
+            # the errors its sessions hit, and an account with one in force was passed over
+            # above, so it has room. Unmeasured, it keeps its place in the order (manager's
+            # decisions, board seq 31237 and 31309). Never a key Kimi refused
             # (``key_refused``), which an automatic pick has left out before this.
             measured.append((account, None))
             notes.append(
@@ -6348,8 +6370,11 @@ def not_installed(agent: str = AGENT) -> ClaudeNotInstalled:
     )
 
 
-def begin_sign_in(slot: int | str | None, *, agent: str = AGENT) -> ClaudeAccount:
-    """The account a sign-in is about: a fresh slot of ``agent`` when ``slot`` is ``None``.
+def begin_sign_in(
+    slot: int | str | None, *, agent: str = AGENT, region: str | None = None
+) -> ClaudeAccount:
+    """The account a sign-in is about: a fresh slot of ``agent`` when ``slot`` is ``None``, its
+    sign-in pointed at ``region`` where its agent has regions (``AgentAccounts.regions``).
 
     ``slot`` is a number, or an agent-qualified one (``codex:5``) where two agents'
     accounts hold it (:func:`account_named`). Refuses without the agent installed, before
@@ -6360,7 +6385,7 @@ def begin_sign_in(slot: int | str | None, *, agent: str = AGENT) -> ClaudeAccoun
     if not install(whose).installed:
         raise not_installed(whose)
     if slot is None:
-        return core.create_account(agent)
+        return core.create_account(agent, region=region)
     if found is None:
         raise NoSuchAccount(
             f"no {_whose(agent, core.list_accounts())} account in slot {slot}"

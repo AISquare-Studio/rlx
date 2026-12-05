@@ -559,9 +559,10 @@ def turn_failed(
     if session_id is None:
         return
     if notice is None and (error or "").strip() == "rate_limit":
-        # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
-        # plan and the board alike.
-        notice = _provider_notice(session_id, message)
+        # A Kimi quota names no time: the slot's reading on record does, once, for the plan
+        # and the board alike. Words that name no window are read off the session's own
+        # transcript, its newest turn's error (Kimi Code's wire.jsonl).
+        notice = _provider_notice(session_id, message) or _transcript_notice(agent, transcript_path)
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -611,6 +612,7 @@ def _provider_notice(
     if claude_kimi.limit_window(message) is None:
         return None
     slot: int | None = None
+    whose: str | None = None
     with contextlib.suppress(sqlite3.Error), store_session() as store:
         session = store.get_session(session_id)
         if session is not None:
@@ -618,8 +620,29 @@ def _provider_notice(
             slot = claude_accounts_service.leaving_slot(
                 agent.account_slot if agent is not None else None, session.account
             )
+            # Whose slot it is, as `_plan_hand_over` marks it: the row's agent, else the
+            # session's (another agent may hold the same number).
+            whose = (agent.agent if agent is not None else None) or session.agent
     # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
-    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
+    return claude_accounts_service.provider_limit_notice(
+        slot, message, now=datetime.now(tz=UTC), agent=whose
+    )
+
+
+def _transcript_notice(
+    agent: str | None, transcript_path: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """The usage limit ``agent``'s reader finds at the end of the session's transcript
+    (``AgentAccounts.limit_from_transcript``): Kimi Code's, a ``turn.ended`` its quota failed;
+    ``None`` for every agent that reports its limit in the hook itself (Claude Code's always
+    reads none) and for an agent with no slots or no transcript. Best effort: a transcript that
+    cannot be read is no limit."""
+    if not agent or not transcript_path:
+        return None
+    try:
+        return claude_accounts_core.kind(agent).limit_from_transcript(Path(transcript_path))
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)

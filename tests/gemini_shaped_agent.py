@@ -687,6 +687,12 @@ class GeminiShapedAccounts:
 
     browser_sign_in_hint = ""
 
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
+
     def refresh_args(self) -> tuple[str, ...]:
         return ()  # no quiet refresh: a stale token reads as it is
 

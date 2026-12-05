@@ -2649,6 +2649,29 @@ class AgentAccounts(Protocol):
     Codex's names where device-code sign-in is turned on. ``""`` for an agent with no browser
     sign-in to choose."""
 
+    limits_from_errors: bool
+    """Whether an account of it whose usage cannot be read now still has room in a pick while
+    no limit mark is in force on it (``services.claude_accounts.headroom_decision``), as a
+    Kimi-backed Claude Code slot has: its limits come from the errors its sessions hit (each
+    quota its ``StopFailure`` names marks the account), and a reading is a figure on top.
+    Kimi Code's: it renews its access token in its own sessions alone, so a slot idle past
+    the token's life reads ``token_expired`` until one starts there. False for Claude Code's
+    and Codex's, whose readings are their limits."""
+
+    regions: tuple[str, ...]
+    """The regions its sign-in can be pointed at, in rlx's names (``global``, ``china``) as
+    ``accounts add --region`` takes them, the first the one a new slot gets unless told
+    (:meth:`prepare_slot`): Kimi Code's, whose ``kimi login`` signs in to one of two. ``()``
+    for an agent whose one sign-in serves everywhere (Claude Code's, Codex's): ``--region``
+    is refused for it."""
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        """Ready a new slot's ``home`` before its first sign-in runs (``core.claude_accounts.
+        create_account``): Kimi Code's names the region its ``kimi login`` signs in to,
+        ``region`` (one of :attr:`regions`) or the first of them. Nothing for an agent with no
+        :attr:`regions`. ``OSError`` when the home cannot be written."""
+        ...
+
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
         ...
@@ -2745,7 +2768,8 @@ class FolderTrust(Protocol):
     (``services.claude_accounts.share_for_launch``), so an agent on an account that was
     never asked does not stop at the question a yes on another account answered.
 
-    ``file_name`` names the file that holds them in a note. A scope's ``folder`` is the
+    ``file_name`` names the file that holds them in a note, or the folder (Kimi Code's
+    ``workspace-trust/``, one record a trusted root). A scope's ``folder`` is the
     folder resolved and its ``key`` what a yes there records, the canonical repository
     root in a git checkout, else the folder (``core.claude_sharing.trust_scope``, which
     both Claude Code and Codex 0.162.1 record by): :meth:`scope` reads it in the agent's

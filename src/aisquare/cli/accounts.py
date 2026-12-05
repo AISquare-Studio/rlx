@@ -163,7 +163,8 @@ RegionOpt = Annotated[
     str | None,
     typer.Option(
         "--region",
-        help="--kimi: global (kimi.ai) or china (kimi.com). Found by trying both when not given.",
+        help="global (kimi.ai) or china (kimi.com). --kimi: found by trying both when not "
+        "given; --agent kimi: the region its sign-in goes to, global when not given.",
         metavar="REGION",
     ),
 ]
@@ -1326,7 +1327,6 @@ def add(
     """
     kimi_only = {
         "--key-file": key_file is not None,
-        "--region": region is not None,
         "--model": model is not None,
         "--slot": slot is not None,
         "--new": new,
@@ -1335,10 +1335,22 @@ def add(
         _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
         return
     stray = [flag for flag, given in kimi_only.items() if given]
-    if stray:
-        fail(f"{', '.join(stray)} go with --kimi only", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
+    if region is not None and not slots.regions:
+        stray.append("--region")
+    if stray:
+        regional = [f"--agent {a}" for a in core.account_agents() if core.kind(a).regions]
+        also = ""
+        if "--region" in stray and regional:
+            also = f" (--region also with {' or '.join(regional)})"
+        fail(f"{', '.join(stray)} go with --kimi only{also}", error="usage")
+    if region is not None and region not in slots.regions:
+        fail(
+            f"--region is {' or '.join(slots.regions)} for {core.agent_label(whose)}",
+            error="usage",
+            ref=whose,
+        )
     if browser and not slots.browser_sign_in_args():
         choosing = [a for a in core.account_agents() if core.kind(a).browser_sign_in_args()]
         fail(
@@ -1362,7 +1374,7 @@ def add(
             detail=reason,
         )
     try:
-        account = accounts_service.begin_sign_in(None, agent=whose)
+        account = accounts_service.begin_sign_in(None, agent=whose, region=region)
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc, whose)
     console = stderr_console()

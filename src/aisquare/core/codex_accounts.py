@@ -661,6 +661,12 @@ class CodexAccounts:
         "permissions), or sign in with the browser"
     )
 
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
+
     def refresh_args(self) -> tuple[str, ...]:
         # None: Codex renews auth.json itself in its sessions, and its usage is read offline,
         # so its slot reads ok or missing, never a stale token (`token_state`).

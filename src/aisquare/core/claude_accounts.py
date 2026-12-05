@@ -636,13 +636,16 @@ def next_free_slot() -> int:
     return slot
 
 
-def create_account(agent: str = AGENT) -> ClaudeAccount:
-    """Make the next slot's directories (0700) and its marker; nothing is signed in yet."""
+def create_account(agent: str = AGENT, *, region: str | None = None) -> ClaudeAccount:
+    """Make the next slot's directories (0700) and its marker; nothing is signed in yet. Its
+    agent readies the home first (``AgentAccounts.prepare_slot``: Kimi Code's names the
+    ``region``, one of its ``regions``, its sign-in goes to)."""
     account = _managed(next_free_slot(), agent)
     paths.ensure_home()
     account.config_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     if account.tmp_dir is not None:
         account.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kind(agent).prepare_slot(account.config_dir, region)
     marker: dict[str, Any] = {
         "slot": account.slot,
         "created_at": _now().isoformat(),
@@ -2459,6 +2462,12 @@ class ClaudeCodeAccounts:
         return ()  # one sign-in, its TUI's: `accounts add --browser` is refused for it
 
     browser_sign_in_hint = ""
+
+    limits_from_errors = False  # its readings are its limits
+    regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+
+    def prepare_slot(self, home: Path, region: str | None) -> None:
+        return None
 
     def refresh_args(self) -> tuple[str, ...]:
         return TOKEN_REFRESH_ARGS

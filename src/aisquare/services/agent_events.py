@@ -6,6 +6,7 @@ import hashlib
 import json
 import time
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ def handle(
     event = adapter.decode_event(payload)
     if event is None:
         return ""
+    event = _with_transcript(adapter, event, config_dir)
     session_id = session_key(adapter, config_dir, event.session_id) if event.session_id else None
     if adapter.capabilities.requires_hook_trust:
         agents.observe_hooks(adapter.id, config_dir, definition)
@@ -322,6 +324,22 @@ def _deliver_owed_nudge(project_id: str | None) -> None:
         fleet.deliver_owed_nudge(project_id)
     except Exception:  # the hook's own work is done; a lost nudge is the whole cost
         return
+
+
+def _with_transcript(adapter: AgentAdapter, event: AgentEvent, config_dir: Path) -> AgentEvent:
+    """``event``, naming its session's transcript: the one its hook named, else the one the
+    agent's reader lists for the session in ``config_dir``, the home the hook ran for
+    (``AgentTranscript.conversations``, by the agent's own id for it). Kimi Code's hooks name
+    none (2.9.0): its ``wire.jsonl`` is in its home under the session's id. Unchanged for an
+    event with no session, and where none is listed; a home that cannot be listed lists none."""
+    reader = adapter.transcript_reader
+    if event.transcript_path or not event.session_id or reader is None:
+        return event
+    with suppress(Exception):
+        for native, path in reader.conversations(config_dir):
+            if native == event.session_id:
+                return replace(event, transcript_path=str(path))
+    return event
 
 
 def _usage_limit(
