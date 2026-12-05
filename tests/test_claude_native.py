@@ -70,7 +70,11 @@ COMPACTING = "<summary>"
 SUMMARY = "<summary>native fixture summary of the conversation</summary>"
 #: A directive in a prompt: ``[[bash <command>]]``, ``[[write <path> <text>]]``,
 #: ``[[hold]]`` (the turn waits until the test releases it), ``[[stall]]`` (its first words
-#: stream, the rest wait the same), ``[[fail]]`` (an API error).
+#: stream, the rest wait the same), ``[[fail]]`` (an API error), ``[[agent <verb> <rest>]]``
+#: (a subagent, its ``Agent`` call's prompt the directive ``[[<verb> <rest>]]``: Kimi Code's
+#: tool, #111), ``[[ask <question>]]`` (an ``AskUserQuestion`` of it, two options) and
+#: ``[[call <tool> <its arguments, a JSON object with no brackets>]]`` (any tool, as an agent
+#: other than Claude Code names its arguments: Kimi Code's ``Write`` takes ``path``).
 DIRECTIVE = re.compile(r"\[\[(\w+)(?: ([^\]]*))?\]\]")
 
 pytestmark = pytest.mark.skipif(
@@ -316,6 +320,18 @@ class _Messages(BaseHTTPRequestHandler):
         elif verb == "write":
             path_, _, text = rest.partition(" ")
             reply = tool_reply(model, "Write", {"file_path": path_, "content": text + "\n"})
+        elif verb == "agent":  # `[[agent bash echo x]]`: a subagent told `[[bash echo x]]`
+            inner, _, words = rest.partition(" ")
+            reply = tool_reply(
+                model, "Agent", {"prompt": f"[[{inner} {words}]]", "description": "native fixture"}
+            )
+        elif verb == "ask":
+            options = [{"label": "Yes", "description": "go on"}, {"label": "No", "description": ""}]
+            asked = {"question": rest, "header": "Fixture", "options": options}
+            reply = tool_reply(model, "AskUserQuestion", {"questions": [asked]})
+        elif verb == "call":  # `[[call Write {"path": "/w/x", "content": "hi"}]]`
+            tool, _, arguments = rest.partition(" ")
+            reply = tool_reply(model, tool, json.loads(arguments or "{}"))
         elif verb == "mcp":  # `[[mcp <rlx's tool> <its arguments, as JSON>]]`
             tool, _, arguments = rest.partition(" ")
             reply = tool_reply(model, f"mcp__aisquare__{tool}", json.loads(arguments or "{}"))

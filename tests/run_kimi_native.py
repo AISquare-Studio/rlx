@@ -1,9 +1,10 @@
 """Run the native Kimi Code CLI fixture (KB1, #110); an all-skipped pytest run is a failure.
 
 ``python -m tests.run_kimi_native --version <v>`` checks that the ``kimi`` on PATH is ``<v>``,
-one of :data:`KIMI_VERSIONS` (CI's ``kimi`` job installs it), then runs
-``tests/test_kimi_native.py`` with ``AISQUARE_TEST_KIMI=1``, and fails unless a test ran that
-was not skipped, and none failed. ``--any-version`` runs on whatever ``kimi`` is installed,
+one of :data:`KIMI_VERSIONS` (CI's ``kimi`` job installs it), then runs every
+``tests/test_kimi_native*.py`` (the fleet's, KB1, and the wire journals' transcript reader reads,
+KB2) with ``AISQUARE_TEST_KIMI=1``, and fails unless a test of each ran that was not skipped,
+and none failed. ``--any-version`` runs on whatever ``kimi`` is installed,
 said in the log. ``--no-skips`` fails when any test skipped. The suite's model is a loopback
 stub with a fake key: no account, no login, no spend.
 """
@@ -22,7 +23,7 @@ from pathlib import Path
 #: The Kimi Code CLI releases the beta is held to: 2.9.0, the one its hooks, flags and dialogs
 #: were read on (#110). CI runs the suite on each.
 KIMI_VERSIONS = ("2.9.0",)
-NATIVE_MODULE = Path(__file__).with_name("test_kimi_native.py")
+NATIVE_MODULES = tuple(sorted(Path(__file__).parent.glob("test_kimi_native*.py")))
 
 
 def installed_version() -> str:
@@ -47,6 +48,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     if not asked.any_version and version != asked.version:
         raise RuntimeError(f"Expected Kimi Code {asked.version}, got {version!r}")
     print(f"kimi {version}", flush=True)
+    if not NATIVE_MODULES:
+        raise RuntimeError("No tests/test_kimi_native*.py modules")
     with tempfile.TemporaryDirectory(prefix="asq-kimi-check-") as directory:
         report = Path(directory) / "results.xml"
         result = subprocess.run(
@@ -56,28 +59,26 @@ def run(argv: Sequence[str] | None = None) -> int:
                 "pytest",
                 "-ra",
                 "--durations=0",
-                str(NATIVE_MODULE),
+                *(str(module) for module in NATIVE_MODULES),
                 f"--junitxml={report}",
             ],
             env={**os.environ, "AISQUARE_TEST_KIMI": "1"},
         )
         if result.returncode:
             return result.returncode
-        cases = [
-            case
-            for case in ET.parse(report).findall(".//testcase")
-            if case.get("classname") == f"tests.{NATIVE_MODULE.stem}"
-        ]
-        if not cases:
-            raise RuntimeError(f"No test cases reported for {NATIVE_MODULE.name}")
-        if any(case.find(tag) is not None for case in cases for tag in ("failure", "error")):
-            raise RuntimeError(f"Native Kimi Code tests failed in {NATIVE_MODULE.name}")
-        if not any(case.find("skipped") is None for case in cases):
-            raise RuntimeError(f"Native Kimi Code tests all skipped in {NATIVE_MODULE.name}")
-        skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
-        if asked.no_skips and skipped:
-            names = ", ".join(map(str, skipped))
-            raise RuntimeError(f"Native Kimi Code tests skipped: {names}")
+        cases = ET.parse(report).findall(".//testcase")
+        for module in NATIVE_MODULES:
+            own = [case for case in cases if case.get("classname") == f"tests.{module.stem}"]
+            if not own:
+                raise RuntimeError(f"No test cases reported for {module.name}")
+            if any(case.find(tag) is not None for case in own for tag in ("failure", "error")):
+                raise RuntimeError(f"Native Kimi Code tests failed in {module.name}")
+            if not any(case.find("skipped") is None for case in own):
+                raise RuntimeError(f"Native Kimi Code tests all skipped in {module.name}")
+            skipped = [str(case.get("name")) for case in own if case.find("skipped") is not None]
+            if asked.no_skips and skipped:
+                names = ", ".join(skipped)
+                raise RuntimeError(f"Native Kimi Code tests skipped in {module.name}: {names}")
     return 0
 
 

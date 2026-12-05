@@ -21,8 +21,9 @@ Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_k
   is the human's word, as it is Claude Code's.
 - **No first prompt** on its command line: a spawn types it (``positional_prompt`` off).
 
-Its accounts, usage, limits and transcripts (KB2), and its screen (KB3), are not read yet:
-those slots are ``None``.
+Its sessions are read off their wire journals (``transcript_reader``, ``kimi_transcript``,
+KB2 of #111), its models counted as included in the Kimi plan (``PRICE_TABLE``). Its accounts
+and limits (KB2's other half) and its screen (KB3) are not read yet: those slots are ``None``.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, kimi_accounts
-from aisquare.core.agent_adapters import kimi_config
+from aisquare.core.agent_adapters import claude_kimi, kimi_config
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -308,6 +309,19 @@ def _mode_named(mode: object) -> str:
 _SESSION_FLAGS = ("-S", "--session", "-r", "--resume")
 
 
+PRICE_TABLE = PriceTable(
+    claude_kimi.INCLUDED_AS_OF,
+    claude_kimi.INCLUDED_SOURCE,
+    MappingProxyType({}),
+    claude_kimi.canonical_model,
+    included=claude_kimi.included_note,
+)
+"""Kimi Code's prices: none. Every model its sessions run is Kimi's, its tokens included in
+the Kimi plan and counted, never priced (``claude_kimi.INCLUDED``, its date and source there,
+as a Kimi-backed Claude Code slot's are); a model of another provider configured in it is
+unpriced. Keyed by ``claude_kimi.canonical_model`` (``kimi-code/k3.1-pro`` is ``k3.1-pro``)."""
+
+
 class KimiAdapter:
     id = AGENT
     label = LABEL
@@ -334,8 +348,7 @@ class KimiAdapter:
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
-    transcript_reader: AgentTranscript | None = None  # #111's transcript half
-    price_table: PriceTable | None = None
+    price_table: PriceTable | None = PRICE_TABLE
     screen: AgentScreen | None = None  # KB3
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
@@ -356,6 +369,14 @@ class KimiAdapter:
         switch_options=frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"}),
         value_options=frozenset({"-m", "--model", "--add-dir", "--skills-dir", "--agent"}),
     )
+
+    @property
+    def transcript_reader(self) -> AgentTranscript:
+        """Its wire journals (``kimi_transcript``, KB2 of #111): loaded when asked, by Remote
+        and at a turn's end for its tokens, as Claude Code's reader is."""
+        from aisquare.core.agent_adapters.kimi_transcript import TRANSCRIPT
+
+        return TRANSCRIPT
 
     def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
         return config_home(self, home, env, explicit)
@@ -484,9 +505,13 @@ class KimiAdapter:
             raise BadEffortError(f"{self.label} takes no effort: its model's thinking is its own")
 
     def claims_model(self, model: str) -> bool:
-        """None by name: a launch reaches Kimi Code by ``--agent``. Claude Code on a Kimi
-        slot runs Kimi's models (``claude_provider.KIMI_MODELS``) and keeps them."""
-        return False
+        """Kimi's models, by THE predicate (``claude_kimi.is_kimi_model``, #784's N1): what
+        ``model_owner`` answers ``kimi`` for, so a spawn pinned by nothing but such a model
+        (no ``--agent``, ``--account``, role binding or project default above the model rung
+        of ``agent_launch.resolve``) runs Kimi Code, and a remembered Kimi model is no
+        Claude Code pick (``model_memory``). A Kimi-backed Claude Code slot keeps its own
+        models: its pins sit above the model rung."""
+        return claude_kimi.is_kimi_model(model)
 
     def effort_alias(self, effort: str) -> str:
         return effort.strip().lower()
