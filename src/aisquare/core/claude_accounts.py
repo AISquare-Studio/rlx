@@ -1252,6 +1252,10 @@ _FORGOTTEN_ALL = [0]
 """The :data:`_KEYCHAIN_GENERATION` of the last forget of every item."""
 _FORGOTTEN: dict[tuple[str, ...], int] = {}
 """The :data:`_KEYCHAIN_GENERATION` of the last forget of each item alone, by its key."""
+_FORGOTTEN_LOGINS = [0]
+"""The :data:`_KEYCHAIN_GENERATION` of the last :func:`forget_keychain_logins` (the app's
+focus-in): a login read that began before it is not kept; an answer the store would not give
+still is."""
 _KEYCHAIN_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """One lock per (service, account), held from the look at the memo to the keeping of the
 answer (:func:`read_keychain`); made under ``_KEYCHAIN_READS_LOCK``."""
@@ -1270,8 +1274,10 @@ def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
     or ``account``'s alone. A read stands until something can have changed its item, and
     these are those things (AC4):
 
-    - the app gains focus, or the Accounts page opens: the person may have signed in or out
-      elsewhere meanwhile, unlocked the Keychain, or allowed rlx in at the row's word;
+    - the Accounts page opens: the person may have signed in or out elsewhere meanwhile,
+      unlocked the Keychain, or allowed rlx in at the row's word;
+    - the app gains focus, through :func:`forget_keychain_logins`, which keeps a locked or
+      refused answer;
     - *↻ Refresh usage* (``cached_usage(force=True)``), and the home's move;
     - rlx adding or removing a slot (``account``'s alone): the next slot on its number has
       the same item. rlx's own sign-in reads its slot afresh (``fresh``) as its window waits.
@@ -1294,6 +1300,25 @@ def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
             _KEYCHAIN_READS.pop(key, None)
             _ITEM_LOGINS.pop(key, None)
             _FORGOTTEN[key] = _KEYCHAIN_GENERATION[0]
+
+
+def forget_keychain_logins() -> None:
+    """:func:`forget_keychain_reads` of every item for the app's focus-in, keeping each answer
+    the store would not give (``unreadable``: locked, refused, timed out): the person may have
+    signed in or out elsewhere meanwhile, so each login is read again, but asking a locked
+    Keychain again puts its unlock dialog up again. That dialog takes the focus, and Cancel
+    gives it back: dropped on focus-in, a locked answer was asked again at once, once per slot,
+    a loop for anyone whose login Keychain stays locked (RR1, MAJOR 3). Such an answer is asked
+    again on the person's own word: *↻ Refresh usage*, which its row says, the Accounts page
+    opened, a sign-in. A read in flight across this is kept if the store would not give it,
+    so the answer of the dialog the focus came back from stands too."""
+    with _KEYCHAIN_READS_LOCK:
+        _KEYCHAIN_GENERATION[0] += 1
+        for key in [key for key, kept in _KEYCHAIN_READS.items() if kept[0].unreadable is None]:
+            del _KEYCHAIN_READS[key]
+        for key in [key for key, kept in _ITEM_LOGINS.items() if kept[0].unreadable is None]:
+            del _ITEM_LOGINS[key]
+        _FORGOTTEN_LOGINS[0] = _KEYCHAIN_GENERATION[0]
 
 
 def _memo_keys(account: ClaudeAccount) -> list[tuple[str, ...]]:
@@ -1329,8 +1354,9 @@ def _remembered(
     next reader asks once, so a sign-in done outside rlx shows in a process no focus event
     reaches. Asked again, the same failed login is kept as it was asked again for, and lapses
     in its turn: one read per lapse, never one per tick. An answer the store would not give
-    (locked, refused, timed out) stands until a forget: asked again, a locked Keychain puts
-    its unlock dialog up again."""
+    (locked, refused, timed out) stands until a forget, but the focus-in's, which keeps it
+    (:func:`forget_keychain_logins`): asked again, a locked Keychain puts its unlock dialog
+    up again."""
     with _KEYCHAIN_READS_LOCK:
         lock = asking.setdefault(key, threading.Lock())
     with lock:
@@ -1353,7 +1379,10 @@ def _remembered(
         else:  # lapsed: the same failed login is still the one asked again for
             asked_for = remembered[1] if _login_of(read) == remembered[1] else None
         with _KEYCHAIN_READS_LOCK:
-            if max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0)) <= generation:
+            forgotten = max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0))
+            if read.unreadable is None:
+                forgotten = max(forgotten, _FORGOTTEN_LOGINS[0])
+            if forgotten <= generation:
                 reads[key] = (read, asked_for, _monotonic())
         return read
 

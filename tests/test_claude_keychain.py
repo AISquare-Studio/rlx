@@ -586,8 +586,9 @@ def test_a_read_and_a_refusal_stand_until_someone_asks_again(keychain: FakeKeych
     """The tester: a locked Keychain in a desktop session puts its unlock dialog up for each
     read, and asq read every slot each tick. A read, a refusal too, is asked again only when
     something can have changed the item (AC4: rc read it again every ten seconds): the app's
-    focus, a forced refresh or the page opened (``forget_keychain_reads``), a sign-in's
-    check (``fresh``), or a command of its own (a new process).
+    focus (a login's read: a refusal stands, ``forget_keychain_logins``), a forced refresh or
+    the page opened (``forget_keychain_reads``), a sign-in's check (``fresh``), or a command
+    of its own (a new process).
     tests/test_keychain_read_on_events.py counts them in the shell and the CLI."""
     two, three = core.create_account(), core.create_account()
     _identity(two, "two@example.com")
