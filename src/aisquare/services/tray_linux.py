@@ -2,8 +2,10 @@
 
 Through jeepney, pure Python, in the ``tray`` extra: no PyGObject and no system library, which
 a uv tool venv could not see. KDE shows the item itself; GNOME shows it with the AppIndicator
-extension, and without it there is no ``org.kde.StatusNotifierWatcher`` on the bus: the tray
-exits with ``EXIT_NO_HOST`` and the service starts it no more (``service_tray``).
+extension, and without it there is no ``org.kde.StatusNotifierWatcher`` on the bus. A watcher
+not there as the tray starts is waited for (``service_tray.HOST_WAIT_SECONDS``): at a login the
+panel may come up after the tray (SV3). None by then, the tray exits with ``EXIT_NO_HOST``, and
+the service tries again later (``service_tray.NO_HOST_WAITS``).
 
 :class:`Item` answers the host's calls, one message in and the messages out, and touches no
 bus, so the suite drives it with jeepney's own messages (``tests/test_tray.py``). The host's
@@ -31,6 +33,7 @@ import logging
 import os
 import selectors
 import signal
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -50,7 +53,7 @@ from jeepney.io.blocking import DBusConnection, open_dbus_connection
 from aisquare.core import glyph
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import tray_watch
-from aisquare.services.service_tray import EXIT_NO_HOST
+from aisquare.services.service_tray import EXIT_NO_HOST, HOST_WAIT_SECONDS
 from aisquare.services.tray import OPEN, Look, MenuItem, Tray
 
 _log = logging.getLogger(__name__)
@@ -291,6 +294,21 @@ def _watcher_here(conn: DBusConnection) -> bool:
     return bool(reply.body and reply.body[0])
 
 
+def _watcher_comes(conn: DBusConnection, seconds: float) -> bool:
+    """Whether the watcher comes onto the bus within ``seconds``, as a panel that starts after
+    this tray does at a login (SV3). Nothing else the bus says meanwhile is to this tray: no
+    name is its own yet."""
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            msg = conn.receive(timeout=left)
+        except TimeoutError:
+            return False
+        if _watcher_came_back(msg):
+            return True
+    return False
+
+
 def _register(conn: DBusConnection, name: str) -> None:
     call = new_method_call(WATCHER, "RegisterStatusNotifierItem", "s", (name,))
     reply = conn.send_and_get_reply(call, timeout=5)
@@ -301,13 +319,19 @@ def _register(conn: DBusConnection, name: str) -> None:
 class LinuxTray:
     """The item on the session bus until the service ends this process. ``alive`` and ``wait``
     are the suite's, to end the loop and shorten its waits; the service's tray lives while the
-    service does, and waits :data:`WAIT_SECONDS` at most."""
+    service does, and waits :data:`WAIT_SECONDS` at most. ``host_wait``: how long it waits for
+    a watcher that is not on the bus as it starts."""
 
     def __init__(
-        self, *, alive: Callable[[], bool] | None = None, wait: float = WAIT_SECONDS
+        self,
+        *,
+        alive: Callable[[], bool] | None = None,
+        wait: float = WAIT_SECONDS,
+        host_wait: float = HOST_WAIT_SECONDS,
     ) -> None:
         self.alive = alive
         self.wait = wait
+        self.host_wait = host_wait
 
     def run(self, tray: Tray) -> int:
         parent = _die_with_the_service(tray)
@@ -319,11 +343,7 @@ class LinuxTray:
             _log.info("no session bus for the tray: %s", exc)
             return EXIT_NO_HOST
         with conn:
-            if not _watcher_here(conn):
-                _log.info("no StatusNotifierItem host on the session bus")
-                return EXIT_NO_HOST
-            name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
-            conn.send_and_get_reply(message_bus.RequestName(name), timeout=5)
+            # Heard before the watcher is asked for: one that comes between the two is not missed.
             rule = MatchRule(
                 type="signal",
                 sender=message_bus.bus_name,
@@ -333,6 +353,11 @@ class LinuxTray:
             )
             rule.add_arg_condition(0, WATCHER.bus_name)
             conn.send_and_get_reply(message_bus.AddMatch(rule), timeout=5)
+            if not _watcher_here(conn) and not _watcher_comes(conn, self.host_wait):
+                _log.info("no StatusNotifierItem host on the session bus")
+                return EXIT_NO_HOST
+            name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+            conn.send_and_get_reply(message_bus.RequestName(name), timeout=5)
             _register(conn, name)
             watch = tray_watch.config_watch(tray.config) if tray.config is not None else None
             item = Item(tray)

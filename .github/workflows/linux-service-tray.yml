@@ -1,0 +1,151 @@
+name: linux service tray
+
+# SV3 (0.10.3, the owner's Fedora KDE: no rlx tray icon, and no way to tell whether the service
+# ran). End to end, on a real systemd user manager:
+#
+# 1. install.sh, from a wheel of THIS tree with the tray extra, leaves the rlx service's user
+#    unit enabled and active;
+# 2. a desktop that comes AFTER the service (Xvfb and a session bus, put in systemd's user
+#    manager as KDE Plasma puts its own at login) gets the tray icon: the tray registers with a
+#    StatusNotifierWatcher stand-in started after the service and after the tray
+#    (tests/install/sni_watcher.py), within half a minute of the desktop;
+# 3. the panel restarting gets the icon back, and so does the service restarting.
+#
+# Its own workflow, so it can be dispatched alone. install.yml's container matrix runs
+# install.sh on fedora:41 too, as root in a container: no systemd user manager runs there, and
+# SELinux does not enforce in a container, so neither is checked by it.
+
+on:
+  pull_request:
+    branches: [main, "rc/**"]
+    paths:
+      - install.sh
+      - src/aisquare/services/service_tray.py
+      - src/aisquare/services/service_login.py
+      - src/aisquare/services/service_host.py
+      - src/aisquare/services/tray.py
+      - src/aisquare/services/tray_linux.py
+      - src/aisquare/services/tray_process.py
+      - tests/install/sni_watcher.py
+      - .github/workflows/linux-service-tray.yml
+  workflow_dispatch:
+
+concurrency:
+  group: linux-service-tray-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  service-and-tray:
+    name: the service from its user unit, and its tray on a desktop that comes after it
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build a wheel from THIS tree
+        run: |
+          python -m pip install --upgrade pip build jeepney >/dev/null
+          python -m build --wheel --outdir dist .
+
+      - name: A systemd user manager for this user, as a login starts one
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          runtime="/run/user/$(id -u)"
+          for _ in $(seq 1 60); do [ -S "$runtime/systemd/private" ] && break; sleep 1; done
+          test -S "$runtime/systemd/private" || { echo "::error::no systemd user manager"; exit 1; }
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          XDG_RUNTIME_DIR=$runtime systemctl --user show-environment
+
+      - name: Install with install.sh, the tray extra with it
+        run: |
+          set -- dist/*.whl
+          test "$#" -eq 1 || { echo "expected one wheel, found $#: $*"; exit 1; }
+          # A path installs as given, with no extra (install.sh's cli_package): it is named.
+          AISQUARE_INSTALL_PACKAGE="aisquare-cli[tray] @ file://$PWD/$1" \
+            sh install.sh --yes --no-project --no-agent 2>&1 | tee "$RUNNER_TEMP/install.log"
+
+      - name: The user unit is enabled and active, with no desktop yet
+        run: |
+          systemctl --user is-enabled rlx.service
+          for _ in $(seq 1 30); do systemctl --user is-active --quiet rlx.service && break; sleep 1; done
+          systemctl --user is-active rlx.service
+          for _ in $(seq 1 30); do
+            detail=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("detail") or "")')
+            [ -n "$detail" ] && break
+            sleep 1
+          done
+          echo "the tray part: $detail"
+          test "$detail" = "no desktop session here"
+
+      - name: A desktop after the service, and its watcher after the tray
+        run: |
+          command -v Xvfb >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
+          Xvfb :99 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          for _ in $(seq 1 40); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.5; done
+          address=$(dbus-daemon --session --fork --print-address=1 | head -n 1)
+          echo "DBUS_SESSION_BUS_ADDRESS=$address" >> "$GITHUB_ENV"
+          # What KDE Plasma does at login: its display and session bus, into systemd's manager.
+          DISPLAY=:99 DBUS_SESSION_BUS_ADDRESS="$address" XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=x11 \
+            systemctl --user import-environment DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+          desktop=$(date +%s)
+          sleep 5  # the tray may well start first: the watcher comes after it, as at a login
+          log="$RUNNER_TEMP/watcher.log"
+          DBUS_SESSION_BUS_ADDRESS="$address" python tests/install/sni_watcher.py "$log" &
+          echo "WATCHER_PID=$!" >> "$GITHUB_ENV"
+          for _ in $(seq 1 80); do grep -q '^registered ' "$log" 2>/dev/null && break; sleep 0.5; done
+          took=$(( $(date +%s) - desktop ))
+          cat "$log"
+          grep -q '^registered .* id=rlx title=rlx$' "$log" || { echo "::error::the tray never registered"; exit 1; }
+          echo "registered ${took} s after the desktop"
+          test "$took" -le 30 || { echo "::error::${took} s after the desktop, past half a minute"; exit 1; }
+          pid=$(pgrep -f 'aisquare.services.tray_process' | head -n 1)
+          tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_CURRENT_DESKTOP)=' | sort
+          tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DISPLAY=:99'
+          tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'XDG_CURRENT_DESKTOP=KDE'
+          rlx service status
+
+      - name: The panel restarts, and the icon comes back
+        run: |
+          log="$RUNNER_TEMP/watcher.log"
+          kill "$WATCHER_PID"
+          sleep 2
+          python tests/install/sni_watcher.py "$log" &
+          for _ in $(seq 1 40); do [ "$(grep -c '^registered ' "$log")" -ge 2 ] && break; sleep 0.5; done
+          cat "$log"
+          test "$(grep -c '^registered ' "$log")" -ge 2
+
+      - name: The service restarts in that desktop, and the icon shows within half a minute
+        run: |
+          log="$RUNNER_TEMP/watcher.log"
+          before=$(grep -c '^registered ' "$log")
+          started=$(date +%s)
+          systemctl --user restart rlx.service
+          for _ in $(seq 1 80); do [ "$(grep -c '^registered ' "$log")" -gt "$before" ] && break; sleep 0.5; done
+          took=$(( $(date +%s) - started ))
+          cat "$log"
+          test "$(grep -c '^registered ' "$log")" -gt "$before" || { echo "::error::no icon after the restart"; exit 1; }
+          echo "registered ${took} s after the service started"
+          test "$took" -le 30
+          systemctl --user is-active rlx.service
+          rlx service status
+
+      - name: What the service, systemd and the installer said
+        if: always()
+        run: |
+          systemctl --user status rlx.service --no-pager || true
+          journalctl --user -u rlx.service --no-pager | tail -n 60 || true
+          systemctl --user show-environment || true
+          tail -n 80 "$HOME/.rlx/logs/service.log" || true
+          tail -n 40 "$RUNNER_TEMP/install.log" || true

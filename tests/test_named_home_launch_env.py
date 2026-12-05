@@ -207,7 +207,7 @@ def _open_from_the_service(
         def poll(self) -> int | None:
             return None
 
-    def spawner(argv: Any) -> Any:
+    def spawner(argv: Any, env: Any = None) -> Any:
         started.append(list(argv))
         return Child()
 

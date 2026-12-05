@@ -29,7 +29,7 @@ The choice is ``config.toml``'s ``[service] start_at_login``, absent until one i
 - Every other path only refreshes an item that is there and ours (:func:`refresh_the_item`): a
   new path to rlx, a new PATH. It never makes one. So a removal in the OS's own settings stays.
 
-The OS's tools (``launchctl``, ``systemctl``, ``loginctl``) are run in one place,
+The OS's tools (``launchctl``, ``systemctl``, ``loginctl``, ``busctl``) are run in one place,
 :func:`_service_manager`, which the suite replaces (``tests/conftest.py::no_real_login_item``),
 as it points :func:`launch_agents_dir` and :func:`systemd_user_dir` at each test's own folder.
 """
@@ -117,8 +117,8 @@ class OsReply:
 
 
 def _service_manager(argv: Sequence[str]) -> OsReply:
-    """The one place rlx runs ``launchctl``, ``systemctl`` or ``loginctl`` (``core.spawn.
-    SEAMS``). Never raises: a tool that is missing or hangs is an answer too."""
+    """The one place rlx runs ``launchctl``, ``systemctl``, ``loginctl`` or ``busctl``
+    (``core.spawn.SEAMS``). Never raises: a tool that is missing or hangs is an answer too."""
     try:
         done = subprocess.run(
             list(argv),
@@ -1244,6 +1244,63 @@ def turn_lingering_on() -> str:
     return f"lingering stays off: loginctl said {reply.said or reply.code}"
 
 
+# --- the desktop session, as systemd's user manager has it now (SV3) ----------------------------
+
+_ENV_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def manager_environment() -> dict[str, str] | None:
+    """What systemd's user manager gives the services it starts, as it stands now (``systemctl
+    --user show-environment``). A desktop adds its display and session bus there as it starts
+    (KDE Plasma and GNOME do), so a service systemd started before the desktop, at login or at
+    boot with lingering, has none of them in its own environment, and finds them here (SV3).
+    ``None`` where it cannot be read."""
+    reply = _service_manager(["systemctl", "--user", "show-environment"])
+    if not reply.ok:
+        return None
+    found: dict[str, str] = {}
+    for line in reply.said.splitlines():
+        matched = _ENV_LINE.match(line)
+        if matched is not None:
+            found[matched.group(1)] = _unquoted(matched.group(2))
+    return found
+
+
+def _unquoted(value: str) -> str:
+    """A value as ``show-environment`` prints it: as it is, or quoted as a shell reads it back,
+    ``$'…'`` with C escapes or ``'…'``, when it holds a character a shell would act on."""
+    if len(value) >= 3 and value.startswith("$'") and value.endswith("'"):
+        inner = value[2:-1]
+        return inner.encode("latin-1", "backslashreplace").decode("unicode_escape")
+    if len(value) >= 2 and value.startswith("'") and value.endswith("'"):
+        return value[1:-1]
+    return value
+
+
+def bus_name_owned(address: str, name: str) -> bool | None:
+    """Whether ``name`` has an owner on the D-Bus bus at ``address``: one ``busctl`` call, the
+    tray's cheap look for a StatusNotifierWatcher between its tries (SV3), so no Python
+    process is started to ask. ``None`` where busctl cannot say: none installed, or the bus
+    not answering."""
+    reply = _service_manager(
+        [
+            "busctl",
+            f"--address={address}",
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            "s",
+            name,
+        ]
+    )
+    words = reply.said.split() if reply.ok else []
+    if len(words) >= 2 and words[0] == "b" and words[1] in ("true", "false"):
+        return words[1] == "true"
+    return None
+
+
 __all__ = [
     "LABEL",
     "RUN_ARGS",
@@ -1256,6 +1313,7 @@ __all__ = [
     "Registered",
     "Taken",
     "at_login_state",
+    "bus_name_owned",
     "config_unreadable",
     "decline_by_default",
     "entry_point",
@@ -1267,6 +1325,7 @@ __all__ = [
     "label",
     "lingering",
     "login_how",
+    "manager_environment",
     "named_home",
     "place_env",
     "plist_bytes",

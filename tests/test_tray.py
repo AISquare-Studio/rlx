@@ -348,8 +348,9 @@ def test_the_suite_never_starts_a_real_tray_terminal_or_command() -> None:
         tray._spawn_rlx(["service", "stop"])
     with pytest.raises(RuntimeError, match="no_real_tray"):
         tray.backend_for("linux")
+    session = {"DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/r/bus"}
     assert (
-        why_no_tray(platform="linux", enabled=True, env={"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/r"})
+        why_no_tray(platform="linux", enabled=True, env=session)
         == (service_tray.NO_TRAY_EXITS[service_tray.EXIT_NO_EXTRA])
     ), "the extra reads as missing: a test's service wants no tray"
 
@@ -472,21 +473,29 @@ class Spawner:
     def __init__(self) -> None:
         self.children: list[Child] = []
         self.argv: list[list[str]] = []
+        self.env: list[dict[str, str]] = []
 
-    def __call__(self, argv: Any) -> Any:
+    def __call__(self, argv: Any, env: Any = None) -> Any:
         self.argv.append(list(argv))
+        self.env.append(dict(env or {}))
         child = Child()
         self.children.append(child)
         return child
 
 
 def _part(spawner: Spawner, **kwargs: Any) -> TrayPart:
+    """The part, on macOS unless ``platform`` says otherwise, whatever OS runs the suite: the
+    session it reads, the bus it asks and its clock are the test's."""
     settings = kwargs.pop("settings", lambda: (True, "backslash", "default", ""))
     return TrayPart(
         why_not=kwargs.pop("why_not", lambda: None),
         spawn=spawner,
         agents=kwargs.pop("agents", lambda: list(AGENTS)),
         settings=settings,
+        session=kwargs.pop("session", lambda: {"PATH": "/usr/bin"}),
+        host_here=kwargs.pop("host_here", lambda _env: None),
+        platform=kwargs.pop("platform", "darwin"),
+        clock=kwargs.pop("clock", lambda: 0.0),
     )
 
 
@@ -548,6 +557,8 @@ def test_rlx_service_tray_says_why_there_is_no_tray(
     ids=["no-extra", "no-host", "not-here"],
 )
 def test_an_exit_that_means_no_tray_here_is_never_retried(code: int) -> None:
+    """On macOS, each of them; on Linux, all but no place for an icon, which a login may still
+    bring (SV3, ``tests/test_linux_tray_session.py``)."""
     spawner = Spawner()
     part = _part(spawner)
     part.tick_part()
@@ -637,13 +648,19 @@ def test_the_fleet_unreadable_is_a_tray_with_no_names() -> None:
         ("darwin", {}, False, False, "the tray needs rlx's tray extra, which is not installed"),
         (
             "linux",
-            {"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": "/run/user/1"},
+            {"WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/r/bus"},
             False,
             True,
             None,
         ),
         ("linux", {"XDG_RUNTIME_DIR": "/run/user/1"}, False, True, "no desktop session here"),
-        ("linux", {"DISPLAY": ":0"}, False, True, "no session bus here"),
+        (
+            "linux",
+            {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/nowhere"},
+            False,
+            True,
+            "no session bus here",
+        ),
         (
             "linux",
             {"DISPLAY": ":0", "WSL_DISTRO_NAME": "Ubuntu"},

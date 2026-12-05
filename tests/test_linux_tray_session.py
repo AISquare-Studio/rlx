@@ -1,0 +1,415 @@
+"""The Linux tray shows on the desktop as it is now, and after a login's race (SV3, the owner's
+Fedora KDE: no rlx icon, and no way to tell whether the service ran).
+
+systemd starts the service with the user's manager, before KDE Plasma puts its display and
+session bus there (at login, or at boot with lingering), so the service's own environment never
+had them, and the tray was "no desktop session here" for the service's whole life
+(``service_tray.session_env``). A tray started before the panel's StatusNotifierWatcher exited
+"no place for an icon", which the part never tried again (``TrayPart``, ``tray_linux``).
+
+No real tray, bus, systemd or desktop: systemd's answers are the suite's stand-in for
+``service_login._service_manager`` (``tests/conftest.py::LoginOs``), the bus is
+``tests/test_tray_live.py``'s stand-in, its messages jeepney's own, and logind's folder and the X
+sockets are the test's (``tests/conftest.py::no_real_tray``). The end-to-end run, a real systemd
+user manager, Xvfb and a session bus with a stand-in watcher, is ``install.yml``'s
+``linux-service-tray`` job (``tests/install/sni_watcher.py``).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jeepney import DBusAddress, HeaderFields, Message, MessageType, new_signal
+
+from aisquare.core import paths
+from aisquare.core.terminal_app import Found, detect
+from aisquare.services import service_host, service_login, service_tray, tray_linux, tray_watch
+from aisquare.services.service_tray import (
+    EXIT_NO_HOST,
+    HOST_WAIT_SECONDS,
+    LOOK_SECONDS,
+    NO_DESKTOP,
+    NO_HOST_EVERY,
+    NO_HOST_WAITS,
+    NO_TRAY_EXITS,
+    TRAY_SECONDS,
+    TrayPart,
+    session_env,
+    why_no_tray,
+)
+from tests.conftest import LoginOs
+from tests.test_asq_names_no_command import GUARD as COMMAND_NAMED
+from tests.test_terminal_app import KDEGLOBALS, fake
+from tests.test_tray import Recorder, Spawner, _status
+from tests.test_tray_live import Bus
+
+KDE_SESSION = {
+    "WAYLAND_DISPLAY": "wayland-0",
+    "DISPLAY": ":1",
+    "XAUTHORITY": "/run/user/1000/xauth_abc",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "XDG_CURRENT_DESKTOP": "KDE",
+    "XDG_SESSION_TYPE": "wayland",
+    "KDE_FULL_SESSION": "true",
+}
+"""What KDE Plasma puts in systemd's user manager as it starts."""
+
+
+def _logind_says_a_desktop(session: str = "2") -> None:
+    folder = service_tray.LOGIND_USERS
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / str(service_tray.my_uid())).write_text(
+        f"NAME=someone\nSTATE=active\nDISPLAY={session}\nSESSIONS=2 5\n", encoding="utf-8"
+    )
+
+
+def _never(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("not asked")
+
+
+# --- (a) the session's environment, as systemd's user manager has it now ----------------------
+
+
+def test_systemds_environment_is_read_as_it_gives_it_to_its_services(
+    no_real_login_item: LoginOs,
+) -> None:
+    said = "HOME=/home/someone\n" + "".join(f"{k}={v}\n" for k, v in KDE_SESSION.items())
+    said += "ODD=$'two\\nlines'\nQUOTED='a b'\n"
+    no_real_login_item.reply("systemctl", "--user", "show-environment", said=said)
+    found = service_login.manager_environment()
+    assert found is not None
+    assert {name: found[name] for name in KDE_SESSION} == KDE_SESSION
+    assert found["ODD"] == "two\nlines" and found["QUOTED"] == "a b", "read back as quoted"
+    assert ("systemctl", "--user", "show-environment") in no_real_login_item.calls
+    no_real_login_item.reply("systemctl", "--user", "show-environment", code=1, said="no bus")
+    assert service_login.manager_environment() is None
+
+
+def test_a_service_started_before_the_desktop_takes_the_desktops_session_from_systemd(
+    tmp_path: Path,
+) -> None:
+    """The owner's case: the service's own environment (systemd's at login, before Plasma) has
+    no display. Once logind names a desktop, the session's variables come from systemd's user
+    manager, and nothing else of it does."""
+    _logind_says_a_desktop()
+    own = {"PATH": "/usr/bin", "HOME": "/home/someone", "XDG_RUNTIME_DIR": str(tmp_path)}
+    manager = {**KDE_SESSION, "HOME": "/elsewhere", "SECRET_TOKEN": "x"}
+    session = session_env(own, platform="linux", manager=lambda: manager)
+    assert {name: session[name] for name in KDE_SESSION} == KDE_SESSION
+    assert session["HOME"] == "/home/someone" and "SECRET_TOKEN" not in session
+    assert session["PATH"] == "/usr/bin", "the rest is the service's own"
+
+
+def test_with_no_desktop_nothing_is_asked_and_app_settings_file_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server with no desktop pays nothing: no systemd call, no read of config.toml, a folder
+    listing at most. The part looks again in 10 s, so a login after the service shows within
+    half a minute."""
+    monkeypatch.setattr(service_tray, "_enabled", _never)
+    monkeypatch.setattr(service_tray, "_manager_environment", _never)
+    own = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": str(tmp_path)}
+    assert why_no_tray(platform="linux", env=own, has_module=_never) == NO_DESKTOP
+    assert session_env(own, platform="linux", manager=_never) == own
+    spawner = Spawner()
+    part = _tray(spawner, why_not=lambda: NO_DESKTOP, platform="linux")
+    health = part.tick_part()
+    assert (health.state, health.detail) == ("off", NO_DESKTOP)
+    assert part.every == LOOK_SECONDS and spawner.children == []
+    mac = _tray(Spawner(), why_not=lambda: NO_DESKTOP, platform="darwin")
+    mac.tick_part()
+    assert mac.every == TRAY_SECONDS, "only Linux looks more often"
+
+
+def test_a_desktop_that_tells_systemd_nothing_is_found_by_its_own_socket(tmp_path: Path) -> None:
+    (tmp_path / "wayland-1").touch()
+    (tmp_path / "wayland-0.lock").touch()
+    own = {"XDG_RUNTIME_DIR": str(tmp_path)}
+    session = session_env(own, platform="linux", manager=lambda: {"PATH": "/x"})
+    assert session["WAYLAND_DISPLAY"] == "wayland-1", "the lock is no display"
+    assert service_tray.desktop_here(own)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files have no owning user id")
+def test_an_x_server_counts_only_when_this_user_runs_it() -> None:
+    """A greeter's X server is another user's: no desktop of this user's, so nothing is read."""
+    sockets = service_tray.X11_SOCKETS
+    sockets.mkdir(parents=True)
+    (sockets / "X0").touch()
+    (sockets / "X11").touch()
+    me = service_tray.my_uid()
+    assert service_tray.display_sockets({}, uid=me) == {"DISPLAY": ":0"}
+    assert service_tray.display_sockets({}, uid=me + 1) == {}
+    assert not service_tray.desktop_here({}, uid=me + 1)
+
+
+def test_the_session_bus_named_by_its_socket_alone_is_named_for_the_tray(tmp_path: Path) -> None:
+    """jeepney reads DBUS_SESSION_BUS_ADDRESS alone: the service said yes to a runtime folder,
+    and the tray it started could not find the bus, said no place for an icon, and was never
+    started again."""
+    own = {"DISPLAY": ":0", "XDG_RUNTIME_DIR": str(tmp_path)}
+    assert why_no_tray(platform="linux", enabled=True, env=own, has_module=lambda _m: True) == (
+        "no session bus here"
+    )
+    (tmp_path / "bus").touch()
+    session = session_env(own, platform="linux", manager=_never)
+    assert session["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={tmp_path / 'bus'}"
+    assert why_no_tray(platform="linux", enabled=True, env=own, has_module=lambda _m: True) is None
+
+
+def test_a_service_started_in_the_desktop_keeps_its_own_and_other_oses_are_untouched() -> None:
+    own = {"WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}
+    assert session_env(own, platform="linux", manager=_never) == own
+    _logind_says_a_desktop()
+    bare = {"PATH": "/usr/bin"}
+    assert session_env(bare, platform="darwin", manager=_never) == bare
+    assert session_env({**bare, "WSL_DISTRO_NAME": "U"}, platform="linux", manager=_never) == {
+        **bare,
+        "WSL_DISTRO_NAME": "U",
+    }
+
+
+# --- (c) the tray, and what it opens, run in that session --------------------------------------
+
+
+def test_the_tray_starts_in_the_session_as_it_is_now() -> None:
+    session = {"PATH": "/usr/bin", **KDE_SESSION}
+    spawner = Spawner()
+    part = _tray(spawner, session=lambda: dict(session), platform="linux")
+    assert part.tick_part().state == "ok"
+    assert spawner.env == [session]
+
+
+def test_the_services_worker_runs_in_the_environment_it_is_handed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``service_host._detached``: the tray's environment, minus any agent's tracing identity."""
+    started: list[dict[str, str]] = []
+
+    class Started:
+        pid = 7
+
+        def wait(self) -> int:
+            return 0
+
+    def popen(argv: Any, **kwargs: Any) -> Started:
+        started.append(dict(kwargs["env"]))
+        return Started()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    handed = {**KDE_SESSION, "AISQUARE_RUN_TRACE_ID": "run-1", "PATH": "/usr/bin"}
+    service_host._detached(["true"], env=handed)
+    assert started[0]["WAYLAND_DISPLAY"] == "wayland-0"
+    assert "AISQUARE_RUN_TRACE_ID" not in started[0]
+    service_host._detached(["true"])
+    assert started[1].get("WAYLAND_DISPLAY") == os.environ.get("WAYLAND_DISPLAY"), "its own"
+
+
+# --- (b) a login's race: the watcher after the tray ---------------------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _tray(spawner: Spawner, **kwargs: Any) -> TrayPart:
+    return TrayPart(
+        why_not=kwargs.pop("why_not", lambda: None),
+        spawn=spawner,
+        agents=list,
+        settings=lambda: (True, "backslash", "default", ""),
+        session=kwargs.pop("session", lambda: {"PATH": "/usr/bin", **KDE_SESSION}),
+        host_here=kwargs.pop("host_here", lambda _env: None),
+        platform=kwargs.pop("platform", "linux"),
+        clock=kwargs.pop("clock", Clock()),
+    )
+
+
+def _tick_until(part: TrayPart, clock: Clock, spawner: Spawner, children: int) -> float:
+    """Tick as the service's host does, each after the part's ``every``: the seconds until it
+    has started ``children`` trays. Never a busy loop: each wait is a second or more."""
+    started = clock.now
+    for _ in range(200):
+        if len(spawner.children) >= children:
+            return clock.now - started
+        assert part.every >= 1.0, "never a busy loop"
+        clock.now += part.every
+        part.tick_part()
+    raise AssertionError(f"{len(spawner.children)} trays, not {children}")
+
+
+def test_no_place_for_an_icon_is_tried_again_on_its_waits_then_every_five_minutes() -> None:
+    clock, spawner = Clock(), Spawner()
+    part = _tray(spawner, clock=clock)
+    part.tick_part()
+    waited: list[float] = []
+    for _ in range(len(NO_HOST_WAITS) + 2):
+        spawner.children[-1].returncode = EXIT_NO_HOST
+        health = part.tick_part()
+        assert (health.state, health.detail) == ("off", NO_TRAY_EXITS[EXIT_NO_HOST])
+        waited.append(_tick_until(part, clock, spawner, len(spawner.children) + 1))
+    assert waited == [*NO_HOST_WAITS, NO_HOST_EVERY, NO_HOST_EVERY]
+
+
+def test_between_tries_the_bus_is_asked_and_no_tray_starts_until_a_watcher_is_there() -> None:
+    """GNOME without the AppIndicator extension: one busctl call a try, no Python child."""
+    clock, spawner = Clock(), Spawner()
+    asked: list[Mapping[str, str]] = []
+    there = {"watcher": False}
+
+    def host_here(env: Mapping[str, str]) -> bool:
+        asked.append(env)
+        return there["watcher"]
+
+    gnome = {"PATH": "/usr/bin", **KDE_SESSION, "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+    part = _tray(spawner, clock=clock, host_here=host_here, session=lambda: dict(gnome))
+    part.tick_part()
+    spawner.children[-1].returncode = EXIT_NO_HOST
+    health = part.tick_part()
+    words = health.detail or ""
+    assert words == (
+        "this session has no place for a tray icon: GNOME shows one only with the AppIndicator "
+        "extension"
+    )
+    assert not COMMAND_NAMED.search(words), "no command and no key in what the Doctor shows"
+    for _ in range(len(NO_HOST_WAITS) + 3):
+        clock.now += part.every
+        part.tick_part()
+    assert len(spawner.children) == 1, "the bus said no watcher: no tray started"
+    assert asked and asked[0]["DBUS_SESSION_BUS_ADDRESS"] == KDE_SESSION["DBUS_SESSION_BUS_ADDRESS"]
+    there["watcher"] = True  # the extension turned on
+    _tick_until(part, clock, spawner, 2)
+    assert part.tick_part().state == "ok"
+
+
+def test_a_tray_that_ran_past_its_wait_starts_the_waits_again_at_its_next_no_host() -> None:
+    clock, spawner = Clock(), Spawner()
+    part = _tray(spawner, clock=clock)
+    part.tick_part()
+    spawner.children[-1].returncode = EXIT_NO_HOST
+    part.tick_part()
+    _tick_until(part, clock, spawner, 2)
+    clock.now += HOST_WAIT_SECONDS + TRAY_SECONDS + 1  # it found a watcher, and showed
+    assert part.tick_part().state == "ok"
+    spawner.children[-1].returncode = EXIT_NO_HOST  # a later session, with none
+    part.tick_part()
+    assert _tick_until(part, clock, spawner, 3) == NO_HOST_WAITS[0]
+
+
+def test_on_macos_no_place_for_an_icon_is_still_left_for_the_run() -> None:
+    clock, spawner = Clock(), Spawner()
+    part = _tray(spawner, clock=clock, platform="darwin")
+    part.tick_part()
+    spawner.children[-1].returncode = EXIT_NO_HOST
+    health = part.tick_part()
+    clock.now += 3600
+    assert part.tick_part() == health and len(spawner.children) == 1
+
+
+# --- (b) the tray's own half waits for the watcher ----------------------------------------------
+
+
+def _watcher_appears() -> Message:
+    msg = new_signal(
+        DBusAddress("/org/freedesktop/DBus", "org.freedesktop.DBus", "org.freedesktop.DBus"),
+        "NameOwnerChanged",
+        "sss",
+        (service_tray.WATCHER_NAME, "", ":1.7"),
+    )
+    msg.header.fields[HeaderFields.sender] = "org.freedesktop.DBus"
+    return msg
+
+
+class LateHostBus(Bus):
+    """The bus with no watcher on it as the tray asks: every call kept by its member."""
+
+    def __init__(self, *inbox: Message) -> None:
+        super().__init__(*inbox)
+        self.calls: list[str] = []
+
+    def send_and_get_reply(self, message: Message, *, timeout: float | None = None) -> Any:
+        member = str(message.header.fields.get(HeaderFields.member))
+        self.calls.append(member)
+        reply = super().send_and_get_reply(message, timeout=timeout)
+        if member == "NameHasOwner":
+            reply.body = (False,)
+        return reply
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, bus: LateHostBus, *, host_wait: float) -> int:
+    monkeypatch.setattr(tray_linux, "_die_with_the_service", lambda _tray: os.getppid())
+    monkeypatch.setattr(tray_linux, "open_dbus_connection", lambda _bus: bus)
+    monkeypatch.setattr(tray_watch, "config_watch", lambda _path, platform="": None)
+    shown = Recorder(_status())
+    shown.config = paths.config_path()
+    turns = iter(range(1))
+    linux = tray_linux.LinuxTray(
+        alive=lambda: next(turns, None) is not None, wait=0, host_wait=host_wait
+    )
+    return linux.run(shown)
+
+
+def test_the_linux_half_waits_for_a_watcher_that_comes_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bus = LateHostBus(_watcher_appears())
+    assert _run(monkeypatch, bus, host_wait=HOST_WAIT_SECONDS) == 0
+    assert bus.calls == ["AddMatch", "NameHasOwner", "RequestName", "RegisterStatusNotifierItem"], (
+        "heard before it asks, so a watcher between the two is not missed; then shown"
+    )
+
+
+def test_the_linux_half_with_no_watcher_by_the_end_of_its_wait_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = new_signal(DBusAddress("/x", "org.example", "org.example"), "Other")
+    bus = LateHostBus(other)
+    assert _run(monkeypatch, bus, host_wait=0.05) == EXIT_NO_HOST
+    assert "RegisterStatusNotifierItem" not in bus.calls and "RequestName" not in bus.calls
+    assert bus.calls == ["AddMatch", "NameHasOwner"]
+    assert other.header.message_type is MessageType.signal
+
+
+# --- rule 4: activation opens rlx in the person's terminal --------------------------------------
+
+
+def test_on_kde_its_own_terminal_setting_comes_before_xdg_terminal_exec() -> None:
+    picked = {KDEGLOBALS: "[General]\nTerminalApplication=kitty\n"}
+    programs = ["xdg-terminal-exec", "kitty", "konsole"]
+    on_kde = fake(env={"XDG_CURRENT_DESKTOP": "KDE"}, files=picked, programs=programs)
+    assert detect("linux", on_kde) == Found("kitty", "KDE's settings", lead=("kitty",))
+    unset = fake(env={"XDG_CURRENT_DESKTOP": "KDE"}, programs=programs)
+    assert detect("linux", unset) == Found(
+        "xdg-terminal-exec", "xdg-terminal-exec", lead=("xdg-terminal-exec",)
+    )
+    bare = fake(env={"XDG_CURRENT_DESKTOP": "KDE"}, programs=["konsole"])
+    assert detect("linux", bare) == Found("konsole", "KDE's default", lead=("konsole", "-e"))
+    elsewhere = fake(env={"XDG_CURRENT_DESKTOP": "GNOME"}, files=picked, programs=programs)
+    found = detect("linux", elsewhere)
+    assert found is not None and found.source == "xdg-terminal-exec", "GNOME's order is unchanged"
+
+
+def test_the_tray_finds_kdes_terminal_by_the_session_it_was_handed() -> None:
+    """The session's XDG_CURRENT_DESKTOP is what says it is KDE: a tray in the service's own
+    environment, from before Plasma, read the common order instead."""
+    picked = {KDEGLOBALS: "[General]\nTerminalApplication=kitty\n"}
+    programs = ["xdg-terminal-exec", "kitty"]
+    stale = fake(env={}, files=picked, programs=programs)
+    found = detect("linux", stale)
+    assert found is not None and found.source == "xdg-terminal-exec"
+    handed = fake(
+        env={"XDG_CURRENT_DESKTOP": KDE_SESSION["XDG_CURRENT_DESKTOP"]},
+        files=picked,
+        programs=programs,
+    )
+    assert detect("linux", handed) == Found("kitty", "KDE's settings", lead=("kitty",))
