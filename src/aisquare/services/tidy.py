@@ -2456,19 +2456,17 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
             return _Began(last, True, free, limit)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
-        temp = _measure(roots.temp, float("inf"))
-        runs = _measure(roots.runs, float("inf"))
-        unread = (*trees.unreadable, *temp.unreadable, *runs.unreadable)
+        temp = _measure((*roots.temp, *roots.runs), float("inf"))  # one total: runs with temp
         walked = Count(
-            bytes=trees.bytes + temp.bytes + runs.bytes,
+            bytes=trees.bytes + temp.bytes,
             at=at,
             seconds=round(time.monotonic() - started, 1),
             free=free,
-            unreadable=tuple(str(root) for root in unread),
+            unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
         )
     except Exception:
         return _Began(last)
-    return _Began(last, True, free, limit, walked, (*trees.sizes, *temp.sizes, *runs.sizes))
+    return _Began(last, True, free, limit, walked, (*trees.sizes, *temp.sizes))
 
 
 def _after(
