@@ -105,7 +105,6 @@ def launch_identity(env: dict[str, str], selected: ResolvedAgent, hub: Path | No
     if fleet:
         env["AISQUARE_FLEET_AGENT"] = fleet
     env["AISQUARE_LAUNCH_ID"] = str(uuid.uuid4())
-    name_tree(env, Path.cwd())
     env[LAUNCH_AGENT_ENV] = selected.adapter.id
     # The agent is exec'd in this process, so its pid is this one: what tells an agent
     # that hands its hooks its own pid (Claude Code's CLAUDE_PID) from a child of it.
@@ -131,29 +130,6 @@ def launch_identity(env: dict[str, str], selected: ResolvedAgent, hub: Path | No
     if hub is not None and capabilities.sandboxes_tools:
         env.setdefault("AISQUARE_TEAM_HUB", str(hub))
     return parent_run
-
-
-def name_tree(env: dict[str, str], cwd: Path) -> None:
-    """Name the agent a launch in ``cwd`` starts its tree (``core.spawn.AGENT_TREE_ENV``):
-    the directories a board command its tools run reads a file it is named in, and nowhere
-    else (``store_broker.read_named``). Every agent rlx starts, on any account and sandboxed or
-    not: allowed by its slot's rules, such a command runs with nobody asked, as the user, and
-    ``task add --detail-file <a slot's key>`` put the key on the board (board #31515). The tree
-    is the launch's as its broker would take it (``store_broker.launch_roots``), less a
-    directory it may not be (the home, one above it, a filesystem root): a launch in the home
-    names none, and its agent's board commands read no file. What the role's binding or the
-    shell set for it is written over. A tree that cannot be told (a directory on the way the
-    user may not search) is none: the launch goes on, its board commands reading no file."""
-    from aisquare.core.spawn import AGENT_TREE_ENV
-    from aisquare.services import store_broker
-
-    try:
-        roots = store_broker.launch_roots(cwd, env)
-    except Exception:
-        roots = ()
-    env[AGENT_TREE_ENV] = os.pathsep.join(
-        str(root) for root in roots if store_broker.agent_tree({AGENT_TREE_ENV: str(root)})
-    )
 
 
 def start_broker(

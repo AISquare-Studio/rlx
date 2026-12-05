@@ -183,7 +183,6 @@ from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
 from aisquare.core.names import undecodable_argument
 from aisquare.core.places import CONNECT_ON_WELCOME
-from aisquare.core.spawn import AGENT_TREE_ENV
 
 _log = logging.getLogger(__name__)
 
@@ -196,10 +195,6 @@ NONCE_ENV = "AISQUARE_BROKER_NONCE"
 """The nonce every request of the launch carries. Not ``*TOKEN*``/``*KEY*``/``*SECRET*``:
 Codex keeps variables named so out of its tools' shells by default
 (``shell_environment_policy``), where the CLI must read it."""
-BROKER_READER = "its broker"
-"""Who reads a file a brokered command is named, in its refusals."""
-AGENT_READER = "a board command of an agent"
-"""Who reads a file a command an agent runs is named (:func:`read_named`), in its refusals."""
 CALLER_ENV = "AISQUARE_BROKERED"
 """Set (``1``) in the environment of the command a broker runs: it acts only as its
 launch's own sessions (``services.team``) and sets none of the fleet's own signals."""
@@ -546,11 +541,7 @@ def _open_root(root: Path, identities: Mapping[Path, str] | None) -> int:
 
 
 def _resolve(
-    named: Path,
-    roots: Sequence[Path],
-    identities: Mapping[Path, str] | None,
-    shown: Path,
-    reader: str = BROKER_READER,
+    named: Path, roots: Sequence[Path], identities: Mapping[Path, str] | None, shown: Path
 ) -> tuple[Path, Path] | str:
     """``named`` (absolute) resolved in the launch's tree, and the root it is in; else why not:
     in the outside words, or that it loops.
@@ -570,9 +561,8 @@ def _resolve(
     - below a name that is not there, or not a directory, nothing is looked at: the rest is
       taken as written, a ``..`` popping it.
 
-    What it returns holds no link and no ``..``. ``reader`` says who reads (:data:`BROKER_READER`,
-    :data:`AGENT_READER`)."""
-    outside = f"{shown} is outside this agent's tree: {reader} reads only there"
+    What it returns holds no link and no ``..``."""
+    outside = f"{shown} is outside this agent's tree: its broker reads only there"
     if sys.platform == "win32":
         return outside
     position = Path(named.anchor)
@@ -611,7 +601,7 @@ def _resolve(
             if stat.S_ISLNK(status.st_mode):
                 links += 1
                 if links > _MAX_LINKS:
-                    return _unresolved(shown, reader)
+                    return _unresolved(shown)
                 target = Path(os.readlink(name, dir_fd=held[-1]))
                 if target.is_absolute():
                     while held:
@@ -640,10 +630,7 @@ def _resolve(
 
 
 def _placed(
-    path: Path,
-    roots: Sequence[Path],
-    identities: Mapping[Path, str] | None = None,
-    reader: str = BROKER_READER,
+    path: Path, roots: Sequence[Path], identities: Mapping[Path, str] | None = None
 ) -> tuple[Path, Path] | str:
     """``path`` resolved in the launch's tree (:func:`_resolve`) and the root it is in, or why
     it is in none. A relative path is no place: it is read from the directory of whoever reads
@@ -653,12 +640,12 @@ def _placed(
     named = path.expanduser()
     if not named.is_absolute():
         return (
-            f"{path} is not an absolute path: {reader} reads only a place in this agent's "
+            f"{path} is not an absolute path: its broker reads only a place in this agent's "
             "tree that the path itself names"
         )
     if identities is None:
         identities = _root_identities(os.environ)
-    return _resolve(named, roots, identities, path, reader)
+    return _resolve(named, roots, identities, path)
 
 
 def outside_tree(path: Path, environ: Mapping[str, str] | None = None) -> str | None:
@@ -690,9 +677,7 @@ def resolved_in_tree(path: Path, environ: Mapping[str, str] | None = None) -> Pa
     return None if isinstance(placed, str) else placed[1]
 
 
-def open_in_tree(
-    path: Path, environ: Mapping[str, str] | None = None, *, reader: str = BROKER_READER
-) -> int | None:
+def open_in_tree(path: Path, environ: Mapping[str, str] | None = None) -> int | None:
     """A descriptor on the file ``path`` names, opened so that the file it holds is in the
     launch's tree, or ``None`` for a command that is not brokered (the caller opens as it
     always did). :class:`OutOfScope` for a path outside the tree (:func:`outside_tree`), and
@@ -710,12 +695,12 @@ def open_in_tree(
     if roots is None:
         return None
     identities = _root_identities(source)
-    placed = _placed(path, roots, identities, reader)
+    placed = _placed(path, roots, identities)
     if isinstance(placed, str):
         raise OutOfScope(placed, kind="path")
     if sys.platform == "win32":
         raise OutOfScope(f"{path} cannot be read safely here: a broker runs on POSIX", kind="path")
-    outside = f"{path} is outside this agent's tree: {reader} reads only there"
+    outside = f"{path} is outside this agent's tree: its broker reads only there"
     root, there = placed
     names = there.relative_to(root).parts
     if any(name in (os.pardir, os.curdir) for name in names):
@@ -748,13 +733,7 @@ def open_in_tree(
         ) from None
 
 
-def read_in_tree(
-    path: Path,
-    limit: int,
-    environ: Mapping[str, str] | None = None,
-    *,
-    reader: str = BROKER_READER,
-) -> bytes | None:
+def read_in_tree(path: Path, limit: int, environ: Mapping[str, str] | None = None) -> bytes | None:
     """The bytes of the regular file ``path`` names, for a command a broker runs, read from the
     descriptor :func:`open_in_tree` opened (in the launch's tree, no link out of it followed); or
     ``None`` for a command that is not brokered, which reads the path as it always did.
@@ -783,15 +762,15 @@ def read_in_tree(
     named = path.expanduser()
     if not named.is_absolute():
         named = Path(os.getcwd()) / named
-    descriptor = open_in_tree(named, source, reader=reader)
+    descriptor = open_in_tree(named, source)
     if descriptor is None:  # not brokered after all: never, the tree was read above
         return None
-    over = f"{path} is over {limit} bytes: {reader} reads a file no larger"
+    over = f"{path} is over {limit} bytes: its broker reads a file no larger"
     try:  # on the descriptor, before a file object is made of it (one refuses a directory)
         status = os.fstat(descriptor)
         if not stat.S_ISREG(status.st_mode):  # a FIFO, a device, a directory
             raise OutOfScope(
-                f"{path} is not a regular file: {reader} reads only a regular file of this "
+                f"{path} is not a regular file: its broker reads only a regular file of this "
                 "agent's tree",
                 kind="path",
             )
@@ -807,62 +786,12 @@ def read_in_tree(
     return body
 
 
-def _unresolved(path: Path, reader: str = BROKER_READER) -> str:
+def _unresolved(path: Path) -> str:
     """Why a path placed in the tree is not read after all: it no longer resolves."""
     return (
-        f"{path} cannot be resolved: a link on its way loops, and {reader} reads only a file "
+        f"{path} cannot be resolved: a link on its way loops, and its broker reads only a file "
         "of this agent's tree it can name with no link"
     )
-
-
-def agent_tree(environ: Mapping[str, str] | None = None) -> tuple[Path, ...] | None:
-    """The tree of the agent this process runs for, as its launch named it
-    (``core.spawn.AGENT_TREE_ENV``, ``services.agent_launch.name_tree``); ``None`` for a process
-    no agent's launch started (a person, the owner or a manager, at a shell of their own).
-
-    An agent's launch is told by its tree, and by the launch id every launch sets
-    (``agent_launch.launch_identity``): one without the other is an agent whose environment
-    lost its tree, or an agent an rlx before its tree started, and it has none, so it reads no
-    file by name. A directory the tree may not be is left out of it, as :func:`launch_scope`
-    leaves it out of a broker's: a filesystem root, the home or a directory above it, where a
-    slot's key and every other login lie, and a path that is not absolute. So a tree set by
-    hand to ``/`` (which Claude Code asks about first: a command a variable precedes is no
-    allowed board command) reads nothing either."""
-    source = os.environ if environ is None else environ
-    named = source.get(AGENT_TREE_ENV)
-    if named is None and not source.get("AISQUARE_LAUNCH_ID", "").strip():
-        return None
-    roots = (Path(root) for root in (named or "").split(os.pathsep) if root)
-    return tuple(root for root in roots if root.is_absolute() and _project_root(root))
-
-
-def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None) -> bytes | None:
-    """The bytes of the file a board command is named (``task add --detail-file``), for a
-    command an agent runs; ``None`` for any other, which reads the path as it always did.
-
-    A command a broker runs reads in its launch's tree (:func:`read_in_tree`). So, since
-    task #103, does one any agent rlx launched runs, sandboxed or not (:func:`agent_tree`):
-    allowed by the slot's own rules, it runs with nobody asked, as the user, and the board
-    keeps what it read where every agent reads it back, Anthropic's and Kimi's alike: a Kimi
-    agent's ``--detail-file <its slot>/kimi-code.key`` put the key there (board #31515). The
-    same refusals hold: a path outside the tree, a link in it to a file outside, a ``..`` out,
-    a FIFO, a device, a directory, a file over ``limit``; each is :class:`OutOfScope`, saying
-    why with no byte of the file. An agent with no tree (:func:`agent_tree`) reads none."""
-    source = os.environ if environ is None else environ
-    if brokered_call(source):
-        return read_in_tree(path, limit, source)
-    roots = agent_tree(source)
-    if roots is None:
-        return None
-    if not roots:
-        raise OutOfScope(
-            f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
-            "in (an earlier rlx started it, its environment lost its tree, or it runs in "
-            "the home): relaunch it in its project",
-            kind="path",
-        )
-    scope = {CALLER_ENV: "1", ROOTS_ENV: os.pathsep.join(str(root) for root in roots)}
-    return read_in_tree(path, limit, scope, reader=AGENT_READER)
 
 
 def record_refusal(kind: str, detail: str, *, board: str | None = None) -> None:
@@ -1400,21 +1329,9 @@ def launch_scope(cwd: Path, environ: Mapping[str, str]) -> Scope:
     launch's own directory is in its tree whatever it is, as its sandbox writes it; the home,
     a directory above it or a filesystem root that git, a marker or a launch record's project
     names is not (:func:`_project_root`)."""
-    from aisquare.core.orchestrator import team_project
-    from aisquare.core.workspace import current_project
-
-    real = launch_roots(cwd, environ)
-    board = team_project(cwd).id
-    pool = current_project(cwd).id
-    return Scope(board, pool, real, identities=tuple(_identity_of(root) for root in real))
-
-
-def launch_roots(cwd: Path, environ: Mapping[str, str]) -> tuple[Path, ...]:
-    """A launch's tree, resolved: its own directory (``cwd``), its checkout and its project's
-    principal one, and a fleet agent's launch record's directories (:func:`launch_scope`).
-    Each launch names it to its agent too (``services.agent_launch.name_tree``)."""
     from aisquare.core import launch_seal
-    from aisquare.core.workspace import find_project_root, git_common_root
+    from aisquare.core.orchestrator import team_project
+    from aisquare.core.workspace import current_project, find_project_root, git_common_root
 
     roots: list[Path] = [cwd]
     found: list[Path | None] = [_tree_top(cwd)]
@@ -1431,7 +1348,10 @@ def launch_roots(cwd: Path, environ: Mapping[str, str]) -> tuple[Path, ...]:
             project = Path(record.project_root)
             roots += [project] if _project_root(project) else []
             roots.append(Path(record.cwd))
-    return tuple(dict.fromkeys(there for there in (_real(root) for root in roots) if there))
+    board = team_project(cwd).id
+    pool = current_project(cwd).id
+    real = tuple(dict.fromkeys(there for there in (_real(root) for root in roots) if there))
+    return Scope(board, pool, real, identities=tuple(_identity_of(root) for root in real))
 
 
 def _project_root(found: Path) -> bool:
