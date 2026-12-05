@@ -2217,9 +2217,14 @@ def usage(
         reading = reading.model_copy(update={"fetched_at": moment})
     if reading.cause is not None and reading.fix is None:
         # The adapter set the kind of what went wrong; the fix for it is this module's one
-        # table (:data:`USAGE_FIXES`), whichever agent's reading it is.
+        # table (:data:`USAGE_FIXES`), whichever agent's reading it is. A key slot with no key
+        # to send needs a new key, as its rows say (:func:`_no_key`), never Claude Code's
+        # sign-in: the cause is asked first, so no other reading reads the slot's marker.
+        fix_of = reading.cause
+        if fix_of is UsageCause.token_missing and claude_provider.is_kimi(account):
+            fix_of = UsageCause.key_refused
         fix = usage_fix(
-            reading.cause,
+            fix_of,
             slot=account.slot,
             until=reading.rate_limited_until or reading.refresh_retry_at,
             agent=account.agent,

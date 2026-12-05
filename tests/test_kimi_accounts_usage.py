@@ -349,6 +349,46 @@ def test_a_kimi_slot_with_no_key_is_given_a_key_never_a_login(
     assert "/login" not in text and "no credentials file" not in text, text
 
 
+@pytest.mark.parametrize(
+    "key_file", ["missing", "empty", "not one key"], ids=["missing", "empty", "not-one-key"]
+)
+def test_the_reading_of_a_kimi_slot_with_no_key_carries_a_key_fix_never_a_login(
+    key_file: str, fake_home: Path
+) -> None:
+    """#118 N1 (the #106 tester's nit): the reading itself (``service.usage``), not only the
+    surfaces' ``usage_problem``, gave a key slot with no key Claude Code's sign-in, "press Log
+    in (… then /login)", from its cause alone. A future surface that showed a reading's fix
+    would have told a key slot to log in. Now its fix is a refused key's, as its rows say:
+    the re-key command at a shell, the row's *Replace key* in asq. Nothing is sent."""
+    from aisquare.core import program
+
+    kimi = _kimi_slot("a")
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    if key_file == "missing":
+        key.unlink()
+    else:
+        key.write_text("" if key_file == "empty" else "sk-kimi-test one two\n", encoding="utf-8")
+    endpoint = _Kimi()
+
+    reading = service.usage(kimi, now=NOW, fetch=endpoint)
+    program.enter_app()
+    try:
+        in_app = service.usage(kimi, now=NOW, fetch=endpoint)
+    finally:
+        program.leave_app()
+
+    assert reading.cause is UsageCause.token_missing and not reading.available
+    assert reading.fix is not None, reading
+    assert f"accounts add --kimi --slot {kimi.slot}" in reading.fix, reading.fix
+    assert "/login" not in reading.fix and "Log in" not in reading.fix, reading.fix
+    assert in_app.fix is not None and in_app.fix.startswith("press Replace key on its row")
+    assert endpoint.calls == [], "no key, nothing sent"
+    # The control: an Anthropic slot whose login is gone keeps Claude Code's sign-in fix.
+    plain = core.create_account()
+    signed_out = service.usage(plain, now=NOW, fetch=endpoint)
+    assert signed_out.fix is not None and "/login" in signed_out.fix, signed_out
+
+
 def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

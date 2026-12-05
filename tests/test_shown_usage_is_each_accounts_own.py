@@ -23,9 +23,12 @@ and lines, the sidebar's rows, and the requests each cost.
 bar, ``↻ 2h``), its fleet line and ``accounts usage``'s (named for what they count, where they
 said ``Fleet:``), and ``accounts usage``'s table (the page's plan column). What they show on
 those machines is ``fixtures/shown_usage/claude_code_only_106.json``, recorded by the same
-harness, and :func:`test_what_106_redrew_shows_rcs_figures` holds every figure in them to rc's:
-the same percents, resets, counts and plans, each as many times. Every other surface is still
-rc's, byte for byte.
+harness. :func:`test_what_106_redrew_is_rcs_once_its_layout_is_undone` holds them to rc's
+recording byte for byte once those three layout changes are undone, and nothing else
+(:func:`laid_out_as_rc`; the count in the opening words is rc's own JSON's): every word, figure
+and request, as on every other surface (#118, the #106 tester's S1). A word changed on one of
+them fails (:data:`WORD_CHANGES`), and so does each layout change left in place.
+:func:`test_what_106_redrew_shows_rcs_figures` holds their figures to rc's too, row by row.
 
 Part two shares numbers between the agents: one test per path, each failing on rc c21edfec.
 """
@@ -95,7 +98,8 @@ SHOWN_106 = RC_SHOWN.with_name("claude_code_only_106.json")
 """What the surfaces #106 redrew show (:data:`REDRAWN`), by the same harness as rc's."""
 
 REDRAWN: tuple[str, ...] = ("accounts usage", "ui fleet line", "ui rows")
-"""The surfaces #106 redrew: compared with :data:`SHOWN_106`, their figures with rc's."""
+"""The surfaces #106 redrew: compared with :data:`SHOWN_106`, and with rc's recording once their
+layout is rc's (:func:`rcs_words_missed`)."""
 
 #: The commands whose output is compared, as a person types them (``--json`` before the group).
 COMMANDS: tuple[tuple[str, ...], ...] = (
@@ -341,6 +345,242 @@ def rcs_figures_missed(rc: dict[str, Any], redrawn: dict[str, Any]) -> list[str]
     return missed
 
 
+LAYOUT_CHANGES: tuple[str, ...] = (
+    "resets under the bars",
+    "the fleet line's opening",
+    "the plan column",
+)
+"""#106's three layout changes on the surfaces it redrew (:data:`REDRAWN`): what
+:func:`laid_out_as_rc` undoes, and all it undoes."""
+
+#: A bar on the page's row, as rc and #106 draw it: ``▮▮▯▯▯ 45%``.
+_BAR = re.compile(r"^[▮▯]+ \d+%$")
+
+
+def rcs_opening(rc: dict[str, Any]) -> str:
+    """The words #106's fleet line opens with where rc said ``Fleet`` (``counted_words``), as
+    rc's own ``--json accounts usage --summary`` counts the machine: its signed-in accounts,
+    the enabled among them, and how many of those it read (``usable``). Tied to rc, so a count
+    in them that is not rc's reads as a difference (the #106 tester's S1, "also unanchored")."""
+    told = json.loads("\n".join(rc["--json accounts usage --summary"]["answer"]["out"]))
+    signed = [shown for shown in told["accounts"] if shown["signed_in"]]
+    enabled = [shown for shown in signed if not shown["account"]["disabled"]]
+    agents = {shown["account"]["agent"] for shown in enabled}
+    kind = "Claude Code " if agents == {"claude-code"} else ""
+    many, read = len(enabled), told["summary"]["usable"]
+    if many == 1:
+        words = f"1 {kind}account"
+    elif many < len(signed):
+        words = f"{many} enabled {kind}accounts"
+    else:
+        words = f"All {many} {kind}accounts"
+    return words if read >= many else f"{words}, {read} read"
+
+
+def _resets_after_the_bars(row: str) -> str:
+    """A page row with each reset under its bar (``▮▮▯▯▯ 45%  ↻ 4d 3h``) back in rc's reset
+    columns after the last bar (``in 4d 3h``). A ``↻`` anywhere but right after a bar stays."""
+    kept: list[str] = []
+    resets: list[str] = []
+    for cell in row.split("  "):
+        if cell.startswith("↻ ") and kept and _BAR.match(kept[-1]):
+            resets.append(f"in {cell.removeprefix('↻ ')}")
+        else:
+            kept.append(cell)
+    if not resets:
+        return row
+    after = max(at for at, cell in enumerate(kept) if _BAR.match(cell)) + 1
+    return "  ".join([*kept[:after], *resets, *kept[after:]])
+
+
+def _as_fleet(line: str, opening: str) -> str:
+    """``line`` opening with rc's ``Fleet`` where it opens with ``opening``; else as it is."""
+    said = f"{opening}: "
+    return f"Fleet: {line.removeprefix(said)}" if line.startswith(said) else line
+
+
+def _without_the_plan_column(out: list[str]) -> list[str]:
+    """``accounts usage``'s lines with no plan column: its header's ``plan``, and on each
+    account's row the cell at that place counted from the row's end (a problem's words span
+    the row's window columns, so its cells are fewer from the left)."""
+    header = out[0].split("  ") if out else []
+    if "plan" not in header:
+        return out
+    back = header.index("plan") - len(header)
+    lines = []
+    for at, text in enumerate(out):
+        cells = text.split("  ")
+        if at == 0 or cells[0].isdigit():
+            del cells[back]
+        lines.append("  ".join(cells))
+    return lines
+
+
+def laid_out_as_rc(
+    redrawn: dict[str, Any], rc: dict[str, Any], *, undone: Iterable[str] = LAYOUT_CHANGES
+) -> dict[str, Any]:
+    """``redrawn`` (one machine's :data:`REDRAWN`) laid out as rc laid it out: the layout
+    changes in ``undone`` (:data:`LAYOUT_CHANGES`) undone, each only where it is exactly what
+    #106 changed, and nothing else. Its words, figures and requests stay as they are, so
+    anything else #106 changed reads as a difference from rc:
+
+    - the page's rows: each reset under its bar goes back to rc's columns after the bars;
+    - the opening words of the page's fleet line and ``accounts usage``'s go back to ``Fleet``
+      where they are rc's count (:func:`rcs_opening`);
+    - ``accounts usage``'s plan column comes out (:func:`_without_the_plan_column`)."""
+    laid: dict[str, Any] = json.loads(json.dumps(redrawn))
+    resets, opening, plan = LAYOUT_CHANGES
+    undo = set(undone)
+    if resets in undo:
+        rows = laid["ui rows"]["answer"]
+        laid["ui rows"]["answer"] = {
+            key: _resets_after_the_bars(text) for key, text in rows.items()
+        }
+    usage = laid["accounts usage"]["answer"]
+    if opening in undo:
+        counted = rcs_opening(rc)
+        fleet = laid["ui fleet line"]["answer"]
+        laid["ui fleet line"]["answer"] = [_as_fleet(text, counted) for text in fleet]
+        usage["out"] = [_as_fleet(text, counted) for text in usage["out"]]
+    if plan in undo:
+        usage["out"] = _without_the_plan_column(usage["out"])
+    return laid
+
+
+def rcs_words_missed(
+    rc: dict[str, Any], redrawn: dict[str, Any], *, undone: Iterable[str] = LAYOUT_CHANGES
+) -> list[str]:
+    """The surfaces #106 redrew (``redrawn``, of one machine) that are not ``rc``'s byte for
+    byte once laid out as rc laid them out (:func:`laid_out_as_rc`): ``[]`` when every word,
+    figure and request on them is rc's, as on every other surface (the #106 tester's S1, #118).
+    ``undone`` leaves a layout change in place, for the knock-out. Also the keychain
+    differential's (tests/test_keychain_on_events_shows_what_rc_showed.py)."""
+    laid = laid_out_as_rc(redrawn, rc, undone=undone)
+    return [key for key in REDRAWN if laid[key] != rc[key]]
+
+
+@dataclass(frozen=True)
+class WordChange:
+    """One word changed on a redrawn surface of a recording, its figures kept: the #106
+    tester's W1-W9, which held to #106's own recording alone (S1), and the opening's count.
+    ``old`` is a pattern whose first match becomes ``new``; a swap trades the two."""
+
+    says: str
+    scenario: str
+    surface: str
+    old: str
+    new: str
+    swap: bool = False
+
+    def made(self, recorded: dict[str, Any]) -> dict[str, Any]:
+        """``recorded`` (one machine's :data:`REDRAWN`) with this change made, once."""
+        text = json.dumps(recorded[self.surface], ensure_ascii=False)
+        if self.swap:
+            assert self.old in text and self.new in text, self.says
+            changed = text.replace(self.old, "\0").replace(self.new, self.old)
+            changed = changed.replace("\0", self.new)
+        else:
+            changed, made = re.subn(self.old, self.new, text, count=1)
+            assert made == 1, self.says
+        return {**recorded, self.surface: json.loads(changed)}
+
+
+WORD_CHANGES: tuple[WordChange, ...] = (
+    WordChange("W1 a row's email", "a disabled account", "ui rows", "slot1@", "slot9@"),
+    WordChange(
+        "W2 two rows' emails swapped, figures kept",
+        "a disabled account",
+        "ui rows",
+        "slot1@",
+        "slot3@",
+        swap=True,
+    ),
+    WordChange(
+        "W3 the account the page's fleet line names",
+        "a disabled account",
+        "ui fleet line",
+        r"\(slot4@",
+        "(slot3@",
+    ),
+    WordChange(
+        "W4 (disabled) dropped", "a disabled account", "accounts usage", r" \(disabled\)", ""
+    ),
+    WordChange(
+        "W5 the cause cut",
+        "only one signed in",
+        "accounts usage",
+        r"no (?:login in the Keychain or a )?credentials file",
+        "no file",
+    ),
+    WordChange(
+        "W6 a fix's button",
+        "only one signed in",
+        "accounts usage",
+        "press Log in",
+        "press Replace key",
+    ),
+    WordChange(
+        "W7 the account accounts usage's fleet line names",
+        "a disabled account",
+        "accounts usage",
+        r"\(account 4\)",
+        "(account 3)",
+    ),
+    WordChange("W8 percent USED", "a disabled account", "accounts usage", "USED", "LEFT"),
+    WordChange(
+        "W9 the headers' used",
+        "a disabled account",
+        "accounts usage",
+        "session used  week used",
+        "session left  week left",
+    ),
+    WordChange(
+        "the opening's count",
+        "a disabled account",
+        "ui fleet line",
+        "3 enabled Claude Code accounts:",
+        "4 enabled Claude Code accounts:",
+    ),
+)
+"""The word changes :func:`rcs_words_missed` must miss, each on one machine of a recording."""
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_what_106_redrew_is_rcs_once_its_layout_is_undone(name: str) -> None:
+    """The surfaces #106 redrew are rc's, every word, figure and request, once its three
+    layout changes are undone (:func:`rcs_words_missed`): held to rc as every other surface."""
+    assert rcs_words_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
+
+
+@pytest.mark.parametrize("change", WORD_CHANGES, ids=lambda change: change.says)
+def test_a_word_changed_on_a_redrawn_surface_is_not_rcs(change: WordChange) -> None:
+    """The control (#118's acceptance): each of the #106 tester's word changes, made in #106's
+    recording, figures kept, reads as a difference from rc on its own surface alone."""
+    rc, redrawn = _recorded()[change.scenario], _recorded(SHOWN_106)[change.scenario]
+    assert rcs_words_missed(rc, redrawn) == [], "unchanged, it is rc's"
+    assert rcs_words_missed(rc, change.made(redrawn)) == [change.surface], change.says
+
+
+#: The surfaces each layout change, left in place, leaves unlike rc's on every machine.
+LEFT_IN_PLACE: dict[str, list[str]] = {
+    "resets under the bars": ["ui rows"],
+    "the fleet line's opening": ["accounts usage", "ui fleet line"],
+    "the plan column": ["accounts usage"],
+}
+
+
+@pytest.mark.parametrize("change", LAYOUT_CHANGES)
+def test_a_layout_change_left_in_place_is_not_rcs(change: str) -> None:
+    """The knock-out: each of the three undoes is needed, on every machine; with none of them
+    every redrawn surface differs from rc."""
+    assert sorted(LEFT_IN_PLACE) == sorted(LAYOUT_CHANGES)
+    others = [other for other in LAYOUT_CHANGES if other != change]
+    for name in sorted(SCENARIOS):
+        rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
+        assert rcs_words_missed(rc, redrawn, undone=others) == LEFT_IN_PLACE[change], name
+        assert rcs_words_missed(rc, redrawn, undone=()) == list(REDRAWN), name
+
+
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     name: str,
@@ -351,7 +591,7 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """THE DIFFERENTIAL TEST (AC2's acceptance 1): rc c21edfec's figures, every one; on the
-    surfaces #106 redrew, its recording (whose figures are rc's: the test above)."""
+    surfaces #106 redrew, its recording, and rc's words once its layout is undone (#118)."""
     endpoint = _machine(SCENARIOS[name], work, monkeypatch)
 
     shown_now = _shown(work, endpoint, script, tmp_path)
@@ -360,6 +600,8 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert _as_compared(answer) == _as_compared(recorded[key]), key
+    redrawn = {key: _as_compared(shown_now[key]) for key in REDRAWN}
+    assert rcs_words_missed(_recorded()[name], redrawn) == []
 
 
 #: Where a Windows runner's test directory is (windows-py3.12, run 47182580166).
