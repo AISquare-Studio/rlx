@@ -116,6 +116,31 @@ EVENTS: Mapping[str, EventKind] = MappingProxyType(
         "PermissionResult": "tool_done",
     }
 )
+_OWN_AGENT = "main"
+"""The session's own agent, as its hooks name it (``agent_id``) and its wire journal's folder
+(``agents/main/wire.jsonl``; ``kimi_transcript.MAIN``). A subagent is ``agent-<n>``."""
+_JOURNAL_PARTS = re.compile(r"[\\/]")
+
+
+def _own_turn(kind: EventKind, payload: Mapping[str, Any]) -> bool:
+    """Whether a hook's ``turn_id`` is the session's own agent's turn, as the hook says
+    (``AgentEvent.own_turn``). Kimi Code 2.9.0 numbers each agent's turns apart, 0 first, and a
+    subagent's hooks come under the session's id (#117, the tester's B1: a subagent's approval,
+    its turn 0, read as a turn already over and was dropped). Its ``PermissionRequest`` and
+    ``PermissionResult`` name their agent (``agent_id``); its ``Stop`` names its agent's wire
+    journal (``agents/<agent>/wire.jsonl``); its ``Interrupt`` names neither, the session's own
+    agent's as a subagent's, so it is no one's."""
+    if kind in {"attention", "tool_done"}:
+        return payload.get("agent_id") == _OWN_AGENT
+    if kind == "stop":
+        journal = payload_text(payload, "transcript_path")
+        return journal is not None and _JOURNAL_PARTS.split(journal)[-3:-1] == [
+            "agents",
+            _OWN_AGENT,
+        ]
+    return False
+
+
 #: Seconds, its own unit (1 to 600). Its first step waits for ``SessionStart``.
 _TIMEOUTS: Mapping[EventKind, int] = MappingProxyType(
     {"session_start": 120, "prompt": 120, "stop": 30, "turn_failed": 10}
@@ -387,6 +412,7 @@ class KimiAdapter:
         hooks_before_launch=True,
         approves_for_me=True,
         resumes_at_its_prompt=True,
+        orders_its_turns=True,
         command_prefixes=("/", "!"),
         tool_shell_env="KIMI_CODE_SESSION_ID",
         tool_shell_vars=("KIMI_CODE_WORKSPACE_ID",),
@@ -458,6 +484,7 @@ class KimiAdapter:
             kind,
             payload_text(payload, "session_id"),
             cwd=payload_cwd(payload),
+            own_turn=_own_turn(kind, payload),
             prompt=_prompt_text(payload.get("prompt")) if kind == "prompt" else None,
             transcript_path=payload_text(payload, "transcript_path"),
             model=payload_text(payload, "model"),
