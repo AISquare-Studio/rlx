@@ -95,7 +95,7 @@ class KimiService(_Messages):
         self.raw_requestline = b""
         try:
             super().handle_one_request()
-        except ConnectionResetError:
+        except (ConnectionResetError, BrokenPipeError):  # Kimi gone before its answer
             self.close_connection = True
         if self.raw_requestline:
             self.requests += 1
@@ -687,10 +687,13 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
     reads the row at that dialog with its words, never a ``waiting`` to type at. Before KB3
     the prompt's Enter answered it.
 
-    It waits on the policy POST, never on a clock: a spawn whose Kimi gave up on its fetch
-    (:class:`KimiService`'s ``dropped``) drew no upgrade, so it is stopped and spawned again,
-    at most :data:`POLICY_TRIES` times, and the hold is checked only on a spawn whose POST
-    was answered."""
+    It waits on the policy POST, never on a clock. A spawn whose Kimi gave up on its fetch
+    within its 2 s started at its prompt, where its kickoff was rightly typed, and drew no
+    upgrade: before it sent the POST (:class:`KimiService`'s ``dropped``) or after, its answer
+    too late (#855 S1). Such a spawn is stopped and spawned again, at most :data:`POLICY_TRIES`
+    times. The hold is checked on the first spawn that drew the upgrade, or whose kickoff was
+    held: a hold that failed there types the kickoff into the upgrade, which stays on screen,
+    so it fails on that try and is never retried."""
     stub.RequestHandlerClass = KimiService
     stub.minimum = "99.0.0"  # type: ignore[attr-defined]
     asked: list[str | None] = []
@@ -716,21 +719,28 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
                 f"Kimi never asked for its upgrade policy: {asked}",
                 receipt.agent.pane_id,
             )
-            if "client_upgrade_policy" in asked:
+            shown = "Kimi Code Upgrade Required" in kit.screen(receipt.agent.pane_id)
+            typed = not any("NOT typed" in note for note in receipt.notes)
+            if shown or not typed:
                 break
-            # Kimi gave up on the fetch within its 2 s and started at its prompt: not the hold.
+            # Kimi gave up on its policy within its 2 s and started at its prompt: not the hold.
+            gave_up = (list(asked), len(dropped), kit.screen(receipt.agent.pane_id))
             fleet.stop(kit.project, receipt.agent.label, force=True)
+            asked.clear()
             dropped.clear()
             with stub.lock:
                 stub.turns.clear()
         else:
+            last_asked, last_dropped, last_screen = gave_up
             pytest.fail(
-                f"Kimi gave up on its upgrade policy within its 2 s on all {POLICY_TRIES} spawns "
-                "(a loaded machine?); the hold was never reached"
+                f"Kimi drew no upgrade on any of {POLICY_TRIES} spawns, each at its prompt: it "
+                "gave up on its policy within its 2 s (a loaded machine?). The last asked "
+                f"{last_asked}, dropped {last_dropped}:\n{last_screen}"
             )
         pane = receipt.agent.pane_id
-        assert "Kimi Code Upgrade Required" in kit.screen(pane), kit.screen(pane)
-        assert any("NOT typed" in note for note in receipt.notes), receipt.notes
+        assert "client_upgrade_policy" in asked, (tried, asked)
+        assert "Kimi Code Upgrade Required" in kit.screen(pane), (tried, kit.screen(pane))
+        assert any("NOT typed" in note for note in receipt.notes), (tried, receipt.notes)
         (status,) = [
             s for s in fleet.list_agents(kit.project) if s.agent.label == receipt.agent.label
         ]
