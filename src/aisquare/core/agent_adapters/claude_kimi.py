@@ -956,8 +956,10 @@ def checks(
         mode = stat.S_IMODE(path.stat().st_mode)
         # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
         in_app = f"make {path.name} readable by you alone, or {REKEY_IN_APP}, which writes it so"
-        found.append(
-            Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", in_app)
+        found.append(  # by name: the asq sweep reads each ui_fix where it is set
+            Check(
+                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
+            )
         )
         return found
     key = read_key(provider)

@@ -250,16 +250,15 @@ def add_own_account(name: str, *, app: bool = False) -> str:
     from aisquare.core import claude_accounts as accounts_core  # lazy, as its other readers
 
     adapter = get_adapter(name)
+    # No --agent for the agent whose slots predate the others (``AgentAccounts.legacy_slots``),
+    # whose account *+ Add account* adds; the ▾ lists every other kind.
+    legacy = adapter.accounts is None or adapter.accounts.legacy_slots
     button = (
-        "+ Add account"
-        if name == accounts_core.AGENT
-        else f"+ Add account's ▾, then {accounts_core.agent_label(name)},"
+        "+ Add account" if legacy else f"+ Add account's ▾, then {accounts_core.agent_label(name)},"
     )
     in_app = f"add an account of this home's own with {button} on the Accounts page"
     if app:
         return in_app
-    # No --agent for the agent whose slots predate the others (``AgentAccounts.legacy_slots``).
-    legacy = adapter.accounts is None or adapter.accounts.legacy_slots
     flag = () if legacy else ("--agent", name)
     return prog.shell_advice(
         f"add an account of this home's own: {prog.words('accounts', 'add', *flag)}", app=in_app
