@@ -3414,7 +3414,8 @@ def _check_watcher() -> DoctorCheck:
 
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
-    worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
+    worktrees, the build output in them, the sessions' temp, and pytest's runs in the system
+    temp, OA6's A7) and what tidy would free. Warns at
     ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
     periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
     person may have to act; the row is passive, never the lane or the bell). On native Windows
@@ -3512,6 +3513,9 @@ def _disk_detail(use: DiskUse) -> str:
     would free, now or as of the last pass (local time). A size the look never reached is
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
+    pytest's runs in the system temp (OA6's A7) are said after the temp, where there are any:
+    ", pytest runs 18.2 GB".
+
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
     nothing failed. On native Windows with a limit it is the row's warning, in place of the
@@ -3548,9 +3552,11 @@ def _disk_detail(use: DiskUse) -> str:
         temp = (
             amount(use.session_temp, whole) if whole or use.session_temp else "not reached in time"
         )
+        # A7: pytest's runs, where there are any, said as the other folders are; measured last.
+        runs = f", pytest runs {amount(use.pytest_runs, whole)}" if use.pytest_runs else ""
         sizes = (
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
-            f"{temp}"
+            f"{temp}{runs}"
         )
     if not whole and use.counted is not None and use.counted_said is not None:
         sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
