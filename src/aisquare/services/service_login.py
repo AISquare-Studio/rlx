@@ -185,19 +185,47 @@ def named_home() -> Path | None:
 
 
 def _named_home() -> Path | None:
-    """The home a variable names (``paths.named_home``); ``None`` for the default home, and
-    for a variable that names the default home's own path, as the captain's windows are given
-    (``services.fleet``): that IS the default home, with its one item (review of #33, m2)."""
+    """The home this process reads when it is not the default home; ``None`` for the default
+    home: ``~/.rlx`` (or ``~/.aisquare``) in this account's own home folder
+    (:func:`_account_home`), however it is reached. A variable that names the default home's own
+    path, as the captain's windows are given (``services.fleet``), IS the default home, with its
+    one item (review of #33, m2).
+
+    A home under a HOME that is not the account's (a sandbox's, a probe's or a harness's scratch
+    HOME) is named, as a home a variable names is: its own label and unit (:func:`home_tag`),
+    and no login item unless asked. Under the default label, its item was bootstrapped into the
+    person's own launchd domain, where the person's own service is loaded by that label, which
+    was then kicked (the manager's ruling on #876, from the tester's NIT 3, seq 8825)."""
     named = paths.named_home()
-    if named is None:
-        return None
+    account = _account_home()
+    if named is None and _same_path(Path.home(), account):
+        return None  # a person's own login: no variable, and HOME is the account's
     unnamed = {
         name: value
         for name, value in os.environ.items()
         if name not in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
     }
-    default, _ = paths.home_of(unnamed)
-    return None if _same_path(named, default) else named
+    here = named if named is not None else paths.home_of(unnamed)[0]
+    try:
+        default, _ = paths.home_of(unnamed, user_home=account)
+    except OSError:  # the account's own folder cannot be read here (a sandbox): not this home
+        return here
+    return None if _same_path(here, default) else here
+
+
+def _account_home() -> Path:
+    """This account's own home folder, as the OS's user database has it, never ``$HOME``, which
+    a sandbox, a probe or a harness points at a scratch folder (:func:`_named_home`).
+    ``Path.home()`` where the database has no entry for this user (a container's uid), and on
+    native Windows, where no login item is written."""
+    if sys.platform == "win32":
+        return Path.home()
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return Path.home()
 
 
 def _same_path(one: Path, other: Path) -> bool:
@@ -211,8 +239,12 @@ def _same_path(one: Path, other: Path) -> bool:
 
 
 def _named_by() -> str:
-    """The variable that names the home: ``RLX_HOME`` first, as ``paths.named_home`` reads."""
-    return paths.RLX_HOME_ENV if os.environ.get(paths.RLX_HOME_ENV) else paths.HOME_ENV_VAR
+    """What names the home: ``RLX_HOME`` first, as ``paths.named_home`` reads, else
+    ``AISQUARE_HOME``, else a HOME that is not this account's own folder (:func:`_named_home`)."""
+    for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR):
+        if os.environ.get(name):
+            return name
+    return "HOME, a folder other than this account's own"
 
 
 def home_tag() -> str | None:
@@ -277,9 +309,10 @@ def entry_point() -> Path:
     from aisquare.services import install_route
 
     route = install_route.detect()
-    if route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX):
+    how = _not_an_install(route)
+    if how is not None:
         raise LoginError(
-            f"this {PRODUCT_NAME} is {route.describe()}, which a login item should not run: "
+            f"this {PRODUCT_NAME} is {how}, which a login item should not run: "
             f"install {PRODUCT_NAME}, then set it up from that install"
         )
     if route.receipt is not None:
@@ -290,6 +323,34 @@ def entry_point() -> Path:
     if beside.is_file():
         return beside
     raise LoginError(f"no {PRODUCT_NAME} program was found beside {paths.shown(beside.parent)}")
+
+
+def _not_an_install(route: Any) -> str | None:
+    """``route`` described when it is no install the home's service may run (a checkout, a
+    development venv, uvx's cache); ``None`` for an install."""
+    from aisquare.services import install_route
+
+    dev = route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX)
+    # From a local wheel, a folder or git: a uv tool's (a receipt) is an install; a plain venv's
+    # (``uv pip install .``, often a checkout's own .venv) is a development venv (tester's
+    # MINOR 1, seq 8825).
+    if dev or (route.kind == install_route.LOCAL_SOURCE and route.receipt is None):
+        described: str = route.describe()
+        return described
+    return None
+
+
+def not_an_install() -> str | None:
+    """What this rlx is when its code must never become the home's service (SV2): a checkout, a
+    development venv or uvx's cache, as :func:`entry_point` refuses to name in a login item; asq's
+    start then starts the service only through the OS. ``None`` for an install. One that cannot
+    be told is said as such, and taken as no install: the safe side."""
+    from aisquare.services import install_route
+
+    try:
+        return _not_an_install(install_route.detect())
+    except Exception as exc:
+        return f"an rlx whose install could not be told ({exc})"
 
 
 def service_argv() -> list[str]:
@@ -410,10 +471,16 @@ def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
     those the item already holds (:func:`refresh_the_item`), stay where this shell sets none,
     and one it sets is taken (RB1b of 0.10.2, the tester's m1 on #89)."""
     argv, env = service_argv(), service_env()
-    if _named_home() is None:
+    named = _named_home()
+    if named is None:
         env = {name: value for name, value in env.items() if name == "PATH"}
-    elif kept:
-        env = _with_kept_places(env, kept)
+    else:
+        if kept:
+            env = _with_kept_places(env, kept)
+        if not any(env.get(name) for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)):
+            # Named by a HOME not the account's, which the OS does not give the item: it runs
+            # with the account's own, whose default home it would otherwise be.
+            env[paths.RLX_HOME_ENV] = str(named.absolute())
     if how == "launchd":
         return plist_bytes(argv, env, stderr=_stderr_path())
     return unit_text(argv, env).encode()
@@ -612,6 +679,10 @@ class Registered:
 
     state: AtLogin
     notes: tuple[str, ...] = ()
+    loaded: bool = True
+    """Whether the OS took the item now: ``False`` for a LaunchAgent launchd could not load in
+    this session (over SSH, say), which starts only at the next login at the Mac; the caller
+    starts the service itself then (``rlx service install``, SV2)."""
 
 
 def register_at_login(*, linger: bool = False) -> Registered:
@@ -623,7 +694,7 @@ def register_at_login(*, linger: bool = False) -> Registered:
     _readable_or_refused()
     body = item_body(how)
     dropped = _places_dropped(how, body)
-    notes = _add_launch_agent(body) if how == "launchd" else _add_user_unit(body)
+    notes, loaded = _add_launch_agent(body) if how == "launchd" else (_add_user_unit(body), True)
     if dropped:
         # An install records the places this rlx runs with (a refresh keeps them): said, as
         # one it runs without is gone from the item (RB1b). At a shell by their variables; in
@@ -644,7 +715,7 @@ def register_at_login(*, linger: bool = False) -> Registered:
     if how == "launchd" and state.why_off == OFF_IN_LOGIN_ITEMS:
         # Background Task Management keeps an item turned off there whatever launchctl says.
         notes.append(TURN_IT_ON_THERE)
-    return Registered(state, tuple(notes))
+    return Registered(state, tuple(notes), loaded)
 
 
 def _places_dropped(how: How, body: bytes) -> list[str]:
@@ -703,7 +774,9 @@ def _write_item(item: Path, body: bytes) -> None:
             _stderr_folder().mkdir(parents=True, exist_ok=True)
 
 
-def _add_launch_agent(body: bytes) -> list[str]:
+def _add_launch_agent(body: bytes) -> tuple[list[str], bool]:
+    """The agent written, taken off launchd's disabled list and started through launchd: what
+    to say of it, and whether launchd took it now (:attr:`Registered.loaded`)."""
     domain, target, item = _domain(), _target(), item_path("launchd")
     loaded = _service_manager(["launchctl", "print", target]).ok
     _write_item(item, body)
@@ -714,7 +787,7 @@ def _add_launch_agent(body: bytes) -> list[str]:
     if loaded:
         # Loaded already: started if it is not running, and a running one is left as it is.
         _service_manager(["launchctl", "kickstart", target])
-        return notes
+        return notes, True
     started = _service_manager(["launchctl", "bootstrap", domain, str(item)])
     if not started.ok:
         # Over SSH, say, with no login session at the Mac to load it into: the file is in
@@ -723,7 +796,7 @@ def _add_launch_agent(body: bytes) -> list[str]:
             "it starts at your next login at the Mac: launchd could not load it in this "
             f"session ({started.said or started.code})"
         )
-    return notes
+    return notes, started.ok
 
 
 def _add_user_unit(body: bytes) -> list[str]:
@@ -1169,6 +1242,28 @@ def starts_at_login() -> bool:
         return False
 
 
+def meant_to_run() -> bool:
+    """Whether the service is meant to run now (SV2): it starts at login (:func:`starts_at_login`),
+    or it is on by default (:func:`on_by_default`). asq's start starts it then
+    (``service_host.start_when_meant``), as an install, an update and the home's move do. Never
+    one the person turned off: off in rlx, in Login Items, its unit disabled, or its item removed
+    outside rlx while the choice says on; never a named home's that nobody asked for. ``False``
+    where it cannot be told, and where it cannot start at login at all (native Windows)."""
+    return starts_at_login() or on_by_default()
+
+
+def on_by_default() -> bool:
+    """Whether nothing was chosen on the default home, where the service is on by default and no
+    login item is set up yet (SV2): the installers' step adds its item; until then an update, the
+    home's move and asq's start start it directly. Said only where the OS has login items and the
+    choice can be read (:data:`NEVER_ON`, :func:`at_login_state`), never on a named home, where
+    nobody asked for it (whose OS is not read for it); ``False`` where it cannot be told."""
+    try:
+        return _named_home() is None and at_login_state().why_off == NEVER_ON
+    except Exception:  # one unreadable state is no start
+        return False
+
+
 def state_line(state: AtLogin) -> str:
     """How it stands, in one line for a person."""
     if state.on and state.item is not None:
@@ -1353,7 +1448,10 @@ __all__ = [
     "lingering",
     "login_how",
     "manager_environment",
+    "meant_to_run",
     "named_home",
+    "not_an_install",
+    "on_by_default",
     "place_env",
     "plist_bytes",
     "put_back",

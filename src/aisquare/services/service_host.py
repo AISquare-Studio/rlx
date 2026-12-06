@@ -342,6 +342,13 @@ KEYCHAIN_OUT_OF_REACH = (
 login's session on macOS (design A.3 of #32)."""
 
 
+FROM_AN_SSH_LOGIN = (
+    "rlx was opened from an SSH login, where the Mac's login Keychain and menu bar are out of "
+    "reach, and the OS did not start it for the login at the Mac; it starts there"
+)
+"""Why asq's start leaves the service to the OS from an SSH login (:func:`start_when_meant`)."""
+
+
 def keychain_out_of_reach() -> bool:
     """Whether this process runs in a macOS security session an SSH login established
     (``core.login_session``), where the login Keychain does not answer: every process started
@@ -673,6 +680,35 @@ def log_path() -> Path:
     return paths.log_dir() / LOG_NAME
 
 
+STOPPED_NAME = "stopped-by-you"
+"""``<home>/service/stopped-by-you``: a stop the person asked for (:func:`mark_stopped_by_you`)."""
+
+STOPPED_BY_YOU = "stopped by you"
+
+
+def mark_stopped_by_you() -> None:
+    """A stop the person asked for (``rlx service stop``, and so the tray's *Quit rlx now*),
+    recorded as it is asked (SV2): it holds until they start it again (``rlx service start``,
+    the Doctor's or App settings' start), an install, an update or the home's move starts it
+    (:func:`start_service` clears it), or the next login does (:func:`run_service` clears it as
+    any service starts). asq's start honours it (:func:`start_when_meant`), and the Doctor reads
+    it as an ok row with the start button, never a warning: nothing failed."""
+    (service_dir() / STOPPED_NAME).write_text(f"{datetime.now(UTC).isoformat()}\n", "utf-8")
+
+
+def stopped_by_you() -> bool:
+    """Whether the person's stop holds (:func:`mark_stopped_by_you`). Reads only."""
+    try:
+        return (paths.aisquare_home() / FOLDER / STOPPED_NAME).exists()
+    except OSError:
+        return False
+
+
+def _clear_stopped_by_you() -> None:
+    with contextlib.suppress(OSError):
+        (paths.aisquare_home() / FOLDER / STOPPED_NAME).unlink(missing_ok=True)
+
+
 # --- running it: ``rlx service run`` -----------------------------------------------------------
 
 
@@ -701,12 +737,31 @@ def _register() -> instances.Registration:
     with instances.gate() as roll:
         other = next((i for i in roll.live if i.differs_from(me)), None)
         if other is not None:
-            raise ServiceError(
-                f"not started: {other.label} runs another release on this home; the service "
-                f"runs {release_name(me.version)}. Quit that rlx, or start the service of its "
-                "release"
-            )
+            raise ServiceError(_another_release(other, me))
         return instances.register(me)
+
+
+def _another_release(other: instances.Instance, me: instances.Instance) -> str:
+    """Why the service of ``me``'s release does not start beside ``other``, a live rlx of another
+    release on this home (:func:`_register`, :func:`held_back`)."""
+    return (
+        f"not started: {other.label} runs another release on this home; the service "
+        f"runs {release_name(me.version)}. Quit that rlx, or start the service of its "
+        "release"
+    )
+
+
+def held_back() -> str | None:
+    """Why a service of this release would not start now: a live rlx of another release on this
+    home, which :func:`_register` refuses it beside (SV2). ``None`` when nothing holds it back,
+    and when the registry cannot be read. Reads only: registers nothing and prunes nothing."""
+    me = instances.describe_this_process(kind=KIND)
+    try:
+        live = instances.live_instances(prune=False)
+    except OSError:
+        return None
+    other = next((i for i in live if i.differs_from(me)), None)
+    return None if other is None else _another_release(other, me)
 
 
 Stopping = Callable[[str], None]
@@ -755,6 +810,7 @@ def run_service(
 
     with _one_per_home():
         registration = _register()
+        _clear_stopped_by_you()  # it runs: at login, or however it was started
         try:
             registration.deliver_quits_to(lambda asked: stop_now(f"{asked.who} asked it to quit"))
             registration.start()
@@ -914,9 +970,17 @@ def start_service(
 
     ``rlx service run`` in a session of its own, so the terminal that started it can close,
     its output appended to ``service.log``. Waits at most ``timeout`` seconds for its record
-    to be live, then :class:`ServiceError`, with what the log's end says."""
+    to be live, then :class:`ServiceError`, with what the log's end says.
+
+    Every caller is a start someone asked for (``rlx service start``, the Doctor's and App
+    settings' start, an install's, an update's, the home's move): a stop the person asked for
+    ends here (:func:`mark_stopped_by_you`), and so does what asq's last start met
+    (:func:`last_start_why`). asq's start never comes here while a stop holds."""
     if sys.platform == "win32":
         raise ServiceError(NOT_HERE)
+    global _last_start
+    _clear_stopped_by_you()
+    _last_start = None  # asq's last start's why is past once another start is asked for
     already = running_service()
     if already is not None:
         return already
@@ -946,10 +1010,19 @@ def start_service(
         if found is not None:
             return found
         if child.poll() is not None:
-            raise ServiceError(f"{NOT_STARTED}: {_log_tail(log, since=said_from)}")
+            raise ServiceError(f"{NOT_STARTED}: {_its_reason(_log_tail(log, since=said_from))}")
         time.sleep(0.1)
-    said = _log_tail(log, since=said_from)
+    said = _its_reason(_log_tail(log, since=said_from))
     raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s (pid {child.pid}): {said}")
+
+
+def _its_reason(tail: str) -> str:
+    """A failed child's log end with its own failure line (``rlx service run``'s ``✗ not
+    started: <why>``) said as the why alone: the start's words say it did not start already
+    ("did not start: ✗ not started: …", the tester's NIT 1, seq 8825)."""
+    return " / ".join(
+        line.removeprefix("✗ ").removeprefix("not started: ") for line in tail.split(" / ")
+    )
 
 
 def not_started(why: str, *, again: bool = False) -> str:
@@ -1006,16 +1079,20 @@ def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance
 
 
 def start_as_set(*, ran: bool) -> str | None:
-    """The service after the home's move, or an install (SV1): started when it ran before
+    """The service after an install or an update's refresh (SV1): started when it ran before
     (``ran``), or when it starts at login (``service_login.starts_at_login``), as the next
-    login would start it, so the tray shows now and not only from that login. ``None`` when
-    neither: a service the person turned off stays off. One that runs already is left as it
-    is. Started as :func:`start_service` starts it, through the OS where its login item is set
-    up. What to say of it."""
+    login would start it, so the tray shows now and not only from that login; or when it is on
+    by default with no item yet (``service_login.on_by_default``, SV2), started directly, as
+    asq's start would. ``None`` when none: a service the person turned off stays off. One that
+    runs already is left as it is. Started as :func:`start_service` starts it, through the OS
+    where its login item is set up. What to say of it."""
     from aisquare.services import service_login
 
+    by_default = False
     if not ran and not service_login.starts_at_login():
-        return None
+        if not service_login.on_by_default():
+            return None
+        by_default = True
     before = running_service()
     try:
         service = start_service()
@@ -1025,7 +1102,98 @@ def start_as_set(*, ran: bool) -> str | None:
         return f"the {SERVICE} runs (pid {service.pid})"
     if ran:
         return f"the {SERVICE} runs again (pid {service.pid})"
-    return f"the {SERVICE} runs now (pid {service.pid}), as it starts at login"
+    return f"the {SERVICE} runs now (pid {service.pid}), {why_it_runs_now(by_default)}"
+
+
+def why_it_runs_now(by_default: bool) -> str:
+    """Why a service that did not run was started (:func:`start_as_set`, an update's, the home's
+    move's), in a start's line."""
+    return "as it is on by default" if by_default else "as it starts at login"
+
+
+@dataclass(frozen=True)
+class AtStart:
+    """What asq's start did about the service (:func:`start_when_meant`)."""
+
+    started: bool = False
+    """This start started it."""
+    why_not: str | None = None
+    """It is meant to run and does not: why, in a start's words (:func:`not_started`)."""
+
+
+def start_when_meant() -> AtStart:
+    """asq's start (SV2): the service started when it is meant to run
+    (``service_login.meant_to_run``), none runs, and the person did not stop it
+    (:func:`stopped_by_you`), as :func:`start_service` starts it: through the OS where its login
+    item is set up, which loads one launchd has not loaded yet, else directly. On the default
+    home with no item yet, the item is set up first, as the installers set it up
+    (``service_login.register_by_default``), so the service is launchd's, and comes back after a
+    reboot. Quiet: what it did is for the Doctor's service row (:func:`last_start_why`), never a
+    toast or a need (rlx healing itself is no need).
+
+    Not tried beside an rlx of another release (:func:`held_back`), which the start would be
+    refused beside after waiting for the OS. Only through the OS from an SSH login, as a copy
+    started directly there would hold the home's one service in a session whose login Keychain
+    does not answer and whose menu bar is not the Mac's; and from a checkout, a development venv
+    or uvx's cache (``service_login.not_an_install``), whose code must never become the home's
+    service. Never raises."""
+    global _last_start
+    outcome = _start_when_meant()
+    _last_start = outcome
+    return outcome
+
+
+_last_start: AtStart | None = None
+"""What this process's last :func:`start_when_meant` did."""
+
+
+def last_start_why() -> str | None:
+    """Why asq's last start did not start the service, in a start's words: for the Doctor's
+    service row, which recomputes what holds it back but not what a start met (its log's end, a
+    failed bootstrap). ``None`` before any, and after one that started it or had nothing to do."""
+    last = _last_start
+    return None if last is None else last.why_not
+
+
+def _start_when_meant() -> AtStart:
+    from aisquare.services import service_login
+
+    try:
+        if sys.platform == "win32" or running_service() is not None:
+            return AtStart()
+        if stopped_by_you() or not service_login.meant_to_run():
+            return AtStart()
+        if (held := held_back()) is not None:
+            return AtStart(why_not=not_started(held.removeprefix("not started: ")))
+        not_an_install = service_login.not_an_install()
+        if not_an_install is not None or keychain_out_of_reach():
+            if service_login.start_through_the_os():
+                found = service_login.wait_for(running_service, START_WAIT_SECONDS)
+                if found is not None:
+                    return AtStart(started=True)
+            if not_an_install is None:
+                return AtStart(why_not=not_started(FROM_AN_SSH_LOGIN))
+            item = service_login.starts_at_login()
+            return AtStart(why_not=not_started(_not_an_install(not_an_install, item=item)))
+        if service_login.on_by_default():
+            service_login.register_by_default()  # its item, then launchd starts it
+        start_service()
+    except Exception as exc:  # a start that failed is the Doctor's to say, never a crash
+        with contextlib.suppress(Exception):
+            if running_service() is not None:  # another asq's start won the race
+                return AtStart()
+        return AtStart(why_not=not_started(str(exc) or type(exc).__name__))
+    return AtStart(started=True)
+
+
+def _not_an_install(how: str, *, item: bool) -> str:
+    """Why asq's start left the service to the OS, which did not start it: this rlx is ``how``
+    (a checkout, a development venv, uvx's cache), whose code never becomes the home's service;
+    with its login item set up (``item``) the OS did not start it from there, else none is."""
+    lead = f"this rlx is {how}, which starts the home's service only through its login item"
+    if item:
+        return f"{lead}, and the OS did not start it from there; an installed rlx starts it"
+    return f"{lead}, and none is set up; an installed rlx sets one up and starts it"
 
 
 def after_an_install() -> str | None:
@@ -1197,4 +1365,5 @@ __all__ = [
     "start_as_set",
     "start_service",
     "stop_service",
+    "why_it_runs_now",
 ]

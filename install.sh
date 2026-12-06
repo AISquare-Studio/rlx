@@ -251,6 +251,14 @@ fi
 
 say() { printf '%s\n' "$*"; }
 note() { printf '  %s%s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+# Each non-empty line of $1, indented as a step's own words: what a command said of itself.
+say_lines() {
+    printf '%s\n' "$1" | while IFS= read -r _sl_line; do
+        if [ -n "$_sl_line" ]; then
+            printf '  %s\n' "$_sl_line"
+        fi
+    done
+}
 step() { printf '%s==>%s %s\n' "$C_BOLD" "$C_RESET" "$*"; }
 good() { printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 
@@ -2938,10 +2946,16 @@ init_home() {
     fi
     # The rlx service at each login (S2): installing is the person's act, so this registers an
     # undecided default home even under CI, where init alone does not. A choice on record, and
-    # a home a variable names, are left as they are. Said, never fatal.
+    # a home a variable names, are left as they are. Said, never fatal: its own lines, whether
+    # the service runs now or why not, are shown, never only with --verbose (SV2: it exits 0
+    # either way, and a start that failed went unseen).
     if [ "$WANT_SERVICE" = 1 ] && has_the_login_item; then
-        if ! run aisquare service install --if-undecided; then
-            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login. Rerun with --verbose to see its output."
+        debug "run: aisquare service install --if-undecided"
+        if service_said=$(aisquare service install --if-undecided 2>&1); then
+            say_lines "$service_said"
+        else
+            say_lines "$service_said"
+            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
         fi
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then

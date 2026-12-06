@@ -62,6 +62,8 @@ def _row(
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)  # else the row waits for `home`'s
     instance = AnInstance(4242, __version__) if runs else None
     monkeypatch.setattr(service_host, "service_status", lambda: SimpleNamespace(instance=instance))
+    # An installed rlx's row: the suite runs from a checkout, whose row has no button (SV2).
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(
         service_login,
         "at_login_state",

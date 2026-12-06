@@ -9,6 +9,7 @@ that login item (S2, #33: ``services.service_login``). The tray is not here yet.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sys
@@ -151,6 +152,11 @@ def service_stop() -> None:
     """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start."""
     from aisquare.services import service_host
 
+    # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
+    # start someone asks for, an install's, an update's or the home's move's, or the next login;
+    # asq's start honours it (SV2). One that cannot be written stops the service all the same.
+    with contextlib.suppress(OSError):
+        service_host.mark_stopped_by_you()
     try:
         stopped = service_host.stop_service()
     except service_host.ServiceError as exc:
@@ -230,9 +236,13 @@ def service_install(
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_installed", detail=str(exc))
     line = at_login_line(done.state)
+    # It runs now, not only from the next login: where launchd could not load it in this session
+    # (no login at the Mac here, say), the service is started here, as the installers' step
+    # starts it (SV2). Said, never a failure.
+    started = None if done.loaded else _after_an_install(service_host)
     _say(
-        {"at_login": done.state.to_json(), "notes": list(done.notes)},
-        "\n".join((line, *(f"note: {note}" for note in done.notes))),
+        {"at_login": done.state.to_json(), "notes": list(done.notes), "service": started},
+        "\n".join((line, *(f"note: {note}" for note in done.notes), *filter(None, (started,)))),
     )
 
 

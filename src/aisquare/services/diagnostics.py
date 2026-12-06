@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__, release_name
+from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -248,6 +248,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_other_accounts_headroom_checks(live),
             # Leaves the machine (one usage request per account), so --live only (#146).
             *_live_only(live, _claude_account_headroom_check),
+            # One row per slot whose model provider is not Anthropic (a Kimi-backed slot): its
+            # key file offline, its endpoint, key and model --live (one GET of /models).
+            *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
         ]
@@ -418,6 +421,31 @@ def _sandbox_path_check(cwd: Path | None = None) -> DoctorCheck | None:
         f"launch {labels} agents from a shell whose PATH names nothing in the project "
         "(deactivate its virtualenv)",
     )
+
+
+def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
+    """A Kimi-backed slot's row (``agent_adapters.claude_kimi.doctor_row``): key file present
+    and 0600, and with ``live`` the endpoint reachable, the key accepted and the pinned model
+    listed by its ``/models``. Nothing for a machine with none; never the key."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        accounts = claude_accounts_core.all_managed_accounts()
+    except OSError:
+        return []
+    fetch = claude_accounts_service.http_get if live else None
+    rows: list[DoctorCheck] = []
+    for account in accounts:
+        row = claude_kimi.doctor_row(account, fetch=fetch)
+        if row is None:
+            continue
+        if row.ok:
+            rows.append(_ok(row.name, row.detail))
+        else:
+            # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
+            ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
+            rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
+    return rows
 
 
 def _optional(check: DoctorCheck | None) -> list[DoctorCheck]:
@@ -3343,13 +3371,18 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1): whether rlx's service runs, which the tray shows with, whether it
-    starts at login, and whether its icon is up, or why not (SV3, ``service_tray.icon_words``).
-    Read-only: the registry, the service's status and the OS's login tools. ``None`` on native
-    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
-    one button that starts it: rlx failed there, and the person acts (the owner's relax
-    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
-    quiet."""
+    """``service`` (SV1, SV2, SV3): whether rlx's service runs, which the tray shows with,
+    whether it starts at login, and, while it runs, whether its icon is up, or why not (SV3,
+    ``service_tray.icon_words``, from the service's status). Read-only: the registry, the
+    service's status and the OS's login tools. ``None`` on native Windows, where it runs inside
+    WSL. Not running while it is meant to run (``service_login.meant_to_run``: on at login, or
+    undecided on the default home) warns, saying why (an rlx of another release that holds it
+    back, else what asq's last start met), its fix the one button that starts it: rlx failed
+    there, and the person acts (the owner's relax principle; no bell, no need). Stopped by the
+    person (``rlx service stop``, the tray's Quit) or turned off, it is an ok row whose button is
+    quiet: nothing failed. From a checkout, a development venv or uvx
+    (``service_login.not_an_install``), an ok row with no button: that copy's code never runs as
+    the home's service, which the installed rlx runs."""
     if sys.platform == "win32":
         return None
     from aisquare.services import service_host, service_login, service_tray
@@ -3360,6 +3393,12 @@ def _check_service() -> DoctorCheck | None:
             return uncreated
         found = service_host.service_status()
         at_login = service_login.at_login_state()
+        stopped = found.instance is None and service_host.stopped_by_you()
+        dev = service_login.not_an_install() if found.instance is None else None
+        meant = (
+            found.instance is None and not stopped and dev is None and service_login.meant_to_run()
+        )
+        held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
     login = (
@@ -3373,14 +3412,51 @@ def _check_service() -> DoctorCheck | None:
             f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}; "
             f"{icon}",
         )
-    if at_login.on:
-        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    if dev is not None:
+        # A checkout, a development venv, uvx's cache: its code is never the home's service, so
+        # no button starts it from here, and nothing failed (tester's MINOR 3, seq 8825; RELAX).
+        by_you = f": {service_host.STOPPED_BY_YOU}" if stopped else ""
+        return _ok(
+            name,
+            f"not running{by_you}, so the tray does not show; {login}; this {PRODUCT_NAME} is "
+            f"{dev}, which does not run the home's service: the installed {PRODUCT_NAME} does",
+        )
+    if stopped:
+        return _ok(
+            name,
+            f"not running: {service_host.STOPPED_BY_YOU}, so the tray does not show; {login}"
+            + prog.detail_advice(f"; `{start}` starts it"),
+            offer=start,
+        )
+    if meant:
+        # What holds it back now, else what asq's last start met (its log's end, the OS's word).
+        last = service_host.last_start_why()
+        why = held.removeprefix("not started: ") if held else _last_start(last) if last else None
+        said = f"; {why}" if why else ""
+        return _warn(name, f"not running, so the tray does not show; {login}{said}", start)
     return _ok(
         name,
         f"not running, so the tray does not show; {login}"
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _last_start(why: str) -> str:
+    """asq's last start's why (``service_host.last_start_why``), said without the words that
+    begin it, ``the rlx service did not start``: asq alone keeps that why, and in asq they read
+    as a command to type (R13), as they do in one a lost race left (``the rlx service already
+    runs on this home``). Its log's end, the 10 s it waited, the OS's word stay."""
+    from aisquare.services import service_host
+
+    rest = why.removeprefix(service_host.NOT_STARTED).replace(
+        f"the {service_host.SERVICE}", "the service"
+    )
+    if rest.startswith(":"):
+        return f"its last start failed{rest}"
+    if rest.startswith(" "):  # " within 10 s (pid N): …"
+        return f"its last start did not come up{rest}"
+    return f"its last start failed: {rest}"
 
 
 def _check_watcher() -> DoctorCheck:
@@ -3657,8 +3733,15 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
                 "no gateway address or extra headers for Anthropic set anywhere an agent here "
                 "reads, so they reach Anthropic directly",
             )
-        said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in foreign)
-        return _ok(name, f"your own gateway, left as it is: {said}")
+        kimi = {id(s): said for s in foreign if (said := _kimi_endpoint(s)) is not None}
+        parts: list[str] = []
+        gateways = [s for s in foreign if id(s) not in kimi]
+        if gateways:
+            said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in gateways)
+            parts.append(f"your own gateway, left as it is: {said}")
+        if kimi:
+            parts.append("; ".join(kimi.values()))
+        return _ok(name, " · ".join(parts))
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
     said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
         f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
@@ -3694,6 +3777,27 @@ def _place(source: explainability_ops.RoutingSource) -> str:
     if source.kind == "tmux":
         return "the fleet tmux server's environment"
     return source.where
+
+
+def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:
+    """How the routing row names a URL that is Kimi Code's endpoint, never an operator's
+    gateway (docs walk, #31392): ``Kimi Code · global (kimi.ai) for account 8:
+    https://api.kimi.ai/coding/ in <its settings.json> (the slot's own endpoint)`` for a
+    Kimi-backed slot's own settings; anywhere else (a Kimi session's environment handed to a
+    shell) without an account, as ``Kimi's endpoint``. ``None`` for any other URL
+    (``claude_provider.kimi_region``)."""
+    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.services import account_provider
+
+    region = claude_provider.kimi_region(source.base_url) if source.base_url else None
+    if region is None:
+        return None
+    label, at = claude_provider.region_label(region), f"{source.base_url} in {_place(source)}"
+    if source.kind == "settings" and source.path is not None:
+        routed = account_provider.of_home(claude_accounts_core.AGENT, source.path.parent)
+        if routed is not None and routed.provider.region == region:
+            return f"{label} for {routed.name}: {at} (the slot's own endpoint)"
+    return f"{label}: {at} (Kimi's endpoint)"
 
 
 def _check_fleet_server_env(

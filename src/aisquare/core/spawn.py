@@ -234,6 +234,21 @@ MARKER_ENV_VARS = (
     "AISQUARE_FLEET_AGENT",
 )
 
+AGENT_TREE_ENV = "AISQUARE_AGENT_TREE"
+"""The tree of the agent a launch starts (its directories, ``os.pathsep``-joined), in that
+agent's environment and so its tools' shells (``services.agent_launch.name_tree``): a board
+command run there reads a file it is named only in it (``services.store_broker.read_named``).
+Not part of the tracing identity, and stripped by :func:`untraced_env` as the broker's scope
+is: a tmux server an agent's shell starts hands its environment to every window, a person's
+shell too, and that shell is no agent's."""
+
+MANAGER_DIR_ENV = "AISQUARE_MANAGER_DIR"
+"""A manager's own state folder, ``<rlx home>/projects/<project id>/manager``, in the
+environment of a manager-role launch (``services.agent_launch.name_tree``): where the manager
+protocol keeps its contracts, outside its checkout, and the one place outside its tree a board
+command it runs reads a file it is named in (``services.store_broker.manager_folder``, #104).
+Stripped by :func:`untraced_env`, as the tree is."""
+
 #: Everything :func:`untraced_env` removes: the whole identity, header and
 #: marker. Separate from :data:`TRACING_ENV_VARS` because that tuple has a
 #: second job — it is the stand-down list the wiring shares, and it is joined
@@ -718,11 +733,15 @@ def untraced_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     # Nor the scope of a command a sandboxed agent's broker runs (``AISQUARE_BROKERED*``,
     # ``services.store_broker``): its children are aisquare's own work
     # outside the sandbox, run in the board's directory, which the scope's tree need not hold
-    # (review r12 of #113, finding 5).
+    # (review r12 of #113, finding 5). Nor an agent's tree (:data:`AGENT_TREE_ENV`) or a
+    # manager's folder (:data:`MANAGER_DIR_ENV`), which are its own launch's, never a child's:
+    # a window of a tmux server started here is a person's.
     return {
         key: value
         for key, value in source.items()
-        if key not in IDENTITY_ENV_VARS and not key.startswith("AISQUARE_BROKERED")
+        if key not in IDENTITY_ENV_VARS
+        and key not in (AGENT_TREE_ENV, MANAGER_DIR_ENV)
+        and not key.startswith("AISQUARE_BROKERED")
     }
 
 
