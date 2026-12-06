@@ -421,9 +421,12 @@ jobs:
           app="$HOME/Applications/rlx Terminal.app/Contents"
           plutil -lint "$app/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.aisquare.rlx.terminal
-          test -x "$app/MacOS/rlx"
-          grep -q 'app-entry open' "$app/MacOS/rlx"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          test -x "$app/MacOS/$exe"
+          sh -n "$app/MacOS/$exe"
+          grep -q 'app-entry open' "$app/MacOS/$exe"
           test -s "$app/Resources/rlx.icns"
+          sips -g pixelWidth "$app/Resources/rlx.icns"
           test ! -e "$HOME/Applications/rlx.app"
           test ! -e /Applications/rlx.app || ! grep -q AISquareAppEntry /Applications/rlx.app/Contents/Info.plist
 

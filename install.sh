@@ -2955,8 +2955,14 @@ init_home() {
     # that opens rlx in the person's terminal. The default home's, unless the person removed it;
     # a home a variable names gets none. Said, never fatal.
     if has_the_app_entry; then
-        if ! run aisquare app-entry install --if-wanted; then
-            warn "rlx's app entry could not be written: rlx is not in the installed apps. Rerun with --verbose to see why."
+        debug "run: aisquare app-entry install --if-wanted"
+        if entry_said=$(aisquare app-entry install --if-wanted 2>&1); then
+            # Its own words: where the entry is, or why it is not (nothing when unchanged).
+            if [ -n "$entry_said" ]; then
+                note "$entry_said"
+            fi
+        else
+            warn "rlx's app entry could not be written: rlx is not in the installed apps.${entry_said:+ $entry_said}"
         fi
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then

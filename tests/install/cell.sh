@@ -276,16 +276,20 @@ done
 apps="${XDG_DATA_HOME:-$HOME/.local/share}"
 entry="$apps/applications/rlx.desktop"
 [ -f "$entry" ] || fail "run 1 wrote no app entry: $entry is missing"
-grep -q '^Exec=.* app-entry open .*notify-send' "$entry" ||
-    fail "the app entry does not open rlx: $(grep '^Exec=' "$entry" || echo 'no Exec line')"
 grep -q '^Icon=rlx$' "$entry" || fail "the app entry names no rlx icon"
-# The program the entry runs (TryExec) is this install's, and knows the entry's verb.
+# The program the entry runs (TryExec) is this install's, and has the verb it runs.
 program=$(sed -n 's/^TryExec=//p' "$entry")
-"$program" app-entry --help >/dev/null 2>&1 || fail "the app entry's program $program has no app-entry"
-for icon in "$apps/icons/hicolor/scalable/apps/rlx.svg" "$apps/icons/hicolor/48x48/apps/rlx.png" \
-    "$apps/icons/hicolor/256x256/apps/rlx.png"; do
-    [ -s "$icon" ] || fail "the app entry's icon $icon is missing"
+"$program" app-entry open --help >/dev/null 2>&1 ||
+    fail "the app entry's program $program cannot run app-entry open"
+icons="$apps/icons/hicolor"
+[ -s "$icons/scalable/apps/rlx.svg" ] || fail "the app entry's icon $icons/scalable/apps/rlx.svg is missing"
+for size in 16 22 24 32 48 64 128 256; do
+    [ -s "$icons/${size}x${size}/apps/rlx.png" ] ||
+        fail "the app entry's icon $icons/${size}x${size}/apps/rlx.png is missing"
 done
+if ! command -v desktop-file-validate >/dev/null 2>&1 && [ "$ID" = fedora ] && [ "$(id -u)" = 0 ]; then
+    dnf install -y -q desktop-file-utils >/dev/null 2>&1 || true
+fi
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$entry" || fail "desktop-file-validate refused $entry"
     head1 "app entry: $entry and its icons, valid"

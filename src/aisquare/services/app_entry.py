@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Literal
 
 from aisquare.core import atomic, paths, spawn
-from aisquare.core.version import PRODUCT_NAME, __version__
+from aisquare.core.version import PRODUCT_NAME, __version__, release_name
 
 OPEN_ARGS = ("app-entry", "open")
 """What the entry runs on this install: :func:`open_from_entry`."""
@@ -620,7 +620,7 @@ def _differs(where: Platform, environ: Mapping[str, str] | None) -> str | None:
         if keys.get("TryExec") != _desktop_string(argv[0]):
             return "it opens another install of rlx"
         if keys.get(VERSION_KEY) != __version__:
-            return f"rlx {keys.get(VERSION_KEY) or 'from before'} wrote it"
+            return _written_by(keys.get(VERSION_KEY))
         icons = icon_files(environ)
     else:
         contents = bundle() / "Contents"
@@ -632,12 +632,19 @@ def _differs(where: Platform, environ: Mapping[str, str] | None) -> str | None:
         if mac_line(argv) not in program.splitlines():
             return "it opens another install of rlx"
         if info.get("CFBundleShortVersionString") != __version__:
-            return f"rlx {info.get('CFBundleShortVersionString') or 'from before'} wrote it"
+            return _written_by(info.get("CFBundleShortVersionString"))
         icons = {contents / "Resources" / f"{PRODUCT_NAME}.icns": "rlx.icns"}
     for path, name in icons.items():
         if not _holds(path, asset(name)):
             return "its icon is not this release's"
     return None
+
+
+def _written_by(release: object) -> str:
+    """Which release wrote an entry that is not this one's (``release_name``, VR1)."""
+    if isinstance(release, str) and release:
+        return f"{release_name(release)} wrote it"
+    return "an earlier rlx wrote it"
 
 
 def _desktop_keys(path: Path) -> dict[str, str]:
