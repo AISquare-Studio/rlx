@@ -2606,7 +2606,7 @@ SILENCE_OFF_CRITICAL_TIP = (
     "Silence: off. Click to silence rlx: the bell and the dots only for what rlx failed at."
 )
 SILENCE_CRITICAL_TIP = (
-    "Silence: on, critical only. The bell and the dot only for what rlx failed at. "
+    "Silence: on, critical only. The bell and the dots only for what rlx failed at. "
     "Click to bring them all back."
 )
 """The toggle's words with Display's *Critical needs still show while silenced* ticked (SM1):

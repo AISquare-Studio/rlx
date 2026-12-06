@@ -369,9 +369,10 @@ mode's too (OA2): off, the bottom bar's toggle shows 🔇, and a click there tur
 one under it is silence's critical-only choice (SM1), off by default: silence as it was."""
 
 CRITICAL_WHILE_SILENCED_TIP = (
-    "While silenced, rlx still shows the dot, and rings once, when it failed and you must act: "
-    "a failed turn, an agent lost, crashed or not restarted, a failed hand-over, a manager "
-    "down, tmux not answering. Agents waiting on you stay silent."
+    "While silenced, rlx still shows the dot when it failed and you must act (a failed turn, "
+    "an agent lost, crashed or not restarted, a failed hand-over, a manager down, tmux not "
+    "answering), and rings once for all but a failed hand-over. Agents waiting on you stay "
+    "silent."
 )
 """What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
 said as its tooltip. No square bracket: a tooltip is markup to Textual."""
