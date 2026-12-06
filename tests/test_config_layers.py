@@ -292,6 +292,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "show_live_count": True,
             "fade_unfocused": True,
             "bell": True,
+            # Silence lets critical needs through when ticked (SM1, 0.10.4): off.
+            "critical_while_silenced": False,
             "board_autoscroll": True,
         },
         # The fleet's admission (#283), the role tool policy (#280: the reviewer's deny is its
