@@ -9,6 +9,7 @@ and no update puts it back until ``install`` runs again; ``status`` says whether
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -59,8 +60,22 @@ def app_entry_install(
         report = app_entry.write_entry()
     except app_entry.AppEntryError as exc:
         fail(str(exc), error="app_entry")
+    except OSError as exc:  # never a traceback (RR1's MINOR 1)
+        fail(f"rlx's app entry was not written: {_os_words(exc)}", error="app_entry")
     where = report.where or report.files[0]
     lines = [f"✓ rlx is in your installed apps: {paths.shown(where)}", *report.notes]
+    left = app_entry.not_removed_words(report)
+    if left is not None:
+        # The entry is in place; an earlier one (a release candidate's ~/Applications/rlx.app)
+        # could not be taken away, and stays in the apps beside it: said, and the run fails.
+        if not get_state().json_output:
+            _say_app_entry(lines, {})
+        fail(
+            f"an earlier rlx app entry is still in your apps: {left}; delete "
+            f"{app_entry.entries_left(report)} yourself once you can change that folder",
+            error="app_entry",
+            detail=left,
+        )
     _say_app_entry(lines, {"files": [str(p) for p in report.files], "notes": list(report.notes)})
 
 
@@ -69,12 +84,30 @@ def app_entry_remove() -> None:
     """Take rlx out of your installed apps (only the files rlx wrote)."""
     from aisquare.services import app_entry
 
-    report = app_entry.remove_entry()
+    try:
+        report = app_entry.remove_entry()
+    except OSError as exc:  # never a traceback (RR1's MINOR 1)
+        fail(f"rlx's app entry was not removed: {_os_words(exc)}", error="app_entry")
+    left = app_entry.not_removed_words(report)
+    if left is not None:
+        # What could not go stays rlx's (a bundle keeps its Info.plist): run again to take it.
+        fail(
+            f"rlx's app entry was not removed: {left}; once you can change that folder, run "
+            f"this again, or delete {app_entry.entries_left(report)} yourself",
+            error="app_entry",
+            detail=left,
+        )
     if report.files:
         lines = ["✓ removed rlx's app entry:", *(f"  {paths.shown(p)}" for p in report.files)]
     else:
         lines = ["rlx has no app entry here"]
     _say_app_entry([*lines, *report.notes], {"removed": [str(p) for p in report.files]})
+
+
+def _os_words(exc: OSError) -> str:
+    """An OSError as a person reads it: the path, and the OS's reason."""
+    where = f"{paths.shown(Path(exc.filename))}: " if exc.filename else ""
+    return f"{where}{exc.strerror or exc}"
 
 
 @app.command("status")

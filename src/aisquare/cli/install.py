@@ -1375,6 +1375,12 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
                     and report.app_entry_record_error is None,
                     "error": report.app_entry_record_error,
                 },
+                "app_entry": {
+                    "removed": [str(path) for path in report.app_entry_removed],
+                    "not_removed": [
+                        {"path": str(path), "error": why} for path, why in report.app_entry_left
+                    ],
+                },
                 "package": {
                     "command": plan.package_command,
                     "runs": report.package_runs,
