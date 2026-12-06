@@ -45,7 +45,9 @@ restart each agent, managers first.
   and the Doctor says whether it is in place. `rlx uninstall` takes it too, but keeps rlx's
   record of it unless you add `--purge`, so an entry you removed stays removed if you
   install rlx again; on a Mac it takes `~/Applications` with it only when rlx made that
-  folder and it is empty.
+  folder and it is empty. A file of the entry that rlx cannot delete (in a folder it may not
+  write) never stops the uninstall: it says which file and why, and the rest goes on;
+  `rlx app-entry remove` says the same and exits 1.
 - **Now and then, at a good moment, rlx asks for a GitHub star** in one calm toast with one
   button, *★ Star rlx*: when a task is done (the third or later), after an update, at a calm
   moment (every agent at rest after half an hour of work, with nothing that needs you), or
@@ -251,9 +253,6 @@ restart each agent, managers first.
   the desktop's display and session bus as they are now, waits out a panel that comes up
   after it, and opens rlx in KDE's chosen terminal. The Doctor says whether the icon shows,
   or why not.
-- **`rlx uninstall` finishes even when rlx's app entry cannot be removed, and says so:**
-  when a file of the entry is in a folder rlx may not write, it says which file and why and
-  goes on with the rest. `rlx app-entry remove` says the same and exits 1.
 - **A Claude Code or Codex session with only uv no longer says "hook failed" in the minutes
   after a new rlx release, before PyPI serves it.** The plugin runs the newest rlx uv can
   get until then, then the new one.
