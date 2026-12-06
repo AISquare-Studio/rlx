@@ -279,6 +279,9 @@ entry="$apps/applications/rlx.desktop"
 grep -q '^Exec=.* app-entry open .*notify-send' "$entry" ||
     fail "the app entry does not open rlx: $(grep '^Exec=' "$entry" || echo 'no Exec line')"
 grep -q '^Icon=rlx$' "$entry" || fail "the app entry names no rlx icon"
+# The program the entry runs (TryExec) is this install's, and knows the entry's verb.
+program=$(sed -n 's/^TryExec=//p' "$entry")
+"$program" app-entry --help >/dev/null 2>&1 || fail "the app entry's program $program has no app-entry"
 for icon in "$apps/icons/hicolor/scalable/apps/rlx.svg" "$apps/icons/hicolor/48x48/apps/rlx.png" \
     "$apps/icons/hicolor/256x256/apps/rlx.png"; do
     [ -s "$icon" ] || fail "the app entry's icon $icon is missing"

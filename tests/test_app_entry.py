@@ -27,6 +27,14 @@ from aisquare.services import app_entry, service_login, tray
 from tests.conftest import AppEntryOs
 
 ROOT = Path(__file__).resolve().parent.parent
+REAL_DATA_HOME = app_entry.data_home
+REAL_APPLICATIONS_DIR = app_entry.applications_dir
+"""The XDG and ~/Applications rules as shipped: the suite's guard (``no_real_app_entry``)
+replaces both for every test, so the tests of the rules call these, which write nothing."""
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="native Windows has no app entry (install.ps1 is 0.10.4's)"
+)
 LINUX: dict[str, str] = {}
 """A Linux desktop's environment: no WSL variable."""
 
@@ -76,7 +84,8 @@ def test_the_desktop_entry_opens_rlx_through_this_install_with_the_shells_path(
     assert keys["TryExec"] == program
     assert keys["Icon"] == "rlx"
     assert keys["Terminal"] == "false"
-    assert keys["Categories"] == "Development;Utility;"
+    assert keys["Categories"] == "Development;"  # one main category: listed once in KDE's menu
+    assert keys["Version"] == "1.4"  # desktop-file-validate's known versions
     assert keys[app_entry.DESKTOP_MARKER] == "rlx"
     assert "`" not in keys["Comment"] and "rlx " not in keys["Comment"].lower()[:4]
 
@@ -163,8 +172,9 @@ def test_the_bundle_is_a_minimal_app_in_the_persons_own_applications(path_env: s
     assert bundle.parent != Path("/Applications")
     contents = bundle / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
-    assert info["CFBundleName"] == "rlx"
-    assert info["CFBundleIdentifier"] == "studio.aisquare.rlx"
+    assert bundle.name == "rlx Terminal.app"
+    assert info["CFBundleName"] == info["CFBundleDisplayName"] == "rlx Terminal"
+    assert info["CFBundleIdentifier"] == "studio.aisquare.rlx.terminal"  # never the rlx app's
     assert info["CFBundleExecutable"] == "rlx"
     assert info["CFBundleIconFile"] == "rlx"
     assert info["CFBundlePackageType"] == "APPL"
@@ -242,13 +252,13 @@ def test_the_bundles_folders_go_only_once_empty() -> None:
 def test_removed_by_the_person_no_update_writes_it_back_until_they_add_it() -> None:
     app_entry.write_entry("linux", LINUX)
     app_entry.remove_entry("linux", LINUX)
-    assert app_entry.removed_by_person()
+    assert app_entry.removed_by_person("linux", LINUX)
     assert app_entry.write_if_wanted("linux", LINUX) is None
     assert not app_entry.desktop_file().exists()
     assert app_entry.entry_status("linux", LINUX).state == "removed"
     app_entry.write_entry("linux", LINUX)
-    assert not app_entry.removed_by_person()
-    assert app_entry.write_if_wanted("linux", LINUX) is not None
+    assert not app_entry.removed_by_person("linux", LINUX)
+    assert app_entry.entry_status("linux", LINUX).state == "in place"
 
 
 def test_uninstall_removes_it_without_keeping_it_from_a_later_install() -> None:
@@ -278,8 +288,14 @@ def test_a_named_home_gets_no_entry_unless_asked(
     assert f"{paths.HOME_ENV_VAR}=" in keys["Exec"]  # the suite names its home so
     assert keys["Icon"] == entry.stem
     assert entry in report.files
-    # Asked once, it is refreshed with the rest from then on.
+    # Asked once, it is refreshed with the rest from then on: unchanged, nothing is rewritten;
+    # stale (another install's program), it is (NIT 1 of #8785).
+    assert app_entry.write_if_wanted("linux", LINUX) is None
+    moved = tmp_path / "new-install" / "rlx"
+    monkeypatch.setattr(service_login, "entry_point", lambda: moved)
+    assert app_entry.entry_status("linux", LINUX).state == "stale"
     assert app_entry.write_if_wanted("linux", LINUX) is not None
+    assert _desktop(entry.read_text(encoding="utf-8"))["TryExec"] == str(moved)
 
 
 def test_init_writes_the_default_homes_entry() -> None:
@@ -612,3 +628,214 @@ def test_a_newline_in_a_named_homes_folder_adds_no_key(
     lines = app_entry.desktop_file().read_text(encoding="utf-8").splitlines()
     assert "Terminal=true" not in lines
     assert any(line.startswith("Name=rlx (x\\nTerminal=true)") for line in lines)
+
+
+# --- the tester's and the second reviewer's parts (#8783, #8785, #8790) ---------------------------
+
+
+def test_a_folder_rlx_may_not_write_is_said_and_never_fails_init(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """M1 of #8783: an OSError writing the entry never fails rlx init, the installer or
+    onboarding: it is said in words."""
+    shut = tmp_path / "read-only"
+    shut.mkdir()
+    shut.chmod(0o500)
+    monkeypatch.setattr(app_entry, "data_home", lambda environ=None: shut / "share")
+    monkeypatch.setattr(app_entry, "applications_dir", lambda: shut / "Applications")
+    try:
+        said = app_entry.write_if_wanted()
+        if app_entry.platform_of() is not None:
+            assert said is not None and said.startswith("rlx's app entry was not written: ")
+            assert "could not be written" in said
+        result = cli("init", "--yes", "--no-onboard", "--no-service")
+        assert result.exit_code == 0, result.output
+    finally:
+        shut.chmod(0o700)
+
+
+@pytest.mark.parametrize("where", ["linux", "darwin"])
+def test_a_removal_through_the_os_is_the_persons_and_stays(
+    where: app_entry.Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M4 of #8783 (ruled): the Trash, the desktop's menu editor or rm count as the person's
+    removal: never written back, and the Doctor's row is ok, "removed by you"."""
+    from aisquare.services import diagnostics
+
+    app_entry.write_entry(where, LINUX)
+    for path in app_entry.ours_in_place(where, LINUX):
+        path.unlink()
+    assert app_entry.removed_by_person(where, LINUX)
+    assert app_entry.write_if_wanted(where, LINUX) is None
+    found = app_entry.entry_status(where, LINUX)
+    assert (found.state, found.detail) == (
+        "removed",
+        "removed by you; adding it again puts it back",
+    )
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    row = diagnostics._check_app_entry()
+    assert row is not None and row.status.value == "ok" and "removed by you" in row.detail
+    app_entry.write_entry(where, LINUX)  # added again, by the person
+    assert app_entry.entry_status(where, LINUX).state == "in place"
+
+
+def test_uninstall_and_a_move_back_forget_the_record_so_an_install_writes_it_again() -> None:
+    from aisquare.services import lifecycle
+
+    app_entry.write_entry("linux", LINUX)
+    app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
+    app_entry.forget_record()
+    assert not app_entry.removed_by_person("linux", LINUX)
+    assert app_entry.write_if_wanted("linux", LINUX) is not None
+    assert lifecycle.lacks_the_app_entry("0.10.2.1")
+
+
+def test_an_entry_in_place_is_not_written_again(no_real_app_entry: AppEntryOs) -> None:
+    """A MINOR of #8783: init and every update rewrite nothing, and ask no menu or Launch
+    Services to refresh, when nothing changed."""
+    assert app_entry.write_if_wanted("linux", LINUX) is not None
+    entry = app_entry.desktop_file()
+    before = entry.stat().st_mtime_ns
+    calls = len(no_real_app_entry.calls)
+    assert app_entry.write_if_wanted("linux", LINUX) is None
+    assert entry.stat().st_mtime_ns == before
+    assert len(no_real_app_entry.calls) == calls
+
+
+def test_a_link_is_never_ours(tmp_path: Path) -> None:
+    """NIT 1 of #8785: a symlink, even to one of rlx's own files, is not rlx's to remove."""
+    app_entry.write_entry("linux", LINUX)
+    real = app_entry.desktop_file()
+    link = tmp_path / "rlx.desktop"
+    link.symlink_to(real)
+    assert app_entry.is_ours(real) and not app_entry.is_ours(link)
+
+
+@pytest.mark.parametrize("name", ["rlx.png", "rlx.svg"])
+def test_a_persons_own_rlx_icon_is_neither_replaced_nor_removed(name: str) -> None:
+    """MINOR 3 of #8785: an icon file of the person's at rlx's own name carries no marker: the
+    write refuses it, and a removal leaves it."""
+    folder = "scalable" if name.endswith(".svg") else "48x48"
+    theirs = app_entry.data_home() / "icons" / "hicolor" / folder / "apps" / name
+    theirs.parent.mkdir(parents=True)
+    theirs.write_bytes(b"<svg>the person's own</svg>" if name.endswith(".svg") else b"\x89PNG mine")
+    with pytest.raises(app_entry.AppEntryError, match="not rlx's"):
+        app_entry.write_entry("linux", LINUX)
+    assert not app_entry.is_ours(theirs)
+    app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
+    app_entry.remove_entry("linux", LINUX)
+    assert theirs.exists()
+
+
+def test_the_bundles_program_hands_on_every_argument_and_path_as_written(tmp_path: Path) -> None:
+    """MINOR 1 of #8785: the program's quoting, run by /bin/sh: a path to rlx with a space, an
+    apostrophe and a $, and a PATH with a space."""
+    odd = tmp_path / "it's a $HOME dir"
+    odd.mkdir()
+    said = tmp_path / "said.txt"
+    rlx = odd / "rlx"
+    rlx.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" "$PATH" > "{said}"\n')
+    rlx.chmod(0o755)
+    path = f"/Applications/My Tools/bin:{odd}:/usr/bin:/bin"
+    program = tmp_path / "program"
+    program.write_text(app_entry.program_text([str(rlx), *app_entry.OPEN_ARGS], {"PATH": path}))
+    program.chmod(0o755)
+    subprocess.run(["/bin/sh", str(program)], env={}, check=True, timeout=30)
+    assert said.read_text().splitlines() == ["app-entry", "open", path]
+
+
+def test_the_xdg_rule_and_the_persons_own_applications_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MINOR of #8783, MINOR 2 of #8785: the rules as shipped (they write nothing here)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert REAL_DATA_HOME({}) == tmp_path / ".local" / "share"
+    assert REAL_DATA_HOME({"XDG_DATA_HOME": "/srv/data"}) == Path("/srv/data")
+    assert REAL_DATA_HOME({"XDG_DATA_HOME": "relative/data"}) == tmp_path / ".local" / "share"
+    assert REAL_DATA_HOME({"XDG_DATA_HOME": ""}) == tmp_path / ".local" / "share"
+    assert REAL_APPLICATIONS_DIR() == tmp_path / "Applications"
+    assert REAL_APPLICATIONS_DIR() != Path("/Applications")
+
+
+def test_the_bundle_has_its_own_identity_beside_the_rlx_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MAJOR of #8790: rlxapp is /Applications/rlx.app, studio.aisquare.rlx: the entry's bundle
+    is "rlx Terminal", studio.aisquare.rlx.terminal; an earlier rlx.app of the entry's own (its
+    marker) goes on the next write, and one that is not the entry's stays."""
+    folder = app_entry.applications_dir()
+    earlier = folder / "rlx.app" / "Contents"
+    earlier.mkdir(parents=True)
+    (earlier / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {"CFBundleIdentifier": "studio.aisquare.rlx", app_entry.BUNDLE_MARKER: "rlx"}
+        )
+    )
+    app_entry.write_entry("darwin", {})
+    assert not (folder / "rlx.app").exists()
+    assert (folder / "rlx Terminal.app" / "Contents" / "Info.plist").exists()
+    theirs = folder / "rlx.app" / "Contents"
+    theirs.mkdir(parents=True)
+    (theirs / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "studio.aisquare.rlx"})
+    )
+    app_entry.write_entry("darwin", {})
+    assert (theirs / "Info.plist").exists()
+
+
+def test_a_named_homes_bundle_and_ids_carry_its_tag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """NIT of #8790: a named home's own names, its tag the login item's."""
+    monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "it's mine")
+    tag = service_login.home_tag()
+    assert tag is not None
+    assert app_entry.entry_id() == f"rlx-{tag}"
+    app_entry.write_entry("darwin", {})
+    bundle = app_entry.bundle()
+    assert bundle.name == "rlx Terminal (it's mine).app"
+    info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleIdentifier"] == f"studio.aisquare.rlx.terminal.{tag}"
+    app_entry.write_entry("linux", LINUX)
+    assert app_entry.desktop_file().name == f"rlx-{tag}.desktop"
+
+
+def test_the_install_message_names_the_bundle_not_its_info_plist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "darwin")
+    result = cli("app-entry", "install")
+    assert result.exit_code == 0, result.output
+    assert "rlx Terminal.app" in result.output and "Info.plist" not in result.output
+
+
+def test_uninstall_lists_the_entry_takes_it_and_does_not_keep_it_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A MINOR of #8790: the plan names the files, the run removes them, and a later install
+    writes the entry again (not the person's removal)."""
+    from aisquare.services import lifecycle
+
+    where = app_entry.platform_of() or "linux"
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    plan = lifecycle.uninstall_plan()
+    assert set(plan.app_entry) == set(app_entry.ours_in_place())
+    assert plan.app_entry
+    monkeypatch.setattr(lifecycle, "_stop_the_service_for_good", lambda every: None)
+    monkeypatch.setattr(lifecycle.install_route, "exec_replace", lambda *a, **k: None)
+    lifecycle.uninstall(plan)
+    assert app_entry.ours_in_place() == []
+    assert not app_entry.removed_by_person()
+    assert app_entry.write_if_wanted() is not None
+
+
+def test_the_doctors_app_entry_row_follows_the_service_row() -> None:
+    """A MINOR of #8790: the row is in the Doctor's run, right after the service's."""
+    from aisquare.services import diagnostics
+
+    names = [check.name for check in diagnostics.doctor()]
+    if app_entry.platform_of() is None:
+        assert "app entry" not in names
+        return
+    assert names.index("app entry") == names.index("service") + 1

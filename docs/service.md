@@ -335,17 +335,19 @@ whose fleet is live.
 rlx is in your installed apps, with its icon, so you can open it as any other app: on Linux
 (KDE's launcher and KRunner, GNOME's apps, any XDG desktop) as
 `~/.local/share/applications/rlx.desktop` with its icon in `~/.local/share/icons/hicolor`
-(`$XDG_DATA_HOME` when you set it), and on macOS (Spotlight, Launchpad, Finder) as
-`~/Applications/rlx.app`. Choosing it opens rlx in your terminal: the one App settings ▸ User
-preferences ▸ Tray names, else your desktop's default, as the tray's **Open rlx** does. The
-installer, `rlx init` and every update add it for the default home, rewritten for the install
-in place; a home `RLX_HOME` or `AISQUARE_HOME` names gets one only when you run `rlx app-entry
-install` for it. `rlx app-entry remove` takes it away, and no update adds it back until you run
-`rlx app-entry install`. `rlx uninstall` takes it away with the rest, and a move back to a
-release before it (0.10.2.1 or older) takes it away, since that release cannot open from it;
-should one be left, choosing it says that rlx did not open and to start it from your terminal.
-rlx writes and removes only files that carry its own mark, and the Doctor's **app entry** row
-says whether it is in place. Native Windows has none yet.
+(`$XDG_DATA_HOME` when you set it), and on macOS (Spotlight, Launchpad, Finder) as **rlx
+Terminal**, `~/Applications/rlx Terminal.app`, beside the rlx app's own **rlx**. Choosing it
+opens rlx in your terminal: the one App settings ▸ User preferences ▸ Tray names, else your
+desktop's default, as the tray's **Open rlx** does. The installer, `rlx init` and every update
+add it for the default home, rewritten for the install in place; a home `RLX_HOME` or
+`AISQUARE_HOME` names gets one only when you run `rlx app-entry install` for it. `rlx app-entry
+remove` takes it away, as does putting it in the Trash or deleting it in your desktop's menu
+editor, and no update adds it back until you run `rlx app-entry install`. `rlx uninstall` takes
+it away with the rest, and a move back to a release before it (0.10.2.1 or older) takes it away,
+since that release cannot open from it; should one be left, choosing it says that rlx did not
+open and to start it from your terminal. rlx writes and removes only files that carry its own
+mark, and the Doctor's **app entry** row says whether it is in place. Native Windows has none
+yet.
 
 ## Where it runs
 

@@ -136,7 +136,10 @@ def init(
     # a named home's only when asked (`app-entry install` there).
     from aisquare.services import app_entry
 
-    said = app_entry.write_if_wanted()
+    try:
+        said = app_entry.write_if_wanted()
+    except Exception as exc:  # the entry never fails init, the installer or onboarding
+        said = f"rlx's app entry was not written: {exc}"
     if said:
         report.notes.append(said)
     emit_setup(report)

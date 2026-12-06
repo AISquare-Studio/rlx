@@ -1196,6 +1196,7 @@ def _no_app_entry_for(release: str) -> str | None:
 
     try:
         gone = app_entry.remove_files(app_entry.ours_everywhere())
+        app_entry.forget_record()
     except Exception as exc:  # the release is in place either way
         return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
     if not gone.files:
@@ -3461,6 +3462,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         from aisquare.services import app_entry
 
         app_entry.remove_files(plan.app_entry)
+        app_entry.forget_record()
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.

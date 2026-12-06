@@ -54,7 +54,8 @@ def app_entry_install(
         report = app_entry.write_entry()
     except app_entry.AppEntryError as exc:
         fail(str(exc), error="app_entry")
-    lines = [f"✓ rlx is in your installed apps: {paths.shown(report.files[0])}", *report.notes]
+    where = report.where or report.files[0]
+    lines = [f"✓ rlx is in your installed apps: {paths.shown(where)}", *report.notes]
     _say_app_entry(lines, {"files": [str(p) for p in report.files], "notes": list(report.notes)})
 
 

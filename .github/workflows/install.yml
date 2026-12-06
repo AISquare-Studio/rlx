@@ -415,14 +415,16 @@ jobs:
           asq --version
           rlx --version
           relax --version
-          # rlx in the installed apps (AE1): the bundle in the (scratch) home's own
-          # ~/Applications, its program opening rlx through this install, and its icon.
-          app="$HOME/Applications/rlx.app/Contents"
+          # rlx in the installed apps (AE1): "rlx Terminal" in the (scratch) home's own
+          # ~/Applications, with an identity of its own (never the rlx app's), its program
+          # opening rlx through this install, and its icon.
+          app="$HOME/Applications/rlx Terminal.app/Contents"
           plutil -lint "$app/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.aisquare.rlx
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.aisquare.rlx.terminal
           test -x "$app/MacOS/rlx"
           grep -q 'app-entry open' "$app/MacOS/rlx"
           test -s "$app/Resources/rlx.icns"
+          test ! -e "$HOME/Applications/rlx.app"
           test ! -e /Applications/rlx.app || ! grep -q AISquareAppEntry /Applications/rlx.app/Contents/Info.plist
 
       - name: The machine-wide checks that do not depend on a bare machine

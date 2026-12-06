@@ -62,8 +62,12 @@ OPEN_ARGS = ("app-entry", "open")
 STATE_KEY = "app_entry"
 """``state.json``'s record of the person's choice: ``{"removed": true}`` once they removed the
 entry, so no update writes it back."""
-BUNDLE_ID = "studio.aisquare.rlx"
-"""The macOS bundle's identifier (a named home's adds ``.<tag>``)."""
+BUNDLE_ID = "studio.aisquare.rlx.terminal"
+"""The macOS bundle's identifier (a named home's adds ``.<tag>``): its own, never the rlx app's
+(``studio.aisquare.rlx``, ``/Applications/rlx.app``), so Spotlight lists both apart."""
+MAC_NAME = f"{PRODUCT_NAME} Terminal"
+"""The macOS bundle's name (``~/Applications/rlx Terminal.app``), beside the rlx app's ``rlx``.
+On Linux the entry is ``rlx``."""
 DESKTOP_MARKER = "X-AISquare-App-Entry"
 """The ``.desktop`` key that says rlx wrote the file (its value is the entry's id)."""
 SVG_MARKER = "<!-- rlx app entry -->"
@@ -115,6 +119,8 @@ class Report:
 
     files: tuple[Path, ...] = ()
     notes: tuple[str, ...] = ()
+    where: Path | None = None
+    """The entry as a person finds it: the ``.desktop`` file, or the bundle."""
 
 
 @dataclass(frozen=True)
@@ -192,8 +198,23 @@ def applications_dir() -> Path:
     return Path.home() / "Applications"
 
 
+def mac_name() -> str:
+    """``rlx Terminal``, or ``rlx Terminal (<home's folder>)`` for a named home's bundle."""
+    from aisquare.services import service_login
+
+    named = service_login.named_home()
+    return MAC_NAME if named is None else f"{MAC_NAME} ({named.name})"
+
+
 def bundle() -> Path:
-    """``~/Applications/<id>.app``."""
+    """``~/Applications/rlx Terminal.app`` (a named home's, ``rlx Terminal (<folder>).app``)."""
+    return applications_dir() / f"{mac_name()}.app"
+
+
+def earlier_bundle() -> Path:
+    """Where a release candidate of this entry put this home's bundle (``~/Applications/
+    rlx.app``, ``rlx-<tag>.app``), with the rlx app's own name: removed on the next write when it
+    carries rlx's marker. The rlx app's own ``/Applications/rlx.app`` is never looked at."""
     return applications_dir() / f"{entry_id()}.app"
 
 
@@ -308,7 +329,7 @@ def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
     lines = [
         "[Desktop Entry]",
         "Type=Application",
-        "Version=1.5",
+        "Version=1.4",
         f"Name={_desktop_string(display_name())}",
         f"Comment={COMMENT}",
         f"Exec={desktop_exec(['/bin/sh', '-c', linux_line(argv)], env)}",
@@ -316,7 +337,7 @@ def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
         f"Icon={name}",
         "Terminal=false",
         "StartupNotify=false",
-        "Categories=Development;Utility;",
+        "Categories=Development;",
         "Keywords=agents;claude;codex;terminal;tmux;",
         f"{DESKTOP_MARKER}={name}",
         f"{VERSION_KEY}={__version__}",
@@ -350,8 +371,8 @@ def info_plist() -> bytes:
     tag = service_login.home_tag()
     return plistlib.dumps(
         {
-            "CFBundleName": PRODUCT_NAME,
-            "CFBundleDisplayName": display_name(),
+            "CFBundleName": mac_name(),
+            "CFBundleDisplayName": mac_name(),
             "CFBundleIdentifier": BUNDLE_ID if tag is None else f"{BUNDLE_ID}.{tag}",
             "CFBundleExecutable": PRODUCT_NAME,
             "CFBundleIconFile": PRODUCT_NAME,
@@ -431,20 +452,30 @@ def write_entry(platform: str | None = None, environ: Mapping[str, str] | None =
         raise AppEntryError("rlx adds an app entry on macOS and on a Linux desktop only")
     files = entry_files_planned(where, environ)
     if where == "darwin":
-        # The bundle is ours as a whole, by its Info.plist: one that is not, rlx leaves alone.
-        if bundle().exists() and not _bundle_is_ours():
+        # The bundle is ours as a whole, by its Info.plist: one that is not, rlx leaves alone
+        # (folders with no Info.plist left in them, from files taken out one by one, are ours).
+        if (bundle() / "Contents" / "Info.plist").exists() and not _bundle_is_ours():
             raise AppEntryError(f"{paths.shown(bundle())} is there and is not rlx's: left as it is")
     else:
         for path in files:
             if path.exists() and not is_ours(path):
                 raise AppEntryError(f"{paths.shown(path)} is there and is not rlx's: left as it is")
-    for path, (data, mode) in files.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic.write_replacing(path, data)
-        path.chmod(mode)
-    _record_removed(False)
+    try:
+        for path, (data, mode) in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic.write_replacing(path, data)
+            path.chmod(mode)
+    except OSError as exc:
+        what = paths.shown(Path(exc.filename)) if exc.filename else "a file of it"
+        raise AppEntryError(f"{what} could not be written ({exc.strerror or exc})") from exc
+    _record(written=True)
     notes = _let_the_desktop_know(where, environ, removed=False)
-    return Report(tuple(files), tuple(notes))
+    if where == "darwin":
+        earlier = earlier_bundle()
+        if earlier != bundle() and is_ours(earlier / "Contents" / "Info.plist"):
+            notes += remove_files(list(bundle_files(earlier)), where, environ).notes
+    shown = desktop_file(environ) if where == "linux" else bundle()
+    return Report(tuple(files), tuple(notes), shown)
 
 
 def ours_in_place(
@@ -482,9 +513,9 @@ def ours_everywhere(
         found = [p for p in sorted(set(candidates)) if is_ours(p)]
     elif where == "darwin":
         folder = applications_dir()
-        for app in sorted(
-            {*folder.glob(f"{PRODUCT_NAME}.app"), *folder.glob(f"{PRODUCT_NAME}-*.app")}
-        ):
+        patterns = (f"{MAC_NAME}.app", f"{MAC_NAME} (*).app", f"{PRODUCT_NAME}.app")
+        bundles = {hit for pattern in patterns for hit in folder.glob(pattern)}
+        for app in sorted(bundles | set(folder.glob(f"{PRODUCT_NAME}-*.app"))):
             if is_ours(app / "Contents" / "Info.plist"):
                 found += [p for p in bundle_files(app) if p.is_file() and not p.is_symlink()]
     return found
@@ -501,7 +532,9 @@ def remove_entry(
     takes it with the rest: a later install adds it again)."""
     report = remove_files(ours_in_place(platform, environ), platform, environ)
     if remember:
-        _record_removed(True)
+        _record(removed=True)
+    else:
+        _record()
     return report
 
 
@@ -527,6 +560,8 @@ def remove_files(
                     gone.append(path)
             contents = app / "Contents"
             for folder in (contents / "MacOS", contents / "Resources", contents, app):
+                if not folder.is_dir() or folder.is_symlink():
+                    continue
                 try:
                     folder.rmdir()  # only an empty one: anything else in it is not ours
                 except OSError:
@@ -556,7 +591,7 @@ def entry_status(platform: str | None = None, environ: Mapping[str, str] | None 
     shown = desktop_file(environ) if where == "linux" else bundle()
     files = tuple(wanted_files(where, environ))
     if not is_ours(main):
-        if removed_by_person():
+        if removed_by_person(where, environ):
             return Status("removed", shown, "removed by you; adding it again puts it back")
         if service_login.named_home() is not None:
             return Status("named", shown, "a home a variable names gets one only when asked")
@@ -626,19 +661,43 @@ def _holds(path: Path, data: bytes) -> bool:
         return False
 
 
-def removed_by_person() -> bool:
+def removed_by_person(
+    platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> bool:
+    """Whether the person took this home's entry away: with ``rlx app-entry remove``, or through
+    the OS (the Trash, the desktop's menu editor, ``rm``) once rlx had written it. Either way no
+    update writes it back, as a login item taken away in the OS's own settings stays away; and
+    adding it again (``rlx app-entry install``) is theirs to do."""
     from aisquare.core import state_file
 
     record = state_file.read_state().get(STATE_KEY)
-    return isinstance(record, dict) and record.get("removed") is True
+    if not isinstance(record, dict):
+        return False
+    if record.get("removed") is True:
+        return True
+    where = platform_of(platform, environ)
+    if record.get("written") is not True or where is None:
+        return False
+    main = desktop_file(environ) if where == "linux" else bundle() / "Contents" / "Info.plist"
+    return not is_ours(main)
 
 
-def _record_removed(removed: bool) -> None:
+def forget_record() -> None:
+    """Forget that rlx wrote this home's entry or that the person removed it: ``rlx uninstall``
+    and a move back take it away as rlx's own doing, and the next install writes it again."""
+    _record()
+
+
+def _record(*, written: bool = False, removed: bool = False) -> None:
+    """``state.json``'s record of this home's entry: rlx wrote it, or the person removed it;
+    neither (``rlx uninstall``, a move back), and the next install writes it again."""
     from aisquare.core import state_file
 
-    if removed:
+    if written:
+        state_file.update_state(STATE_KEY, {"written": True})
+    elif removed:
         state_file.update_state(STATE_KEY, {"removed": True})
-    elif removed_by_person():
+    elif state_file.read_state().get(STATE_KEY) is not None:
         state_file.update_state(STATE_KEY, None)
 
 
@@ -652,18 +711,20 @@ def write_if_wanted(
     from aisquare.services import service_login
 
     where = platform_of(platform, environ)
-    if where is None or removed_by_person():
+    if where is None or removed_by_person(platform, environ):
         return None
     if service_login.named_home() is not None and entry_status(platform, environ).state not in (
         "in place",
         "stale",
     ):
         return None
+    if entry_status(platform, environ).state == "in place":
+        return None  # nothing changed: no file rewritten, no menu or Launch Services refresh
     try:
         report = write_entry(platform, environ)
     except NotInstalled:
         return None  # a development install: an app entry opens an installed rlx
-    except AppEntryError as exc:
+    except (AppEntryError, OSError) as exc:  # never fails init, the installer or an update
         return f"rlx's app entry was not written: {exc}"
     shown = desktop_file(environ) if where == "linux" else bundle()
     return f"rlx's app entry is in place ({paths.shown(shown)})" + "".join(
