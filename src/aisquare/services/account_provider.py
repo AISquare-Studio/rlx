@@ -189,7 +189,12 @@ class OnProvider:
 
 
 def on_provider(
-    argv: Sequence[str], env: dict[str, str], routed: Routed | None, *, agent: str
+    argv: Sequence[str],
+    env: dict[str, str],
+    routed: Routed | None,
+    *,
+    agent: str,
+    inherited: Mapping[str, str] | None = None,
 ) -> OnProvider:
     """THE provider rewrite of a launch's ``argv`` (the binary first) and ``env`` (in place),
     keyed on ``routed``, the slot the launch runs on as its environment says it
@@ -199,8 +204,10 @@ def on_provider(
 
     - :func:`scrub` (both ways: onto another provider's slot, the tracing routing and the
       logins Claude Code would prefer to its key; onto the agent's own, a Kimi session's
-      routing inherited from its pane). Idempotent: ``rlx launch`` scrubs before its tracing
-      wiring reads the environment, and this finds nothing more;
+      routing inherited from its pane, told in ``inherited`` too, the environment the launch
+      was started with, for an ``env`` that has lost its base URL already). Idempotent:
+      ``rlx launch`` scrubs before its tracing wiring reads the environment, and this finds
+      nothing more;
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
       Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
@@ -214,7 +221,7 @@ def on_provider(
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
     notes: list[str] = []
-    dropped = scrub(env, routed)
+    dropped = scrub(env, routed, inherited=inherited)
     if dropped:
         notes.append(scrub_note(routed, dropped))
     if routed is not None:
@@ -304,7 +311,9 @@ def auto_mode_note(routed: Routed) -> str:
     )
 
 
-def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
+def scrub(
+    env: dict[str, str], routed: Routed | None, *, inherited: Mapping[str, str] | None = None
+) -> list[str]:
     """Drop from ``env``, in place, what a launch on ``routed`` must not carry, and return the
     names dropped (never their values). Both ways, as a launch's agent would otherwise send one
     provider's credential to the other's host:
@@ -319,9 +328,12 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     - onto the agent's own provider's (``None``): what a session on such a slot handed its
       children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
       server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
+      ``inherited`` is the environment the launch was started with, for an ``env`` that has
+      lost its base URL already: ``accounts run``'s (``claude_accounts.session_env``) drops it
+      with the tracing variables, and the Kimi pane's model pins and logins stay.
     """
     if routed is None:
-        names: tuple[str, ...] = inherited_routing(env)
+        names: tuple[str, ...] = inherited_routing(env, inherited=inherited)
     else:
         names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
     dropped: list[str] = []
@@ -332,22 +344,37 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     return dropped
 
 
-def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
+def inherited_routing(
+    env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
     """The variables in ``env`` a session on another provider's slot handed its children: Claude
     Code puts its settings' ``env`` into its own environment, so every process a Kimi-backed
     session starts (a tool's shell, a hook, an ``rlx launch`` typed in its pane) carries the
-    slot's base URL and model pins (measured on 2.1.335). Named when the base URL is a Kimi
-    host's or a model variable names a Kimi id; then the slot's whole settings block goes:
-    base URL, model pins, effort and context window, and every login variable beside them
+    slot's base URL and model pins (measured on 2.1.335). Then the slot's whole settings block
+    goes: base URL, model pins, effort and context window, and every login variable beside them
     (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
     shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
-    would otherwise reach the Anthropic API. Empty for any other environment."""
+    would otherwise reach the Anthropic API. Empty for any other environment.
+
+    The base URL decides when there is one, ``env``'s, else ``inherited``'s (the environment a
+    launch was started with, for an ``env`` that has lost it): a Kimi host's
+    (``claude_provider.kimi_region``), which a Kimi slot's settings always set, names the block;
+    any other is an operator's own gateway, whose model alias may read as a Kimi id
+    (``ANTHROPIC_MODEL=kimi-k2``) and whose base URL, logins and cloud provider stay (#824's
+    review, MINOR 5). With no base URL at all, a model variable naming a Kimi id
+    (``claude_kimi.is_kimi_model``) marks it: a tmux server first started from a Kimi pane holds
+    the pane's pins and key with its base URL stripped (``core.spawn.tmux_client_env``), and
+    hands them to every window it opens (#824's re-review, A)."""
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    routed_url = bool(base_url) and claude_provider.kimi_region(base_url) is not None
-    kimi_model = any(
-        claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
-    )
-    if not (routed_url or kimi_model):
+    if not base_url and inherited is not None:
+        base_url = inherited.get(claude_provider.BASE_URL_VAR, "").strip()
+    if base_url:
+        kimi = claude_provider.kimi_region(base_url) is not None
+    else:
+        kimi = any(
+            claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
+        )
+    if not kimi:
         return ()
     return (
         claude_provider.BASE_URL_VAR,

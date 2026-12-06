@@ -5006,21 +5006,24 @@ def provider_limit_notice(
 ) -> core.LimitNotice | None:
     """A Kimi-backed slot's quota message (``core.kimi_limit_notice``) as a notice whose reset
     is the slot's own reading on record, when one is (no request: a hook's read); ``None`` for
-    any other message, which :func:`core.parse_limit_notice` reads as it always did. A slot
-    that cannot be found, or a store that cannot be read, costs the reading: the reset is
-    then the window's bound."""
+    any other message, and for a message of any other slot or of one that cannot be found
+    (#824's review, NIT 12), which :func:`core.parse_limit_notice` reads as it always did. So a
+    Kimi session whose slot is gone gets no reset at all, where it got the window's bound: the
+    trade, as its message cannot be told from an Anthropic slot's. A store that cannot be read
+    costs the reading: the reset is then the window's bound."""
     from aisquare.core.agent_adapters import claude_kimi
 
     if claude_kimi.limit_window(message) is None:
         return None
+    account = core.find_account(slot) if slot is not None else None
+    if account is None or core.provider_fingerprint(account) is None:
+        return None
     moment = now or _now()
     reading: ClaudeUsage | None = None
-    account = core.find_account(slot) if slot is not None else None
-    if account is not None and core.provider_fingerprint(account) is not None:
-        with contextlib.suppress(sqlite3.Error, OSError):
-            reading = _on_record(
-                [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
-            ).get(account.slot)
+    with contextlib.suppress(sqlite3.Error, OSError):
+        reading = _on_record([account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment).get(
+            account.slot
+        )
     return core.kimi_limit_notice(message, now=moment, reading=reading)
 
 

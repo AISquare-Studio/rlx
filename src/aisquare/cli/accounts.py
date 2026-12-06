@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,6 +51,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.console import stderr_console, stdout_console
+from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.state import get_state
 from aisquare.models import (
     MONTH_WINDOW,
@@ -2036,17 +2038,32 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     # before anything starts), every --effort on Kimi's scale, and thinking stays on.
     routed = account_provider.in_env(env, account.agent, known=account)
     try:
+        # The pane's routing is told by the environment this ran in, whose base URL `env` has
+        # lost with the tracing variables (`session_env`): never by a model id alone, which
+        # may be an operator's own gateway's alias (#824's review, MINOR 5).
         rewritten = account_provider.on_provider(
-            [found.binary, *ctx.args], env, routed, agent=account.agent
+            [found.binary, *ctx.args], env, routed, agent=account.agent, inherited=os.environ
         )
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration", ref=slot)
     for note in rewritten.notes:
         stderr_console().print(f"accounts: {note}", style="dim", markup=False)
     # An agent like any rlx starts, whose board commands its slot's rules allow: they read a
-    # file they are named only in its tree (`agent_launch.name_tree`, #103).
+    # file they are named only in its tree (`agent_launch.name_tree`, #103), and act only as
+    # its own session (`team.scope_to_launch`). So it gets a launch id of its own, as
+    # `agent_launch.launch_identity` gives one, which its first hook binds its session to
+    # (`core.agent_sessions.bind_launch_session`): with its tree and none, every `--as` and
+    # task it named was refused for good (#824's review, MAJOR 1). The agent is exec'd in
+    # this process, so its pid is this one, and a tool shell's variables it inherited would
+    # read its own hooks as a nested child's (`agent_sessions.own_process`).
     from aisquare.services import agent_launch
 
+    env["AISQUARE_LAUNCH_ID"] = str(uuid.uuid4())
+    env[LAUNCH_PID_ENV] = str(os.getpid())
+    capabilities = get_adapter(account.agent).capabilities
+    for name in (capabilities.tool_shell_env, *capabilities.tool_shell_vars):
+        if name is not None:
+            env.pop(name, None)
     agent_launch.name_tree(env, Path.cwd())
     _exec(found.binary, rewritten.argv, env)
 

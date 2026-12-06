@@ -1830,7 +1830,11 @@ class FailedTurn:
 
 
 def parse_limit_notice(
-    text: str | None, *, now: datetime | None = None, reading: ClaudeUsage | None = None
+    text: str | None,
+    *,
+    now: datetime | None = None,
+    reading: ClaudeUsage | None = None,
+    account: ClaudeAccount | None = None,
 ) -> LimitNotice | None:
     """Read ``You've hit your session limit · resets 12:30am (America/Toronto)``, or ``None``.
 
@@ -1851,13 +1855,20 @@ def parse_limit_notice(
 
     A Kimi-backed slot's quota message (``You've reached your 5-hour usage limit. …``, which
     Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
-    :func:`kimi_limit_notice` when Claude Code's own wording is not there: ``reading`` is the
-    slot's Kimi reading on record, whose window says the reset the message does not.
+    :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
+    such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
+    record, whose window says the reset the message does not. Any other account's message, or
+    one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
+    caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
+    hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
+    notice they hand in; this fallback is for a caller that holds the slot itself.
     """
     if not text:
         return None
     match = _LIMIT_MESSAGE.search(text)
     if match is None:
+        if account is None or provider_fingerprint(account) is None:
+            return None
         return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)

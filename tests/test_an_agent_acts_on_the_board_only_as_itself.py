@@ -21,10 +21,14 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
+from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
+from aisquare.core import claude_accounts as core
+from aisquare.core.spawn import AGENT_TREE_ENV, LAUNCH_PID_ENV
 from aisquare.core.store import store_session
 from aisquare.models import TeamTask
-from aisquare.services import team
+from aisquare.services import store_broker, team
+from tests.test_claude_accounts import _installed
 from tests.test_store_broker import LAUNCH, MINE, THEIRS, work  # noqa: F401 - the fixture
 
 
@@ -318,3 +322,70 @@ def test_rlxs_mcp_server_started_in_another_boards_checkout_writes_only_its_laun
     assert "is on another board than this agent's launch: an agent's command writes only" in said
     assert "sandbox" not in said
     assert _events(foreign.project_id) == before, "nothing stored"
+
+
+# --- #824's review (K1R, board seq 8621), MAJOR 1: `rlx accounts run` ----------------------
+
+OPENED = "dddd4444-0000-0000-0000-000000000000"
+"""The session Claude Code starts in a window ``accounts run`` opened."""
+
+
+def test_an_accounts_run_session_claims_notes_and_finishes_its_task_as_itself(
+    boards: tuple[str, TeamTask, TeamTask],
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    work: Path,  # noqa: F811
+) -> None:
+    """``rlx accounts run <slot>`` (the c1/c2 replacement) names its agent its tree, which scopes
+    its board commands as a launch's (``team.scope_to_launch``), and gave it no launch id: its
+    hooks bound no session, so every ``--as`` and every task it named was refused, for good
+    (``test_a_launch_told_by_its_tree_alone_is_scoped``). It gets a launch id of its own, a new
+    one each run, which its first hook binds: its session claims, notes and finishes its own
+    board's task as itself, ``--as`` left out or named, and still acts as no other session and
+    names no other board's task."""
+    board, own, foreign = boards
+    _installed(monkeypatch)
+    core.create_account()
+    # A person's shell, with no launch of its own: none is inherited, and a fleet pane's would
+    # be stripped all the same (`claude_accounts.session_env`).
+    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
+    monkeypatch.delenv(AGENT_TREE_ENV, raising=False)
+    runs: list[dict[str, str]] = []
+    monkeypatch.setattr(accounts_cli, "_exec", lambda binary, argv, env: runs.append(env))
+    for _ in range(2):
+        opened = CliRunner().invoke(app, ["accounts", "run", "2"])
+        assert opened.exit_code == 0, opened.output
+    first, second = runs
+    assert first.get("AISQUARE_LAUNCH_ID"), "a launch id of its own"
+    assert first["AISQUARE_LAUNCH_ID"] not in (LAUNCH, second.get("AISQUARE_LAUNCH_ID"))
+    assert store_broker.agent_tree(first) == (work.resolve(),), "its tree stays"
+
+    # The session it starts runs with what its launch gave it, and its own hook binds it.
+    for name in ("AISQUARE_LAUNCH_ID", AGENT_TREE_ENV, LAUNCH_PID_ENV):
+        monkeypatch.setenv(name, first[name])
+    payload = {"cwd": str(work), "session_id": OPENED, "source": "startup"}
+    started = CliRunner().invoke(app, ["hook", "session-start"], input=json.dumps(payload))
+    assert started.exit_code == 0, started.output
+
+    for verb in (
+        ["note", "starting"],
+        ["note", "on it", "--as", OPENED[:8]],
+        ["task", "claim", str(own.number)],
+        ["task", "review", str(own.number), "--note", "how to verify", "--as", OPENED],
+        ["task", "done", own.id],
+    ):
+        result = _run(*verb)
+        assert _error(result) is None, (verb, result.output)
+    assert _task(own.id).status == "done"
+    with store_session() as store:
+        written = [e for e in store.recent_events(board, limit=50) if e.session_id is not None]
+    kinds = {e.kind for e in written if e.session_id == OPENED}
+    assert {"note", "task_claimed", "task_review", "task_done"} <= kinds, kinds
+    assert {e.session_id for e in written if e.kind not in ("activate", "task_added")} == {
+        OPENED
+    }, "every write its own session's, the --as left out too"
+
+    # SEC3 stands: no other session's name, no other board's task.
+    assert _error(_run("note", "as them", "--as", THEIRS)) == "not_your_session"
+    assert _error(_run("task", "done", foreign.id)) == "out_of_scope"
+    assert _task(foreign.id).status == "todo"

@@ -17921,6 +17921,9 @@ def hand_off(
         # Codex fork off the thread it forks (r20 of #113).
         wanted = _plain_slot_asked(forks, role=runs_as, project=project)
     resume: ResumeSpec | None = None
+    # The model and effort its source runs now, read once: the fork's account pick weighs the
+    # family the spawn runs (`_fork_family`), and the spawn starts it.
+    running = _running(agent, session)
     if onto is not None:
         notes.append(_crossing_note(record.agent, onto))
     elif not fresh:
@@ -17931,6 +17934,7 @@ def hand_off(
             runs_as,
             wanted,
             notes,
+            running=running,
         )
     own = is_git_project(project.root)
     if not own:
@@ -17987,7 +17991,7 @@ def hand_off(
         start_point=_fork_point(project, agent, Path(record.cwd), notes) if own else None,
         fork=True,
         kickoff=False,  # its own first line names the source and the task
-        running=_running(agent, session),  # the model and effort its source runs now
+        running=running,  # the model and effort its source runs now
         picks=False,  # a fork is no new choice of the owner's (3386)
     )
     resumed = resume is not None
@@ -18023,6 +18027,8 @@ def _forkable(
     role: str,
     wanted: str | None,
     notes: list[str],
+    *,
+    running: model_memory.Running | None = None,
 ) -> tuple[ResumeSpec | None, str | None]:
     """What a hand-off's Fork resumes of the session ``record`` holds, on ``forks``, its agent
     — or ``None`` with why on ``notes``, the new agent then starting fresh from the board —
@@ -18068,14 +18074,28 @@ def _forkable(
             return None, wanted
     elif forks.accounts is not None:
         # Never forked onto another model provider's account (a Kimi Code-backed slot and an
-        # Anthropic one): its thinking and model ids are the provider's that wrote them.
+        # Anthropic one): its thinking and model ids are the provider's that wrote them. The
+        # account judged is the one the spawn gets, as above: asked of the resolver again, a
+        # ladder read twice could answer another (#824's review, MINOR 6). Asked as the spawn
+        # would ask it, with the model family it runs, whose weeks and marks the headroom
+        # rung weighs (#277), and its ladder's notes travel with the slot, as a restart's do
+        # (#824's re-review, B). A fork names its agent and no task: no agent rung's pick, no
+        # tier.
         try:
-            onto = claude_accounts_service.choose(
-                wanted, role=role, project=project, agent=forks.id
-            ).account
+            choice = claude_accounts_service.choose(
+                wanted,
+                role=role,
+                project=project,
+                agent=forks.id,
+                family=_fork_family(record, forks, role, running),
+            )
         except claude_accounts_service.NoSuchAccount:
             onto = None  # the spawn refuses it, with its own words
         else:
+            onto = choice.account
+            if onto is not None:
+                wanted = str(onto.slot)
+                notes.extend(f"accounts: {note}" for note in choice.notes)
             ran_on = account_provider.ran_on(record.spec)
             if account_provider.crosses(forks.id, record.account_slot, onto, ran_on=ran_on):
                 notes.append(
@@ -18086,6 +18106,41 @@ def _forkable(
                 return None, wanted
     notes.append(f"forked as {named} forks a session: `{install_route.command_line(fork.args)}`")
     return replace(found, fork=True), wanted
+
+
+def _fork_family(
+    record: launch_seal.LaunchRecord,
+    forks: AgentAdapter,
+    role: str,
+    running: model_memory.Running | None,
+) -> str | None:
+    """The model family a fork's spawn runs, which its account pick weighs (#277), by the
+    spawn's own rule (:func:`_model_choice`) on what :func:`hand_off` gives it: a fork as its
+    source's role replays the source's spec (:func:`_replayed_args`) and starts what the source
+    runs now (``running``); one as another role is a new spawn of that role
+    (:func:`spawn_runs`). ``None`` for an agent whose models are its own, as :func:`spawn`
+    asks, and for a choice the spawn refuses, in its own words."""
+    if not forks.capabilities.model_ladders:
+        return None
+    spec = record.spec if role == record.role else None
+    if spec is None:
+        return harness.model_family(spawn_runs(role, agent=forks.id).model)
+    replayed = [] if experimental.captain_role(role) else _replayed_args(role, spec, settings())
+    try:
+        models = _model_choice(
+            role,
+            spec.binary,
+            [],
+            replayed,
+            spec=spec,
+            running=running,
+            model=None,
+            effort=None,
+            adapter=forks,
+        )
+    except FleetError:
+        return None
+    return harness.model_family(models.runs.model)
 
 
 def _handoff_row(
