@@ -403,6 +403,13 @@ PROJECT_FRESH_WORKER = "project-fresh"
 one a project at a time (:func:`_fresh_group`)."""
 AGENT_RENAME_WORKER = "agent-relabel"
 """The thread worker an agent row's name field renames its agent on (``fleet relabel``)."""
+SERVICE_START_WORKER = "shell-service-start"
+"""The thread worker asq's start starts rlx's service on, when it is meant to run and none
+does (``service_host.start_when_meant``, SV2): once per start, quietly."""
+
+ServiceStart = Callable[[], service_host.AtStart]
+"""What asq's start asks to start rlx's service when it is meant to run: ``service_host.
+start_when_meant`` in production, never in an app a test builds unless the test passes one."""
 STOPPING_TOAST_CAP = 600.0
 """Seconds a stop made with no dialog keeps its ``stopping …`` toast at most: it is taken
 down when the stop answers (``FleetApp._stopped_at_once``); this only bounds a toast whose
@@ -1645,6 +1652,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         remote: RemoteController | None = None,
         release_check: ReleaseCheck | None = None,
         restart_check: RestartCheck | None = None,
+        service_start: ServiceStart | None = None,
         after_update: bool = False,
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
@@ -1703,6 +1711,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._star = StarAsk(self) if star else None
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
+        self._service_start = service_start
+        """Asked once, at the start: start rlx's service when it is meant to run and none does
+        (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
         self.release: updates_service.Offer | None = None
         """The newer release the ⬆ row offers; ``None`` while none is (``check_release``)."""
         self.after_update = after_update
@@ -1927,6 +1938,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             # focus sat in the sidebar, so the narrow layout showed that, with Welcome hidden
             # (review of #585, #1247).
             self.call_after_refresh(self.query_one(Panes).show_content)
+        self._start_the_service()
         self.run_doctor()
         # After the first frame, off the UI thread: the reopen's look at the agents the press
         # recorded, and the release check, which asks PyPI at most once a day whatever the
@@ -3107,6 +3119,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if event.worker.name == REATTACH_WORKER:
             self._reattached(event)
+            return
+        if event.worker.name == SERVICE_START_WORKER:
+            self._service_started(event)
             return
         if event.worker.name != _DOCTOR_WORKER:
             return
@@ -4885,6 +4900,32 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         except Exception:
             return
 
+    def _start_the_service(self) -> None:
+        """asq's start (SV2): rlx's service started, off the UI thread, when it is meant to run
+        and none does, as the next login would start it, so the menu bar icon shows now; through
+        the OS where its login item is set up, which loads one launchd has not loaded yet. Once
+        per start, quietly: no toast, no bell, no need (rlx healing itself is no need). One that
+        will not start is the Doctor's service row's to say, with its start button."""
+        if self._service_start is None:
+            return
+        self.run_worker(
+            self._service_start,
+            name=SERVICE_START_WORKER,
+            group=SERVICE_START_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _service_started(self, event: Worker.StateChanged) -> None:
+        """The start's outcome, said nowhere but the Doctor: read there again after a start that
+        started it or failed (``service_host.last_start_why``), as the start-up checks may have
+        read the service before the start ended."""
+        if event.state is not WorkerState.SUCCESS:
+            return
+        outcome = event.worker.result
+        if isinstance(outcome, service_host.AtStart) and (outcome.started or outcome.why_not):
+            self.run_doctor()
+
     def _reattach(self) -> None:
         """Opened by the one-click update: look at the agents the press recorded, off the UI
         thread, restarting any that is gone (``updates.reattach_after_update``)."""
@@ -5729,6 +5770,7 @@ def _writing_workers() -> dict[str, str]:
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
+        SERVICE_START_WORKER: "the start of rlx's service",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
@@ -5992,12 +6034,14 @@ def _run_registered(
     # the test passes one: each FleetApp started a check worker and an hourly ask, one more
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
     # start's record of the release it runs, which says once after an update to restart agents,
-    # and the star engine (ST1), whose look asks gh: no test asks it unless it passes one.
+    # the start of rlx's service when it is meant to run and none does (SV2), and the star
+    # engine (ST1), whose look asks gh: no test asks it unless it passes one.
     app = FleetApp(
         **{
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
+            "service_start": service_host.start_when_meant,
             **options,
         }
     )

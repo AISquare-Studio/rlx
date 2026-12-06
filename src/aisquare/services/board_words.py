@@ -186,7 +186,8 @@ PROGRAMS = ("rlx", "asq", "aisquare", "relax")
 """The names rlx is typed by (``views.doctor.PROGRAMS``, which a test holds this to)."""
 
 RLX_COMMANDS = (
-    "accounts", "agents", "auth", "board", "brief", "captain", "capture", "code", "config",
+    "accounts", "agents", "app-entry", "auth", "board", "brief", "captain", "capture", "code",
+    "config",
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
@@ -202,7 +203,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "accounts list", "accounts move", "accounts order", "accounts remove", "accounts run",
     "accounts sessions", "accounts settings", "accounts share", "accounts statusline",
     "accounts trust", "accounts usage", "agents connect", "agents disconnect", "agents list",
-    "agents refresh-hooks", "agents scan", "agents status", "agents use", "auth status",
+    "agents refresh-hooks", "agents scan", "agents status", "agents use", "app-entry install",
+    "app-entry open", "app-entry remove", "app-entry status", "auth status",
     "auth token", "brief check", "brief create", "brief evidence", "brief finding", "brief link",
     "brief list", "brief show", "brief update", "captain actions", "captain attention",
     "captain bt", "captain chat", "captain log", "captain next", "captain resolve", "captain say",
@@ -255,8 +257,8 @@ only when both words make a real path, so English that shares a word does not. A
 this to the CLI (``tests/test_remote_board_words.py``)."""
 
 HYPHENATED_COMMANDS = (
-    "allow-write", "auto-stop", "before-limit", "compact-check", "hand-over", "install-page",
-    "manager-policy", "move-home", "post-root", "read-env-file", "refresh-hooks",
+    "allow-write", "app-entry", "auto-stop", "before-limit", "compact-check", "hand-over",
+    "install-page", "manager-policy", "move-home", "post-root", "read-env-file", "refresh-hooks",
     "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
     "user-prompt-submit",
 )  # fmt: skip

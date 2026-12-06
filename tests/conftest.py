@@ -1442,14 +1442,19 @@ def no_real_star(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_tray(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
     finds the ``tray`` extra missing (so a running test service wants no tray), and each of
     the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
     drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
-    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system. Nor
+    does a test read this machine's desktop (SV3): logind's folder and the X servers' sockets
+    are the test's own, empty."""
     from aisquare.core import terminal_app
+    from aisquare.services import service_tray
 
     def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1457,9 +1462,11 @@ def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         )
 
     monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
+    monkeypatch.setattr(service_tray, "LOGIND_USERS", tmp_path / "desktop" / "logind-users")
+    monkeypatch.setattr(service_tray, "X11_SOCKETS", tmp_path / "desktop" / "X11-unix")
     if "tray_seams" in request.fixturenames:
         return
-    from aisquare.services import service_tray, tray
+    from aisquare.services import tray
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1563,9 +1570,10 @@ class LoginOs:
 def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
     """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
     ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
-    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name (the suite
-    runs from a checkout, which a login item refuses), and macOS's way (launchd, uid 501) on
-    every OS, so a test reads the same everywhere; a test of Linux's sets
+    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name and to run
+    as (the suite runs from a checkout, which a login item refuses, and which asq's start and
+    the Doctor take for no install, ``service_login.not_an_install``), and macOS's way (launchd,
+    uid 501) on every OS, so a test reads the same everywhere; a test of Linux's sets
     ``service_login._platform``. Asked for by name, this is the recorder of the calls."""
     from aisquare.services import service_login
 
@@ -1575,9 +1583,39 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
     monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
     monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(service_login, "_platform", lambda: "darwin")
     monkeypatch.setattr(service_login, "_uid", lambda: 501)
     return login_os
+
+
+class AppEntryOs:
+    """The app entry's OS tools as a test sees them (``services.app_entry._run_tool``): each
+    call recorded, none run, each answered ``ok``."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.ok = True
+
+    def run(self, argv: Sequence[str], seconds: float = 0.0) -> bool:
+        self.calls.append(list(argv))
+        return self.ok
+
+
+@pytest.fixture(autouse=True)
+def no_real_app_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppEntryOs:
+    """No test writes the real ``~/.local/share/applications``, ``~/.local/share/icons`` or
+    ``~/Applications`` (AE1), or runs ``update-desktop-database``, ``kbuildsycoca*`` or
+    ``lsregister``: the suite does not scope HOME. Each test has its own folders for them, and
+    asked for by name, this is the recorder of the tools' calls."""
+    from aisquare.services import app_entry
+
+    tools = AppEntryOs()
+    folder = tmp_path / "os-apps"
+    monkeypatch.setattr(app_entry, "_run_tool", tools.run)
+    monkeypatch.setattr(app_entry, "data_home", lambda environ=None: folder / "share")
+    monkeypatch.setattr(app_entry, "applications_dir", lambda: folder / "Applications")
+    return tools
 
 
 @pytest.fixture
