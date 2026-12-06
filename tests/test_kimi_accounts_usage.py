@@ -2225,15 +2225,20 @@ def test_one_kimi_model_predicate_answers_routing_pricing_and_the_ladder_alike(m
     """R1's fold, row 4: five answers to "is this model Kimi's" disagreed (``k3.1-pro-highspeed``
     was Kimi's to three and not to the seam; ``k2.8-preview`` was priced as included and not
     routed as Kimi). Now one (``claude_kimi.is_kimi_model``), and this fails if any of them
-    comes apart from it again. Routing is told by a Kimi base URL alone (#824's review, MINOR
-    5): model pins with none route nothing, whatever they name, and beside one, always."""
+    comes apart from it again. Its routing answer is for an environment with no base URL (a
+    window of a tmux server a Kimi pane started); beside one, the base URL decides, a Kimi
+    host's always and an operator's own gateway's never (#824's review, MINOR 5 and A)."""
     from aisquare.services import account_provider
 
     kimi = claude_kimi.is_kimi_model(model)
     pane = {name: model for name in claude_provider.MODEL_VARS}  # a pane's model pins
-    assert account_provider.inherited_routing(pane) == ()
-    pane[claude_provider.BASE_URL_VAR] = claude_provider.REGIONS["global"]
-    assert account_provider.inherited_routing(pane)
+    assert bool(account_provider.inherited_routing(pane)) is kimi
+    gateway = {claude_provider.BASE_URL_VAR: "https://llm-gateway.corp.example"}
+    assert account_provider.inherited_routing({**pane, **gateway}) == ()
+    assert account_provider.inherited_routing(pane, inherited=gateway) == ()
+    kimi_url = {claude_provider.BASE_URL_VAR: claude_provider.REGIONS["global"]}
+    assert account_provider.inherited_routing({**pane, **kimi_url})
+    assert account_provider.inherited_routing(pane, inherited=kimi_url)
     assert (claude_kimi.included_note(model) is not None) is kimi
     assert (pricing.included_in_plan(model) is not None) is kimi
     if kimi:  # a Kimi model is off no ladder

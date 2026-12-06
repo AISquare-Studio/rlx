@@ -5007,8 +5007,10 @@ def provider_limit_notice(
     """A Kimi-backed slot's quota message (``core.kimi_limit_notice``) as a notice whose reset
     is the slot's own reading on record, when one is (no request: a hook's read); ``None`` for
     any other message, and for a message of any other slot or of one that cannot be found
-    (#824's review, NIT 12), which :func:`core.parse_limit_notice` reads as it always did. A
-    store that cannot be read costs the reading: the reset is then the window's bound."""
+    (#824's review, NIT 12), which :func:`core.parse_limit_notice` reads as it always did. So a
+    Kimi session whose slot is gone gets no reset at all, where it got the window's bound: the
+    trade, as its message cannot be told from an Anthropic slot's. A store that cannot be read
+    costs the reading: the reset is then the window's bound."""
     from aisquare.core.agent_adapters import claude_kimi
 
     if claude_kimi.limit_window(message) is None:

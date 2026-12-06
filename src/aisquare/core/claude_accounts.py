@@ -1858,7 +1858,10 @@ def parse_limit_notice(
     :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
     such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
     record, whose window says the reset the message does not. Any other account's message, or
-    one no account is named for, is read as Claude Code's alone (#824's review, NIT 12).
+    one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
+    caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
+    hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
+    notice they hand in; this fallback is for a caller that holds the slot itself.
     """
     if not text:
         return None

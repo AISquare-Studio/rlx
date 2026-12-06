@@ -40,7 +40,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
-from aisquare.core import program
+from aisquare.core import program, spawn
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.config import (
     AppConfig,
@@ -632,6 +632,47 @@ def test_a_launch_from_a_kimi_pane_onto_an_anthropic_account_drops_kimis_routing
     env = launched.call_args.args[2]
     assert not {name for name in inherited if name in env}, "a Kimi pane's routing went along"
     assert "carries a Kimi Code session's routing — not passing ANTHROPIC_BASE_URL" in _said(result)
+
+
+def test_a_window_of_a_tmux_server_a_kimi_pane_started_drops_kimis_routing(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#824's re-review, A: a tmux server first started from a Kimi pane keeps that pane's
+    environment as its global one less the tracing variables (``spawn.tmux_client_env``), so
+    every window it opens has Kimi's model pins, effort and window, and a key exported for Kimi,
+    with no base URL. Told by a base URL alone, none of it was routing, and an Anthropic launch
+    there kept it all: Kimi's pins on an Anthropic session, the Kimi key sent to Anthropic. With
+    no base URL at all, a Kimi-id model pin still marks the routing."""
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {anthropic.slot: 10.0})
+    kimi_pane = {
+        claude_provider.BASE_URL_VAR: "https://api.kimi.ai/coding/",
+        "ANTHROPIC_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_EFFORT_LEVEL": "high",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "262144",
+        "ANTHROPIC_API_KEY": FAKE_KIMI_KEY,  # exported by hand, as Kimi's own guide has it
+    }
+    window = spawn.tmux_client_env(kimi_pane)
+    kept = {name: value for name, value in kimi_pane.items() if name in window}
+    assert set(kimi_pane) - set(kept) == {claude_provider.BASE_URL_VAR}, "the premise"
+
+    env = dict(window)
+    assert set(account_provider.scrub(env, None)) == set(kept)
+    assert not set(kept) & set(env)
+    assert account_provider.anthropic_api_refusal(window) is not None
+
+    monkeypatch.delenv(claude_provider.BASE_URL_VAR, raising=False)
+    for name, value in kept.items():
+        monkeypatch.setenv(name, value)
+    result = _launch(anthropic)
+
+    assert result.exit_code == 0, _said(result)
+    launched_env = launched.call_args.args[2]
+    assert not set(kept) & set(launched_env), "the Kimi pane's routing reached an Anthropic launch"
+    assert FAKE_KIMI_KEY not in launched_env.values()
+    assert "carries a Kimi Code session's routing — not passing ANTHROPIC_MODEL" in _said(result)
 
 
 def test_an_operators_own_gateway_on_an_anthropic_launch_is_left_alone(
@@ -1404,6 +1445,50 @@ def test_a_fork_reads_usage_once_and_judges_the_account_it_spawns_on(
     assert judged and {str(slot) for slot in judged} == {spawned}, (judged, spawned)
     assert _flag(command, "--resume") == str(transcript) and "--fork-session" in command
     assert receipt.resumed
+
+
+def test_a_fork_asked_of_the_ladder_weighs_the_family_its_source_runs(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#824's re-review, B: the one pick of a fork asked of the ladder (the Spawn dialog's
+    *(this shell's)*) was asked with no model family, and the spawn ran on it by name: the
+    per-family weeks the spawn's own pick weighed (#277) went unread, so a fork of an Opus
+    agent landed on the account first in order, whose Opus week is spent, and the ladder's
+    notes never reached the receipt. Asked with the family the spawn runs, it lands on the
+    account with Opus to spare and says why the first was passed over."""
+    from tests.test_usage_aware_accounts import _payload, _Usage
+
+    ahead = datetime.now(tz=UTC) + timedelta(days=3)  # the real clock runs here
+    spent_slot = _slot("spent@example.com", "tok-spent", expires_in=timedelta(days=3650))
+    room_slot = _slot("room@example.com", "tok-room", expires_in=timedelta(days=3650))
+    spent = _payload(10, week=20, resets_at=ahead)
+    spent["seven_day_opus"] = {"utilization": 100.0, "resets_at": ahead.isoformat()}
+    room = _payload(40, week=30, resets_at=ahead)
+    room["seven_day_opus"] = {"utilization": 10.0, "resets_at": ahead.isoformat()}
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-spent": spent, "tok-room": room}))
+    opus = ["--model", "opus"]
+    source = fleet.spawn(
+        project, "coder", worktree=False, account=str(room_slot.slot), agent_args=opus
+    ).agent
+    transcript = tmp_path / f"{source.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(source, transcript)
+    first, _ = service.headroom_choice(service.list_accounts(), switch_at=85)
+    assert first is not None and first.slot == spent_slot.slot, "the premise: first in order"
+
+    receipt = fleet.hand_off(project, source.label, account=fleet.THIS_SHELL_ACCOUNT)
+
+    command = _command(tmux)
+    assert _flag(command, "--account") == str(room_slot.slot)
+    assert _flag(command, "--model") == "opus"  # the family the pick weighed is the one it runs
+    skipped = f"headroom: account {spent_slot.slot} skipped — opus limit until"
+    said = [note for note in receipt.notes if skipped in note]
+    assert len(said) == 1 and said[0].startswith("accounts: "), receipt.notes
+    assert receipt.resumed and "--fork-session" in command
 
 
 def test_a_kimi_spelled_model_beside_an_operators_own_base_url_keeps_every_variable() -> None:

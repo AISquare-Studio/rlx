@@ -328,14 +328,12 @@ def scrub(
     - onto the agent's own provider's (``None``): what a session on such a slot handed its
       children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
       server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
-      Told by ``env``'s base URL, or by ``inherited``'s, the environment the launch was
-      started with: ``accounts run``'s ``env`` (``claude_accounts.session_env``) has lost its
-      base URL with the tracing variables, and the Kimi pane's model pins and logins stay.
+      ``inherited`` is the environment the launch was started with, for an ``env`` that has
+      lost its base URL already: ``accounts run``'s (``claude_accounts.session_env``) drops it
+      with the tracing variables, and the Kimi pane's model pins and logins stay.
     """
     if routed is None:
-        names: tuple[str, ...] = inherited_routing(env) or (
-            inherited_routing(inherited) if inherited is not None else ()
-        )
+        names: tuple[str, ...] = inherited_routing(env, inherited=inherited)
     else:
         names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
     dropped: list[str] = []
@@ -346,21 +344,37 @@ def scrub(
     return dropped
 
 
-def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
+def inherited_routing(
+    env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
     """The variables in ``env`` a session on another provider's slot handed its children: Claude
     Code puts its settings' ``env`` into its own environment, so every process a Kimi-backed
     session starts (a tool's shell, a hook, an ``rlx launch`` typed in its pane) carries the
-    slot's base URL and model pins (measured on 2.1.335). Named when the base URL is a Kimi
-    host's (``claude_provider.kimi_region``), which a Kimi slot's settings always set; then the
-    slot's whole settings block goes: base URL, model pins, effort and context window, and every
-    login variable beside them (``claude_provider.LOGIN_OVERRIDES``), which in such an
-    environment is meant for Kimi (a shell set up by hand from Kimi's own guide exports a Kimi
-    key as ``ANTHROPIC_API_KEY``) and would otherwise reach the Anthropic API. Empty for any
-    other environment: a model variable alone that reads as a Kimi id (an operator's gateway
-    alias, ``ANTHROPIC_MODEL=kimi-k2`` beside their own base URL) routes nothing to Kimi, and
-    that operator's base URL, logins and cloud provider stay (#824's review, MINOR 5)."""
+    slot's base URL and model pins (measured on 2.1.335). Then the slot's whole settings block
+    goes: base URL, model pins, effort and context window, and every login variable beside them
+    (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
+    shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
+    would otherwise reach the Anthropic API. Empty for any other environment.
+
+    The base URL decides when there is one, ``env``'s, else ``inherited``'s (the environment a
+    launch was started with, for an ``env`` that has lost it): a Kimi host's
+    (``claude_provider.kimi_region``), which a Kimi slot's settings always set, names the block;
+    any other is an operator's own gateway, whose model alias may read as a Kimi id
+    (``ANTHROPIC_MODEL=kimi-k2``) and whose base URL, logins and cloud provider stay (#824's
+    review, MINOR 5). With no base URL at all, a model variable naming a Kimi id
+    (``claude_kimi.is_kimi_model``) marks it: a tmux server first started from a Kimi pane holds
+    the pane's pins and key with its base URL stripped (``core.spawn.tmux_client_env``), and
+    hands them to every window it opens (#824's re-review, A)."""
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    if not base_url or claude_provider.kimi_region(base_url) is None:
+    if not base_url and inherited is not None:
+        base_url = inherited.get(claude_provider.BASE_URL_VAR, "").strip()
+    if base_url:
+        kimi = claude_provider.kimi_region(base_url) is not None
+    else:
+        kimi = any(
+            claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
+        )
+    if not kimi:
         return ()
     return (
         claude_provider.BASE_URL_VAR,
