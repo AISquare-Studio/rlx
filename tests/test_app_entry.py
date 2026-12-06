@@ -308,14 +308,15 @@ def test_every_upgrade_writes_it_through_the_new_installs_service_refresh(
     from aisquare.cli import service as service_cli
 
     monkeypatch.setattr(service_cli, "_after_an_install", lambda _host: None)
-    result = cli("--json", "service", "refresh")
+    result = cli("service", "refresh")
     assert result.exit_code == 0, result.output
-    said = json.loads(result.output)["app_entry"]
     if app_entry.platform_of() is None:
-        assert said is None
+        assert "app entry" not in result.output
     else:
-        assert said is not None and "in place" in said
+        assert "rlx's app entry is in place" in result.output
         assert app_entry.entry_status().state == "in place"
+    # Its JSON stays the login item's and the service's (pinned by their own tests).
+    assert set(json.loads(cli("--json", "service", "refresh").output)) == {"refreshed", "service"}
 
 
 def test_a_refresh_after_the_person_removed_it_leaves_it_removed(
@@ -326,8 +327,8 @@ def test_a_refresh_after_the_person_removed_it_leaves_it_removed(
     monkeypatch.setattr(service_cli, "_after_an_install", lambda _host: None)
     app_entry.write_entry("linux", LINUX)
     app_entry.remove_entry("linux", LINUX)
-    result = cli("--json", "service", "refresh")
-    assert json.loads(result.output)["app_entry"] is None
+    result = cli("service", "refresh")
+    assert "app entry" not in result.output
     assert not app_entry.desktop_file().exists()
 
 

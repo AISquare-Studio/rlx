@@ -284,9 +284,11 @@ def service_refresh() -> None:
     refreshed = service_login.refresh_the_item()
     started = _after_an_install(service_host)
     item = "the login item was refreshed" if refreshed else "the login item was left as it is"
-    entry = _refresh_the_app_entry()
+    entry = (
+        _refresh_the_app_entry()
+    )  # said in words; the JSON stays the login item's and the service's
     _say(
-        {"refreshed": refreshed, "service": started, "app_entry": entry},
+        {"refreshed": refreshed, "service": started},
         "\n".join(filter(None, (item, started, entry))),
     )
 

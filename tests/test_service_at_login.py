@@ -1070,9 +1070,7 @@ def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
 
     monkeypatch.setattr(service_host, "after_an_install", lambda: None)
     none_there = _rlx("--json", "service", "refresh")
-    found = json.loads(none_there.stdout)
-    found.pop("app_entry")  # AE1: every refresh writes the app entry too (tests/test_app_entry.py)
-    assert found == {"refreshed": False, "service": None}
+    assert json.loads(none_there.stdout) == {"refreshed": False, "service": None}
     assert not _plist().exists()
 
     _rlx("service", "install")
@@ -1081,9 +1079,7 @@ def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
 
     refreshed = _rlx("--json", "service", "refresh")
 
-    found = json.loads(refreshed.stdout)
-    found.pop("app_entry")
-    assert found == {"refreshed": True, "service": None}
+    assert json.loads(refreshed.stdout) == {"refreshed": True, "service": None}
     assert plistlib.loads(_plist().read_bytes())["EnvironmentVariables"]["PATH"] == new_path
 
 
