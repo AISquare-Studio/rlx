@@ -50,7 +50,7 @@ from aisquare.models import FleetAgentState, FleetAgentStatus, TeamEvent
 from aisquare.services import remote_push, star, updates
 from aisquare.services import settings as settings_service
 from tests.test_ui_shell import Script, no_real_tmux, script, seed, status  # noqa: F401
-from tests.ui_workers import settle_page, settle_workers
+from tests.ui_workers import laid_out, settle_page, settle_workers
 
 T = TypeVar("T")
 START = datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
@@ -186,6 +186,40 @@ def said(app: App[Any]) -> list[str]:
     return [n.message for n in app._notifications]
 
 
+async def shown_ask(app: App[Any], pilot: Pilot[Any]) -> AskToast:
+    """The one ask on the screen, once the screen has laid it out where it shows.
+
+    A toast is on the screen's list a moment before it is laid out, its region empty until
+    then. A click aimed from it in that moment fell outside the screen on CI's runners (runs
+    47627679986 and 47627722219: ``OutOfBounds`` at x -2 or y -1), where the layout comes late.
+    """
+
+    def placed() -> bool:
+        found = asks(app)
+        return len(found) == 1 and found[0].region.area > 0 and laid_out(app)
+
+    assert await until(pilot, placed), "the ask was never laid out on the screen"
+    return asks(app)[0]
+
+
+def on_button(ask: AskToast) -> tuple[int, int]:
+    """A cell of the button, from the ask's own top-left: 2 cells into its content's last row.
+    A click or hover given the ask and this offset aims where the ask is when it fires."""
+    content, region = ask.content_region, ask.region
+    return content.x - region.x + 2, content.bottom - 1 - region.y
+
+
+def on_close(ask: AskToast) -> tuple[int, int]:
+    """The ``✕``, from the ask's own top-left: its first row, 2 cells from its right edge."""
+    return ask.region.width - 2, 0
+
+
+def on_words(ask: AskToast) -> tuple[int, int]:
+    """A cell of the words, from the ask's own top-left: 3 cells into its content's first row."""
+    content, region = ask.content_region, ask.region
+    return content.x - region.x + 3, content.y - region.y
+
+
 async def ready(app: Host, pilot: Pilot[None], seams: Seams) -> StarAsk:
     """The engine opened in ``app``, its open recorded, and the 2 minutes after it passed."""
     asker = StarAsk(app)
@@ -237,8 +271,7 @@ def test_the_ask_is_top_right_with_one_button_and_a_dimmer_close(width: int) -> 
         toasts.show_ask(
             app, WORDS, button=star.BUTTON, pressed=lambda: None, closed=lambda: None, timeout=30
         )
-        await pilot.pause(0.05)
-        (ask,) = asks(app)
+        ask = await shown_ask(app, pilot)
         plain = next(t for t in app.screen.query(CalmToast) if not isinstance(t, AskToast))
         lines = {}
         for name, toast in (("ask", ask), ("plain", plain)):
@@ -300,14 +333,13 @@ def test_the_button_presses_once_and_the_close_and_the_time_do_not_press() -> No
                 closed=closed,
                 timeout=0.4 if way == "time" else 30,
             )
-            await pilot.pause(0.05)
-            (ask,) = asks(app)
-            content = ask.content_region
             if way == "button":
-                await pilot.click(offset=(content.x + 2, content.bottom - 1))
+                ask = await shown_ask(app, pilot)
+                assert await pilot.click(ask, offset=on_button(ask))
             elif way == "close":
-                await pilot.click(offset=(ask.region.right - 2, ask.region.y))
-            else:
+                ask = await shown_ask(app, pilot)
+                assert await pilot.click(ask, offset=on_close(ask))
+            else:  # the pointer off the toast, so its time runs
                 await pilot.hover("#pane", offset=(0, 25))
             await until(pilot, lambda: bool(got) and not asks(app))  # noqa: B023
             await pilot.pause(0.05)
@@ -329,9 +361,8 @@ def test_a_click_on_the_words_presses_nothing() -> None:
             closed=lambda: got.append("closed"),
             timeout=30,
         )
-        await pilot.pause(0.05)
-        (ask,) = asks(app)
-        await pilot.click(offset=(ask.content_region.x + 3, ask.content_region.y))
+        ask = await shown_ask(app, pilot)
+        assert await pilot.click(ask, offset=on_words(ask))
         await pilot.pause(0.1)
         return [*got, *(["still shown"] if asks(app) else [])]
 
@@ -364,16 +395,15 @@ def test_a_press_on_the_button_presses_only_when_released_on_it(released: str) -
             closed=lambda: got.append("closed"),
             timeout=30,
         )
-        await pilot.pause(0.05)
-        (ask,) = asks(app)
-        content = ask.content_region
-        press = (content.x + 2, content.bottom - 1)
-        release = (content.x + 3, content.y) if released == "on-the-words" else press
+        ask = await shown_ask(app, pilot)
+        top = ask.region.offset
+        press = top + on_button(ask)
+        release = top + on_words(ask) if released == "on-the-words" else press
         app.post_message(events.MouseDown(app.screen, **_at(*press)))
         if released == "moved-under-the-pointer":
             await pilot.pause(0.05)
             _toast_now(app, "another word")  # newest on top: the ask moves down under it
-            await pilot.pause(0.1)
+            assert await until(pilot, lambda: laid_out(app) and ask.region.y > top.y)
             assert ask.region.contains(*press), "the pointer is still on the ask"
             assert ask.content_region.bottom - 1 != press[1], "but no longer on its button"
         else:
@@ -387,20 +417,25 @@ def test_a_press_on_the_button_presses_only_when_released_on_it(released: str) -
 
 
 def test_time_stops_under_the_pointer() -> None:
+    """Under the pointer, the ask's time does not run out: still shown half a second after its
+    2 s. Its time runs from when it is raised, laid out or not; 2 s leaves a slow runner time to
+    lay it out (about 1 s with the screen drawn at 2 frames a second) and the pointer to reach
+    it."""
+
     async def go(app: Host, pilot: Pilot[None]) -> tuple[bool, list[str]]:
         got: list[str] = []
+        raised = time.monotonic()
         toasts.show_ask(
             app,
             WORDS,
             button=star.BUTTON,
             pressed=lambda: got.append("pressed"),
             closed=lambda: got.append("closed"),
-            timeout=0.3,
+            timeout=2.0,
         )
-        await pilot.pause(0.05)
-        (ask,) = asks(app)
-        await pilot.hover(offset=(ask.content_region.x + 3, ask.content_region.y))
-        await pilot.pause(0.8)
+        ask = await shown_ask(app, pilot)
+        assert await pilot.hover(ask, offset=on_words(ask))
+        await pilot.pause(max(0.0, raised + 2.5 - time.monotonic()))
         return bool(asks(app)), got
 
     assert drive(go) == (True, [])
@@ -631,6 +666,38 @@ def test_the_update_waits_for_every_toast_to_go_and_at_most_a_minute(
     assert after == (1 if bound > 1 else 0)
 
 
+def test_the_update_s_ask_comes_only_once_no_toast_has_shown_for_the_wait_after(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait after the last toast goes (``star.AFTER_NOTE_SECONDS``, 10 s; 0.5 s here) is
+    waited in full, not just till the next look (tester-stability's 8903 MINOR 1, mutant F13).
+
+    The ask is timed from the clear on the wall clock, the clock the engine's looks keep: the
+    first look after the clear starts the quiet, so the ask cannot be seen sooner than the
+    wait after the clear however slow the runner, while a look that skipped the wait asks a
+    look or two after it (0.05 s each here). It comes at all within the slow runner's bound."""
+    monkeypatch.setattr(star, "AFTER_NOTE_SECONDS", 0.5)
+    _state(version="0.10.2")
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, float | None]:
+        _toast_now(app, "another word")
+        asker = StarAsk(app)
+        asker.star_opened()
+        assert await until(pilot, lambda: asker.ready)
+        await pilot.pause(0.8)  # more than the wait after: the toast alone holds the ask back
+        beside = len(asks(app))
+        cleared = time.monotonic()
+        _clear(app)
+        if not await until(pilot, lambda: bool(asks(app))):
+            return beside, None
+        return beside, time.monotonic() - cleared
+
+    beside, after = drive(go)
+    assert beside == 0, "never beside another toast"
+    assert after is not None, "no ask once the toast had gone"
+    assert after >= star.AFTER_NOTE_SECONDS, f"the ask came {after:.2f} s after the clear"
+
+
 def test_a_toast_that_comes_while_gh_is_asked_sends_the_update_s_ask_back_to_wait(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -813,9 +880,8 @@ def test_clicking_star_does_what_its_case_says(
     async def go(app: Host, pilot: Pilot[None]) -> list[str]:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        await until(pilot, lambda: bool(asks(app)))
-        content = asks(app)[0].content_region
-        await pilot.click(offset=(content.x + 2, content.bottom - 1))
+        ask = await shown_ask(app, pilot)
+        assert await pilot.click(ask, offset=on_button(ask))
         await until(pilot, lambda: toast in said(app))
         return said(app)
 
@@ -835,9 +901,8 @@ def test_the_close_snoozes_eight_days_and_the_next_good_moment_after_them_asks(
     async def go(app: Host, pilot: Pilot[None]) -> None:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        await until(pilot, lambda: bool(asks(app)))
-        ask = asks(app)[0]
-        await pilot.click(offset=(ask.region.right - 2, ask.region.y))
+        ask = await shown_ask(app, pilot)
+        assert await pilot.click(ask, offset=on_close(ask))
         await until(pilot, lambda: not asks(app))
         await settle_workers(app, group=star_ask.STAR_WORKER)  # the snooze, off the UI thread
 
@@ -894,10 +959,9 @@ def test_the_ask_is_never_a_need(seams: Seams) -> None:
     async def go(app: Host, pilot: Pilot[None]) -> list[str]:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        await until(pilot, lambda: bool(asks(app)))
+        ask = await shown_ask(app, pilot)
         severities: list[str] = [t._notification.severity for t in app.screen.query(Toast)]
-        content = asks(app)[0].content_region
-        await pilot.click(offset=(content.x + 2, content.bottom - 1))
+        assert await pilot.click(ask, offset=on_button(ask))
         await until(pilot, lambda: star.STARRED_SAID in said(app))
         return [*severities, *(n.severity for n in app._notifications)]
 
@@ -1101,8 +1165,11 @@ def test_in_fleetapp_the_update_s_ask_waits_for_the_reopen_and_never_follows_tro
     assert (waiting, beside) == (0, 0), words
     if reopen == "reattached":
         assert asked == [star.WORDS["updated"]]
+        assert len(seams.gh.calls) == 1
     else:
         assert asked == [], f"{reopen}: {words}"
+        # Not even a look for an ask that could not show (tester-stability's 8903 NIT 1).
+        assert seams.gh.calls == [], f"{reopen}: gh asked"
 
 
 # --- the off switch in App settings -----------------------------------------------------------
