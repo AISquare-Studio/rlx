@@ -328,8 +328,8 @@ With a fleet: eight live agents on two tmux servers, in each home (also 600 s, s
   lists two folders, and starts no process. With a desktop and no tray host, a try is two short
   calls, `systemctl --user show-environment` and `busctl`, every 5 minutes after the first few:
   24 an hour. Between tries the part starts nothing and reads only App settings' switch. A new
-  Linux tray is looked at every 5 s until it says its icon shows, for at most 45 s, by one small
-  file; the running agents are still listed every 30 s.
+  Linux tray is looked at every 5 s until it says its icon shows, for at most a minute, by one
+  small file; the running agents are still listed every 30 s.
 
 **Budget:** the service's own budget is unchanged (CPU under 0.5%, RSS under 120 MB, under 150
 wakeups a minute). The tray's process is held to CPU under 0.1% and under 5 wakeups a minute,

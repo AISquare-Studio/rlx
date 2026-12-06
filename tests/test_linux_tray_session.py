@@ -42,6 +42,7 @@ from aisquare.services.service_tray import (
     NO_TRAY_EXITS,
     SHOWN_FILE,
     SHOWN_LOOK_SECONDS,
+    SHOWN_LOOK_UNTIL,
     TRAY_SECONDS,
     WAITING_FOR_A_PLACE,
     TrayPart,
@@ -576,9 +577,26 @@ def test_a_tray_that_never_says_its_icon_shows_is_looked_at_as_usual_after_its_w
     clock, spawner = Clock(), Spawner()
     part = _tray(spawner, clock=clock)
     part.tick_part()
-    clock.now += HOST_WAIT_SECONDS
+    clock.now += SHOWN_LOOK_UNTIL
     assert part.tick_part().extra["shown"] is False
     assert part.every == TRAY_SECONDS
+
+
+@pytest.mark.parametrize("starting", [0.5, 2.0, 9.0])
+def test_a_no_host_at_the_end_of_the_trays_own_wait_is_seen_within_a_look(starting: float) -> None:
+    """The child gives up after its 45 s wait, plus the seconds it took to start: the part sees
+    it within one 5 s look, so the next try is not a 30 s tick late (#874's end-to-end run)."""
+    clock, spawner = Clock(), Spawner()
+    part = _tray(spawner, clock=clock)
+    part.tick_part()
+    gave_up = clock.now + starting + HOST_WAIT_SECONDS
+    while True:
+        clock.now += part.every
+        if clock.now >= gave_up:
+            spawner.children[-1].returncode = EXIT_NO_HOST
+        if part.tick_part().state == "off":
+            break
+    assert clock.now - gave_up <= SHOWN_LOOK_SECONDS
 
 
 def test_the_tray_says_its_icon_shows_in_the_services_folder(

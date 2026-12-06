@@ -121,9 +121,13 @@ panel: its pid while the watcher has the item, gone when the watcher goes. The s
 and so the Doctor, says the icon shows by it, never by a running tray alone, which may still
 be waiting for a watcher."""
 SHOWN_LOOK_SECONDS = 5.0
-"""How often the part looks while its new Linux tray has not said its icon shows, for the
-child's own wait for a watcher (:data:`HOST_WAIT_SECONDS`): the Doctor says it shows within
-seconds of it. It reads one small file a look; it starts no process."""
+"""How often the part looks while its new Linux tray has not said its icon shows, for
+:data:`SHOWN_LOOK_UNTIL`: the Doctor says it shows within seconds of it, and a no-host exit at
+the end of the child's wait is seen within seconds too. It reads one small file a look; it
+starts no process."""
+SHOWN_LOOK_UNTIL = HOST_WAIT_SECONDS + 15.0
+"""How long after a Linux tray's start the part looks every :data:`SHOWN_LOOK_SECONDS`: the
+child's own wait for a watcher, and the seconds it takes to start before that wait."""
 WATCHER_NAME = "org.kde.StatusNotifierWatcher"
 """The bus name of the tray host's watcher (``tray_linux.WATCHER``), which the part asks for
 by ``busctl`` before a try, so it starts no child for a session with none."""
@@ -486,8 +490,8 @@ class TrayPart:
         shown = not self._linux or self._shown(running.pid)
         if shown and self._no_hosts:  # its icon is up: a later no-host waits afresh
             self._no_hosts, self._next_try, self._waiting = 0, None, None
-        elif not shown and now - self._started_at < HOST_WAIT_SECONDS:
-            self.every = SHOWN_LOOK_SECONDS  # the child's own wait: said soon after it shows
+        elif not shown and now - self._started_at < SHOWN_LOOK_UNTIL:
+            self.every = SHOWN_LOOK_SECONDS  # the child's own wait: said soon after it ends
         if not soon or now - self._listed_at >= TRAY_SECONDS:  # the menu's names, every 30 s
             self._agents, self._listed_at = self._listed(), now
         agents = self._agents
