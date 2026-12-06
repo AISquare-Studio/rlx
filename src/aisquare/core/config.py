@@ -199,10 +199,16 @@ class ExperimentalSettings(BaseModel):
     (``core.experimental.remote_enabled``, the one reader, with
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
+
+    ``kimi``: Kimi, Claude Code on a Kimi Code key (#127, the owner's call for 0.10.3). As
+    ``remote``: ``None`` until decided, read then as on for a home that has a Kimi-backed slot
+    (``core.experimental.kimi_set_up``), else off; ``AISQUARE_EXPERIMENTAL_KIMI`` wins either
+    way (``core.experimental.kimi_enabled``, the one reader). Kept by a reset as ``remote`` is.
     """
 
     captain: bool = False
     remote: bool | None = None
+    kimi: bool | None = None
 
 
 class RoleLaunchProfile(BaseModel):
@@ -1534,8 +1540,9 @@ def holds_a_setting(path: Path | None = None) -> bool:
     # [experimental] remote (#46), which a reset keeps too; a value that is no choice is.
     data.pop("service", None)
     experimental = data.get("experimental")
-    if isinstance(experimental, dict) and isinstance(experimental.get("remote"), bool):
-        del experimental["remote"]
+    for switch in ("remote", "kimi"):  # Kimi's too (#127's reopen, B2)
+        if isinstance(experimental, dict) and isinstance(experimental.get(switch), bool):
+            del experimental[switch]
     return bool(_overrides(data, system_defaults()))
 
 
@@ -2025,9 +2032,11 @@ def reset_config(path: Path | None = None) -> Path | None:
 
 
 class _KeptExperimental(BaseModel):
-    """What a reset leaves of ``[experimental]``: Remote's switch, once decided (#46)."""
+    """What a reset leaves of ``[experimental]``: Remote's switch (#46) and Kimi's (#127), each
+    once decided."""
 
-    remote: bool
+    remote: bool | None = None
+    kimi: bool | None = None
 
 
 class _KeptByAReset(BaseModel):
@@ -2053,14 +2062,18 @@ def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
         data = _parse_toml(raw)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         login, remote = salvaged_start_at_login(raw), salvaged_remote(raw)
+        kimi = salvaged_kimi(raw)
     else:
         login = _a_choice(data, "service", "start_at_login")
         remote = _a_choice(data, "experimental", "remote")
-    if login is None and remote is None:
+        kimi = _a_choice(data, "experimental", "kimi")
+    if login is None and remote is None and kimi is None:
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
-        experimental=None if remote is None else _KeptExperimental(remote=remote),
+        experimental=(
+            None if remote is None and kimi is None else _KeptExperimental(remote=remote, kimi=kimi)
+        ),
     )
 
 
@@ -2077,6 +2090,7 @@ _EXPERIMENTAL_TABLE = re.compile(r"^\s*\[\s*experimental\s*\]\s*(?:#.*)?$")
 _A_TABLE = re.compile(r"^\s*\[")
 _START_AT_LOGIN = re.compile(r"^\s*start_at_login\s*=\s*(true|false)\s*(?:#.*)?$")
 _REMOTE = re.compile(r"^\s*remote\s*=\s*(true|false)\s*(?:#.*)?$")
+_KIMI = re.compile(r"^\s*kimi\s*=\s*(true|false)\s*(?:#.*)?$")
 
 
 def salvaged_start_at_login(raw: bytes) -> bool | None:
@@ -2089,6 +2103,12 @@ def salvaged_start_at_login(raw: bytes) -> bool | None:
 def salvaged_remote(raw: bytes) -> bool | None:
     """``[experimental] remote`` read as :func:`salvaged_start_at_login` reads its line (#46)."""
     return _salvaged(raw, _EXPERIMENTAL_TABLE, _REMOTE)
+
+
+def salvaged_kimi(raw: bytes) -> bool | None:
+    """``[experimental] kimi`` read as :func:`salvaged_remote` reads Remote's (#127's reopen,
+    B2): the reset of a broken file must not lose an off."""
+    return _salvaged(raw, _EXPERIMENTAL_TABLE, _KIMI)
 
 
 def _salvaged(raw: bytes, table: re.Pattern[str], key: re.Pattern[str]) -> bool | None:

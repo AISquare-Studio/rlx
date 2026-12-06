@@ -1,0 +1,529 @@
+{
+ "clean": {
+  "accounts add --help": {
+   "exit": 0,
+   "words": [
+    "Usage:",
+    "root",
+    "accounts",
+    "add",
+    "[OPTIONS]",
+    "Add",
+    "an",
+    "account:",
+    "a",
+    "fresh",
+    "slot,",
+    "signed",
+    "in",
+    "through",
+    "the",
+    "agent's",
+    "own",
+    "login.",
+    "Claude",
+    "Code's",
+    "first",
+    "session",
+    "signs",
+    "in;",
+    "``--agent",
+    "codex``",
+    "runs",
+    "``codex",
+    "login``",
+    "in",
+    "the",
+    "slot's",
+    "own",
+    "``CODEX_HOME``.",
+    "Either",
+    "way",
+    "the",
+    "slot's",
+    "hooks",
+    "are",
+    "connected",
+    "after.",
+    "Options",
+    "--agent",
+    "AGENT",
+    "Whose",
+    "account:",
+    "claude-code",
+    "(the",
+    "default)",
+    "or",
+    "codex.",
+    "--browser",
+    "Codex:",
+    "sign",
+    "in",
+    "with",
+    "the",
+    "browser",
+    "(`codex",
+    "login`),",
+    "not",
+    "a",
+    "device",
+    "code,",
+    "for",
+    "a",
+    "ChatGPT",
+    "login",
+    "that",
+    "does",
+    "not",
+    "allow",
+    "device",
+    "codes.",
+    "--verbose",
+    "-v",
+    "Enable",
+    "verbose",
+    "output.",
+    "--quiet",
+    "-q",
+    "Suppress",
+    "non-essential",
+    "output.",
+    "--json",
+    "Emit",
+    "machine-readable",
+    "JSON",
+    "on",
+    "stdout.",
+    "Put",
+    "--json",
+    "before",
+    "the",
+    "subcommand",
+    "to",
+    "also",
+    "get",
+    "usage",
+    "errors",
+    "(unknown",
+    "command/option)",
+    "as",
+    "JSON.",
+    "--profile",
+    "NAME",
+    "Configuration",
+    "profile",
+    "to",
+    "use.",
+    "--no-color",
+    "Disable",
+    "coloured",
+    "output.",
+    "--help",
+    "-h",
+    "Show",
+    "this",
+    "message",
+    "and",
+    "exit."
+   ]
+  },
+  "accounts run managed": {
+   "added": {
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Opening claude as account 2 (anthropic@example.com)\u2026"
+   ]
+  },
+  "launch coder": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --account 1": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [plain claude] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --account managed": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --model opus": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}",
+    "--model",
+    "opus"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
+   ]
+  },
+  "persona api engine": {
+   "client made": true
+  },
+  "persona manager engine": {
+   "added": {
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2"
+   },
+   "argv": [
+    "-p",
+    "--model",
+    "fable",
+    "--tools",
+    "",
+    "--max-turns",
+    "1",
+    "--output-format",
+    "json",
+    "--json-schema",
+    "{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}, \"body\": {\"type\": \"string\"}, \"notes\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}}, \"required\": [\"name\", \"description\", \"body\", \"notes\"], \"additionalProperties\": false}",
+    "--no-session-persistence",
+    "--settings",
+    "{}",
+    "--strict-mcp-config"
+   ],
+   "changed": {},
+   "dropped": [],
+   "started": true
+  }
+ },
+ "kimi by hand": {
+  "accounts add --help": {
+   "exit": 0,
+   "words": [
+    "Usage:",
+    "root",
+    "accounts",
+    "add",
+    "[OPTIONS]",
+    "Add",
+    "an",
+    "account:",
+    "a",
+    "fresh",
+    "slot,",
+    "signed",
+    "in",
+    "through",
+    "the",
+    "agent's",
+    "own",
+    "login.",
+    "Claude",
+    "Code's",
+    "first",
+    "session",
+    "signs",
+    "in;",
+    "``--agent",
+    "codex``",
+    "runs",
+    "``codex",
+    "login``",
+    "in",
+    "the",
+    "slot's",
+    "own",
+    "``CODEX_HOME``.",
+    "Either",
+    "way",
+    "the",
+    "slot's",
+    "hooks",
+    "are",
+    "connected",
+    "after.",
+    "Options",
+    "--agent",
+    "AGENT",
+    "Whose",
+    "account:",
+    "claude-code",
+    "(the",
+    "default)",
+    "or",
+    "codex.",
+    "--browser",
+    "Codex:",
+    "sign",
+    "in",
+    "with",
+    "the",
+    "browser",
+    "(`codex",
+    "login`),",
+    "not",
+    "a",
+    "device",
+    "code,",
+    "for",
+    "a",
+    "ChatGPT",
+    "login",
+    "that",
+    "does",
+    "not",
+    "allow",
+    "device",
+    "codes.",
+    "--verbose",
+    "-v",
+    "Enable",
+    "verbose",
+    "output.",
+    "--quiet",
+    "-q",
+    "Suppress",
+    "non-essential",
+    "output.",
+    "--json",
+    "Emit",
+    "machine-readable",
+    "JSON",
+    "on",
+    "stdout.",
+    "Put",
+    "--json",
+    "before",
+    "the",
+    "subcommand",
+    "to",
+    "also",
+    "get",
+    "usage",
+    "errors",
+    "(unknown",
+    "command/option)",
+    "as",
+    "JSON.",
+    "--profile",
+    "NAME",
+    "Configuration",
+    "profile",
+    "to",
+    "use.",
+    "--no-color",
+    "Disable",
+    "coloured",
+    "output.",
+    "--help",
+    "-h",
+    "Show",
+    "this",
+    "message",
+    "and",
+    "exit."
+   ]
+  },
+  "accounts run managed": {
+   "added": {
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [],
+   "changed": {},
+   "dropped": [
+    "ANTHROPIC_BASE_URL"
+   ],
+   "exit": 0,
+   "said": [
+    "Opening claude as account 2 (anthropic@example.com)\u2026"
+   ]
+  },
+  "launch coder": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --account 1": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [plain claude] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --account managed": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2] as coder on the project board\u2026"
+   ]
+  },
+  "launch coder --model opus": {
+   "added": {
+    "AISQUARE_LAUNCH_AGENT": "claude-code",
+    "AISQUARE_LAUNCH_ID": "<uuid>",
+    "AISQUARE_LAUNCH_PID": "<pid>",
+    "AISQUARE_ROLE": "coder",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2",
+    "COLUMNS": "100"
+   },
+   "argv": [
+    "--disallowedTools=Artifact ArtifactComments PushNotification ReportFindings ScheduleWakeup SendFeedback ShareOnboardingGuide Workflow",
+    "--settings",
+    "{\"skillListingMaxDescChars\": 1}",
+    "--model",
+    "opus"
+   ],
+   "changed": {},
+   "dropped": [],
+   "exit": 0,
+   "said": [
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
+   ]
+  },
+  "persona api engine": {
+   "client made": true
+  },
+  "persona manager engine": {
+   "added": {
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "CLAUDE_CODE_TMPDIR": "<tmp>/aisquare-home/cache/claude-accounts/2",
+    "CLAUDE_CONFIG_DIR": "<tmp>/aisquare-home/accounts/claude/2"
+   },
+   "argv": [
+    "-p",
+    "--model",
+    "fable",
+    "--tools",
+    "",
+    "--max-turns",
+    "1",
+    "--output-format",
+    "json",
+    "--json-schema",
+    "{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}, \"body\": {\"type\": \"string\"}, \"notes\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}}, \"required\": [\"name\", \"description\", \"body\", \"notes\"], \"additionalProperties\": false}",
+    "--no-session-persistence",
+    "--settings",
+    "{}",
+    "--strict-mcp-config"
+   ],
+   "changed": {},
+   "dropped": [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL"
+   ],
+   "started": true
+  }
+ }
+}

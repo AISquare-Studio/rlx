@@ -33,6 +33,7 @@ from typing import Annotated, Any, Literal, NoReturn
 import typer
 from rich.table import Table
 from rich.text import Text
+from typer.core import TyperCommand, TyperOption
 
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
@@ -338,18 +339,33 @@ def _short(path: object) -> str:
 
 def _overview_json(overview: AccountsOverview) -> str:
     """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
-    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
+    command that opts it in (``provider.enable``), as the table's line says it (R1 S10).
+    While Kimi is off, every Kimi-backed slot carries the one line instead
+    (``provider.kimi_off``, #127's reopen B1), and none the opt-in."""
     data = overview.model_dump(mode="json")
+    off = _kimi_off_line()
     for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
-        if ref is not None:
+        if off is not None and row.get("provider") is not None:
+            row["provider"]["kimi_off"] = off
+        elif ref is not None:
             row["provider"]["enable"] = prog.words("accounts", "enable", ref)
     return json.dumps(data)
 
 
+def _kimi_off_line() -> str | None:
+    """:func:`experimental.kimi_off` while Kimi is off, else ``None`` (#127)."""
+    from aisquare.core import experimental
+
+    return None if experimental.kimi_enabled() else experimental.kimi_off()
+
+
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
     """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
-    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
+    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other.
+    All ``None`` while Kimi is off: no opt-in is offered then (#127)."""
     listed = [status.account for status in overview.accounts]
+    if _kimi_off_line() is not None:
+        return [None for _ in overview.accounts]
     return [
         core.ref_among(status.account, listed)
         if status.provider is not None and not status.provider.automatic
@@ -361,6 +377,7 @@ def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     console = stdout_console()
     claude = overview.claude
+    kimi_off = _kimi_off_line()  # while Kimi is off, what every Kimi row says (#127)
     # An agent that is not installed is said in the terminal's own ink, with no mark: a fact
     # to read, not an alarm (#6762's AC5). Codex's line is there only once Codex is used.
     if not claude.installed:
@@ -428,6 +445,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
+        elif provider is not None and kimi_off is not None:
+            label.append(" (Kimi off)", style="dim")
         elif provider is not None and not provider.automatic:
             label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
@@ -470,6 +489,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     for status in overview.accounts:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
+    if kimi_off is not None and any(status.provider is not None for status in overview.accounts):
+        console.print(kimi_off, markup=False, style="dim")  # once: every Kimi row's reason
     for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
         if ref is not None:
             console.print(
@@ -1020,6 +1041,8 @@ def _project_for(ref: str) -> ProjectInfo:
 
 
 def _arrangement_failed(exc: Exception) -> NoReturn:
+    if isinstance(exc, accounts_service.KimiOff):  # #127: as the add, its one line, exit 2
+        fail(str(exc), error="kimi_off", hint=str(exc), exit_code=2)
     code = "unknown_account" if isinstance(exc, accounts_service.NoSuchAccount) else "accounts"
     if isinstance(exc, accounts_service.AccountsUnreadable):
         code = "store_unreadable"
@@ -1352,7 +1375,35 @@ def enable(ref: SlotRef) -> None:
     _toggle(ref, disabled=False)
 
 
-@app.command("add")
+_KIMI_PARAMS = frozenset({"kimi", "key_file", "region", "model", "slot", "new"})
+"""``accounts add``'s Kimi options: in its help only while Kimi is on (#127's reopen, B3)."""
+_KIMI_HELP = "``--kimi``"
+"""Where ``accounts add``'s help starts its Kimi sentence, the last of its text."""
+
+
+class _AddCommand(TyperCommand):
+    """``accounts add``, whose help says Kimi only while Kimi is on (``core.experimental``,
+    #127's reopen B3): off, its Kimi options are hidden and its text ends before its Kimi
+    sentence, as 0.10.3's ``accounts add --help`` read. Read at every help, never cached; the
+    options keep working either way, and the add refuses ``--kimi`` itself while off."""
+
+    _full_help: str | None = None
+
+    def format_help(self, ctx: Any, formatter: Any) -> None:
+        from aisquare.core import experimental
+
+        on = experimental.kimi_enabled()
+        if self._full_help is None:
+            self._full_help = self.help or ""
+        for param in self.params:
+            if isinstance(param, TyperOption) and param.name in _KIMI_PARAMS:
+                param.hidden = not on
+        full = self._full_help
+        self.help = full if on or _KIMI_HELP not in full else full.split(_KIMI_HELP)[0].rstrip()
+        super().format_help(ctx, formatter)
+
+
+@app.command("add", cls=_AddCommand)
 def add(
     agent: AgentOpt = None,
     browser: BrowserOpt = False,
@@ -1378,6 +1429,15 @@ def add(
         "--new": new,
     }
     if kimi:
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: the add and every re-key, one line
+            fail(
+                experimental.kimi_off(),
+                error="kimi_off",
+                hint=experimental.kimi_off(),
+                exit_code=2,
+            )
         _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
         return
     stray = [flag for flag, given in kimi_only.items() if given]
@@ -2007,6 +2067,11 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
             error="no_json_form",
         )
     account = _resolve(slot)
+    if claude_provider.provider_of(account) is not None:
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: refused before anything is said
+            fail(experimental.kimi_off(), error="kimi_off", hint=experimental.kimi_off(), ref=slot)
     found = accounts_service.install(account.agent)
     if not found.installed or found.binary is None:
         _fail_not_installed(accounts_service.not_installed(account.agent), account.agent)
@@ -2039,6 +2104,8 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
         rewritten = account_provider.on_provider(
             [found.binary, *ctx.args], env, routed, agent=account.agent
         )
+    except claude_kimi.KimiOff as exc:  # #127: a launch on a Kimi slot while Kimi is off
+        fail(str(exc), error="kimi_off", hint=str(exc), ref=slot)
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration", ref=slot)
     for note in rewritten.notes:

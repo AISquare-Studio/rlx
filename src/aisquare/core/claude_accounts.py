@@ -946,6 +946,15 @@ def auto_selectable(account: ClaudeAccount) -> bool:
     return claude_kimi.auto_selectable(account)
 
 
+def opted_in(account: ClaudeAccount) -> bool:
+    """Whether the owner opted ``account`` into automatic selection (every slot of its agent's
+    own provider is): what is said of it, apart from Kimi's switch, which
+    :func:`auto_selectable` reads too (``agent_adapters.claude_kimi.opted_in``)."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.opted_in(account)
+
+
 def provider_fingerprint(account: ClaudeAccount) -> str | None:
     """The login fingerprint of a slot whose model provider is not Anthropic's: the digest of a
     Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage

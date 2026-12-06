@@ -12,6 +12,32 @@ other API keys share. Kimi Code starts at the Plus plan. K3.1 Pro needs Plus or 
 1M-token context needs Pro or higher. Keys from the pay-as-you-go Kimi Open Platform
 (`api.moonshot.ai`) don't work here: use a key from the Kimi Code Console.
 
+## Turn it on
+
+Kimi is experimental, and off until you turn it on. Any one of these does it:
+
+- in rlx, Settings > App settings > Experimental, *Kimi*;
+- at a shell, `rlx config set experimental.kimi true`;
+- `AISQUARE_EXPERIMENTAL_KIMI=1` in the environment rlx runs in. It wins over the setting
+  either way: `AISQUARE_EXPERIMENTAL_KIMI=0` keeps Kimi off.
+
+A machine that already had a Kimi account when it upgraded reads as on, and the setting is
+written `true` once, so nothing that worked stops. While Kimi is off:
+
+- `rlx accounts add --kimi` (a key replacement too) stops with one line that says how to turn
+  it on, and `rlx accounts add --help` doesn't list the Kimi options;
+- *+ Add account* ▾ lists no Kimi entry, and a Kimi row's *Replace key* says that line;
+- `rlx accounts list` marks each Kimi account `(Kimi off)` and says the line once;
+  `accounts enable`, `disable` and `default` on one stop with it and change nothing;
+- no automatic choice takes a Kimi account, and a launch or a `fleet switch` onto one is
+  refused with that line;
+- a launch from a shell where you set `ANTHROPIC_BASE_URL`, a model or a key yourself passes
+  them to Claude Code untouched, as on a machine without Kimi.
+
+`rlx doctor` says whether Kimi is on in its `experimental` row. Turning it off removes nothing:
+your Kimi accounts, their keys and whether each is in automatic selection stay, ready for when
+it is back on.
+
 ## Add the account
 
 Make a key in the Kimi Code Console (kimi.ai/code/console, or kimi.com/code/console in
@@ -24,8 +50,8 @@ rlx accounts add --kimi
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
 It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
 couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
-Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
-which does the same.
+Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key)
+while Kimi is on, which does the same.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or

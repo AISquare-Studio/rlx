@@ -5899,6 +5899,7 @@ def _run_registered(
     # A home whose Remote was set up before Remote had a switch has it written on, once,
     # before the app reads it (#46: no one is cut off by the upgrade).
     experimental.settle_remote()
+    experimental.settle_kimi()  # and a home with a Kimi slot from before Kimi's switch (#127)
     # The terminal asq opened in, for the tray's Open rlx, whose service has none (#94).
     from aisquare.core import terminal_app
 

@@ -598,7 +598,22 @@ the owner's choice outlives a new key."""
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
+    every Anthropic-backed slot, and a Kimi-backed one the owner opted in (:func:`opted_in`)
+    while Kimi is on (``core.experimental.kimi_enabled``, #127: off, a Kimi slot is in no
+    automatic choice, whatever its marker says)."""
+    if not opted_in(account):
+        return False
+    if provider_of(account) is None:
+        return True
+    from aisquare.core import experimental
+
+    return experimental.kimi_enabled()
+
+
+def opted_in(account: ClaudeAccount) -> bool:
+    """Whether the owner opted ``account`` into automatic selection, as its marker records it
+    (``accounts enable``): what the list, the page and ``accounts enable`` say of a Kimi slot,
+    apart from Kimi's switch (#127's reopen, B1). Every Anthropic-backed slot is."""
     if provider_of(account) is None:
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
@@ -720,6 +735,12 @@ asked, and none turns it off."""
 
 class ModelRefused(ValueError):
     """A model a Kimi-backed slot cannot run, said plainly with what it can."""
+
+
+class KimiOff(ModelRefused):
+    """A launch onto a Kimi-backed slot while Kimi is off (``core.experimental.kimi_off``,
+    #127). A :class:`ModelRefused`, so every launching seam that stops a launch before anything
+    starts on a model the slot cannot run stops this one the same way, with its one line."""
 
 
 def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:

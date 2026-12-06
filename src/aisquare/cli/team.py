@@ -1089,6 +1089,8 @@ def _as_every_launch_reads_it(
             return  # no account bound, or one the launch reads nothing of
         try:
             claude_accounts_service.choose(None, role=role, agent=selected.adapter.id)
+        except claude_accounts_service.KimiOff as exc:  # #127: its own code, its one line
+            fail(str(exc), error="kimi_off", hint=str(exc), ref=ref)
         except claude_accounts_service.NoSuchAccount as exc:
             # The launch's reason: what its binding rung found, without the sentence the launch
             # wraps it in ("the role binding for 'R' names account 'N': …"), which a bind never

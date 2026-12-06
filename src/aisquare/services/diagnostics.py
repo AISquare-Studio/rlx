@@ -4477,8 +4477,9 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 
 
 def _experimental_check() -> DoctorCheck:
-    """``experimental: captain off, remote on``: both switches of Settings' *Experimental*
-    (#46), each with what decides it when that is not the config alone.
+    """``experimental: captain off, remote on, kimi off``: the switches of Settings'
+    *Experimental* (#46; Kimi's, #127), each with what decides it when that is not the config
+    alone.
 
     Ok either way: off is how each ships (``core.experimental``). While one is off, the row
     says how to turn it on: by command at a shell, by Settings in rlx (R13).
@@ -4491,8 +4492,13 @@ def _experimental_check() -> DoctorCheck:
     )
     if remote and experimental.remote_forced() is None and _remote_undecided():
         detail += " (set up before it had a switch)"
-    if not (captain and remote):
-        names = [name for name, on in (("captain", captain), ("remote", remote)) if not on]
+    kimi = experimental.kimi_enabled()
+    detail += f", kimi {_switch_state(kimi, experimental.kimi_forced(), experimental.KIMI_ENV)}"
+    if kimi and experimental.kimi_forced() is None and _kimi_undecided():
+        detail += " (set up before it had a switch)"
+    if not (captain and remote and kimi):
+        switches = (("captain", captain), ("remote", remote), ("kimi", kimi))
+        names = [name for name, on in switches if not on]
         detail += prog.detail_advice(
             " — turn one on with: "
             + " or ".join(f"{prog.word()} config set experimental.{name} true" for name in names),
@@ -4508,6 +4514,13 @@ def _switch_state(on: bool, forced: bool | None, variable: str) -> str:
 def _remote_undecided() -> bool:
     try:
         return load_config(copy=False).experimental.remote is None
+    except Exception:  # doctor's config row says why
+        return False
+
+
+def _kimi_undecided() -> bool:
+    try:
+        return load_config(copy=False).experimental.kimi is None
     except Exception:  # doctor's config row says why
         return False
 

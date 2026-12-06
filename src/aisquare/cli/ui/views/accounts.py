@@ -1112,6 +1112,17 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
+def kimi_off_for(account: ClaudeAccount) -> str | None:
+    """The one line Kimi's switch says (``core.experimental.kimi_off``) for a Kimi-backed
+    ``account`` while Kimi is off, else ``None`` (#127's reopen, B1)."""
+    from aisquare.core import experimental
+    from aisquare.core.agent_adapters import claude_provider
+
+    if claude_provider.provider_of(account) is None or experimental.kimi_enabled():
+        return None
+    return experimental.kimi_off()
+
+
 def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> list[AccountKind]:
     """Every kind of account *+ Add account*'s ▾ adds (#106), in its order: Claude Code (the
     default, the button's own), each other agent with account slots (Codex), and Kimi — Claude
@@ -1139,6 +1150,10 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
         name = core.agent_label(agent) + stage_mark_of(agent)
         mark = marks.get(agent, Text())
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
+    from aisquare.core import experimental
+
+    if not experimental.kimi_enabled():
+        return kinds  # #127: Kimi is experimental and off, so the menu offers no Kimi entry
     kimi = (
         "Claude Code on a Kimi Code Console key"
         if ready
@@ -1723,7 +1738,8 @@ class AccountRow(Vertical, can_focus=True):
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
         # A Kimi-backed slot not yet opted in is held out as a disabled one is: Enable lets
-        # the automatic pick take it (`core.auto_selectable`).
+        # the automatic pick take it (`core.opted_in`; while Kimi is off, the switch refuses
+        # either press with its one line, #127).
         toggle.label = self.toggle_label
         toggle.variant = "warning" if self.toggle_label == "Enable" else "default"
         self._offer(self.query_one(f"#account-remove-{self.key}", Button), account.managed)
@@ -1733,7 +1749,7 @@ class AccountRow(Vertical, can_focus=True):
         """*Enable* for a slot no automatic pick takes (disabled, or a Kimi slot not opted in),
         else *Disable*: the arranging button's label, and its ⋯ entry's."""
         account = self.status.account
-        held = account.disabled or not core.auto_selectable(account)
+        held = account.disabled or not core.opted_in(account)
         return "Enable" if held else "Disable"
 
     def menu_entries(self) -> list[tuple[str, str]]:
@@ -1764,11 +1780,14 @@ class AccountRow(Vertical, can_focus=True):
         cell, its whole reset, clock time and all."""
         if key == "name":
             account = self.status.account
+            off = kimi_off_for(account)
             disabled = (
                 " (disabled: never picked automatically)"
                 if account.disabled
+                else f" ({off})"
+                if off is not None
                 else " (Kimi: picked only by --account, a preset or a default until enabled)"
-                if not core.auto_selectable(account)
+                if not core.opted_in(account)
                 else ""
             )
             said = f"{text.plain}{disabled} — double-click (or Enter / F2) to rename"
@@ -2577,6 +2596,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         a key and no sign-in window; ``replacing`` opens it on that Kimi account's re-key, a
         row's *Replace key*."""
         from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: no add, no re-key while Kimi is off
+            self._notice(f"✗ {experimental.kimi_off()}", "error")
+            return
 
         def answered(added: object) -> None:
             if added is None:
@@ -2643,7 +2667,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 done=f"✓ slot {ref} moved {direction} in the priority order",
             )
         elif what == "toggle":
-            held = row.status.account.disabled or not core.auto_selectable(row.status.account)
+            held = row.status.account.disabled or not core.opted_in(row.status.account)
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             if not disabling:
