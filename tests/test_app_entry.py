@@ -1240,6 +1240,11 @@ def test_a_named_homes_purge_forgets_its_own_record_and_keeps_the_others(
         assert not plan.machine_wide
         assert plan.app_entry_record == ledger
         assert plan.takes_the_app_entry_record
+        assert install_cli._uninstall_plan_json(plan)["app_entry_record"] == {
+            "path": str(ledger),
+            "scope": "this home",
+            "action": "delete",
+        }  # D17 of #8873
         install_cli._emit_uninstall_plan(plan)
         said = capsys.readouterr().out
         line = f"DELETE this home's record in {paths.shown(ledger)} — rlx's record of its app"
@@ -1308,3 +1313,51 @@ def test_a_ledger_that_cannot_be_read_stops_nothing(held: str) -> None:
         str(app_entry.desktop_file()): "written"
     }
     assert app_entry.record_held(every_home=False, platform="linux", environ=LINUX) == ledger
+
+
+# --- tester-entry's delta of ad98c39c (#8873) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("held", ["a named home's removal", "a ledger it cannot read"])
+def test_a_machine_wide_purge_deletes_the_ledger_whatever_it_holds(
+    held: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """D03 of #8873: a machine-wide --purge deletes the ledger file, even when it holds another
+    home's record, or cannot be read; never only this home's record forgotten. And D18: the
+    result's --json says it was deleted."""
+    from aisquare.cli import install as install_cli
+    from aisquare.core.state import RuntimeState
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()  # the default home's, in place
+    ledger = app_entry.ledger_file("linux")
+    if held == "a named home's removal":
+        with monkeypatch.context() as named:
+            named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+            app_entry.write_entry()
+            app_entry.remove_entry()  # the named home's person's choice, kept in the ledger
+        assert len(json.loads(ledger.read_text(encoding="utf-8"))) == 2
+    else:
+        ledger.write_text("{not json", encoding="utf-8")
+    plan = lifecycle.uninstall_plan(purge=True)
+    assert plan.machine_wide
+    assert plan.app_entry_record == ledger
+    assert plan.takes_the_app_entry_record
+    _uninstall_runs_here(monkeypatch)
+    report = lifecycle.uninstall(plan)
+    assert report.app_entry_record_taken
+    assert not ledger.exists()
+    monkeypatch.setattr(install_cli, "get_state", lambda: RuntimeState(json_output=True))
+    capsys.readouterr()
+    install_cli._emit_uninstall_report(report)
+    result = json.loads(capsys.readouterr().out)
+    assert result["app_entry_record"] == {
+        "path": str(ledger),
+        "scope": "every home",
+        "deleted": True,
+        "error": None,
+    }  # D18 of #8873
