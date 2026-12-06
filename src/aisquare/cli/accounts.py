@@ -2067,6 +2067,11 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
             error="no_json_form",
         )
     account = _resolve(slot)
+    if claude_provider.provider_of(account) is not None:
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: refused before anything is said
+            fail(experimental.kimi_off(), error="kimi_off", hint=experimental.kimi_off(), ref=slot)
     found = accounts_service.install(account.agent)
     if not found.installed or found.binary is None:
         _fail_not_installed(accounts_service.not_installed(account.agent), account.agent)

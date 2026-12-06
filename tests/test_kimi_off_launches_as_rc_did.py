@@ -12,7 +12,9 @@ The paths: ``rlx launch`` (with no account, a tier, the plain account and a mana
 fleet's spawn, restart and resume run ``rlx launch`` in their pane), ``rlx accounts run``, and
 persona import's two engines, the manager's headless call and the API's (whose client is a
 stand-in that records only whether it was made). And ``accounts add --help``, which off says
-nothing of Kimi (#127's reopen B3). Values are fake: no key is real.
+nothing of Kimi (#127's reopen B3): word for word, drawn without colour on one console, so a
+newer typer's columns or CI's forced terminal draw the same words (round 3). Values are fake:
+no key is real.
 
 To record: ``KIMI_OFF_RECORD=<file> pytest tests/test_kimi_off_launches_as_rc_did.py`` on the
 tree to record, which writes what it saw there and asserts nothing. Recorded on Linux, and run
@@ -77,13 +79,47 @@ def _normalised(text: str, roots: list[str]) -> str:
     return re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+"""A terminal's escape: CI forces a terminal (``GITHUB_ACTIONS``), which styles what is said."""
+
+
 def _said(output: str, roots: list[str]) -> list[str]:
-    """What a command said, line by line, its agent-temp line aside (:data:`TEMP_VARS`)."""
+    """What a command said, line by line, unstyled, its agent-temp line aside
+    (:data:`TEMP_VARS`)."""
     return [
         _normalised(line, roots)
-        for line in output.splitlines()
+        for line in ANSI.sub("", output).splitlines()
         if line.strip() and not line.startswith("agent temp:")
     ]
+
+
+def _words(output: str) -> list[str]:
+    """A help page's words in reading order, as ``tests/test_release_stage._words`` reads one:
+    unstyled, without typer 0.29's ``<type>`` labels (a column of their own, which moves where
+    the help wraps) or the box. Drawn on :func:`_help_console`, so every typer gives the same."""
+    text = re.sub(r"<[A-Za-z_]+>", " ", ANSI.sub("", output))
+    return text.translate(str.maketrans("", "", "─│╭╮╰╯")).split()
+
+
+def _help_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """typer draws ``--help`` on one console on every machine, as ``test_release_stage``'s
+    ``help_console`` has it: 100 columns, no colour, no forced terminal, a modern terminal's
+    boxes."""
+    import typer.rich_utils
+    from rich.console import Console
+
+    monkeypatch.setattr(
+        typer.rich_utils,
+        "_get_rich_console",
+        lambda stderr=False: Console(
+            width=100,
+            color_system=None,
+            force_terminal=False,
+            legacy_windows=False,
+            highlight=False,
+            stderr=stderr,
+        ),
+    )
 
 
 def _delta(before: dict[str, str], after: dict[str, str], roots: list[str]) -> dict[str, Any]:
@@ -125,7 +161,6 @@ def _observe(
         "launch coder --account 1": ["launch", "coder", "--account", "1"],
         "launch coder --account managed": ["launch", "coder", "--account", str(managed.slot)],
         "accounts run managed": ["accounts", "run", str(managed.slot)],
-        "accounts add --help": ["accounts", "add", "--help"],
     }
     for name, command in commands.items():
         handed.clear()
@@ -136,6 +171,9 @@ def _observe(
             argv, env = handed[0]
             seen[name]["argv"] = [_normalised(part, roots) for part in argv[1:]]
             seen[name].update(_delta(before, env, roots))
+    _help_console(monkeypatch)
+    helped = runner.invoke(app, ["accounts", "add", "--help"])
+    seen["accounts add --help"] = {"exit": helped.exit_code, "words": _words(helped.output)}
     seen["persona manager engine"] = _manager_engine(monkeypatch, roots)
     seen["persona api engine"] = _api_engine(monkeypatch)
     return seen

@@ -374,13 +374,13 @@ def describe_all(
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
     """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
-    the owner opted it into automatic selection (``core.opted_in``: its marker, apart from
-    Kimi's switch, which the listing says on its own, #127's reopen B1); ``None`` for every
+    an automatic pick may take it (``core.auto_selectable``: never while Kimi is off, which the
+    listing then says beside it, ``provider.kimi_off``, #127's reopen N1); ``None`` for every
     other slot, which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
     if provider is None:
         return None
-    return provider.public().model_copy(update={"automatic": core.opted_in(account)})
+    return provider.public().model_copy(update={"automatic": core.auto_selectable(account)})
 
 
 def _hooks_installed(account: ClaudeAccount) -> bool:

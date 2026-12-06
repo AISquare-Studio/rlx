@@ -12,6 +12,7 @@ config and the home decide.
 from __future__ import annotations
 
 import json
+import sys
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,9 @@ from aisquare.services import account_provider, diagnostics
 from aisquare.services import claude_accounts as service
 from tests import test_ui_shell as ui_suite
 from tests.test_captain_view import drive
+from tests.test_codex_device_sign_in import _claude_installed
 from tests.test_kimi_accounts_usage import _kimi_slot
+from tests.test_kimi_off_launches_as_rc_did import ANSI, _help_console
 from tests.test_remote_flag import _experimental
 from tests.test_ui_shell import Script
 
@@ -253,7 +256,9 @@ def test_off_the_list_says_kimi_is_off_once_and_offers_no_opt_in(
         held.slot: experimental.kimi_off(),
     }
     assert not any("enable" in row for row in rows.values())
-    assert rows[opted.slot]["automatic"] is True and rows[held.slot]["automatic"] is False
+    # No automatic pick takes either while off, as ``automatic`` is defined (the tester's N1);
+    # ``kimi_off`` says why.
+    assert rows[opted.slot]["automatic"] is False and rows[held.slot]["automatic"] is False
 
 
 @pytest.mark.parametrize("verb", ["enable", "disable", "default"])
@@ -304,8 +309,30 @@ def test_off_no_kimi_slot_is_held_so_a_launch_reads_as_on_a_home_without_one(
 # --- the launch's --json says kimi_off (S1) ------------------------------------------------
 
 
+def _stand_in_claude(monkeypatch: pytest.MonkeyPatch, cli_module: str = "launch") -> list[object]:
+    """Claude Code installed, as the Kimi tests mark it on every OS (#828:
+    ``test_codex_device_sign_in._claude_installed``; on Windows conftest puts no stand-in
+    ``claude`` on PATH), and the command's ``exec`` taken: what it was handed, which a refused
+    launch leaves empty."""
+    _claude_installed(monkeypatch)
+    started: list[object] = []
+    monkeypatch.setattr(
+        import_module(f"aisquare.cli.{cli_module}"), "_exec", lambda *a: started.append(a)
+    )
+    return started
+
+
+NO_TMUX = pytest.mark.skipif(
+    sys.platform == "win32", reason="fleet spawn needs tmux, which Windows has not: it stops there"
+)
+
+
 @pytest.mark.parametrize(
-    "command", [["launch", "coder", "--account"], ["fleet", "spawn", "coder", "--account"]]
+    "command",
+    [
+        ["launch", "coder", "--account"],
+        pytest.param(["fleet", "spawn", "coder", "--account"], marks=NO_TMUX),
+    ],
 )
 def test_a_json_launch_onto_a_kimi_slot_while_off_names_kimi_off_with_the_line(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
@@ -314,8 +341,7 @@ def test_a_json_launch_onto_a_kimi_slot_while_off_names_kimi_off_with_the_line(
     files every refusal of a spawn as its own ``fleet_error``, the line in it."""
     account = _kimi_slot("a", auto=True)
     monkeypatch.setenv(experimental.KIMI_ENV, "0")
-    started: list[object] = []
-    monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", lambda *a: started.append(a))
+    started = _stand_in_claude(monkeypatch)
     said = CliRunner().invoke(cli, ["--json", *command, str(account.slot)])
     assert said.exit_code != 0 and not started
     payload = json.loads(said.output.strip().splitlines()[-1])
@@ -328,12 +354,28 @@ def test_accounts_run_on_a_kimi_slot_while_off_is_refused_with_the_line(
 ) -> None:
     account = _kimi_slot("a", auto=True)
     monkeypatch.setenv(experimental.KIMI_ENV, "0")
-    started: list[object] = []
-    monkeypatch.setattr(
-        import_module("aisquare.cli.accounts"), "_exec", lambda *a: started.append(a)
-    )
+    started = _stand_in_claude(monkeypatch, "accounts")
     said = CliRunner().invoke(cli, ["accounts", "run", str(account.slot)])
     assert said.exit_code != 0 and OFF in said.output and not started, said.output
+    assert "Opening" not in said.output, "refused before it says it opens (the tester's N3)"
+
+
+def test_a_json_team_bind_of_a_kimi_slot_while_off_names_kimi_off_with_the_line(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's N2: ``team bind``'s refusal, which no test caught."""
+    account = _kimi_slot("a", auto=True)
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
+    _stand_in_claude(monkeypatch)
+    said = CliRunner().invoke(
+        cli, ["--json", "team", "bind", "coder", "--account", str(account.slot)]
+    )
+    assert said.exit_code != 0, said.output
+    assert json.loads(said.output.strip().splitlines()[-1]) == {
+        "error": "kimi_off",
+        "ref": str(account.slot),
+        "hint": experimental.kimi_off(),
+    }
 
 
 # --- the resets keep Kimi's switch (B2) ----------------------------------------------------
@@ -430,14 +472,22 @@ KIMI_OPTIONS = ("--kimi", "--key-file", "--region", "--model", "--slot", "--new"
 def test_add_help_shows_kimi_and_its_options_only_while_kimi_is_on(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Off, ``accounts add --help`` reads as 0.10.3's (byte for byte:
-    ``tests/test_kimi_off_launches_as_rc_did.py``); on, as before the switch."""
-    monkeypatch.setenv(experimental.KIMI_ENV, "0")
-    off = CliRunner().invoke(cli, ["accounts", "add", "--help"]).output
-    monkeypatch.setenv(experimental.KIMI_ENV, "1")
-    on = CliRunner().invoke(cli, ["accounts", "add", "--help"]).output
+    """Off, ``accounts add --help`` reads as 0.10.3's (word for word:
+    ``tests/test_kimi_off_launches_as_rc_did.py``); on, as before the switch. Drawn unstyled on
+    one console, so CI's forced terminal splits no option's name (round 3), and the on half is
+    asked first: the off half's "none of them" means something only once each is found on."""
+    _help_console(monkeypatch)
+
+    def helped(switch: str) -> str:
+        monkeypatch.setenv(experimental.KIMI_ENV, switch)
+        result = CliRunner().invoke(cli, ["accounts", "add", "--help"])
+        assert result.exit_code == 0, result.output
+        return ANSI.sub("", result.output)
+
+    on = helped("1")
+    assert [o for o in KIMI_OPTIONS if o in on] == list(KIMI_OPTIONS) and "Kimi" in on, on
+    off = helped("0")
     assert "Kimi" not in off and not [o for o in KIMI_OPTIONS if o in off], off
-    assert "Kimi" in on and [o for o in KIMI_OPTIONS if o in on] == list(KIMI_OPTIONS), on
     assert "--agent" in off and "--browser" in off
 
 
@@ -488,8 +538,7 @@ def test_a_launch_in_a_kimi_pane_while_off_is_refused_before_anything_starts(
     monkeypatch.setattr(
         service, "choose", lambda *a, **k: service.AccountChoice(account=None, source=None)
     )
-    started: list[object] = []
-    monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", lambda *a: started.append(a))
+    started = _stand_in_claude(monkeypatch)
     said = CliRunner().invoke(cli, ["--json", "launch", "coder"])
     assert said.exit_code != 0 and not started, said.output
     assert json.loads(said.output.strip().splitlines()[-1]) == {
