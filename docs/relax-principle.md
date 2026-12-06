@@ -123,8 +123,8 @@ dimmer than other toasts'. It stays 30 seconds, its time stopped while the point
 | Moment | When |
 |---|---|
 | A win | a task reaches done on a board, once at least 3 have since rlx first saw this home |
-| An update | rlx was updated, about 10 seconds after the update's own note has gone |
-| A calm moment | every agent goes idle with nothing that needs you, after 30 minutes of agent work |
+| An update | rlx was updated, once no other toast has shown for about 10 seconds (the update's own notes included); not after an update whose reopen said a warning or an error, nor when toasts still show a minute on |
+| A calm moment | every agent comes to rest (waiting, or exited) with nothing that needs you, after 30 minutes of agent work; an agent at a usage limit, paused or unknown is no calm moment |
 | The 5th day | the 5th distinct day rlx was opened |
 
 And only when all of these hold: rlx is not starred; the setting is on; it is not resting; rlx
@@ -138,7 +138,8 @@ each with a 10-second limit and never a prompt. Nothing is sent to rlx or AISqua
 knows of the star stays in `star.json` in rlx's home ([the layout](home-layout.md)).
 
 **Turning it off.** App settings ▸ Display ▸ *Ask for a GitHub star now and then*
-(`[ui] ask_for_star`). Off, rlx never asks and never calls `gh` for it.
+(`[ui] ask_for_star`). Off, rlx never asks and never calls `gh` for it. It still notes each
+day it is opened in `star.json`, so the 5th day counts once it is turned back on.
 
 For testers, a hidden command shows and resets the state: `rlx star status` (with `--json`, one
 object, including whether rlx may ask now and why not) and `rlx star reset` (`--now` also takes

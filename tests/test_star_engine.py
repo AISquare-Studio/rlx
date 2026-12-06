@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -525,6 +526,59 @@ def test_thirty_days_after_the_page_opened_only_a_gh_that_says_not_starred_asks(
     assert gh.checks == 2, "never asked again"
 
 
+@pytest.mark.parametrize("other", ["starred", "asked", "page"])
+def test_what_another_asq_wrote_while_gh_was_asked_is_kept_and_holds_the_ask_back(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """NIT 3 of the review: ``ready_to_ask`` reads the file again before it writes ``gh``'s
+    answer. Another asq on the home that starred rlx, showed its ask (and rested it) or opened
+    the page while ``gh`` was asked keeps its write, and this ask is held back."""
+    _state()
+
+    def gh_meanwhile(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        state = star.load_state()  # the other asq, writing while this one waits on gh
+        if other == "starred":
+            state.starred = True
+        elif other == "asked":
+            state.asks, state.snoozed_until = 1, START + star.SNOOZE
+        else:
+            state.opened_page_at = START
+        star.save_state(state)
+        return subprocess.CompletedProcess(["gh", *args], 1, "", "gh: Not Found (HTTP 404)")
+
+    monkeypatch.setattr(star, "_gh", gh_meanwhile)
+    monkeypatch.setattr(star, "_gh_found", lambda _name: "/stand-in/gh")
+
+    assert star.ready_to_ask(star.DAYS) is False
+    state = star.load_state()
+    assert (state.checked_at, state.answer) == (START, "not_starred"), "gh's answer is written"
+    if other == "starred":
+        assert state.starred is True
+    elif other == "asked":
+        assert (state.asks, state.snoozed_until) == (1, START + star.SNOOZE)
+    else:
+        assert state.opened_page_at == START and state.starred is False
+
+
+def test_an_ask_recorded_and_closed_at_once_keeps_both_writes(clock: Clock) -> None:
+    """The ask's record and its close run on thread workers; one at a time, neither change is
+    lost (the count, and the rest from the close)."""
+    _state()
+    clock.move(minutes=1)
+    threads = [
+        threading.Thread(target=star.record_ask if n % 2 == 0 else star.snooze_ask)
+        for n in range(20)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    state = star.load_state()
+    assert state.asks == 10
+    assert state.snoozed_until == START + timedelta(minutes=1) + star.SNOOZE
+
+
 # --- what a click does ------------------------------------------------------------------------
 
 
@@ -607,6 +661,22 @@ def test_the_first_open_records_rlx_s_first_look_from_the_board_or_now(clock: Cl
     assert star.load_state().first_seen == START
     star.opened("0.10.3", START - timedelta(days=90))
     assert star.load_state().first_seen == START, "recorded once"
+
+
+def test_a_board_time_with_no_zone_is_taken_as_utc_and_the_open_still_recorded(
+    clock: Clock,
+) -> None:
+    """NIT 4 of the review: a ``created_at`` stored with no zone (none is written so today)
+    would make the first look's ``min`` raise, the open go unrecorded and the engine stay
+    silent for the home; it is taken as UTC."""
+    naive = (START - timedelta(days=90)).replace(tzinfo=None)
+
+    star.opened("0.10.3", naive)
+
+    state = star.load_state()
+    assert state.first_seen == START - timedelta(days=90)
+    assert state.first_seen is not None and state.first_seen.tzinfo is not None
+    assert state.open_days == [START.astimezone().date().isoformat()]
 
 
 def test_the_fifth_distinct_day_is_a_good_moment_and_only_that_day(clock: Clock) -> None:

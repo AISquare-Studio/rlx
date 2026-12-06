@@ -8,21 +8,28 @@ look, from what the app already sees:
   that reached done on any board since the frame before, in the read's own store session; one
   more done, with ``star.WINS_BEFORE_ASK`` since rlx first saw this home, is a win.
 - **rlx updated** (``star.UPDATED``): the start after an update, said by UP1's note (asq's
-  ``RESTART_AFTER_UPDATE``) or by ``star.json``'s release being another; asked
-  ``star.AFTER_NOTE_SECONDS`` after that note has gone, never beside it.
-- **a calm moment** (``star.CALM``): the frame where no agent works any more, no need waits, and
-  this run has seen ``star.CALM_AFTER_WORK`` of agent work.
+  ``RESTART_AFTER_UPDATE``) or by ``star.json``'s release being another; asked once the screen
+  has shown no toast for ``star.AFTER_NOTE_SECONDS`` (that note, the one-click update's word on
+  the agents it kept, any other), never beside one. Not at all when that word was a warning or
+  an error, or when toasts still show :data:`QUIET_WAIT_AT_MOST` after the update was said.
+- **a calm moment** (``star.CALM``): the frame where every agent is at rest (:data:`AT_REST`:
+  waiting, or exited) after one worked, no need waits, and this run has seen
+  ``star.CALM_AFTER_WORK`` of agent work. An agent at a usage limit, paused, lost or unknown is
+  no calm: it is not done.
 - **the 5th day** (``star.DAYS``): the open on the 5th distinct day rlx was opened, once the 2
   minutes after the open have passed.
 
 At a good moment, :meth:`StarAsk.consider` reads the rules (``star.why_not``) with what only the
 app knows (asked already this run, a need waiting, a dialog open, the time since the open);
-then ``gh`` is asked off the UI thread (``star.ready_to_ask``); then the rules once more, and the
-ask shows (``toasts.show_ask``). Its button stars rlx off the UI thread (``star.star_clicked``) and
-says what it did; ``✕`` or the time running out rests it (``star.snooze_ask``).
+then, off the UI thread, ``star.json``'s rules and ``gh`` (``star.ready_to_ask``); then the
+app's rules once more, and the ask shows (``toasts.show_ask``). Its button stars rlx off the UI
+thread (``star.star_clicked``) and says what it did; ``✕`` or the time running out rests it
+(``star.snooze_ask``). ``star.json`` is read and written on thread workers only.
 
 Never a need (RELAX): it touches no bell, no needs-you mark, no phone push, nothing but the
-toast. Off (App settings ▸ Display), it reads nothing and asks ``gh`` nothing.
+toast. Off (App settings ▸ Display), it never asks and never asks ``gh``, and the frame reads
+nothing of the board for it; each open is still recorded in ``star.json``, so the 5th day counts
+once it is turned on.
 """
 
 from __future__ import annotations
@@ -61,8 +68,16 @@ NOTE_SHOWS_WITHIN = 5.0
 timer's callback can run before the app has taken the message in. Not seen by then, it is gone
 (or never came) and the ask follows."""
 
+QUIET_WAIT_AT_MOST = 60.0
+"""How long, from when the update was said, the update's ask waits for the screen to show no
+toast: toasts still showing then, it does not ask for this update."""
+
 OUTCOME_SECONDS = 8.0
 """How long a click's thanks stays; the address, which a person may copy, 20."""
+
+AT_REST = frozenset({"waiting", "exited"})
+"""The rows of a calm moment: an agent done for now. ``limited`` (a usage limit), ``paused``,
+``lost``, ``unknown``, ``attention`` and ``working`` are not at rest."""
 
 
 def tasks_done_since(since: datetime) -> int:
@@ -116,6 +131,13 @@ def any_working(agents: Iterable[list[FleetAgentStatus]]) -> bool:
     return any(status.state == "working" for statuses in agents for status in statuses)
 
 
+def all_at_rest(agents: Iterable[list[FleetAgentStatus]]) -> bool:
+    """Whether there are agents and every one is at rest (:data:`AT_REST`): a calm moment's
+    fleet."""
+    states = [status.state for statuses in agents for status in statuses]
+    return bool(states) and all(state in AT_REST for state in states)
+
+
 class StarAsk:
     """The star engine in one app run (``FleetApp(star=True)``, which ``run_ui`` passes; an app a
     test builds has none unless it asks)."""
@@ -142,6 +164,11 @@ class StarAsk:
         self._note: str | None = None
         self._note_seen = False
         self._note_since = 0.0
+        self._quiet_since: float | None = None
+        self._reattach = "none"
+        """The one-click update's word on the agents it kept (``FleetApp._reattached``):
+        ``none`` (no such reopen), ``pending``, ``said``, or ``trouble`` (a warning or an error:
+        no ask for this update)."""
         self.outcome_said: Callable[[str, float], object] = self._thank
         """How a click's outcome is said (a toast); tests may watch it."""
 
@@ -151,6 +178,8 @@ class StarAsk:
         """At the app's start, after its first frame: the open recorded off the UI thread
         (``star.opened``), then the 5th day's look and the update's, as they fall."""
         self.opened_at = star._now()
+        if getattr(self.app, "after_update", False) and self._reattach == "none":
+            self._reattach = "pending"  # the one-click update's reopen: its word is awaited
         if not toasts.CALM:
             return  # stock toasts have no button: never asked
         self._off_ui(self._record_open)
@@ -158,24 +187,24 @@ class StarAsk:
     def _record_open(self) -> None:
         known = first_board_event()
         fifth, updated = star.opened(__version__, known)
-        starred = star.load_state().starred
-        self._on_ui(self._star_opened, fifth, updated, starred)
+        state = star.load_state()
+        self._on_ui(self._star_opened, fifth, updated, state.starred, state.no_start_wait)
 
-    def _star_opened(self, fifth: bool, updated: bool, starred: bool) -> None:
+    def _star_opened(self, fifth: bool, updated: bool, starred: bool, no_wait: bool) -> None:
         self.ready, self.starred = True, starred
         if starred:
             return
         if updated:
             self.star_updated()
         if fifth:
-            wait = timedelta(0) if star.load_state().no_start_wait else star.START_WAIT
+            wait = timedelta(0) if no_wait else star.START_WAIT
             due = max(wait - self._since_open(), timedelta(0)).total_seconds() + 1.0
             self.app.set_timer(due, lambda: self.consider(star.DAYS))
 
     def star_updated(self, note: str | None = None) -> None:
         """rlx was updated: UP1's ``note`` was shown (or the release in ``star.json`` changed).
-        The ask comes ``star.AFTER_NOTE_SECONDS`` after the note has gone, once however both
-        say it."""
+        The ask comes once the screen has shown no toast for ``star.AFTER_NOTE_SECONDS``; once
+        however both say it, in either order."""
         if note is not None:
             self._note = note
         if self._update_due:
@@ -184,19 +213,47 @@ class StarAsk:
         self._note_since = time.monotonic()
         self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
 
+    def reattach_said(self, trouble: bool) -> None:
+        """The one-click update's reopen said what it found of the agents it kept
+        (``FleetApp._reattached``); ``trouble``, a warning or an error: no ask for this
+        update. Before or after :meth:`star_updated`, either order."""
+        self._reattach = "trouble" if trouble else "said"
+
     def _after_note(self) -> None:
-        """Look again while the note shows, or has yet to; once it has gone, the ask's wait."""
-        note = self._note
-        if note is not None:
-            if any(n.message == note for n in self.app._notifications):
-                self._note_seen = True
+        """Look again each ``NOTE_LOOK_SECONDS`` until the screen has shown no toast for
+        ``star.AFTER_NOTE_SECONDS``, then the ask. A reopen gone wrong, or toasts still showing
+        :data:`QUIET_WAIT_AT_MOST` after the update was said: no ask for this update."""
+        if self._reattach == "trouble" or self.asked or self.starred:
+            return
+        now = time.monotonic()
+        if self._update_busy(now):
+            return
+        if self._quiet_since is None:
+            self._quiet_since = now
+        if now - self._quiet_since >= star.AFTER_NOTE_SECONDS:
+            self.consider(star.UPDATED)
+            return
+        self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
+
+    def _update_busy(self, now: float) -> bool:
+        """Whether the update's ask must wait: a toast shows, the reopen's word on the agents
+        has yet to come, or UP1's note has yet to show (``notify`` posts it, and a timer can run
+        before the app has taken it in). Busy, the look comes again, while
+        :data:`QUIET_WAIT_AT_MOST` allows."""
+        shown = [n.message for n in self.app._notifications]
+        if self._note is not None and self._note in shown:
+            self._note_seen = True
+        waited = now - self._note_since
+        busy = (
+            bool(shown)
+            or self._reattach == "pending"
+            or (self._note is not None and not self._note_seen and waited < NOTE_SHOWS_WITHIN)
+        )
+        if busy:
+            self._quiet_since = None
+            if waited < QUIET_WAIT_AT_MOST:
                 self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
-                return
-            waited = time.monotonic() - self._note_since
-            if not self._note_seen and waited < NOTE_SHOWS_WITHIN:
-                self.app.set_timer(NOTE_LOOK_SECONDS, self._after_note)
-                return
-        self.app.set_timer(star.AFTER_NOTE_SECONDS, lambda: self.consider(star.UPDATED))
+        return busy
 
     # --- the frame ------------------------------------------------------------------------
 
@@ -214,12 +271,13 @@ class StarAsk:
         tasks_done: int = 0,
     ) -> None:
         """One painted frame: a win when a task reached done since the last; a calm moment when
-        the agents stopped working after enough work; the work counted."""
+        every agent came to rest (:data:`AT_REST`) after enough work; the work counted."""
         now = star._now()
         working = any_working(agents.values())
         if self._last_frame is not None and self._was_working:
             self.work += min(max(now - self._last_frame, timedelta(0)), FRAME_GAP_AT_MOST)
-        calm = self._was_working and not working and self.work >= star.CALM_AFTER_WORK
+        rest = all_at_rest(agents.values())
+        calm = self._was_working and rest and self.work >= star.CALM_AFTER_WORK
         self._last_frame, self._was_working = now, working
         if board_seq is not None:
             first = self.done_seq is None
@@ -251,10 +309,11 @@ class StarAsk:
             since_start=self._since_open(),
         )
 
-    def star_why_not(self, trigger: star.Trigger) -> list[str]:
-        """Why rlx may not ask now, at ``trigger``: ``star.why_not`` with the app's moment."""
+    def star_why_not(self, trigger: star.Trigger, state: star.StarState) -> list[str]:
+        """Why rlx may not ask now, at ``trigger``: ``star.why_not`` on ``state`` (read off the
+        UI thread) with the app's moment."""
         return star.why_not(
-            star.load_state(),
+            state,
             setting_on=self._setting_on(),
             silenced=bool(getattr(self.app, "silenced", False)),
             moment=self.moment(trigger),
@@ -262,39 +321,60 @@ class StarAsk:
         )
 
     def consider(self, trigger: star.Trigger) -> None:
-        """A good moment: when every rule allows, ``gh`` is asked off the UI thread, and the ask
-        shows if it says rlx is not starred, or cannot tell."""
+        """A good moment: off the UI thread, ``star.json``'s rules with the app's moment, then
+        ``gh``; the ask shows if every rule still allows and ``gh`` says rlx is not starred, or
+        cannot tell."""
         if not self.ready or self.starred or self.asked or self.looking or not toasts.CALM:
             return
-        if self.star_why_not(trigger):
-            return
+        if not self._setting_on():
+            return  # off: nothing read, nothing asked
+        silenced = bool(getattr(self.app, "silenced", False))
+        moment, terminal = self.moment(trigger), star._terminal()
         self.looking = True
-        self._off_ui(lambda: self._star_look(trigger))
+        self._off_ui(lambda: self._star_look(trigger, silenced, moment, terminal))
 
-    def _star_look(self, trigger: star.Trigger) -> None:
-        ok = False
+    def _star_look(
+        self, trigger: star.Trigger, silenced: bool, moment: star.Moment, terminal: str | None
+    ) -> None:
+        ok, state = False, None
         try:
-            ok = setting_on_in_file() and star.ready_to_ask(trigger, tasks_done_since)
+            state = star.load_state()
+            reasons = star.why_not(
+                state, setting_on=True, silenced=silenced, moment=moment, terminal=terminal
+            )
+            if not reasons:
+                ok = setting_on_in_file() and star.ready_to_ask(trigger, tasks_done_since)
+                state = star.load_state()  # as the look left it
         finally:  # whatever happened, the look is over
-            self._on_ui(self._star_looked, trigger, ok)
+            self._on_ui(self._star_looked, trigger, ok, state)
 
-    def _star_looked(self, trigger: star.Trigger, ok: bool) -> None:
+    def _star_looked(self, trigger: star.Trigger, ok: bool, state: star.StarState | None) -> None:
         self.looking = False
-        if not ok:
-            self.starred = star.load_state().starred
+        if state is None:
             return
-        if self.asked or self.star_why_not(trigger):
+        if not ok:
+            self.starred = state.starred
+            return
+        if self.asked or self.star_why_not(trigger, state):
             return  # a need, a dialog or a switch came meanwhile: the next good moment asks
+        if trigger == star.UPDATED and (
+            self._reattach == "trouble" or self._update_busy(time.monotonic())
+        ):
+            return  # a toast came meanwhile (the look waits again) or the reopen went wrong
         self.asked = True
-        star.record_ask()
+        self._off_ui(star.record_ask)
         toasts.show_ask(
             self.app,
             star.WORDS[trigger],
             button=star.BUTTON,
             pressed=self.star_pressed,
-            closed=star.snooze_ask,
+            closed=self._star_closed,
             timeout=star.ASK_SECONDS,
         )
+
+    def _star_closed(self) -> None:
+        """``✕``, or the time ran out: rested ``star.SNOOZE``, written off the UI thread."""
+        self._off_ui(star.snooze_ask)
 
     def star_pressed(self) -> None:
         """The button: rlx starred through ``gh``, or its page opened, off the UI thread."""

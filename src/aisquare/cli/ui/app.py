@@ -4969,8 +4969,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
         No record to take is said too: a hand-over held past ten minutes by a read that hung
         left the record too old, and the reopen said nothing at all, so an agent gone in the
-        update stayed down unnamed (review of #301, n2)."""
+        update stayed down unnamed (review of #301, n2).
+
+        The star engine hears each end (``StarAsk.reattach_said``): its update's ask waits for
+        this word, and none follows a warning or an error (ST1 review, MINOR 2)."""
         if event.state is WorkerState.ERROR:
+            self._star_reattach(trouble=True)
             self.notify(
                 f"could not look at the agents the update kept: {event.worker.error}",
                 severity="error",
@@ -4979,9 +4983,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         outcome = event.worker.result
+        if event.state is WorkerState.CANCELLED:
+            self._star_reattach(trouble=True)
         if event.state is not WorkerState.SUCCESS:
             return
         if outcome is None:
+            self._star_reattach(trouble=True)
             self.notify(
                 NO_PRESS_TO_TAKE,
                 severity="warning",
@@ -4990,6 +4997,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         if not isinstance(outcome, updates_service.Reattached):
+            self._star_reattach(trouble=True)
             return
         # A press for the tray alone is said calmly whichever way it went: the one line names
         # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
@@ -4999,6 +5007,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             or outcome.home_left
             or not (outcome.updated or outcome.tray is not None)
         )
+        self._star_reattach(trouble=trouble)
         self.notify(
             outcome.toast(),
             severity="warning" if trouble else "information",
@@ -5007,6 +5016,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         if outcome.restarted or outcome.left:  # a row left was ended as it was judged
             self.refresh_data()
+
+    def _star_reattach(self, *, trouble: bool) -> None:
+        """Tell the star engine, if this app has one, how the update's reopen went."""
+        if self._star is not None:
+            self._star.reattach_said(trouble)
 
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the

@@ -16,18 +16,21 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import threading
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, TypeVar
+from typing import Any, TypeVar, get_args
 from uuid import uuid4
 
 import pytest
 from rich.color import Color as RichColor
 from textual.app import App, ComposeResult
 from textual.geometry import Region
+from textual.notifications import Notification
 from textual.pilot import Pilot
 from textual.screen import ModalScreen
 from textual.widgets import Static
@@ -42,8 +45,9 @@ from aisquare.cli.ui.toasts import DISMISS, WIDTH, AskToast, CalmToast
 from aisquare.core.config import UiSettings
 from aisquare.core.store import store_session
 from aisquare.core.version import __version__
-from aisquare.models import FleetAgentStatus, TeamEvent
-from aisquare.services import remote_push, star
+from aisquare.models import FleetAgentState, FleetAgentStatus, TeamEvent
+from aisquare.services import remote_push, star, updates
+from aisquare.services import settings as settings_service
 from tests.test_ui_shell import Script, no_real_tmux, script, seed, status  # noqa: F401
 from tests.ui_workers import settle_page
 
@@ -190,8 +194,26 @@ async def ready(app: Host, pilot: Pilot[None], seams: Seams) -> StarAsk:
     return asker
 
 
-def _row(state: str) -> FleetAgentStatus:
-    return status("prj_a", "coder-1", "coder", state)
+def _row(state: str, label: str = "coder-1") -> FleetAgentStatus:
+    return status("prj_a", label, "coder", state)
+
+
+def _toast_now(app: App[Any], message: str) -> None:
+    """A toast on the screen at once, as ``notify``'s would be once the app took it in."""
+    app._notifications.add(Notification(message, "", "information", 60, markup=False))
+    app._refresh_notifications()
+
+
+def _clear(app: App[Any]) -> None:
+    for notification in list(app._notifications):
+        app._unnotify(notification)
+
+
+async def _worked_half_an_hour(asker: StarAsk, seams: Seams) -> None:
+    """63 frames 30 s apart with an agent working: more than ``star.CALM_AFTER_WORK``."""
+    for _ in range(63):
+        asker.star_frame({"prj_a": [_row("working")]})
+        seams.clock.move(seconds=30)
 
 
 def _rgb(color: RichColor | None) -> tuple[int, int, int]:
@@ -406,6 +428,57 @@ def test_a_frame_late_by_a_sleep_counts_no_half_hour_of_work(seams: Seams) -> No
     assert drive(go) == star_ask.FRAME_GAP_AT_MOST
 
 
+AT_REST = ("waiting", "exited")
+"""The rows of a calm moment, as the review's ruling names them."""
+
+
+@pytest.mark.parametrize("then", get_args(FleetAgentState))
+def test_a_calm_moment_is_every_agent_at_rest_and_no_other_state(seams: Seams, then: str) -> None:
+    """MINOR 1 of the review: after half an hour of work, only a frame whose every agent waits
+    or has exited is "All quiet: your agents are done for now". An agent at its usage limit,
+    paused, lost, unknown or asking for attention is not done; one still working is not."""
+    _state()
+
+    async def go(app: Host, pilot: Pilot[None]) -> list[str]:
+        asker = await ready(app, pilot, seams)
+        await _worked_half_an_hour(asker, seams)
+        frame = {"prj_a": [_row(then)]}
+        app.snapshot = SimpleNamespace(agents=frame)
+        asker.star_frame(frame)
+        await until(pilot, lambda: bool(asks(app)), seconds=8.0 if then in AT_REST else 0.5)
+        return [a.render().plain.split("\n")[0] for a in asks(app)]
+
+    asked = drive(go)
+    if then in AT_REST:
+        assert asked == [star.WORDS["calm"]]
+    else:
+        assert asked == [], f"{then}: not done, so no 'All quiet'"
+        assert seams.gh.calls == []
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [("waiting", "limited"), ("exited", "paused"), ("waiting", "unknown"), ()],
+    ids=["one-limited", "one-paused", "one-unknown", "no-agents"],
+)
+def test_one_agent_not_at_rest_or_none_at_all_is_no_calm_moment(
+    seams: Seams, rows: tuple[str, ...]
+) -> None:
+    _state()
+
+    async def go(app: Host, pilot: Pilot[None]) -> int:
+        asker = await ready(app, pilot, seams)
+        await _worked_half_an_hour(asker, seams)
+        frame = {"prj_a": [_row(state, f"coder-{n}") for n, state in enumerate(rows)]}
+        app.snapshot = SimpleNamespace(agents=frame)
+        asker.star_frame(frame)
+        await pilot.pause(0.4)
+        return len(asks(app))
+
+    assert drive(go) == 0
+    assert seams.gh.calls == []
+
+
 def test_the_fifth_day_asks_once_the_two_minutes_after_the_open_have_passed(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -419,6 +492,26 @@ def test_the_fifth_day_asks_once_the_two_minutes_after_the_open_have_passed(
         assert await until(pilot, lambda: asker.ready)
         seams.clock.move(minutes=1)
         await until(pilot, lambda: bool(asks(app)))
+        return [a.render().plain.split("\n")[0] for a in asks(app)]
+
+    assert drive(go) == [star.WORDS["days"]]
+
+
+def test_the_fifth_day_s_timer_itself_waits_out_the_minutes_after_the_open(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NIT 5 (a05): the clock runs as time does and nothing moves it by hand, so the 5th
+    day's look must itself come after ``star.START_WAIT`` (1.5 s here). One that came at 1 s
+    found rlx opened too recently, and the day's ask was lost for good."""
+    monkeypatch.setattr(star, "START_WAIT", timedelta(seconds=1.5))
+    began = time.monotonic()
+    monkeypatch.setattr(star, "_now", lambda: START + timedelta(seconds=time.monotonic() - began))
+    days = [(START - timedelta(days=n)).astimezone().date().isoformat() for n in (4, 3, 2, 1)]
+    _state(open_days=days)
+
+    async def go(app: Host, pilot: Pilot[None]) -> list[str]:
+        StarAsk(app).star_opened()
+        await until(pilot, lambda: bool(asks(app)), seconds=10.0)
         return [a.render().plain.split("\n")[0] for a in asks(app)]
 
     assert drive(go) == [star.WORDS["days"]]
@@ -463,6 +556,58 @@ def test_another_release_since_the_last_open_is_an_update_too(seams: Seams) -> N
     assert drive(go) == [star.WORDS["updated"]]
 
 
+@pytest.mark.parametrize("bound", [0.5, 60.0], ids=["still-busy-at-the-bound", "control"])
+def test_the_update_waits_for_every_toast_to_go_and_at_most_a_minute(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch, bound: float
+) -> None:
+    """MINOR 2 of the review: the update's ask waits until no other toast shows, then
+    ``star.AFTER_NOTE_SECONDS``. Toasts still showing ``QUIET_WAIT_AT_MOST`` after the update
+    was said (0.5 s here, against the control's minute): no ask for this update."""
+    monkeypatch.setattr(star_ask, "QUIET_WAIT_AT_MOST", bound)
+    _state(version="0.10.2")
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, int]:
+        _toast_now(app, "another word")
+        asker = StarAsk(app)
+        asker.star_opened()
+        assert await until(pilot, lambda: asker.ready)
+        await pilot.pause(1.0)  # twice the short bound, ten times the wait after
+        beside = len(asks(app))
+        _clear(app)
+        await until(pilot, lambda: bool(asks(app)), seconds=8.0 if bound > 1 else 0.8)
+        return beside, len(asks(app))
+
+    beside, after = drive(go)
+    assert beside == 0, "never beside another toast"
+    assert after == (1 if bound > 1 else 0)
+
+
+def test_a_toast_that_comes_while_gh_is_asked_sends_the_update_s_ask_back_to_wait(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _state(version="0.10.2")
+    host: list[Host] = []
+
+    def gh_meanwhile(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        host[0].call_from_thread(_toast_now, host[0], "another word")
+        return seams.gh(args)
+
+    monkeypatch.setattr(star, "_gh", gh_meanwhile)
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, int]:
+        host.append(app)
+        StarAsk(app).star_opened()
+        assert await until(pilot, lambda: bool(seams.gh.calls))
+        await pilot.pause(0.6)
+        beside = len(asks(app))
+        _clear(app)
+        await until(pilot, lambda: bool(asks(app)))
+        return beside, len(asks(app))
+
+    assert drive(go) == (0, 1)
+    assert len(seams.gh.calls) == 1, "the look after the wait used the day's answer"
+
+
 # --- the app's own rules ----------------------------------------------------------------------
 
 
@@ -491,6 +636,60 @@ def test_each_app_rule_blocks_the_ask_and_asks_gh_nothing(seams: Seams, rule: st
 
     assert drive(go) == []
     assert seams.gh.calls == []
+
+
+def test_a_switch_turned_off_in_another_asq_is_read_before_gh(seams: Seams) -> None:
+    """NIT 5 (a01): this app's copy of the settings says on, the file says off (turned off in
+    another asq): the look reads the file before ``gh`` and asks nothing."""
+    _state()
+    settings_service.set_display_choice("ask_for_star", False)
+
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[int, bool]:
+        asker = await ready(app, pilot, seams)
+        assert app.ui_shown.ask_for_star is True
+        asker.consider(star.CALM)
+        assert await until(pilot, lambda: not asker.looking)
+        await pilot.pause(0.2)
+        return len(asks(app)), asker.asked
+
+    assert drive(go) == (0, False)
+    assert seams.gh.calls == []
+
+
+@pytest.mark.parametrize("meanwhile", ["needs-you", "silenced", "setting-off", "asked"])
+def test_a_rule_broken_while_gh_is_asked_holds_the_ask_back(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    """NIT 5 (a06): the rules are read again after the look at ``gh``; what changed while it was
+    asked (a need, silence, the switch, an ask shown) holds this ask back."""
+    _state()
+    host: list[tuple[Host, StarAsk]] = []
+
+    def gh_meanwhile(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        app, asker = host[0]
+        if meanwhile == "needs-you":
+            app.snapshot = SimpleNamespace(agents={"prj_a": [_row("attention")]})
+        elif meanwhile == "silenced":
+            app.silenced = True
+        elif meanwhile == "setting-off":
+            app.ui_shown = UiSettings(ask_for_star=False)
+        else:
+            asker.asked = True
+        return seams.gh(args)
+
+    monkeypatch.setattr(star, "_gh", gh_meanwhile)
+
+    async def go(app: Host, pilot: Pilot[None]) -> int:
+        asker = await ready(app, pilot, seams)
+        host.append((app, asker))
+        asker.consider(star.CALM)
+        assert await until(pilot, lambda: bool(seams.gh.calls) and not asker.looking)
+        await pilot.pause(0.2)
+        return len(asks(app))
+
+    assert drive(go) == 0
+    assert len(seams.gh.calls) == 1
+    assert star.load_state().asks == 0, "no ask shown, none counted"
 
 
 def test_one_ask_per_run_and_a_look_that_finds_it_starred_never_asks(seams: Seams) -> None:
@@ -584,6 +783,7 @@ def test_the_close_snoozes_eight_days_and_the_next_good_moment_after_them_asks(
         ask = asks(app)[0]
         await pilot.click(offset=(ask.region.right - 2, ask.region.y))
         await until(pilot, lambda: not asks(app))
+        await app.workers.wait_for_complete()  # the snooze, written off the UI thread
 
     drive(go)
     closed_at = seams.clock.at
@@ -622,6 +822,7 @@ def test_an_ask_left_to_time_out_snoozes_eight_days(
         shown_at = seams.clock.at
         seams.clock.move(minutes=1)
         await until(pilot, lambda: not asks(app))
+        await app.workers.wait_for_complete()  # the snooze, written off the UI thread
         return shown_at
 
     drive(go)
@@ -655,6 +856,37 @@ def test_the_ask_is_never_a_need(seams: Seams) -> None:
             assert not [line for line in imports if word in line], (module.__name__, word)
         for call in (".bell(", "need_bell", "osascript", "notify-send"):
             assert call not in source, (module.__name__, call)
+
+
+def test_star_json_is_read_and_written_off_the_ui_thread(
+    seams: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NIT 2 of the review: the open, a look, the ask shown and closed: every read and write
+    of ``star.json`` on a thread worker, none on the UI thread (atomic's rename retries on a
+    contended Windows file)."""
+    days = [(START - timedelta(days=n)).astimezone().date().isoformat() for n in (4, 3, 2, 1)]
+    _state(open_days=days)
+    on_ui: list[str] = []
+    for name in ("load_state", "save_state"):
+        real = getattr(star, name)
+
+        def watched(*args: Any, _real: Any = real, _name: str = name, **kwargs: Any) -> Any:
+            if threading.current_thread() is threading.main_thread():
+                on_ui.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(star, name, watched)
+
+    async def go(app: Host, pilot: Pilot[None]) -> None:
+        asker = await ready(app, pilot, seams)
+        asker.consider(star.CALM)
+        await until(pilot, lambda: bool(asks(app)))
+        asks(app)[0].close_now()
+        await app.workers.wait_for_complete()
+
+    drive(go)
+    assert on_ui == []
+    assert star.load_state().asks == 1
 
 
 # --- the wiring in FleetApp -------------------------------------------------------------------
@@ -760,6 +992,61 @@ def test_in_fleetapp_the_update_note_is_followed_by_the_ask_not_joined(
     beside, asked = _fleet(go, star=True, restart_check=lambda _alive: True)
     assert beside == []
     assert asked == [star.WORDS["updated"]]
+
+
+@pytest.mark.parametrize("reopen", ["reattached", "failed", "no-record", "error"])
+def test_in_fleetapp_the_update_s_ask_waits_for_the_reopen_and_never_follows_trouble(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+    seams: Seams,
+    monkeypatch: pytest.MonkeyPatch,
+    reopen: str,
+) -> None:
+    """MINOR 2 of the review, its probe's shape: a one-click update's reopen (``after_update``)
+    into a release ``star.json`` did not record. The release change says "updated" first
+    (``star_updated(None)``); the reopen's word on the agents comes later. The ask waits for it,
+    never shows beside it, and follows only a reopen that went well: a restart that failed,
+    no record to take or an error is a warning or an error, and no ask follows it."""
+    seed(tmp_path, ("prj_a", "a", "able-ant"))
+    script["prj_a"] = [_row("waiting")]
+    _state(version="0.10.2")
+    word_due = threading.Event()
+
+    def reattach() -> updates.Reattached | None:
+        word_due.wait(10)
+        if reopen == "error":
+            raise RuntimeError("the record is unreadable")
+        if reopen == "no-record":
+            return None
+        if reopen == "failed":
+            return updates.Reattached(
+                previous="0.10.2", version=__version__, failed=(("coder-2", "pane gone"),)
+            )
+        return updates.Reattached(previous="0.10.2", version=__version__, kept=("coder-1",))
+
+    monkeypatch.setattr(updates, "reattach_after_update", reattach)
+
+    async def go(app: FleetApp, pilot: Pilot[None]) -> tuple[int, int, list[str], list[str]]:
+        engine = app._star
+        assert engine is not None
+        assert await until(pilot, lambda: engine.ready and engine._update_due)
+        await pilot.pause(0.6)  # many looks, no toast up: the reopen's word has yet to come
+        waiting = len(asks(app))
+        word_due.set()
+        assert await until(pilot, lambda: bool(said(app)))
+        await pilot.pause(0.6)
+        beside = len(asks(app))
+        words = said(app)
+        _clear(app)
+        await until(pilot, lambda: bool(asks(app)), seconds=8.0 if reopen == "reattached" else 1.0)
+        return waiting, beside, words, [a.render().plain.split("\n")[0] for a in asks(app)]
+
+    waiting, beside, words, asked = _fleet(go, star=True, after_update=True)
+    assert (waiting, beside) == (0, 0), words
+    if reopen == "reattached":
+        assert asked == [star.WORDS["updated"]]
+    else:
+        assert asked == [], f"{reopen}: {words}"
 
 
 # --- the off switch in App settings -----------------------------------------------------------

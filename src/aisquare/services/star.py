@@ -22,8 +22,8 @@ What lives here, and what the app (``cli.ui.star_ask``) does with it:
 
 The four good moments (``cli.ui.star_ask``): a win, a task reaching done once
 :data:`WINS_BEFORE_ASK` have since rlx first saw this home; rlx just updated; a calm moment,
-every agent idle after :data:`CALM_AFTER_WORK` of work; and the :data:`DAYS_BEFORE_ASK`\\ th
-distinct day rlx was opened. Each has its own words (:data:`WORDS`).
+every agent at rest (waiting, or exited) after :data:`CALM_AFTER_WORK` of work; and the
+:data:`DAYS_BEFORE_ASK`\\ th distinct day rlx was opened. Each has its own words (:data:`WORDS`).
 
 It is never a need (RELAX): no bell, no needs-you lane, no phone push, no OS notification, no
 sound, no tray badge. Just the toast, top-right with the others.
@@ -38,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
@@ -86,7 +87,7 @@ PAGE_REST = timedelta(days=30)
 not starred; when ``gh`` still cannot tell, never again (it is taken as starred)."""
 
 CALM_AFTER_WORK = timedelta(minutes=30)
-"""How much agent work an app run has seen before its agents going idle is a calm moment."""
+"""How much agent work an app run has seen before its agents coming to rest is a calm moment."""
 
 WINS_BEFORE_ASK = 3
 """How many tasks have reached done since rlx first saw this home before one more is a win."""
@@ -186,6 +187,12 @@ def _star_now() -> datetime:
 
 _now: Callable[[], datetime] = _star_now
 """The engine's clock, aware and in UTC. Tests replace it."""
+
+_STATE_LOCK = threading.RLock()
+"""One read-change-write of ``star.json`` at a time in this process: the ask's record, its
+close and its button each run on a thread worker, and two at once lost one's change. Another
+asq on the home is another process: :func:`ready_to_ask` reads the file again before it
+writes."""
 
 
 # --- the state ------------------------------------------------------------------------------
@@ -301,7 +308,8 @@ def reset_state(*, now: bool = False, path: Path | None = None) -> StarState:
     if now:
         state.first_seen = _now() - FIRST_ASK_AFTER - timedelta(days=1)
         state.no_start_wait = True
-    save_state(state, path)
+    with _STATE_LOCK:
+        save_state(state, path)
     return state
 
 
@@ -312,21 +320,29 @@ def opened(version: str, known_since: datetime | None = None) -> tuple[bool, boo
     """Record an open of the app: rlx first saw this home (``known_since``, the store's oldest
     board event, when older than now), today among the distinct days, and the release. Whether
     today is the :data:`DAYS_BEFORE_ASK`\\ th distinct day, and whether this release is another
-    than the last open's (an update). Never raises."""
+    than the last open's (an update). A ``known_since`` with no zone is taken as UTC, as the
+    store writes its times. Never raises."""
+    if known_since is not None and known_since.tzinfo is None:
+        known_since = known_since.replace(tzinfo=UTC)
     try:
-        state = load_state()
-        moment = _now()
-        if state.first_seen is None:
-            state.first_seen = min(moment, known_since) if known_since is not None else moment
-        today = moment.astimezone().date().isoformat()
-        if today not in state.open_days and len(state.open_days) < DAYS_BEFORE_ASK:
-            state.open_days.append(today)
-        fifth = len(state.open_days) == DAYS_BEFORE_ASK and state.open_days[-1] == today
-        updated = state.version is not None and state.version != version
-        state.version = version
-        save_state(state)
+        with _STATE_LOCK:
+            return _record_opened(version, known_since)
     except Exception:
         return False, False
+
+
+def _record_opened(version: str, known_since: datetime | None) -> tuple[bool, bool]:
+    state = load_state()
+    moment = _now()
+    if state.first_seen is None:
+        state.first_seen = min(moment, known_since) if known_since is not None else moment
+    today = moment.astimezone().date().isoformat()
+    if today not in state.open_days and len(state.open_days) < DAYS_BEFORE_ASK:
+        state.open_days.append(today)
+    fifth = len(state.open_days) == DAYS_BEFORE_ASK and state.open_days[-1] == today
+    updated = state.version is not None and state.version != version
+    state.version = version
+    save_state(state)
     return fifth, updated
 
 
@@ -466,7 +482,9 @@ def ready_to_ask(trigger: Trigger, wins: Callable[[datetime], int] | None = None
     counts them from a time); then ``gh``, asked at most once a day, says it is not starred,
     or cannot tell. Starred, the flag is kept and it never asks again; after its page was
     opened, only a ``gh`` that says not starred lets it ask, and one that cannot tell takes it
-    as starred. Never raises."""
+    as starred. The file is read again before ``gh``'s answer is written, so what another asq
+    wrote while ``gh`` was asked (starred, an ask shown and rested, the page opened) is kept and
+    holds this ask back. Never raises."""
     try:
         state = load_state()
         if state.starred:
@@ -478,13 +496,23 @@ def ready_to_ask(trigger: Trigger, wins: Callable[[datetime], int] | None = None
         moment = _now()
         fresh = state.checked_at is not None and moment - state.checked_at < CHECK_EVERY
         answer = state.answer if fresh and state.answer is not None else None
+        asked_gh = answer is None
         if answer is None:
-            answer = ask_github()
-            state.checked_at, state.answer = moment, answer
-        if answer == "starred" or (state.opened_page_at is not None and answer != "not_starred"):
-            state.starred = True
-        save_state(state)
-        return not state.starred
+            answer = ask_github()  # up to GH_TIMEOUT: the file is read again after it
+        with _STATE_LOCK:
+            state = load_state()
+            if asked_gh:
+                state.checked_at, state.answer = moment, answer
+            if answer == "starred" or (
+                state.opened_page_at is not None and answer != "not_starred"
+            ):
+                state.starred = True
+            save_state(state)
+            now = _now()
+            resting = (state.snoozed_until is not None and now < state.snoozed_until) or (
+                state.opened_page_at is not None and now < state.opened_page_at + PAGE_REST
+            )
+            return not state.starred and not resting
     except Exception:
         return False
 
@@ -496,7 +524,7 @@ def record_ask() -> None:
     """An ask showed: counted, and rested :data:`SNOOZE` already, so one that goes without an
     answer, however it goes (the app closed under it), is rested as one closed. The one-off
     ``no_start_wait`` is spent."""
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), _STATE_LOCK:
         state = load_state()
         moment = _now()
         state.asks += 1
@@ -508,7 +536,7 @@ def record_ask() -> None:
 
 def snooze_ask() -> None:
     """The ask was closed, or timed out unanswered: none for :data:`SNOOZE` from now."""
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), _STATE_LOCK:
         state = load_state()
         state.snoozed_until = _now() + SNOOZE
         save_state(state)
@@ -518,7 +546,7 @@ def star_clicked() -> Outcome:
     """The button, off the UI thread: star rlx through ``gh``; else open its page (else give its
     address) and rest :data:`PAGE_REST`. Never raises."""
     if star_on_github():
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception), _STATE_LOCK:
             state = load_state()
             state.starred = True
             state.answer = "starred"
@@ -529,7 +557,7 @@ def star_clicked() -> Outcome:
         launched = _open_url(PAGE)
     except Exception:
         launched = False
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), _STATE_LOCK:
         state = load_state()
         state.opened_page_at = _now()
         save_state(state)
