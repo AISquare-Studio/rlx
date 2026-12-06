@@ -1235,7 +1235,11 @@ def _stats_in(
         stats.by_weekday[turn.weekday] += 1
         stats.by_hour[turn.hour] += 1
     models = _models_of(turns)
-    stats.unpriced_models = sorted(name for name, usage in models.items() if not usage.priced)
+    stats.unpriced_models = sorted(
+        name
+        for name, usage in models.items()
+        if not usage.priced and pricing.included_in_plan(name) is None
+    )
     stats.models = sorted(
         (
             UsageModelRow(

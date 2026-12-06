@@ -43,7 +43,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -668,6 +668,343 @@ def unlink_settings(account: ClaudeAccount, source: Path) -> bool:
         return False
     atomic.write_replacing(settings_path(account), Path(source).read_bytes())
     return True
+
+
+# --- the plain claude's permissions, merged into a settings.json that cannot be linked ----
+#
+# A slot whose own settings.json decides its login (a Kimi-backed slot's ``apiKeyHelper`` and
+# ``env``: ``agent_adapters.claude_provider``) can never link to the plain claude's, so it
+# would never see the rules the human gave every account. Its session runs in acceptEdits
+# (Kimi has no reviewer for auto mode), so every shell command no rule covers would wait for a
+# person: a fleet agent stalled on its first ``git status``. The plain claude's ``permissions``
+# lists are merged into its own file instead (:func:`merge_permissions`), and nothing else:
+# never a login key, an ``env`` or a mode, which are the slot's.
+
+PERMISSION_LISTS = ("allow", "ask", "deny", "additionalDirectories")
+"""The ``permissions`` lists merged from the plain claude's: the rules and the folders."""
+_RULE_LISTS = ("allow", "ask", "deny")
+
+MERGED_RECORD = ".aisquare-merged-permissions.json"
+"""Beside a slot's settings.json: the entries the last merge added (``{"added": {list:
+[entry, …]}}``), so the next one tells the plain claude's from the slot's own. Without it a
+rule dropped from the plain claude's stayed in the slot for good, or the slot's own were
+taken for the plain claude's and dropped with them."""
+
+
+def _entries(permissions: Mapping[str, Any], name: str) -> list[Any] | None:
+    """``permissions[name]`` when it is a list; ``None`` when it is something else."""
+    value = permissions.get(name, [])
+    return value if isinstance(value, list) else None
+
+
+def with_allowed(
+    settings: Mapping[str, Any], rules: Sequence[str], *, retired: Sequence[str] = ()
+) -> dict[str, Any]:
+    """``settings`` (a parsed settings.json) with each of ``rules`` its ``permissions.allow``
+    lacks added at its end, the block made where there is none, and each of ``retired`` taken
+    out of it (rules rlx allowed once and no longer does: a Kimi slot's
+    ``claude_provider.retired_board_rules``). A ``permissions`` that is not an object, or an
+    ``allow`` that is not a list, is left as it is: what was meant by it is the owner's to say,
+    and a list written over it would hide that."""
+    merged = dict(settings)
+    permissions = merged.get("permissions", {})
+    allow = permissions.get("allow", []) if isinstance(permissions, dict) else None
+    if not isinstance(allow, list):
+        return merged
+    gone = set(retired) - set(rules)
+    kept = [entry for entry in allow if not (isinstance(entry, str) and entry in gone)]
+    missing = [rule for rule in dict.fromkeys(rules) if rule not in kept]
+    if missing or len(kept) != len(allow) or "permissions" not in merged:
+        merged["permissions"] = {**permissions, "allow": [*kept, *missing]}
+    return merged
+
+
+def allowing(account: ClaudeAccount, rules: Sequence[str]) -> list[str]:
+    """The entries of ``account``'s own ``allow`` that are one of ``rules``, string for
+    string; nothing when its settings.json is missing or does not read."""
+    try:
+        settings = read_settings(settings_path(account), "its own settings.json")
+    except (SharingError, OSError):
+        return []
+    permissions = settings.get("permissions")
+    allow = permissions.get("allow") if isinstance(permissions, dict) else None
+    if not isinstance(allow, list):
+        return []
+    return [entry for entry in allow if isinstance(entry, str) and entry in rules]
+
+
+def allow_rules(
+    account: ClaudeAccount, rules: Sequence[str], *, retired: Sequence[str] = ()
+) -> bool:
+    """Make sure ``account``'s own settings.json allows ``rules``, and no longer ``retired``
+    (:func:`with_allowed`), and say whether it was written: nothing is when it is so already.
+    A slot with no settings.json of its own is left alone. :class:`SharingError` when its file
+    is a link (what it points to is not the slot's to write) or does not read as a JSON
+    object."""
+    target = settings_path(account)
+    if target.is_symlink():
+        raise SharingError("its settings.json is a link, not a file of its own")
+    if not target.is_file():
+        return False
+    own = read_settings(target, "its own settings.json")
+    allowed = with_allowed(own, rules, retired=retired)
+    if allowed == own:
+        return False
+    atomic.write_replacing(target, json.dumps(allowed, indent=2) + "\n")
+    return True
+
+
+_BASH_RULE = re.compile(r"\s*Bash\s*(?:\((.*)\))?\s*", re.DOTALL)
+_PREFIX_RULE = re.compile(r"Bash\((.+):\*\)")
+
+
+def _bash_command(rule: str) -> tuple[str, bool] | None:
+    """A Bash rule's command, spaces made single, and whether it is open (it matches what
+    follows the command too): ``("", True)`` for every command (``Bash``, ``Bash(*)``).
+    ``None`` for another tool's rule, and for a pattern that opens with ``*``
+    (``Bash(* --force)``), which matches by what a command ends with, not by the command."""
+    found = _BASH_RULE.fullmatch(rule)
+    if found is None:
+        return None
+    body = (found.group(1) or "").strip()
+    if body in ("", "*", ":*"):
+        return "", True
+    opened = body.endswith(":*") or "*" in body
+    head = body[:-2] if body.endswith(":*") else body.split("*", 1)[0]
+    head = " ".join(head.split())
+    if opened and not head:
+        return None
+    return head, opened
+
+
+def _commands(allowed: Sequence[str]) -> list[str]:
+    """The commands of ``allowed``'s ``Bash(<command>:*)`` rules, spaces made single."""
+    return [
+        " ".join(found.group(1).split())
+        for rule in allowed
+        if (found := _PREFIX_RULE.fullmatch(rule)) is not None
+    ]
+
+
+def catches(rule: str, allowed: Sequence[str]) -> bool:
+    """Whether ``rule`` would catch a command one of ``allowed`` (``Bash(<command>:*)``
+    rules: rlx's board commands) lets through: Bash with no command (``Bash``, ``Bash(*)``),
+    one of their commands or one within it (``Bash(aisquare board)``, ``Bash(aisquare task
+    done:*)``), or an open command that starts one of theirs (``Bash(aisquare:*)``, ``Bash(rlx
+    *)``). A pattern that opens with ``*`` and another tool's rule are not counted."""
+    shape = _bash_command(rule)
+    if shape is None:
+        return False
+    head, opened = shape
+    return any(
+        head == theirs or head.startswith(theirs + " ") or (opened and theirs.startswith(head))
+        for theirs in _commands(allowed)
+    )
+
+
+def widens(rule: str, allowed: Sequence[str]) -> bool:
+    """Whether ``rule`` covers more than one group of ``allowed`` does (``<program> <group>``,
+    the first two words of their commands: ``aisquare task`` of ``aisquare task claim``):
+    every command of a group it lets through and others besides (``Bash``, ``Bash(*)``,
+    ``Bash(aisquare:*)``, ``Bash(rlx *)``). A rule on one group, one board command or part of
+    one (``Bash(aisquare task:*)``, ``Bash(aisquare board)``, ``Bash(aisquare task done:*)``)
+    does not: the owner asked about those commands, not about everything."""
+    shape = _bash_command(rule)
+    if shape is None:
+        return False
+    head, opened = shape
+    groups = {" ".join(theirs.split()[:2]) for theirs in _commands(allowed)}
+    return opened and any(group.startswith(head) and len(head) < len(group) for group in groups)
+
+
+def overlaps(ask: str, allow: str) -> bool:
+    """Whether a command ``allow`` lets through may be one the open Bash rule ``ask`` asks
+    about: at the plain claude the ask wins for it. On the safe side: a command head that is a
+    string prefix counts (``Bash(rlx *)`` over ``Bash(rlx fleet ls:*)``), and so does a Bash
+    allow whose command cannot be read (one that opens with ``*``). Another tool's allow never
+    does."""
+    shape = _bash_command(ask)
+    if shape is None or _BASH_RULE.fullmatch(allow) is None:
+        return False
+    allowing = _bash_command(allow)
+    if allowing is None:
+        return True
+    head, _ = shape
+    theirs, opened = allowing
+    return not head or theirs.startswith(head) or (opened and head.startswith(theirs))
+
+
+def denying(account: ClaudeAccount, rules: Sequence[str]) -> list[str]:
+    """The entries of ``account``'s own ``deny`` that :func:`catches` a command one of
+    ``rules`` allows: what Claude Code refuses there whatever the allow says. Nothing when its
+    settings.json is missing or does not read."""
+    try:
+        settings = read_settings(settings_path(account), "its own settings.json")
+    except (SharingError, OSError):
+        return []
+    permissions = settings.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    if not isinstance(deny, list):
+        return []
+    return [entry for entry in deny if isinstance(entry, str) and catches(entry, rules)]
+
+
+def merged_permissions(
+    own: Mapping[str, Any],
+    shared: Mapping[str, Any],
+    added_before: Mapping[str, Sequence[str]],
+    *,
+    clear_of: Sequence[str] = (),
+    withheld: Sequence[str] = (),
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """``own`` (a slot's parsed settings) with ``shared``'s (the plain claude's)
+    :data:`PERMISSION_LISTS` merged in, and what this merge added, per list.
+
+    The slot's own entries are what its lists hold less what the last merge added
+    (``added_before``); they are kept first, as they are. Each of the plain claude's entries
+    follows unless the slot already holds it, and a rule the slot itself puts in any of
+    ``allow``, ``ask`` or ``deny`` is never added to another of them: the slot's own decision
+    wins over the plain claude's. An entry the last merge added that the plain claude's no
+    longer has is dropped. A ``permissions`` that is not an object, or a list in it that is
+    not a list, is left as the slot has it. Every other key of ``own``, inside
+    ``permissions`` and out, is kept as it is.
+
+    That holds for a rule as written, string for string. Claude Code ranks deny over ask over
+    allow whatever file a rule comes from, so a broader rule of the plain claude's still beats
+    the slot's own narrower allow. ``clear_of`` are rlx's own allow rules in the slot (a Kimi
+    slot's ``claude_provider.board_rules()``), which are rlx's, not the owner's decision:
+
+    - they never count as decided against a plain ``deny`` or ``ask``: one string-equal to
+      them (``Bash(aisquare task claim:*)``) is merged like any other;
+    - a plain ``deny`` is always merged, whatever it catches: what the owner denied stays
+      denied (Claude Code refuses it over the allow), and a launch says which board commands
+      it stops (``account_provider``);
+    - a plain ``ask`` on one group of board commands, one board command or part of one
+      (``Bash(aisquare task:*)``, ``Bash(aisquare task done:*)``) is merged: the owner asked to
+      be asked about it;
+    - a plain ``ask`` broader than one of them (:func:`widens`: ``Bash``, ``Bash(*)``,
+      ``Bash(aisquare:*)``, ``Bash(rlx *)``) is not merged: it was written for a person at
+      the plain claude, and would stop every board command an unattended agent runs. Nor is
+      a plain ``allow`` it was overriding there (:func:`overlaps`, rlx's own rules aside): a
+      command like ``rlx fleet ls`` then has no rule on the slot and asks, as it does at the
+      plain claude, rather than running on an allow the ask had held back.
+
+    ``withheld`` are allow rules no merge gives the slot, the plain claude's or not (a Kimi
+    slot's ``claude_provider.retired_board_rules``: ``Bash(aisquare team:*)`` runs any program
+    there, with no reviewer to ask)."""
+    mine = own.get("permissions", {})
+    if not isinstance(mine, dict):
+        return dict(own), {name: list(entries) for name, entries in added_before.items()}
+    theirs = shared.get("permissions")
+    theirs = theirs if isinstance(theirs, dict) else {}
+    kept: dict[str, list[Any]] = {}
+    for name in PERMISSION_LISTS:
+        current = _entries(mine, name)
+        if current is None:
+            continue
+        before = set(added_before.get(name, ()))
+        kept[name] = [e for e in current if not (isinstance(e, str) and e in before)]
+    rlx_own = set(clear_of)
+    decided = {e for name in _RULE_LISTS for e in kept.get(name, ()) if isinstance(e, str)}
+    # What the owner decided in the slot: rlx's own allow rules are not that, so a plain deny
+    # or ask equal to one is merged (Claude Code then refuses it, or asks, over the allow).
+    by_owner = {
+        e
+        for name in _RULE_LISTS
+        for e in kept.get(name, ())
+        if isinstance(e, str) and not (name == "allow" and e in rlx_own)
+    }
+    asked = [e for e in _entries(theirs, "ask") or [] if isinstance(e, str)]
+    too_broad = [e for e in asked if widens(e, clear_of)] if clear_of else []
+    lists: dict[str, list[Any]] = {}
+    added: dict[str, list[str]] = {}
+    for name, entries in kept.items():
+        if name in ("ask", "deny"):
+            taken = by_owner
+        elif name == "allow":
+            taken = decided
+        else:
+            taken = {e for e in entries if isinstance(e, str)}
+        offered = [e for e in _entries(theirs, name) or [] if isinstance(e, str)]
+        if name == "allow" and withheld:
+            offered = [e for e in offered if e not in withheld]
+        if name == "ask":
+            offered = [e for e in offered if e not in too_broad]
+        elif name == "allow" and too_broad:
+            offered = [
+                e for e in offered if e in rlx_own or not any(overlaps(ask, e) for ask in too_broad)
+            ]
+        new = [e for e in dict.fromkeys(offered) if e not in taken]
+        if new:
+            added[name] = new
+        if entries or new or name in mine:
+            lists[name] = [*entries, *new]
+    merged = dict(own)
+    if lists or "permissions" in own:
+        merged["permissions"] = {**mine, **lists}
+    return merged, added
+
+
+def _added_before(record: Path) -> dict[str, list[str]]:
+    """What the last merge into a slot added (:data:`MERGED_RECORD`); nothing when it has
+    none, or none that reads."""
+    try:
+        loaded: Any = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    added = loaded.get("added") if isinstance(loaded, dict) else None
+    if not isinstance(added, dict):
+        return {}
+    return {
+        name: [entry for entry in entries if isinstance(entry, str)]
+        for name, entries in added.items()
+        if name in PERMISSION_LISTS and isinstance(entries, list)
+    }
+
+
+def merge_permissions(
+    account: ClaudeAccount,
+    source: Path,
+    *,
+    own_rules: Sequence[str] = (),
+    retired: Sequence[str] = (),
+) -> bool:
+    """Merge the permissions of ``source`` (the plain claude's settings.json) into
+    ``account``'s own settings.json (:func:`merged_permissions`), and record what was added
+    (:data:`MERGED_RECORD`); whether the file changed. Nothing else in it is touched, and
+    nothing of ``source`` but its permission lists is read into it.
+
+    ``own_rules`` are rules the slot allows itself (a Kimi slot's
+    ``claude_provider.board_rules()``): made sure of in its own allow first, so they are never
+    taken for the plain claude's, and kept clear of a plain ask broader than they are and of
+    the plain allows that ask overrode (``clear_of``). A plain deny, or a narrower ask, is
+    merged whatever it catches, one equal to a rule of theirs too. ``retired`` (rules the slot
+    allowed itself once and no longer does) are taken out of its allow, and never merged in
+    (``withheld``).
+
+    :class:`SharingError` when ``source`` cannot be read or holds no JSON object, when the
+    account's own cannot, and when the account's is a link (whatever it points to is not the
+    slot's to write)."""
+    shared = read_settings(source, "the plain claude's settings.json")
+    target = settings_path(account)
+    if target.is_symlink():
+        raise SharingError("its settings.json is a link, not a file of its own")
+    own = read_settings(target, "its own settings.json") if target.exists() else {}
+    record = account.config_dir / MERGED_RECORD
+    before = _added_before(record)
+    mine = with_allowed(own, own_rules, retired=retired) if own_rules or retired else own
+    merged, added = merged_permissions(mine, shared, before, clear_of=own_rules, withheld=retired)
+    if merged == own and added == before:
+        return False
+    if merged != own:
+        atomic.write_replacing(target, json.dumps(merged, indent=2) + "\n")
+    atomic.write_replacing(record, json.dumps({"added": added}, indent=2) + "\n")
+    return merged != own
+
+
+def merged_into(account: ClaudeAccount) -> bool:
+    """Whether the plain claude's permissions were ever merged into ``account``'s settings."""
+    return (account.config_dir / MERGED_RECORD).is_file()
 
 
 # --- skills, agents, commands, CLAUDE.md, plugins: one copy, linked (P2-W7, #198) ---------

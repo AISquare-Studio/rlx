@@ -150,17 +150,16 @@ def test_both_surfaces_render_the_same_string() -> None:
         week_percent=35,
         week_resets_at=NOW + timedelta(days=6, hours=12),
     )
-    session, week = accounts_cli._usage_cells(usage, now=NOW)
+    session, week, month = accounts_cli._usage_cells(usage, now=NOW)
     assert session == "68% · resets in 3h 10m (17:10)"
     assert week == "35% · resets in 6d 12h (Tue 02:00)"
+    assert month == "—"  # a Claude plan has no month
     from tests.test_ui_accounts import _status
 
     cells = accounts_view.account_cells(_status(2, "two@example.com"), usage, now=NOW)
-    assert cells["session"].plain == "▮▮▮▯▯ 68%"  # 68 % rounds to three cells
-    assert cells["week"].plain == "▮▮▯▯▯ 35%"
-    # The row's resets cells have room for the distance; the whole reset is their tooltip.
-    assert cells["session-resets"].plain == "in 3h 10m"
-    assert cells["week-resets"].plain == "in 6d 12h"
+    # Each reset under its bar (#106), the distance alone; the whole reset is the tooltip.
+    assert cells["session"].plain == "▮▮▮▯▯ 68%\n↻ 3h 10m"  # 68 % rounds to three cells
+    assert cells["week"].plain == "▮▮▯▯▯ 35%\n↻ 6d 12h"
     assert accounts_view.reset_tooltip(usage, "session", now=NOW) == "in 3h 10m (17:10)"
     assert accounts_view.reset_tooltip(usage, "week", now=NOW) == "in 6d 12h (Tue 02:00)"
 

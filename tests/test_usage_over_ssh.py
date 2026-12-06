@@ -216,7 +216,8 @@ def test_the_accounts_page_marks_the_macs_reading_and_says_whose_it_is_on_hover(
 
     assert status.token_state == "unreadable"  # the row still knows its Keychain is locked
     assert service.usage_problem(status, reading) is None, "a figure, not the '!'"
-    session = account_cells(status, reading, now=NOW)["session"].plain
+    # The bar's line: its reset is the line under it (#106).
+    session = account_cells(status, reading, now=NOW)["session"].plain.split("\n")[0]
     assert session == "▮▮▯▯▯ 40% · Mac"
     assert via_tooltip(reading, now=NOW) == f"{VIA} · 2m ago — {LOCKED_SSH}"
     assert kept_tooltip(reading, now=NOW) is None
@@ -241,7 +242,7 @@ def test_accounts_usage_over_ssh_prints_the_macs_figures_with_their_age(
     _mac_reads(asqs, [two, three], NOW - timedelta(minutes=2), s2=40.0, s3=70.0)
 
     asqs.over_ssh()
-    monkeypatch.setattr(service, "_http_get", NoFetch())
+    monkeypatch.setattr(service, "http_get", NoFetch())
     result = runner.invoke(app, ["accounts", "usage", "2"])
     assert result.exit_code == 0, result.output
     assert "40%" in result.output
@@ -499,7 +500,7 @@ def _logged_out_on_the_mac(
     _installed(monkeypatch)
     two, three = _slots(asqs)
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-2": _payload(90.0), "tok-3": _payload(10.0)})
+        service, "http_get", _Usage({"tok-2": _payload(90.0), "tok-3": _payload(10.0)})
     )
     assert runner.invoke(app, ["accounts", "usage"]).exit_code == 0
     del asqs.items[core.keychain_service(three)]
@@ -508,7 +509,7 @@ def _logged_out_on_the_mac(
     assert mac.exit_code == 0, mac.output
     assert {row["account"]["slot"]: row["signed_in"] for row in json.loads(mac.stdout)}[3] is False
     asqs.over_ssh()
-    monkeypatch.setattr(service, "_http_get", NoFetch())
+    monkeypatch.setattr(service, "http_get", NoFetch())
     return two, three
 
 

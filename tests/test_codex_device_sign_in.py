@@ -52,6 +52,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
     _overview,
     _script_claude_sign_in,
     _status,
+    add_account_of,
     drive,
     fleet_app,
     no_real_tmux,
@@ -575,7 +576,8 @@ def test_asq_add_codex_runs_login_device_auth_and_says_what_to_do_with_the_code(
     runner: CliRunner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """*+ Add* in the Codex section opens ``accounts run <slot> login --device-auth``, and
+    """Codex in *+ Add account*'s ▾ (#106: *+ Add* in the Codex section before) opens
+    ``accounts run <slot> login --device-auth``, and
     its pane says to open the URL Codex prints on any device and enter the code. Run as the
     pane would, the command reaches codex as ``login --device-auth``."""
     monkeypatch.setattr(TmuxServer, "pane_facts", lambda self, pane: _Alive())
@@ -583,10 +585,8 @@ def test_asq_add_codex_runs_login_device_auth_and_says_what_to_do_with_the_code(
     monkeypatch.setattr(service, "abandon_sign_in", lambda account: False)
 
     async def go(pilot: Pilot[None]) -> tuple[ClaudeAccount, str]:
-        app_ = fleet_app(pilot)
         view = await open_accounts(pilot)
-        await pilot.click("#codex-add")
-        await settle(app_)
+        await add_account_of(pilot, CODEX)
         assert view.login is not None and view.login.fresh
         return view.login.account, shown(view.query_one("#login-header", Static))
 

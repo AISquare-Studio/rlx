@@ -1023,8 +1023,10 @@ class TidySettings(BaseModel):
 
     ``limit_gb``: how much rlx's folders may take on disk (OA6, ``services.tidy.limit_bytes``).
     ``"auto"`` is the lower of a tenth of the free space and 25 GB; a number is that many GB;
-    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it; nothing
-    is freed by it yet (OA6's next step).
+    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it. Over it,
+    the watcher's tidy pass frees what ``rlx tidy`` frees by itself, largest first, down to 80%
+    of it, and tells the project's manager what its agents' work still holds; it frees none of
+    that work itself. On native Windows it only says the size.
     """
 
     idle_build_hours: float = Field(default=24, ge=0)
