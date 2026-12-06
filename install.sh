@@ -2965,9 +2965,9 @@ init_home() {
             warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
         fi
     fi
-    # rlx in the installed apps, with its icon (AE1): the menu entry or ~/Applications/rlx.app
-    # that opens rlx in the person's terminal. The default home's, unless the person removed it;
-    # a home a variable names gets none. Said, never fatal.
+    # rlx in the installed apps, with its icon (AE1): the menu entry or
+    # ~/Applications/rlx Terminal.app that opens rlx in the person's terminal. The default
+    # home's, unless the person removed it; a home a variable names gets none. Said, never fatal.
     if has_the_app_entry; then
         debug "run: aisquare app-entry install --if-wanted"
         if entry_said=$(aisquare app-entry install --if-wanted 2>&1); then

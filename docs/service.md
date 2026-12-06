@@ -388,9 +388,14 @@ before it (0.10.2.1 or older) takes it away, since that release cannot open from
 be left, choosing it says that rlx did not open and to start it from your terminal. rlx keeps
 its record of the entries it wrote, and of one you removed, beside them in
 `.rlx-app-entries.json`: a plain `rlx uninstall` keeps it, as it keeps your settings, so an entry
-you removed stays removed after you install rlx again, and `rlx uninstall --purge` deletes it. rlx writes and removes only files that carry its own
-mark, and the Doctor's **app entry** row says whether it is in place. Native Windows has none
-yet.
+you removed stays removed after you install rlx again, and `rlx uninstall --purge` deletes it.
+On a Mac with no `~/Applications`, rlx makes it for the entry, and the uninstall that takes the
+last entry takes that folder too while it is empty; one you made, or put anything in, stays.
+Should a file of the entry be one rlx cannot delete (a folder it may not write), `rlx uninstall`
+says which and why and goes on with the rest, and `rlx app-entry remove` says it and exits 1:
+delete it yourself, or run either again once you can change that folder. rlx writes and removes
+only files that carry its own mark, and the Doctor's **app entry** row says whether it is in
+place. Native Windows has none yet.
 
 ## Where it runs
 

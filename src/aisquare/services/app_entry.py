@@ -6,7 +6,8 @@ rlx in the person's own terminal, as the tray's *Open rlx* does.
   KDE's and GNOME's menus draw (:data:`SIZES`). Then the desktop's menu caches are refreshed
   where a tool for it exists (``update-desktop-database``, ``kbuildsycoca6``/``kbuildsycoca5``);
   none there is no failure.
-- **macOS:** ``~/Applications/rlx.app``, a minimal bundle whose program opens rlx and exits,
+- **macOS:** ``~/Applications/rlx Terminal.app`` (:data:`MAC_NAME`), a minimal bundle whose
+  program opens rlx and exits,
   registered with Launch Services (``lsregister -f``) so Spotlight and Launchpad find it at once.
   Written here, so it carries no quarantine. Never ``/Applications``.
 - Native Windows and WSL: nothing (``install.ps1`` is out of scope for 0.10.3).
@@ -34,7 +35,10 @@ menu editor wrote into it is kept (:data:`KEPT_KEYS`). rlx keeps its record besi
 **Only ours.** Every file carries a marker (:func:`is_ours`): the ``.desktop`` file's
 :data:`DESKTOP_MARKER` key, the SVG's :data:`SVG_MARKER` comment, the PNGs' ``tEXt`` chunk
 (:data:`PNG_MARKER`), the bundle's ``Info.plist`` key :data:`BUNDLE_MARKER`. Removing takes away
-the marked files alone, and a bundle's folders only once they are empty.
+the marked files alone, and a bundle's folders only once they are empty. A file that cannot be
+taken (a folder rlx may not write) is said, never raised (:attr:`Report.not_removed`): the rest
+goes on, and the next run takes it (RR1's MINOR 1). ``~/Applications``, which a new Mac does not
+have, goes with the last entry when rlx made it and it is empty (:data:`FOLDER_KEY`).
 
 The icons are package data (``aisquare/assets/app_entry/``), rendered from ``core.glyph``'s own
 paths by ``scripts/render_app_icons.py`` and held to a fresh render by
@@ -69,6 +73,13 @@ menus and Finder skip a dotfile): each entry's main file (its ``.desktop`` file,
 back or an uninstall run from any home forgets every entry it takes (:func:`forget`); and kept
 by the path written, so a later release that names its files anew never reads a renamed entry
 as removed."""
+FOLDER_KEY = "."
+"""The :data:`LEDGER`'s record of its own folder: ``created`` when rlx made ``~/Applications``
+for the bundle (a new Mac has none). The last entry's record forgotten, or the ledger deleted by
+``--purge``, takes the folder too while it is empty (:func:`_take_made_folder`); one the person
+made, or put anything in, stays (RR1's NIT 3)."""
+CREATED = "created"
+"""The :data:`FOLDER_KEY` record's one value."""
 HIDDEN_BY_PERSON = "hidden from your menu by you"
 """What the status and the Doctor's row add when a menu editor hid rlx's own entry."""
 KEPT_KEYS = ("NoDisplay", "Hidden")
@@ -133,6 +144,9 @@ class Report:
     notes: tuple[str, ...] = ()
     where: Path | None = None
     """The entry as a person finds it: the ``.desktop`` file, or the bundle."""
+    not_removed: tuple[tuple[Path, str], ...] = ()
+    """Each of rlx's files that could not be taken away, with the OS's reason (a folder rlx may
+    not write): said by every caller, never raised (RR1's MINOR 1)."""
 
 
 @dataclass(frozen=True)
@@ -477,6 +491,7 @@ def write_entry(platform: str | None = None, environ: Mapping[str, str] | None =
         for path in files:
             if path.exists() and not is_ours(path):
                 raise AppEntryError(f"{paths.shown(path)} is there and is not rlx's: left as it is")
+    made = where == "darwin" and not os.path.lexists(applications_dir())
     try:
         for path, (data, mode) in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -485,16 +500,18 @@ def write_entry(platform: str | None = None, environ: Mapping[str, str] | None =
     except OSError as exc:
         what = paths.shown(Path(exc.filename)) if exc.filename else "a file of it"
         raise AppEntryError(f"{what} could not be written ({exc.strerror or exc})") from exc
-    _mark(where, environ, written=True)
+    _mark(where, environ, written=True, made_folder=made)
     notes = _let_the_desktop_know(where, environ, removed=False)
+    left: tuple[tuple[Path, str], ...] = ()
     if where == "darwin":
         earlier = earlier_bundle()
         if earlier != bundle() and is_ours(earlier / "Contents" / "Info.plist"):
             taken = remove_files(list(bundle_files(earlier)), where, environ)
             forget(taken.files, where, environ)
             notes += taken.notes
+            left = taken.not_removed
     shown = desktop_file(environ) if where == "linux" else bundle()
-    return Report(tuple(files), tuple(notes), shown)
+    return Report(tuple(files), tuple(notes), shown, left)
 
 
 def ours_in_place(
@@ -566,37 +583,78 @@ def remove_files(
     by its ``Info.plist``'s, which goes last. A bundle's folders go only once empty."""
     where = platform_of(platform, environ)
     gone: list[Path] = []
+    left: list[tuple[Path, str]] = []
     apps: list[Path] = []
+    taken: list[Path] = []
     if where == "darwin":
         for path in files:
-            app = path.parents[2] if path.parent.name in ("MacOS", "Resources") else path.parents[1]
+            app = _bundle_of(path)
             if app not in apps and is_ours(app / "Contents" / "Info.plist"):
                 apps.append(app)
         for app in apps:
             owned = bundle_files(app)
             for path in sorted(owned, key=lambda p: p.name == "Info.plist"):
-                if path in files and path.is_file() and not path.is_symlink():
-                    path.unlink()
-                    gone.append(path)
-            contents = app / "Contents"
-            for folder in (contents / "MacOS", contents / "Resources", contents, app):
-                if not folder.is_dir() or folder.is_symlink():
-                    continue
                 try:
-                    folder.rmdir()  # only an empty one: anything else in it is not ours
-                except OSError:
+                    if path in files and path.is_file() and not path.is_symlink():
+                        path.unlink()
+                        gone.append(path)
+                except OSError as exc:
+                    # The rest of this bundle stays, its Info.plist with it: still rlx's, so the
+                    # next run finds it and takes it (RR1's MINOR 1).
+                    left.append((path, _reason(exc)))
                     break
+            else:
+                taken.append(app)
+                contents = app / "Contents"
+                for folder in (contents / "MacOS", contents / "Resources", contents, app):
+                    try:
+                        if folder.is_dir() and not folder.is_symlink():
+                            folder.rmdir()  # only an empty one: anything else in it is not ours
+                    except OSError:
+                        break
     elif where == "linux":
         for path in files:
-            if is_ours(path):
-                path.unlink()
-                gone.append(path)
+            try:
+                if is_ours(path):
+                    path.unlink()
+                    gone.append(path)
+            except OSError as exc:  # each file is rlx's by its own marker: the others still go
+                left.append((path, _reason(exc)))
     notes: list[str] = []
     if gone and where == "linux":
         notes = _let_the_desktop_know(where, environ, removed=True)
-    for app in apps:
+    for app in taken:  # a bundle that stays is still there to open: Launch Services keeps it
         notes += _let_the_desktop_know(where, environ, removed=True, app=app)
-    return Report(tuple(gone), tuple(notes))
+    return Report(tuple(gone), tuple(notes), not_removed=tuple(left))
+
+
+def _bundle_of(path: Path) -> Path:
+    """The bundle one of its files (:func:`bundle_files`) is in."""
+    return path.parents[2] if path.parent.name in ("MacOS", "Resources") else path.parents[1]
+
+
+def _reason(exc: OSError) -> str:
+    return exc.strerror or str(exc) or type(exc).__name__
+
+
+def not_removed_words(report: Report) -> str | None:
+    """What :attr:`Report.not_removed` holds, in words: each file and why it could not be
+    deleted; ``None`` when every file went."""
+    if not report.not_removed:
+        return None
+    return "; ".join(
+        f"{paths.shown(path)} could not be deleted ({why})" for path, why in report.not_removed
+    )
+
+
+def entries_left(report: Report) -> str:
+    """The entries :attr:`Report.not_removed`'s files belong to, as a person deletes them: the
+    bundle (``~/Applications/rlx Terminal.app``), or the ``.desktop`` file or icon itself."""
+    entries = (
+        _bundle_of(path) if path.parent.name in ("MacOS", "Resources", "Contents") else path
+        for path, _ in report.not_removed
+    )
+    return ", ".join(paths.shown(entry) for entry in dict.fromkeys(entries))
 
 
 def entry_status(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Status:
@@ -752,7 +810,8 @@ def record_held(
     taken = _mains(taking)
     record = _ledger(where, environ)
     if every_home:
-        return ledger if not record or any(key not in taken for key in record) else None
+        entries = [key for key in record if key != FOLDER_KEY]  # the folder's mark goes with them
+        return ledger if not record or any(key not in taken for key in entries) else None
     mine = str(_main_file(where, environ))
     return ledger if mine in record and mine not in taken else None
 
@@ -769,8 +828,11 @@ def drop_record(
     try:
         if every_home:
             ledger = ledger_file(where, environ)
+            made = _ledger(where, environ).get(FOLDER_KEY) == CREATED
             if ledger.is_file() and not ledger.is_symlink():
                 ledger.unlink()
+                if made:
+                    _take_made_folder(ledger.parent)
         else:
             record = _ledger(where, environ)
             if record.pop(str(_main_file(where, environ)), None) is not None:
@@ -802,27 +864,51 @@ def _ledger(where: Platform, environ: Mapping[str, str] | None) -> dict[str, str
         return {}
     if not isinstance(found, dict):
         return {}
-    return {str(k): str(v) for k, v in found.items() if v in ("written", "removed")}
+    return {
+        str(k): str(v)
+        for k, v in found.items()
+        if v in ("written", "removed") or (k == FOLDER_KEY and v == CREATED)
+    }
 
 
 def _write_ledger(
     where: Platform, environ: Mapping[str, str] | None, record: dict[str, str]
 ) -> None:
     target = ledger_file(where, environ)
-    if not record:
+    if not any(key != FOLDER_KEY for key in record):  # no entry's record left
         if target.is_file() and not target.is_symlink():
             target.unlink()
+            if record.get(FOLDER_KEY) == CREATED:
+                _take_made_folder(target.parent)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic.write_replacing(target, json.dumps(record, indent=1, sort_keys=True) + "\n")
 
 
-def _mark(where: Platform, environ: Mapping[str, str] | None, *, written: bool) -> None:
-    """Record this home's entry as rlx wrote it, or as the person removed it."""
+def _mark(
+    where: Platform,
+    environ: Mapping[str, str] | None,
+    *,
+    written: bool,
+    made_folder: bool = False,
+) -> None:
+    """Record this home's entry as rlx wrote it, or as the person removed it; and that rlx made
+    the folder it is in (``made_folder``, :data:`FOLDER_KEY`)."""
     with contextlib.suppress(OSError):  # best effort: the entry is as it is either way
         record = _ledger(where, environ)
         record[str(_main_file(where, environ))] = "written" if written else "removed"
+        if made_folder:
+            record[FOLDER_KEY] = CREATED
         _write_ledger(where, environ, record)
+
+
+def _take_made_folder(folder: Path) -> None:
+    """The folder rlx made for its entries (``~/Applications``), once nothing is left in it:
+    ``rmdir`` takes only an empty one, so anything the person put there keeps it, Finder's
+    ``.DS_Store`` too. Best effort, never said: it is empty either way."""
+    with contextlib.suppress(OSError):
+        if not folder.is_symlink():
+            folder.rmdir()
 
 
 def _hidden_by_person(entry: Path) -> dict[str, str]:
@@ -857,9 +943,9 @@ def write_if_wanted(
     except (AppEntryError, OSError) as exc:  # never fails init, the installer or an update
         return f"rlx's app entry was not written: {exc}"
     shown = desktop_file(environ) if where == "linux" else bundle()
-    return f"rlx's app entry is in place ({paths.shown(shown)})" + "".join(
-        f"; {n}" for n in report.notes
-    )
+    left = not_removed_words(report)  # an earlier bundle that stays: said, never a failure
+    notes = (*report.notes, *(() if left is None else (f"an earlier entry stays: {left}",)))
+    return f"rlx's app entry is in place ({paths.shown(shown)})" + "".join(f"; {n}" for n in notes)
 
 
 # --- the desktop ----------------------------------------------------------------------------------
