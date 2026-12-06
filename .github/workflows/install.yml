@@ -697,6 +697,16 @@ jobs:
             org.freedesktop.DBus NameHasOwner s org.kde.StatusNotifierWatcher)
           echo "busctl, with the watcher: $said"
           test "$said" = "b true"
+          # The Doctor reads the service's status file, written every 5 s: once it says the tray
+          # runs, the Doctor's service row says the icon shows.
+          for _ in $(seq 1 20); do
+            state=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("state") or "")')
+            [ "$state" = ok ] && break
+            sleep 1
+          done
+          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
+          echo "the Doctor: $row"
+          case "$row" in *"; its tray icon shows"*) ;; *) echo "::error::the Doctor does not say the icon shows"; exit 1 ;; esac
           tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_CURRENT_DESKTOP)=' | sort
           tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DISPLAY=:99'
           tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'XDG_CURRENT_DESKTOP=KDE'
@@ -739,6 +749,9 @@ jobs:
           grep -q 'no tray host on the session bus yet' "$HOME/.rlx/logs/service.log" \
             || { echo "::error::the tray did not give up and wait"; tail -n 30 "$HOME/.rlx/logs/service.log"; exit 1; }
           rlx service status
+          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
+          echo "the Doctor, with no panel: $row"
+          case "$row" in *"; no tray icon: this session has no place for a tray icon"*) ;; *) echo "::error::the Doctor does not say why there is no icon"; exit 1 ;; esac
           late=$(date +%s)
           python tests/install/sni_watcher.py "$log" &
           for _ in $(seq 1 180); do grep -q '^registered ' "$log" 2>/dev/null && break; sleep 0.5; done
@@ -747,7 +760,14 @@ jobs:
           took=$(( $(date +%s) - late ))
           echo "registered ${took} s after the late panel ($(( late - started )) s after the service)"
           test "$took" -le 60
-          rlx doctor 2>&1 | grep -E '(^| )service' || true
+          for _ in $(seq 1 20); do
+            state=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("state") or "")')
+            [ "$state" = ok ] && break
+            sleep 1
+          done
+          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
+          echo "the Doctor, with the panel: $row"
+          case "$row" in *"; its tray icon shows"*) ;; *) echo "::error::the Doctor does not say the icon shows"; exit 1 ;; esac
 
       - name: What the service, systemd and the installer said
         if: always()
