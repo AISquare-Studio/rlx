@@ -281,6 +281,8 @@ grep -q '^Icon=rlx$' "$entry" || fail "the app entry names no rlx icon"
 program=$(sed -n 's/^TryExec=//p' "$entry")
 "$program" app-entry open --help >/dev/null 2>&1 ||
     fail "the app entry's program $program cannot run app-entry open"
+grep '^Exec=' "$entry" | grep -qF "$program app-entry open" ||
+    fail "the app entry's Exec does not run $program app-entry open: $(grep '^Exec=' "$entry")"
 icons="$apps/icons/hicolor"
 [ -s "$icons/scalable/apps/rlx.svg" ] || fail "the app entry's icon $icons/scalable/apps/rlx.svg is missing"
 for size in 16 22 24 32 48 64 128 256; do

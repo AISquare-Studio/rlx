@@ -424,7 +424,9 @@ jobs:
           exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
           test -x "$app/MacOS/$exe"
           sh -n "$app/MacOS/$exe"
-          grep -q 'app-entry open' "$app/MacOS/$exe"
+          # The rlx the program runs (its last line: `<rlx> app-entry open || <alert>`) has the verb.
+          prog=$(tail -n 1 "$app/MacOS/$exe" | sed 's/ app-entry open ||.*//')
+          "$prog" app-entry open --help >/dev/null
           test -s "$app/Resources/rlx.icns"
           sips -g pixelWidth "$app/Resources/rlx.icns"
           test ! -e "$HOME/Applications/rlx.app"

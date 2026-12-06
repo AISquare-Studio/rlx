@@ -48,6 +48,11 @@ def app_entry_install(
 
     if if_wanted:
         said = app_entry.write_if_wanted()
+        if said is None:
+            # The installer's one line about it, also when init wrote it a moment before.
+            found = app_entry.entry_status()
+            if found.state == "in place" and found.where is not None:
+                said = f"rlx is in your installed apps: {paths.shown(found.where)}"
         _say_app_entry([said] if said else [], {"said": said})
         return
     try:

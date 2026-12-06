@@ -1188,15 +1188,15 @@ def lacks_the_app_entry(release: str) -> bool:
     return install_route.is_newer(FIRST_APP_ENTRY, release) is True
 
 
-def _no_app_entry_for(release: str) -> str | None:
+def _no_app_entry_for(app_entry: ModuleType, release: str) -> str | None:
     """A move back to a release before the app entry takes every home's away, as it does the
     login items (:func:`_no_login_item_for`): clicked, it would run a command that release does
     not have. Said in words when there was one; never fails the upgrade."""
-    from aisquare.services import app_entry
-
+    # ``app_entry`` is passed in, imported before the installer swapped the package: the
+    # release being moved back to has no such module (review of #875, C1 of #8830).
     try:
         gone = app_entry.remove_files(app_entry.ours_everywhere())
-        app_entry.forget_record()
+        app_entry.forget(gone.files)
     except Exception as exc:  # the release is in place either way
         return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
     if not gone.files:
@@ -1681,7 +1681,7 @@ def upgrade(
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
     # Before the installer: nothing is imported after.
-    from aisquare.services import service_host, service_login
+    from aisquare.services import app_entry, service_host, service_login
 
     service_ran = _stop_the_service(plan.command)
     # One that did not run is started after too when it starts at login, as the next login
@@ -1732,7 +1732,9 @@ def upgrade(
         item_said = _put_the_login_items_back(service_login, taken) or item_said
     # And rlx's app entry (AE1), which a release before it cannot open.
     entry_said = (
-        _no_app_entry_for(version) if version is not None and lacks_the_app_entry(version) else None
+        _no_app_entry_for(app_entry, version)
+        if version is not None and lacks_the_app_entry(version)
+        else None
     )
     if problem is not None:
         if version is not None and not lacks_the_service(version):
@@ -3462,7 +3464,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         from aisquare.services import app_entry
 
         app_entry.remove_files(plan.app_entry)
-        app_entry.forget_record()
+        app_entry.forget(plan.app_entry)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.

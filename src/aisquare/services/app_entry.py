@@ -26,9 +26,10 @@ home its variable and where its tmux and accounts are).
 asq's and the Doctor's Update (which run the new install's :func:`write_if_wanted`, so ``Exec``
 names the install now in place). A home a variable names gets none unless asked
 (``rlx app-entry install`` run for it), as with the login item; its files are its own
-(``rlx-<tag>``, :func:`entry_id`). One the person removed (``rlx app-entry remove``) is not
-written back by an update: the choice is kept in ``state.json`` (:data:`STATE_KEY`) until they
-install it again.
+(``rlx-<tag>``, :func:`entry_id`). One the person removed (``rlx app-entry remove``, the Trash,
+a menu editor, ``rm``) is not written back by an update, until they install it again; a hide a
+menu editor wrote into it is kept (:data:`KEPT_KEYS`). rlx keeps its record beside the entries
+(:data:`LEDGER`), so every home reads it.
 
 **Only ours.** Every file carries a marker (:func:`is_ours`): the ``.desktop`` file's
 :data:`DESKTOP_MARKER` key, the SVG's :data:`SVG_MARKER` comment, the PNGs' ``tEXt`` chunk
@@ -42,6 +43,8 @@ paths by ``scripts/render_app_icons.py`` and held to a fresh render by
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import plistlib
 import shlex
@@ -59,9 +62,16 @@ from aisquare.core.version import PRODUCT_NAME, __version__, release_name
 
 OPEN_ARGS = ("app-entry", "open")
 """What the entry runs on this install: :func:`open_from_entry`."""
-STATE_KEY = "app_entry"
-"""``state.json``'s record of the person's choice: ``{"removed": true}`` once they removed the
-entry, so no update writes it back."""
+LEDGER = ".rlx-app-entries.json"
+"""rlx's record of its entries, beside them (``~/.local/share/applications``, ``~/Applications``;
+menus and Finder skip a dotfile): each entry's main file (its ``.desktop`` file, its bundle's
+``Info.plist``) by its path, ``written`` or ``removed``. One record every home reads, so a move
+back or an uninstall run from any home forgets every entry it takes (:func:`forget`); and kept
+by the path written, so a later release that names its files anew never reads a renamed entry
+as removed."""
+KEPT_KEYS = ("NoDisplay", "Hidden")
+"""The ``.desktop`` keys a menu editor writes into rlx's own file to hide it: the person's
+choice, kept when the entry is rewritten."""
 BUNDLE_ID = "studio.aisquare.rlx.terminal"
 """The macOS bundle's identifier (a named home's adds ``.<tag>``): its own, never the rlx app's
 (``studio.aisquare.rlx``, ``/Applications/rlx.app``), so Spotlight lists both apart."""
@@ -322,7 +332,9 @@ def linux_notice(text: str) -> list[str]:
     return ["notify-send", "-a", PRODUCT_NAME, "-i", entry_id(), NOT_OPENED, text]
 
 
-def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
+def desktop_text(
+    argv: Sequence[str], env: Mapping[str, str], kept: Mapping[str, str] | None = None
+) -> str:
     """The ``.desktop`` file: an application in the Development and Utility menus, opening rlx
     by :func:`desktop_exec`, with its icon by name and :data:`DESKTOP_MARKER`."""
     name = entry_id()
@@ -341,6 +353,7 @@ def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
         "Keywords=agents;claude;codex;terminal;tmux;",
         f"{DESKTOP_MARKER}={name}",
         f"{VERSION_KEY}={__version__}",
+        *(f"{key}={value}" for key, value in (kept or {}).items()),
     ]
     return "\n".join(lines) + "\n"
 
@@ -394,7 +407,9 @@ def entry_files_planned(
     """Every file the entry is, with its bytes and mode, on ``platform``."""
     argv, env = entry_command()
     if platform == "linux":
-        files = {desktop_file(environ): (desktop_text(argv, env).encode(), 0o644)}
+        entry = desktop_file(environ)
+        kept = _hidden_by_person(entry)
+        files = {entry: (desktop_text(argv, env, kept).encode(), 0o644)}
         for path, name in icon_files(environ).items():
             files[path] = (asset(name), 0o644)
         return files
@@ -468,12 +483,14 @@ def write_entry(platform: str | None = None, environ: Mapping[str, str] | None =
     except OSError as exc:
         what = paths.shown(Path(exc.filename)) if exc.filename else "a file of it"
         raise AppEntryError(f"{what} could not be written ({exc.strerror or exc})") from exc
-    _record(written=True)
+    _mark(where, environ, written=True)
     notes = _let_the_desktop_know(where, environ, removed=False)
     if where == "darwin":
         earlier = earlier_bundle()
         if earlier != bundle() and is_ours(earlier / "Contents" / "Info.plist"):
-            notes += remove_files(list(bundle_files(earlier)), where, environ).notes
+            taken = remove_files(list(bundle_files(earlier)), where, environ)
+            forget(taken.files, where, environ)
+            notes += taken.notes
     shown = desktop_file(environ) if where == "linux" else bundle()
     return Report(tuple(files), tuple(notes), shown)
 
@@ -531,10 +548,11 @@ def remove_entry(
     record that the person removed it, so no update writes it back (not when ``rlx uninstall``
     takes it with the rest: a later install adds it again)."""
     report = remove_files(ours_in_place(platform, environ), platform, environ)
-    if remember:
-        _record(removed=True)
+    where = platform_of(platform, environ)
+    if remember and where is not None:
+        _mark(where, environ, written=False)
     else:
-        _record()
+        forget(report.files, platform, environ)
     return report
 
 
@@ -608,6 +626,8 @@ def entry_status(platform: str | None = None, environ: Mapping[str, str] | None 
         return Status("in place", shown, f"in place (not compared: {exc})", files)
     if differs is not None:
         return Status("stale", shown, f"in place, but {differs}", files)
+    if where == "linux" and _hidden_by_person(main):
+        return Status("in place", shown, "in place, hidden from your menu by you", files)
     return Status("in place", shown, "in place", files)
 
 
@@ -672,40 +692,80 @@ def removed_by_person(
     platform: str | None = None, environ: Mapping[str, str] | None = None
 ) -> bool:
     """Whether the person took this home's entry away: with ``rlx app-entry remove``, or through
-    the OS (the Trash, the desktop's menu editor, ``rm``) once rlx had written it. Either way no
-    update writes it back, as a login item taken away in the OS's own settings stays away; and
-    adding it again (``rlx app-entry install``) is theirs to do."""
-    from aisquare.core import state_file
-
-    record = state_file.read_state().get(STATE_KEY)
-    if not isinstance(record, dict):
-        return False
-    if record.get("removed") is True:
-        return True
+    the OS (the Trash, the desktop's menu editor, ``rm``) once rlx had written it there. Either
+    way no update writes it back, as a login item taken away in the OS's own settings stays
+    away; adding it again (``rlx app-entry install``) is theirs to do. Read from the
+    :data:`LEDGER` by this entry's own path."""
     where = platform_of(platform, environ)
-    if record.get("written") is not True or where is None:
+    if where is None:
         return False
-    main = desktop_file(environ) if where == "linux" else bundle() / "Contents" / "Info.plist"
-    return not is_ours(main)
+    main = _main_file(where, environ)
+    said = _ledger(where, environ).get(str(main))
+    return said == "removed" or (said == "written" and not is_ours(main))
 
 
-def forget_record() -> None:
-    """Forget that rlx wrote this home's entry or that the person removed it: ``rlx uninstall``
-    and a move back take it away as rlx's own doing, and the next install writes it again."""
-    _record()
+def forget(
+    files: Sequence[Path], platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> None:
+    """Forget the entries ``files`` were (their main files' records): ``rlx uninstall`` and a
+    move back take them as rlx's own doing, for every home at once, and the next install writes
+    them again. Best effort: the ledger that cannot be written keeps its records."""
+    where = platform_of(platform, environ)
+    if where is None:
+        return
+    mains = {str(path) for path in files if path.suffix == ".desktop" or path.name == "Info.plist"}
+    with contextlib.suppress(OSError):  # best effort: the entry is as it is either way
+        record = _ledger(where, environ)
+        left = {key: value for key, value in record.items() if key not in mains}
+        if left != record:
+            _write_ledger(where, environ, left)
 
 
-def _record(*, written: bool = False, removed: bool = False) -> None:
-    """``state.json``'s record of this home's entry: rlx wrote it, or the person removed it;
-    neither (``rlx uninstall``, a move back), and the next install writes it again."""
-    from aisquare.core import state_file
+def _main_file(where: Platform, environ: Mapping[str, str] | None) -> Path:
+    return desktop_file(environ) if where == "linux" else bundle() / "Contents" / "Info.plist"
 
-    if written:
-        state_file.update_state(STATE_KEY, {"written": True})
-    elif removed:
-        state_file.update_state(STATE_KEY, {"removed": True})
-    elif state_file.read_state().get(STATE_KEY) is not None:
-        state_file.update_state(STATE_KEY, None)
+
+def ledger_file(where: Platform, environ: Mapping[str, str] | None = None) -> Path:
+    folder = desktop_file(environ).parent if where == "linux" else applications_dir()
+    return folder / LEDGER
+
+
+def _ledger(where: Platform, environ: Mapping[str, str] | None) -> dict[str, str]:
+    try:
+        found = json.loads(ledger_file(where, environ).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {str(k): str(v) for k, v in found.items() if v in ("written", "removed")}
+
+
+def _write_ledger(
+    where: Platform, environ: Mapping[str, str] | None, record: dict[str, str]
+) -> None:
+    target = ledger_file(where, environ)
+    if not record:
+        if target.is_file() and not target.is_symlink():
+            target.unlink()
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic.write_replacing(target, json.dumps(record, indent=1, sort_keys=True) + "\n")
+
+
+def _mark(where: Platform, environ: Mapping[str, str] | None, *, written: bool) -> None:
+    """Record this home's entry as rlx wrote it, or as the person removed it."""
+    with contextlib.suppress(OSError):  # best effort: the entry is as it is either way
+        record = _ledger(where, environ)
+        record[str(_main_file(where, environ))] = "written" if written else "removed"
+        _write_ledger(where, environ, record)
+
+
+def _hidden_by_person(entry: Path) -> dict[str, str]:
+    """The hide a menu editor wrote into rlx's own ``.desktop`` file (:data:`KEPT_KEYS`)."""
+    if not is_ours(entry):
+        return {}
+    keys = _desktop_keys(entry)
+    return {key: "true" for key in KEPT_KEYS if keys.get(key, "").strip().lower() == "true"}
 
 
 def write_if_wanted(
@@ -720,13 +780,11 @@ def write_if_wanted(
     where = platform_of(platform, environ)
     if where is None or removed_by_person(platform, environ):
         return None
-    if service_login.named_home() is not None and entry_status(platform, environ).state not in (
-        "in place",
-        "stale",
-    ):
-        return None
-    if entry_status(platform, environ).state == "in place":
+    state = entry_status(platform, environ).state
+    if state == "in place":
         return None  # nothing changed: no file rewritten, no menu or Launch Services refresh
+    if service_login.named_home() is not None and state != "stale":
+        return None  # a named home's is written only when asked, then refreshed
     try:
         report = write_entry(platform, environ)
     except NotInstalled:

@@ -25,6 +25,7 @@ from aisquare.core import paths, spawn
 from aisquare.core.version import __version__ as VERSION
 from aisquare.services import app_entry, service_login, tray
 from tests.conftest import AppEntryOs
+from tests.test_lifecycle_upgrade import machine, tool  # noqa: F401 - fixtures, by name
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_DATA_HOME = app_entry.data_home
@@ -195,13 +196,13 @@ def test_the_bundle_is_a_minimal_app_in_the_persons_own_applications(path_env: s
 def test_the_bundle_is_registered_with_launch_services(
     no_real_app_entry: AppEntryOs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    tool = tmp_path / "lsregister"
-    tool.write_text("")
-    monkeypatch.setattr(app_entry, "LSREGISTER", tool)
+    lsregister = tmp_path / "lsregister"
+    lsregister.write_text("")
+    monkeypatch.setattr(app_entry, "LSREGISTER", lsregister)
     app_entry.write_entry("darwin", {})
-    assert no_real_app_entry.calls == [[str(tool), "-f", str(app_entry.bundle())]]
+    assert no_real_app_entry.calls == [[str(lsregister), "-f", str(app_entry.bundle())]]
     app_entry.remove_entry("darwin", {})
-    assert no_real_app_entry.calls[-1] == [str(tool), "-u", str(app_entry.bundle())]
+    assert no_real_app_entry.calls[-1] == [str(lsregister), "-u", str(app_entry.bundle())]
 
 
 def test_a_bundle_that_is_not_rlxs_is_left_alone() -> None:
@@ -350,6 +351,7 @@ def test_a_refresh_after_the_person_removed_it_leaves_it_removed(
     from aisquare.cli import service as service_cli
 
     monkeypatch.setattr(service_cli, "_after_an_install", lambda _host: None)
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
     app_entry.write_entry("linux", LINUX)
     app_entry.remove_entry("linux", LINUX)
     result = cli("service", "refresh")
@@ -591,11 +593,11 @@ def test_a_move_back_before_the_entry_takes_every_homes_away(
     monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
     app_entry.write_entry()
     assert len({p.name.split(".")[0] for p in app_entry.ours_everywhere()}) >= 2
-    said = lifecycle._no_app_entry_for("0.10.2.1")
+    said = lifecycle._no_app_entry_for(app_entry, "0.10.2.1")
     assert said == "rlx's app entry was taken away from your apps: 0.10.2.1 cannot open from it"
     assert app_entry.ours_everywhere() == []
     assert not app_entry.removed_by_person()  # a later install adds it again
-    assert lifecycle._no_app_entry_for("0.10.2.1") is None
+    assert lifecycle._no_app_entry_for(app_entry, "0.10.2.1") is None
 
 
 def test_uninstall_from_the_default_home_takes_every_homes_entry(
@@ -683,8 +685,8 @@ def test_uninstall_and_a_move_back_forget_the_record_so_an_install_writes_it_aga
     from aisquare.services import lifecycle
 
     app_entry.write_entry("linux", LINUX)
-    app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
-    app_entry.forget_record()
+    gone = app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
+    app_entry.forget(gone.files, "linux", LINUX)
     assert not app_entry.removed_by_person("linux", LINUX)
     assert app_entry.write_if_wanted("linux", LINUX) is not None
     assert lifecycle.lacks_the_app_entry("0.10.2.1")
@@ -839,3 +841,123 @@ def test_the_doctors_app_entry_row_follows_the_service_row() -> None:
         assert "app entry" not in names
         return
     assert names.index("app entry") == names.index("service") + 1
+
+
+# --- the delta review of 159d29fb (#8830) ---------------------------------------------------------
+
+
+class _RefuseNewAisquareImports:
+    """What a process holds after ``uv tool install --force`` swapped its package for an older
+    release's: any aisquare module it had not imported yet cannot be imported (the older release
+    has no such file, or another one)."""
+
+    def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+        if name == "aisquare" or name.startswith("aisquare."):
+            raise ImportError(f"{name}: the package was swapped by the installer")
+        return None
+
+
+def test_a_move_back_takes_the_entry_with_the_module_imported_before_the_installer(
+    runner: CliRunner, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C1 of #8830: on a move back below 0.10.3 the upgrade imported services.app_entry after
+    the installer had swapped the package, so it crashed after the install: no service started
+    again, no report. Now it is imported before the installer, beside service_login."""
+    import aisquare.services as services_package
+    from aisquare.services import install_route, lifecycle
+
+    where = app_entry.platform_of() or "linux"
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    assert app_entry.ours_in_place()
+    request.getfixturevalue("tool")  # tests/test_lifecycle_upgrade.py's uv tool install
+    upgrades = request.getfixturevalue("machine")
+    monkeypatch.setattr(lifecycle, "__version__", "0.10.3")
+    upgrades.new_version = "0.10.2.1"
+    installer = install_route.run_installer
+
+    def swapped(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        code = installer(argv, env=env, to_stderr=to_stderr)
+        monkeypatch.delitem(sys.modules, "aisquare.services.app_entry")
+        monkeypatch.delattr(services_package, "app_entry")
+        monkeypatch.setattr(sys, "meta_path", [_RefuseNewAisquareImports(), *sys.meta_path])
+        return code
+
+    monkeypatch.setattr(install_route, "run_installer", swapped)
+    result = runner.invoke(app, ["--json", "upgrade", "--version", "0.10.2.1", "--yes"])
+    kept = [finder for finder in sys.meta_path if not isinstance(finder, _RefuseNewAisquareImports)]
+    monkeypatch.setattr(sys, "meta_path", kept)
+    assert result.exit_code == 0, result.output
+    report = json.loads([line for line in result.stdout.splitlines() if line.strip()][-1])
+    assert (
+        "rlx's app entry was taken away from your apps: 0.10.2.1 cannot open from it"
+        in report["notes"]
+    )
+    assert app_entry.ours_in_place() == []
+
+
+def test_a_move_back_or_uninstall_from_one_home_forgets_every_homes_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MINOR 2 of #8830: the record is kept beside the entries, where every home reads it, so
+    the default home's entry comes back after a move back run from a named home."""
+    app_entry.write_entry("linux", LINUX)
+    with monkeypatch.context() as named:
+        named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+        app_entry.write_entry("linux", LINUX)
+        gone = app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
+        app_entry.forget(gone.files, "linux", LINUX)
+        assert not app_entry.removed_by_person("linux", LINUX)
+    assert not app_entry.ledger_file("linux", LINUX).exists()
+    assert not app_entry.removed_by_person("linux", LINUX)
+    assert app_entry.write_if_wanted("linux", LINUX) is not None  # the default home's, back
+
+
+def test_the_record_is_kept_by_the_path_written_so_a_rename_is_no_removal() -> None:
+    """NIT 3 of #8830: a later release that names its files anew reads no removal from a
+    record of the old name."""
+    app_entry.write_entry("linux", LINUX)
+    ledger = app_entry.ledger_file("linux", LINUX)
+    record = json.loads(ledger.read_text())
+    assert record == {str(app_entry.desktop_file()): "written"}
+    ledger.write_text(
+        json.dumps({str(app_entry.desktop_file().with_name("old-rlx.desktop")): "written"})
+    )
+    app_entry.desktop_file().unlink()
+    assert not app_entry.removed_by_person("linux", LINUX)
+    assert app_entry.write_if_wanted("linux", LINUX) is not None
+
+
+def test_the_ledger_lies_beside_the_entries_as_a_dotfile() -> None:
+    app_entry.write_entry("linux", LINUX)
+    assert app_entry.ledger_file("linux", LINUX).parent == app_entry.desktop_file().parent
+    app_entry.write_entry("darwin", {})
+    assert app_entry.ledger_file("darwin", {}).parent == app_entry.applications_dir()
+    assert app_entry.ledger_file("darwin", {}).name.startswith(".")
+
+
+@pytest.mark.parametrize("key", ["NoDisplay", "Hidden"])
+def test_a_hide_in_the_menu_editor_is_kept_when_the_entry_is_rewritten(
+    key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MINOR 3 of #8830 (the manager's ruling): a hide the menu editor wrote into rlx's own
+    file is the person's choice: a refresh for a new release keeps it."""
+    app_entry.write_entry("linux", LINUX)
+    entry = app_entry.desktop_file()
+    entry.write_text(entry.read_text(encoding="utf-8") + f"{key}=true\n", encoding="utf-8")
+    assert app_entry.entry_status("linux", LINUX).detail == "in place, hidden from your menu by you"
+    monkeypatch.setattr(app_entry, "__version__", "0.10.9")
+    assert app_entry.entry_status("linux", LINUX).state == "stale"
+    assert app_entry.write_if_wanted("linux", LINUX) is not None
+    assert _desktop(entry.read_text(encoding="utf-8"))[key] == "true"
+
+
+def test_the_installer_says_the_entry_is_in_place_even_when_init_wrote_it_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MINOR 1 of #8830: the installer's one line about the entry."""
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_if_wanted("linux", LINUX)  # what the quiet init did first
+    result = cli("app-entry", "install", "--if-wanted")
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("rlx is in your installed apps: "), result.output
