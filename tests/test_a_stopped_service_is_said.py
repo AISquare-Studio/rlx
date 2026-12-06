@@ -31,7 +31,7 @@ from aisquare.cli.ui.views.settings_tray import (
 from aisquare.core import paths, program
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus, DoctorCheck
-from aisquare.services import diagnostics, install_route, onboarding, service_host, service_login
+from aisquare.services import diagnostics, onboarding, service_host, service_login
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 
@@ -42,8 +42,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 TITLE = "Start rlx's service"
-ICON = install_route.tray_icon(sys.platform)
-"""The icon the row names: the menu bar's on macOS, the tray's on Linux (SV2)."""
 
 
 class AnInstance:
@@ -63,12 +61,7 @@ def _row(
     read as asq reads it (``in_app``) or at a shell."""
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)  # else the row waits for `home`'s
     instance = AnInstance(4242, __version__) if runs else None
-    status = {"parts": {"tray": {"state": "ok", "detail": "the tray runs (pid 9)"}}}
-    monkeypatch.setattr(
-        service_host,
-        "service_status",
-        lambda: SimpleNamespace(instance=instance, status=status if runs else None),
-    )
+    monkeypatch.setattr(service_host, "service_status", lambda: SimpleNamespace(instance=instance))
     monkeypatch.setattr(
         service_login,
         "at_login_state",
@@ -96,7 +89,7 @@ def test_the_doctor_reads_a_running_service_as_ok_with_nothing_to_press(
     row = _row(monkeypatch, runs=True, on=True)
 
     assert row.status is CheckStatus.ok
-    assert row.detail == f"runs (pid 4242), rlx {__version__}; its {ICON} shows; it starts at login"
+    assert row.detail == f"runs (pid 4242), rlx {__version__}; it starts at login"
     assert row.fix is None and row.offer is None
     assert _buttons(row) == []
 
@@ -109,7 +102,7 @@ def test_a_stopped_service_set_to_start_at_login_is_a_warning_with_its_start_but
     row = _row(monkeypatch, runs=False, on=True, in_app=True)
 
     assert row.status is CheckStatus.warn
-    assert row.detail == f"not running, so the {ICON} does not show; it starts at login"
+    assert row.detail == "not running, so the tray does not show; it starts at login"
     assert row.fix == program.words("service", "start")
     (button,) = _buttons(row)
     assert (button.argv, button.title, button.quiet) == (("service", "start"), TITLE, False)
@@ -128,7 +121,7 @@ def test_a_service_the_person_turned_off_is_ok_and_its_start_is_a_quiet_offer(
 
     assert in_app.status is CheckStatus.ok
     assert in_app.detail == (
-        f"not running, so the {ICON} does not show; it does not start at login: "
+        "not running, so the tray does not show; it does not start at login: "
         f"{service_login.OFF_IN_RLX}"
     )
     (button,) = _buttons(in_app)

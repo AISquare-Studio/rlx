@@ -1028,16 +1028,20 @@ def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance
 
 
 def start_as_set(*, ran: bool) -> str | None:
-    """The service after the home's move, or an install (SV1): started when it ran before
+    """The service after an install or an update's refresh (SV1): started when it ran before
     (``ran``), or when it starts at login (``service_login.starts_at_login``), as the next
-    login would start it, so the tray shows now and not only from that login. ``None`` when
-    neither: a service the person turned off stays off. One that runs already is left as it
-    is. Started as :func:`start_service` starts it, through the OS where its login item is set
-    up. What to say of it."""
+    login would start it, so the tray shows now and not only from that login; or when it is on
+    by default with no item yet (``service_login.on_by_default``, SV2), started directly, as
+    asq's start would. ``None`` when none: a service the person turned off stays off. One that
+    runs already is left as it is. Started as :func:`start_service` starts it, through the OS
+    where its login item is set up. What to say of it."""
     from aisquare.services import service_login
 
+    by_default = False
     if not ran and not service_login.starts_at_login():
-        return None
+        if not service_login.on_by_default():
+            return None
+        by_default = True
     before = running_service()
     try:
         service = start_service()
@@ -1047,7 +1051,13 @@ def start_as_set(*, ran: bool) -> str | None:
         return f"the {SERVICE} runs (pid {service.pid})"
     if ran:
         return f"the {SERVICE} runs again (pid {service.pid})"
-    return f"the {SERVICE} runs now (pid {service.pid}), as it starts at login"
+    return f"the {SERVICE} runs now (pid {service.pid}), {why_it_runs_now(by_default)}"
+
+
+def why_it_runs_now(by_default: bool) -> str:
+    """Why a service that did not run was started (:func:`start_as_set`, an update's, the home's
+    move's), in a start's line."""
+    return "as it is on by default" if by_default else "as it starts at login"
 
 
 @dataclass(frozen=True)
@@ -1264,4 +1274,5 @@ __all__ = [
     "start_as_set",
     "start_service",
     "stop_service",
+    "why_it_runs_now",
 ]

@@ -1177,18 +1177,22 @@ def starts_at_login() -> bool:
 
 def meant_to_run() -> bool:
     """Whether the service is meant to run now (SV2): it starts at login (:func:`starts_at_login`),
-    or nothing was chosen on the default home, where it is on by default and no item is set up
-    yet. asq's start starts it then (``service_host.start_when_meant``). Never one the person
-    turned off: off in rlx, in Login Items, its unit disabled, or its item removed outside rlx
-    while the choice says on; never a named home's that nobody asked for. ``False`` where it
-    cannot be told, and where it cannot start at login at all (native Windows)."""
+    or it is on by default (:func:`on_by_default`). asq's start starts it then
+    (``service_host.start_when_meant``), as an install, an update and the home's move do. Never
+    one the person turned off: off in rlx, in Login Items, its unit disabled, or its item removed
+    outside rlx while the choice says on; never a named home's that nobody asked for. ``False``
+    where it cannot be told, and where it cannot start at login at all (native Windows)."""
+    return starts_at_login() or on_by_default()
+
+
+def on_by_default() -> bool:
+    """Whether nothing was chosen on the default home, where the service is on by default and no
+    login item is set up yet (SV2): the installers' step adds its item; until then an update, the
+    home's move and asq's start start it directly. Said only where the OS has login items and the
+    choice can be read (:data:`NEVER_ON`, :func:`at_login_state`), never on a named home, where
+    nobody asked for it (whose OS is not read for it); ``False`` where it cannot be told."""
     try:
-        state = at_login_state()
-        if state.on:
-            return True
-        # Not set up yet: said only while nothing was chosen, where the OS has login items, and
-        # the choice can be read (:func:`at_login_state`).
-        return state.why_off == NEVER_ON and _named_home() is None
+        return _named_home() is None and at_login_state().why_off == NEVER_ON
     except Exception:  # one unreadable state is no start
         return False
 
@@ -1293,6 +1297,7 @@ __all__ = [
     "login_how",
     "meant_to_run",
     "named_home",
+    "on_by_default",
     "place_env",
     "plist_bytes",
     "put_back",

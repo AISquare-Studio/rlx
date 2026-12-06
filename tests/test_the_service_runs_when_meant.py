@@ -8,9 +8,10 @@ update, whose words were thrown away, and asq, where the owner lives, never star
 Now asq's start starts it, quietly, once per start, when it is meant to run
 (``service_login.meant_to_run``: on at login, or undecided on the default home), through the OS
 where its login item is set up (which loads one launchd has not); never one the person turned off.
-One that will not start is the Doctor's service row's to say, with why; that row also says whether
-the icon is up. ``rlx service install`` ends with it running, and the installer shows the step's
-own words (tests/test_install_script_functions.py).
+One that will not start is the Doctor's service row's to say, with why (whether the icon is up is
+SV3's line there). Every update ends with it running on the new release, from either starting
+point: a service of the old release running, or none. ``rlx service install`` ends with it
+running, and the installer shows the step's own words (tests/test_install_script_functions.py).
 
 No test runs the real ``launchctl`` or writes the real ``~/Library/LaunchAgents``
 (``tests/conftest.py::no_real_login_item``), and none starts a real service (``no_real_service``).
@@ -19,6 +20,7 @@ No test runs the real ``launchctl`` or writes the real ``~/Library/LaunchAgents`
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -38,7 +40,7 @@ from aisquare.core import instance_scan, instances, paths
 from aisquare.core.config import load_config, save_config
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus
-from aisquare.services import diagnostics, install_route, service_host, service_login
+from aisquare.services import diagnostics, service_host, service_login
 from aisquare.services import updates as updates_service
 from tests.asq_elsewhere import asq_running
 from tests.conftest import LoginOs
@@ -52,7 +54,6 @@ STARTS_A_SERVICE = pytest.mark.skipif(
     sys.platform == "win32",
     reason="native Windows has no rlx service of its own (service_host.NOT_HERE)",
 )
-ICON = install_route.tray_icon(sys.platform)
 NOT_LOADED = "Could not find service in domain for user gui: 501"
 OLDER = "0.10.2"
 """A release before this one, whatever this tree says: until the train's bump it says 0.10.2.1,
@@ -308,6 +309,92 @@ def test_a_start_another_asq_won_reads_as_running_not_failed(
     assert service_host.start_when_meant() == service_host.AtStart()
 
 
+# --- every update: it runs on the new release, from either starting point ------------------------
+
+
+def _from(start: str, home: str, running: Running, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The update's starting point (seq 8722): a service of the old release running, as on the
+    owner's Mac since 18:17 (``old-runs``), or none (``none-runs``), as on most of the dev team's;
+    on the owner's home (its item in place, nothing chosen) or one with no item yet, which is on by
+    default (``no-item``). Every start asked for, in order: through the OS, or here."""
+    started: list[str] = []
+    if start == "old-runs":
+        running.before = AnInstance(4242, OLDER)
+    if home == "owners-item":
+        _the_owners_item(running.login_os)
+        return started
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+
+    def start_service(**_: Any) -> AnInstance:
+        started.append("here")
+        running.before = AnInstance(5150, __version__)  # it runs now, on this release
+        return running.before
+
+    monkeypatch.setattr(service_host, "start_service", start_service)
+    return started
+
+
+_STARTING_POINTS = pytest.mark.parametrize(
+    ("start", "home"),
+    [
+        ("old-runs", "owners-item"),
+        ("none-runs", "owners-item"),
+        ("old-runs", "no-item"),
+        ("none-runs", "no-item"),
+    ],
+)
+
+
+@STARTS_A_SERVICE
+@_STARTING_POINTS
+def test_the_installers_step_ends_with_this_release_running_from_either_starting_point(
+    start: str, home: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The installer, fresh or run again: its step (``service install --if-undecided``, whose
+    words it now shows) ends with the service running on the release it put in place. An old
+    one goes, and the new one starts through the OS from the item the step sets up."""
+    _from(start, home, running, monkeypatch)
+
+    by_installer = CliRunner().invoke(cli_app, ["service", "install", "--if-undecided"])
+
+    assert by_installer.exit_code == 0, by_installer.output
+    now = running()
+    assert now is not None and now.version == __version__, by_installer.output
+    assert running.stopped == ([4242] if start == "old-runs" else [])
+    assert any(call[:2] in STARTS for call in login_os.calls), login_os.calls
+
+
+@STARTS_A_SERVICE
+@_STARTING_POINTS
+def test_every_updates_refresh_ends_with_this_release_running_from_either_starting_point(
+    start: str, home: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``rlx upgrade``, asq's Update and Doctor's Update are one upgrade, and every upgrade, of
+    whichever release, has the install it put in place run ``rlx service refresh``: 0.10.2.1's
+    stops a running service first and then only finds the one this step started
+    (``start_service`` returns one that runs). So this step ends with it running on this
+    release. One of the old release that still runs is stopped and started again here. With no
+    item, it is on by default and is started here, which the step never did (SV2): the item is
+    the installers', and an upgrade never makes one."""
+    started = _from(start, home, running, monkeypatch)
+
+    refreshed = CliRunner().invoke(cli_app, ["--json", "service", "refresh"])
+
+    assert refreshed.exit_code == 0, refreshed.output
+    now = running()
+    assert now is not None and now.version == __version__, refreshed.output
+    said = json.loads(refreshed.stdout)["service"]
+    if start == "old-runs":
+        assert running.stopped == [4242]
+        assert said == f"the rlx service runs again (pid 5150), on rlx {__version__}"
+    elif home == "owners-item":
+        assert said == "the rlx service runs now (pid 5150), as it starts at login"
+    else:
+        assert said == "the rlx service runs now (pid 5150), as it is on by default"
+    assert started == ([] if home == "owners-item" else ["here"])
+    assert not _plist().exists() or home == "owners-item", "an upgrade never makes the item"
+
+
 # --- asq: once per start, quietly ---------------------------------------------------------------
 
 
@@ -417,15 +504,18 @@ _NO_PID = 4_194_305
 
 
 @STARTS_A_SERVICE
-def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_quit(
-    login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("old_kind", ["native", "service"], ids=["an-old-asq", "an-old-service"])
+def test_the_reopen_after_the_update_starts_the_service_once_the_old_release_has_quit(
+    old_kind: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first start after 0.10.2.1 to 0.10.3 (seq 8701): the service is started only once the
-    old asq has gone. Beside it, the release gate would refuse the service, and at login that
-    refusal exits 0, never retried: so asq's start holds back. ``run_ui`` passes the instance gate
-    first, which asks the old asq to quit and waits for it to go, and only then runs the app whose
-    start starts the service: once, quietly, on the update's reopen. The real registry and
-    gate; the old asq stands in from here (``tests/asq_elsewhere.py``)."""
+    """The first start after 0.10.2.1 to 0.10.3 (seq 8701, 8722): the service is started on the
+    new release only once the old release's rlx has gone: an asq open elsewhere, or its service,
+    if the update's own start again (``service refresh``) did not replace it. Beside an old asq,
+    the release gate would refuse the service, and at login that refusal exits 0, never retried:
+    so asq's start holds back; an old service that runs, it leaves be. ``run_ui`` passes the
+    instance gate first, which asks the old one to quit and waits for it to go, and only then runs
+    the app whose start starts the service: once, quietly, on the update's reopen. The real
+    registry and gate; the old one stands in from here (``tests/asq_elsewhere.py``)."""
     monkeypatch.setattr(instances, "live_instances", _LIVE_INSTANCES)
     monkeypatch.setattr(instances, "attached_kind", lambda env=None: "native")  # no tmux asked
     monkeypatch.setattr(instance_scan, "unregistered_uis", lambda registered: [])  # no ps
@@ -437,7 +527,9 @@ def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_qui
     _the_owners_item(login_os)
     order: list[object] = []
     old_asq = ExitStack()
-    old = old_asq.enter_context(asq_running(version=OLDER, kind="native", pid=_NO_PID))
+    old = old_asq.enter_context(asq_running(version=OLDER, kind=old_kind, pid=_NO_PID))
+    if old_kind == "service":
+        running.before = AnInstance(_NO_PID, OLDER)
 
     def confirm(question: str) -> bool:
         order.append(question)
@@ -446,6 +538,7 @@ def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_qui
     def request_quit(instance: instances.Instance, *, by: instances.Instance) -> None:
         order.append(f"asked {instance.label} to quit")
         old_asq.close()  # it quits: its record and its lock go
+        running.before = None
 
     start_when_meant = service_host.start_when_meant
 
@@ -481,8 +574,11 @@ def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_qui
 
     monkeypatch.setattr(FleetApp, "run", run)
     held = start_when_meant()
-    assert held.why_not is not None and f"{old.label} runs another release" in held.why_not
-    assert not any(call[:2] in STARTS for call in login_os.calls), "control: held back beside it"
+    if old_kind == "native":
+        assert held.why_not is not None and f"{old.label} runs another release" in held.why_not
+    else:
+        assert held == service_host.AtStart(), "one runs: the gate, not the start, ends it"
+    assert not any(call[:2] in STARTS for call in login_os.calls), "control: none started beside it"
 
     ui_app.run_ui(after_update=True, doctor=doctor, refresh_seconds=0.05)
 
@@ -502,48 +598,13 @@ def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_qui
 # --- the Doctor's service row ---------------------------------------------------------------------
 
 
-def _row(
-    monkeypatch: pytest.MonkeyPatch, *, instance: Any = None, status: dict[str, Any] | None = None
-) -> Any:
+def _row(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The Doctor's service row, with no service running."""
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(
-        service_host,
-        "service_status",
-        lambda: SimpleNamespace(instance=instance, status=status),
-    )
+    monkeypatch.setattr(service_host, "service_status", lambda: SimpleNamespace(instance=None))
     row = diagnostics._check_service()
     assert row is not None
     return row
-
-
-@STARTS_A_SERVICE
-@pytest.mark.parametrize(
-    ("tray", "said"),
-    [
-        ({"state": "ok", "detail": "the tray runs (pid 9)"}, f"its {ICON} shows"),
-        ({"state": "off", "detail": "off in App settings"}, f"no {ICON}: off in App settings"),
-        (
-            {"state": "off", "detail": "the tray needs rlx's tray extra, which is not installed"},
-            f"no {ICON}: the tray needs rlx's tray extra, which is not installed",
-        ),
-        ({"state": "error", "detail": "the tray stopped 5 times"}, f"no {ICON}: the tray stopped"),
-        (None, f"its {ICON} is not up yet"),
-    ],
-    ids=["shows", "off-in-app-settings", "no-extra", "kept-stopping", "not-ticked-yet"],
-)
-def test_the_doctor_says_whether_the_icon_is_up_or_why_not(
-    tray: dict[str, Any] | None,
-    said: str,
-    login_os: LoginOs,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _the_owners_item(login_os)
-    status = {"parts": {} if tray is None else {"tray": tray}}
-
-    row = _row(monkeypatch, instance=AnInstance(4242, __version__), status=status)
-
-    assert row.status is CheckStatus.ok
-    assert row.detail.startswith(f"runs (pid 4242), rlx {__version__}; {said}"), row.detail
 
 
 @STARTS_A_SERVICE
@@ -557,7 +618,7 @@ def test_the_doctor_names_the_rlx_that_holds_the_service_back(
     row = _row(monkeypatch)
 
     assert row.status is CheckStatus.warn
-    assert row.detail.startswith(f"not running, so the {ICON} does not show; it starts at login; ")
+    assert row.detail.startswith("not running, so the tray does not show; it starts at login; ")
     assert f"{old.label} runs another release on this home" in row.detail
     assert "not started:" not in row.detail
     assert row.fix is not None
@@ -572,7 +633,7 @@ def test_an_undecided_default_home_with_no_service_is_a_warning(
 
     assert row.status is CheckStatus.warn
     assert row.detail == (
-        f"not running, so the {ICON} does not show; it does not start at login: "
+        "not running, so the tray does not show; it does not start at login: "
         f"{service_login.NEVER_ON}"
     )
 
