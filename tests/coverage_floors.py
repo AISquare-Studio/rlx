@@ -41,7 +41,15 @@ SEAM = (
 FLOORS: Mapping[str, tuple[float, float]] = {
     f"{PACKAGE}/core/agent_adapters/claude_code.py": (95.1, 93.7),
     f"{PACKAGE}/core/agent_adapters/claude_installs.py": (94.2, 85.1),
+    # Kimi-backed slots' usage, limits, models, prices and doctor row (rc/kimi A2): measured
+    # locally on its own suites and A1's, 98.9 / 94.9.
+    f"{PACKAGE}/core/agent_adapters/claude_kimi.py": (97.9, 93.9),
     f"{PACKAGE}/core/agent_adapters/claude_ledger.py": (91.8, 84.7),
+    # Claude Code's permission mode on another provider's account (rc/kimi A3): measured
+    # locally on its own suite (tests/test_kimi_fleet.py), 100.0 / 100.0.
+    f"{PACKAGE}/core/agent_adapters/claude_modes.py": (99.0, 99.0),
+    # Kimi-backed slots' seam (rc/kimi A1): measured locally on its own suites, 100.0 / 95.0.
+    f"{PACKAGE}/core/agent_adapters/claude_provider.py": (99.0, 94.0),
     f"{PACKAGE}/core/agent_adapters/claude_screen.py": (97.7, 91.6),
     f"{PACKAGE}/core/agent_adapters/claude_shared.py": (99.0, 99.0),
     f"{PACKAGE}/core/agent_adapters/claude_transcript.py": (94.2, 88.0),

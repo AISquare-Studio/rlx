@@ -13,7 +13,13 @@ compared to what rc b545777b showed on the same machine:
 with the requests each cost, over AC1's sixteen machines (usage levels, plans, signed-out slots,
 a disabled account, live agents: ``tests/test_a_shared_account_number_mixes_no_usage``). The same
 file ran on rc's code twice, byte-identical, and what it showed is
-``fixtures/keychain_reads/shown_rc_b545777b.json``.
+``fixtures/keychain_reads/shown_rc_b545777b.json``. The surfaces #106 redrew (its Accounts page
+for every agent: ``accounts usage``'s plan column, the page's rows and fleet line) are compared
+with its recording, ``fixtures/keychain_reads/shown_106.json``, and with rc's recording byte for
+byte once those three layout changes are undone
+(:func:`tests.test_shown_usage_is_each_accounts_own.rcs_words_missed`, #118): every word, figure
+and request on them is rc's, as on every other surface, and their figures are rc's row by row
+(:func:`tests.test_shown_usage_is_each_accounts_own.rcs_figures_missed`).
 """
 
 from __future__ import annotations
@@ -48,6 +54,15 @@ from tests.test_claude_keychain import POSIX_ONLY, FakeKeychain
 from tests.test_claude_keychain import keychain as _keychain
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
+from tests.test_shown_usage_is_each_accounts_own import (
+    LAYOUT_CHANGES,
+    LEFT_IN_PLACE,
+    REDRAWN,
+    WORD_CHANGES,
+    WordChange,
+    rcs_figures_missed,
+    rcs_words_missed,
+)
 from tests.test_ui_accounts import line, open_accounts
 from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -62,6 +77,9 @@ keychain = _keychain
 pytestmark = POSIX_ONLY  # the stand-in is a POSIX script, as /usr/bin/security is a program
 
 RC_SHOWN = Path(__file__).parent / "fixtures" / "keychain_reads" / "shown_rc_b545777b.json"
+SHOWN_106 = RC_SHOWN.with_name("shown_106.json")
+"""What the surfaces #106 redrew (:data:`REDRAWN`) show, by this harness, with each login in
+its Keychain item."""
 
 #: The commands whose output is compared, as a person types them (``--json`` before the group).
 COMMANDS: tuple[tuple[str, ...], ...] = (
@@ -159,14 +177,52 @@ def _shown(of: ProjectInfo, endpoint: _Usage, script: Script, tmp: Path) -> dict
     return out
 
 
-def _recorded() -> dict[str, Any]:
-    recorded: dict[str, Any] = json.loads(RC_SHOWN.read_text(encoding="utf-8"))
+def _recorded(path: Path = RC_SHOWN) -> dict[str, Any]:
+    recorded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return recorded
 
 
 def test_the_table_is_rcs_table() -> None:
-    """Every scenario has rc's figures recorded, and nothing recorded is left untested."""
+    """Every scenario has rc's figures recorded, and nothing recorded is left untested; #106's
+    recording has each scenario's redrawn surfaces, and those alone."""
     assert sorted(_recorded()) == sorted(SCENARIOS)
+    redrawn = _recorded(SHOWN_106)
+    assert sorted(redrawn) == sorted(SCENARIOS)
+    assert all(sorted(shown) == sorted(REDRAWN) for shown in redrawn.values())
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_what_106_redrew_shows_rcs_figures(name: str) -> None:
+    """With each login in its Keychain item, the surfaces #106 redrew show rc b545777b's
+    figures, row by row, and ask as many times."""
+    assert rcs_figures_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_what_106_redrew_is_rcs_once_its_layout_is_undone(name: str) -> None:
+    """With each login in its Keychain item, the surfaces #106 redrew are rc b545777b's, every
+    word, figure and request, once its three layout changes are undone (#118)."""
+    assert rcs_words_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
+
+
+@pytest.mark.parametrize("change", WORD_CHANGES, ids=lambda change: change.says)
+def test_a_word_changed_on_a_redrawn_surface_is_not_rcs(change: WordChange) -> None:
+    """The control: each of the #106 tester's word changes W1-W9 (made in this recording,
+    where they passed at d00012b72), and the opening's count, reads as a difference from rc on
+    its own surface alone."""
+    rc, redrawn = _recorded()[change.scenario], _recorded(SHOWN_106)[change.scenario]
+    assert rcs_words_missed(rc, redrawn) == [], "unchanged, it is rc's"
+    assert rcs_words_missed(rc, change.made(redrawn)) == [change.surface], change.says
+
+
+@pytest.mark.parametrize("change", LAYOUT_CHANGES)
+def test_a_layout_change_left_in_place_is_not_rcs(change: str) -> None:
+    """The knock-out: each of the three undoes is needed on every machine."""
+    others = [other for other in LAYOUT_CHANGES if other != change]
+    for name in sorted(SCENARIOS):
+        rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
+        assert rcs_words_missed(rc, redrawn, undone=others) == LEFT_IN_PLACE[change], name
+        assert rcs_words_missed(rc, redrawn, undone=()) == list(REDRAWN), name
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
@@ -180,7 +236,8 @@ def test_reading_the_keychain_on_events_every_figure_shown_is_rcs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """THE DIFFERENTIAL (AC4's acceptance 2): rc b545777b's figures, every one, with each
-    login in its Keychain item."""
+    login in its Keychain item; on the surfaces #106 redrew, its recording, and rc's words once
+    its layout is undone (#118)."""
     endpoint = _machine(SCENARIOS[name], work, monkeypatch)
     moved = _in_the_keychain(keychain)
 
@@ -188,7 +245,8 @@ def test_reading_the_keychain_on_events_every_figure_shown_is_rcs(
 
     assert moved == sum(1 for slot in SCENARIOS[name].slots if slot.signed == "in")
     assert keychain.calls(), "the control: the logins were read from the Keychain"
-    recorded = _recorded()[name]
+    recorded = {**_recorded()[name], **_recorded(SHOWN_106)[name]}
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert answer == recorded[key], key
+    assert rcs_words_missed(_recorded()[name], shown_now) == []

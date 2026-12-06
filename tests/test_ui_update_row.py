@@ -1186,6 +1186,7 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
     assert built == [
         {
             "release_check": updates.check_for_release,
+            "restart_check": updates.restart_after_update,
             "service_start": service_host.start_when_meant,
             "after_update": True,
         }

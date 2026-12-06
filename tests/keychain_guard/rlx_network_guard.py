@@ -118,7 +118,7 @@ KNOWN_LIMITS = (
 
 ADVICE = (
     "a test reaches no real service: stub the call at its seam (the usage fetch is "
-    "claude_accounts._http_get, as tests/test_usage_aware_accounts.py's _Usage does), or serve "
+    "claude_accounts.http_get, as tests/test_usage_aware_accounts.py's _Usage does), or serve "
     "it on 127.0.0.1; a test file that exists to talk to a real agent's API is listed in "
     "tests/conftest.py's NETWORK_FILES"
 )
