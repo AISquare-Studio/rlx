@@ -3970,15 +3970,33 @@ def test_the_refresh_runs_after_init_only_with_an_agent(
     result = sh(f"parse_args {flags}; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    # Less the rlx service's login item (S2, #33): its probe and its step.
+    # Less the rlx service's login item (S2, #33) and the app entry (AE1): their probes and
+    # their steps.
     ran = [
         line
         for line in calls.read_text(encoding="utf-8").splitlines()
-        if not line.startswith("service install")
+        if not line.startswith(("service install", "app-entry install"))
     ]
     assert ran[0].startswith("init --local --yes"), ran
     assert (ran[1:] == ["agents refresh-hooks --recorded"]) is refreshed, ran
     assert any("refresh-hooks" in line for line in ran) is refreshed, ran
+
+
+@pytest.mark.parametrize("flags", ["--yes --no-project", "--no-agent --yes --no-project"])
+def test_the_app_entry_is_written_after_init_with_or_without_an_agent(
+    tmp_path: Path, flags: str
+) -> None:
+    """rlx in the installed apps (AE1): after init, probed by its --help as the login item's step
+    is, then written for the default home (`--if-wanted`), agent or none."""
+    calls = tmp_path / "calls.log"
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=f'printf "%s\\n" "$*" >> "{calls}"\nexit 0')
+    result = sh(f"parse_args {flags}; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = calls.read_text(encoding="utf-8").splitlines()
+    entry = [line for line in ran if line.startswith("app-entry")]
+    assert entry == ["app-entry install --help", "app-entry install --if-wanted"], ran
+    assert ran.index("app-entry install --if-wanted") > 0  # after init
 
 
 @pytest.mark.parametrize(

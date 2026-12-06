@@ -58,7 +58,7 @@ from aisquare.core import atomic, paths, spawn
 from aisquare.core.version import PRODUCT_NAME, __version__
 
 OPEN_ARGS = ("app-entry", "open")
-"""What the entry runs on this install: :func:`open_rlx`."""
+"""What the entry runs on this install: :func:`open_from_entry`."""
 STATE_KEY = "app_entry"
 """``state.json``'s record of the person's choice: ``{"removed": true}`` once they removed the
 entry, so no update writes it back."""
@@ -94,7 +94,7 @@ class AppEntryError(Exception):
 
 @dataclass(frozen=True)
 class Report:
-    """What :func:`write` or :func:`remove` did: the files, and anything worth a line."""
+    """What :func:`write_entry` or :func:`remove_entry` did: its files, and anything to say."""
 
     files: tuple[Path, ...] = ()
     notes: tuple[str, ...] = ()
@@ -199,7 +199,7 @@ def asset(name: str) -> bytes:
 # --- what it says ---------------------------------------------------------------------------------
 
 
-def command() -> tuple[list[str], dict[str, str]]:
+def entry_command() -> tuple[list[str], dict[str, str]]:
     """What the entry runs, and the environment it runs it with: this install's ``rlx`` (as
     the login item names it) and :data:`OPEN_ARGS`, with what the login item carries of THIS
     process's environment (the shell, installer or update writing it).
@@ -260,7 +260,7 @@ def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
 
 def program_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
     """The bundle's program: a shell script that sets what the entry carries and runs
-    :func:`open_rlx` on this install, then ends (Launch Services starts it with launchd's
+    :func:`open_from_entry` on this install, then ends (Launch Services starts it with launchd's
     environment, never a shell profile's)."""
     lines = ["#!/bin/sh", "# rlx's app entry: opens rlx in your terminal app."]
     lines += [f"export {name}={shlex.quote(value)}" for name, value in env.items()]
@@ -291,11 +291,11 @@ def info_plist() -> bytes:
     )
 
 
-def planned(
+def entry_files_planned(
     platform: Platform, environ: Mapping[str, str] | None = None
 ) -> dict[Path, tuple[bytes, int]]:
     """Every file the entry is, with its bytes and mode, on ``platform``."""
-    argv, env = command()
+    argv, env = entry_command()
     if platform == "linux":
         files = {desktop_file(environ): (desktop_text(argv, env).encode(), 0o644)}
         for path, name in icon_files(environ).items():
@@ -346,14 +346,14 @@ def _bundle_is_ours() -> bool:
 # --- write, remove, read --------------------------------------------------------------------------
 
 
-def write(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Report:
+def write_entry(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Report:
     """Write (or refresh) the entry for this home, clear a removal the person recorded, and
     let the desktop know. :class:`AppEntryError` where there is none to write: native Windows,
     WSL, a checkout or development venv, or a file in the way that is not ours."""
     where = platform_of(platform, environ)
     if where is None:
         raise AppEntryError("rlx adds an app entry on macOS and on a Linux desktop only")
-    files = planned(where, environ)
+    files = entry_files_planned(where, environ)
     if where == "darwin":
         # The bundle is ours as a whole, by its Info.plist: one that is not, rlx leaves alone.
         if bundle().exists() and not _bundle_is_ours():
@@ -374,7 +374,7 @@ def write(platform: str | None = None, environ: Mapping[str, str] | None = None)
 def ours_in_place(
     platform: str | None = None, environ: Mapping[str, str] | None = None
 ) -> list[Path]:
-    """This home's entry files that are there and rlx's (what :func:`remove` takes away): the
+    """This home's entry files that are there and rlx's (what :func:`remove_entry` takes away): the
     ``.desktop`` file and icons, or the bundle's files once its ``Info.plist`` is ours."""
     where = platform_of(platform, environ)
     if where == "linux":
@@ -384,7 +384,7 @@ def ours_in_place(
     return []
 
 
-def remove(
+def remove_entry(
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
     *,
@@ -421,7 +421,7 @@ def remove(
     return Report(tuple(gone), tuple(notes))
 
 
-def status(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Status:
+def entry_status(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Status:
     """Whether this home's entry is in place, and as this install would write it."""
     from aisquare.services import service_login
 
@@ -437,11 +437,11 @@ def status(platform: str | None = None, environ: Mapping[str, str] | None = None
             return Status("named", shown, "a home a variable names gets one only when asked")
         return Status("absent", shown, "not in place")
     try:
-        wanted = planned(where, environ)
+        wanted = entry_files_planned(where, environ)
     except AppEntryError as exc:
         found = tuple(wanted_files(where, environ))
         return Status("in place", shown, f"in place (not compared: {exc})", found)
-    stale = [p for p, (data, _) in wanted.items() if not _same(p, data)]
+    stale = [p for p, (data, _) in wanted.items() if not _holds(p, data)]
     if stale:
         return Status(
             "stale", shown, "in place but written by another install of rlx", tuple(wanted)
@@ -455,7 +455,7 @@ def wanted_files(where: Platform, environ: Mapping[str, str] | None = None) -> l
     return list(bundle_files())
 
 
-def _same(path: Path, data: bytes) -> bool:
+def _holds(path: Path, data: bytes) -> bool:
     try:
         return path.read_bytes() == data
     except OSError:
@@ -490,13 +490,13 @@ def write_if_wanted(
     where = platform_of(platform, environ)
     if where is None or removed_by_person():
         return None
-    if service_login.named_home() is not None and status(platform, environ).state not in (
+    if service_login.named_home() is not None and entry_status(platform, environ).state not in (
         "in place",
         "stale",
     ):
         return None
     try:
-        report = write(platform, environ)
+        report = write_entry(platform, environ)
     except AppEntryError as exc:
         return f"rlx's app entry was not written: {exc}"
     shown = desktop_file(environ) if where == "linux" else bundle()
@@ -557,7 +557,7 @@ def _run_tool(argv: Sequence[str]) -> bool:
 # --- open -----------------------------------------------------------------------------------------
 
 
-def open_rlx(platform: str | None = None) -> None:
+def open_from_entry(platform: str | None = None) -> None:
     """What the entry runs: rlx in the person's terminal, through the tray's own path
     (``services.tray.open_rlx_in_terminal``) with App settings' terminal. :class:`AppEntryError`
     when no terminal app is found."""

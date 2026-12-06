@@ -24,7 +24,7 @@ app = typer.Typer(
 )
 
 
-def _say(lines: list[str], data: dict[str, object]) -> None:
+def _say_app_entry(lines: list[str], data: dict[str, object]) -> None:
     if get_state().json_output:
         typer.echo(json.dumps(data))
         return
@@ -33,7 +33,7 @@ def _say(lines: list[str], data: dict[str, object]) -> None:
 
 
 @app.command("install")
-def install(
+def app_entry_install(
     if_wanted: Annotated[
         bool,
         typer.Option(
@@ -48,37 +48,37 @@ def install(
 
     if if_wanted:
         said = app_entry.write_if_wanted()
-        _say([said] if said else [], {"said": said})
+        _say_app_entry([said] if said else [], {"said": said})
         return
     try:
-        report = app_entry.write()
+        report = app_entry.write_entry()
     except app_entry.AppEntryError as exc:
         fail(str(exc), error="app_entry")
     lines = [f"✓ rlx is in your installed apps: {paths.shown(report.files[0])}", *report.notes]
-    _say(lines, {"files": [str(p) for p in report.files], "notes": list(report.notes)})
+    _say_app_entry(lines, {"files": [str(p) for p in report.files], "notes": list(report.notes)})
 
 
 @app.command("remove")
-def remove() -> None:
+def app_entry_remove() -> None:
     """Take rlx out of your installed apps (only the files rlx wrote)."""
     from aisquare.services import app_entry
 
-    report = app_entry.remove()
+    report = app_entry.remove_entry()
     if report.files:
         lines = ["✓ removed rlx's app entry:", *(f"  {paths.shown(p)}" for p in report.files)]
     else:
         lines = ["rlx has no app entry here"]
-    _say([*lines, *report.notes], {"removed": [str(p) for p in report.files]})
+    _say_app_entry([*lines, *report.notes], {"removed": [str(p) for p in report.files]})
 
 
 @app.command("status")
-def status() -> None:
+def app_entry_status() -> None:
     """Whether rlx is in your installed apps."""
     from aisquare.services import app_entry
 
-    found = app_entry.status()
+    found = app_entry.entry_status()
     where = f": {paths.shown(found.where)}" if found.where is not None else ""
-    _say(
+    _say_app_entry(
         [f"app entry: {found.detail}{where}"],
         {
             "state": found.state,
@@ -91,11 +91,11 @@ def status() -> None:
 
 
 @app.command("open", hidden=True)
-def open_command() -> None:
+def app_entry_open() -> None:
     """What the app entry runs: rlx in your terminal app, as the tray's Open rlx opens it."""
     from aisquare.services import app_entry
 
     try:
-        app_entry.open_rlx()
+        app_entry.open_from_entry()
     except app_entry.AppEntryError as exc:
         fail(str(exc), error="app_entry")

@@ -3386,24 +3386,23 @@ def _check_app_entry() -> DoctorCheck | None:
     ``.desktop`` entry, the macOS ``~/Applications`` bundle), as this install would write it.
     Read-only. ``None`` where rlx writes none (native Windows, WSL). Missing or written by
     another install warns, its fix the one button that writes it; removed by the person, or a
-    named home's, it is an ok row whose button is quiet (the relax principle: no bell)."""
+    named home's, it is an ok row that says so (the relax principle: no bell)."""
     from aisquare.services import app_entry
 
     name = "app entry"
     try:
-        found = app_entry.status()
+        found = app_entry.entry_status()
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
     if found.state == "not here":
         return None
-    install = prog.words("app-entry", "install")
     where = f": {paths.shown(found.where)}" if found.where is not None else ""
     if found.state == "in place":
         return _ok(name, f"rlx is in the installed apps{where}")
     if found.state in ("absent", "stale"):
         said = "not in the installed apps" if found.state == "absent" else found.detail
-        return _warn(name, f"{said}{where}", install)
-    return _ok(name, f"{found.detail}{where}", offer=install)
+        return _warn(name, f"{said}{where}", prog.words("app-entry", "install"))
+    return _ok(name, f"{found.detail}{where}")
 
 
 def _check_watcher() -> DoctorCheck:

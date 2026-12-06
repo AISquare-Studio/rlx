@@ -1729,8 +1729,6 @@ def upgrade(
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
         # where it now is.
         _refresh_the_login_item(plan)
-    if version is not None:
-        _refresh_the_app_entry(plan)
     moved = home is not None and home.moved
     service_said = _start_as_set(
         service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
@@ -1843,23 +1841,6 @@ def _refresh_the_login_item(plan: UpgradePlan) -> None:
     which never makes one), as its own hooks are rewritten by its own process. Best effort:
     an item left as it was still starts the service."""
     command = [str(plan.route.facts.executable), "-P", "-m", "aisquare", "service", "refresh"]
-    install_route.run_captured(command, timeout=VERSION_CHECK_TIMEOUT_SECONDS)
-
-
-def _refresh_the_app_entry(plan: UpgradePlan) -> None:
-    """The install now in place writes or refreshes rlx's app entry (AE1: ``rlx app-entry
-    install --if-wanted``, run by that install, so its ``Exec`` names it): the default home's,
-    unless the person removed it. A release before the entry has no such verb, which fails
-    quietly here: the upgrade is done either way."""
-    command = [
-        str(plan.route.facts.executable),
-        "-P",
-        "-m",
-        "aisquare",
-        "app-entry",
-        "install",
-        "--if-wanted",
-    ]
     install_route.run_captured(command, timeout=VERSION_CHECK_TIMEOUT_SECONDS)
 
 
@@ -3451,7 +3432,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         # later install adds the entry again (AE1).
         from aisquare.services import app_entry
 
-        app_entry.remove(remember=False)
+        app_entry.remove_entry(remember=False)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.

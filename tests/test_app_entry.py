@@ -61,7 +61,7 @@ def _desktop(text: str) -> dict[str, str]:
 def test_the_desktop_entry_opens_rlx_through_this_install_with_the_shells_path(
     path_env: str,
 ) -> None:
-    report = app_entry.write("linux", LINUX)
+    report = app_entry.write_entry("linux", LINUX)
     entry = app_entry.desktop_file()
     assert entry in report.files
     keys = _desktop(entry.read_text(encoding="utf-8"))
@@ -78,7 +78,7 @@ def test_the_desktop_entry_opens_rlx_through_this_install_with_the_shells_path(
 
 
 def test_the_icons_go_where_kde_and_gnome_look_and_carry_rlxs_marker() -> None:
-    app_entry.write("linux", LINUX)
+    app_entry.write_entry("linux", LINUX)
     root = app_entry.data_home() / "icons" / "hicolor"
     svg = root / "scalable" / "apps" / "rlx.svg"
     assert app_entry.SVG_MARKER in svg.read_text(encoding="utf-8")
@@ -96,7 +96,7 @@ def test_the_menus_are_told_where_a_tool_for_it_exists(
 ) -> None:
     there = {"update-desktop-database", "kbuildsycoca6", "kbuildsycoca5"}
     monkeypatch.setattr(shutil, "which", lambda name: name if name in there else None)
-    app_entry.write("linux", LINUX)
+    app_entry.write_entry("linux", LINUX)
     apps = str(app_entry.desktop_file().parent)
     assert no_real_app_entry.calls == [
         ["update-desktop-database", "-q", apps],
@@ -108,7 +108,7 @@ def test_no_tool_for_the_menus_is_no_failure(
     no_real_app_entry: AppEntryOs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: None)
-    report = app_entry.write("linux", LINUX)
+    report = app_entry.write_entry("linux", LINUX)
     assert app_entry.desktop_file().is_file()
     assert no_real_app_entry.calls == []
     assert report.notes == ()
@@ -119,7 +119,7 @@ def test_a_tool_that_fails_is_said_and_the_entry_stays(
 ) -> None:
     monkeypatch.setattr(shutil, "which", lambda name: name)
     no_real_app_entry.ok = False
-    report = app_entry.write("linux", LINUX)
+    report = app_entry.write_entry("linux", LINUX)
     assert app_entry.desktop_file().is_file()
     assert any("update-desktop-database did not finish" in note for note in report.notes)
 
@@ -142,8 +142,8 @@ def test_in_wsl_and_on_windows_no_entry_is_written() -> None:
     assert app_entry.platform_of("linux", {"WSL_DISTRO_NAME": "Ubuntu"}) is None
     assert app_entry.platform_of("win32", {}) is None
     with pytest.raises(app_entry.AppEntryError):
-        app_entry.write("win32", {})
-    assert app_entry.status("linux", {"WSL_DISTRO_NAME": "Ubuntu"}).state == "not here"
+        app_entry.write_entry("win32", {})
+    assert app_entry.entry_status("linux", {"WSL_DISTRO_NAME": "Ubuntu"}).state == "not here"
     assert not app_entry.desktop_file().exists()
 
 
@@ -151,7 +151,7 @@ def test_in_wsl_and_on_windows_no_entry_is_written() -> None:
 
 
 def test_the_bundle_is_a_minimal_app_in_the_persons_own_applications(path_env: str) -> None:
-    report = app_entry.write("darwin", {})
+    report = app_entry.write_entry("darwin", {})
     bundle = app_entry.bundle()
     assert bundle.parent == app_entry.applications_dir()
     assert bundle.parent != Path("/Applications")
@@ -180,9 +180,9 @@ def test_the_bundle_is_registered_with_launch_services(
     tool = tmp_path / "lsregister"
     tool.write_text("")
     monkeypatch.setattr(app_entry, "LSREGISTER", tool)
-    app_entry.write("darwin", {})
+    app_entry.write_entry("darwin", {})
     assert no_real_app_entry.calls == [[str(tool), "-f", str(app_entry.bundle())]]
-    app_entry.remove("darwin", {})
+    app_entry.remove_entry("darwin", {})
     assert no_real_app_entry.calls[-1] == [str(tool), "-u", str(app_entry.bundle())]
 
 
@@ -191,8 +191,8 @@ def test_a_bundle_that_is_not_rlxs_is_left_alone() -> None:
     contents.mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleName": "someone else's"}))
     with pytest.raises(app_entry.AppEntryError, match="not rlx's"):
-        app_entry.write("darwin", {})
-    assert app_entry.remove("darwin", {}).files == ()
+        app_entry.write_entry("darwin", {})
+    assert app_entry.remove_entry("darwin", {}).files == ()
     assert (contents / "Info.plist").exists()
 
 
@@ -200,11 +200,11 @@ def test_a_bundle_that_is_not_rlxs_is_left_alone() -> None:
 
 
 def test_remove_takes_away_only_the_files_that_carry_rlxs_marker() -> None:
-    app_entry.write("linux", LINUX)
+    app_entry.write_entry("linux", LINUX)
     theirs = app_entry.data_home() / "icons" / "hicolor" / "64x64" / "apps" / "other.png"
     theirs.write_bytes(b"\x89PNG\r\n\x1a\nnot ours")
     entry = app_entry.desktop_file()
-    report = app_entry.remove("linux", LINUX)
+    report = app_entry.remove_entry("linux", LINUX)
     assert entry in report.files
     assert not entry.exists()
     assert theirs.exists()
@@ -216,36 +216,36 @@ def test_a_desktop_file_someone_else_wrote_is_neither_replaced_nor_removed() -> 
     entry.parent.mkdir(parents=True)
     entry.write_text("[Desktop Entry]\nType=Application\nName=rlx\nExec=rlx\n", encoding="utf-8")
     with pytest.raises(app_entry.AppEntryError, match="not rlx's"):
-        app_entry.write("linux", LINUX)
-    app_entry.remove("linux", LINUX)
+        app_entry.write_entry("linux", LINUX)
+    app_entry.remove_entry("linux", LINUX)
     assert entry.read_text(encoding="utf-8").endswith("Exec=rlx\n")
 
 
 def test_the_bundles_folders_go_only_once_empty() -> None:
-    app_entry.write("darwin", {})
+    app_entry.write_entry("darwin", {})
     extra = app_entry.bundle() / "Contents" / "Resources" / "notes.txt"
     extra.write_text("the person's")
-    report = app_entry.remove("darwin", {})
+    report = app_entry.remove_entry("darwin", {})
     assert set(report.files) == set(app_entry.bundle_files())
     assert extra.exists()
     assert not (app_entry.bundle() / "Contents" / "Info.plist").exists()
 
 
 def test_removed_by_the_person_no_update_writes_it_back_until_they_add_it() -> None:
-    app_entry.write("linux", LINUX)
-    app_entry.remove("linux", LINUX)
+    app_entry.write_entry("linux", LINUX)
+    app_entry.remove_entry("linux", LINUX)
     assert app_entry.removed_by_person()
     assert app_entry.write_if_wanted("linux", LINUX) is None
     assert not app_entry.desktop_file().exists()
-    assert app_entry.status("linux", LINUX).state == "removed"
-    app_entry.write("linux", LINUX)
+    assert app_entry.entry_status("linux", LINUX).state == "removed"
+    app_entry.write_entry("linux", LINUX)
     assert not app_entry.removed_by_person()
     assert app_entry.write_if_wanted("linux", LINUX) is not None
 
 
 def test_uninstall_removes_it_without_keeping_it_from_a_later_install() -> None:
-    app_entry.write("linux", LINUX)
-    app_entry.remove("linux", LINUX, remember=False)
+    app_entry.write_entry("linux", LINUX)
+    app_entry.remove_entry("linux", LINUX, remember=False)
     assert not app_entry.removed_by_person()
     assert app_entry.write_if_wanted("linux", LINUX) is not None
 
@@ -259,8 +259,10 @@ def test_a_named_home_gets_no_entry_unless_asked(
     monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
     assert app_entry.write_if_wanted("linux", LINUX) is None
     assert not any(app_entry.data_home().rglob("*.desktop"))
-    assert app_entry.status("linux", LINUX).state == "named"
-    report = app_entry.write("linux", LINUX)  # asked: rlx app-entry install, run for that home
+    assert app_entry.entry_status("linux", LINUX).state == "named"
+    report = app_entry.write_entry(
+        "linux", LINUX
+    )  # asked: rlx app-entry install, run for that home
     entry = app_entry.desktop_file()
     assert entry.name.startswith("rlx-") and entry.name != "rlx.desktop"
     keys = _desktop(entry.read_text(encoding="utf-8"))
@@ -275,7 +277,7 @@ def test_a_named_home_gets_no_entry_unless_asked(
 def test_init_writes_the_default_homes_entry() -> None:
     result = cli("init", "--yes", "--no-onboard", "--no-service")
     assert result.exit_code == 0, result.output
-    found = app_entry.status()
+    found = app_entry.entry_status()
     if app_entry.platform_of() is None:
         assert found.state == "not here"
     else:
@@ -285,39 +287,48 @@ def test_init_writes_the_default_homes_entry() -> None:
 def test_an_update_refreshes_exec_to_the_install_now_in_place(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path_env: str
 ) -> None:
-    app_entry.write("linux", LINUX)
-    assert app_entry.status("linux", LINUX).state == "in place"
+    app_entry.write_entry("linux", LINUX)
+    assert app_entry.entry_status("linux", LINUX).state == "in place"
     moved = tmp_path / "new-install" / "bin" / "rlx"
     monkeypatch.setattr(service_login, "entry_point", lambda: moved)
-    assert app_entry.status("linux", LINUX).state == "stale"
+    assert app_entry.entry_status("linux", LINUX).state == "stale"
     said = app_entry.write_if_wanted("linux", LINUX)
     assert said is not None and "in place" in said
     keys = _desktop(app_entry.desktop_file().read_text(encoding="utf-8"))
     assert keys["Exec"].endswith(f"{moved} app-entry open")
-    assert app_entry.status("linux", LINUX).state == "in place"
+    assert app_entry.entry_status("linux", LINUX).state == "in place"
 
 
-def test_rlx_upgrade_runs_the_new_installs_app_entry_refresh(
+def test_every_upgrade_writes_it_through_the_new_installs_service_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from aisquare.services import install_route, lifecycle
+    """``rlx service refresh`` is the step every upgrade runs on the install it put in place,
+    whichever release runs the upgrade (0.10.2.1's too, which knows nothing of the entry): so
+    the first update to 0.10.3 is what puts rlx in the installed apps."""
+    from aisquare.cli import service as service_cli
 
-    ran: list[list[str]] = []
-    monkeypatch.setattr(install_route, "run_captured", lambda argv, timeout: ran.append(argv))
+    monkeypatch.setattr(service_cli, "_after_an_install", lambda _host: None)
+    result = cli("--json", "service", "refresh")
+    assert result.exit_code == 0, result.output
+    said = json.loads(result.output)["app_entry"]
+    if app_entry.platform_of() is None:
+        assert said is None
+    else:
+        assert said is not None and "in place" in said
+        assert app_entry.entry_status().state == "in place"
 
-    class Facts:
-        executable = Path("/new/install/bin/python")
 
-    class Route:
-        facts = Facts()
+def test_a_refresh_after_the_person_removed_it_leaves_it_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aisquare.cli import service as service_cli
 
-    class Plan:
-        route = Route()
-
-    lifecycle._refresh_the_app_entry(Plan())  # type: ignore[arg-type]
-    assert ran == [
-        ["/new/install/bin/python", "-P", "-m", "aisquare", "app-entry", "install", "--if-wanted"]
-    ]
+    monkeypatch.setattr(service_cli, "_after_an_install", lambda _host: None)
+    app_entry.write_entry("linux", LINUX)
+    app_entry.remove_entry("linux", LINUX)
+    result = cli("--json", "service", "refresh")
+    assert json.loads(result.output)["app_entry"] is None
+    assert not app_entry.desktop_file().exists()
 
 
 # --- opening rlx ----------------------------------------------------------------------------------
@@ -335,7 +346,7 @@ def test_the_entry_opens_rlx_through_the_trays_own_path(
     config = paths.config_path()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text('config_version = 3\n[tray]\nterminal = "wezterm start --"\n')
-    app_entry.open_rlx("linux")
+    app_entry.open_from_entry("linux")
     assert seen["platform"] == "linux"
     assert seen["terminal"] == "wezterm start --"
     assert seen["carry"] == tuple(spawn.place_env_vars())
@@ -380,14 +391,14 @@ def test_the_doctor_row_says_whether_it_is_in_place_and_offers_to_write_it() -> 
     missing = diagnostics._check_app_entry()
     assert missing is not None and missing.status.value == "warn"
     assert missing.fix is not None and missing.fix.endswith("app-entry install")
-    app_entry.write()
+    app_entry.write_entry()
     there = diagnostics._check_app_entry()
     assert there is not None and there.status.value == "ok"
     assert "rlx is in the installed apps" in there.detail
-    app_entry.remove()
+    app_entry.remove_entry()
     removed = diagnostics._check_app_entry()
     assert removed is not None and removed.status.value == "ok"
-    assert removed.offer is not None and removed.offer.endswith("app-entry install")
+    assert "removed by you" in removed.detail
 
 
 def test_status_json_and_its_exit() -> None:
