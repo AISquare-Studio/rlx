@@ -814,7 +814,7 @@ def test_uninstall_lists_the_entry_takes_it_and_does_not_keep_it_away(
 ) -> None:
     """A MINOR of #8790: the plan names the files, the run removes them, and a later install
     writes the entry again (not the person's removal)."""
-    from aisquare.services import lifecycle
+    from aisquare.services import install_route, lifecycle
 
     where = app_entry.platform_of() or "linux"
     monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
@@ -823,7 +823,7 @@ def test_uninstall_lists_the_entry_takes_it_and_does_not_keep_it_away(
     assert set(plan.app_entry) == set(app_entry.ours_in_place())
     assert plan.app_entry
     monkeypatch.setattr(lifecycle, "_stop_the_service_for_good", lambda every: None)
-    monkeypatch.setattr(lifecycle.install_route, "exec_replace", lambda *a, **k: None)
+    monkeypatch.setattr(install_route, "exec_replace", lambda *a, **k: None)
     lifecycle.uninstall(plan)
     assert app_entry.ours_in_place() == []
     assert not app_entry.removed_by_person()
