@@ -43,6 +43,15 @@ restart each agent, managers first.
   your terminal, the same one the tray's *Open rlx* uses. The installer, `rlx init` and
   every update add it for the default home, `rlx app-entry remove` takes it away for good,
   and the Doctor says whether it is in place.
+- **Now and then, at a good moment, rlx asks for a GitHub star** in one calm toast with one
+  button, *★ Star rlx*: when a task is done (the third or later), after an update, at a calm
+  moment (every agent at rest after half an hour of work, with nothing that needs you), or
+  on the fifth day you open rlx, and at most once each time rlx opens. The button stars rlx
+  through `gh` when `gh` is signed in, and opens rlx's GitHub page otherwise. Closing the
+  ask, or letting it time out, rests it 8 days, and once rlx is starred it never asks again.
+  It is never a need: no bell, no needs-you dot, no phone push. Nothing is sent to rlx or
+  AISquare: it calls only `gh`, on github.com. App settings ▸ Display ▸ *Ask for a GitHub
+  star now and then* turns it off.
 - **Claude Code on your Kimi Code subscription.** `rlx accounts add --kimi` makes a Claude
   Code account whose model is Kimi's (K3.1 Pro, 256K, or 1M with `--model 'k3.1-pro[1m]'`),
   from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
@@ -322,6 +331,11 @@ restart each agent, managers first.
 - **The installer's sudo keep-alive test no longer fails on a loaded runner:** it takes its
   stand-in sudo's cache away only once a refresh has been accepted, and a new case holds
   every answer half a second, as a loaded runner would. `install.sh` is unchanged.
+- **CI and `uv.lock` take Dependabot's bumps (#653, #654, #848):** ruff 0.17.5 → 0.17.6 and
+  certifi 2026.10.23 → 2026.11.20, in `uv.lock` and `ci/constraints.txt`, and
+  `astral-sh/setup-uv` 10.3.3 → 10.4.1 in `ci.yml`, still pinned to a commit. `uv.lock` also
+  takes av 18.1.1 for the voice extra on Python before 3.12, since 18.1.0 was yanked.
+  `pyproject.toml` is unchanged.
 
 ## [0.10.2.1] - 2026-12-03
 
