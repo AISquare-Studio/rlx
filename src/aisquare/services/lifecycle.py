@@ -1199,6 +1199,9 @@ def _no_app_entry_for(app_entry: ModuleType, release: str) -> str | None:
         app_entry.forget(gone.files)
     except Exception as exc:  # the release is in place either way
         return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
+    if gone.not_removed:
+        why = app_entry.not_removed_words(gone)
+        return f"rlx's app entry could not be taken away ({why}): {release} cannot open from it"
     if not gone.files:
         return None
     return f"rlx's app entry was taken away from your apps: {release} cannot open from it"
@@ -2587,6 +2590,11 @@ class UninstallReport:
     """Whether the plan's :attr:`UninstallPlan.app_entry_record` was taken, unless
     :attr:`app_entry_record_error` says why not (said, and it fails nothing)."""
     app_entry_record_error: str | None = None
+    app_entry_removed: tuple[Path, ...] = ()
+    """The plan's :attr:`UninstallPlan.app_entry` files taken away."""
+    app_entry_left: tuple[tuple[Path, str], ...] = ()
+    """Each entry file that could not be taken, and why: said as a note, and it fails nothing
+    (the entry stays rlx's, so the next run takes it; RR1's MINOR 1)."""
     notes: tuple[str, ...] = ()
 
     @property
@@ -3508,12 +3516,22 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             removals.append(HookRemoval(site.config_dir, False, why, agent=site.agent))
         else:
             removals.append(HookRemoval(site.config_dir, True, agent=site.agent))
+    entry_removed: tuple[Path, ...] = ()
+    entry_left: tuple[tuple[Path, str], ...] = ()
     if plan.app_entry:
         # Only the files carrying rlx's marker; not remembered as the person's choice, so a
-        # later install adds the entry again (AE1).
+        # later install adds the entry again (AE1). Fail open, as each hook site: a file that
+        # cannot be deleted (a folder rlx may not write) is said, and the rest goes on; the
+        # service was stopped and the hooks taken already, so a raise here left every rerun
+        # failing the same way (RR1's MINOR 1). The entry stays rlx's, for the next run.
         from aisquare.services import app_entry
 
-        app_entry.remove_files(plan.app_entry)
+        try:
+            taken = app_entry.remove_files(plan.app_entry)
+        except OSError as exc:  # remove_files says its own; anything else, here
+            stuck = Path(exc.filename) if exc.filename else plan.app_entry[0]
+            taken = app_entry.Report(not_removed=((stuck, str(exc.strerror or exc)),))
+        entry_removed, entry_left = taken.files, taken.not_removed
         app_entry.forget(plan.app_entry)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
@@ -3573,6 +3591,9 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             _unrecord_hookless()
         except Exception as exc:  # a record, not the hooks: reported, never a stop
             record_error = str(exc) or type(exc).__name__
+    # As UninstallReport.package_runs reads it: once it goes, no rlx is left to run again.
+    failed = any(not removal.ok for removal in removals) or purge_error is not None
+    package_goes = not failed and plan.package_reason is None and plan.machine_wide
     return UninstallReport(
         plan,
         hooks=tuple(removals),
@@ -3583,11 +3604,36 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         plugin_answers_errors=tuple(answers_errors),
         app_entry_record_taken=record_taken,
         app_entry_record_error=record_left,
+        app_entry_removed=entry_removed,
+        app_entry_left=entry_left,
         notes=(
+            *_entry_left_note(entry_left, package_goes=package_goes),
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),
             # A home the purge deleted took its config.toml, and what it held, with it.
             *(note for where, note in trust_notes if not (purged and _inside(where, plan.home))),
         ),
+    )
+
+
+def _entry_left_note(left: tuple[tuple[Path, str], ...], *, package_goes: bool) -> tuple[str, ...]:
+    """The uninstall's words for an app entry it could not take away (RR1's MINOR 1): which
+    file, the OS's reason, and what the person can do once that folder can be changed: delete
+    it, or, while rlx stays installed, uninstall again. Plain words, naming no command (R13)."""
+    if not left:
+        return ()
+    from aisquare.services import app_entry
+
+    report = app_entry.Report(not_removed=left)
+    entry = app_entry.entries_left(report)
+    then = (
+        f"delete {entry} yourself once you can change that folder"
+        if package_goes
+        else f"once you can change that folder, uninstall again to take it, or delete {entry} "
+        "yourself"
+    )
+    return (
+        f"rlx's app entry was not removed: {app_entry.not_removed_words(report)}. The rest of "
+        f"the uninstall went on; {then}",
     )
 
 

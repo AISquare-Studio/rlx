@@ -8,12 +8,15 @@ Every folder is the test's own and no OS tool runs (``tests/conftest.py::no_real
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import plistlib
 import shutil
 import struct
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1361,3 +1364,244 @@ def test_a_machine_wide_purge_deletes_the_ledger_whatever_it_holds(
         "deleted": True,
         "error": None,
     }  # D18 of #8873
+
+
+# --- AE1b: RR1's final read (seq 8926): an entry rlx cannot take away -----------------------------
+
+ROOT_WRITES_ANYWHERE = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root may write in any folder"
+)
+
+
+def _shut_folder(where: str) -> Path:
+    """A folder of this home's entry that rlx may not write, as RR1's probe made it: the bundle's
+    ``Contents/MacOS``, or the folder of one Linux icon (the others are in their own)."""
+    if where == "darwin":
+        return app_entry.bundle() / "Contents" / "MacOS"
+    return next(iter(app_entry.icon_files())).parent
+
+
+@contextlib.contextmanager
+def _shut(folder: Path) -> Iterator[None]:
+    folder.chmod(0o555)
+    try:
+        yield
+    finally:
+        folder.chmod(0o755)
+
+
+@ROOT_WRITES_ANYWHERE
+@pytest.mark.parametrize("where", ["darwin", "linux"])
+def test_an_uninstall_whose_entry_cannot_be_removed_goes_on_says_it_and_a_rerun_takes_it(
+    where: app_entry.Platform,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    no_real_app_entry: AppEntryOs,
+) -> None:
+    """RR1's MINOR 1: removing the entry raised out of the uninstall, after the service was
+    stopped and the hooks taken, and every rerun raised the same way. Now it is fail-open, as
+    each hook site is: the steps after it run (here --purge's take of rlx's record), the entry is
+    said in a note that names its file and what the person can do, and once the folder can be
+    written the next run takes it. The bundle keeps its Info.plist, so it is still rlx's."""
+    from aisquare.cli import install as install_cli
+    from aisquare.cli.ui.views.doctor import names_a_command
+    from aisquare.core.state import RuntimeState
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    with monkeypatch.context() as named:  # a record that outlives the entry, for --purge
+        named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+        app_entry.write_entry()
+        app_entry.remove_entry()
+    app_entry.write_entry()
+    files = app_entry.ours_in_place()
+    shut = _shut_folder(where)
+    stuck = next(path for path in files if path.parent == shut)
+    ledger = app_entry.ledger_file(where)
+    plan = lifecycle.uninstall_plan(purge=True)
+    assert set(plan.app_entry) == set(files) and plan.takes_the_app_entry_record
+    _uninstall_runs_here(monkeypatch)
+    monkeypatch.setattr(app_entry, "LSREGISTER", Path("/bin/sh"))  # a tool there, never run
+    no_real_app_entry.calls.clear()
+
+    with _shut(shut):
+        report = lifecycle.uninstall(plan)
+
+    assert report.app_entry_left == ((stuck, "Permission denied"),)
+    if where == "darwin":  # the bundle is still there to open: Launch Services keeps it
+        assert not any("-u" in call for call in no_real_app_entry.calls), no_real_app_entry.calls
+    assert stuck not in report.app_entry_removed and report.app_entry_removed
+    assert report.app_entry_record_taken, "the steps after it ran: rlx's record, for --purge"
+    assert report.app_entry_record_error is None and not ledger.exists()
+    assert not report.failed, "said, and it fails nothing"
+    entry = app_entry.bundle() if where == "darwin" else stuck
+    [note] = [n for n in report.notes if n.startswith("rlx's app entry was not removed: ")]
+    assert f"{paths.shown(stuck)} could not be deleted (Permission denied)" in note, note
+    assert f"delete {paths.shown(entry)} yourself" in note, note
+    assert not names_a_command(note), note
+    install_cli._emit_uninstall_report(report)
+    assert f"· {note}" in capsys.readouterr().out
+    monkeypatch.setattr(install_cli, "get_state", lambda: RuntimeState(json_output=True))
+    install_cli._emit_uninstall_report(report)
+    said = json.loads(capsys.readouterr().out)["app_entry"]
+    assert said["not_removed"] == [{"path": str(stuck), "error": "Permission denied"}]
+    assert stuck in app_entry.ours_in_place(), "still rlx's, for the next run"
+
+    again = lifecycle.uninstall(lifecycle.uninstall_plan())
+    assert again.app_entry_left == () and stuck in again.app_entry_removed
+    assert app_entry.ours_in_place() == []
+    assert not any(n.startswith("rlx's app entry was not removed") for n in again.notes)
+
+
+@ROOT_WRITES_ANYWHERE
+@pytest.mark.parametrize("package_goes", [False, True])
+def test_the_note_says_uninstall_again_only_while_rlx_stays_installed(
+    package_goes: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the package goes there is no rlx to run again: the note then says to delete it."""
+    import dataclasses
+
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "darwin")
+    app_entry.write_entry()
+    plan = dataclasses.replace(
+        lifecycle.uninstall_plan(),
+        package_reason=None if package_goes else "this rlx is a checkout",
+        only_home=None,
+    )
+    _uninstall_runs_here(monkeypatch)
+    with _shut(_shut_folder("darwin")):
+        report = lifecycle.uninstall(plan)
+    assert report.package_runs is package_goes
+    [note] = [n for n in report.notes if n.startswith("rlx's app entry was not removed: ")]
+    assert ("uninstall again" in note) is not package_goes, note
+    assert f"delete {paths.shown(app_entry.bundle())} yourself" in note, note
+
+
+@ROOT_WRITES_ANYWHERE
+@pytest.mark.parametrize("where", ["darwin", "linux"])
+def test_app_entry_remove_says_what_it_cannot_take_exits_1_and_takes_it_once_it_can(
+    where: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RR1's MINOR 1, ``rlx app-entry remove``: no traceback, the file and the OS's reason, a
+    non-zero exit; run again once the folder can be written, it takes the rest."""
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    shut = _shut_folder(where)
+    stuck = next(path for path in app_entry.ours_in_place() if path.parent == shut)
+
+    with _shut(shut):
+        result = cli("app-entry", "remove")
+
+    assert result.exit_code == 1, result.output
+    assert not isinstance(result.exception, OSError), result.exception
+    assert "Traceback" not in result.output
+    assert (
+        f"✗ rlx's app entry was not removed: {paths.shown(stuck)} could not be deleted "
+        "(Permission denied)"
+    ) in result.output, result.output
+    assert stuck in app_entry.ours_in_place()
+    again = cli("app-entry", "remove")
+    assert again.exit_code == 0, again.output
+    assert "✓ removed rlx's app entry:" in again.output
+    assert app_entry.ours_in_place() == []
+
+
+@ROOT_WRITES_ANYWHERE
+def test_app_entry_install_says_an_earlier_bundle_it_cannot_take_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RR1's MINOR 1, ``rlx app-entry install``: a release candidate's bundle (``rlx.app``)
+    that cannot be taken away raised out of the install. Now the new entry is in place, the
+    earlier one is said, and the run exits 1; the installer's and updates' line says it and
+    never fails; once the folder can be written, the next install takes it."""
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "darwin")
+    earlier = app_entry.earlier_bundle()
+    assert earlier != app_entry.bundle()
+    for path, kind in app_entry.bundle_files(earlier).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = plistlib.dumps({app_entry.BUNDLE_MARKER: "rlx"}) if kind == "plist" else b"x"
+        path.write_bytes(data)
+    stuck = earlier / "Contents" / "MacOS" / "rlx"
+
+    with _shut(stuck.parent):
+        said = app_entry.write_if_wanted()
+        result = cli("app-entry", "install")
+
+    assert said is not None and said.startswith("rlx's app entry is in place ("), said
+    left = f"{paths.shown(stuck)} could not be deleted (Permission denied)"
+    assert f"; an earlier entry stays: {left}" in said, said
+    assert result.exit_code == 1, result.output
+    assert not isinstance(result.exception, OSError), result.exception
+    assert "✓ rlx is in your installed apps: " in result.output, result.output
+    assert f"✗ an earlier rlx app entry is still in your apps: {left}" in result.output
+    assert app_entry.is_ours(app_entry.bundle() / "Contents" / "Info.plist")
+    assert app_entry.is_ours(earlier / "Contents" / "Info.plist"), "still rlx's, for next time"
+    again = cli("app-entry", "install")
+    assert again.exit_code == 0, again.output
+    assert not earlier.exists()
+
+
+@ROOT_WRITES_ANYWHERE
+def test_a_move_back_says_an_entry_it_cannot_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move back below 0.10.3 (``lifecycle._no_app_entry_for``) caught the raise; with
+    ``remove_files`` fail-open it reads what was left, and says it as before."""
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "darwin")
+    app_entry.write_entry()
+    with _shut(_shut_folder("darwin")):
+        said = lifecycle._no_app_entry_for(app_entry, "0.10.2.1")
+    assert said is not None
+    assert said.startswith("rlx's app entry could not be taken away ("), said
+    assert "could not be deleted (Permission denied)): 0.10.2.1 cannot open from it" in said
+
+
+def test_the_applications_folder_rlx_made_goes_with_its_last_entry_and_no_other_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RR1's NIT 3: a new Mac has no ~/Applications, and writing the bundle made it; the
+    uninstall left it empty. The ledger now records that rlx made it, and the uninstall that
+    takes the last entry takes the folder too while it is empty. One the person made, or put
+    anything in, stays."""
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "darwin")
+    _uninstall_runs_here(monkeypatch)
+    folder = app_entry.applications_dir()
+    ledger = app_entry.ledger_file("darwin")
+    assert not folder.exists()
+
+    app_entry.write_entry()
+    assert json.loads(ledger.read_text(encoding="utf-8"))[app_entry.FOLDER_KEY] == "created"
+    plan = lifecycle.uninstall_plan()
+    assert plan.app_entry_record is None, "the mark is no record that outlives the entry"
+    lifecycle.uninstall(plan)
+    assert not folder.exists(), "made by rlx, and empty: gone with the entry"
+
+    folder.mkdir()  # the person's own
+    app_entry.write_entry()
+    assert app_entry.FOLDER_KEY not in json.loads(ledger.read_text(encoding="utf-8"))
+    lifecycle.uninstall(lifecycle.uninstall_plan())
+    assert folder.is_dir() and not any(folder.iterdir()), "the person's own folder stays"
+
+    folder.rmdir()
+    app_entry.write_entry()
+    (folder / "Theirs.app").mkdir()  # the person's own app, beside rlx's
+    lifecycle.uninstall(lifecycle.uninstall_plan())
+    assert (folder / "Theirs.app").is_dir()
+    (folder / "Theirs.app").rmdir()
+
+    # Kept by a plain uninstall with the person's removal on record; --purge takes both. (The
+    # last run took the ledger, and the folder stayed for the person's app: rlx's mark went
+    # with the ledger, so rlx no longer counts that folder its own.)
+    folder.rmdir()
+    app_entry.write_entry()
+    app_entry.remove_entry()  # the person's choice, recorded beside the mark
+    lifecycle.uninstall(lifecycle.uninstall_plan())
+    assert ledger.is_file(), "a plain uninstall keeps rlx's record"
+    report = lifecycle.uninstall(lifecycle.uninstall_plan(purge=True))
+    assert report.app_entry_record_taken and report.app_entry_record_error is None
+    assert not folder.exists(), "the ledger deleted, the folder rlx made goes with it"
