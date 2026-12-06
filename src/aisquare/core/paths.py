@@ -1000,6 +1000,12 @@ def state_path() -> Path:
     return aisquare_home() / "state.json"
 
 
+def star_state_path() -> Path:
+    """``star.json`` — the star engine's own small state (``services.star``): whether rlx was
+    starred, when it last asked and when it may ask again. Kept on this machine alone."""
+    return aisquare_home() / "star.json"
+
+
 def remote_state_path() -> Path:
     """``remote.json`` — the Remote Control server's token, password, switches and devices."""
     return _in_layout(("remote", "remote.json"), ("remote.json",))

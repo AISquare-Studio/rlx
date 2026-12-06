@@ -1268,8 +1268,10 @@ class UiSettings(BaseModel):
     ``fade_unfocused`` (the side without the keyboard drawn faded), ``bell`` (the terminal
     bell when an agent needs its person, and the needs-you mark wherever rlx draws one; off is
     silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
-    :attr:`silenced`) and ``board_autoscroll`` (the board follows its live feed when it opens;
-    ``a`` still toggles it).
+    :attr:`silenced`), ``board_autoscroll`` (the board follows its live feed when it opens;
+    ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
+    asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
+    about it).
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
@@ -1289,6 +1291,7 @@ class UiSettings(BaseModel):
     fade_unfocused: bool = True
     bell: bool = True
     board_autoscroll: bool = True
+    ask_for_star: bool = True
 
     @property
     def silenced(self) -> bool:

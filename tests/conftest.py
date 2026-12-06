@@ -1417,6 +1417,31 @@ def no_real_mover(monkeypatch: pytest.MonkeyPatch) -> InProcessMover:
 
 
 @pytest.fixture(autouse=True)
+def no_real_star(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test asks the real ``gh`` about GitHub, stars anything, or opens a browser for the
+    star engine (ST1, ``services.star``): its ``gh`` seam and its page opener refuse, and a test
+    that reached either fails at its end, whatever the engine made of the refusal (it never
+    raises, so a refusal alone would pass unseen). A test of the engine puts its own stand-ins
+    in their place, a recorder for the opener and a scripted ``gh``."""
+    from aisquare.services import star
+
+    reached: list[str] = []
+
+    def refuse_gh(args: Sequence[str]) -> NoReturn:
+        reached.append(f"gh {' '.join(args)}")
+        raise RuntimeError("a test may not run the real gh (tests/conftest.py::no_real_star)")
+
+    def refuse_page(url: str) -> NoReturn:
+        reached.append(f"open {url}")
+        raise RuntimeError("a test may not open a browser (tests/conftest.py::no_real_star)")
+
+    monkeypatch.setattr(star, "_gh", refuse_gh)
+    monkeypatch.setattr(star, "_open_url", refuse_page)
+    yield
+    assert not reached, f"the star engine reached past its stand-ins: {reached}"
+
+
+@pytest.fixture(autouse=True)
 def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service

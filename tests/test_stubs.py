@@ -65,6 +65,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("whoami",),
     ("instances",),
     ("tidy",),
+    ("star",),  # the GitHub star ask's state (ST1): tests/test_star_engine.py
     ("auth", "status"),
     ("auth", "token"),
     ("ui",),

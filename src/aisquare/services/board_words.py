@@ -190,8 +190,8 @@ RLX_COMMANDS = (
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
-    "remote", "reports", "serve", "service", "status", "sync", "task", "team", "tidy", "ui",
-    "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
+    "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
+    "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
 """Every top-level command of rlx's CLI (``views.doctor.RLX_COMMANDS``, which a test holds
 this to): reading them off the CLI would load all of it here."""
@@ -238,7 +238,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "reports prune", "reports seal", "reports show", "reports stats", "service install",
     "service refresh", "service restart", "service run", "service start", "service status",
     "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
-    "share preview", "share reset-id", "share status", "task add", "task block", "task claim",
+    "share preview", "share reset-id", "share status", "star reset", "star status", "task add",
+    "task block", "task claim",
     "task done", "task drop", "task list", "task next", "task release", "task reopen",
     "task review", "task show", "team bind", "team focus", "team harness", "team log", "team on",
     "team prune", "team read-env-file", "team role", "team show", "team signal", "team signals",
