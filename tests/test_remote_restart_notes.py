@@ -365,6 +365,8 @@ NOT_ON_THE_PHONE: dict[str, str] = {
     "served only while it is on",
     "core/spawn.py::<module>": "a seam's description (test_spawn_seams), not a sentence",
     "services/diagnostics.py::_coders_missed": "the Doctor's claude-code row; the phone shows none",
+    "services/star.py::why_not": "why the GitHub star ask may not show (ST1): said by `star "
+    "status` and read by asq's own ask; the phone shows none",
 }
 """The sentences of ``services`` and ``core`` naming a page of asq's that the phone's words
 would keep, each with why the phone never gets it (PL7, objective 3)."""

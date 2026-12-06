@@ -793,6 +793,11 @@ def test_the_icon_is_said_up_or_why_not(
     assert not COMMAND_NAMED.search(words)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="native Windows has no rlx service of its own, so the Doctor has no service row there "
+    "(diagnostics._check_service; the service runs inside WSL)",
+)
 def test_the_doctors_service_row_says_the_service_runs_and_why_there_is_no_icon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

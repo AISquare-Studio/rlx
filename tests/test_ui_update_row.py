@@ -39,6 +39,7 @@ from aisquare.cli.ui.sidebar import (
     StatusLine,
     UpdateRow,
 )
+from aisquare.cli.ui.star_ask import STAR_WORKER
 from aisquare.cli.ui.update import (
     CHECK_WORKER,
     CHECKING,
@@ -1183,10 +1184,12 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
 
     assert check is None and displayed is False
     assert CHECK_WORKER not in started, started
+    assert STAR_WORKER not in started, "nor the star engine's look at gh (ST1)"
     assert built == [
         {
             "release_check": updates.check_for_release,
             "restart_check": updates.restart_after_update,
+            "star": True,  # the GitHub star ask (ST1), in the asq a person opens alone
             "service_start": service_host.start_when_meant,
             "after_update": True,
         }

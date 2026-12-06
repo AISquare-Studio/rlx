@@ -350,6 +350,7 @@ DISPLAY_CHOICES = {
     "ui-bell": "bell",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
+    "ui-ask-for-star": "ask_for_star",
 }
 """*Display*'s switches, by id → ``[ui]`` field, in the tab's order."""
 DISPLAY_LABELS = {
@@ -360,6 +361,7 @@ DISPLAY_LABELS = {
     "ui-bell": "Bell and needs-you dots",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
+    "ui-ask-for-star": "Ask for a GitHub star now and then",
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
@@ -1434,9 +1436,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             yield Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
-        yield Static(
-            Text(self.ALWAYS_SHOW_PATH_ABOUT), id="ui-always-show-path-about", classes="about"
-        )
+            if wid == "ui-always-show-path":  # its words under it, never under a later row
+                yield Static(
+                    Text(self.ALWAYS_SHOW_PATH_ABOUT),
+                    id="ui-always-show-path-about",
+                    classes="about",
+                )
 
     def on_mount(self) -> None:
         # Each text field's writer as the page goes (M5): set here, not where the fields are

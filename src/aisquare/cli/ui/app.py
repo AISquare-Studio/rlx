@@ -147,6 +147,7 @@ from aisquare.cli.ui.sidebar import (
     group_name_refusal,
     rename_refusal_words,
 )
+from aisquare.cli.ui.star_ask import STAR_WORKER, StarAsk, read_done
 from aisquare.cli.ui.terminal import (
     EscapeToSidebar,
     InPlaceField,
@@ -637,6 +638,12 @@ class _FleetRead:
     """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
     the read began: a save after it is newer than :attr:`bell`, which the frame then leaves
     alone. ``None`` for a read on the UI thread, which no save can land inside."""
+    board_seq: int | None = None
+    """The newest board event on any board, read in the fleet's session when the star engine
+    asked (``star_ask.read_done``); ``None`` when it did not, or the read failed."""
+    tasks_done: int = 0
+    """How many tasks reached done on any board after the event the star engine asked from:
+    its win (ST1, ``star.WIN``)."""
 
 
 def _read_frame(
@@ -646,10 +653,11 @@ def _read_frame(
     scope: Collection[str] | None = None,
     *,
     sweep_folded: bool = False,
+    done_after: int | None = None,
 ) -> _FleetRead:
     """One frame of the sidebar, read on the calling thread: the fleet, then the captain's
     home board and row when the captain is on (``experimental.captain``). ``viewed``,
-    ``scope`` and ``sweep_folded`` as for :func:`_read_fleet`."""
+    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`."""
     asqs = _live_asqs()
     service = service_host.hosting(asqs)  # it retries held-back nudges then, not this TUI (#32)
     read = _read_fleet(
@@ -659,6 +667,7 @@ def _read_frame(
         captain=captain,
         nudges=service is None,
         sweep_folded=sweep_folded,
+        done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
     return replace(read, asqs=asqs, service=service, bell=settings_service.bell_setting())
@@ -683,6 +692,7 @@ def _read_fleet(
     captain: bool = False,
     nudges: bool = True,
     sweep_folded: bool = False,
+    done_after: int | None = None,
 ) -> _FleetRead:
     """One frame of the fleet, read on the calling thread: the projects and their groups,
     then their agents. One store session reads them all; ``list_agents_many`` then asks
@@ -703,7 +713,11 @@ def _read_fleet(
 
     With ``captain``, the captain's home board is read in the same session, by the id
     resolved here: :func:`_read_captain` opened a second session and resolved the home
-    again, every tick (review of #272, m5)."""
+    again, every tick (review of #272, m5).
+
+    ``done_after``: the star engine's look at the board (ST1, ``star_ask.read_done``), in the
+    same session: the newest event, and the tasks done after this one. ``None`` reads nothing
+    of it; a look that fails is no frame lost."""
     home_id = project_id_for(paths.aisquare_home().resolve())
     capturing = project_service.capture_on()
     try:
@@ -731,6 +745,10 @@ def _read_fleet(
             # The header's count: `fleet capacity`'s figure, from the rows, not the cards, which
             # leave out a folded group's members, hidden directories and forgotten projects.
             live = fleet_service.live_ids(store)
+            board_seq, tasks_done = None, 0
+            if done_after is not None:
+                with contextlib.suppress(Exception):  # the star's look is never the frame's
+                    board_seq, tasks_done = read_done(store, done_after)
     except Exception as exc:  # the store is briefly unavailable — keep what is shown
         return _FleetRead(capturing, error=f"{type(exc).__name__}: {exc}")
     many = fleet_service.list_agents_many(listings)
@@ -765,6 +783,8 @@ def _read_fleet(
         live_total,
         home=home,
         fleet_paused=fleet_paused,
+        board_seq=board_seq,
+        tasks_done=tasks_done,
     )
 
 
@@ -1636,6 +1656,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after_update: bool = False,
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
+        star: bool = False,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
@@ -1687,6 +1708,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._restart_check = restart_check
         """Asked once, at the start: whether to say the agents need a restart after an update
         (:meth:`_say_restart_after_update`). ``None`` in an app a test builds without one."""
+        self._star = StarAsk(self) if star else None
+        """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
+        (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
         (:meth:`_start_the_service`). ``None`` in an app a test builds without one."""
@@ -1922,6 +1946,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if self.after_update:
             self._reattach()
         self._say_restart_after_update()
+        if self._star is not None:
+            self._star.star_opened()  # its good moments, from here on (ST1)
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -2470,6 +2496,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._fleet_viewed = self._viewed_projects()  # asked here, on the UI thread
         sweep = self._fleet_since - self._folded_swept_at >= FOLDED_SWEEP_SECONDS
         saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
+        done_after = None if self._star is None else self._star.done_after()  # ST1's win
         self._fleet_worker = self.run_worker(
             lambda: replace(
                 _read_frame(
@@ -2478,6 +2505,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                     self._fleet_viewed,
                     self.scope,
                     sweep_folded=sweep,
+                    done_after=done_after,
                 ),
                 ui_saves=saves,
             ),
@@ -2609,6 +2637,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         sidebar.show_live_total(read.live_total)
         self._feed_open_views(self.snapshot)
+        if self._star is not None:  # a win or a calm moment, from this frame (ST1)
+            self._star.star_frame(agents, read.board_seq, read.tasks_done)
         if self._views_stopped_off_screen():
             self.call_later(self._remove_views_left)
         if asked is None or self._accounts_began < asked:
@@ -4931,14 +4961,20 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         if self._restart_check(alive):
             self.notify(RESTART_AFTER_UPDATE, severity="information", timeout=12, markup=False)
+            if self._star is not None:
+                self._star.star_updated(RESTART_AFTER_UPDATE)  # its ask after this note, not beside
 
     def _reattached(self, event: Worker.StateChanged) -> None:
         """Say what the reopen found of the agents the press kept, and show the restarts.
 
         No record to take is said too: a hand-over held past ten minutes by a read that hung
         left the record too old, and the reopen said nothing at all, so an agent gone in the
-        update stayed down unnamed (review of #301, n2)."""
+        update stayed down unnamed (review of #301, n2).
+
+        The star engine hears each end (``StarAsk.reattach_said``): its update's ask waits for
+        this word, and none follows a warning or an error (ST1 review, MINOR 2)."""
         if event.state is WorkerState.ERROR:
+            self._star_reattach(trouble=True)
             self.notify(
                 f"could not look at the agents the update kept: {event.worker.error}",
                 severity="error",
@@ -4947,9 +4983,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         outcome = event.worker.result
+        if event.state is WorkerState.CANCELLED:
+            self._star_reattach(trouble=True)
         if event.state is not WorkerState.SUCCESS:
             return
         if outcome is None:
+            self._star_reattach(trouble=True)
             self.notify(
                 NO_PRESS_TO_TAKE,
                 severity="warning",
@@ -4958,6 +4997,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         if not isinstance(outcome, updates_service.Reattached):
+            self._star_reattach(trouble=True)
             return
         # A press for the tray alone is said calmly whichever way it went: the one line names
         # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
@@ -4967,6 +5007,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             or outcome.home_left
             or not (outcome.updated or outcome.tray is not None)
         )
+        self._star_reattach(trouble=trouble)
         self.notify(
             outcome.toast(),
             severity="warning" if trouble else "information",
@@ -4975,6 +5016,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
         if outcome.restarted or outcome.left:  # a row left was ended as it was judged
             self.refresh_data()
+
+    def _star_reattach(self, *, trouble: bool) -> None:
+        """Tell the star engine, if this app has one, how the update's reopen went."""
+        if self._star is not None:
+            self._star.reattach_said(trouble)
 
     async def on_app_settings_selected(self, event: AppSettingsSelected) -> None:
         """The hub's *App settings*: the machine-wide settings, under *⚙ Settings*, on the
@@ -5858,6 +5904,7 @@ def _waited_reads() -> dict[str, str]:
         remote_workers.RESTORE_WORKER: "Remote's wait for the one turning off",
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
+        STAR_WORKER: "the GitHub star ask's look at gh",
     }
 
 
@@ -6001,11 +6048,13 @@ def _run_registered(
     # the test passes one: each FleetApp started a check worker and an hourly ask, one more
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
     # start's record of the release it runs, which says once after an update to restart agents,
-    # and the start of rlx's service when it is meant to run and none does (SV2).
+    # the start of rlx's service when it is meant to run and none does (SV2), and the star
+    # engine (ST1), whose look asks gh: no test asks it unless it passes one.
     app = FleetApp(
         **{
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
+            "star": True,
             "service_start": service_host.start_when_meant,
             **options,
         }
