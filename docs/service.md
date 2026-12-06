@@ -342,10 +342,13 @@ desktop's default, as the tray's **Open rlx** does. The installer, `rlx init` an
 add it for the default home, rewritten for the install in place; a home `RLX_HOME` or
 `AISQUARE_HOME` names gets one only when you run `rlx app-entry install` for it. `rlx app-entry
 remove` takes it away, as does putting it in the Trash or deleting it in your desktop's menu
-editor, and no update adds it back until you run `rlx app-entry install`. `rlx uninstall` takes
-it away with the rest, and a move back to a release before it (0.10.2.1 or older) takes it away,
-since that release cannot open from it; should one be left, choosing it says that rlx did not
-open and to start it from your terminal. rlx writes and removes only files that carry its own
+editor, and no update adds it back until you run `rlx app-entry install`; hiding it in the menu
+editor is kept too. `rlx uninstall` takes it away with the rest, and a move back to a release
+before it (0.10.2.1 or older) takes it away, since that release cannot open from it; should one
+be left, choosing it says that rlx did not open and to start it from your terminal. rlx keeps
+its record of the entries it wrote, and of one you removed, beside them in
+`.rlx-app-entries.json`: a plain `rlx uninstall` keeps it, as it keeps your settings, so an entry
+you removed stays removed after you install rlx again, and `rlx uninstall --purge` deletes it. rlx writes and removes only files that carry its own
 mark, and the Doctor's **app entry** row says whether it is in place. Native Windows has none
 yet.
 

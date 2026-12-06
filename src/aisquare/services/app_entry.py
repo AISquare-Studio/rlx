@@ -69,6 +69,8 @@ menus and Finder skip a dotfile): each entry's main file (its ``.desktop`` file,
 back or an uninstall run from any home forgets every entry it takes (:func:`forget`); and kept
 by the path written, so a later release that names its files anew never reads a renamed entry
 as removed."""
+HIDDEN_BY_PERSON = "hidden from your menu by you"
+"""What the status and the Doctor's row add when a menu editor hid rlx's own entry."""
 KEPT_KEYS = ("NoDisplay", "Hidden")
 """The ``.desktop`` keys a menu editor writes into rlx's own file to hide it: the person's
 choice, kept when the entry is rewritten."""
@@ -627,7 +629,7 @@ def entry_status(platform: str | None = None, environ: Mapping[str, str] | None 
     if differs is not None:
         return Status("stale", shown, f"in place, but {differs}", files)
     if where == "linux" and _hidden_by_person(main):
-        return Status("in place", shown, "in place, hidden from your menu by you", files)
+        return Status("in place", shown, f"in place, {HIDDEN_BY_PERSON}", files)
     return Status("in place", shown, "in place", files)
 
 
@@ -719,6 +721,47 @@ def forget(
         left = {key: value for key, value in record.items() if key not in mains}
         if left != record:
             _write_ledger(where, environ, left)
+
+
+def record_held(
+    *, every_home: bool, platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> Path | None:
+    """The :data:`LEDGER`, where it holds what ``rlx uninstall --purge`` would take: any record
+    for a machine-wide run (the file), this home's own for a named home's run (the ledger is
+    every home's). ``None`` where there is none. A plain uninstall keeps it, as it keeps
+    ``config.toml``, so an entry the person removed stays removed after a reinstall."""
+    where = platform_of(platform, environ)
+    if where is None:
+        return None
+    ledger = ledger_file(where, environ)
+    if not ledger.is_file() or ledger.is_symlink():
+        return None
+    if every_home:
+        return ledger
+    return ledger if str(_main_file(where, environ)) in _ledger(where, environ) else None
+
+
+def drop_record(
+    *, every_home: bool, platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> str | None:
+    """``rlx uninstall --purge``'s take of :func:`record_held`: the ledger deleted for a
+    machine-wide run, this home's record in it forgotten for a named home's. Why it could not
+    be, else ``None``."""
+    where = platform_of(platform, environ)
+    if where is None:
+        return None
+    try:
+        if every_home:
+            ledger = ledger_file(where, environ)
+            if ledger.is_file() and not ledger.is_symlink():
+                ledger.unlink()
+        else:
+            record = _ledger(where, environ)
+            if record.pop(str(_main_file(where, environ)), None) is not None:
+                _write_ledger(where, environ, record)  # the other homes' records stay
+    except OSError as exc:
+        return str(exc) or type(exc).__name__
+    return None
 
 
 def _main_file(where: Platform, environ: Mapping[str, str] | None) -> Path:

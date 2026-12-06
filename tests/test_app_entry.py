@@ -1073,3 +1073,150 @@ def test_every_homes_entries_include_an_earlier_rlx_app_of_the_entrys_own() -> N
         plistlib.dumps({"CFBundleIdentifier": "studio.aisquare.rlx"})
     )
     assert app_entry.ours_everywhere("darwin", {}) == []
+
+
+# --- reviewer-entry's delta of 1f69521f (#8844), with the manager's ruling ------------------------
+
+
+def _uninstall_runs_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``lifecycle.uninstall`` with nothing of the machine's: no service stop, no package
+    removal, and no home deleted by a purge."""
+    from aisquare.services import install_route, lifecycle
+
+    monkeypatch.setattr(lifecycle, "_stop_the_service_for_good", lambda every: None)
+    monkeypatch.setattr(install_route, "exec_replace", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle, "_purge", lambda home: (True, None))
+
+
+@pytest.mark.parametrize("purge", [False, True])
+def test_a_plain_uninstall_keeps_the_record_and_purge_deletes_it(
+    purge: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The MINOR of #8844, as the manager ruled: a plain ``rlx uninstall`` keeps rlx's record of
+    its app entries, as it keeps config.toml, so an entry the person removed stays removed after
+    a reinstall; ``--purge`` deletes it. Either way the plan names it."""
+    from aisquare.cli import install as install_cli
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()
+    app_entry.remove_entry()  # the person's choice: nothing in place, the record kept
+    ledger = app_entry.ledger_file("linux")
+    assert ledger.is_file()
+    plan = lifecycle.uninstall_plan(purge=purge)
+    assert plan.app_entry == ()
+    assert plan.app_entry_record == ledger
+    assert plan.takes_the_app_entry_record is purge
+    assert install_cli._uninstall_plan_json(plan)["app_entry_record"] == {
+        "path": str(ledger),
+        "scope": "every home",
+        "action": "delete" if purge else "keep",
+    }
+    install_cli._emit_uninstall_plan(plan)
+    said = capsys.readouterr().out
+    line = (
+        f"{paths.shown(ledger)} — rlx's record of its app entries (one you removed stays removed)"
+    )
+    assert line in said, said
+    assert (f"DELETE {line}" in said) is purge, said
+    _uninstall_runs_here(monkeypatch)
+    report = lifecycle.uninstall(plan)
+    assert report.app_entry_record_taken is purge
+    assert report.app_entry_record_error is None
+    assert ledger.exists() is not purge
+    assert app_entry.removed_by_person() is not purge
+    install_cli._emit_uninstall_report(report)  # listed among what it removed, when it did
+    done = capsys.readouterr().out
+    assert (f"✓ deleted {paths.shown(ledger)}" in done) is purge, done
+
+
+def test_a_named_homes_purge_forgets_its_own_record_and_keeps_the_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ledger is every home's: a named home's ``--purge`` forgets that home's record in it,
+    and the default home's stays."""
+    from aisquare.cli import install as install_cli
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()  # the default home's
+    default_key = str(app_entry.desktop_file())
+    ledger = app_entry.ledger_file("linux")
+    with monkeypatch.context() as named:
+        named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+        named.setattr(lifecycle, "_named_home_run", lambda: True)
+        app_entry.write_entry()
+        app_entry.remove_entry()  # this home's, removed by the person
+        assert app_entry.removed_by_person()
+        plan = lifecycle.uninstall_plan(purge=True)
+        assert not plan.machine_wide
+        assert plan.app_entry_record == ledger
+        assert plan.takes_the_app_entry_record
+        install_cli._emit_uninstall_plan(plan)
+        said = capsys.readouterr().out
+        line = f"DELETE this home's record in {paths.shown(ledger)} — rlx's record of its app"
+        assert line in said, said
+        _uninstall_runs_here(named)
+        report = lifecycle.uninstall(plan)
+        assert report.app_entry_record_taken
+        install_cli._emit_uninstall_report(report)
+        assert f"✓ deleted this home's record in {paths.shown(ledger)}" in capsys.readouterr().out
+        assert not app_entry.removed_by_person()
+        assert app_entry.record_held(every_home=False) is None
+    assert json.loads(ledger.read_text(encoding="utf-8")) == {default_key: "written"}
+
+
+def test_a_named_homes_purge_rewrites_no_ledger_it_cannot_read(tmp_path: Path) -> None:
+    """Only a record this home has is forgotten: a ledger that cannot be read (read as empty)
+    is left as it is, never deleted for being empty."""
+    ledger = app_entry.ledger_file("linux", LINUX)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("{not json", encoding="utf-8")
+    assert app_entry.drop_record(every_home=False, platform="linux", environ=LINUX) is None
+    assert ledger.read_text(encoding="utf-8") == "{not json"
+
+
+def test_the_doctors_in_place_row_says_a_hide_is_the_persons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The NIT of #8844: the Doctor's row says what ``rlx app-entry status`` does."""
+    from aisquare.services import diagnostics
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()
+    shown = diagnostics._check_app_entry()
+    assert shown is not None and not shown.detail.endswith(app_entry.HIDDEN_BY_PERSON)
+    entry = app_entry.desktop_file()
+    entry.write_text(entry.read_text(encoding="utf-8") + "Hidden=true\n", encoding="utf-8")
+    hidden = diagnostics._check_app_entry()
+    assert hidden is not None and hidden.status.value == "ok"
+    assert hidden.fix is None  # the person's choice: nothing to do
+    assert hidden.detail.startswith("rlx is in the installed apps: ")
+    assert hidden.detail.endswith("; hidden from your menu by you")
+
+
+def test_the_last_record_forgotten_deletes_the_ledger() -> None:
+    """L09 of #8846: an empty ledger is deleted, never kept as ``{}``."""
+    app_entry.write_entry("linux", LINUX)
+    ledger = app_entry.ledger_file("linux", LINUX)
+    assert ledger.is_file()
+    gone = app_entry.remove_files(app_entry.ours_in_place("linux", LINUX), "linux", LINUX)
+    app_entry.forget(gone.files, "linux", LINUX)
+    assert not ledger.exists()
+
+
+@pytest.mark.parametrize("held", ["{not json", "[1, 2]", '{"x": 3}'])
+def test_a_ledger_that_cannot_be_read_stops_nothing(held: str) -> None:
+    """L10 of #8846: a ledger that cannot be read is read as no record: the status and the
+    refresh go on, and the write puts a valid one in its place."""
+    ledger = app_entry.ledger_file("linux", LINUX)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(held, encoding="utf-8")
+    assert not app_entry.removed_by_person("linux", LINUX)
+    assert app_entry.entry_status("linux", LINUX).state == "absent"
+    assert app_entry.write_if_wanted("linux", LINUX) is not None
+    assert app_entry.entry_status("linux", LINUX).state == "in place"
+    assert json.loads(ledger.read_text(encoding="utf-8")) == {
+        str(app_entry.desktop_file()): "written"
+    }
+    assert app_entry.record_held(every_home=False, platform="linux", environ=LINUX) == ledger

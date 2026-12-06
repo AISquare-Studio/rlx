@@ -3426,7 +3426,11 @@ def _check_app_entry() -> DoctorCheck | None:
         return None
     where = f": {paths.shown(found.where)}" if found.where is not None else ""
     if found.state == "in place":
-        return _ok(name, f"rlx is in the installed apps{where}")
+        # A hide the person made in the menu editor is theirs (AE1, MINOR 3 of #8830): said.
+        hidden = (
+            f"; {app_entry.HIDDEN_BY_PERSON}" if app_entry.HIDDEN_BY_PERSON in found.detail else ""
+        )
+        return _ok(name, f"rlx is in the installed apps{where}{hidden}")
     if found.state in ("absent", "stale"):
         said = "not in the installed apps" if found.state == "absent" else found.detail
         return _warn(name, f"{said}{where}", prog.words("app-entry", "install"))

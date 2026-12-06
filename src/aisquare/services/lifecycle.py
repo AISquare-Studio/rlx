@@ -2264,6 +2264,13 @@ class UninstallPlan:
     (:func:`plugin_answers`), each where it or what a launcher cut short left beside it is
     there (:func:`_plugin_answers_there`): outside the home, so named beside it, and
     deleted with --purge (:attr:`deletes_answers`)."""
+    app_entry_record: Path | None = None
+    """rlx's record of its app entries (AE1, ``app_entry.LEDGER``), where it holds what a purge
+    would take (``app_entry.record_held``): outside the home, so named beside it, as the
+    plugin's answers are. A plain uninstall keeps it, as it keeps ``config.toml``, so an entry
+    the person removed stays removed after a reinstall; --purge takes it
+    (:attr:`takes_the_app_entry_record`): the file for a machine-wide run, this home's record
+    in it for a named home's (the manager's ruling on #8844)."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -2363,6 +2370,18 @@ class UninstallPlan:
         a home already gone is no reason to keep them, and they hold uv's paths and the
         session's PATH (round 27 of #257)."""
         return self.purge and self.purge_refusal is None and not self.blocked and self.machine_wide
+
+    @property
+    def takes_the_app_entry_record(self) -> bool:
+        """Whether this run takes :attr:`app_entry_record`: with --purge on a home the guard
+        lets it delete, unless a site whose hooks cannot be taken out keeps the package
+        (:attr:`blocked`), as the plugin's answers (:attr:`deletes_answers`)."""
+        return (
+            self.app_entry_record is not None
+            and self.purge
+            and self.purge_refusal is None
+            and not self.blocked
+        )
 
     def in_home(self, path: Path) -> bool:
         """Whether ``path`` is inside the home, so a purge deletes it with everything in it."""
@@ -2550,6 +2569,10 @@ class UninstallReport:
     plugin_answers_errors: tuple[tuple[Path, str], ...] = ()
     """Each answers file of the plan's that could not be deleted, and why. A cache: said,
     and it fails nothing."""
+    app_entry_record_taken: bool = False
+    """Whether the plan's :attr:`UninstallPlan.app_entry_record` was taken, unless
+    :attr:`app_entry_record_error` says why not (said, and it fails nothing)."""
+    app_entry_record_error: str | None = None
     notes: tuple[str, ...] = ()
 
     @property
@@ -3185,6 +3208,16 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
+def _app_entry_record(*, every_home: bool) -> Path | None:
+    """The plan's :attr:`UninstallPlan.app_entry_record`; ``None`` when it cannot be read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.record_held(every_home=every_home)
+    except Exception:  # a plan reads only, and never fails over the entry
+        return None
+
+
 def _app_entry_files(*, every_home: bool) -> list[Path]:
     """The app entry files that are rlx's (AE1), for the plan: every home's for a run that
     takes every home's login item (from the default home, or ``--all``), else this home's;
@@ -3393,6 +3426,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         listening=tuple(label for label, answer in answers if answer == "answers"),
         plugins=plugins,
         plugin_answers=_plugin_answers_there(),
+        app_entry_record=_app_entry_record(every_home=only is None),
         account_homes=account_homes,
         remote=running_remote(),
         asqs=running_asqs(),
@@ -3498,6 +3532,13 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         error = _delete_plugin_answers(answers)
         if error is not None:
             answers_errors.append((answers, error))
+    # rlx's record of its app entries, outside the home as the answers are: --purge only.
+    record_taken = plan.takes_the_app_entry_record and not hooks_failed
+    record_left: str | None = None
+    if record_taken:
+        from aisquare.services import app_entry
+
+        record_left = app_entry.drop_record(every_home=plan.machine_wide)
     if not purged:
         # The purge that would have taken them did not happen: they are still there.
         removals.extend(
@@ -3524,6 +3565,8 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         purge_error=purge_error,
         answers_deleted=answers_deleted,
         plugin_answers_errors=tuple(answers_errors),
+        app_entry_record_taken=record_taken,
+        app_entry_record_error=record_left,
         notes=(
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),
             # A home the purge deleted took its config.toml, and what it held, with it.

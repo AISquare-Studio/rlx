@@ -1138,6 +1138,13 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "launchers": list(plan.launchers),
         "commands_taken": [str(path) for path in plan.commands_taken],
         "app_entry": [str(path) for path in plan.app_entry],
+        "app_entry_record": None
+        if plan.app_entry_record is None
+        else {
+            "path": str(plan.app_entry_record),
+            "scope": "every home" if plan.machine_wide else "this home",
+            "action": "delete" if plan.takes_the_app_entry_record else "keep",
+        },
         "refusal": None if refusal is None else {"error": refusal.error, "message": str(refusal)},
     }
 
@@ -1208,6 +1215,14 @@ def _plugin_answers_line(answers: Path) -> str:
     return f"{answers} — the Claude Code plugin's answers about uv's Pythons"
 
 
+def _app_entry_record_line(plan: lifecycle_service.UninstallPlan) -> str:
+    """rlx's record of its app entries (AE1): kept by a plain uninstall, as config.toml is."""
+    where = paths.shown(plan.app_entry_record) if plan.app_entry_record is not None else ""
+    if not plan.machine_wide:
+        return f"this home's record in {where} — rlx's record of its app entries"
+    return f"{where} — rlx's record of its app entries (one you removed stays removed)"
+
+
 def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if get_state().json_output:
         _echo_json({"dry_run": True, **_uninstall_plan_json(plan)})
@@ -1258,6 +1273,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         for answers in plan.plugin_answers:
             _say(f"  DELETE {_plugin_answers_line(answers)}")
         _say(f"  · {lifecycle_service.ANSWERS_LOOKED_FOR}")
+    if plan.takes_the_app_entry_record:
+        _say(f"  DELETE {_app_entry_record_line(plan)}")
     if plan.blocked:
         # What the run does: a site it cannot clean fails it, and it keeps both.
         _say(f"  then stop: {_blocked_keeps(plan)}, as {_blocked_reason(plan)}")
@@ -1277,6 +1294,9 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         with_it = " (and this with it)" if plan.home_exists else " (delete it with --purge)"
         for answers in plan.plugin_answers:
             _say(f"  {_plugin_answers_line(answers)}{with_it if offer else ''}")
+    if plan.app_entry_record is not None and not plan.takes_the_app_entry_record:
+        with_it = " (and this with it)" if plan.home_exists else " (delete it with --purge)"
+        _say(f"  {_app_entry_record_line(plan)}{with_it if offer else ''}")
     by_agent: dict[str, list[LastingInstall]] = {}
     for entry in plan.lasting_mcp:
         by_agent.setdefault(entry.agent, []).append(entry)
@@ -1346,6 +1366,15 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
                     }
                     for answers in plan.plugin_answers
                 ],
+                "app_entry_record": None
+                if plan.app_entry_record is None
+                else {
+                    "path": str(plan.app_entry_record),
+                    "scope": "every home" if plan.machine_wide else "this home",
+                    "deleted": report.app_entry_record_taken
+                    and report.app_entry_record_error is None,
+                    "error": report.app_entry_record_error,
+                },
                 "package": {
                     "command": plan.package_command,
                     "runs": report.package_runs,
@@ -1378,6 +1407,12 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             _say(f"⚠ {answers} was not deleted: {answers_errors[answers]}")
         else:
             _say(f"✓ deleted {answers}")
+    if report.app_entry_record_taken and plan.app_entry_record is not None:
+        record = _app_entry_record_line(plan).split(" — ")[0]
+        if report.app_entry_record_error is not None:
+            _say(f"⚠ {record} was not deleted: {report.app_entry_record_error}")
+        else:
+            _say(f"✓ deleted {record}")
     if report.record_error is not None:
         _say(
             f"⚠ agents.json still lists connections: it could not be updated "
@@ -1421,6 +1456,9 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:
         steps.extend(f"DELETE {answers}" for answers in plan.plugin_answers)
+    if plan.takes_the_app_entry_record and plan.app_entry_record is not None:
+        which = "" if plan.machine_wide else "this home's record in "
+        steps.append(f"DELETE {which}{plan.app_entry_record}")
     if plan.removes_package:
         steps.append("remove the package")
     if not steps:
