@@ -544,6 +544,35 @@ def test_the_manager_is_asked_only_where_rlx_s_own_folders_alone_are_over_the_li
     assert nudges == [BOARD], "asked once rlx's own folders alone are over"
 
 
+@frees_here
+def test_a_pass_that_frees_a_run_and_stays_over_asks_by_what_the_runs_still_take(
+    temp: Temp, project: ProjectInfo, nudges: list[str]
+) -> None:
+    """Review delta of #872, MINOR A: what the runs still take is the walk's size less the runs
+    the pass freed. A live coder's 11 GB tree, an ended 5 GB run and the newest three at 1 GB:
+    19 GB against 10. The pass frees the 5 GB run and ends at 14 GB; the runs left take 3 GB,
+    so rlx's own folders alone are 11 GB, over: the manager is asked."""
+    _seat_manager(project)
+    assert temp.trees is not None
+    tree = temp.trees / "coder-1"
+    tree.mkdir()
+    temp.sizes[tree.resolve()] = 11 * GB
+    temp.free["bytes"] -= 11 * GB
+    _live_coder(tree)
+    temp.run(1, 5 * GB)
+    for number in (2, 3, 4):
+        temp.run(number, 1 * GB)
+
+    done = tidy.periodic_pass(T0)
+
+    assert done is not None and done.freed == {tidy.PYTEST_RUN: 1} and tree.is_dir()
+    assert _left(temp) == ["pytest-2", "pytest-3", "pytest-4"]
+    assert (done.limit, done.began, done.ended, done.held) == (10 * GB, 19 * GB, 14 * GB, 11 * GB)
+    reading = tidy.size_reading()
+    assert reading.over is not None and reading.over["runs_bytes"] == 3 * GB
+    assert done.asked == fleet_service.MANAGER_LABEL and nudges == [BOARD]
+
+
 def test_where_tidy_deletes_nothing_pytest_s_runs_are_not_counted(
     temp: Temp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

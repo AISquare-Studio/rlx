@@ -2083,7 +2083,7 @@ class DiskUse:
     pytest_runs: int = 0
     """pytest's runs in this user's ``pytest-of-<user>`` in the system temp (rule 6, A7):
     counted with rlx's folders, measured after the temp roots in what is left of the budget.
-    None where tidy deletes nothing (native Windows, :func:`_roots`)."""
+    0 where tidy deletes nothing (native Windows, :func:`_roots`): none is counted there."""
 
     @property
     def total(self) -> int:
