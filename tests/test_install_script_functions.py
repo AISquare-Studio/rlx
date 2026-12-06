@@ -3982,6 +3982,19 @@ def test_the_refresh_runs_after_init_only_with_an_agent(
     assert any("refresh-hooks" in line for line in ran) is refreshed, ran
 
 
+def test_the_installer_shows_the_app_entrys_own_words(tmp_path: Path) -> None:
+    """A41 of #8834: the step's words reach the person (where the entry is, or why not)."""
+    words = "rlx is in your installed apps: ~/.local/share/applications/rlx.desktop"
+    body = f'case "$*" in "app-entry install --if-wanted") echo "{words}" ;; esac\nexit 0'
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=body)
+    result = sh(
+        "parse_args --yes --no-project; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert words in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize("flags", ["--yes --no-project", "--no-agent --yes --no-project"])
 def test_the_app_entry_is_written_after_init_with_or_without_an_agent(
     tmp_path: Path, flags: str

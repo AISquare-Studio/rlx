@@ -29,6 +29,7 @@ from tests.test_lifecycle_upgrade import machine, tool  # noqa: F401 - fixtures,
 
 ROOT = Path(__file__).resolve().parent.parent
 REAL_DATA_HOME = app_entry.data_home
+REAL_NAMED_HOME = service_login._named_home
 REAL_APPLICATIONS_DIR = app_entry.applications_dir
 """The XDG and ~/Applications rules as shipped: the suite's guard (``no_real_app_entry``)
 replaces both for every test, so the tests of the rules call these, which write nothing."""
@@ -146,6 +147,7 @@ def test_a_tool_that_fails_is_said_and_the_entry_stays(
         ('say "hi"', '"say \\\\"hi\\\\""'),
         ("100%", "100%%"),
         ("a\nb", '"a\\nb"'),
+        ("PATH=/home/o'brien/bin", '"PATH=/home/o\'brien/bin"'),
         ("a\tb", '"a\\tb"'),
         ("$HOME/x", '"\\\\$HOME/x"'),
     ],
@@ -600,14 +602,14 @@ def test_a_move_back_before_the_entry_takes_every_homes_away(
     assert lifecycle._no_app_entry_for(app_entry, "0.10.2.1") is None
 
 
+@pytest.mark.parametrize("where", ["linux", "darwin"])
 def test_uninstall_from_the_default_home_takes_every_homes_entry(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    where: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """MINOR 4: the run that takes every home's login item takes every home's entry; a named
     home's own run, its own alone."""
     from aisquare.services import lifecycle
 
-    where = app_entry.platform_of() or "linux"
     monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
     app_entry.write_entry()
     mine = set(app_entry.ours_in_place())
@@ -896,23 +898,6 @@ def test_a_move_back_takes_the_entry_with_the_module_imported_before_the_install
     assert app_entry.ours_in_place() == []
 
 
-def test_a_move_back_or_uninstall_from_one_home_forgets_every_homes_record(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """MINOR 2 of #8830: the record is kept beside the entries, where every home reads it, so
-    the default home's entry comes back after a move back run from a named home."""
-    app_entry.write_entry("linux", LINUX)
-    with monkeypatch.context() as named:
-        named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
-        app_entry.write_entry("linux", LINUX)
-        gone = app_entry.remove_files(app_entry.ours_everywhere("linux", LINUX), "linux", LINUX)
-        app_entry.forget(gone.files, "linux", LINUX)
-        assert not app_entry.removed_by_person("linux", LINUX)
-    assert not app_entry.ledger_file("linux", LINUX).exists()
-    assert not app_entry.removed_by_person("linux", LINUX)
-    assert app_entry.write_if_wanted("linux", LINUX) is not None  # the default home's, back
-
-
 def test_the_record_is_kept_by_the_path_written_so_a_rename_is_no_removal() -> None:
     """NIT 3 of #8830: a later release that names its files anew reads no removal from a
     record of the old name."""
@@ -961,3 +946,130 @@ def test_the_installer_says_the_entry_is_in_place_even_when_init_wrote_it_first(
     result = cli("app-entry", "install", "--if-wanted")
     assert result.exit_code == 0, result.output
     assert result.output.startswith("rlx is in your installed apps: "), result.output
+
+
+# --- tester-entry's delta of 159d29fb (#8834) -----------------------------------------------------
+
+
+def test_a_move_back_with_a_problem_after_the_installer_still_says_the_entry_went(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A67 of #8834: the return after the installer when the new install did not answer as
+    asked carries the entry's words, as the move that went well does (A68, the test above)."""
+    from aisquare.services import install_route, lifecycle
+
+    where = app_entry.platform_of() or "linux"
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    request.getfixturevalue("tool")
+    upgrades = request.getfixturevalue("machine")
+    monkeypatch.setattr(lifecycle, "__version__", "0.10.3")
+    upgrades.new_version = "0.10.2.1"
+    monkeypatch.setattr(
+        lifecycle, "_verify", lambda plan, ran: ("0.10.2.1", "the new install did not answer")
+    )
+    monkeypatch.setattr(install_route, "run_installer", lambda argv, *, env, to_stderr: 0)
+    report = lifecycle.upgrade(lifecycle.upgrade_plan("0.10.2.1"))
+    assert report.problem == "the new install did not answer"
+    words = "rlx's app entry was taken away from your apps: 0.10.2.1 cannot open from it"
+    assert words in report.notes
+    assert app_entry.ours_in_place() == []
+
+
+@pytest.mark.parametrize(
+    "run_from", ["a move back from the named home", "uninstall from the default"]
+)
+def test_two_real_homes_rlx_taking_both_entries_reads_as_no_ones_removal(
+    run_from: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MINOR 2 of #8830 and #8834, with two real homes, each its own state.json: the default
+    home under a HOME of its own, and a home RLX_HOME names. A move back run from the named home,
+    or an uninstall from the default home, takes both entries; neither home then reads it as
+    "removed by you": the default home's comes back, and the named home's reads as a named
+    home's (written only when asked)."""
+    from aisquare.core import paths as core_paths
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(service_login, "_named_home", REAL_NAMED_HOME)
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    user = tmp_path / "user"
+    user.mkdir()
+    named = tmp_path / "sandbox-home"
+    monkeypatch.setenv("HOME", str(user))
+    for name in (core_paths.RLX_HOME_ENV, core_paths.HOME_ENV_VAR):
+        monkeypatch.delenv(name, raising=False)
+
+    def in_the_named_home(yes: bool) -> None:
+        if yes:
+            monkeypatch.setenv(core_paths.RLX_HOME_ENV, str(named))
+        else:
+            monkeypatch.delenv(core_paths.RLX_HOME_ENV, raising=False)
+        assert service_login.named_home() == (named if yes else None)
+
+    in_the_named_home(False)
+    assert app_entry.write_if_wanted() is not None  # the default home's, as an install writes
+    default_entry = app_entry.desktop_file()
+    in_the_named_home(True)
+    app_entry.write_entry()  # asked, for the named home
+    assert app_entry.desktop_file() != default_entry
+    if run_from == "a move back from the named home":
+        assert lifecycle._no_app_entry_for(app_entry, "0.10.2.1") is not None
+    else:
+        in_the_named_home(False)
+        files = lifecycle._app_entry_files(every_home=True)  # uninstall's two lines, as run
+        app_entry.remove_files(files)
+        app_entry.forget(files)
+    assert app_entry.ours_everywhere() == []
+    in_the_named_home(True)
+    assert not app_entry.removed_by_person()
+    assert app_entry.entry_status().state == "named"
+    in_the_named_home(False)
+    assert not app_entry.removed_by_person()
+    assert app_entry.write_if_wanted() is not None
+    assert default_entry.exists()
+    for home in (user / ".rlx", named):
+        state = home / "state.json"
+        assert not state.exists() or "app_entry" not in json.loads(state.read_text())
+
+
+def test_the_uninstall_plan_takes_every_homes_entry_only_when_it_is_machine_wide(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A26 of #8834: the plan's every-home scope follows its login items' (``only is None``)."""
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()
+    mine = set(app_entry.ours_in_place())
+    with monkeypatch.context() as other:
+        other.setattr(service_login, "_named_home", lambda: tmp_path / "other-home")
+        app_entry.write_entry()
+        theirs = set(app_entry.ours_in_place())
+    assert set(lifecycle.uninstall_plan().app_entry) == mine | theirs  # machine-wide
+    monkeypatch.setattr(lifecycle, "_named_home_run", lambda: True)
+    assert set(lifecycle.uninstall_plan().app_entry) == mine  # a named home's run: its own
+
+
+def test_tryexec_carries_the_desktop_entry_escapes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A09 of #8834: TryExec, as Name, gets the string escapes."""
+    odd = tmp_path / "back\\slash" / "rlx"
+    monkeypatch.setattr(service_login, "entry_point", lambda: odd)
+    app_entry.write_entry("linux", LINUX)
+    text = app_entry.desktop_file().read_text(encoding="utf-8")
+    raw = [line for line in text.splitlines() if line.startswith("TryExec=")]
+    assert raw == [f"TryExec={str(odd).replace(chr(92), chr(92) * 2)}"]
+
+
+def test_every_homes_entries_include_an_earlier_rlx_app_of_the_entrys_own() -> None:
+    """A73 of #8834: uninstall and a move back take an earlier ``~/Applications/rlx.app`` that
+    carries the entry's marker (a release candidate's name), never one that does not."""
+    earlier = app_entry.applications_dir() / "rlx.app" / "Contents"
+    earlier.mkdir(parents=True)
+    (earlier / "Info.plist").write_bytes(plistlib.dumps({app_entry.BUNDLE_MARKER: "rlx"}))
+    assert earlier / "Info.plist" in app_entry.ours_everywhere("darwin", {})
+    (earlier / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "studio.aisquare.rlx"})
+    )
+    assert app_entry.ours_everywhere("darwin", {}) == []
