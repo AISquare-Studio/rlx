@@ -166,8 +166,9 @@ Any of these turns it off:
 The switch and `rlx service uninstall` take the login item away and stop the service the OS
 started from it. rlx remembers the choice, in `config.toml` (`[service] start_at_login`), and
 never turns it back on by itself: `rlx init` and the installers set it up only while nothing has
-been chosen, and otherwise only refresh a login item that is there (a new path to rlx, a new
-PATH), never make one. So a removal in the OS's settings stays removed. Only `rlx service
+been chosen (on macOS, not even then once it is turned off under Login Items, which they say),
+and otherwise only refresh a login item that is there (a new path to rlx, a new PATH), never make
+one. So a removal in the OS's settings stays removed. Only `rlx service
 install`, or the switch in App settings, adds it back; on macOS, an item turned off under Login
 Items has to be turned on there, and `rlx service install` says so. `rlx init --no-service`, and
 the installers' `--no-service`, leave it off and keep that: later runs of `rlx init` and the

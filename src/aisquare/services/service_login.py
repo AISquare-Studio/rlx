@@ -660,6 +660,19 @@ def _turned_off_by_the_os(how: How) -> str | None:
     return None
 
 
+def _off_in_login_items() -> bool:
+    """Whether launchd lists this home's label as disabled, as System Settings ▸ General ▸ Login
+    Items turns it off: with its item in place or not (one removed after, say). ``False`` where
+    there is no launchd, and where the list cannot be read."""
+    try:
+        if login_how() != "launchd":
+            return False
+    except LoginError:
+        return False
+    reply = _service_manager(["launchctl", "print-disabled", _domain()])
+    return reply.ok and _disabled_in(reply.said, label())
+
+
 def _disabled_in(listing: str, name: str) -> bool:
     """Whether ``launchctl print-disabled`` lists ``name`` as disabled: ``"<label>" =>
     disabled`` (macOS 13 and later) or ``=> true`` (before)."""
@@ -1183,6 +1196,13 @@ def register_by_default(*, by_installer: bool = False) -> str:
             "adds no login item unless asked"
             + prog.shell_advice(f" (`{prog.words('service', 'install')}`)")
         )
+    if _off_in_login_items():
+        # Turned off in Login Items: an install never takes it off launchd's disabled list, nor
+        # starts it; a person's off stays off (the manager's ruling (a) on #876).
+        return (
+            f"the {PRODUCT_NAME} service was not set to start at login: it is "
+            f"{OFF_IN_LOGIN_ITEMS}, and an install leaves it off"
+        )
     try:
         done = register_at_login()
     except LoginError as exc:
@@ -1257,9 +1277,14 @@ def on_by_default() -> bool:
     login item is set up yet (SV2): the installers' step adds its item; until then an update, the
     home's move and asq's start start it directly. Said only where the OS has login items and the
     choice can be read (:data:`NEVER_ON`, :func:`at_login_state`), never on a named home, where
-    nobody asked for it (whose OS is not read for it); ``False`` where it cannot be told."""
+    nobody asked for it (whose OS is not read for it), nor where its label is turned off in Login
+    Items (:func:`_off_in_login_items`); ``False`` where it cannot be told."""
     try:
-        return _named_home() is None and at_login_state().why_off == NEVER_ON
+        return (
+            _named_home() is None
+            and at_login_state().why_off == NEVER_ON
+            and not _off_in_login_items()  # its label turned off, its item since removed
+        )
     except Exception:  # one unreadable state is no start
         return False
 

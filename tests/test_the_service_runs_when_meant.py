@@ -898,6 +898,46 @@ def test_a_service_turned_off_stays_off_after_the_installers_step_and_every_refr
     assert not any(call[:2] in STARTS for call in login_os.calls), login_os.calls
 
 
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("item", ["in-place", "removed-since"])
+@pytest.mark.parametrize("route", ["the-installers-step", "asqs-start"])
+def test_an_undecided_homes_service_turned_off_in_login_items_stays_off(
+    route: str, item: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's ruling (a) on #876: nothing chosen in rlx on the default home, and launchd
+    lists its label as disabled (turned off in System Settings ▸ General ▸ Login Items), its item
+    in place or removed since. The installers' step takes it off no list and starts nothing,
+    and says it is turned off; asq's start leaves it too. The step's ``register_at_login`` ran
+    ``launchctl enable`` and started it (rc's #33 rule did the same)."""
+    started: list[str] = []
+    monkeypatch.setattr(service_host, "start_service", lambda **_: started.append("here"))
+    monkeypatch.setattr(service_host, "_spawn_service", _no_spawn)
+    if item == "in-place":
+        _the_owners_item(login_os)
+    else:
+        paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+    login_os.reply(
+        "launchctl",
+        "print-disabled",
+        said=f'disabled services = {{\n\t"{service_login.LABEL}" => disabled\n}}',
+    )
+    assert service_login.read_choice() is None, "control: nothing chosen in rlx"
+    assert not service_login.meant_to_run()
+
+    if route == "the-installers-step":
+        done = CliRunner().invoke(cli_app, ["service", "install", "--if-undecided"])
+        assert done.exit_code == 0, done.output
+        said = f"it is {service_login.OFF_IN_LOGIN_ITEMS}, and an install leaves it off"
+        assert said in done.output, done.output
+    else:
+        assert service_host.start_when_meant() == service_host.AtStart()
+
+    assert started == [] and running() is None
+    assert login_os.changes() == [], "no launchctl enable, bootstrap or kickstart"
+    assert service_login.read_choice() is None, "nothing recorded"
+    assert _plist().exists() is (item == "in-place"), "no item set up"
+
+
 def test_a_login_state_that_cannot_be_read_is_no_start_after_an_install_or_an_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
