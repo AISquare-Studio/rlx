@@ -116,8 +116,9 @@ The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 names the home when one does. A named home's item also keeps where that home's rlx runs: its
 tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
 `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
-checkout or a development virtual environment, `rlx service install` refuses: a login item
-should not run that code.
+checkout or a development virtual environment (an editable install, or a plain venv with rlx
+from a local wheel, a folder or git; a uv tool from those is an install), `rlx service install`
+refuses: a login item should not run that code.
 
 Those places are the home's, not the last shell's. `rlx service install` (and App settings' *Start
 rlx at login*) records the ones the shell it runs in sets. A later refresh (`rlx service start`,
@@ -130,17 +131,27 @@ from a shell that does not set it, which says what the item no longer sets.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
-login item launchd has not loaded yet is loaded, which starts it). `rlx service
-stop` stops it as before: a stop is not a crash, so it stays stopped. If a service already runs
+login item launchd has not loaded yet is loaded, which starts it). Opening rlx does the same,
+quietly, when the service is meant to run (it starts at login, or nothing was chosen on the default
+home) and none runs. On the default home with no item yet, rlx sets the item up first, as the
+installers do. An rlx run from a checkout, a development venv or uvx starts it only through the
+login item, never directly, and its Doctor says, with no button, that the installed rlx runs the
+service. `rlx service stop` (and the tray's *Quit rlx now*) stops it: a stop is
+not a crash, so it stays stopped, also when rlx opens again, until you start it again (`rlx service
+start`, or the start in the Doctor or App settings), an install, an update or the home's move
+starts it, or your next login does. The Doctor says it was stopped by you. If a service already runs
 when you log in, the one at login exits quietly, and is not started again either.
 
 ### Which homes
 
-One login item per home. Only the default home's is set up by itself. A home named by `RLX_HOME`
-or `AISQUARE_HOME` (a scratch home, a test's) gets one only from `rlx service install` run with
-that variable set: its item is `studio.aisquare.rlx.service.<8 hex>` (`rlx-<8 hex>.service` on
-Linux), so two homes never share one. A variable that names the default home's own path, as the
-captain's windows are given, still means the default home and its one item. `rlx init` sets nothing up under CI, and says so; the
+One login item per home. Only the default home's is set up by itself: `~/.rlx` in your account's
+own home folder, as the system's user database has it, not as `HOME` says. A home named by
+`RLX_HOME` or `AISQUARE_HOME` (a scratch home, a test's), and any home under a `HOME` that is not
+your account's (a sandbox's, a probe's), gets one only from `rlx service install` run there: its
+item is `studio.aisquare.rlx.service.<8 hex>` (`rlx-<8 hex>.service` on Linux), so two homes never
+share one, and it names its home, since launchd and systemd run it with your account's own `HOME`.
+Nothing opened there starts the service by itself. A variable that names the default home's own
+path, as the captain's windows are given, still means the default home and its one item. `rlx init` sets nothing up under CI, and says so; the
 installers still do, since installing is your act.
 
 ### Turning it off
@@ -155,8 +166,9 @@ Any of these turns it off:
 The switch and `rlx service uninstall` take the login item away and stop the service the OS
 started from it. rlx remembers the choice, in `config.toml` (`[service] start_at_login`), and
 never turns it back on by itself: `rlx init` and the installers set it up only while nothing has
-been chosen, and otherwise only refresh a login item that is there (a new path to rlx, a new
-PATH), never make one. So a removal in the OS's settings stays removed. Only `rlx service
+been chosen (on macOS, not even then once it is turned off under Login Items, which they say),
+and otherwise only refresh a login item that is there (a new path to rlx, a new PATH), never make
+one. So a removal in the OS's settings stays removed. Only `rlx service
 install`, or the switch in App settings, adds it back; on macOS, an item turned off under Login
 Items has to be turned on there, and `rlx service install` says so. `rlx init --no-service`, and
 the installers' `--no-service`, leave it off and keep that: later runs of `rlx init` and the
@@ -196,7 +208,8 @@ throwaway macOS user and on a Linux VM, never on a machine you work on:
 2. Log out and in again (on Linux, or reboot). With no rlx window open, `rlx service status`
    says it runs, and its `usage` part reads your accounts (on macOS: not `Keychain locked`).
 3. Kill the service (`kill -9` its pid). Within a minute it runs again, with a new pid.
-4. `rlx service stop`: it stays stopped (a stop is no crash). `rlx service start`: it runs
+4. `rlx service stop`: it stays stopped (a stop is no crash), also after you open rlx again, and the
+   Doctor says it was stopped by you. `rlx service start`: it runs
    again, started by launchd or systemd (`launchctl print gui/$(id -u)/studio.aisquare.rlx.service`
    or `systemctl --user status rlx.service` shows it running).
 5. Start an agent from the TUI, then `rlx service restart`: the agent's tmux pane is still there.
@@ -221,8 +234,10 @@ in rlx's blue. Its menu:
   network and no questions:
   - macOS: the terminal you last opened rlx in. Otherwise the first one installed of Ghostty,
     iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
-  - Linux: `$TERMINAL`, then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then
-    your desktop's default terminal (KDE's or GNOME's), then the first common terminal it finds.
+  - Linux: `$TERMINAL`; on KDE, the terminal picked in KDE's System Settings ▸ Default
+    Applications; then `xdg-terminal-exec`, then Konsole on KDE, then Debian's
+    `x-terminal-emulator`, then GNOME's default terminal, then the first common terminal it
+    finds.
 
   On macOS, Ghostty, kitty and Alacritty open rlx in a new copy of the app on each click, found
   or picked, rather than in a window of the one already open: opened the usual way, Ghostty and
@@ -262,7 +277,16 @@ the icon off or on takes the running service up to half a minute.
 - macOS, in your login session. A service started over SSH has no menu bar, so it shows no
   icon.
 - Linux, where the desktop has a StatusNotifierItem host: KDE Plasma has one, and GNOME has one
-  with the AppIndicator extension. Without one there's no icon, and `rlx service status` says so.
+  with the AppIndicator extension. Without one there's no icon, and `rlx service status` says so
+  (on GNOME, naming the extension).
+
+  systemd starts the service with your user's manager, at login before the desktop is up (or at
+  boot, with lingering), so the service's own environment has no display. The tray reads the
+  desktop's display and session bus as they are now, from systemd's user manager, where KDE
+  Plasma and GNOME put them as they start, and shows within half a minute of a login that
+  starts the desktop after the service. A desktop that puts nothing there is found by its own
+  display socket. A panel that comes up after the tray is waited for, and a session with no
+  host is asked again later (below).
 - Not on Windows in this release, native or in WSL.
 
 **What it needs:** the `tray` extra. On macOS and Linux the installer adds it, and so does an
@@ -273,8 +297,15 @@ the service runs as before, and `rlx service status` says the tray needs the ext
 
 **How it runs:** in a process of its own, which the service starts, starts again after a crash
 (it starts it at most five times per service start) and stops with itself. After the fifth
-crash `rlx service status` shows the `tray` part as an error until the service starts again. The service, the rlx commands and the
-hooks import nothing of the tray. `rlx service status` lists it as the `tray` part.
+crash `rlx service status` shows the `tray` part as an error until the service starts again.
+On Linux, a tray that finds no StatusNotifierItem host waits 45 seconds for one, as a panel
+may start after it at a login; with none by then, the service tries again after 10, 30, 60 and
+120 seconds, then every 5 minutes. Each try reads the desktop's session from systemd's manager
+and asks the session bus whether a host is there (one `systemctl` and one `busctl` call), so it
+starts no tray process for a session with none; between tries the service starts nothing. The
+icon counts as shown once the host has taken it: until then `rlx service status` and the Doctor
+say it is waiting for the desktop to give it a place. The service, the rlx commands and the hooks
+import nothing of the tray. `rlx service status` lists it as the `tray` part.
 
 ### Idle cost
 
@@ -305,6 +336,13 @@ With a fleet: eight live agents on two tmux servers, in each home (also 600 s, s
 - The tray's process is about 27 MB before the OS's part. Importing AppKit (macOS) takes it to
   about 49 MB; jeepney (Linux) adds almost nothing.
 - The real menu bar's and tray's numbers are the manual check's (step 7).
+- On Linux with no desktop, the tray's part looks for one every 10 s rather than every 30 s, so
+  a login shows the icon within half a minute: each look reads logind's file for your user and
+  lists two folders, and starts no process. With a desktop and no tray host, a try is two short
+  calls, `systemctl --user show-environment` and `busctl`, every 5 minutes after the first few:
+  24 an hour. Between tries the part starts nothing and reads only App settings' switch. A new
+  Linux tray is looked at every 5 s until it says its icon shows, for at most a minute, by one
+  small file; the running agents are still listed every 30 s.
 
 **Budget:** the service's own budget is unchanged (CPU under 0.5%, RSS under 120 MB, under 150
 wakeups a minute). The tray's process is held to CPU under 0.1% and under 5 wakeups a minute,
@@ -329,6 +367,30 @@ whose fleet is live.
    has no place for a tray icon.
 7. Note the tray process's memory and CPU, and its idle wakeups, over ten minutes (`ps` and
    `top`, as in the table above), with the real menu bar or tray this time.
+
+## rlx in your installed apps
+
+rlx is in your installed apps, with its icon, so you can open it as any other app: on Linux
+(KDE's launcher and KRunner, GNOME's apps, any XDG desktop) as
+`~/.local/share/applications/rlx.desktop` with its icon in `~/.local/share/icons/hicolor`
+(`$XDG_DATA_HOME` when you set it), and on macOS (Spotlight, Launchpad, Finder) as **rlx
+Terminal**, `~/Applications/rlx Terminal.app`, beside the rlx app's own **rlx**. Choosing it
+opens rlx in your terminal: the one App settings ▸ User preferences ▸ Tray names, else your
+desktop's default, as the tray's **Open rlx** does. The installer, `rlx init` and every update
+add it for the default home, rewritten for the install in place; a home `RLX_HOME` or
+`AISQUARE_HOME` names, and any home under a `HOME` that is not your account's (a sandbox's, a
+probe's), as with the login item, gets one only when you run `rlx app-entry install` for it: its
+own, **rlx Terminal (<its folder>)** on macOS and `rlx-<tag>.desktop` on Linux. `rlx app-entry
+remove` takes it away, as does putting it in the Trash or deleting it in your desktop's menu
+editor, and no update adds it back until you run `rlx app-entry install`; hiding it in the menu
+editor is kept too. `rlx uninstall` takes it away with the rest, and a move back to a release
+before it (0.10.2.1 or older) takes it away, since that release cannot open from it; should one
+be left, choosing it says that rlx did not open and to start it from your terminal. rlx keeps
+its record of the entries it wrote, and of one you removed, beside them in
+`.rlx-app-entries.json`: a plain `rlx uninstall` keeps it, as it keeps your settings, so an entry
+you removed stays removed after you install rlx again, and `rlx uninstall --purge` deletes it. rlx writes and removes only files that carry its own
+mark, and the Doctor's **app entry** row says whether it is in place. Native Windows has none
+yet.
 
 ## Where it runs
 

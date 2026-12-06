@@ -812,6 +812,16 @@ jobs:
           ):
               subprocess.run([str(bindir / argv[0]), *argv[1:]], check=True)
 
+          # The app entry's icons ship in the wheel (AE1): the package data the entry copies.
+          icons = (
+              "from importlib import resources\n"
+              "names = {p.name for p in resources.files('aisquare.assets.app_entry').iterdir()}\n"
+              "wanted = {'rlx.svg', 'rlx.icns', 'rlx-16.png', 'rlx-48.png', 'rlx-256.png'}\n"
+              "assert wanted <= names, sorted(wanted - names)\n"
+          )
+          python = bindir / f"python{suffix}"
+          subprocess.run([str(python), "-c", icons], check=True)
+
           # Remote works out of the box (#34): with no extra, the bundled ngrok
           # imports and the server starts and serves its page, in a home of its own.
           remote = (

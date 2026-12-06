@@ -1945,6 +1945,8 @@ def _a_service_that_did_not_run(
         return True
 
     monkeypatch.setattr(service_login, "starts_at_login", lambda: at_login)
+    # Turned off is a choice on record, so not on by default either (SV2), whatever home this is.
+    monkeypatch.setattr(service_login, "on_by_default", lambda: False)
     monkeypatch.setattr(service_login, "refresh_the_item", refreshed)
 
 
@@ -1968,6 +1970,27 @@ def test_a_service_that_starts_at_login_runs_after_the_move_though_it_did_not_ru
     calls = home.service.calls
     starts = [at for at, call in enumerate(calls) if call == "start"]
     assert starts and all(calls[at - 1] == "refresh" for at in starts), calls
+    assert paths.home_of()[0] == root == home.new
+
+
+@pytest.mark.parametrize(
+    "path", [_moved, _resumed_by_the_next_run], ids=["moved", "resume-left-by-a-killed-run"]
+)
+def test_a_service_on_by_default_with_no_item_yet_runs_after_the_move_though_it_did_not_run(
+    home: Home, path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV2: nothing chosen on the default home and no item yet (installed with no installer, as
+    on the dev team's): it is on by default, so it runs after the move too, as asq's start would
+    start it, said as on by default, not as starting at login."""
+    from aisquare.services import service_login
+
+    _a_service_that_did_not_run(home, monkeypatch, at_login=False)
+    monkeypatch.setattr(service_login, "on_by_default", lambda: True)
+
+    root, said = path(home, monkeypatch)
+
+    assert f"the {service_host.SERVICE} runs now (pid 4321), as it is on by default" in said, said
+    assert home.service.running
     assert paths.home_of()[0] == root == home.new
 
 
