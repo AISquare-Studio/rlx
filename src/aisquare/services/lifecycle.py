@@ -1182,6 +1182,27 @@ def lacks_the_service(release: str) -> bool:
     return install_route.is_newer(FIRST_SERVICE, release) is True
 
 
+def lacks_the_app_entry(release: str) -> bool:
+    """Whether ``release`` predates rlx's app entry (:data:`FIRST_APP_ENTRY`, AE1): the entry
+    would run ``app-entry open`` there, which it does not have."""
+    return install_route.is_newer(FIRST_APP_ENTRY, release) is True
+
+
+def _no_app_entry_for(release: str) -> str | None:
+    """A move back to a release before the app entry takes every home's away, as it does the
+    login items (:func:`_no_login_item_for`): clicked, it would run a command that release does
+    not have. Said in words when there was one; never fails the upgrade."""
+    from aisquare.services import app_entry
+
+    try:
+        gone = app_entry.remove_files(app_entry.ours_everywhere())
+    except Exception as exc:  # the release is in place either way
+        return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
+    if not gone.files:
+        return None
+    return f"rlx's app entry was taken away from your apps: {release} cannot open from it"
+
+
 def lacks_agent_hooks(agent: str, release: str) -> bool:
     """Whether ``release`` has no hooks for ``agent`` to write: one up to the adapter's
     ``capabilities.hookless_through`` (Codex's 0.8.2). Claude Code's have been there since
@@ -1708,13 +1729,17 @@ def upgrade(
         item_said = item_said or _no_login_item_for(service_login, version)[0]
     elif version is not None and taken is not None:
         item_said = _put_the_login_items_back(service_login, taken) or item_said
+    # And rlx's app entry (AE1), which a release before it cannot open.
+    entry_said = (
+        _no_app_entry_for(version) if version is not None and lacks_the_app_entry(version) else None
+    )
     if problem is not None:
         if version is not None and not lacks_the_service(version):
             _refresh_the_login_item(plan)
         service_said = _start_as_set(
             service_host, plan, version, ran=service_ran, at_login=at_login
         )
-        said = tuple(note for note in (item_said, service_said) if note)
+        said = tuple(note for note in (item_said, entry_said, service_said) if note)
         return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
     home = None
     if plan.home_move is not None and not plan.backwards:
@@ -1733,7 +1758,7 @@ def upgrade(
     service_said = _start_as_set(
         service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
     )
-    notes: list[str] = [note for note in (item_said, service_said) if note]
+    notes: list[str] = [note for note in (item_said, entry_said, service_said) if note]
     latest = plan.latest_version
     moved_elsewhere = latest is not None and not install_route.same_version(version or "", latest)
     pypis = plan.latest is not None and plan.latest.cutoff is None
@@ -2053,6 +2078,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 #: The first release with ``rlx service`` (S1) and its login item (S2): a release before it
 #: has no command for the item to run, and none to take it away.
 FIRST_SERVICE = "0.10.2.dev0"
+#: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
+FIRST_APP_ENTRY = "0.10.3.dev0"
 
 
 def refresh_hooks_argv(agent: str = HOOK_AGENT) -> tuple[str, ...]:
@@ -3155,13 +3182,14 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
-def _app_entry_files() -> list[Path]:
-    """This home's app entry files that are rlx's (AE1), for the plan; none when it cannot be
-    read."""
+def _app_entry_files(*, every_home: bool) -> list[Path]:
+    """The app entry files that are rlx's (AE1), for the plan: every home's for a run that
+    takes every home's login item (from the default home, or ``--all``), else this home's;
+    none when they cannot be read."""
     from aisquare.services import app_entry
 
     try:
-        return app_entry.ours_in_place()
+        return app_entry.ours_everywhere() if every_home else app_entry.ours_in_place()
     except Exception:  # a plan reads only, and never fails over the entry
         return []
 
@@ -3341,7 +3369,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
-        app_entry=tuple(_app_entry_files()),
+        app_entry=tuple(_app_entry_files(every_home=only is None)),
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
         package_env=install_route.installer_env(route),
@@ -3432,7 +3460,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         # later install adds the entry again (AE1).
         from aisquare.services import app_entry
 
-        app_entry.remove_entry(remember=False)
+        app_entry.remove_files(plan.app_entry)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.

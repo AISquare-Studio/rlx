@@ -1548,7 +1548,7 @@ class AppEntryOs:
         self.calls: list[list[str]] = []
         self.ok = True
 
-    def run(self, argv: Sequence[str]) -> bool:
+    def run(self, argv: Sequence[str], seconds: float = 0.0) -> bool:
         self.calls.append(list(argv))
         return self.ok
 

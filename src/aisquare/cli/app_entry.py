@@ -98,4 +98,7 @@ def app_entry_open() -> None:
     try:
         app_entry.open_from_entry()
     except app_entry.AppEntryError as exc:
-        fail(str(exc), error="app_entry")
+        # Said where the person clicked (macOS's alert, a desktop notice), then ended well: the
+        # entry's own fallback is for an rlx that cannot say why, and would say it twice.
+        app_entry.say_on_the_desktop(str(exc))
+        typer.echo(str(exc), err=True)

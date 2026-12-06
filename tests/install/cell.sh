@@ -276,7 +276,7 @@ done
 apps="${XDG_DATA_HOME:-$HOME/.local/share}"
 entry="$apps/applications/rlx.desktop"
 [ -f "$entry" ] || fail "run 1 wrote no app entry: $entry is missing"
-grep -q '^Exec=.* app-entry open$' "$entry" ||
+grep -q '^Exec=.* app-entry open .*notify-send' "$entry" ||
     fail "the app entry does not open rlx: $(grep '^Exec=' "$entry" || echo 'no Exec line')"
 grep -q '^Icon=rlx$' "$entry" || fail "the app entry names no rlx icon"
 for icon in "$apps/icons/hicolor/scalable/apps/rlx.svg" "$apps/icons/hicolor/48x48/apps/rlx.png" \

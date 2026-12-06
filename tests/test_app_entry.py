@@ -22,6 +22,7 @@ from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
 from aisquare.core import paths, spawn
+from aisquare.core.version import __version__ as VERSION
 from aisquare.services import app_entry, service_login, tray
 from tests.conftest import AppEntryOs
 
@@ -68,7 +69,10 @@ def test_the_desktop_entry_opens_rlx_through_this_install_with_the_shells_path(
     program = str(service_login.entry_point())
     assert keys["Type"] == "Application"
     assert keys["Name"] == "rlx"
-    assert keys["Exec"] == f"env PATH={path_env} {program} app-entry open"
+    assert keys["Exec"].startswith(f"env PATH={path_env} /bin/sh -c ")
+    assert f"{program} app-entry open || " in keys["Exec"]
+    assert "notify-send" in keys["Exec"]
+    assert keys[app_entry.VERSION_KEY] == VERSION
     assert keys["TryExec"] == program
     assert keys["Icon"] == "rlx"
     assert keys["Terminal"] == "false"
@@ -131,6 +135,8 @@ def test_a_tool_that_fails_is_said_and_the_entry_stays(
         ("PATH=/a b:/c", '"PATH=/a b:/c"'),
         ('say "hi"', '"say \\\\"hi\\\\""'),
         ("100%", "100%%"),
+        ("a\nb", '"a\\nb"'),
+        ("a\tb", '"a\\tb"'),
         ("$HOME/x", '"\\\\$HOME/x"'),
     ],
 )
@@ -168,7 +174,9 @@ def test_the_bundle_is_a_minimal_app_in_the_persons_own_applications(path_env: s
     text = program.read_text(encoding="utf-8")
     assert text.startswith("#!/bin/sh\n")
     assert f"export PATH={path_env}\n" in text
-    assert text.rstrip().endswith(f"{service_login.entry_point()} app-entry open")
+    last = text.rstrip().splitlines()[-1]
+    assert last.startswith(f"{service_login.entry_point()} app-entry open || {app_entry.OSASCRIPT}")
+    assert app_entry.NOT_OPENED in last and "giving up after" in last
     icns = (contents / "Resources" / "rlx.icns").read_bytes()
     assert icns[:4] == b"icns" and struct.unpack(">I", icns[4:8])[0] == len(icns)
     assert set(report.files) == set(app_entry.bundle_files())
@@ -295,7 +303,8 @@ def test_an_update_refreshes_exec_to_the_install_now_in_place(
     said = app_entry.write_if_wanted("linux", LINUX)
     assert said is not None and "in place" in said
     keys = _desktop(app_entry.desktop_file().read_text(encoding="utf-8"))
-    assert keys["Exec"].endswith(f"{moved} app-entry open")
+    assert keys["TryExec"] == str(moved)
+    assert f"{moved} app-entry open || " in keys["Exec"]
     assert app_entry.entry_status("linux", LINUX).state == "in place"
 
 
@@ -370,16 +379,6 @@ def test_the_shared_path_opens_the_detected_terminal_on_linux(
     assert spawned[0][2:] == [sys.executable, "-P", "-m", "aisquare"]
 
 
-def test_no_terminal_found_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    def none(*_a: Any, **_k: Any) -> None:
-        raise tray.TrayError("no terminal app found to open rlx in: name one in App settings")
-
-    monkeypatch.setattr(tray, "open_rlx_in_terminal", none)
-    result = cli("app-entry", "open")
-    assert result.exit_code != 0
-    assert "no terminal app found" in result.output
-
-
 # --- the Doctor, the CLI, the wheel ---------------------------------------------------------------
 
 
@@ -428,3 +427,188 @@ def test_the_icons_are_the_glyphs_own_render() -> None:
 
 def test_the_tool_seam_is_registered() -> None:
     assert "aisquare/services/app_entry.py::_run_tool" in spawn.SEAMS
+
+
+# --- the review of #875 (seq 8778) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["linux", "darwin"])
+def test_the_same_install_read_from_a_shell_with_another_path_is_in_place(
+    where: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MAJOR 2: the entry carries the writing shell's PATH; another shell's is no other install."""
+    monkeypatch.setenv("PATH", "/home/u/.local/bin:/usr/bin:/bin")
+    app_entry.write_entry(where, LINUX)
+    monkeypatch.setenv("PATH", "/opt/homebrew/bin:/home/u/.local/bin:/usr/bin:/bin")
+    assert app_entry.entry_status(where, LINUX).state == "in place"
+
+
+@pytest.mark.parametrize("where", ["linux", "darwin"])
+def test_another_release_another_program_or_another_icon_reads_stale(
+    where: app_entry.Platform, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app_entry.write_entry(where, LINUX)
+    with monkeypatch.context() as scoped:  # scoped: the suite's own guards stay in place
+        scoped.setattr(app_entry, "__version__", "0.10.9")
+        assert (
+            app_entry.entry_status(where, LINUX).detail == f"in place, but rlx {VERSION} wrote it"
+        )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(service_login, "entry_point", lambda: tmp_path / "other" / "rlx")
+        found = app_entry.entry_status(where, LINUX)
+        assert found.detail == "in place, but it opens another install of rlx"
+    assert app_entry.entry_status(where, LINUX).state == "in place"
+    icon = next(p for p in app_entry.wanted_files(where, LINUX) if p.suffix in (".png", ".icns"))
+    data = icon.read_bytes()
+    icon.write_bytes(data[:-12] + bytes(12) if icon.suffix == ".icns" else data + b"\0")
+    found = app_entry.entry_status(where, LINUX)
+    assert found.detail == "in place, but its icon is not this release's"
+
+
+def test_a_development_install_has_no_entry_and_no_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MINOR 3: a checkout, a venv or uvx's cache reads "not here", in the entry's own words."""
+    from aisquare.services import diagnostics, install_route
+
+    def refused() -> Path:
+        raise service_login.LoginError("this rlx is a checkout, which a login item should not run")
+
+    class Route:
+        kind = install_route.EDITABLE
+
+        @staticmethod
+        def describe() -> str:
+            return "an editable install of a checkout"
+
+    monkeypatch.setattr(service_login, "entry_point", refused)
+    monkeypatch.setattr(install_route, "detect", lambda: Route())
+    found = app_entry.entry_status("linux", LINUX)
+    assert found.state == "not here"
+    assert (
+        found.detail
+        == "this rlx is an editable install of a checkout: an app entry opens an installed rlx"
+    )
+    assert "login item" not in found.detail
+    assert app_entry.write_if_wanted("linux", LINUX) is None
+    if app_entry.platform_of() is not None:
+        assert diagnostics._check_app_entry() is None
+
+
+def _stand_ins(folder: Path, rlx_exit: int) -> tuple[Path, Path]:
+    folder.mkdir()
+    said = folder / "said.txt"
+    rlx = folder / "rlx"
+    rlx.write_text(f"#!/bin/sh\nexit {rlx_exit}\n")
+    notify = folder / "notify-send"
+    notify.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{said}"\n')
+    rlx.chmod(0o755)
+    notify.chmod(0o755)
+    return rlx, said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the entry's line is /bin/sh's")
+def test_the_linux_entry_says_why_when_the_rlx_it_runs_cannot_open(tmp_path: Path) -> None:
+    """MAJOR 1 (a): after a move back to 0.10.2.1, which has no `app-entry`, a click tells the
+    person, in words with no command, instead of doing nothing."""
+    rlx, said = _stand_ins(tmp_path / "old", rlx_exit=2)
+    line = app_entry.linux_line([str(rlx), "app-entry", "open"])
+    env = {"PATH": f"{rlx.parent}:/usr/bin:/bin"}
+    subprocess.run(["/bin/sh", "-c", line], env=env, check=False, timeout=30)
+    words = said.read_text().splitlines()
+    assert words[-2:] == [app_entry.NOT_OPENED, app_entry.NOT_OPENED_WHY]
+    assert "`" not in app_entry.NOT_OPENED_WHY and "app-entry" not in app_entry.NOT_OPENED_WHY
+
+    rlx_ok, said_ok = _stand_ins(tmp_path / "new", rlx_exit=0)
+    subprocess.run(
+        ["/bin/sh", "-c", app_entry.linux_line([str(rlx_ok), "app-entry", "open"])],
+        env={"PATH": f"{rlx_ok.parent}:/usr/bin:/bin"},
+        check=False,
+        timeout=30,
+    )
+    assert not said_ok.exists()
+
+
+def test_the_bundle_says_why_through_an_alert_with_its_words_as_arguments() -> None:
+    line = app_entry.mac_line(["/x/rlx", "app-entry", "open"])
+    assert line.startswith(f"/x/rlx app-entry open || {app_entry.OSASCRIPT} -e ")
+    assert line.endswith(f"'{app_entry.NOT_OPENED}' '{app_entry.NOT_OPENED_WHY}'")
+    assert "display alert (item 1 of argv) message (item 2 of argv)" in line
+
+
+@pytest.mark.parametrize("where", ["darwin", "linux"])
+def test_a_failed_open_says_its_own_reason_where_the_person_clicked(
+    where: str, no_real_app_entry: AppEntryOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert app_entry.say_on_the_desktop("no terminal app found to open rlx in", where)
+    argv = no_real_app_entry.calls[-1]
+    assert argv[0] == (app_entry.OSASCRIPT if where == "darwin" else "notify-send")
+    assert argv[-2:] == [app_entry.NOT_OPENED, "no terminal app found to open rlx in"]
+
+
+def test_the_open_verb_says_its_reason_and_ends_well(
+    no_real_app_entry: AppEntryOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def none(*_a: Any, **_k: Any) -> None:
+        raise tray.TrayError("no terminal app found to open rlx in")
+
+    monkeypatch.setattr(tray, "open_rlx_in_terminal", none)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    result = cli("app-entry", "open")
+    assert result.exit_code == 0  # said where the person clicked: no second, generic word
+    if app_entry.platform_of() is not None:
+        assert no_real_app_entry.calls[-1][-1] == "no terminal app found to open rlx in"
+
+
+def test_a_move_back_before_the_entry_takes_every_homes_away(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MAJOR 1 (b): run by 0.10.3, a move back to a release with no app entry takes it away, as
+    it does the login item, and says so."""
+    from aisquare.services import lifecycle
+
+    assert lifecycle.lacks_the_app_entry("0.10.2.1")
+    assert not lifecycle.lacks_the_app_entry("0.10.3")
+    assert not lifecycle.lacks_the_app_entry("0.10.4")
+    where = app_entry.platform_of() or "linux"
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+    app_entry.write_entry()
+    assert len({p.name.split(".")[0] for p in app_entry.ours_everywhere()}) >= 2
+    said = lifecycle._no_app_entry_for("0.10.2.1")
+    assert said == "rlx's app entry was taken away from your apps: 0.10.2.1 cannot open from it"
+    assert app_entry.ours_everywhere() == []
+    assert not app_entry.removed_by_person()  # a later install adds it again
+    assert lifecycle._no_app_entry_for("0.10.2.1") is None
+
+
+def test_uninstall_from_the_default_home_takes_every_homes_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """MINOR 4: the run that takes every home's login item takes every home's entry; a named
+    home's own run, its own alone."""
+    from aisquare.services import lifecycle
+
+    where = app_entry.platform_of() or "linux"
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: where)
+    app_entry.write_entry()
+    mine = set(app_entry.ours_in_place())
+    monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+    app_entry.write_entry()
+    theirs = set(app_entry.ours_in_place())
+    assert set(lifecycle._app_entry_files(every_home=True)) == mine | theirs
+    assert set(lifecycle._app_entry_files(every_home=False)) == theirs
+    gone = app_entry.remove_files(lifecycle._app_entry_files(every_home=True))
+    assert set(gone.files) == mine | theirs
+    assert app_entry.ours_everywhere() == []
+
+
+def test_a_newline_in_a_named_homes_folder_adds_no_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """NIT 6: the Desktop Entry spec's string escapes, in Name and TryExec as in Exec."""
+    monkeypatch.setattr(service_login, "_named_home", lambda: tmp_path / "x\nTerminal=true")
+    app_entry.write_entry("linux", LINUX)
+    lines = app_entry.desktop_file().read_text(encoding="utf-8").splitlines()
+    assert "Terminal=true" not in lines
+    assert any(line.startswith("Name=rlx (x\\nTerminal=true)") for line in lines)

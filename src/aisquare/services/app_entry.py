@@ -83,6 +83,18 @@ LSREGISTER = Path(
 )
 ASSETS = "aisquare.assets.app_entry"
 """The package that holds the icons (:func:`asset`)."""
+VERSION_KEY = "X-AISquare-App-Entry-Version"
+"""The ``.desktop`` key naming the release that wrote it (the bundle's is its ``Info.plist``'s
+``CFBundleShortVersionString``): what :func:`entry_status` compares, with the program and the
+icons, never the ``PATH`` it carries."""
+NOT_OPENED = "rlx did not open"
+NOT_OPENED_WHY = "This rlx cannot open from your apps. Open your terminal and start rlx there."
+"""What the entry itself says when the rlx it runs cannot open from it: a release from before
+the entry (after a move back), or one that ended with no word of its own. Plain words, no
+command (R13)."""
+OSASCRIPT = "/usr/bin/osascript"
+ALERT_SECONDS = 300.0
+"""How long the macOS alert waits for the person before it gives up (and its tool's bound)."""
 
 Platform = Literal["linux", "darwin"]
 State = Literal["in place", "stale", "absent", "removed", "named", "not here"]
@@ -90,6 +102,11 @@ State = Literal["in place", "stale", "absent", "removed", "named", "not here"]
 
 class AppEntryError(Exception):
     """Why the entry could not be written or opened, in words for the person."""
+
+
+class NotInstalled(AppEntryError):
+    """This rlx is a checkout, a development venv or uvx's cache: an app entry opens an
+    installed rlx, so there is none to write here (read as "not here", never a warning)."""
 
 
 @dataclass(frozen=True)
@@ -180,9 +197,9 @@ def bundle() -> Path:
     return applications_dir() / f"{entry_id()}.app"
 
 
-def bundle_files() -> dict[Path, str]:
-    """Each file of the bundle rlx writes, by what it is."""
-    contents = bundle() / "Contents"
+def bundle_files(app: Path | None = None) -> dict[Path, str]:
+    """Each file of the bundle rlx writes (this home's, or ``app``), by what it is."""
+    contents = (bundle() if app is None else app) / "Contents"
     return {
         contents / "Info.plist": "plist",
         contents / "PkgInfo": "pkginfo",
@@ -209,14 +226,30 @@ def entry_command() -> tuple[list[str], dict[str, str]]:
     try:
         program = service_login.entry_point()
     except service_login.LoginError as exc:
-        raise AppEntryError(str(exc)) from exc
+        raise NotInstalled(_not_installed_words(str(exc))) from exc
     carried = service_login.service_env()
     if service_login.named_home() is None:
         carried = {name: value for name, value in carried.items() if name == "PATH"}
     return [str(program), *OPEN_ARGS], carried
 
 
+def _not_installed_words(reason: str) -> str:
+    """The login item's refusal (``service_login.entry_point``) in the entry's own words."""
+    from aisquare.services import install_route
+
+    route = install_route.detect()
+    if route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX):
+        return f"this rlx is {route.describe()}: an app entry opens an installed rlx"
+    return f"an app entry opens an installed rlx: {reason}"
+
+
 _RESERVED = set(" \t\n\"'\\><~|&;$*?#()`")
+
+
+def _desktop_string(text: str) -> str:
+    """A Desktop Entry string value's own escapes: a backslash, a newline, a tab and a carriage
+    return written as ``\\\\``, ``\\n``, ``\\t`` and ``\\r``, so no value adds a key or a line."""
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
 
 
 def _desktop_word(word: str) -> str:
@@ -233,7 +266,39 @@ def desktop_exec(argv: Sequence[str], env: Mapping[str, str]) -> str:
     string's own escapes, then ``%`` doubled, as field codes start with it)."""
     words = [*(["env", *(f"{k}={v}" for k, v in env.items())] if env else []), *argv]
     line = " ".join(_desktop_word(word) for word in words)
-    return line.replace("\\", "\\\\").replace("%", "%%")
+    return _desktop_string(line).replace("%", "%%")
+
+
+def _open_or_say(argv: Sequence[str], say: Sequence[str], *, if_there: str | None = None) -> str:
+    """The shell line the entry runs: ``argv``, and when it fails, ``say`` (the OS's own way to
+    tell the person, only where ``if_there`` is installed when it is named): so an rlx that
+    cannot open from the entry (one from before it, after a move back) never fails unseen."""
+    said = shlex.join(say)
+    if if_there is not None:
+        said = f"{{ command -v {if_there} >/dev/null 2>&1 && {said}; }}"
+    return f"{shlex.join(argv)} || {said}"
+
+
+def mac_alert(text: str) -> list[str]:
+    """macOS's alert saying :data:`NOT_OPENED` and ``text`` (``osascript``, its words passed as
+    arguments, never into the script)."""
+    return [
+        OSASCRIPT,
+        "-e",
+        "on run argv",
+        "-e",
+        "display alert (item 1 of argv) message (item 2 of argv) giving up after "
+        f"{int(ALERT_SECONDS) - 10}",
+        "-e",
+        "end run",
+        NOT_OPENED,
+        text,
+    ]
+
+
+def linux_notice(text: str) -> list[str]:
+    """A desktop notification saying :data:`NOT_OPENED` and ``text`` (``notify-send``)."""
+    return ["notify-send", "-a", PRODUCT_NAME, "-i", entry_id(), NOT_OPENED, text]
 
 
 def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
@@ -244,27 +309,38 @@ def desktop_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
         "[Desktop Entry]",
         "Type=Application",
         "Version=1.5",
-        f"Name={display_name()}",
+        f"Name={_desktop_string(display_name())}",
         f"Comment={COMMENT}",
-        f"Exec={desktop_exec(argv, env)}",
-        f"TryExec={argv[0]}",
+        f"Exec={desktop_exec(['/bin/sh', '-c', linux_line(argv)], env)}",
+        f"TryExec={_desktop_string(argv[0])}",
         f"Icon={name}",
         "Terminal=false",
         "StartupNotify=false",
         "Categories=Development;Utility;",
         "Keywords=agents;claude;codex;terminal;tmux;",
         f"{DESKTOP_MARKER}={name}",
+        f"{VERSION_KEY}={__version__}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def linux_line(argv: Sequence[str]) -> str:
+    """What the ``.desktop`` entry runs through ``/bin/sh -c``: rlx, else a notice."""
+    return _open_or_say(argv, linux_notice(NOT_OPENED_WHY), if_there="notify-send")
+
+
+def mac_line(argv: Sequence[str]) -> str:
+    """What the bundle's program runs: rlx, else an alert."""
+    return _open_or_say(argv, mac_alert(NOT_OPENED_WHY))
 
 
 def program_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
     """The bundle's program: a shell script that sets what the entry carries and runs
     :func:`open_from_entry` on this install, then ends (Launch Services starts it with launchd's
     environment, never a shell profile's)."""
-    lines = ["#!/bin/sh", "# rlx's app entry: opens rlx in your terminal app."]
+    lines = ["#!/bin/sh", "# rlx's app entry: opens rlx in your terminal app, or says why not."]
     lines += [f"export {name}={shlex.quote(value)}" for name, value in env.items()]
-    lines.append(f"exec {shlex.join(argv)}")
+    lines.append(mac_line(argv))
     return "\n".join(lines) + "\n"
 
 
@@ -374,8 +450,8 @@ def write_entry(platform: str | None = None, environ: Mapping[str, str] | None =
 def ours_in_place(
     platform: str | None = None, environ: Mapping[str, str] | None = None
 ) -> list[Path]:
-    """This home's entry files that are there and rlx's (what :func:`remove_entry` takes away): the
-    ``.desktop`` file and icons, or the bundle's files once its ``Info.plist`` is ours."""
+    """This home's entry files that are there and rlx's (what :func:`remove_entry` takes away):
+    the ``.desktop`` file and icons, or the bundle's files once its ``Info.plist`` is ours."""
     where = platform_of(platform, environ)
     if where == "linux":
         return [p for p in (desktop_file(environ), *icon_files(environ)) if is_ours(p)]
@@ -384,45 +460,93 @@ def ours_in_place(
     return []
 
 
+def ours_everywhere(
+    platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> list[Path]:
+    """Every home's entry files that are rlx's: ``rlx`` and each named home's ``rlx-<tag>``,
+    found by their markers (``rlx uninstall`` from the default home or with ``--all``, and a
+    move back to a release before the entry)."""
+    where = platform_of(platform, environ)
+    found: list[Path] = []
+    if where == "linux":
+        apps = desktop_file(environ).parent
+        icons = data_home(environ) / "icons" / "hicolor"
+        candidates = [
+            *apps.glob(f"{PRODUCT_NAME}.desktop"),
+            *apps.glob(f"{PRODUCT_NAME}-*.desktop"),
+        ]
+        for size in ("scalable", *(f"{s}x{s}" for s in SIZES)):
+            folder = icons / size / "apps"
+            for pattern in (f"{PRODUCT_NAME}.*", f"{PRODUCT_NAME}-*.*"):
+                candidates += [p for p in folder.glob(pattern) if p.suffix in (".svg", ".png")]
+        found = [p for p in sorted(set(candidates)) if is_ours(p)]
+    elif where == "darwin":
+        folder = applications_dir()
+        for app in sorted(
+            {*folder.glob(f"{PRODUCT_NAME}.app"), *folder.glob(f"{PRODUCT_NAME}-*.app")}
+        ):
+            if is_ours(app / "Contents" / "Info.plist"):
+                found += [p for p in bundle_files(app) if p.is_file() and not p.is_symlink()]
+    return found
+
+
 def remove_entry(
     platform: str | None = None,
     environ: Mapping[str, str] | None = None,
     *,
     remember: bool = True,
 ) -> Report:
-    """Take away the entry's files, those that carry rlx's marker alone. ``remember``: record
-    that the person removed it, so no update writes it back (not when ``rlx uninstall`` takes it
-    with the rest: a later install adds it again)."""
+    """Take away this home's entry files, those that carry rlx's marker alone. ``remember``:
+    record that the person removed it, so no update writes it back (not when ``rlx uninstall``
+    takes it with the rest: a later install adds it again)."""
+    report = remove_files(ours_in_place(platform, environ), platform, environ)
+    if remember:
+        _record_removed(True)
+    return report
+
+
+def remove_files(
+    files: Sequence[Path], platform: str | None = None, environ: Mapping[str, str] | None = None
+) -> Report:
+    """Take away ``files`` (from :func:`ours_in_place` or :func:`ours_everywhere`), each only
+    while it is still rlx's: a ``.desktop`` file or icon by its own marker, a bundle's files
+    by its ``Info.plist``'s, which goes last. A bundle's folders go only once empty."""
     where = platform_of(platform, environ)
     gone: list[Path] = []
-    if where == "linux":
-        for path in (desktop_file(environ), *icon_files(environ)):
+    apps: list[Path] = []
+    if where == "darwin":
+        for path in files:
+            app = path.parents[2] if path.parent.name in ("MacOS", "Resources") else path.parents[1]
+            if app not in apps and is_ours(app / "Contents" / "Info.plist"):
+                apps.append(app)
+        for app in apps:
+            owned = bundle_files(app)
+            for path in sorted(owned, key=lambda p: p.name == "Info.plist"):
+                if path in files and path.is_file() and not path.is_symlink():
+                    path.unlink()
+                    gone.append(path)
+            contents = app / "Contents"
+            for folder in (contents / "MacOS", contents / "Resources", contents, app):
+                try:
+                    folder.rmdir()  # only an empty one: anything else in it is not ours
+                except OSError:
+                    break
+    elif where == "linux":
+        for path in files:
             if is_ours(path):
                 path.unlink()
                 gone.append(path)
-    elif where == "darwin" and _bundle_is_ours():
-        for path in bundle_files():
-            if path.is_file() and not path.is_symlink():
-                path.unlink()
-                gone.append(path)
-        for folder in (
-            bundle() / "Contents" / "MacOS",
-            bundle() / "Contents" / "Resources",
-            bundle() / "Contents",
-            bundle(),
-        ):
-            try:
-                folder.rmdir()  # only an empty one: anything else in it is not ours
-            except OSError:
-                break
-    if remember:
-        _record_removed(True)
-    notes = _let_the_desktop_know(where, environ, removed=True) if gone and where else []
+    notes: list[str] = []
+    if gone and where == "linux":
+        notes = _let_the_desktop_know(where, environ, removed=True)
+    for app in apps:
+        notes += _let_the_desktop_know(where, environ, removed=True, app=app)
     return Report(tuple(gone), tuple(notes))
 
 
 def entry_status(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Status:
-    """Whether this home's entry is in place, and as this install would write it."""
+    """Whether this home's entry is in place, and as this install would write it: its program,
+    its release and its icons (not the ``PATH`` it carries, which is the writing shell's)."""
     from aisquare.services import service_login
 
     where = platform_of(platform, environ)
@@ -430,23 +554,63 @@ def entry_status(platform: str | None = None, environ: Mapping[str, str] | None 
         return Status("not here", detail="rlx adds an app entry on macOS and on a Linux desktop")
     main = desktop_file(environ) if where == "linux" else bundle() / "Contents" / "Info.plist"
     shown = desktop_file(environ) if where == "linux" else bundle()
+    files = tuple(wanted_files(where, environ))
     if not is_ours(main):
         if removed_by_person():
             return Status("removed", shown, "removed by you; adding it again puts it back")
         if service_login.named_home() is not None:
             return Status("named", shown, "a home a variable names gets one only when asked")
+        try:
+            entry_command()
+        except NotInstalled as exc:
+            return Status("not here", detail=str(exc))
+        except AppEntryError:
+            pass
         return Status("absent", shown, "not in place")
     try:
-        wanted = entry_files_planned(where, environ)
+        differs = _differs(where, environ)
     except AppEntryError as exc:
-        found = tuple(wanted_files(where, environ))
-        return Status("in place", shown, f"in place (not compared: {exc})", found)
-    stale = [p for p, (data, _) in wanted.items() if not _holds(p, data)]
-    if stale:
-        return Status(
-            "stale", shown, "in place but written by another install of rlx", tuple(wanted)
-        )
-    return Status("in place", shown, "in place", tuple(wanted))
+        return Status("in place", shown, f"in place (not compared: {exc})", files)
+    if differs is not None:
+        return Status("stale", shown, f"in place, but {differs}", files)
+    return Status("in place", shown, "in place", files)
+
+
+def _differs(where: Platform, environ: Mapping[str, str] | None) -> str | None:
+    """How the entry in place differs from what this install writes: another program, another
+    release, or another icon; ``None`` when it does not."""
+    argv, _env = entry_command()
+    if where == "linux":
+        keys = _desktop_keys(desktop_file(environ))
+        if keys.get("TryExec") != _desktop_string(argv[0]):
+            return "it opens another install of rlx"
+        if keys.get(VERSION_KEY) != __version__:
+            return f"rlx {keys.get(VERSION_KEY) or 'from before'} wrote it"
+        icons = icon_files(environ)
+    else:
+        contents = bundle() / "Contents"
+        try:
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            program = (contents / "MacOS" / PRODUCT_NAME).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return "it cannot be read"
+        if mac_line(argv) not in program.splitlines():
+            return "it opens another install of rlx"
+        if info.get("CFBundleShortVersionString") != __version__:
+            return f"rlx {info.get('CFBundleShortVersionString') or 'from before'} wrote it"
+        icons = {contents / "Resources" / f"{PRODUCT_NAME}.icns": "rlx.icns"}
+    for path, name in icons.items():
+        if not _holds(path, asset(name)):
+            return "its icon is not this release's"
+    return None
+
+
+def _desktop_keys(path: Path) -> dict[str, str]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
 
 def wanted_files(where: Platform, environ: Mapping[str, str] | None = None) -> list[Path]:
@@ -497,6 +661,8 @@ def write_if_wanted(
         return None
     try:
         report = write_entry(platform, environ)
+    except NotInstalled:
+        return None  # a development install: an app entry opens an installed rlx
     except AppEntryError as exc:
         return f"rlx's app entry was not written: {exc}"
     shown = desktop_file(environ) if where == "linux" else bundle()
@@ -509,7 +675,11 @@ def write_if_wanted(
 
 
 def _let_the_desktop_know(
-    where: Platform | None, environ: Mapping[str, str] | None, *, removed: bool
+    where: Platform | None,
+    environ: Mapping[str, str] | None,
+    *,
+    removed: bool,
+    app: Path | None = None,
 ) -> list[str]:
     """Refresh the menu caches (Linux) or Launch Services (macOS), each where its tool is;
     a tool missing or failing is said, never raised: the files are in place either way."""
@@ -530,22 +700,34 @@ def _let_the_desktop_know(
     elif (
         where == "darwin"
         and LSREGISTER.exists()
-        and not _run_tool([str(LSREGISTER), "-u" if removed else "-f", str(bundle())])
+        and not _run_tool([str(LSREGISTER), "-u" if removed else "-f", str(app or bundle())])
     ):
         notes.append("Launch Services did not answer: Spotlight finds rlx after its next scan")
     return notes
 
 
-def _run_tool(argv: Sequence[str]) -> bool:
-    """The one place the entry runs a tool of the OS (``core.spawn.SEAMS``): a menu cache's or
-    Launch Services', bounded, quiet, with no agent's identity. Whether it succeeded."""
+def say_on_the_desktop(text: str, platform: str | None = None) -> bool:
+    """Tell the person why rlx did not open, where they clicked: macOS's alert, or a desktop
+    notification where ``notify-send`` is. Whether it was said."""
+    where = platform_of(platform)
+    if where == "darwin":
+        return _run_tool(mac_alert(text), seconds=ALERT_SECONDS)
+    if where == "linux" and shutil.which("notify-send") is not None:
+        return _run_tool(linux_notice(text))
+    return False
+
+
+def _run_tool(argv: Sequence[str], seconds: float = TOOL_SECONDS) -> bool:
+    """The one place the entry runs a tool of the OS (``core.spawn.SEAMS``): a menu cache's,
+    Launch Services', or the alert or notice that says why rlx did not open; bounded, quiet,
+    with no agent's identity. Whether it succeeded."""
     try:
         done = subprocess.run(
             list(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=TOOL_SECONDS,
+            timeout=seconds,
             check=False,
             env=spawn.untraced_env(),
         )
