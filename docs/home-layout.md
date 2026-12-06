@@ -10,6 +10,7 @@ until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-
 ~/.rlx/
   config.toml               the configuration (rlx config, Settings)
   state.json                small runtime state: the switches, the pinned project, the theme
+  star.json                 whether rlx asked for a GitHub star, and when it may ask again
   agents.json               the agents rlx found and connected
   rlx.db                    the store: projects, groups, fleet rows, boards, tasks, notes, memory
   accounts/

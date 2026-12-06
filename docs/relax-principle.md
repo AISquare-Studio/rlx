@@ -100,6 +100,51 @@ the bell glyph and the count beside it.
 - **Words:** `needs.WORDS` ("needs you") says what the dot means: beside it where a surface has
   room, in the tooltip where it has none. A screen reader reads the words.
 
+## The GitHub star ask (ST1)
+
+Now and then, at a good moment, rlx asks for a GitHub star on
+[AISquare-Studio/rlx](https://github.com/AISquare-Studio/rlx). It is never a need: one calm
+toast, top-right with the others, and nothing else. No bell, no needs-you dot or lane row, no
+phone push, no OS notification, no sound, no tray badge.
+
+**What it looks like.** One line of words, one button, *★ Star rlx*, and the usual ✕, drawn
+dimmer than other toasts'. It stays 30 seconds, its time stopped while the pointer is over it.
+
+- *★ Star rlx*: rlx stars itself through `gh` when `gh` is installed and signed in, and says
+  "Starred. Thank you! ★". Otherwise (no `gh`, signed out, or a token without the right to star)
+  it opens rlx's GitHub page in the browser and says "Opened rlx on GitHub. Thank you!", or,
+  where no browser can open (over SSH), gives the address. After the page opened, rlx asks
+  nothing for 30 days, and then only if `gh` says rlx is not starred.
+- ✕, or the 30 seconds running out: no ask for 8 days, then at the next good moment.
+- Once rlx is starred, it never asks again, and never asks `gh` again.
+
+**When it asks.** At most once each time rlx is opened, at one of these moments:
+
+| Moment | When |
+|---|---|
+| A win | a task reaches done on a board, once at least 3 have since rlx first saw this home |
+| An update | rlx was updated, once no other toast has shown for about 10 seconds (the update's own notes included); not after an update whose reopen said a warning or an error, nor when toasts still show a minute on |
+| A calm moment | every agent comes to rest (waiting, or exited) with nothing that needs you, after 30 minutes of agent work; an agent at a usage limit, paused or unknown is no calm moment |
+| The 5th day | the 5th distinct day rlx was opened |
+
+And only when all of these hold: rlx is not starred; the setting is on; it is not resting; rlx
+first saw this home at least 2 days ago; no CI, and rlx runs at a terminal; silence mode is off;
+nothing needs you; no dialog is open; rlx opened at least 2 minutes ago (not for an update).
+
+**What it calls.** `gh` alone, and only on `github.com` whatever `GH_HOST` names:
+`gh api --hostname github.com /user/starred/AISquare-Studio/rlx` to see whether rlx is starred
+(at most once a day, just before an ask shows), and the same with `--method PUT` to star it,
+each with a 10-second limit and never a prompt. Nothing is sent to rlx or AISquare: what rlx
+knows of the star stays in `star.json` in rlx's home ([the layout](home-layout.md)).
+
+**Turning it off.** App settings ▸ Display ▸ *Ask for a GitHub star now and then*
+(`[ui] ask_for_star`). Off, rlx never asks and never calls `gh` for it. It still notes each
+day it is opened in `star.json`, so the 5th day counts once it is turned back on.
+
+For testers, a hidden command shows and resets the state: `rlx star status` (with `--json`, one
+object, including whether rlx may ask now and why not) and `rlx star reset` (`--now` also takes
+the first use 3 days back and lifts the 2 minutes, so the next good moment asks).
+
 ## A pull request that adds a kind
 
 1. **Is it a need?** Did rlx itself fail, and must a person act? If an agent merely waits, or
