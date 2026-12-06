@@ -315,7 +315,7 @@ def test_no_card_says_its_codename_and_its_tooltip_always_does(
 
 def test_a_card_counts_its_agents_at_a_usage_limit(tmp_path: Path, script: Script) -> None:
     """M1 (the UX audit): a usage-limited agent is alive and parked, and its card said so only
-    as one more in the alive count. The card counts them: ``⏳2``, after the 🔔 count."""
+    as one more in the alive count. The card counts them: ``⏳2``, after the ● count."""
     seed(tmp_path, ("prj_a", "alpha", None), ("prj_b", "beta", None))
     script["prj_a"] = [
         status("prj_a", "manager", "manager", "working"),
@@ -332,7 +332,7 @@ def test_a_card_counts_its_agents_at_a_usage_limit(tmp_path: Path, script: Scrip
         )
 
     alpha, beta = drive(go)
-    assert alpha.split() == ["4", "·", "🔔1", "·", "⏳2"], alpha
+    assert alpha.split() == ["4", "·", "●", "·", "⏳2"], alpha
     assert "⏳" not in beta and beta.split() == ["1"], beta
 
 

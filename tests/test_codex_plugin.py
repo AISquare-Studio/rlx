@@ -488,6 +488,31 @@ def test_with_only_uv_it_runs_the_pinned_release(machine: Machine) -> None:
 
 
 @posix_only
+def test_until_pypi_serves_the_pinned_release_codex_runs_the_newest_uvx_can_get(
+    machine: Machine,
+) -> None:
+    """PL16, on Codex's route: from the release commit's merge until PyPI serves the
+    release, uvx cannot get the pin. Codex's session start runs the newest release uvx can
+    get, once, with its home and the payload, and says nothing of a failure."""
+    pinned = f"aisquare-cli=={_version()}"
+    machine.fake("uvx", refuses=pinned)
+
+    result = _run(machine, "SessionStart", stdin=b'{"cwd": "/tmp/x"}')
+
+    home = machine.home / ".codex"
+    assert machine.calls("uvx") == [
+        f"--python >=3.11,<3.14 --from {pinned} aisquare --version",
+        f"--python >=3.11,<3.14 --from aisquare-cli aisquare hook codex --config-dir {home}",
+    ]
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        b"context from the cli\n",
+        b"",
+    ), "no hook failed"
+    assert machine.stdin_of("uvx") == b'{"cwd": "/tmp/x"}'
+
+
+@posix_only
 def test_uv_is_asked_at_session_start_alone(machine: Machine) -> None:
     """The answer about uv's Pythons is asked at SessionStart, Codex's session start, and
     read back on the events after it."""
@@ -571,7 +596,11 @@ def test_the_front_page_offers_the_codex_plugin() -> None:
 
     assert "plugins/codex/README.md" in readme
     assert README.is_file()
-    mains_own = ("blob/main/docs/usage-telemetry.md", "blob/main/docs/multi-instance.md")
+    mains_own = (
+        "blob/main/docs/usage-telemetry.md",
+        "blob/main/docs/multi-instance.md",
+        "blob/main/docs/kimi-code.md",  # Kimi Code accounts (task #94): a page of its own
+    )
     for page in mains_own:  # main's pages: docs/ holds them alone, none of this line's
         readme = readme.replace(page, "")
     assert "blob/main/docs/" not in readme

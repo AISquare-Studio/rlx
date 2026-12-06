@@ -42,7 +42,9 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
+from aisquare.services import settings as settings_service
 
 app = typer.Typer(
     help="The fleet: this project's manager and the agents it spawns, each a tmux pane.",
@@ -80,13 +82,17 @@ _STATE_CHIP = {
     "working": "▶ working",
     # One meaning per mark, as the sidebar's (Q4): ⏸ is paused, and waiting a muted ◦.
     "waiting": "◦ waiting",
-    "attention": "🔔 NEEDS YOU",
+    "attention": f"{needs_model.MARK} NEEDS YOU",  # one calm dot, as the sidebar's (OA3)
     "limited": "⏳ limited",
     "exited": "💤 exited",
     "lost": "✗ lost",
     "paused": "⏸ paused",
     "unknown": "· unknown",
 }
+QUIET_ATTENTION_CHIP = "NEEDS YOU"
+"""``attention``'s chip in silence mode (OA2): its words, with no needs-you dot, as the Stream
+and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a row held at a
+prompt never reads as waiting."""
 
 
 def _fail_fleet(exc: Exception) -> NoReturn:
@@ -160,12 +166,19 @@ def agent_words(agents: Sequence[FleetAgentStatus]) -> dict[str, str]:
 
 
 def _agent_line(
-    status: FleetAgentStatus, labels: Mapping[int, str] | None = None, words: str = ""
+    status: FleetAgentStatus,
+    labels: Mapping[int, str] | None = None,
+    words: str = "",
+    *,
+    quiet: bool = False,
 ) -> str:
     """One ``fleet ls`` row; ``words`` is its agent's (:func:`agent_words`), after its role,
-    in a fleet of more than one agent's."""
+    in a fleet of more than one agent's. ``quiet``: silence mode (OA2), where a row that needs
+    the person says so in words alone (:data:`QUIET_ATTENTION_CHIP`)."""
     agent = status.agent
     chip = _STATE_CHIP.get(status.state, status.state)
+    if quiet and status.state == "attention":
+        chip = QUIET_ATTENTION_CHIP
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
     extra = f"  {status.detail}" if status.detail else ""
@@ -213,9 +226,13 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
 
 
 def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
+    """The rows as ``fleet ls`` and ``fleet status`` print them: in silence mode (OA2, ``[ui]
+    bell`` off) with no needs-you dot, a row that needs the person still saying so in words
+    (:func:`_agent_line`). ``--json`` is the data, and says each row's derived state as it is."""
     if get_state().json_output:
         typer.echo(json.dumps(agents_json(project, agents)))
         return
+    quiet = settings_service.ui_settings().silenced
     console = stdout_console()
     title = _display_name(project)
     if project.codename:
@@ -228,7 +245,7 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     labels = accounts_service.slot_labels() if any(s.agent.account_slot for s in agents) else {}
     words = agent_words(agents)
     for status in agents:
-        console.print(_agent_line(status, labels, words.get(status.agent.id, "")))
+        console.print(_agent_line(status, labels, words.get(status.agent.id, ""), quiet=quiet))
 
 
 @app.command(
@@ -1981,6 +1998,24 @@ def _seconds(text: str) -> float:
     return float(found.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[found.group(2)]
 
 
+def _bound_said(wait: str | None, seconds: float) -> str:
+    """The gate's bound in words, with its unit: ``--wait 7`` is ``7s``, ``--wait 90s`` and
+    ``--wait 15m`` as typed, and ``test_gate_wait_minutes`` in minutes (review of #765, 6)."""
+    if wait is None:
+        return f"{seconds / 60:g}m"
+    typed = wait.strip()
+    return f"{typed}s" if typed[-1:].isdigit() else typed
+
+
+def _gate_says(line: str) -> None:
+    """One line of what ``fleet gate`` waits for or did (PL9), on stderr; none under --json,
+    where stdout's one object carries it. Module-level and named for the gate alone, so the
+    config-write guard's by-name graph (tests/test_config_writes_stay_in_the_cli.py) gives it
+    no edge to any other ``say``."""
+    if not get_state().json_output:
+        typer.echo(f"… {line}", err=True)
+
+
 @app.command(
     "gate",
     cls=PassthroughCommand,
@@ -2003,28 +2038,33 @@ def gate(
         ),
     ] = None,
 ) -> None:
-    """Wait for memory headroom, then run a heavy command: `rlx fleet gate -- pytest`.
+    """Wait for memory and CPU headroom, then run a heavy command: `rlx fleet gate -- pytest`.
 
-    Polls every 5 s. With enough memory it runs the command after `--` and exits with
-    its code (with no command, exits 0). At the deadline it runs nothing and exits 75.
-    With --json the command's output goes to stderr and stdout is one JSON object.
+    Reads the machine every 5 s, and says once what it waits for. With enough memory and
+    the CPU under spawn admission's load threshold, it runs the command after `--` and
+    exits with its code (with no command, exits 0). It starts at most one gated run every
+    5 s on this home. At the deadline, memory still short: it runs nothing and exits 75;
+    only the CPU still busy: it runs the command anyway and says so. A pytest run gets at
+    most \\[fleet] test_gate_workers xdist workers (default 3): an -n in the command or in
+    PYTEST_ADDOPTS is lowered to it, and -n auto from a config file is held to it. A number
+    written after -n in a config file is not changed. With --json the command's output goes
+    to stderr and stdout is one JSON object.
     """
+    config = fleet_service.settings()
     needed = fleet_service.gate_floor(min_free_mb)
-    seconds = (
-        _seconds(wait)
-        if wait is not None
-        else fleet_service.settings().test_gate_wait_minutes * 60.0
-    )
-    result = fleet_service.wait_for_memory(needed, seconds)
+    seconds = _seconds(wait) if wait is not None else config.test_gate_wait_minutes * 60.0
+    bound = _bound_said(wait, seconds)
+    as_json = get_state().json_output
     command = list(ctx.args)
     if command and command[0] == "--":
         command = command[1:]
-    as_json = get_state().json_output
+    result = fleet_service.wait_for_room(
+        needed, seconds, bound=bound, said=_gate_says, starts=bool(command)
+    )
+    cpu = result.cpu.as_json() if result.cpu is not None else None
     if not result.passed:
         available = f"{result.available_mb} MB" if result.available_mb is not None else "unknown"
-        message = (
-            f"not run: {available} available, {needed} MB needed for {wait or f'{seconds / 60:g}m'}"
-        )
+        message = f"not run: {available} available, {needed} MB needed for {bound}"
         if result.pressure == "critical":
             message += " (memory pressure critical)"
         if as_json:
@@ -2037,12 +2077,19 @@ def gate(
                         "needed_mb": needed,
                         "waited_seconds": round(result.waited_seconds, 1),
                         "pressure": result.pressure,
+                        "cpu": cpu,
                     }
                 )
             )
         else:
             typer.echo(f"✗ {message}", err=True)
         raise typer.Exit(fleet_service.GATE_EXIT)
+    if result.cpu_busy_at_the_bound and result.cpu is not None:
+        _gate_says(f"running anyway after {bound}: the CPU is still busy ({result.cpu.said()})")
+    capped = fleet_service.cap_test_workers(command, config.test_gate_workers, cpus=os.cpu_count())
+    for line in capped.said:
+        _gate_says(line)
+    command = capped.command
     code = 0
     if command:
         import subprocess  # lazy: only a gated run needs it
@@ -2054,6 +2101,7 @@ def gate(
                 command,
                 check=False,
                 stdout=2 if as_json else None,  # fd 2: stderr
+                env={**os.environ, **capped.env} if capped.env else None,
             ).returncode
         except OSError as exc:
             fail(f"could not run {command[0]}: {exc}", error="not_run")
@@ -2068,6 +2116,9 @@ def gate(
                     "needed_mb": needed,
                     "waited_seconds": round(result.waited_seconds, 1),
                     "pressure": result.pressure,
+                    "cpu": cpu,
+                    "ran_while_cpu_busy": result.cpu_busy_at_the_bound,
+                    "workers_cap": capped.cap,
                 }
             )
         )

@@ -76,6 +76,9 @@ def redaction(
     with expected_config_write_errors():
         stored = settings_service.set_redaction(level)
     emit_config_value("redaction.level", stored)
+    note = settings_service.what_it_changes("redaction.level", stored)
+    if note and not get_state().json_output:
+        stdout_console().print(note, style="dim")
 
 
 def _stdin_is_a_terminal() -> bool:

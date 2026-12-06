@@ -9,6 +9,8 @@ the narrow one nobody selects it with.
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import os
 import shlex
 import shutil
@@ -16,12 +18,14 @@ import sqlite3
 import sys
 import sysconfig
 import tempfile
+import urllib.error
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -30,10 +34,16 @@ import aisquare
 from aisquare.core import agents as agent_core
 from aisquare.core import code_index, experimental, insights, instance_scan, login_session, program
 from aisquare.core.paths import HOME_ENV_VAR
-from aisquare.core.spawn import OUTER_TMPDIR_ENV
+from aisquare.core.spawn import (
+    LAUNCH_PID_ENV,
+    MARKER_ENV_VARS,
+    OUTER_TMPDIR_ENV,
+    TEAM_ENV_VARS,
+    agent_identity_env_vars,
+)
 from aisquare.core.state import reset_state
 from aisquare.models import ProjectInfo
-from aisquare.services import ci_client
+from aisquare.services import ci_client, explainability_ops, store_broker
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
 from tests import private_fleets, shards
@@ -235,6 +245,11 @@ AMBIENT_ENV_VARS = (
     "AISQUARE_LAUNCH_AGENT",
     "AISQUARE_LAUNCH_ID",
     "AISQUARE_LAUNCH_PID",
+    # The tree an agent's launch names it (`core.spawn.AGENT_TREE_ENV`, #103): a suite run
+    # from an agent's tool shell would read every `--detail-file` of a test only there.
+    "AISQUARE_AGENT_TREE",
+    # And a manager's own state folder beside it (`core.spawn.MANAGER_DIR_ENV`, #104).
+    "AISQUARE_MANAGER_DIR",
     # Claude Code's override of the directory its macOS Keychain item is keyed on
     # (`core.claude_accounts.keychain_service`), which it hands to the teammates it
     # spawns: a suite run from one of those would name every account's item after it.
@@ -255,6 +270,14 @@ AMBIENT_ENV_VARS = (
     # Exported on every fleet window since P1 WS-2 (#279): a reviewer running the suite
     # reads the board as `none`, and every delta test read nothing.
     "AISQUARE_BOARD_CONTEXT",
+    # The agent's own temporary directory's key and the TMPDIR its launch inherited, the
+    # last two variables of a fleet window's seat (`spawn.TEAM_ENV_VARS`, `OUTER_TMPDIR_ENV`).
+    # Left set, `test_agent_tmp`'s launch by hand took the session's outer TMPDIR for its
+    # own (#8068). `AGENT_SESSION_ENV_VARS` below already takes both out of the run when
+    # conftest loads, for every child too; here they are cleared per test as well, so this
+    # tuple stays the one answer the guards read (TP2, #8132).
+    "AISQUARE_TMP_KEY",
+    "AISQUARE_OUTER_TMPDIR",
     # Read off the ambient env by `services/mcp_server.py` to attribute remote
     # calls — same family as the two above, and missed for the same reason.
     "AISQUARE_SERVE_CLIENT",
@@ -447,6 +470,39 @@ AMBIENT_ENV_VARS = (
 #: were read and not cleared.
 AMBIENT_ENV_PREFIXES = ("AISQUARE_BIN_", "AISQUARE_MODEL_", "AISQUARE_EFFORT_")
 
+#: An agent's session, as rlx's own code names it (TP2, item 2): the seat a fleet window is
+#: given (``TEAM_ENV_VARS``: its board, role, persona and temporary directory's key), its
+#: launch (``MARKER_ENV_VARS`` and the launch's pid), the ``TMPDIR`` that launch inherited
+#: (``OUTER_TMPDIR_ENV``), each agent's process identity (``agent_identity_env_vars``:
+#: ``CLAUDECODE``, ``CODEX_THREAD_ID``, …), a sandboxed launch's broker (its directory and
+#: nonce, "in the agent's environment and so its tools' shells") and the deployment a window
+#: is given (``AISQUARE_EXPLAINABILITY_TARGET``, blank for none). A run typed in an agent's
+#: tool shell inherited them. ``isolated_home`` clears most only while a test runs, keeps the
+#: temporary directory's as it found them, and no session fixture or child gets its clearing:
+#: ``test_agent_tmp``'s launch by hand read the session's ``AISQUARE_OUTER_TMPDIR`` as its
+#: own outer ``TMPDIR``. The run is no agent's session, so they leave its environment before
+#: its first test, for it and every child. A test that needs one sets it, and its own wins.
+#: Not here, each on purpose: the home a window is given (the run names its own, and the
+#: guard refuses the shell's: :data:`SHELL_HOME`), the experimental switches (a person's
+#: choice, which their own fixtures clear), and what is never in an agent's shell (the
+#: ``AISQUARE_BROKERED_*`` of a command a broker runs, the launch's settings layer).
+AGENT_SESSION_ENV_VARS = tuple(
+    dict.fromkeys(
+        (
+            *TEAM_ENV_VARS,
+            *MARKER_ENV_VARS,
+            LAUNCH_PID_ENV,
+            OUTER_TMPDIR_ENV,
+            *agent_identity_env_vars(),
+            store_broker.DIR_ENV,
+            store_broker.NONCE_ENV,
+            explainability_ops.TARGET_ENV_VAR,
+        )
+    )
+)
+for _name in AGENT_SESSION_ENV_VARS:
+    os.environ.pop(_name, None)
+
 #: The Keychain guard's directory (``tests/keychain_guard``): first on every child's
 #: ``PYTHONPATH``, so its ``sitecustomize`` installs the guard there (:func:`keychain_guard`).
 KEYCHAIN_GUARD_DIR = str(Path(__file__).resolve().parent / "keychain_guard")
@@ -576,6 +632,10 @@ USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
 NATIVE_SUITES = ("test_claude_native", "test_codex_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
+#: The opt-in live tests on another model provider's account, which run the real ``claude``
+#: against that provider beside the native suites, not among them: a native module that skips
+#: fails CI (``tests/run_claude_native.py``), and these skip without their key. Each by name.
+LIVE_PROVIDER_FILES = frozenset({"test_kimi_live_e2e.py", "test_kimi_release_smoke.py"})
 #: The test files whose tests, and their children, may reach the network (#80), each by its
 #: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
 #: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
@@ -585,6 +645,7 @@ NETWORK_FILES = frozenset(
         "test_claude_native.py",
         "test_claude_native_accounts.py",
         "test_claude_native_fleet.py",
+        "test_claude_native_kimi_fleet.py",
         "test_claude_native_transcript.py",
         "test_codex_native.py",
         "test_codex_native_295_296.py",
@@ -592,6 +653,7 @@ NETWORK_FILES = frozenset(
         "test_codex_native_sharing.py",
         "test_codex_native_spawn_args.py",
         *REAL_HOME_FILES,
+        *LIVE_PROVIDER_FILES,
     }
 )
 
@@ -608,7 +670,9 @@ def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> Non
         return
     who = ", ".join(sorted(REAL_HOME_FILES))
     if fixture != "real_home":
-        who = f"the native suites' files (test_claude_native*, test_codex_native*) and {who}"
+        live = ", ".join(sorted(LIVE_PROVIDER_FILES))
+        native = "the native suites' files (test_claude_native*, test_codex_native*)"
+        who = f"{native}, {live} and {who}"
     pytest.fail(
         f"{request.node.nodeid} may not ask for {fixture}: only {who} may (tests/conftest.py)",
         pytrace=False,
@@ -775,7 +839,9 @@ def real_agent_binaries(
     run's own roots (``tests/keychain_guard/rlx_keychain_guard.py``)."""
     name = request.node.path.name
     _may_ask(
-        request, "real_agent_binaries", name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES
+        request,
+        "real_agent_binaries",
+        name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES or name in LIVE_PROVIDER_FILES,
     )
     monkeypatch.setenv(rlx_keychain_guard.AGENTS_VAR, "1")
     before, _ = rlx_keychain_guard.lift(agents=True)
@@ -875,10 +941,18 @@ def no_tidy_of_the_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
 
     Nor does a watcher's tick run tidy's periodic job (#59), nor start its thread: a test that
     ticks a watcher over a sandbox fleet of ended agents would have that fleet tidied under it.
-    The job's own tests put it back (``tests/test_tidy_tick.py``)."""
+    The job's own tests put it back (``tests/test_tidy_tick.py``).
+
+    Nor is this machine's free space read (OA6's limit, ``tidy._volume_free``): what a row
+    said would hang on the disk the suite ran on. No volume answers, so the automatic limit is
+    unknown; a test that wants one sets the free space (``tests/test_tidy_size_limit.py``)."""
     from aisquare.services import tidy
 
+    def no_free_space(path: Path) -> tuple[int, int]:
+        raise OSError(f"the suite reads no free space of this machine's disks: {path}")
+
     system = tmp_path / "system-temp"
+    monkeypatch.setattr(tidy, "_volume_free", no_free_space)
     monkeypatch.setattr(tidy, "_system_temp_dirs", lambda: [system])
     monkeypatch.setattr(tidy, "_command_lines", lambda: [])
     monkeypatch.setattr(tidy, "pass_due", lambda at, *, last_attempt=None: False)
@@ -1343,14 +1417,44 @@ def no_real_mover(monkeypatch: pytest.MonkeyPatch) -> InProcessMover:
 
 
 @pytest.fixture(autouse=True)
-def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_star(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test asks the real ``gh`` about GitHub, stars anything, or opens a browser for the
+    star engine (ST1, ``services.star``): its ``gh`` seam and its page opener refuse, and a test
+    that reached either fails at its end, whatever the engine made of the refusal (it never
+    raises, so a refusal alone would pass unseen). A test of the engine puts its own stand-ins
+    in their place, a recorder for the opener and a scripted ``gh``."""
+    from aisquare.services import star
+
+    reached: list[str] = []
+
+    def refuse_gh(args: Sequence[str]) -> NoReturn:
+        reached.append(f"gh {' '.join(args)}")
+        raise RuntimeError("a test may not run the real gh (tests/conftest.py::no_real_star)")
+
+    def refuse_page(url: str) -> NoReturn:
+        reached.append(f"open {url}")
+        raise RuntimeError("a test may not open a browser (tests/conftest.py::no_real_star)")
+
+    monkeypatch.setattr(star, "_gh", refuse_gh)
+    monkeypatch.setattr(star, "_open_url", refuse_page)
+    yield
+    assert not reached, f"the star engine reached past its stand-ins: {reached}"
+
+
+@pytest.fixture(autouse=True)
+def no_real_tray(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
     finds the ``tray`` extra missing (so a running test service wants no tray), and each of
     the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
     drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
-    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system. Nor
+    does a test read this machine's desktop (SV3): logind's folder and the X servers' sockets
+    are the test's own, empty."""
     from aisquare.core import terminal_app
+    from aisquare.services import service_tray
 
     def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1358,9 +1462,11 @@ def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         )
 
     monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
+    monkeypatch.setattr(service_tray, "LOGIND_USERS", tmp_path / "desktop" / "logind-users")
+    monkeypatch.setattr(service_tray, "X11_SOCKETS", tmp_path / "desktop" / "X11-unix")
     if "tray_seams" in request.fixturenames:
         return
-    from aisquare.services import service_tray, tray
+    from aisquare.services import tray
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1464,9 +1570,10 @@ class LoginOs:
 def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
     """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
     ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
-    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name (the suite
-    runs from a checkout, which a login item refuses), and macOS's way (launchd, uid 501) on
-    every OS, so a test reads the same everywhere; a test of Linux's sets
+    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name and to run
+    as (the suite runs from a checkout, which a login item refuses, and which asq's start and
+    the Doctor take for no install, ``service_login.not_an_install``), and macOS's way (launchd,
+    uid 501) on every OS, so a test reads the same everywhere; a test of Linux's sets
     ``service_login._platform``. Asked for by name, this is the recorder of the calls."""
     from aisquare.services import service_login
 
@@ -1476,9 +1583,39 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
     monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
     monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(service_login, "_platform", lambda: "darwin")
     monkeypatch.setattr(service_login, "_uid", lambda: 501)
     return login_os
+
+
+class AppEntryOs:
+    """The app entry's OS tools as a test sees them (``services.app_entry._run_tool``): each
+    call recorded, none run, each answered ``ok``."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.ok = True
+
+    def run(self, argv: Sequence[str], seconds: float = 0.0) -> bool:
+        self.calls.append(list(argv))
+        return self.ok
+
+
+@pytest.fixture(autouse=True)
+def no_real_app_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppEntryOs:
+    """No test writes the real ``~/.local/share/applications``, ``~/.local/share/icons`` or
+    ``~/Applications`` (AE1), or runs ``update-desktop-database``, ``kbuildsycoca*`` or
+    ``lsregister``: the suite does not scope HOME. Each test has its own folders for them, and
+    asked for by name, this is the recorder of the tools' calls."""
+    from aisquare.services import app_entry
+
+    tools = AppEntryOs()
+    folder = tmp_path / "os-apps"
+    monkeypatch.setattr(app_entry, "_run_tool", tools.run)
+    monkeypatch.setattr(app_entry, "data_home", lambda environ=None: folder / "share")
+    monkeypatch.setattr(app_entry, "applications_dir", lambda: folder / "Applications")
+    return tools
 
 
 @pytest.fixture
@@ -1657,7 +1794,8 @@ def roomy_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     ``min_free_mb`` is on by default, so a CI runner short of 2 GB would otherwise refuse
     the spawn a test is about. A test of admission sets its own headroom; the probes'
-    own tests call ``linux_headroom`` / ``darwin_headroom`` with their fixtures.
+    own tests call ``linux_headroom`` / ``darwin_headroom`` with their fixtures. A child the
+    run starts reads the same headroom (``tests/keychain_guard/rlx_machine_readings.py``, TP2).
     """
     from aisquare.core import memory
 
@@ -1674,7 +1812,8 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     project at ``busy_floor`` while the machine reads busy, and a loaded CI runner or a
     laptop running a fleet would hold the third agent a test spawns. A test of auto
     admission sets its own readings; the probes' own tests call ``darwin_thermal`` /
-    ``psi_some_avg60`` with their fixtures.
+    ``psi_some_avg60`` with their fixtures. A child the run starts reads the same
+    (``tests/keychain_guard/rlx_machine_readings.py``, TP2).
     """
     from aisquare.core import load
 
@@ -1688,7 +1827,10 @@ def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
 
     The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
     fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
-    whatever the runner's fseventsd holds. Their own tests set a stand-in listing.
+    whatever the runner's fseventsd holds. Their own tests set a stand-in listing. A child the
+    run starts reads nothing either: the guard's ``sitecustomize`` puts the same stand-in in
+    the child's ``_ps`` (``tests/keychain_guard/rlx_machine_readings.py``, TP2), and a test
+    gives a child a listing with ``RLX_TESTS_FILE_EVENTS``.
     """
     from aisquare.core import file_events
     from aisquare.services import file_events as file_events_service
@@ -1790,19 +1932,40 @@ def run_owns_the_venv(
 def _place_network_guard_pth() -> None:
     """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
     any other, take away one an older run left. It runs the bootstrap at its literal path
-    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``."""
+    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``.
+
+    Windows refuses a rename over a file another process has open, and every interpreter that
+    starts opens each ``.pth`` in ``site-packages``: xdist's workers placing it at once, or a
+    sibling's child starting, refused a worker's replace with ``WinError 5`` and errored every
+    test of a Windows shard in setup (1654 errors, #6644, #6671). A refused worker goes on when
+    the ``.pth`` holds the line by then, which another worker placed whole; any other content
+    still fails the run. Its staged copy goes whatever happened, on any error too."""
     pth = network_guard_pth()
     if not run_owns_the_venv():
         with contextlib.suppress(FileNotFoundError):
             pth.unlink()
         return
     line = rlx_network_guard.pth_line(NETWORK_GUARD_BOOT)
-    with contextlib.suppress(OSError):
-        if pth.read_text(encoding="utf-8") == line:
-            return
+    if _pth_holds(pth, line):
+        return
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
-    temporary.write_text(line, encoding="utf-8")
-    os.replace(temporary, pth)
+    try:
+        temporary.write_text(line, encoding="utf-8")
+        try:
+            os.replace(temporary, pth)
+        except PermissionError:
+            if not _pth_holds(pth, line):
+                raise
+    finally:
+        with contextlib.suppress(OSError):  # renamed away when the replace worked
+            temporary.unlink()
+
+
+def _pth_holds(pth: Path, line: str) -> bool:
+    """Whether ``pth`` reads back as exactly ``line``: one that cannot be read does not."""
+    with contextlib.suppress(OSError):
+        return pth.read_text(encoding="utf-8") == line
+    return False
 
 
 #: How far this process has read the network guard's log: every line after it was written
@@ -1830,11 +1993,17 @@ def network_guard(tmp_path_factory: pytest.TempPathFactory, keychain_guard: Path
     log.touch()
     rlx_network_guard.install()
     _place_network_guard_pth()
-    names = (rlx_network_guard.LOG_VAR, rlx_network_guard.BOOT_VAR, rlx_network_guard.OPEN_VAR)
+    names = (
+        rlx_network_guard.LOG_VAR,
+        rlx_network_guard.BOOT_VAR,
+        rlx_network_guard.OPEN_VAR,
+        rlx_network_guard.PROXY_PORT_OPEN_VAR,
+    )
     before = {name: os.environ.get(name) for name in names}
     os.environ[rlx_network_guard.LOG_VAR] = str(log)
     os.environ[rlx_network_guard.BOOT_VAR] = "1"
     os.environ.pop(rlx_network_guard.OPEN_VAR, None)
+    os.environ.pop(rlx_network_guard.PROXY_PORT_OPEN_VAR, None)
     _NETWORK_READ_TO[0] = 0
     yield log
     late, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(log, _NETWORK_READ_TO[0])
@@ -1868,6 +2037,71 @@ def no_real_network(
     refusals, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(network_guard, start)
     if refusals:
         pytest.fail(rlx_network_guard.failure(request.node.nodeid, refusals), pytrace=False)
+
+
+PROXY_PORT_MARK = "proxy_port"
+"""The marker of a test that serves its own stand-in on the explainability proxy's port
+(``rlx_network_guard.PROXY_PORT``): :func:`no_real_proxy` and the guard's port rule are lifted
+for it."""
+
+
+def proxy_port_url(url: object) -> bool:
+    """Whether ``url`` (a string or a ``urllib`` request) is the explainability proxy's port on
+    this machine (``rlx_network_guard.PROXY_PORT`` on a loopback address or ``localhost``)."""
+    full = getattr(url, "full_url", url)
+    if not isinstance(full, str):
+        return False
+    try:
+        parts = urlsplit(full)
+        port = parts.port
+    except ValueError:
+        return False
+    return port == rlx_network_guard.PROXY_PORT and rlx_network_guard.local(parts.hostname)
+
+
+WSAECONNREFUSED = 10061
+"""Windows' code for a refused connect, which its sockets raise as ``[WinError 10061]``."""
+
+
+def refused_as_on_ci() -> urllib.error.URLError:
+    """What ``urlopen`` raises for a port of this machine nothing listens on, as on a CI runner
+    with no proxy: the connection refused, in this platform's socket's own words (on Windows,
+    the system's message as CPython words it: its trailing spaces and full stops dropped)."""
+    if sys.platform == "win32":
+        words = ctypes.FormatError(WSAECONNREFUSED).rstrip("".join(map(chr, range(33))) + ".")
+        reason = ConnectionRefusedError(errno.ECONNREFUSED, words, None, WSAECONNREFUSED)
+    else:
+        reason = ConnectionRefusedError(errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED))
+    return urllib.error.URLError(reason)
+
+
+@pytest.fixture(autouse=True)
+def no_real_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """No test reads the explainability proxy on this machine (CI9).
+
+    ``explainability.proxy_url`` ships as ``http://127.0.0.1:9090``, and a developer who runs
+    the proxy has it there: every health read a run made, by ``probe_proxy`` from the doctor's
+    lane and ``explainability`` commands, read that REAL proxy, so their tests passed or failed
+    by what ran on the machine. ``probe_proxy``'s one way out (``services.explainability.urlopen``)
+    answers for that port as a CI runner does, where nothing listens: connection refused, and no
+    socket. Any other URL is read for real: a stand-in on an ephemeral port
+    (``tests/proxy_stub.py``) is the way to test a healthy proxy. Anything else that reaches the
+    port, here or in a child, the network guard refuses and fails by name
+    (``rlx_network_guard.PROXY_PORT``). A test marked ``proxy_port`` gets neither."""
+    if request.node.get_closest_marker(PROXY_PORT_MARK) is not None:
+        monkeypatch.setenv(rlx_network_guard.PROXY_PORT_OPEN_VAR, "1")
+        return
+    monkeypatch.delenv(rlx_network_guard.PROXY_PORT_OPEN_VAR, raising=False)
+    from aisquare.services import explainability as explainability_service
+
+    real = vars(explainability_service)["urlopen"]  # core.tls's, as the module binds it
+
+    def urlopen(url: Any, *, timeout: float) -> Any:
+        if proxy_port_url(url):
+            raise refused_as_on_ci()
+        return real(url, timeout=timeout)
+
+    monkeypatch.setattr(explainability_service, "urlopen", urlopen)
 
 
 @pytest.fixture
@@ -2215,6 +2449,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "e2e: drives a real, signed-in Claude Code (and spends tokens); skipped unless the "
         "test's own variables name what to drive",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{PROXY_PORT_MARK}: serves its own stand-in on the explainability proxy's port, so "
+        "the proxy's health read is not stubbed and the network guard lets that port through",
     )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).

@@ -39,13 +39,12 @@ from pathlib import Path
 
 from aisquare.core import program as prog
 from aisquare.core.config import load_config, save_config
+from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 
-CAPTAIN_OFF_IN_RLX = (
-    "the captain is experimental; turn it on in Settings ▸ App settings ▸ Experimental"
-)
+CAPTAIN_OFF_IN_RLX = f"the captain is experimental; turn it on in {EXPERIMENTAL_IN_SETTINGS}"
 """:func:`captain_off` as a person reads it in the app and on the phone (R13): where in rlx,
 never the command or the variable. :func:`captain_off` stays the agents' and the shell's."""
 
@@ -127,7 +126,7 @@ def remote_off() -> str:
     where = "Settings > App settings > Experimental"
     return "Remote is experimental and off; turn it on in " + prog.shell_advice(
         f"{where}, or with {prog.word()} config set experimental.remote true, or {REMOTE_ENV}=1",
-        app="Settings ▸ App settings ▸ Experimental",  # the CLI's, byte for byte, above
+        app=EXPERIMENTAL_IN_SETTINGS,  # the CLI's, byte for byte, above
     )
 
 

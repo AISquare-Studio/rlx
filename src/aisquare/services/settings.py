@@ -72,6 +72,18 @@ def ui_settings() -> UiSettings:
         return UiSettings()
 
 
+def bell_setting() -> bool | None:
+    """``[ui] bell`` as the file holds it now, for a running app that follows a switch turned
+    elsewhere: silence mode (OA2) toggled in another asq, or in ``board -w``'s asq, reaches it
+    with its next fleet read. ``None`` when the file cannot be read: the app keeps what it shows,
+    rather than fall back to the default halfway through a run (a file being edited is no click
+    on the toggle)."""
+    try:
+        return load_config().ui.bell
+    except Exception:
+        return None
+
+
 def asks_first(kind: str) -> bool:
     """Whether the ``kind`` action (``stop``, ``pause``, ``restart``, or one added later) asks
     before it acts: not when its box was ticked *Don't ask again* (``[ui] dont_ask``).
@@ -118,6 +130,7 @@ DISPLAY_KEYS = (
     "bell",
     "board_autoscroll",
     "always_show_project_path",
+    "ask_for_star",
 )
 """The ``[ui]`` switches App settings' Display tab saves as each is toggled."""
 
@@ -167,11 +180,20 @@ def set_value(key: str, value: str) -> str:
 def what_it_changes(key: str, stored: str) -> str | None:
     """One line on what a change does, for a key whose name says less than it means:
     ``capture.enabled`` off stops storing prompts but not the board or the CI experiment
-    (#268). ``None`` for every other key."""
+    (#268); ``redaction.level`` off sends a pasted key with the text it was pasted into,
+    everywhere the level governs: shipping, the CI experiment and a hand-over's brief to
+    another agent (SH2: it was set in silence, and said only by a doctor row nobody had a
+    reason to read). ``None`` for every other key."""
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "
             "updates and the CI experiment, if you turned it on, carry on."
+        )
+    if key == "redaction.level" and stored == RedactionLevel.off.value:
+        from aisquare.services.explainability import redaction_off_said
+
+        return (
+            f"{redaction_off_said(RedactionLevel.off)} What is kept on this machine is unchanged."
         )
     return None
 

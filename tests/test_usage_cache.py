@@ -283,7 +283,7 @@ def test_a_signed_out_slot_is_not_shown_its_last_figure(
     later = datetime.now(UTC) + timedelta(hours=3)
     personal = _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-personal": _payload(40, resets_at=later)})
+        service, "http_get", _Usage({"tok-personal": _payload(40, resets_at=later)})
     )
     first = runner.invoke(app, ["--json", "accounts", "usage", str(personal.slot)])
     assert json.loads(first.stdout)[0]["usage"]["session_percent"] == 40
@@ -443,7 +443,7 @@ def test_accounts_usage_says_used_in_the_headers_and_the_json(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _slot("work@example.com", "tok-work")
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-work": _payload(40, week=12)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-work": _payload(40, week=12)}))
 
     table = runner.invoke(app, ["accounts", "usage", "2"])
     assert table.exit_code == 0, table.output
@@ -466,7 +466,7 @@ def test_the_cli_never_calls_a_failed_read_a_refresh(
     a row that needs a login counts in neither half."""
     _slot("work@example.com", "tok-work")
     _slot("personal@example.com", "tok-personal")
-    monkeypatch.setattr(service, "_http_get", _unreachable)
+    monkeypatch.setattr(service, "http_get", _unreachable)
     for command in (["accounts", "usage"], ["accounts", "list", "--usage"]):
         down = runner.invoke(app, command)
         assert down.exit_code == 0, down.output
@@ -475,7 +475,7 @@ def test_the_cli_never_calls_a_failed_read_a_refresh(
 
     _slot("third@example.com", "tok-third")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(40), "tok-personal": 503})
+        service, "http_get", _Usage({"tok-work": _payload(40), "tok-personal": 503})
     )  # tok-third: refused (401)
     mixed = runner.invoke(app, ["accounts", "usage", "--refresh"])
     assert "usage as of just now · last try failed just now (percent USED" in mixed.stdout
@@ -496,11 +496,11 @@ def test_a_refresh_that_fails_keeps_the_figure_and_the_cli_says_the_try_failed(
     the 40 % stood, and a plain read a minute after that said "usage as of 2m ago" with no
     word of the try. The figure stays, and the line says both."""
     _slot("work@example.com", "tok-work")
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-work": _payload(40)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-work": _payload(40)}))
     first = runner.invoke(app, ["accounts", "usage"])
     assert "usage as of just now (percent USED" in first.stdout, first.stdout
 
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-work": 503}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-work": 503}))
     monkeypatch.setattr(service, "_now", lambda: NOW + timedelta(minutes=1))
     refreshed = runner.invoke(app, ["accounts", "usage", "--refresh"])
     assert refreshed.exit_code == 0, refreshed.output

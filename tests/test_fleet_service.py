@@ -92,6 +92,7 @@ from aisquare.services import (
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -18478,7 +18479,7 @@ def _two_slots_with_usage(monkeypatch: pytest.MonkeyPatch, work: float, personal
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(work), "tok-personal": _payload(personal)}),
     )
 
@@ -18663,7 +18664,7 @@ def test_a_move_before_the_limit_says_so_and_picks_from_the_cache_the_hook_just_
         return payload
 
     endpoint = _Usage({"tok-work": live(92), "tok-personal": live(10)})
-    monkeypatch.setattr(accounts_service, "_http_get", endpoint)
+    monkeypatch.setattr(accounts_service, "http_get", endpoint)
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     assert agent.account_slot == 3  # headroom: account 2 is over the line
     assert agent.launch_spec is not None
@@ -18800,7 +18801,7 @@ def _third_slot_with_usage(
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage(
             {
                 "tok-work": _payload(work),
@@ -18839,7 +18840,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
 
     monkeypatch.setattr(  # the same three slots, the endpoint re-scripted
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(95), "tok-personal": _payload(99), "tok-third": _payload(90)}),
     )
     manual = fleet_service.switch(project, agent.label, to=None)
@@ -18864,7 +18865,7 @@ def test_a_manual_switch_falls_back_to_the_ladder_when_no_usage_can_be_read(
     accounts_service.set_default("3")
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     receipt = fleet_service.switch(project, agent.label)
 
@@ -18889,7 +18890,7 @@ def test_a_switch_that_finds_nothing_says_the_default_was_the_account_being_left
     accounts_service.set_disabled("3", True)  # so nothing after it can take the place
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     with pytest.raises(FleetError, match="no other account with headroom") as refused:
         fleet_service.switch(project, agent.label)
@@ -18963,7 +18964,7 @@ def test_an_automatic_hand_over_from_a_managed_slot_reads_and_launches_the_plain
     credentials.write_text(json.dumps(signed_in))
     work = _slot("work@example.com", "tok-work", expires_in=timedelta(days=3650))
     fetch = _Usage({"tok-plain": _payload(5), "tok-work": _payload(left_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
     # The worker's environment: what `launch --account 2` gave the agent, from a shell
@@ -19561,7 +19562,7 @@ def _a_plain_agent_with_no_slot(
     second = _slot("two@example.com", "tok-two", expires_in=timedelta(days=3650))
     assert second.slot == 2
     usage = _Usage({"tok-plain": _payload(5), "tok-two": _payload(slot_2_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", usage)
+    monkeypatch.setattr(accounts_service, "http_get", usage)
     # Its hook's report: the config dir it runs under, read off its transcript's path.
     _with_transcript(agent, None)
     assert agent.session_id is not None
@@ -19780,7 +19781,7 @@ def test_one_burst_after_the_notice_is_not_an_answer(
 ) -> None:
     """#153: output after the notification reads as ``working`` only while the pane is
     still producing it. Once it is quiet again the prompt may well still be there, and
-    the row must read 🔔 — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
+    the row must read ● — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _stale_board_session(agent, "attention", seen_ago=seen_ago)  # still fresh, hooks quiet since
     tmux.printed(agent.pane_id, ago=printed_ago)  # after the notice, then nothing
@@ -19796,7 +19797,7 @@ def test_the_bell_clears_when_the_pane_prints_after_the_notice(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """#153: a granted permission (or a classifier verdict) shows as output AFTER the
-    notification; the row must not stay 🔔 until a human types."""
+    notification; the row must not stay ● until a human types."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _board_session(agent, "attention")
     [parked] = fleet_service.list_agents(project)
@@ -19813,6 +19814,101 @@ def test_the_bell_clears_when_the_pane_prints_after_the_notice(
     tmux.printed(agent.pane_id, ago=timedelta(seconds=-2))
     [moved_on] = fleet_service.list_agents(project)
     assert moved_on.state == "working"
+
+
+@pytest.mark.parametrize(
+    "later", [timedelta(minutes=31), timedelta(hours=3)], ids=["31 min on", "3 h on"]
+)
+def test_a_permission_prompt_nobody_answers_stays_attention_past_the_stale_window(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    later: timedelta,
+) -> None:
+    """Review of #752, finding 1: a Claude Code permission prompt fires no hook for as
+    long as it waits, so its row goes past ``_STALE_AFTER`` with the board still saying
+    ``attention``. It still needs the person: the row holds while the pane has printed
+    nothing since the notice, and the needs model (lane, sidebar, both bells) reads it
+    as one. Once the pane prints after the notice, the hold ends for good. The clock is
+    the fleet's own ``_now``, moved on; nothing waits."""
+    agent = fleet_service.spawn(project, "coder", worktree=False).agent
+    _board_session(agent, "attention")  # the Notification hook, now
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=6))  # the prompt, drawn before it
+    monkeypatch.setattr(fleet_service, "_now", lambda: datetime.now(tz=UTC) + later)
+
+    [held] = fleet_service.list_agents(project)
+    assert (held.state, held.detail) == ("attention", None)
+    assert needs_model.agent_need(held) == needs_model.WAITING
+
+    # The pane moved on: the person answered at the pane ten minutes after the notice (or
+    # dismissed it with Esc, which fires no hook), and it has been quiet since.
+    tmux.printed(agent.pane_id, ago=-timedelta(minutes=10))
+    [moved_on] = fleet_service.list_agents(project)
+    assert moved_on.state == "waiting"
+    assert needs_model.agent_need(moved_on) is None
+    # Printing now, it reads working, as any stale row over a busy pane.
+    tmux.printed(agent.pane_id, ago=-later)
+    [busy] = fleet_service.list_agents(project)
+    assert busy.state == "working"
+
+
+def test_a_failed_activity_read_holds_no_prompt_past_the_stale_window(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #752 at b5cc800f: the hold reads the pane's output time, and the read of
+    it is fail-open (``_activity_times``: a refused or timed-out ``list-panes`` gives none).
+    A prompt the person dismissed with Esc long ago (no hook), past the stale window: a
+    tick whose read fails reads it as no need, and rings no bell, not as held again."""
+    agent = fleet_service.spawn(project, "coder", worktree=False).agent
+    _board_session(agent, "attention")  # the Notification hook, now
+    tmux.printed(agent.pane_id, ago=-timedelta(minutes=10))  # Esc, ten minutes on
+    monkeypatch.setattr(fleet_service, "_now", lambda: datetime.now(tz=UTC) + timedelta(minutes=31))
+    [dismissed] = fleet_service.list_agents(project)
+    assert (dismissed.state, needs_model.agent_need(dismissed)) == ("waiting", None)
+    before = needs_model.frame([dismissed])
+
+    real_run = tmux.run
+
+    def run(*args: str, stdin: bytes | None = None) -> str:
+        if list(args) == ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
+            raise TmuxError("timed out after 30 s")
+        return real_run(*args, stdin=stdin)
+
+    monkeypatch.setattr(tmux, "run", run)
+    [unread] = fleet_service.list_agents(project)
+    assert (unread.state, needs_model.agent_need(unread)) == ("waiting", None)
+    assert not needs_model.rings(before, needs_model.frame([unread])), "no bell"
+
+
+def test_derive_holds_attention_past_the_stale_window_until_the_pane_prints() -> None:
+    """``_derive`` itself (review of #752, finding 1), at 31 min past the notice: the
+    read is the pane's ``window_activity`` alone, which the tick's ``list-panes``
+    already carries."""
+    noticed = datetime(2026, 12, 3, 9, 0, 0, 500_000, tzinfo=UTC)
+    now = noticed + timedelta(minutes=31)
+    agent, working = _working_row(now, seen=now - noticed)
+    session = working.model_copy(update={"state": "attention"})
+
+    def derive(last_output: datetime | None, *, observed: bool = True) -> tuple[str, str | None]:
+        pane = fleet_service._PaneView(False, None, "claude", last_output) if observed else None
+        return fleet_service._derive(agent, session, pane, observed=observed, now=now)
+
+    assert now - session.last_seen_at > team_service._STALE_AFTER
+    # Held: the prompt drawn before the notice, or in the notice's own second (tmux keeps
+    # whole seconds).
+    assert derive(noticed - timedelta(seconds=6)) == ("attention", None)
+    assert derive(noticed.replace(microsecond=0)) == ("attention", None)
+    # No output time read this tick (a failed `list-panes`): nothing to hold it on.
+    assert derive(None) == ("waiting", None)
+    # Moved on: any later second ends it, whether the pane is quiet now or busy.
+    assert derive(noticed + timedelta(seconds=2)) == ("waiting", None)
+    assert derive(now - timedelta(seconds=1)) == ("working", None)
+    # tmux not asked: nothing to hold it on, so unknown, as before.
+    assert derive(None, observed=False) == ("unknown", "tmux unavailable")
 
 
 # --- window geometry (#149) ------------------------------------------------------------------
@@ -21309,11 +21405,23 @@ def test_a_stop_whose_death_a_listing_recorded_asks_again_for_the_release_it_cou
     that worked, and the stop returned that row with nothing released, without asking.
     A listing has no report to carry a release the store refused, so a claim the dead
     session still held stayed with it until the lease lapsed, and nothing said so. The
-    stop asks again (a release is idempotent) and its receipt carries what that did."""
+    stop asks again (a release is idempotent) and its receipt carries what that did.
+
+    A stop marks the session before its ``/exit`` (review of #769), and a listing leaves a
+    marked row to the stop, so a listing records that death only when the mark was not set:
+    here the store refused it, which never fails a stop (``fleet._mark_stopping``)."""
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
     team_service.claim_task(mine.id, session_ref=first)
+    real_mark = SqliteStore.mark_handover
+
+    def mark_refused(self: SqliteStore, session_id: str, *, held_after: datetime) -> bool:
+        if session_id == first:
+            raise sqlite3.OperationalError("database is locked (fake)")
+        return real_mark(self, session_id, held_after=held_after)
+
+    monkeypatch.setattr(SqliteStore, "mark_handover", mark_refused)
     real_release = team_service.release_agent_claims
     refusals = 1
 

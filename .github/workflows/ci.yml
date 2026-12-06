@@ -54,9 +54,9 @@ permissions:
 #            core/agent_adapters and the shared seam, and holds their floors
 #            (tests/coverage_floors.py).
 #   codex    Codex's native integration (tests/run_codex_native.py) on each release the
-#            beta holds: 0.164.0, its floor, 0.166.0, and 0.167.0, the current one; hooks,
+#            beta holds: 0.164.0, its floor, 0.166.0, and 0.174.0, the current one; hooks,
 #            MCP, resume, usage, the automatic reviewer and the interactive fleet, a loopback
-#            endpoint. 0.167.0 runs on macOS too. Every leg runs every test (--no-skips):
+#            endpoint. 0.174.0 runs on macOS too. Every leg runs every test (--no-skips):
 #            the sandbox and reviewer tests run on ubuntu too since its bwrap brings up
 #            loopback (ubuntu-26.04), and a runner whose bwrap cannot fails the leg, a
 #            signal, not a flake. codex-latest runs it on the newest release, nightly
@@ -139,7 +139,7 @@ jobs:
       # job" (review of #307). uv itself is pinned, so a uv release cannot turn the
       # lock check red on its own; a relock with a newer uv still checks.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -231,7 +231,7 @@ jobs:
 
       # Pinned as in `lint`, and why is said there.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -609,11 +609,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        codex: ["0.164.0", "0.166.0", "0.167.0"]
+        codex: ["0.164.0", "0.166.0", "0.174.0"]
         os: [ubuntu-latest]
         include:
           # The current release on macOS too, where Codex's sandbox is Seatbelt's.
-          - codex: "0.167.0"
+          - codex: "0.174.0"
             os: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -695,7 +695,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -811,6 +811,16 @@ jobs:
               [f"aisquare{suffix}", "--help"],
           ):
               subprocess.run([str(bindir / argv[0]), *argv[1:]], check=True)
+
+          # The app entry's icons ship in the wheel (AE1): the package data the entry copies.
+          icons = (
+              "from importlib import resources\n"
+              "names = {p.name for p in resources.files('aisquare.assets.app_entry').iterdir()}\n"
+              "wanted = {'rlx.svg', 'rlx.icns', 'rlx-16.png', 'rlx-48.png', 'rlx-256.png'}\n"
+              "assert wanted <= names, sorted(wanted - names)\n"
+          )
+          python = bindir / f"python{suffix}"
+          subprocess.run([str(python), "-c", icons], check=True)
 
           # Remote works out of the box (#34): with no extra, the bundled ngrok
           # imports and the server starts and serves its page, in a home of its own.

@@ -581,12 +581,13 @@ def test_the_hand_offs_pick_never_re_picks_the_account_it_is_leaving(
     _usage(monkeypatch, {codex.slot: 5.0, claude.slot: 40.0})
     assert service.choose_any(live=True).agent == CODEX
 
-    moved = service.choose_any(exclude=[codex.slot], live=True)
+    moved = service.choose_any(exclude=[(CODEX, codex.slot)], live=True)
 
     assert moved.agent == CLAUDE and moved.account is not None
     assert moved.account.slot == claude.slot
     listed = service.list_accounts()
-    assert codex.slot not in [a.slot for a in service.usable_accounts(listed, exclude=[codex.slot])]
+    left = service.usable_accounts(listed, exclude=[(CODEX, codex.slot)])
+    assert codex.slot not in [a.slot for a in left]
     assert codex.slot in [a.slot for a in service.usable_accounts(listed)]
 
 
@@ -734,11 +735,11 @@ def test_choose_any_is_the_hand_offs_cross_agent_pick(
     service.move(str(codex.slot), "top")
     _usage(monkeypatch, {codex.slot: 99.0, claude.slot: 99.0})
 
-    leaving = service.choose_any(exclude=[codex.slot], live=True, least_bad=False)
+    leaving = service.choose_any(exclude=[(CODEX, codex.slot)], live=True, least_bad=False)
     assert (leaving.agent, leaving.account) == (None, None), "nobody with room"
 
     _usage(monkeypatch, {codex.slot: 99.0, claude.slot: 30.0})
-    moved = service.choose_any(exclude=[codex.slot], live=True, least_bad=False)
+    moved = service.choose_any(exclude=[(CODEX, codex.slot)], live=True, least_bad=False)
     assert moved.agent == CLAUDE and moved.account is not None
     assert moved.account.slot == claude.slot
 

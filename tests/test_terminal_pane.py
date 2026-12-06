@@ -332,6 +332,68 @@ def mirror_timers(monkeypatch: pytest.MonkeyPatch) -> MirrorTimers:
     return held
 
 
+class HeldTimer:
+    """One held resize timer: stopped by the pane as a real one is, run only by the test."""
+
+    def __init__(self, delay: float, callback: Callable[[], object], size: Size) -> None:
+        self.delay, self.callback, self.size = delay, callback, size
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class ResizeTimers:
+    """The pane's resize debounce (``RESIZE_DEBOUNCE``, the ``terminal-resize`` timer), held
+    for the test to run, never the wall clock. Two resizes are "inside one window" when no
+    timer ran between them, by construction; on wall time it was two resizes the runner
+    happened to deliver within the window, and a stalled one did not: the first debounce
+    fired between them and the pane sent two ``resize-window`` calls (CI4). Each timer keeps
+    the size the pane had when it was armed, so the test knows which ``Resize`` armed it."""
+
+    def __init__(self) -> None:
+        self.armed: list[HeldTimer] = []
+
+    def live(self) -> list[HeldTimer]:
+        return [timer for timer in self.armed if not timer.stopped]
+
+    def armed_for(self, width: int, height: int) -> bool:
+        return any(timer.size == (width, height) for timer in self.armed)
+
+    async def fire(self, pilot: Pilot[None]) -> list[float]:
+        """Every live timer's time is up: each runs on the pane's own loop, as a timer's
+        does. Returns the delays they were armed with."""
+        due = self.live()
+        for timer in due:
+            timer.stopped = True
+            pilot.app.call_later(timer.callback)
+        await pilot.pause()
+        return [timer.delay for timer in due]
+
+
+@pytest.fixture
+def resize_timers(monkeypatch: pytest.MonkeyPatch) -> ResizeTimers:
+    held = ResizeTimers()
+    real = TerminalPane.set_timer
+
+    def set_timer(
+        pane: TerminalPane,
+        delay: float,
+        callback: Any = None,
+        *,
+        name: str | None = None,
+        pause: bool = False,
+    ) -> Any:
+        if name == "terminal-resize":
+            timer = HeldTimer(delay, callback, pane.content_size)
+            held.armed.append(timer)
+            return timer
+        return real(pane, delay, callback, name=name, pause=pause)
+
+    monkeypatch.setattr(TerminalPane, "set_timer", set_timer)
+    return held
+
+
 def scroll_event(pane: TerminalPane, *, up: bool) -> events.MouseScrollUp | events.MouseScrollDown:
     cls = events.MouseScrollUp if up else events.MouseScrollDown
     return cls(pane, 1, 1, 0, -1 if up else 1, 0, False, False, False)
@@ -1528,26 +1590,43 @@ def test_a_drag_below_the_output_neither_crashes_nor_selects_everything(
     assert selection is not None and selection.start is not None, "not a select-all"
 
 
+@pytest.mark.parametrize("stall", ["prompt", "stalled"])
 def test_double_click_selects_a_word_and_triple_click_nothing(
-    fake: FakeTmux, tmp_path: Path
+    fake: FakeTmux, tmp_path: Path, clock: Clock, stall: str
 ) -> None:
     """Textual's defaults select the whole widget on a double click and the whole
     container on a triple; the next ctrl+c — the agent's interrupt — would then
-    copy the entire screen (reproduced in review). A word is what was meant."""
+    copy the entire screen (reproduced in review). A word is what was meant.
 
-    async def drive() -> tuple[str | None, str, str | None]:
+    Two clicks are a double click by the TEST's clock (:func:`clock`), which stamps the
+    events: on the wall clock they were one only if the runner delivered the second within
+    Textual's threshold, and a stalled one did not (``assert None == 'row'``, CI
+    45636038141, py3.12 shard 2/4; CI4). ``stalled`` is that runner: the loop idles past
+    the threshold between the two clicks, by the wall clock, and they still select."""
+    threshold = Host.CLICK_CHAIN_TIME_THRESHOLD
+
+    async def drive() -> tuple[str | None, str, str | None, float]:
         host = Host(fake.server(tmp_path), "%1")
         async with host.run_test(size=(40, 6)) as pilot:
             pane = host.pane
             await wait_until(pilot, lambda: synced(pane))
-            await click(pilot, pane, (8, 1), times=2)
+            await click(pilot, pane, (8, 1))
+            between = time.monotonic()
+            if stall == "stalled":
+                await pilot.pause(threshold + 0.1)  # past the threshold, by the wall
+            between = time.monotonic() - between
+            clock.now += threshold / 2  # the second click, inside it by the test's clock
+            await click(pilot, pane, (8, 1))
             word, clip = pane.selected_text(), host.clipboard
+            clock.now += 10.0  # the next gesture comes a while later, as a person's does
             await click(pilot, pane, (1, 0), times=3)
-            return word, clip, pane.selected_text()
+            return word, clip, pane.selected_text(), between
 
-    word, clip, after_triple = run(drive())
+    word, clip, after_triple, between = run(drive())
     assert word == "row" and clip == "row"
     assert after_triple is None
+    if stall == "stalled":
+        assert between > threshold, "the runner really idled past the threshold"
 
 
 def test_a_drag_into_the_notice_row_stays_a_drag(fake: FakeTmux, tmp_path: Path) -> None:
@@ -2342,6 +2421,9 @@ def test_a_selection_running_off_the_bottom_copies_the_rows_it_paints(
     assert copied == "w3 xxxxxxxxxx\nrow4 xxxxxxxxxx", copied
 
 
+# Its clicks chain by the test's clock (:func:`clock`): on the wall clock, a stalled runner
+# split them into single clicks, and this "nothing" held for the wrong reason (CI4).
+@pytest.mark.usefixtures("clock")
 def test_a_double_click_with_another_button_selects_and_copies_nothing(
     fake: FakeTmux, tmp_path: Path
 ) -> None:
@@ -2669,6 +2751,9 @@ def test_the_scroll_marker_is_part_of_the_row_it_sits_on(fake: FakeTmux, tmp_pat
     assert left.bgcolor == over_marker.bgcolor, "the whole dragged row is tinted, marker included"
 
 
+# Its clicks chain by the test's clock (:func:`clock`): on the wall clock, a stalled runner
+# split them into single clicks, and this "nothing" held for the wrong reason (CI4).
+@pytest.mark.usefixtures("clock")
 def test_a_triple_click_on_the_header_selects_nothing_in_the_pane(
     fake: FakeTmux, tmp_path: Path
 ) -> None:
@@ -3762,43 +3847,59 @@ def test_a_pane_without_history_does_not_scroll(fake: FakeTmux, tmp_path: Path) 
 # --- size -----------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("stall", ["prompt", "stalled"])
 def test_resize_is_debounced_and_forwarded_as_the_content_size(
-    fake: FakeTmux, tmp_path: Path
+    fake: FakeTmux, tmp_path: Path, resize_timers: ResizeTimers, stall: str
 ) -> None:
     """Two resizes inside the window are one ``resize-window``; two outside are two.
 
-    The debounce is widened to a second for the coalescing half, so "inside the
-    window" is true by construction rather than by luck: at the shipped 100 ms a
-    scheduler stall between the two ``resize_terminal`` awaits — routine on a
-    loaded runner — fires the first timer and reddens this test for load instead
-    of for a regression. The separated pair is the control: the recorder can
-    count two, so "exactly one" is a measurement and not a tautology.
+    "Inside the window" is no timer run between them, by construction: the debounce's
+    timers are held (:class:`ResizeTimers`), at the shipped ``RESIZE_DEBOUNCE``. On the wall
+    clock, even widened to a second, a runner that stalled between the two
+    ``resize_terminal`` awaits fired the first timer and sent two calls (CI4). ``stalled``
+    is that runner: the loop idles past the window between the two resizes, by the wall
+    clock, and they are still one call. The separated pair is the control: the recorder
+    can count two, so "exactly one" is a measurement and not a tautology.
     """
 
     def resizes() -> list[tuple[str, ...]]:
         return [call for call in fake.input if call[0] == "resize-window"]
 
-    async def drive() -> tuple[list[tuple[str, ...]], list[tuple[str, ...]], list[tuple[str, ...]]]:
+    async def drive() -> tuple[list[list[float]], list[list[tuple[str, ...]]], float, int]:
+        fired, seen = [], []
         host = Host(fake.server(tmp_path), "%1")
         async with host.run_test(size=(60, 20)) as pilot:
             pane = host.pane
-            await wait_until(pilot, lambda: bool(resizes()))
-            initial = resizes()
-            pane.RESIZE_DEBOUNCE = 1.0  # this instance only; the class default stands
+            await wait_until(pilot, lambda: resize_timers.armed_for(60, 20))
+            fired.append(await resize_timers.fire(pilot))
+            seen.append(resizes())
             await pilot.resize_terminal(100, 30)
-            await pilot.resize_terminal(90, 28)  # inside the (now one-second) window
-            await wait_until(pilot, lambda: len(resizes()) > len(initial))
-            coalesced = resizes()
-            # The control: a resize AFTER the window closes is its own call.
-            pane.RESIZE_DEBOUNCE = 0.05
+            await wait_until(pilot, lambda: resize_timers.armed_for(100, 30))
+            stalled_for = time.monotonic()
+            if stall == "stalled":
+                await pilot.pause(2 * pane.RESIZE_DEBOUNCE)  # past the window, by the wall
+            stalled_for = time.monotonic() - stalled_for
+            await pilot.resize_terminal(90, 28)
+            await wait_until(pilot, lambda: resize_timers.armed_for(90, 28))
+            live = len(resize_timers.live())  # the first was stopped: ONE window
+            fired.append(await resize_timers.fire(pilot))
+            seen.append(resizes())
+            # The control: a resize AFTER the window closed is its own call.
             await pilot.resize_terminal(80, 26)
-            await wait_until(pilot, lambda: len(resizes()) > len(coalesced))
-            return initial, coalesced, resizes()
+            await wait_until(pilot, lambda: resize_timers.armed_for(80, 26))
+            fired.append(await resize_timers.fire(pilot))
+            seen.append(resizes())
+            return fired, seen, stalled_for, live
 
-    initial, coalesced, final = run(drive())
+    fired, (initial, coalesced, final), stalled_for, live = run(drive())
+    debounce = TerminalPane.RESIZE_DEBOUNCE
+    assert fired == [[debounce], [debounce], [debounce]], "each window is one shipped debounce"
     assert initial == [("resize-window", "%1", "60", "20")]
+    assert live == 1, "the second resize stopped the first one's timer"
     assert coalesced == [*initial, ("resize-window", "%1", "90", "28")]  # ONE, the last size
     assert final == [*coalesced, ("resize-window", "%1", "80", "26")]
+    if stall == "stalled":
+        assert stalled_for > debounce, "the runner really idled past the window"
 
 
 def _resizes(tmux: FakeTmux) -> list[tuple[str, ...]]:
@@ -4379,7 +4480,11 @@ def test_a_long_detail_is_what_the_agent_view_cuts_never_the_account_or_its_use(
     class ViewHost(App[None]):
         def compose(self) -> ComposeResult:
             yield agent_view.AgentView(
-                status, server=server, escape_key="f12", usage={3: 87.0}, id="view"
+                status,
+                server=server,
+                escape_key="f12",
+                usage={(accounts_service.AGENT, 3): 87.0},
+                id="view",
             )
 
     async def drive() -> tuple[str, str]:
@@ -4397,7 +4502,7 @@ def test_a_long_detail_is_what_the_agent_view_cuts_never_the_account_or_its_use(
     # quoted with '/' here, bare with backslashes on Windows (#14's full matrix, review #1564).
     tail = f"`{accounts_service.trust_command(_CWD)}`"
     assert whole.endswith(tail) and "folder trust" in whole and "%1" not in whole
-    assert "🔔 attention  dev · 87%  claude-opus-5-5 high  " in shown, shown  # all whole
+    assert "● attention  dev · 87%  claude-opus-5-5 high  " in shown, shown  # all whole
     assert shown.rstrip().endswith("…"), shown  # the cut is said, and it falls in the detail
     detail_start = shown.index("claude-opus-5-5 high") + len("claude-opus-5-5 high  ")
     # The detail's first word, cut: R17's Pause beside Stop and Restart took 4 of its cells.
@@ -4886,6 +4991,9 @@ def test_a_paste_buffer_the_program_wrote_on_release_is_mirrored_to_the_clipboar
     )
 
 
+# Its clicks chain by the test's clock (:func:`clock`): on the wall clock, a stalled runner
+# split them into single clicks, and this "nothing" held for the wrong reason (CI4).
+@pytest.mark.usefixtures("clock")
 def test_a_quick_second_press_leaves_a_standing_paste_buffer_where_it_is(
     fake: FakeTmux, tmp_path: Path, mirror_timers: MirrorTimers
 ) -> None:

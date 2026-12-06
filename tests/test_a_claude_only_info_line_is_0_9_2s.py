@@ -30,10 +30,12 @@ from rich.text import Text
 
 from aisquare.cli.ui.views.agent import info_line
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamSession
+from aisquare.services import claude_accounts as accounts_service
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 LABELS = {2: "work", 3: "account 3"}
-USAGE = {2: 7.0, 3: 0.0}
+# By agent and number, as the shell hands it since #106: every account here is Claude Code's.
+USAGE = {(accounts_service.AGENT, 2): 7.0, (accounts_service.AGENT, 3): 0.0}
 WIDTHS = (38, 45, 60, 200)
 
 
