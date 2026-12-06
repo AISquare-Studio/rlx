@@ -336,6 +336,12 @@ SEAMS: dict[str, Seam] = {
         "No model process; run untraced",
         strips_identity=True,
     ),
+    "aisquare/services/star.py::_run_star_gh": Seam(
+        EXCLUDED,
+        "`gh api` on github.com for the GitHub star ask (ST1): whether rlx is starred, and "
+        "starring it. No model process; run untraced",
+        strips_identity=True,
+    ),
     "aisquare/services/github_prs.py::repo_of": Seam(
         EXCLUDED,
         "`git remote get-url origin`, to name a project's GitHub repository (P2-W2). No model "

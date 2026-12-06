@@ -130,6 +130,7 @@ DISPLAY_KEYS = (
     "bell",
     "board_autoscroll",
     "always_show_project_path",
+    "ask_for_star",
 )
 """The ``[ui]`` switches App settings' Display tab saves as each is toggled."""
 
