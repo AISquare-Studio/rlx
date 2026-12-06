@@ -22,6 +22,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -541,6 +542,10 @@ def turn_failed(
     """
     if session_id is None:
         return
+    if notice is None and (error or "").strip() == "rate_limit":
+        # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
+        # plan and the board alike.
+        notice = _provider_notice(session_id, message)
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -577,6 +582,28 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
+
+
+def _provider_notice(
+    session_id: str, message: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """``claude_accounts.provider_limit_notice`` for the slot the session runs on, read as
+    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota, without a
+    store read. Best effort: a store that cannot be read leaves the plain parse to decide."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    if claude_kimi.limit_window(message) is None:
+        return None
+    slot: int | None = None
+    with contextlib.suppress(sqlite3.Error), store_session() as store:
+        session = store.get_session(session_id)
+        if session is not None:
+            agent = store.fleet_agent_for_session(session.id)
+            slot = claude_accounts_service.leaving_slot(
+                agent.account_slot if agent is not None else None, session.account
+            )
+    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
+    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
 
 
 @dataclass(frozen=True)
@@ -658,7 +685,7 @@ def _plan_hand_over(
     # A row with no agent recorded is Claude Code's, as its launch record says
     # (`recorded_adapter`, `whose` above): asked of every agent's accounts, a signed-in Codex
     # one started a worker that could only refuse (review r16 of #113, 3/8).
-    from aisquare.services import handoff  # lazy: only a limit reads it, never every hook
+    from aisquare.services import account_provider, handoff  # lazy: only a limit reads them
 
     # One account: `wait`, with no board note on every limit that it is. A registry
     # that cannot be read is no answer, and goes on to the worker, which says so. An
@@ -666,7 +693,9 @@ def _plan_hand_over(
     # is on: the worker crosses once every own account is read full (task #15).
     return _HandOverPlan(
         agent,
-        go=claude_accounts_service.somewhere_to_hand_over(leaving, agent=whose)
+        go=claude_accounts_service.somewhere_to_hand_over(
+            leaving, agent=whose, ran_on=account_provider.ran_on(agent.launch_spec)
+        )
         or handoff.somewhere_across(leaving, whose),
     )
 
@@ -1195,6 +1224,8 @@ def before_limit_worker(session_id: str) -> None:
         warned = store.ui_state(_key(_WARNED_KEY, agent))
     if settings.before_limit == "warn" and _warned(warned, found.slot):
         return
+    from aisquare.services import account_provider  # lazy: only a move past the line reads it
+
     choice = claude_accounts_service.choose_for_handover(
         role=agent.role,
         project=found.project,
@@ -1203,6 +1234,7 @@ def before_limit_worker(session_id: str) -> None:
         agent=_agent_of(agent),
         family=found.family,
         max_age=claude_accounts_service.PICK_MAX_AGE_SECONDS,
+        ran_on=account_provider.ran_on(agent.launch_spec),
     )
     if choice.account is None:
         return  # no account under the line: it carries on where it is, and nobody is told

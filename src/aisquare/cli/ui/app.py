@@ -314,6 +314,11 @@ ReleaseCheck = Callable[[], updates_service.Offer | None]
 """What the ⬆ row asks whether a newer aisquare is out: ``updates.check_for_release`` in
 production (PyPI at most once a day), a stub in tests."""
 
+RestartCheck = Callable[[bool], bool]
+"""What asq's start asks whether to say that the agents running from before an update need a
+restart, told whether any runs: ``updates.restart_after_update`` in production (once per
+update), a stub in tests."""
+
 UPDATE_HAND_OFF = ("upgrade", "--one-click")
 """What the ⬆ dialog's *Restart & update* hands the terminal to, as Doctor's Update hands it
 ``upgrade --reopen``: no question, and asq back at once on the new version (``--one-click``).
@@ -325,6 +330,20 @@ NO_PRESS_TO_TAKE = (
     "old: none was looked at. Restart all brings back any that went"
 )
 """The reopen's toast when there is no press to take (``updates.reattach_after_update``)."""
+
+RESTART_AFTER_UPDATE = (
+    "Restart the agents that were running before this update so their board commands can read "
+    "files: Restart all… under ⚙ Settings does every one, or use each agent's Restart, managers "
+    "first. A restart resumes the agent's session"
+)
+"""What the first start after an update into 0.10.3 says once, when agents run that the release
+before started (``updates.restart_after_update``): with no tree, a board command they run reads
+no file they name until they are restarted. In words, never a command (R13).
+
+"Managers first" is for restarting them one by one: each agent's refusal ends with its own
+restart, whatever the order, but a manager names a file in its board commands most (a task's
+details), so it can again soonest. *Restart all…* brings each project's manager back last
+(``fleet.BulkPlan``, #38), and once it is done every agent reads files (UP1 review, NIT 1)."""
 
 
 def _tray_row(offer: updates_service.Offer) -> str | None:
@@ -1605,6 +1624,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         headroom_seconds: float = HEADROOM_SECONDS,
         remote: RemoteController | None = None,
         release_check: ReleaseCheck | None = None,
+        restart_check: RestartCheck | None = None,
         after_update: bool = False,
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
@@ -1656,6 +1676,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.refresh_seconds = refresh_seconds
         self._doctor = doctor
         self._release_check = release_check
+        self._restart_check = restart_check
+        """Asked once, at the start: whether to say the agents need a restart after an update
+        (:meth:`_say_restart_after_update`). ``None`` in an app a test builds without one."""
         self.release: updates_service.Offer | None = None
         """The newer release the ⬆ row offers; ``None`` while none is (``check_release``)."""
         self.after_update = after_update
@@ -1886,6 +1909,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # hourly ask (`services.updates`).
         if self.after_update:
             self._reattach()
+        self._say_restart_after_update()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -4842,6 +4866,31 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             exit_on_error=False,
         )
 
+    def _say_restart_after_update(self) -> None:
+        """At the first start after an update into 0.10.3, with agents running that the release
+        before started: say once that they need a restart to read files in board commands
+        (:data:`RESTART_AFTER_UPDATE`, ``updates.restart_after_update``), however the update
+        came. A calm toast: nothing failed, so never the bell or the needs-you lane (RELAX).
+        Alive is what the first frame shows, read with it on this thread: an agent it lists
+        running, or its header's count of live agents (``live_total``), which is the whole
+        home's. The start records the release for the whole home, so a start scoped to some
+        projects (``ui --project``/``--group``) with none running there still says it when an
+        agent runs elsewhere: counted from the scoped cards alone, it recorded the release
+        silently and no later start said it (UP1 review, MINOR 1)."""
+        if self._restart_check is None:
+            return
+        snapshot = self.snapshot
+        alive = snapshot is not None and (
+            self.sidebar.live_total > 0
+            or any(
+                status.state in fleet_service.PROCESS_STATES
+                for statuses in snapshot.agents.values()
+                for status in statuses
+            )
+        )
+        if self._restart_check(alive):
+            self.notify(RESTART_AFTER_UPDATE, severity="information", timeout=12, markup=False)
+
     def _reattached(self, event: Worker.StateChanged) -> None:
         """Say what the reopen found of the agents the press kept, and show the restarts.
 
@@ -5077,14 +5126,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def watch_app_focus(self, focused: bool) -> None:
         """asq has the terminal's focus again (the terminal said so, or a key or a click landed
-        while it was away): the person may have signed in or out in another terminal, or
-        unlocked the Keychain, meanwhile. Each account's Keychain item is read once more, by
-        the frame this asks for, and the status line follows it (AC4). The two-second frame
+        while it was away): the person may have signed in or out in another terminal
+        meanwhile. Each account's Keychain item is read once more, by the frame this asks
+        for, and the status line follows it (AC4). The two-second frame
         reads none by itself: a read stands until something can have changed the item
-        (``core.claude_accounts.forget_keychain_reads``)."""
+        (``core.claude_accounts.forget_keychain_reads``). A locked or refused answer stands
+        (``forget_keychain_logins``): asked again, the Keychain's unlock dialog would take the
+        focus, and its Cancel give it back, once per slot on every focus-in (RR1, MAJOR 3).
+        *↻ Refresh usage*, which its row says, asks it again."""
         if not focused:
             return
-        accounts_core.forget_keychain_reads()
+        accounts_core.forget_keychain_logins()
         if self._accounts is None:
             return
         self._headroom_due = True
@@ -5624,7 +5676,7 @@ def _writing_workers() -> dict[str, str]:
     (``FleetApp._holding_the_quit``), so a writer missing here is still never cut off;
     listed, it is refused with its name, before asq stops starting its reads.
     """
-    from aisquare.cli.ui import persona_dialogs, remote_workers, spawn, stop
+    from aisquare.cli.ui import kimi_dialog, persona_dialogs, remote_workers, spawn, stop
     from aisquare.cli.ui.views import (
         accounts,
         agent,
@@ -5678,6 +5730,7 @@ def _writing_workers() -> dict[str, str]:
         accounts.ARRANGE_WORKER: "an account change",
         accounts.RENAME_WORKER: "an account's rename",
         accounts.ADOPT_WORKER: "a conversation's adoption",
+        kimi_dialog.ADD_WORKER: "a Kimi account's add",
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",
@@ -5904,8 +5957,15 @@ def _run_registered(
     terminal_app.remember()
     # The release check runs in the asq a person opens, never in an app a test builds unless
     # the test passes one: each FleetApp started a check worker and an hourly ask, one more
-    # thread worker beside the reads the UI tests time (Windows CI on bff5c05e).
-    app = FleetApp(**{"release_check": updates_service.check_for_release, **options})
+    # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
+    # start's record of the release it runs, which says once after an update to restart agents.
+    app = FleetApp(
+        **{
+            "release_check": updates_service.check_for_release,
+            "restart_check": updates_service.restart_after_update,
+            **options,
+        }
+    )
     if registration is not None:
         registration.start()  # the heartbeat, and the look for another asq's quit request
     # A hangup or a SIGTERM ends the ngrok of a Remote up here first, one turned on later

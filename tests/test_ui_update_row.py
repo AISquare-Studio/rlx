@@ -1183,7 +1183,13 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
 
     assert check is None and displayed is False
     assert CHECK_WORKER not in started, started
-    assert built == [{"release_check": updates.check_for_release, "after_update": True}]
+    assert built == [
+        {
+            "release_check": updates.check_for_release,
+            "restart_check": updates.restart_after_update,
+            "after_update": True,
+        }
+    ]
 
 
 def test_the_release_check_adds_no_timer_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

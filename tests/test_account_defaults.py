@@ -616,7 +616,7 @@ def test_rank_1_never_overrides_a_hand_written_config_dir_binding(
     config = load_config()
     config.accounts = AccountsSettings(pick=pick)
     save_config(config)
-    monkeypatch.setattr(service, "_http_get", lambda url, headers, timeout: (503, b""))
+    monkeypatch.setattr(service, "http_get", lambda url, headers, timeout: (503, b""))
     core.create_account()
     _signed_in(1)
     _signed_in(2)
@@ -658,7 +658,7 @@ def test_a_headroom_pick_never_overrides_a_hand_written_config_dir_binding(
     config.accounts = AccountsSettings(pick="headroom")
     save_config(config)
     monkeypatch.setattr(
-        service, "_http_get", lambda url, headers, timeout: (200, json.dumps(LIVE_USAGE).encode())
+        service, "http_get", lambda url, headers, timeout: (200, json.dumps(LIVE_USAGE).encode())
     )
     core.create_account()
     _signed_in(1)
@@ -1318,7 +1318,7 @@ def test_launch_default_reads_a_headroom_pick_from_the_shared_cache_not_a_minute
         asked.append(url)
         return 200, json.dumps(LIVE_USAGE).encode()
 
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     core.create_account()
     # Two candidates: a single one is the pick whatever it reads, and is not read at all.
     both = [_signed_in(1), _signed_in(2)]

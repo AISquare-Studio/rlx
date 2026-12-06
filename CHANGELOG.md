@@ -31,9 +31,106 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   free is said once on the board, and the Doctor's disk row warns about it. On native
   Windows, where tidy only reports, rlx reads and says the size and frees nothing;
   App settings and the Doctor say so. It asks no one there.
+- **Claude Code on your Kimi Code subscription.** `rlx accounts add --kimi` makes a Claude
+  Code account whose model is Kimi's (K3.1 Pro, 256K, or 1M with `--model 'k3.1-pro[1m]'`),
+  from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
+  checks it with Kimi, finds your region (or takes `--region global|china`), and keeps it in
+  an owner-only file Claude Code reads through `apiKeyHelper`, never in `settings.json`, the
+  environment, the board or a log. A key Kimi refuses, or one rlx couldn't check (an edge's
+  403, a 5xx, no answer in 10 seconds), adds nothing, and a key that isn't one key is never
+  sent. Its requests draw on your Kimi membership's quota, not an Anthropic plan.
+  - With one Kimi account already, `accounts add --kimi` replaces that account's key in
+    place and keeps its model; `--new` adds another account beside it, and with several,
+    `--slot` names the one whose key it replaces. On the Accounts page, *+ Add account* ▾ ▸
+    *Kimi Code* opens the Kimi box, which asks whether a key replaces one account's or adds
+    another, and every Kimi row offers *Replace key*, kept in view when Kimi refused its key
+    or it has none. Where a Codex account holds the same number, the add names the slot as
+    commands take it (`claude-code:N`).
+  - A new Kimi account stays out of automatic selection until you opt it in with
+    `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
+    binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
+    the command that opts it in, and the enable says the account runs on Kimi Code and is now
+    in automatic selection. Until then the fleet line, on the Accounts page and under
+    `rlx accounts usage`, leaves it out as it leaves out a disabled account: it counts the
+    enabled accounts whose figures it gives ("2 enabled Claude Code accounts").
+  - `rlx accounts usage` and the Accounts page read its usage windows from Kimi, in their
+    session, week and month columns, and its plan column names its membership tier. Kimi's limit
+    messages mark the account full until the window resets (a month at most 31 days, lifted
+    sooner by a reading of the new month). A key Kimi refuses is said as such, and the
+    account is left out of automatic selection until it is re-keyed. A Kimi agent hands over
+    only to another opted-in Kimi account with room; with `[accounts] cross_agent_handover`
+    on and none left, it starts fresh on another agent's account. `rlx doctor --live` checks
+    its key file, Kimi's endpoint, the key and the model, and the doctor's `anthropic routing`
+    row names its base URL as Kimi Code's, with its region and account, not as your own
+    gateway.
+  - Its tokens are counted, never priced at Claude's prices: `fleet top` shows `plan` in its
+    row and in the total (`$1.20 + plan` beside priced agents), and `outcomes` and the usage
+    page say "included in the Kimi plan". Model tiers run the
+    slot's model, an Anthropic model id is refused before anything starts, and effort maps
+    onto K3.1 Pro's low, high and max with thinking kept on.
+  - Its agents work in the fleet like any Claude Code agent (`fleet spawn --account`,
+    `launch --account`, the Spawn dialog, `tell`, `stop`, `restart`), and `fleet switch`
+    moves one between Kimi accounts. A conversation never moves between Kimi and Anthropic,
+    judged from the provider recorded when the agent started: such a switch is refused
+    before anything stops, and a restart or fork across starts fresh with a hand-off prompt.
+    `rlx accounts remove` refuses a Kimi account a fleet agent still runs on; `--force`
+    removes it anyway and names the agents.
+  - Its `settings.json` is its own, since it carries the login. Its agents run with no one
+    to approve a command, so the add writes allow rules for the board commands they need,
+    each by name: `task add/list/show/claim/next/review/done/block/release/reopen`, `note`,
+    `board` and `team show/status/log/verify/focus/signals`; `team spawn`, `team bind` and
+    `task drop` ask. Every launch makes sure the rules are there, and takes out a rule
+    allowing all of `task` or `team`, which an earlier build wrote. Your plain Claude Code's
+    permissions are merged in at the add, at `rlx accounts settings --sync` and, with
+    `share_settings` on, at each launch. A plain deny is always kept, and the launch names
+    the board commands it stops. A plain ask broader than a board command is left out, with
+    the allows it overrode.
+  - Claude Code's auto mode, Remote Control and explainability tracing stand aside on a Kimi
+    account, with one dim line each: its agents run in `acceptEdits`, because auto mode's
+    safety check is on Anthropic's server. No credential crosses providers either way, and
+    persona import's api engine refuses to run in a Kimi agent's pane.
+
+  See [Kimi Code](docs/kimi-code.md).
+
+### Security
+
+- **An agent's board commands read files only in its own tree, and act only as itself.**
+  This holds for every agent rlx starts, on any account (by `launch`, the fleet or
+  `accounts run`), Anthropic's included:
+  - `task add --detail-file` reads only a regular file of at most 1 MB inside the agent's own
+    tree: a file outside it, a link out of it or a `..` path is refused, so an agent cannot
+    put a key or a login on the board by naming it. A manager also reads one from its own rlx
+    state folder (`projects/<id>/manager/`), where it keeps its contracts, and from no other.
+    On native Windows, where no rlx agent runs, an agent's command reads no file by name,
+    and its refusal says to give the text with `--detail`.
+  - Its `note`, `task`, `team` and `brief` commands take `--as` only for its own session
+    (left out, it is its own), and name only its own board's tasks; anything else is refused
+    with nothing written. rlx's MCP server, when its launch mounts it (`[agents] mcp`), is
+    bound the same way: its tools act as the agent's own session and name only its own
+    board's tasks, an approved one too.
+  - A manager keeps its powers over its own board, and a person at a shell no agent started
+    is unchanged: they read any file, as before.
+  - **After upgrading, relaunch your running agents, managers first.** An agent an earlier
+    rlx started has no tree, so every `--detail-file` it passes is refused until it is
+    relaunched, and a manager passes its contracts by path.
 
 ### Changed
 
+- **The Accounts page reads the same for every agent.** One **+ Add account** button adds a
+  Claude Code account, and its **▾** lists every kind rlx supports: Claude Code, Codex and
+  Kimi (Claude Code on a Kimi Code key). An agent that isn't installed stays in the list,
+  dimmed, with a link to its install page. Each account is one row with the columns
+  session | week | month | plan: a window's bar and percent, and its reset (↻ 3h 10m) on the
+  line under it. A window an account doesn't have is a dim —, and the month column shows only
+  while a Kimi account is listed. The plan column names every account's plan, a Kimi
+  account's membership tier included (read from Kimi once a day; until then "Kimi Code"). A
+  Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's
+  buttons fold into one **⋯** menu and the names keep their width. The line above the table
+  names the accounts it counts. `rlx accounts usage` and `rlx accounts list --usage` use the
+  same columns, and `accounts usage` gains the plan. On a machine with Claude Code accounts
+  only, the JSON is the same as before, and `accounts usage` adds only the plan column and its
+  fleet line's opening words, which name the accounts it counts ("All 4 Claude Code
+  accounts:" where it said "Fleet:").
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no

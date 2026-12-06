@@ -551,7 +551,7 @@ def test_the_token_never_appears_in_any_output_or_exception(
     def failing(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
         raise OSError("connection refused")
 
-    monkeypatch.setattr(service, "_http_get", failing)
+    monkeypatch.setattr(service, "http_get", failing)
     said: list[str] = []
     for account in accounts:
         said += [repr(core.stored_login(account)), repr(service.describe(account))]
@@ -586,8 +586,9 @@ def test_a_read_and_a_refusal_stand_until_someone_asks_again(keychain: FakeKeych
     """The tester: a locked Keychain in a desktop session puts its unlock dialog up for each
     read, and asq read every slot each tick. A read, a refusal too, is asked again only when
     something can have changed the item (AC4: rc read it again every ten seconds): the app's
-    focus, a forced refresh or the page opened (``forget_keychain_reads``), a sign-in's
-    check (``fresh``), or a command of its own (a new process).
+    focus (a login's read: a refusal stands, ``forget_keychain_logins``), a forced refresh or
+    the page opened (``forget_keychain_reads``), a sign-in's check (``fresh``), or a command
+    of its own (a new process).
     tests/test_keychain_read_on_events.py counts them in the shell and the CLI."""
     two, three = core.create_account(), core.create_account()
     _identity(two, "two@example.com")
@@ -705,7 +706,7 @@ def test_accounts_usage_reads_every_slot_on_a_mac(
         keychain.login(account, f"sk-ant-oat01-{account.slot}")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Usage({f"sk-ant-oat01-{n}": _payload(10.0 * n, week=n) for n in (1, 2, 3)}),
     )
     result = runner.invoke(app, ["--json", "accounts", "usage"])
