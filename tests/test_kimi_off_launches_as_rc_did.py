@@ -7,6 +7,8 @@ home with the switch unset, in a clean environment and in one carrying Kimi's ro
 hand, this records what the agent was handed: its argv, the variables the launch added, dropped
 or changed, its exit code and what it said. The same file ran on rc/0.10.3 (338eb5455), and what
 it recorded there is ``fixtures/kimi_off/launches_rc_338eb5455.json``; here it must match.
+Every path runs from a fresh repository with a fixed name (:data:`PROJECT`), never from the
+checkout, whose folder's name a launch would say.
 
 The paths: ``rlx launch`` (with no account, a tier, the plain account and a managed one; the
 fleet's spawn, restart and resume run ``rlx launch`` in their pane), ``rlx accounts run``, and
@@ -137,13 +139,27 @@ def _delta(before: dict[str, str], after: dict[str, str], roots: list[str]) -> d
     }
 
 
+PROJECT = "project"
+"""The folder every path runs in: a repository of its own with a fixed name, so the board a
+launch names ("… on the project board…") is the same in any checkout (round 3 recorded the
+checkout's own name: ``aisquare-cli`` here, ``rlx`` on CI)."""
+
+
+def _in_a_project(monkeypatch: pytest.MonkeyPatch, tmp: Path) -> None:
+    project = tmp / PROJECT
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True)
+    monkeypatch.chdir(project)
+
+
 def _observe(
     monkeypatch: pytest.MonkeyPatch, tmp: Path, extra: dict[str, str]
 ) -> dict[str, dict[str, Any]]:
-    """Every path's observation, in ``extra``'s environment."""
+    """Every path's observation, in ``extra``'s environment, run from :data:`PROJECT`."""
     monkeypatch.delenv("AISQUARE_EXPERIMENTAL_KIMI", raising=False)
     for name, value in extra.items():
         monkeypatch.setenv(name, value)
+    _in_a_project(monkeypatch, tmp)
     roots = sorted({str(tmp), str(tmp.resolve())}, key=len, reverse=True)
     seen: dict[str, dict[str, Any]] = {}
     handed: list[tuple[list[str], dict[str, str]]] = []

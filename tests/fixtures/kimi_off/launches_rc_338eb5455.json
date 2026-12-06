@@ -160,7 +160,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2 \u00b7 headroom] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
    ]
   },
   "launch coder --account 1": {
@@ -180,7 +180,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [plain claude] as coder on the aisquare-cli board\u2026"
+    "Launching claude [plain claude] as coder on the project board\u2026"
    ]
   },
   "launch coder --account managed": {
@@ -202,7 +202,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2] as coder on the project board\u2026"
    ]
   },
   "launch coder --model opus": {
@@ -226,7 +226,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2 \u00b7 headroom] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
    ]
   },
   "persona api engine": {
@@ -423,7 +423,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2 \u00b7 headroom] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
    ]
   },
   "launch coder --account 1": {
@@ -443,7 +443,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [plain claude] as coder on the aisquare-cli board\u2026"
+    "Launching claude [plain claude] as coder on the project board\u2026"
    ]
   },
   "launch coder --account managed": {
@@ -465,7 +465,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2] as coder on the project board\u2026"
    ]
   },
   "launch coder --model opus": {
@@ -489,7 +489,7 @@
    "dropped": [],
    "exit": 0,
    "said": [
-    "Launching claude [account 2 \u00b7 headroom] as coder on the aisquare-cli board\u2026"
+    "Launching claude [account 2 \u00b7 headroom] as coder on the project board\u2026"
    ]
   },
   "persona api engine": {
