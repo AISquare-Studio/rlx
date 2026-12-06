@@ -42,8 +42,8 @@ restart each agent, managers first.
   on macOS as rlx Terminal (`~/Applications/rlx Terminal.app`). Choosing it opens rlx in
   your terminal, the same one the tray's *Open rlx* uses. The installer, `rlx init` and
   every update add it for the default home, `rlx app-entry remove` takes it away for good,
-  and the Doctor says whether it is in place. `rlx uninstall` takes it too, but keeps rlx's
-  record of it unless you add `--purge`, so an entry you removed stays removed if you
+  and the Doctor says whether it is in place. `rlx uninstall` takes it too, and keeps rlx's
+  record of any entry you removed (unless you add `--purge`), so it stays removed if you
   install rlx again; on a Mac it takes `~/Applications` with it only when rlx made that
   folder and it is empty. A file of the entry that rlx cannot delete (in a folder it may not
   write) never stops the uninstall: it says which file and why, and the rest goes on;
