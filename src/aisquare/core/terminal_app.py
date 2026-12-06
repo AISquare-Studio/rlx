@@ -11,9 +11,9 @@ Found from what each OS keeps, with no network, no prompt and no window opened:
   Warp, then Terminal, which every Mac has.
 - Linux: ``$TERMINAL`` (as asq last saw it, when the service's own environment has none);
   on a KDE desktop, KDE's ``TerminalApplication`` (kdeglobals); ``xdg-terminal-exec``;
-  Debian's ``x-terminal-emulator``; GNOME's default terminal (gsettings); KDE's
-  ``TerminalApplication`` elsewhere; Konsole on a KDE desktop, its default; then the first
-  installed of :data:`LINUX_TERMINALS`.
+  Konsole on a KDE desktop, its default; Debian's ``x-terminal-emulator``; GNOME's default
+  terminal (gsettings); KDE's ``TerminalApplication`` elsewhere; then the first installed of
+  :data:`LINUX_TERMINALS`.
 - Windows: the terminal Windows' settings name as the default (``HKCU\\Console\\%%Startup``),
   else Windows Terminal when installed, else the console host.
 - WSL: the Windows side's, read through WSL's interop (``reg.exe``).
@@ -377,6 +377,8 @@ def _on_linux(system: System) -> Found | None:
             return found
     if system.which(XDG_TERMINAL_EXEC):
         return Found(XDG_TERMINAL_EXEC, XDG_TERMINAL_EXEC, lead=(XDG_TERMINAL_EXEC,))
+    if on_kde and system.which(KDE_DEFAULT):  # what KDE opens with no terminal picked (SV3)
+        return Found(KDE_DEFAULT, "KDE's default", lead=tuple(linux_lead([KDE_DEFAULT])))
     emulator = system.which("x-terminal-emulator")
     if emulator:
         real = PurePosixPath(system.realpath(emulator)).name.removesuffix(".wrapper")
@@ -386,8 +388,6 @@ def _on_linux(system: System) -> Found | None:
         found = read(system)
         if found is not None:
             return found
-    if on_kde and system.which(KDE_DEFAULT):
-        return Found(KDE_DEFAULT, "KDE's default", lead=tuple(linux_lead([KDE_DEFAULT])))
     for name, lead in LINUX_TERMINALS:
         if system.which(name):
             return Found(name, "installed", lead=(name, *lead))

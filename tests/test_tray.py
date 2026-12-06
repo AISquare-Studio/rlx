@@ -488,12 +488,13 @@ def _part(spawner: Spawner, **kwargs: Any) -> TrayPart:
     session it reads, the bus it asks and its clock are the test's."""
     settings = kwargs.pop("settings", lambda: (True, "backslash", "default", ""))
     return TrayPart(
-        why_not=kwargs.pop("why_not", lambda: None),
+        why_not=kwargs.pop("why_not", lambda _session: None),
         spawn=spawner,
         agents=kwargs.pop("agents", lambda: list(AGENTS)),
         settings=settings,
         session=kwargs.pop("session", lambda: {"PATH": "/usr/bin"}),
         host_here=kwargs.pop("host_here", lambda _env: None),
+        shown=kwargs.pop("shown", lambda _pid: True),
         platform=kwargs.pop("platform", "darwin"),
         clock=kwargs.pop("clock", lambda: 0.0),
     )
@@ -592,7 +593,7 @@ def test_the_part_follows_the_switch_and_leaves_the_look_to_the_tray() -> None:
     spawner = Spawner()
     now = {"settings": (True, "backslash", "default", "")}
     off: dict[str, str | None] = {"why": None}
-    part = _part(spawner, settings=lambda: now["settings"], why_not=lambda: off["why"])
+    part = _part(spawner, settings=lambda: now["settings"], why_not=lambda _session: off["why"])
     part.tick_part()
     for changed in [
         (True, "mark", "default", ""),
@@ -620,7 +621,7 @@ def test_the_part_follows_the_switch_and_leaves_the_look_to_the_tray() -> None:
 
 def test_no_tray_wanted_starts_no_process() -> None:
     spawner = Spawner()
-    part = _part(spawner, why_not=lambda: "no desktop session here")
+    part = _part(spawner, why_not=lambda _session: "no desktop session here")
     assert part.tick_part().state == "off"
     assert spawner.children == []
 

@@ -1268,13 +1268,40 @@ def manager_environment() -> dict[str, str] | None:
 
 def _unquoted(value: str) -> str:
     """A value as ``show-environment`` prints it: as it is, or quoted as a shell reads it back,
-    ``$'…'`` with C escapes or ``'…'``, when it holds a character a shell would act on."""
+    ``$'…'`` with C escapes or ``'…'``, when it holds a character a shell would act on. The
+    escapes are bytes (systemd writes a character outside ASCII as its UTF-8 bytes, ``\\303\\251``,
+    or as it is), read back as UTF-8; bytes that are not UTF-8 are kept as Python keeps a
+    filename's (``surrogateescape``), so the child gets them back as they were."""
     if len(value) >= 3 and value.startswith("$'") and value.endswith("'"):
-        inner = value[2:-1]
-        return inner.encode("latin-1", "backslashreplace").decode("unicode_escape")
+        raw = _C_ESCAPE.sub(_c_unescaped, value[2:-1].encode("utf-8", "surrogateescape"))
+        return raw.decode("utf-8", "surrogateescape")
     if len(value) >= 2 and value.startswith("'") and value.endswith("'"):
         return value[1:-1]
     return value
+
+
+_C_ESCAPE = re.compile(rb"\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|(.))", re.DOTALL)
+_C_NAMED = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"e": b"\x1b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+}
+
+
+def _c_unescaped(found: re.Match[bytes]) -> bytes:
+    """One C escape of ``$'…'``, as the byte it stands for: ``\\xHH``, ``\\OOO``, a named one
+    (``\\n``), or the character after the backslash (``\\\\``, ``\\'``)."""
+    hexa, octal, other = found.groups()
+    if hexa is not None:
+        return bytes([int(hexa, 16)])
+    if octal is not None:
+        return bytes([int(octal, 8) & 0xFF])
+    return _C_NAMED.get(other, other)
 
 
 def bus_name_owned(address: str, name: str) -> bool | None:

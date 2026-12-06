@@ -222,8 +222,9 @@ in rlx's blue. Its menu:
   - macOS: the terminal you last opened rlx in. Otherwise the first one installed of Ghostty,
     iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
   - Linux: `$TERMINAL`; on KDE, the terminal picked in KDE's System Settings ▸ Default
-    Applications; then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then GNOME's
-    default terminal, then Konsole on KDE, then the first common terminal it finds.
+    Applications; then `xdg-terminal-exec`, then Konsole on KDE, then Debian's
+    `x-terminal-emulator`, then GNOME's default terminal, then the first common terminal it
+    finds.
 
   On macOS, Ghostty, kitty and Alacritty open rlx in a new copy of the app on each click, found
   or picked, rather than in a window of the one already open: opened the usual way, Ghostty and
@@ -286,9 +287,12 @@ the service runs as before, and `rlx service status` says the tray needs the ext
 crash `rlx service status` shows the `tray` part as an error until the service starts again.
 On Linux, a tray that finds no StatusNotifierItem host waits 45 seconds for one, as a panel
 may start after it at a login; with none by then, the service tries again after 10, 30, 60 and
-120 seconds, then every 5 minutes, each time first asking the session bus whether a host is
-there (one `busctl` call), so it starts no tray process for a session with none. The service, the rlx commands and the
-hooks import nothing of the tray. `rlx service status` lists it as the `tray` part.
+120 seconds, then every 5 minutes. Each try reads the desktop's session from systemd's manager
+and asks the session bus whether a host is there (one `systemctl` and one `busctl` call), so it
+starts no tray process for a session with none; between tries the service starts nothing. The
+icon counts as shown once the host has taken it: until then `rlx service status` and the Doctor
+say it is waiting for the desktop to give it a place. The service, the rlx commands and the hooks
+import nothing of the tray. `rlx service status` lists it as the `tray` part.
 
 ### Idle cost
 
@@ -321,8 +325,11 @@ With a fleet: eight live agents on two tmux servers, in each home (also 600 s, s
 - The real menu bar's and tray's numbers are the manual check's (step 7).
 - On Linux with no desktop, the tray's part looks for one every 10 s rather than every 30 s, so
   a login shows the icon within half a minute: each look reads logind's file for your user and
-  lists two folders, and starts no process. With a desktop and no tray host, a try is one
-  `busctl` call, every 5 minutes after the first few.
+  lists two folders, and starts no process. With a desktop and no tray host, a try is two short
+  calls, `systemctl --user show-environment` and `busctl`, every 5 minutes after the first few:
+  24 an hour. Between tries the part starts nothing and reads only App settings' switch. A new
+  Linux tray is looked at every 5 s until it says its icon shows, for at most 45 s, by one small
+  file; the running agents are still listed every 30 s.
 
 **Budget:** the service's own budget is unchanged (CPU under 0.5%, RSS under 120 MB, under 150
 wakeups a minute). The tray's process is held to CPU under 0.1% and under 5 wakeups a minute,

@@ -47,6 +47,7 @@ from aisquare.services.service_tray import (
     EXIT_NO_EXTRA,
     EXIT_NOT_HERE,
     NO_TRAY_EXITS,
+    SHOWN_FILE,
 )
 
 _log = logging.getLogger(__name__)
@@ -393,6 +394,22 @@ class Tray:
     """The ``config.toml`` the service reads (``--config``), which :meth:`follow_config` reads:
     ``None``, the look and the terminal stay as passed."""
     error: str | None = field(default=None)
+
+    def say_shown(self, up: bool) -> None:
+        """Whether the icon is on the desktop's panel now, for the service to say (SV3): this
+        process's pid in :data:`SHOWN_FILE`, in the service's folder, while it is; the file
+        removed when it is not, if it is still this process's. No folder passed: unsaid."""
+        if self.folder is None:
+            return
+        marker = self.folder / SHOWN_FILE
+        mine = str(os.getpid())
+        try:
+            if up:
+                marker.write_text(mine, encoding="utf-8")
+            elif marker.read_text(encoding="utf-8").strip() == mine:
+                marker.unlink()
+        except OSError:  # unsaid: the service says the tray runs and its icon is not up yet
+            _log.info("the tray could not say whether its icon shows", exc_info=True)
 
     def service_gone(self) -> bool:
         """Whether the service that started this tray has ended (its child's parent changed)."""

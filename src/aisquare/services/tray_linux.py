@@ -5,7 +5,9 @@ a uv tool venv could not see. KDE shows the item itself; GNOME shows it with the
 extension, and without it there is no ``org.kde.StatusNotifierWatcher`` on the bus. A watcher
 not there as the tray starts is waited for (``service_tray.HOST_WAIT_SECONDS``): at a login the
 panel may come up after the tray (SV3). None by then, the tray exits with ``EXIT_NO_HOST``, and
-the service tries again later (``service_tray.NO_HOST_WAITS``).
+the service tries again later (``service_tray.NO_HOST_WAITS``). While the watcher has the item,
+the tray says so in the service's folder (``service_tray.SHOWN_FILE``): the service, and the
+Doctor, say the icon shows by it.
 
 :class:`Item` answers the host's calls, one message in and the messages out, and touches no
 bus, so the suite drives it with jeepney's own messages (``tests/test_tray.py``). The host's
@@ -359,6 +361,7 @@ class LinuxTray:
             name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
             conn.send_and_get_reply(message_bus.RequestName(name), timeout=5)
             _register(conn, name)
+            tray.say_shown(True)  # the Doctor says the icon shows by this, not by a tray alone
             watch = tray_watch.config_watch(tray.config) if tray.config is not None else None
             item = Item(tray)
             selector = selectors.DefaultSelector()
@@ -376,8 +379,13 @@ class LinuxTray:
                             msg = conn.receive(timeout=0)
                         except TimeoutError:
                             break
-                        if _watcher_came_back(msg):
+                        change = _watcher_change(msg)
+                        if change:
                             _register(conn, name)  # the panel restarted: show the item again
+                            tray.say_shown(True)
+                            continue
+                        if change == "":  # the panel went: no icon until it comes back
+                            tray.say_shown(False)
                             continue
                         out += item.handle(msg)
                     for message in out:
@@ -393,6 +401,7 @@ class LinuxTray:
                             watch.close()
                             watch, news = None, True
             finally:
+                tray.say_shown(False)
                 selector.close()
                 if watch is not None:
                     watch.close()
@@ -400,10 +409,18 @@ class LinuxTray:
 
 
 def _watcher_came_back(msg: Message) -> bool:
+    return bool(_watcher_change(msg))
+
+
+def _watcher_change(msg: Message) -> str | None:
+    """The watcher's new owner on the bus, when ``msg`` says it changed: ``""`` when it went
+    (the panel quit), ``None`` for any other message."""
     fields = msg.header.fields
     if msg.header.message_type is not MessageType.signal:
-        return False
+        return None
     if fields.get(HeaderFields.member) != "NameOwnerChanged":
-        return False
+        return None
     body: Sequence[Any] = msg.body
-    return len(body) == 3 and body[0] == WATCHER.bus_name and bool(body[2])
+    if len(body) == 3 and body[0] == WATCHER.bus_name:
+        return str(body[2])
+    return None

@@ -212,7 +212,7 @@ def _open_from_the_service(
         return Child()
 
     part = TrayPart(
-        why_not=lambda: None,
+        why_not=lambda _session: None,
         spawn=spawner,
         agents=list,
         settings=lambda: (True, "backslash", "default", ""),
