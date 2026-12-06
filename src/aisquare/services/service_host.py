@@ -45,7 +45,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -515,9 +515,13 @@ class ShipPart:
         return None
 
 
-def _detached(command: Sequence[str]) -> subprocess.Popen[bytes]:
+def _detached(
+    command: Sequence[str], *, env: Mapping[str, str] | None = None
+) -> subprocess.Popen[bytes]:
     """``command`` in a session of its own, its output in the service's log, reaped when it ends
-    (a thread waits for it), so that it leaves no zombie in a process that lives on."""
+    (a thread waits for it), so that it leaves no zombie in a process that lives on. In ``env``
+    when given (the tray's, the desktop session's as it is now, SV3), else this process's; never
+    with an agent's tracing identity."""
     log = log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     from aisquare.core import spawn
@@ -530,7 +534,7 @@ def _detached(command: Sequence[str]) -> subprocess.Popen[bytes]:
             stderr=out,
             start_new_session=True,
             close_fds=True,
-            env=spawn.untraced_env(),
+            env=spawn.untraced_env(env),
         )
     reaper = threading.Thread(target=child.wait, name="rlx-service-child", daemon=True)
     reaper.start()

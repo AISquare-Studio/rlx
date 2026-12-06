@@ -3371,19 +3371,21 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1, SV2): whether rlx's service runs, which the tray shows with, and whether
-    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
-    Windows, where it runs inside WSL. Not running while it is meant to run
-    (``service_login.meant_to_run``: on at login, or undecided on the default home) warns, saying
-    why (an rlx of another release that holds it back, else what asq's last start met), its fix
-    the one button that starts it: rlx failed there, and the person acts (the owner's relax
-    principle; no bell, no need). Stopped by the person (``rlx service stop``, the tray's Quit)
-    or turned off, it is an ok row whose button is quiet: nothing failed. From a checkout, a
-    development venv or uvx (``service_login.not_an_install``), an ok row with no button: that
-    copy's code never runs as the home's service, which the installed rlx runs."""
+    """``service`` (SV1, SV2, SV3): whether rlx's service runs, which the tray shows with,
+    whether it starts at login, and, while it runs, whether its icon is up, or why not (SV3,
+    ``service_tray.icon_words``, from the service's status). Read-only: the registry, the
+    service's status and the OS's login tools. ``None`` on native Windows, where it runs inside
+    WSL. Not running while it is meant to run (``service_login.meant_to_run``: on at login, or
+    undecided on the default home) warns, saying why (an rlx of another release that holds it
+    back, else what asq's last start met), its fix the one button that starts it: rlx failed
+    there, and the person acts (the owner's relax principle; no bell, no need). Stopped by the
+    person (``rlx service stop``, the tray's Quit) or turned off, it is an ok row whose button is
+    quiet: nothing failed. From a checkout, a development venv or uvx
+    (``service_login.not_an_install``), an ok row with no button: that copy's code never runs as
+    the home's service, which the installed rlx runs."""
     if sys.platform == "win32":
         return None
-    from aisquare.services import service_host, service_login
+    from aisquare.services import service_host, service_login, service_tray
 
     name = "service"  # not "rlx service", which reads as a command in asq (R13)
     try:
@@ -3404,9 +3406,11 @@ def _check_service() -> DoctorCheck | None:
     )
     start = prog.words("service", "start")
     if found.instance is not None:
+        icon = service_tray.icon_words((getattr(found, "status", None) or {}).get("parts"))
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}; "
+            f"{icon}",
         )
     if dev is not None:
         # A checkout, a development venv, uvx's cache: its code is never the home's service, so
