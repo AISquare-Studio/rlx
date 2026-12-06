@@ -677,12 +677,26 @@ jobs:
           # The part looks every 10 s with no desktop: by 15 s its tray runs, with no watcher
           # on the bus yet, as at a login where the panel comes up after the desktop.
           sleep 15
+          # The Doctor's service row, read until it says what is asked: it reads the service's
+          # status file, written every 5 s, and the part looks every 5 s while its new tray has
+          # not said its icon shows.
+          doctor_says() {
+            for _ in $(seq 1 "$2"); do
+              row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1 || true)
+              case "$row" in *"$1"*) echo "the Doctor: $row"; return 0 ;; esac
+              sleep 1
+            done
+            echo "::error::the Doctor's service row does not say: $1 (it says: $row)"
+            return 1
+          }
           pid=$(pgrep -f 'aisquare.services.tray_process' | head -n 1)
           test -n "$pid" || { echo "::error::no tray 15 s after the desktop"; exit 1; }
           said=$(busctl --address="$address" call org.freedesktop.DBus /org/freedesktop/DBus \
             org.freedesktop.DBus NameHasOwner s org.kde.StatusNotifierWatcher)
           echo "busctl, before the watcher: $said"
           test "$said" = "b false"
+          # A tray that runs is not an icon: until the watcher takes it, the Doctor says so.
+          doctor_says "; no tray icon yet: waiting for the desktop to give it a place" 5
           log="$RUNNER_TEMP/watcher.log"
           DBUS_SESSION_BUS_ADDRESS="$address" python tests/install/sni_watcher.py "$log" &
           echo "WATCHER_PID=$!" >> "$GITHUB_ENV"
@@ -697,16 +711,7 @@ jobs:
             org.freedesktop.DBus NameHasOwner s org.kde.StatusNotifierWatcher)
           echo "busctl, with the watcher: $said"
           test "$said" = "b true"
-          # The Doctor reads the service's status file, written every 5 s: once it says the tray
-          # runs, the Doctor's service row says the icon shows.
-          for _ in $(seq 1 20); do
-            state=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("state") or "")')
-            [ "$state" = ok ] && break
-            sleep 1
-          done
-          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
-          echo "the Doctor: $row"
-          case "$row" in *"; its tray icon shows"*) ;; *) echo "::error::the Doctor does not say the icon shows"; exit 1 ;; esac
+          doctor_says "; its tray icon shows" 15
           tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_CURRENT_DESKTOP)=' | sort
           tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DISPLAY=:99'
           tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'XDG_CURRENT_DESKTOP=KDE'
@@ -746,12 +751,22 @@ jobs:
           started=$(date +%s)
           systemctl --user restart rlx.service
           sleep 70
+          # The Doctor's service row, read until it says what is asked: it reads the service's
+          # status file, written every 5 s, and the part looks every 5 s while its new tray has
+          # not said its icon shows.
+          doctor_says() {
+            for _ in $(seq 1 "$2"); do
+              row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1 || true)
+              case "$row" in *"$1"*) echo "the Doctor: $row"; return 0 ;; esac
+              sleep 1
+            done
+            echo "::error::the Doctor's service row does not say: $1 (it says: $row)"
+            return 1
+          }
           grep -q 'no tray host on the session bus yet' "$HOME/.rlx/logs/service.log" \
             || { echo "::error::the tray did not give up and wait"; tail -n 30 "$HOME/.rlx/logs/service.log"; exit 1; }
           rlx service status
-          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
-          echo "the Doctor, with no panel: $row"
-          case "$row" in *"; no tray icon: this session has no place for a tray icon"*) ;; *) echo "::error::the Doctor does not say why there is no icon"; exit 1 ;; esac
+          doctor_says "; no tray icon: this session has no place for a tray icon" 1
           late=$(date +%s)
           python tests/install/sni_watcher.py "$log" &
           for _ in $(seq 1 180); do grep -q '^registered ' "$log" 2>/dev/null && break; sleep 0.5; done
@@ -760,14 +775,7 @@ jobs:
           took=$(( $(date +%s) - late ))
           echo "registered ${took} s after the late panel ($(( late - started )) s after the service)"
           test "$took" -le 60
-          for _ in $(seq 1 20); do
-            state=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("state") or "")')
-            [ "$state" = ok ] && break
-            sleep 1
-          done
-          row=$(rlx doctor 2>&1 | grep -E 'service: ' | head -n 1)
-          echo "the Doctor, with the panel: $row"
-          case "$row" in *"; its tray icon shows"*) ;; *) echo "::error::the Doctor does not say the icon shows"; exit 1 ;; esac
+          doctor_says "; its tray icon shows" 15
 
       - name: What the service, systemd and the installer said
         if: always()
