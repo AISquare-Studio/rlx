@@ -46,7 +46,7 @@ from aisquare.models import CheckStatus
 from aisquare.services import diagnostics, install_route, service_host, service_login
 from aisquare.services import updates as updates_service
 from tests.asq_elsewhere import asq_running
-from tests.conftest import LoginOs
+from tests.conftest import USER_HOME_VARS, LoginOs
 from tests.test_the_service_runs_after_an_install import STARTS, AnInstance, Running
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.ui_workers import settle_page
@@ -629,15 +629,24 @@ _NAMED_HOME = service_login._named_home
 """The real rule, which :func:`default_home` stands in for."""
 
 
+def _home_folder_is(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``folder`` is the user's home folder as ``Path.home()`` reads it on this OS: ``HOME``,
+    and on Windows ``USERPROFILE``, which is the one it reads there. Set by ``HOME`` alone, the
+    account's own login read as a scratch one on Windows, its home tagged (WN1)."""
+    for name in USER_HOME_VARS:
+        monkeypatch.setenv(name, str(folder))
+
+
 @pytest.fixture
 def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """This account's own home folder, as the user database has it, with its default home made;
-    HOME is set to it, and no variable names a home, as in a person's own login."""
+    HOME (and USERPROFILE on Windows) is set to it, and no variable names a home, as in a
+    person's own login."""
     folder = tmp_path / "account"
     (folder / ".rlx").mkdir(parents=True)
     monkeypatch.setattr(service_login, "_named_home", _NAMED_HOME)
     monkeypatch.setattr(service_login, "_account_home", lambda: folder)
-    monkeypatch.setenv("HOME", str(folder))
+    _home_folder_is(folder, monkeypatch)
     monkeypatch.delenv(paths.HOME_ENV_VAR, raising=False)
     monkeypatch.delenv(paths.RLX_HOME_ENV, raising=False)
     return folder
@@ -661,7 +670,7 @@ def test_the_default_home_is_the_accounts_own_whatever_home_says(
     folder, however it is reached. Under a scratch HOME (a sandbox's, a probe's, a harness's)
     the home is tagged, as a home a variable names is."""
     root = account.parent
-    monkeypatch.setenv("HOME", str(root / home))
+    _home_folder_is(root / home, monkeypatch)
     if variable is not None:
         monkeypatch.setenv(paths.RLX_HOME_ENV, str(root / variable))
 
@@ -710,7 +719,7 @@ def test_a_scratch_home_whose_account_folder_cannot_be_read_is_tagged(
             raise PermissionError(f"the sandbox refused {user_home}")
         return home_of(environment)
 
-    monkeypatch.setenv("HOME", str(account.parent / "scratch"))
+    _home_folder_is(account.parent / "scratch", monkeypatch)
     monkeypatch.setattr(paths, "home_of", refused)
 
     assert service_login.home_tag() is not None
@@ -728,7 +737,7 @@ def test_a_scratch_home_never_reaches_the_persons_own_service(
     nothing; the installers' step sets up no item there, saying why."""
     scratch = account.parent / "scratch"
     scratch.mkdir()
-    monkeypatch.setenv("HOME", str(scratch))
+    _home_folder_is(scratch, monkeypatch)
     if named_by == "RLX_HOME":
         monkeypatch.setenv(paths.RLX_HOME_ENV, str(scratch / ".rlx"))
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)
@@ -754,7 +763,7 @@ def test_a_scratch_homes_item_set_up_when_asked_names_its_home(
     runs an item with the account's own HOME, where the default home is the person's."""
     scratch = account.parent / "scratch"
     scratch.mkdir()
-    monkeypatch.setenv("HOME", str(scratch))
+    _home_folder_is(scratch, monkeypatch)
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)
 
     body = plistlib.loads(service_login.item_body("launchd"))
