@@ -1133,6 +1133,91 @@ def test_a_plain_uninstall_keeps_the_record_and_purge_deletes_it(
     assert (f"✓ deleted {paths.shown(ledger)}" in done) is purge, done
 
 
+@pytest.mark.parametrize("purge", [False, True])
+def test_an_uninstall_that_forgets_every_record_names_no_ledger(
+    purge: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The MINOR of #8864: with only records the run's own forget takes (the entry in place,
+    written by rlx), the ledger goes with the entries, so the plan names it neither kept nor
+    deleted, and the run leaves none."""
+    from aisquare.cli import install as install_cli
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()  # in place, recorded as written: the common case
+    ledger = app_entry.ledger_file("linux")
+    assert ledger.is_file()
+    plan = lifecycle.uninstall_plan(purge=purge)
+    assert plan.app_entry
+    assert plan.app_entry_record is None
+    assert not plan.takes_the_app_entry_record
+    assert install_cli._uninstall_plan_json(plan)["app_entry_record"] is None
+    install_cli._emit_uninstall_plan(plan)
+    said = capsys.readouterr().out
+    assert "rlx's record of its app entries" not in said, said
+    _uninstall_runs_here(monkeypatch)
+    report = lifecycle.uninstall(plan)
+    assert not report.app_entry_record_taken
+    assert not ledger.exists()
+    assert not app_entry.removed_by_person()
+    assert app_entry.write_if_wanted() is not None  # a reinstall writes it again
+
+
+def test_a_record_another_home_keeps_outlives_a_named_homes_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The record's scope against the plan's files: machine-wide, a record no file of the plan
+    is (a removal, an unreadable ledger) outlives it; for a named home, only its own counts."""
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    app_entry.write_entry()  # the default home's, written
+    mine = app_entry.ours_in_place()
+    ledger = app_entry.ledger_file("linux")
+    assert app_entry.record_held(every_home=True, taking=mine) is None
+    assert app_entry.record_held(every_home=True, taking=()) == ledger
+    with monkeypatch.context() as named:
+        named.setattr(service_login, "_named_home", lambda: tmp_path / "sandbox-home")
+        assert app_entry.record_held(every_home=False, taking=()) is None  # none of its own
+        app_entry.write_entry()
+        theirs = app_entry.ours_in_place()
+        assert app_entry.record_held(every_home=False, taking=theirs) is None
+        assert app_entry.record_held(every_home=False, taking=()) == ledger
+    assert app_entry.record_held(every_home=True, taking=[*mine, *theirs]) is None
+    ledger.write_text("{not json", encoding="utf-8")
+    assert app_entry.record_held(every_home=True, taking=mine) == ledger  # nothing rewrites it
+
+
+@pytest.mark.parametrize(
+    ("variable", "named_by"),
+    [
+        ("RLX_HOME", "RLX_HOME"),
+        (None, "HOME, a folder other than this account's own"),
+    ],
+)
+def test_a_named_homes_row_says_what_names_it_in_sv2s_words(
+    variable: str | None, named_by: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The NIT of #8864: the row of a home with no entry yet says what names it as SV2's
+    installer line does, a HOME other than the account's own folder included."""
+    from aisquare.core import paths as core_paths
+
+    monkeypatch.setattr(service_login, "_named_home", REAL_NAMED_HOME)
+    monkeypatch.setattr(app_entry, "platform_of", lambda platform=None, environ=None: "linux")
+    user = tmp_path / "user"
+    user.mkdir()
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setattr(service_login, "_account_home", lambda: tmp_path / "account")
+    for name in (core_paths.RLX_HOME_ENV, core_paths.HOME_ENV_VAR):
+        monkeypatch.delenv(name, raising=False)
+    if variable is not None:
+        monkeypatch.setenv(variable, str(tmp_path / "named-home"))
+    assert service_login.named_home() is not None
+    found = app_entry.entry_status()
+    assert found.state == "named"
+    assert found.detail == (
+        f"this home is named by {named_by}, and a named home gets one only when asked"
+    )
+
+
 def test_a_named_homes_purge_forgets_its_own_record_and_keeps_the_others(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

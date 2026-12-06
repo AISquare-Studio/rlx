@@ -3222,12 +3222,13 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
-def _app_entry_record(*, every_home: bool) -> Path | None:
-    """The plan's :attr:`UninstallPlan.app_entry_record`; ``None`` when it cannot be read."""
+def _app_entry_record(*, every_home: bool, taking: Sequence[Path]) -> Path | None:
+    """The plan's :attr:`UninstallPlan.app_entry_record`, a record that outlives the run's
+    forget of the entry files it takes (``taking``); ``None`` when it cannot be read."""
     from aisquare.services import app_entry
 
     try:
-        return app_entry.record_held(every_home=every_home)
+        return app_entry.record_held(every_home=every_home, taking=taking)
     except Exception:  # a plan reads only, and never fails over the entry
         return None
 
@@ -3414,12 +3415,13 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         and agent_core.dir_identity(accounts_core.accounts_root(adapter.id)) != described
         for slot, _home in _account_homes(adapter)
     )
+    entry_files = tuple(_app_entry_files(every_home=only is None))
     return UninstallPlan(
         route=route,
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
-        app_entry=tuple(_app_entry_files(every_home=only is None)),
+        app_entry=entry_files,
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
         package_env=install_route.installer_env(route),
@@ -3440,7 +3442,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         listening=tuple(label for label, answer in answers if answer == "answers"),
         plugins=plugins,
         plugin_answers=_plugin_answers_there(),
-        app_entry_record=_app_entry_record(every_home=only is None),
+        app_entry_record=_app_entry_record(every_home=only is None, taking=entry_files),
         account_homes=account_homes,
         remote=running_remote(),
         asqs=running_asqs(),

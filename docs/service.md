@@ -353,7 +353,9 @@ Terminal**, `~/Applications/rlx Terminal.app`, beside the rlx app's own **rlx**.
 opens rlx in your terminal: the one App settings ▸ User preferences ▸ Tray names, else your
 desktop's default, as the tray's **Open rlx** does. The installer, `rlx init` and every update
 add it for the default home, rewritten for the install in place; a home `RLX_HOME` or
-`AISQUARE_HOME` names gets one only when you run `rlx app-entry install` for it. `rlx app-entry
+`AISQUARE_HOME` names, and any home under a `HOME` that is not your account's (a sandbox's, a
+probe's), as with the login item, gets one only when you run `rlx app-entry install` for it: its
+own, **rlx Terminal (<its folder>)** on macOS and `rlx-<tag>.desktop` on Linux. `rlx app-entry
 remove` takes it away, as does putting it in the Trash or deleting it in your desktop's menu
 editor, and no update adds it back until you run `rlx app-entry install`; hiding it in the menu
 editor is kept too. `rlx uninstall` takes it away with the rest, and a move back to a release

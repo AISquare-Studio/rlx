@@ -614,7 +614,13 @@ def entry_status(platform: str | None = None, environ: Mapping[str, str] | None 
         if removed_by_person(where, environ):
             return Status("removed", shown, "removed by you; adding it again puts it back")
         if service_login.named_home() is not None:
-            return Status("named", shown, "a home a variable names gets one only when asked")
+            # SV2's own words for what names it, as its installer line says them (#8864 NIT).
+            named_by = service_login._named_by()
+            return Status(
+                "named",
+                shown,
+                f"this home is named by {named_by}, and a named home gets one only when asked",
+            )
         try:
             entry_command()
         except NotInstalled as exc:
@@ -715,7 +721,7 @@ def forget(
     where = platform_of(platform, environ)
     if where is None:
         return
-    mains = {str(path) for path in files if path.suffix == ".desktop" or path.name == "Info.plist"}
+    mains = _mains(files)
     with contextlib.suppress(OSError):  # best effort: the entry is as it is either way
         record = _ledger(where, environ)
         left = {key: value for key, value in record.items() if key not in mains}
@@ -724,21 +730,31 @@ def forget(
 
 
 def record_held(
-    *, every_home: bool, platform: str | None = None, environ: Mapping[str, str] | None = None
+    *,
+    every_home: bool,
+    taking: Sequence[Path] = (),
+    platform: str | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> Path | None:
-    """The :data:`LEDGER`, where it holds what ``rlx uninstall --purge`` would take: any record
-    for a machine-wide run (the file), this home's own for a named home's run (the ledger is
-    every home's). ``None`` where there is none. A plain uninstall keeps it, as it keeps
-    ``config.toml``, so an entry the person removed stays removed after a reinstall."""
+    """The :data:`LEDGER`, where it holds a record that outlives the uninstall taking the entry
+    files ``taking`` (which forgets theirs, :func:`forget`), so what ``rlx uninstall`` keeps and
+    ``--purge`` would take: any such record for a machine-wide run (the file), this home's own
+    for a named home's run (the ledger is every home's). A ledger that cannot be read outlives
+    it too (nothing rewrites it). ``None`` where none does: the ledger then goes with the
+    entries. A plain uninstall keeps it, as it keeps ``config.toml``, so an entry the person
+    removed stays removed after a reinstall (review of #875, #8864 MINOR)."""
     where = platform_of(platform, environ)
     if where is None:
         return None
     ledger = ledger_file(where, environ)
     if not ledger.is_file() or ledger.is_symlink():
         return None
+    taken = _mains(taking)
+    record = _ledger(where, environ)
     if every_home:
-        return ledger
-    return ledger if str(_main_file(where, environ)) in _ledger(where, environ) else None
+        return ledger if not record or any(key not in taken for key in record) else None
+    mine = str(_main_file(where, environ))
+    return ledger if mine in record and mine not in taken else None
 
 
 def drop_record(
@@ -762,6 +778,12 @@ def drop_record(
     except OSError as exc:
         return str(exc) or type(exc).__name__
     return None
+
+
+def _mains(files: Sequence[Path]) -> set[str]:
+    """The entries' main files among ``files`` (their ``.desktop`` file, their bundle's
+    ``Info.plist``), as the :data:`LEDGER` keeps them."""
+    return {str(path) for path in files if path.suffix == ".desktop" or path.name == "Info.plist"}
 
 
 def _main_file(where: Platform, environ: Mapping[str, str] | None) -> Path:
