@@ -1529,6 +1529,15 @@ class PriceTable:
     canonical: Callable[[str], str]
     """A model id as :attr:`prices` keys it (no date, no provider prefix, no context-window
     suffix): every key of :attr:`prices` is its own canonical spelling."""
+    included: Callable[[str], str | None] | None = None
+    """For a model whose tokens a plan includes rather than prices (a Kimi Code model on a
+    Kimi-backed Claude Code slot), what its cost reads (``included in the Kimi plan``);
+    ``None`` for every other. Such a model is never priced, by this table or any other."""
+
+    def included_note(self, model: str) -> str | None:
+        """What ``model``'s cost reads when a plan includes it (:attr:`included`), else
+        ``None``."""
+        return self.included(model) if self.included is not None else None
 
     def price_for(self, model: str) -> Price | None:
         """The list price of ``model``, or ``None`` where the table does not have it."""

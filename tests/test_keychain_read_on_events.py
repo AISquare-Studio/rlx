@@ -85,7 +85,7 @@ def _signed_in(security: FakeKeychain, count: int) -> list[ClaudeAccount]:
 def _endpoint(monkeypatch: pytest.MonkeyPatch, accounts: list[ClaudeAccount]) -> _Usage:
     """The usage endpoint, scripted: each account's token answers with its own figure."""
     endpoint = _Usage({f"sk-ant-oat01-{a.slot}": _payload(10.0 * a.slot) for a in accounts})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     return endpoint
 
 
@@ -380,7 +380,7 @@ def test_a_refused_token_reads_the_item_once_more_and_sends_the_renewed_one(
     _identity(two, "two@example.com")
     security.login(two, "sk-ant-oat01-old")
     endpoint = _Usage({"sk-ant-oat01-new": _payload(42.0)})  # the old one: 401
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     service.overview()
     security.login(two, "sk-ant-oat01-new")  # renewed by Claude Code, in another process
 
@@ -402,7 +402,7 @@ def test_a_refused_token_the_item_still_holds_is_read_once_more_not_in_a_loop(
     _identity(two, "two@example.com")
     security.login(two, "sk-ant-oat01-refused")
     endpoint = _Usage({})  # every token: 401
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     service.overview()
 
     first = service.usage(two)
@@ -461,7 +461,7 @@ def test_a_process_with_no_focus_learns_a_login_another_process_read_from_its_ro
     _identity(two, "two@example.com")
     security.login(two, "sk-ant-oat01-old")
     endpoint = _Usage({"sk-ant-oat01-old": _payload(10.0), "sk-ant-oat01-new": _payload(70.0)})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
 
     def look() -> float | None:
         return service.cached_usage([two])[2].session_percent
@@ -508,7 +508,7 @@ def test_a_cli_command_reads_each_item_once(
         clock[0] += 11
         return answer(url, headers, timeout)
 
-    monkeypatch.setattr(service, "_http_get", slow)
+    monkeypatch.setattr(service, "http_get", slow)
 
     result = CliRunner().invoke(cli_app, list(command))
 
@@ -545,7 +545,7 @@ def _failing(
             "sk-ant-oat01-2-new": _payload(20.0, resets_at=NOW + timedelta(days=2)),
         }
     )
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     return accounts, endpoint, now
 
 
@@ -683,7 +683,7 @@ def test_a_token_refused_once_that_then_works_is_not_read_again_every_lapse(
             endpoint.by_token["sk-ant-oat01-2"] = _payload(20.0, resets_at=NOW + timedelta(days=2))
         return said
 
-    monkeypatch.setattr(service, "_http_get", refused_once)
+    monkeypatch.setattr(service, "http_get", refused_once)
     part = service_host.UsagePart(out_of_reach=lambda: False)
     part.start_part()
 

@@ -160,6 +160,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import (
+    account_provider,
     agent_events,
     agent_launch,
     agent_tmp,
@@ -6561,6 +6562,18 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    if choice.account is not None:
+        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed slot) is
+        # refused now, before a window that would only say so in its first line.
+        from aisquare.core.agent_adapters import claude_kimi
+
+        # The model it runs (`models.runs`, read off these same arguments) and each fallback
+        # it names: the launch's own rewrite asks the same of the final argv.
+        given = [*native, *arguments.argv]
+        asked = [models.runs.model, *claude_kimi.fallback_models(given)]
+        refused = claude_kimi.refusal(choice.account, asked)
+        if refused is not None:
+            raise FleetError(refused)
     # The lists again, under the home the window runs in now that its account is chosen: what
     # only that home can say (a Codex profile is a file there) is asked of it, still before
     # the codename and the worktree.
@@ -6973,6 +6986,18 @@ def spawn(
             permission_mode=native_mode,
             extra_args=recorded_args,
             account_slot=choice.account.slot if choice.account is not None else None,
+            # Its session's provider, so a move is judged by what wrote it even once its
+            # slot is gone (`account_provider.crosses`): the chosen account's, else, when
+            # nothing chose one, that of the home the window runs under, this process's
+            # (`selected.config_dir`, as every check above asks it): from a Kimi pane, its
+            # slot. The window's own `env` never names Claude Code's home, which is not
+            # exported (`exports_home_env`).
+            provider=account_provider.recorded(
+                selected.adapter.id,
+                account_provider.of_account(choice.account)
+                if choice.account is not None
+                else account_provider.of_home(selected.adapter.id, selected.config_dir),
+            ),
             account_pinned=(
                 account_pinned
                 if account_pinned is not None
@@ -15807,6 +15832,7 @@ def switch(
                 else None
             ),
             max_age=max_age,
+            ran_on=account_provider.ran_on(record.spec),
         )
     except claude_accounts_service.NoSuchAccount as exc:
         raise FleetError(str(exc)) from exc
@@ -15872,6 +15898,13 @@ def switch(
                 f"{label!r} already runs on {claude_accounts_core.label(target)} "
                 f"(slot {target.slot})"
             )
+        # Never between model providers (a Kimi Code-backed slot and an Anthropic account),
+        # fresh or resumed, by hand or by the hand-over: refused before anything is stopped.
+        across = account_provider.crossing(
+            kind, current, target, ran_on=account_provider.ran_on(record.spec)
+        )
+        if across is not None:
+            raise FleetError(f"cannot switch {label!r}: {across} — nothing was changed")
         if (
             adapter is not None
             and not adapter.capabilities.resumes_across_homes
@@ -16074,6 +16107,7 @@ def _handover_target(
     automatic: bool,
     family: str | None = None,
     max_age: float | None = None,
+    ran_on: str | None = None,
 ) -> tuple[claude_accounts_service.AccountChoice, str]:
     """The account a hand-over of ``kind``'s agent goes to, and the agent it runs there.
 
@@ -16086,7 +16120,9 @@ def _handover_target(
     manual switch takes the least-bad own account, or the ladder. Every account is the
     resolver's (tests/test_one_account_resolver.py). ``family`` is the session's model
     family (#277): it weighs ``kind``'s own accounts alone, as another agent starts on a
-    model of its own."""
+    model of its own. ``ran_on``, the provider the session's spawn recorded
+    (``account_provider.ran_on``), likewise: it keeps a Kimi-written session among Kimi
+    accounts whatever its slot's number names now, as the crossing check below reads it."""
     exclude = () if current is None else (current,)
 
     def among(
@@ -16101,6 +16137,7 @@ def _handover_target(
             agent=whose,
             family=family if whose == kind else None,
             max_age=max_age,
+            ran_on=ran_on if whose == kind else None,
         )
 
     if agent is not None:
@@ -16125,7 +16162,7 @@ def _handover_target(
     if first.account is not None:
         return first, kind
     across: list[str] = []
-    if handoff.own_accounts_full(kind, current, family=family):
+    if handoff.own_accounts_full(kind, current, family=family, ran_on=ran_on):
         pick = handoff.pick_across(kind, current)
         if pick.account is not None and pick.agent is not None:
             chosen = claude_accounts_service.AccountChoice(
@@ -17458,6 +17495,17 @@ def restart(
     if onto is not None:
         fresh = True
         notes.append(_crossing_note(record.agent, onto))
+    elif not fresh and account_provider.crosses(
+        whose, slot, choice.account, ran_on=account_provider.ran_on(record.spec)
+    ):
+        # A take-over onto another model provider's account (a Kimi Code-backed slot and an
+        # Anthropic one): no conversation moves between providers, so it starts fresh.
+        fresh = True
+        notes.append(
+            account_provider.crossing_note(
+                whose, slot, choice.account, ran_on=account_provider.ran_on(record.spec)
+            )
+        )
     elif (
         replays is not None
         and not replays.capabilities.resumes_across_homes
@@ -18018,6 +18066,24 @@ def _forkable(
                 "starts fresh with a hand-off prompt"
             )
             return None, wanted
+    elif forks.accounts is not None:
+        # Never forked onto another model provider's account (a Kimi Code-backed slot and an
+        # Anthropic one): its thinking and model ids are the provider's that wrote them.
+        try:
+            onto = claude_accounts_service.choose(
+                wanted, role=role, project=project, agent=forks.id
+            ).account
+        except claude_accounts_service.NoSuchAccount:
+            onto = None  # the spawn refuses it, with its own words
+        else:
+            ran_on = account_provider.ran_on(record.spec)
+            if account_provider.crosses(forks.id, record.account_slot, onto, ran_on=ran_on):
+                notes.append(
+                    account_provider.crossing_note(
+                        forks.id, record.account_slot, onto, who="the new agent", ran_on=ran_on
+                    )
+                )
+                return None, wanted
     notes.append(f"forked as {named} forks a session: `{install_route.command_line(fork.args)}`")
     return replace(found, fork=True), wanted
 

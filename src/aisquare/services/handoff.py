@@ -469,22 +469,35 @@ def other_agents(
     )
 
 
-def own_accounts_full(agent: str, leaving: int | None, *, family: str | None = None) -> bool:
+def own_accounts_full(
+    agent: str, leaving: int | None, *, family: str | None = None, ran_on: str | None = None
+) -> bool:
     """Whether every other enabled, signed-in account of ``agent`` is full (or there is
     none): what lets a hand-over cross to another agent. Full is a limit mark still in
     force for the session's model ``family`` (the refusal memory, #277), or a reading over
     ``switch_at`` (with that family's week). An account whose usage cannot be read is not
     full, so it keeps the hand-over on its agent (a fresh Codex slot with no rollout yet
     reads nothing). Read from the readings a hand-over's own pick just took (the
-    minute-deep cache), so no account is asked twice, and a marked one is not asked."""
+    minute-deep cache), so no account is asked twice, and a marked one is not asked.
+    ``ran_on``: the provider the leaving session's spawn recorded, which says whose accounts
+    are its own over its slot (``claude_accounts.same_provider``)."""
     switch_at = claude_accounts_service.accounts_settings().switch_at
     try:
         marks = claude_accounts_service.limit_marks()
+        # The leaving session's provider's accounts (a Kimi-backed session's are Kimi-backed
+        # slots), of those an automatic pick may take: only these could take it on its agent.
+        own = claude_accounts_service.auto_pickable(
+            claude_accounts_service.same_provider(
+                [a for a in claude_accounts_service.list_accounts() if a.agent == agent],
+                () if leaving is None else (leaving,),
+                agent=agent,
+                ran_on=ran_on,
+            )
+        )
         unmarked = [
             account
-            for account in claude_accounts_service.list_accounts()
-            if account.agent == agent
-            and not account.disabled
+            for account in own
+            if not account.disabled
             and account.slot != leaving
             and claude_accounts_core.signed_in(account)
             and not any(
