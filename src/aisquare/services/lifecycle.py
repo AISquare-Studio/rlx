@@ -1688,6 +1688,8 @@ def upgrade(
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
     # installer, as everything this process reads of the service is.
     at_login = not service_ran and service_login.starts_at_login()
+    # Or with no item yet, nothing chosen on the default home, where it is on by default (SV2).
+    by_default = not service_ran and not at_login and service_login.on_by_default()
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
@@ -1740,7 +1742,7 @@ def upgrade(
         if version is not None and not lacks_the_service(version):
             _refresh_the_login_item(plan)
         service_said = _start_as_set(
-            service_host, plan, version, ran=service_ran, at_login=at_login
+            service_host, plan, version, ran=service_ran, at_login=at_login, by_default=by_default
         )
         said = tuple(note for note in (item_said, entry_said, service_said) if note)
         return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
@@ -1759,7 +1761,13 @@ def upgrade(
         _refresh_the_login_item(plan)
     moved = home is not None and home.moved
     service_said = _start_as_set(
-        service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
+        service_host,
+        plan,
+        version,
+        ran=service_ran,
+        at_login=at_login,
+        by_default=by_default,
+        moved=moved,
     )
     notes: list[str] = [note for note in (item_said, entry_said, service_said) if note]
     latest = plan.latest_version
@@ -1891,11 +1899,13 @@ def _start_as_set(
     *,
     ran: bool,
     at_login: bool,
+    by_default: bool = False,
     moved: bool = False,
 ) -> str | None:
     """The service after an upgrade that put a release in place (SV1): started again when it ran
     before (``ran``), and started now when it did not but starts at login (``at_login``, read
-    before the installer), as the next login would start it, so the tray shows now. One that
+    before the installer), as the next login would start it, so the tray shows now, or is on by
+    default with no item yet (``by_default``, SV2), as asq's start would start it. One that
     did not run is started only into a release told to have the service: where the release in
     place has none, or could not be told, nothing is said of it. ``None`` when nothing was to
     do; a service the person turned off stays off. A failed install never asks: it starts again
@@ -1909,13 +1919,18 @@ def _start_as_set(
         return None
     if ran:
         return _start_the_service_again(service_host, plan, version)
-    if not at_login or version is None or lacks_the_service(version):
+    if not (at_login or by_default) or version is None or lacks_the_service(version):
         return None
-    return _start_the_service_again(service_host, plan, version, ran=False)
+    return _start_the_service_again(service_host, plan, version, ran=False, by_default=by_default)
 
 
 def _start_the_service_again(
-    service_host: ModuleType, plan: UpgradePlan, version: str | None, *, ran: bool = True
+    service_host: ModuleType,
+    plan: UpgradePlan,
+    version: str | None,
+    *,
+    ran: bool = True,
+    by_default: bool = False,
 ) -> str:
     """Start the rlx service that :func:`_stop_the_service` stopped (``ran``), or one that did
     not run and starts at login (:func:`_start_as_set`), as a new process of the install now in
@@ -1938,10 +1953,9 @@ def _start_the_service_again(
         said: str = service_host.not_started(str(exc), again=ran)
         return said
     if not ran:
-        return (
-            f"the {service_host.SERVICE} runs now (pid {service.pid}), on {service.version}, "
-            "as it starts at login"
-        )
+        why = service_host.why_it_runs_now(by_default)
+        on = f"on {service.version}"
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), {on}, {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
 
 

@@ -4882,6 +4882,52 @@ def test_the_installer_sets_the_service_at_login_unless_no_service_says_not_to(
         assert ran.index("service install --if-undecided") > ran.index(init), ran
 
 
+@pytest.mark.parametrize(
+    ("said", "code"),
+    [
+        (
+            "the rlx service starts at login (~/Library/LaunchAgents/studio.aisquare.rlx.service"
+            ".plist)\nthe rlx service runs now (pid 5150), as it starts at login",
+            0,
+        ),
+        (
+            "the rlx service starts at login (~/Library/LaunchAgents/studio.aisquare.rlx.service"
+            ".plist)\nthe rlx service did not start: not started: rlx 0.10.2.1 (native on mini, "
+            "pid 4242) runs another release on this home",
+            0,
+        ),
+        ("config.toml cannot be written", 1),
+    ],
+    ids=["runs", "did-not-start", "failed"],
+)
+def test_the_installer_shows_what_the_service_step_says(
+    tmp_path: Path, said: str, code: int
+) -> None:
+    """SV2: the step exits 0 whether or not the service started, and its words went to
+    /dev/null, so an install never said that the service did not start. Each line is shown now,
+    with --verbose or without; a step that fails warns too."""
+    calls = tmp_path / "calls.log"
+    lines = tmp_path / "said.txt"
+    lines.write_text(said + "\n", encoding="utf-8")
+    body = (
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        '[ "$*" = "service install --help" ] && exit 0\n'
+        f'if [ "$*" = "service install --if-undecided" ]; then cat "{lines}"; exit {code}; fi\n'
+        "exit 0"
+    )
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=body)
+
+    result = sh(
+        "parse_args --yes --no-project --no-agent; DRY_RUN=0; init_home",
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for line in said.splitlines():
+        assert f"  {line}\n" in result.stdout, result.stdout
+    assert ("service install --if-undecided` failed" in result.stderr) is (code != 0), result.stderr
+
+
 _STARTS = "  start    the rlx service, now and at each login (unless turned off before)\n"
 _NAMED = (
     "  skip     the rlx service at login (a home RLX_HOME or AISQUARE_HOME names: "

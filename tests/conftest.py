@@ -1538,9 +1538,10 @@ class LoginOs:
 def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
     """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
     ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
-    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name (the suite
-    runs from a checkout, which a login item refuses), and macOS's way (launchd, uid 501) on
-    every OS, so a test reads the same everywhere; a test of Linux's sets
+    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name and to run
+    as (the suite runs from a checkout, which a login item refuses, and which asq's start and
+    the Doctor take for no install, ``service_login.not_an_install``), and macOS's way (launchd,
+    uid 501) on every OS, so a test reads the same everywhere; a test of Linux's sets
     ``service_login._platform``. Asked for by name, this is the recorder of the calls."""
     from aisquare.services import service_login
 
@@ -1550,6 +1551,7 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
     monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
     monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(service_login, "_platform", lambda: "darwin")
     monkeypatch.setattr(service_login, "_uid", lambda: 501)
     return login_os

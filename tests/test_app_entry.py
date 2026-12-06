@@ -996,6 +996,9 @@ def test_two_real_homes_rlx_taking_both_entries_reads_as_no_ones_removal(
     user.mkdir()
     named = tmp_path / "sandbox-home"
     monkeypatch.setenv("HOME", str(user))
+    # The scratch HOME as this account's own folder: a home under any other HOME is named
+    # (SV2, the manager's ruling on #876), and this one is the default home.
+    monkeypatch.setattr(service_login, "_account_home", lambda: user)
     for name in (core_paths.RLX_HOME_ENV, core_paths.HOME_ENV_VAR):
         monkeypatch.delenv(name, raising=False)
 
