@@ -1173,7 +1173,8 @@ def test_with_silence_off_the_critical_only_choice_changes_nothing(
     script: Script, rung: list[str]
 ) -> None:
     """Ticked with silence off, nothing changes: a wait rings once and draws every dot, as on
-    rc; the toggle's words say what a click would silence."""
+    rc, and Textual's own bell (a disabled key, an error) still sounds; the toggle's words say
+    what a click would silence."""
     _critical_only(silenced=False)
     alpha = list(script["prj_alpha"])
     script["prj_alpha"] = [alpha[0], alpha[1].model_copy(update={"state": "working"}), alpha[2]]
@@ -1185,6 +1186,9 @@ def test_with_silence_off_the_critical_only_choice_changes_nothing(
         script["prj_alpha"] = alpha
         await refreshed(app)
         seen["waiting"], seen["rung"] = _project_dots(app), list(rung)
+        await app.action_bell()  # Textual's own bell
+        await settle(app)
+        seen["rung later"] = list(rung)
         return seen
 
     seen = drive(go, headroom=session_use((1, 42.0)))
@@ -1196,6 +1200,7 @@ def test_with_silence_off_the_critical_only_choice_changes_nothing(
     }, seen["start"]
     assert all(seen["waiting"].values()), seen["waiting"]
     assert seen["rung"] == ["FleetApp"], "silence off: one bell per flip, as on rc"
+    assert seen["rung later"] == ["FleetApp", "FleetApp"], "Textual's own bell, as on rc"
     assert seen["toggle"] == (
         sidebar_mod.SILENCE_OFF_ICON,
         sidebar_mod.SILENCE_OFF_CRITICAL_TIP,
