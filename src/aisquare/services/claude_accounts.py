@@ -4312,7 +4312,10 @@ def fleet_headroom(
     *,
     now: datetime | None = None,
 ) -> HeadroomSummary:
-    """How much room the fleet has LEFT, from readings already taken. Pure: no disk, no network.
+    """How much room the fleet has LEFT, from readings already taken. No network; on disk, only
+    each slot's marker, which says whether a Kimi slot is in automatic selection
+    (:func:`counts_in_fleet`), through ``core.parsed_files``: a stat each time, read again only
+    when it changed.
 
     The formula, as the help screen quotes it:
 

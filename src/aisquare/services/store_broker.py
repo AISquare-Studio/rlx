@@ -558,11 +558,19 @@ def _resolve(
     Never by ``Path.resolve``, which looks at the whole way, outside the tree too: with ``l`` a
     link out of the tree, ``<tree>/l/../../<tree's name>/f.md`` followed ``l``, climbed back,
     and said by its answer whether what ``l`` names outside is there (review r38 of #113,
-    finding 1, round 2). Here nothing outside the tree is looked at:
+    finding 1, round 2). Here nothing outside the tree is looked at but the way to it:
 
-    - the way to a root is taken by the root's own spelling (the roots are resolved): a name
-      that leads anywhere else is refused before it is looked at, and so is a ``..`` that
-      leads out; the root is entered by :func:`_open_root`;
+    - the way to a root is taken by the root's own spelling (the roots are resolved, so no name
+      of it is a link). A name off it is looked at (``lstat``, ``readlink``) only to find the
+      way into the tree as the kernel would: a link is followed, a directory walked into, and
+      anything else refused. So a path spelled through a link is judged by where it really
+      is: the legacy ``~/.aisquare`` the home move leaves pointing at ``~/.rlx``,
+      ``AISQUARE_HOME`` as given, a directory a shell's logical ``pwd`` reached by a link,
+      ``/tmp`` and ``/var`` on macOS (review K1R of #824, MAJOR 2). Off the way a ``..`` is
+      refused, as it would tell by its answer whether the directory it climbs out of is there;
+      a name that is not there, a file and a link that loops are refused in the same words, so
+      a path is taken only when it leads into the tree, and a refusal tells nothing of what
+      lies outside. The root is entered by :func:`_open_root`;
     - in the tree each name is looked at relative to the directory above it (``lstat``,
       ``readlink`` on a descriptor), so a way swapped for a link meanwhile is not followed; a
       link is read and its target walked as the rest of the path is, so one whose target
@@ -575,6 +583,10 @@ def _resolve(
     outside = f"{shown} is outside this agent's tree: {reader} reads only there"
     if sys.platform == "win32":
         return outside
+
+    def on_the_way(at: Path) -> bool:
+        return any(root == at or root.is_relative_to(at) for root in roots)
+
     position = Path(named.anchor)
     pending = list(named.parts[1:])
     held: list[int] = []  # the directories open from position's root down to position
@@ -586,6 +598,8 @@ def _resolve(
             if name in ("", os.curdir):
                 continue
             if name == os.pardir:
+                if not held and not on_the_way(position):  # it would tell what lies there
+                    return outside
                 position = position.parent
                 if missing:
                     missing -= 1
@@ -596,11 +610,24 @@ def _resolve(
             if missing:
                 position, missing = ahead, missing + 1
                 continue
-            if not held:  # on the way to a root: by its spelling, nothing looked at
-                if not any(root == ahead or root.is_relative_to(ahead) for root in roots):
-                    return outside
+            if not held:  # on the way to a root: by its spelling, else as the kernel walks
                 if ahead in roots:
                     held.append(_open_root(ahead, identities))
+                elif not on_the_way(ahead):
+                    status = os.lstat(ahead)  # position holds no link: each was looked at
+                    if stat.S_ISLNK(status.st_mode):
+                        links += 1
+                        if links > _MAX_LINKS:  # a loop outside the tree: as any other name
+                            return outside
+                        target = Path(os.readlink(ahead))
+                        if target.is_absolute():
+                            position = Path(target.anchor)
+                            pending[:0] = list(target.parts[1:])
+                        else:
+                            pending[:0] = list(target.parts)
+                        continue
+                    if not stat.S_ISDIR(status.st_mode):
+                        return outside
                 position = ahead
                 continue
             try:
@@ -679,9 +706,9 @@ def outside_tree(path: Path, environ: Mapping[str, str] | None = None) -> str | 
 
 
 def resolved_in_tree(path: Path, environ: Mapping[str, str] | None = None) -> Path | None:
-    """``path`` resolved in the launch's tree (:func:`_placed`: nothing outside it looked at),
-    or ``None`` when it is in none, for a command a broker runs; ``None`` for any other too,
-    which asks this of none."""
+    """``path`` resolved in the launch's tree (:func:`_placed`: nothing outside it looked at
+    but the way into it), or ``None`` when it is in none, for a command a broker
+    runs; ``None`` for any other too, which asks this of none."""
     source = os.environ if environ is None else environ
     roots = _tree_roots(source)
     if roots is None:
@@ -807,6 +834,17 @@ def read_in_tree(
     return body
 
 
+RESTART_IN_ITS_PROJECT = (
+    "restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's "
+    "Restart, managers first)"
+)
+"""What :func:`read_named` asks of an agent whose launch named no tree: an rlx before 0.10.3
+started it, and a restart names one. In the words of the in-app note after an update into
+0.10.3 (``cli.ui.app.RESTART_AFTER_UPDATE``, UP1 #83, PR #868): *Restart all…* brings the
+managers back last by itself, so "managers first" is for restarts one by one, as a manager
+passes its contracts by path (K2b's addendum 2; the manager's note, board seq 8728)."""
+
+
 def _unresolved(path: Path, reader: str = BROKER_READER) -> str:
     """Why a path placed in the tree is not read after all: it no longer resolves."""
     return (
@@ -890,7 +928,7 @@ def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None)
         raise OutOfScope(
             f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
             "in (an earlier rlx started it, its environment lost its tree, or it runs in "
-            "the home): relaunch it in its project",
+            f"the home): {RESTART_IN_ITS_PROJECT}",
             kind="path",
         )
     scope = {CALLER_ENV: "1", ROOTS_ENV: os.pathsep.join(str(root) for root in roots)}
@@ -1404,7 +1442,8 @@ class Scope:
 
     def place(self, cwd: Path) -> Path | str:
         """``cwd`` resolved in the launch's tree (:func:`_placed`: nothing outside it looked
-        at, so a refusal says the same whatever lies there), or why it is in none."""
+        at but the way into it, so a refusal says the same whatever lies there), or
+        why it is in none."""
         placed = _placed(cwd, self.roots, self.identity_map())
         return placed if isinstance(placed, str) else placed[1]
 

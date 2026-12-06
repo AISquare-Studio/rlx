@@ -30,6 +30,11 @@ and request, as on every other surface (#118, the #106 tester's S1). A word chan
 them fails (:data:`WORD_CHANGES`), and so does each layout change left in place.
 :func:`test_what_106_redrew_shows_rcs_figures` holds their figures to rc's too, row by row.
 
+One word was added to them since, on purpose: a disabled account's row says ``disabled`` under
+its name (K2b's addendum 3, #80; K1T, board seq 8711), where rc said so with a visible *Enable*
+the page's narrow layout folds away. #106's recording has it on that row, and the comparison
+with rc takes it out of a disabled account's row alone (:func:`_without_the_disabled_word`).
+
 Part two shares numbers between the agents: one test per path, each failing on rc c21edfec.
 """
 
@@ -393,6 +398,29 @@ def _resets_after_the_bars(row: str) -> str:
     return "  ".join([*kept[:after], *resets, *kept[after:]])
 
 
+DISABLED_WORD = "disabled"
+"""What a disabled account's row says under its name, read after the name as its own cell
+(``tests.test_ui_accounts.line``): K2b's addendum 3, not rc's."""
+
+
+def _disabled_slots(rc: dict[str, Any]) -> set[str]:
+    """The page rows (by slot) of the accounts rc's own ``--json accounts usage --summary``
+    says are disabled."""
+    told = json.loads("\n".join(rc["--json accounts usage --summary"]["answer"]["out"]))
+    return {
+        str(shown["account"]["slot"]) for shown in told["accounts"] if shown["account"]["disabled"]
+    }
+
+
+def _without_the_disabled_word(row: str) -> str:
+    """A disabled account's page row as rc showed it: :data:`DISABLED_WORD` out where it is the
+    cell right after the name. Anywhere else it stays, and reads as a difference."""
+    cells = row.split("  ")
+    if cells[2:3] == [DISABLED_WORD]:
+        del cells[2]
+    return "  ".join(cells)
+
+
 def _as_fleet(line: str, opening: str) -> str:
     """``line`` opening with rc's ``Fleet`` where it opens with ``opening``; else as it is."""
     said = f"{opening}: "
@@ -427,8 +455,17 @@ def laid_out_as_rc(
     - the page's rows: each reset under its bar goes back to rc's columns after the bars;
     - the opening words of the page's fleet line and ``accounts usage``'s go back to ``Fleet``
       where they are rc's count (:func:`rcs_opening`);
-    - ``accounts usage``'s plan column comes out (:func:`_without_the_plan_column`)."""
+    - ``accounts usage``'s plan column comes out (:func:`_without_the_plan_column`).
+
+    And, whatever ``undone`` says, the word K2b's addendum 3 put under a disabled account's name
+    comes out of that account's row alone, as rc's JSON names it
+    (:func:`_without_the_disabled_word`): a word added since #106, not one of its layout changes."""
     laid: dict[str, Any] = json.loads(json.dumps(redrawn))
+    disabled = _disabled_slots(rc)
+    laid["ui rows"]["answer"] = {
+        key: _without_the_disabled_word(text) if key in disabled else text
+        for key, text in laid["ui rows"]["answer"].items()
+    }
     resets, opening, plan = LAYOUT_CHANGES
     undo = set(undone)
     if resets in undo:
@@ -559,6 +596,27 @@ def test_a_word_changed_on_a_redrawn_surface_is_not_rcs(change: WordChange) -> N
     rc, redrawn = _recorded()[change.scenario], _recorded(SHOWN_106)[change.scenario]
     assert rcs_words_missed(rc, redrawn) == [], "unchanged, it is rc's"
     assert rcs_words_missed(rc, change.made(redrawn)) == [change.surface], change.says
+
+
+def test_the_disabled_word_comes_out_of_a_disabled_accounts_row_alone() -> None:
+    """The control for K2b's addendum 3: #106's recording says :data:`DISABLED_WORD` on the
+    disabled account's row alone, which is rc's row once it is out; left on it, or put on an
+    enabled account's row, it is no rc's."""
+    name = "a disabled account"
+    rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
+    rows: dict[str, str] = redrawn["ui rows"]["answer"]
+    rc_rows: dict[str, str] = rc["ui rows"]["answer"]
+    said = sorted(key for key, text in rows.items() if DISABLED_WORD in text.split("  "))
+    assert said == sorted(_disabled_slots(rc)) == ["2"], rows
+    assert rcs_words_missed(rc, redrawn) == []
+    for key in said:
+        assert _resets_after_the_bars(rows[key]) != rc_rows[key]  # left on it
+        assert _resets_after_the_bars(_without_the_disabled_word(rows[key])) == rc_rows[key]
+    enabled = next(key for key in sorted(rows) if key not in said)
+    cells = rows[enabled].split("  ")
+    added = "  ".join([*cells[:2], DISABLED_WORD, *cells[2:]])
+    shown = {**redrawn, "ui rows": {**redrawn["ui rows"], "answer": {**rows, enabled: added}}}
+    assert rcs_words_missed(rc, shown) == ["ui rows"]
 
 
 #: The surfaces each layout change, left in place, leaves unlike rc's on every machine.

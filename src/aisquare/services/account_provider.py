@@ -30,6 +30,7 @@ No value of a key, a token or a header is ever read into a message here: names a
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -215,7 +216,8 @@ def on_provider(
     - on another provider's slot, rlx's board commands allowed in its own settings.json
       (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
       resume or switch onto a slot made before the add wrote them otherwise waited for a person
-      at its first ``aisquare board`` (board #31421).
+      at its first ``aisquare board`` (board #31421); and its key helper reading the key where
+      its key file is now, which a home moved or copied since the add left naming the old place.
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
@@ -244,9 +246,11 @@ def allow_board(routed: Routed) -> list[str]:
     when it is so. A line when it changed, naming the rules taken out, and one when it could
     not, which never stops the launch: its agent then asks before each. And a line naming what
     its own deny refuses of them (:func:`denied_board`): a deny is the owner's, never dropped,
-    and Claude Code refuses what it covers whatever the allow says."""
+    and Claude Code refuses what it covers whatever the allow says. First, that its key helper
+    reads the key where it is now (:func:`keep_key_helper`), and a line when it did not."""
     from aisquare.core import claude_sharing
 
+    notes = keep_key_helper(routed)
     rules = claude_provider.board_rules()
     retired = claude_provider.retired_board_rules()
     taken_out = claude_sharing.allowing(routed.account, retired)
@@ -254,10 +258,10 @@ def allow_board(routed: Routed) -> list[str]:
         changed = claude_sharing.allow_rules(routed.account, rules, retired=retired)
     except (claude_sharing.SharingError, OSError) as exc:
         return [
+            *notes,
             f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
-            "its agent asks before each"
+            "its agent asks before each",
         ]
-    notes = []
     if changed:
         commands = claude_provider.board_commands_said()
         notes.append(
@@ -277,6 +281,40 @@ def allow_board(routed: Routed) -> list[str]:
             f"that covers of rlx's board commands ({stopped})"
         )
     return notes
+
+
+def keep_key_helper(routed: Routed) -> list[str]:
+    """Make sure the slot a launch runs on reads its key where its key file is now: its
+    settings.json's ``apiKeyHelper`` names the file by an absolute path, written at the add and
+    at a re-key only, so a home moved or copied since left it naming the old place
+    (``claude_provider.stale_key_helper``; K1R of #824, MINOR 8). Rewritten here, the rest of
+    the file kept; nothing written, and nothing said, when it is right. A line when it changed,
+    and one when it could not, which never stops the launch: its agent then finds no key at the
+    old place, as before. A slot with no settings.json of its own, or one that is a link, is
+    left alone (``claude_sharing.allow_rules`` says so of the link)."""
+    from aisquare.core import atomic, claude_sharing
+
+    target = claude_sharing.settings_path(routed.account)
+    key_path = routed.provider.key_path
+    try:
+        if target.is_symlink() or not target.is_file():
+            return []
+        own = claude_sharing.read_settings(target, "its own settings.json")
+        helper = claude_provider.stale_key_helper(own.get(claude_provider.KEY_HELPER), key_path)
+        if helper is None:
+            return []
+        atomic.write_replacing(
+            target, json.dumps({**own, claude_provider.KEY_HELPER: helper}, indent=2) + "\n"
+        )
+    except (claude_sharing.SharingError, OSError) as exc:
+        return [
+            f"{routed.name}'s settings.json still reads its key from where it was ({exc}): "
+            f"its key file is {key_path} now"
+        ]
+    return [
+        f"{routed.name}'s key is read from {key_path} now: its home moved or was copied since "
+        "its key was written"
+    ]
 
 
 def denied_board(account: ClaudeAccount) -> list[str]:

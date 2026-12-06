@@ -2594,6 +2594,42 @@ def _arranged(
     return status.model_copy(update={"account": account, "label": core.label(account)})
 
 
+@pytest.mark.parametrize("size", [(80, 24), (120, 40), (200, 50)], ids=lambda s: f"{s[0]}x{s[1]}")
+def test_a_disabled_accounts_row_says_disabled_at_every_width(
+    no_network: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """K1T of #824 (seq 8711), K2b's addendum 3: at rc a disabled row's visible *Enable* said so;
+    at #824's head, wherever the table is narrow (80x24, 120x40), its *Enable* is in its ⋯ and
+    only its dimmed name was left, colour alone. Now the name cell says "disabled" under the
+    name, dim, at every width; an enabled row says nothing of it, and the name's hover reads
+    the name alone, never the word."""
+    frame = _overview(
+        _status(1, "me@example.com"), _arranged(_status(2, "two@example.com"), disabled=True)
+    )
+
+    async def run() -> tuple[list[str], list[str], str, bool]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=lambda: frame)
+        async with app.run_test(size=size) as pilot:
+            await settle(app)
+            view = await open_accounts(pilot)
+            await settle_until(app, lambda: painted(view, 1, 2))
+
+            def lines(slot: int) -> list[str]:
+                name = row(view, slot).cell("name")
+                return [name.render_line(n).text.strip() for n in range(name.size.height)]
+
+            hover = str(row(view, 2).cell("name").tooltip or "")
+            table = view.query_one("#accounts-table", accounts_view.AccountsTable)
+            return lines(2), lines(1), hover, table.narrow
+
+    off, on, hover, narrow = asyncio.run(run())
+
+    assert narrow or size[0] > 120, (size, "#824's layout is narrow at 120 columns and less")
+    assert off[0].startswith("two@example.com") and "disabled" in off[1:], off
+    assert not any("disabled" in line for line in on), on
+    assert hover.startswith("two@example.com (disabled: never picked automatically)"), hover
+
+
 def test_the_row_starts_with_its_arrows_ends_with_its_plan_and_has_no_default_or_status() -> None:
     """Rank 1 is the default (#8 on the board): no ★ column, no *Default* button and no status
     column. *↑*/*↓* are the first columns of the header and of every row, before ``#``; the

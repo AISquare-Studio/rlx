@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from rich.cells import cell_len
 
-from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
+from aisquare.models import FleetAgent, FleetAgentStatus, LaunchSpec, ProjectInfo, TeamSession
 from aisquare.services import needs
 
 PROJECT = ProjectInfo(id="prj_needs", root=Path("/tmp/needs-project"))
@@ -216,6 +216,35 @@ def test_a_failed_turn_s_row_says_what_happened_and_the_one_thing_to_do(
     a login that expired is signed in again, credit run out is mended on another account, and
     anything else is tried again."""
     assert needs.failed_turn_said("coder-1", failure) == said.format("coder-1")
+
+
+def test_a_kimi_agents_refused_key_says_so_and_never_to_sign_in(now: datetime) -> None:
+    """RR1 of 0.10.3, MINOR 8 (K2b's addendum): an agent on a Kimi Code key whose turn failed on
+    its login read "login expired: open it to sign in", and a sign-in in its pane would put an
+    Anthropic login into the Kimi slot. Keyed on the provider its launch spec recorded, its row
+    says the key was refused and where a new one goes, in words and within the lane's 48 cells.
+    A Claude Code agent's failed login, a spec recorded before the provider and a Kimi agent's
+    other failures keep today's words."""
+    refused = "authentication_failed: Invalid Authentication"
+    kimi = _row(now, LABEL_10, "waiting", stored="waiting", turn_failed=refused)
+    kimi.agent.launch_spec = LaunchSpec(binary="claude", provider="kimi")
+    anthropic = _row(now, LABEL_10, "waiting", stored="waiting", turn_failed=refused)
+    anthropic.agent.launch_spec = LaunchSpec(binary="claude", provider="anthropic")
+    unrecorded = _row(now, LABEL_10, "waiting", stored="waiting", turn_failed=refused)
+
+    said = needs.agent_said(kimi, needs.FAILED, now=now)
+
+    assert said == f"{LABEL_10}'s Kimi key was refused: open Accounts"
+    assert "sign in" not in said and "login" not in said
+    assert cell_len(said) <= 48, cell_len(said)
+    for command in ("`", "/", "--", "rlx ", "aisquare ", "claude "):
+        assert command not in said, (command, said)
+    login = f"{LABEL_10}'s login expired: open it to sign in"
+    assert needs.agent_said(anthropic, needs.FAILED, now=now) == login
+    assert needs.agent_said(unrecorded, needs.FAILED, now=now) == login
+    assert needs.failed_turn_said(LABEL_10, OVERLOADED, provider="kimi") == (
+        f"{LABEL_10}'s turn failed: open it to retry"
+    )
 
 
 def test_the_rows_words_are_plain_name_no_command_and_fit_the_lane() -> None:

@@ -442,7 +442,9 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
         if row.ok:
             rows.append(_ok(row.name, row.detail))
         else:
-            rows.append(_fail(row.name, row.detail, row.fix or "see the detail"))
+            # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
+            ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
+            rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
     return rows
 
 
