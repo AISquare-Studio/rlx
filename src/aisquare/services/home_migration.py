@@ -2284,8 +2284,9 @@ def _start_the_service_after_the_move(*, ran: bool) -> str | None:
     """The service once the home is moved, and in a finished move's resume (SV1): started again
     when it ran before the move (``ran``: this run stopped it, or the move's record says it
     ran), and started now when it did not but starts at login, as the next login would start
-    it, so the tray shows now and not only from that login. ``None`` when neither: a service
-    the person turned off stays off. A move refused or rolled back starts only what it stopped.
+    it, so the tray shows now and not only from that login, or is on by default with no item
+    yet (``service_login.on_by_default``, SV2). ``None`` when none: a service the person turned
+    off stays off. A move refused or rolled back starts only what it stopped.
 
     One that did not run starts from its login item as this install writes it for the home
     where it now is (``service_login.refresh_the_item``, as ``rlx service start`` refreshes it
@@ -2297,15 +2298,17 @@ def _start_the_service_after_the_move(*, ran: bool) -> str | None:
     from aisquare.services import service_host, service_login
 
     try:
-        if not service_login.starts_at_login():
+        at_login = service_login.starts_at_login()
+        # Or with no item yet, nothing chosen on the default home: on by default (SV2).
+        if not at_login and not service_login.on_by_default():
             return None
         service_login.refresh_the_item()
     except Exception as exc:  # never a fleet left paused for it
         return f"the {service_host.SERVICE} was not started ({_why_stopped(exc)})"
-    return _start_the_service_again(ran=False)
+    return _start_the_service_again(ran=False, by_default=not at_login)
 
 
-def _start_the_service_again(*, ran: bool = True) -> str:
+def _start_the_service_again(*, ran: bool = True, by_default: bool = False) -> str:
     """Start the rlx service :func:`_stop_the_service` stopped (``ran``), or one that did not
     run and starts at login (:func:`_start_the_service_after_the_move`), by this install: what
     the move says of it. It never raises: each caller resumes the fleet after it, and a service
@@ -2322,7 +2325,8 @@ def _start_the_service_again(*, ran: bool = True) -> str:
         again = " again" if ran else ""
         return f"the {service_host.SERVICE} did not start{again} ({_why_stopped(exc)})"
     if not ran:
-        return f"the {service_host.SERVICE} runs now (pid {service.pid}), as it starts at login"
+        why = service_host.why_it_runs_now(by_default)
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid})"
 
 
