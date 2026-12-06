@@ -685,7 +685,7 @@ STOPPED_BY_YOU = "stopped by you"
 def mark_stopped_by_you() -> None:
     """A stop the person asked for (``rlx service stop``, and so the tray's *Quit rlx now*),
     recorded as it is asked (SV2): it holds until they start it again (``rlx service start``,
-    the Doctor's or App settings' start), an install or an update starts it
+    the Doctor's or App settings' start), an install, an update or the home's move starts it
     (:func:`start_service` clears it), or the next login does (:func:`run_service` clears it as
     any service starts). asq's start honours it (:func:`start_when_meant`), and the Doctor reads
     it as an ok row with the start button, never a warning: nothing failed."""
@@ -970,10 +970,13 @@ def start_service(
 
     Every caller is a start someone asked for (``rlx service start``, the Doctor's and App
     settings' start, an install's, an update's, the home's move): a stop the person asked for
-    ends here (:func:`mark_stopped_by_you`). asq's start never comes here while one holds."""
+    ends here (:func:`mark_stopped_by_you`), and so does what asq's last start met
+    (:func:`last_start_why`). asq's start never comes here while a stop holds."""
     if sys.platform == "win32":
         raise ServiceError(NOT_HERE)
+    global _last_start
     _clear_stopped_by_you()
+    _last_start = None  # asq's last start's why is past once another start is asked for
     already = running_service()
     if already is not None:
         return already
@@ -1003,10 +1006,19 @@ def start_service(
         if found is not None:
             return found
         if child.poll() is not None:
-            raise ServiceError(f"{NOT_STARTED}: {_log_tail(log, since=said_from)}")
+            raise ServiceError(f"{NOT_STARTED}: {_its_reason(_log_tail(log, since=said_from))}")
         time.sleep(0.1)
-    said = _log_tail(log, since=said_from)
+    said = _its_reason(_log_tail(log, since=said_from))
     raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s (pid {child.pid}): {said}")
+
+
+def _its_reason(tail: str) -> str:
+    """A failed child's log end with its own failure line (``rlx service run``'s ``✗ not
+    started: <why>``) said as the why alone: the start's words say it did not start already
+    ("did not start: ✗ not started: …", the tester's NIT 1, seq 8825)."""
+    return " / ".join(
+        line.removeprefix("✗ ").removeprefix("not started: ") for line in tail.split(" / ")
+    )
 
 
 def not_started(why: str, *, again: bool = False) -> str:
@@ -1155,8 +1167,10 @@ def _start_when_meant() -> AtStart:
                 found = service_login.wait_for(running_service, START_WAIT_SECONDS)
                 if found is not None:
                     return AtStart(started=True)
-            why = FROM_AN_SSH_LOGIN if not_an_install is None else _not_an_install(not_an_install)
-            return AtStart(why_not=not_started(why))
+            if not_an_install is None:
+                return AtStart(why_not=not_started(FROM_AN_SSH_LOGIN))
+            item = service_login.starts_at_login()
+            return AtStart(why_not=not_started(_not_an_install(not_an_install, item=item)))
         if service_login.on_by_default():
             service_login.register_by_default()  # its item, then launchd starts it
         start_service()
@@ -1168,13 +1182,14 @@ def _start_when_meant() -> AtStart:
     return AtStart(started=True)
 
 
-def _not_an_install(how: str) -> str:
+def _not_an_install(how: str, *, item: bool) -> str:
     """Why asq's start left the service to the OS, which did not start it: this rlx is ``how``
-    (a checkout, a development venv, uvx's cache), whose code never becomes the home's service."""
-    return (
-        f"this rlx is {how}, which starts the home's service only through its login item, and "
-        "the OS did not start it from there; an installed rlx starts it"
-    )
+    (a checkout, a development venv, uvx's cache), whose code never becomes the home's service;
+    with its login item set up (``item``) the OS did not start it from there, else none is."""
+    lead = f"this rlx is {how}, which starts the home's service only through its login item"
+    if item:
+        return f"{lead}, and the OS did not start it from there; an installed rlx starts it"
+    return f"{lead}, and none is set up; an installed rlx sets one up and starts it"
 
 
 def after_an_install() -> str | None:

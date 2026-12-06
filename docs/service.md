@@ -116,8 +116,9 @@ The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 names the home when one does. A named home's item also keeps where that home's rlx runs: its
 tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
 `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
-checkout or a development virtual environment, `rlx service install` refuses: a login item
-should not run that code.
+checkout or a development virtual environment (an editable install, or a plain venv with rlx
+from a local wheel, a folder or git; a uv tool from those is an install), `rlx service install`
+refuses: a login item should not run that code.
 
 Those places are the home's, not the last shell's. `rlx service install` (and App settings' *Start
 rlx at login*) records the ones the shell it runs in sets. A later refresh (`rlx service start`,
@@ -134,19 +135,23 @@ login item launchd has not loaded yet is loaded, which starts it). Opening rlx d
 quietly, when the service is meant to run (it starts at login, or nothing was chosen on the default
 home) and none runs. On the default home with no item yet, rlx sets the item up first, as the
 installers do. An rlx run from a checkout, a development venv or uvx starts it only through the
-login item, never directly. `rlx service stop` (and the tray's *Quit rlx now*) stops it: a stop is
+login item, never directly, and its Doctor says, with no button, that the installed rlx runs the
+service. `rlx service stop` (and the tray's *Quit rlx now*) stops it: a stop is
 not a crash, so it stays stopped, also when rlx opens again, until you start it again (`rlx service
-start`, or the start in the Doctor or App settings), an install or update starts it, or your next
-login does. The Doctor says it was stopped by you. If a service already runs
+start`, or the start in the Doctor or App settings), an install, an update or the home's move
+starts it, or your next login does. The Doctor says it was stopped by you. If a service already runs
 when you log in, the one at login exits quietly, and is not started again either.
 
 ### Which homes
 
-One login item per home. Only the default home's is set up by itself. A home named by `RLX_HOME`
-or `AISQUARE_HOME` (a scratch home, a test's) gets one only from `rlx service install` run with
-that variable set: its item is `studio.aisquare.rlx.service.<8 hex>` (`rlx-<8 hex>.service` on
-Linux), so two homes never share one. A variable that names the default home's own path, as the
-captain's windows are given, still means the default home and its one item. `rlx init` sets nothing up under CI, and says so; the
+One login item per home. Only the default home's is set up by itself: `~/.rlx` in your account's
+own home folder, as the system's user database has it, not as `HOME` says. A home named by
+`RLX_HOME` or `AISQUARE_HOME` (a scratch home, a test's), and any home under a `HOME` that is not
+your account's (a sandbox's, a probe's), gets one only from `rlx service install` run there: its
+item is `studio.aisquare.rlx.service.<8 hex>` (`rlx-<8 hex>.service` on Linux), so two homes never
+share one, and it names its home, since launchd and systemd run it with your account's own `HOME`.
+Nothing opened there starts the service by itself. A variable that names the default home's own
+path, as the captain's windows are given, still means the default home and its one item. `rlx init` sets nothing up under CI, and says so; the
 installers still do, since installing is your act.
 
 ### Turning it off

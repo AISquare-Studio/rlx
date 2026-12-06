@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__, release_name
+from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -3378,7 +3378,9 @@ def _check_service() -> DoctorCheck | None:
     why (an rlx of another release that holds it back, else what asq's last start met), its fix
     the one button that starts it: rlx failed there, and the person acts (the owner's relax
     principle; no bell, no need). Stopped by the person (``rlx service stop``, the tray's Quit)
-    or turned off, it is an ok row whose button is quiet: nothing failed."""
+    or turned off, it is an ok row whose button is quiet: nothing failed. From a checkout, a
+    development venv or uvx (``service_login.not_an_install``), an ok row with no button: that
+    copy's code never runs as the home's service, which the installed rlx runs."""
     if sys.platform == "win32":
         return None
     from aisquare.services import service_host, service_login
@@ -3390,7 +3392,10 @@ def _check_service() -> DoctorCheck | None:
         found = service_host.service_status()
         at_login = service_login.at_login_state()
         stopped = found.instance is None and service_host.stopped_by_you()
-        meant = found.instance is None and not stopped and service_login.meant_to_run()
+        dev = service_login.not_an_install() if found.instance is None else None
+        meant = (
+            found.instance is None and not stopped and dev is None and service_login.meant_to_run()
+        )
         held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
@@ -3403,6 +3408,15 @@ def _check_service() -> DoctorCheck | None:
             name,
             f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
         )
+    if dev is not None:
+        # A checkout, a development venv, uvx's cache: its code is never the home's service, so
+        # no button starts it from here, and nothing failed (tester's MINOR 3, seq 8825; RELAX).
+        by_you = f": {service_host.STOPPED_BY_YOU}" if stopped else ""
+        return _ok(
+            name,
+            f"not running{by_you}, so the tray does not show; {login}; this {PRODUCT_NAME} is "
+            f"{dev}, which does not run the home's service: the installed {PRODUCT_NAME} does",
+        )
     if stopped:
         return _ok(
             name,
@@ -3412,7 +3426,8 @@ def _check_service() -> DoctorCheck | None:
         )
     if meant:
         # What holds it back now, else what asq's last start met (its log's end, the OS's word).
-        why = held.removeprefix("not started: ") if held else service_host.last_start_why()
+        last = service_host.last_start_why()
+        why = held.removeprefix("not started: ") if held else _last_start(last) if last else None
         said = f"; {why}" if why else ""
         return _warn(name, f"not running, so the tray does not show; {login}{said}", start)
     return _ok(
@@ -3421,6 +3436,23 @@ def _check_service() -> DoctorCheck | None:
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _last_start(why: str) -> str:
+    """asq's last start's why (``service_host.last_start_why``), said without the words that
+    begin it, ``the rlx service did not start``: asq alone keeps that why, and in asq they read
+    as a command to type (R13), as they do in one a lost race left (``the rlx service already
+    runs on this home``). Its log's end, the 10 s it waited, the OS's word stay."""
+    from aisquare.services import service_host
+
+    rest = why.removeprefix(service_host.NOT_STARTED).replace(
+        f"the {service_host.SERVICE}", "the service"
+    )
+    if rest.startswith(":"):
+        return f"its last start failed{rest}"
+    if rest.startswith(" "):  # " within 10 s (pid N): …"
+        return f"its last start did not come up{rest}"
+    return f"its last start failed: {rest}"
 
 
 def _check_watcher() -> DoctorCheck:

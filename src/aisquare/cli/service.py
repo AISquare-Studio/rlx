@@ -153,8 +153,8 @@ def service_stop() -> None:
     from aisquare.services import service_host
 
     # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
-    # start someone asks for, an install's or an update's, or the next login; asq's start honours
-    # it (SV2). One that cannot be written stops the service all the same.
+    # start someone asks for, an install's, an update's or the home's move's, or the next login;
+    # asq's start honours it (SV2). One that cannot be written stops the service all the same.
     with contextlib.suppress(OSError):
         service_host.mark_stopped_by_you()
     try:

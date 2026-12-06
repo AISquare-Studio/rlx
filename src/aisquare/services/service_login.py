@@ -185,19 +185,47 @@ def named_home() -> Path | None:
 
 
 def _named_home() -> Path | None:
-    """The home a variable names (``paths.named_home``); ``None`` for the default home, and
-    for a variable that names the default home's own path, as the captain's windows are given
-    (``services.fleet``): that IS the default home, with its one item (review of #33, m2)."""
+    """The home this process reads when it is not the default home; ``None`` for the default
+    home: ``~/.rlx`` (or ``~/.aisquare``) in this account's own home folder
+    (:func:`_account_home`), however it is reached. A variable that names the default home's own
+    path, as the captain's windows are given (``services.fleet``), IS the default home, with its
+    one item (review of #33, m2).
+
+    A home under a HOME that is not the account's (a sandbox's, a probe's or a harness's scratch
+    HOME) is named, as a home a variable names is: its own label and unit (:func:`home_tag`),
+    and no login item unless asked. Under the default label, its item was bootstrapped into the
+    person's own launchd domain, where the person's own service is loaded by that label, which
+    was then kicked (the manager's ruling on #876, from the tester's NIT 3, seq 8825)."""
     named = paths.named_home()
-    if named is None:
-        return None
+    account = _account_home()
+    if named is None and _same_path(Path.home(), account):
+        return None  # a person's own login: no variable, and HOME is the account's
     unnamed = {
         name: value
         for name, value in os.environ.items()
         if name not in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
     }
-    default, _ = paths.home_of(unnamed)
-    return None if _same_path(named, default) else named
+    here = named if named is not None else paths.home_of(unnamed)[0]
+    try:
+        default, _ = paths.home_of(unnamed, user_home=account)
+    except OSError:  # the account's own folder cannot be read here (a sandbox): not this home
+        return here
+    return None if _same_path(here, default) else here
+
+
+def _account_home() -> Path:
+    """This account's own home folder, as the OS's user database has it, never ``$HOME``, which
+    a sandbox, a probe or a harness points at a scratch folder (:func:`_named_home`).
+    ``Path.home()`` where the database has no entry for this user (a container's uid), and on
+    native Windows, where no login item is written."""
+    if sys.platform == "win32":
+        return Path.home()
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return Path.home()
 
 
 def _same_path(one: Path, other: Path) -> bool:
@@ -211,8 +239,12 @@ def _same_path(one: Path, other: Path) -> bool:
 
 
 def _named_by() -> str:
-    """The variable that names the home: ``RLX_HOME`` first, as ``paths.named_home`` reads."""
-    return paths.RLX_HOME_ENV if os.environ.get(paths.RLX_HOME_ENV) else paths.HOME_ENV_VAR
+    """What names the home: ``RLX_HOME`` first, as ``paths.named_home`` reads, else
+    ``AISQUARE_HOME``, else a HOME that is not this account's own folder (:func:`_named_home`)."""
+    for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR):
+        if os.environ.get(name):
+            return name
+    return "HOME, a folder other than this account's own"
 
 
 def home_tag() -> str | None:
@@ -298,7 +330,11 @@ def _not_an_install(route: Any) -> str | None:
     development venv, uvx's cache); ``None`` for an install."""
     from aisquare.services import install_route
 
-    if route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX):
+    dev = route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX)
+    # From a local wheel, a folder or git: a uv tool's (a receipt) is an install; a plain venv's
+    # (``uv pip install .``, often a checkout's own .venv) is a development venv (tester's
+    # MINOR 1, seq 8825).
+    if dev or (route.kind == install_route.LOCAL_SOURCE and route.receipt is None):
         described: str = route.describe()
         return described
     return None
@@ -435,10 +471,16 @@ def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
     those the item already holds (:func:`refresh_the_item`), stay where this shell sets none,
     and one it sets is taken (RB1b of 0.10.2, the tester's m1 on #89)."""
     argv, env = service_argv(), service_env()
-    if _named_home() is None:
+    named = _named_home()
+    if named is None:
         env = {name: value for name, value in env.items() if name == "PATH"}
-    elif kept:
-        env = _with_kept_places(env, kept)
+    else:
+        if kept:
+            env = _with_kept_places(env, kept)
+        if not any(env.get(name) for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)):
+            # Named by a HOME not the account's, which the OS does not give the item: it runs
+            # with the account's own, whose default home it would otherwise be.
+            env[paths.RLX_HOME_ENV] = str(named.absolute())
     if how == "launchd":
         return plist_bytes(argv, env, stderr=_stderr_path())
     return unit_text(argv, env).encode()

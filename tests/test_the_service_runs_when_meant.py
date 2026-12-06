@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import plistlib
 import sys
 import threading
 from contextlib import ExitStack
@@ -41,7 +43,7 @@ from aisquare.core import instance_scan, instances, paths
 from aisquare.core.config import load_config, save_config
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus
-from aisquare.services import diagnostics, service_host, service_login
+from aisquare.services import diagnostics, install_route, service_host, service_login
 from aisquare.services import updates as updates_service
 from tests.asq_elsewhere import asq_running
 from tests.conftest import LoginOs
@@ -291,7 +293,10 @@ def test_a_start_that_fails_is_said_for_the_doctor_and_never_raises(
     assert service_host.last_start_why() == why, "kept for the Doctor's row"
     row = _row(monkeypatch)
     assert row.status is CheckStatus.warn
-    assert row.detail == f"not running, so the tray does not show; it starts at login; {why}"
+    assert row.detail == (
+        "not running, so the tray does not show; it starts at login; "
+        "its last start failed: its log said why"
+    )
 
 
 @STARTS_A_SERVICE
@@ -311,6 +316,135 @@ def test_a_start_another_asq_won_reads_as_running_not_failed(
     monkeypatch.setattr(service_host, "start_service", refused)
 
     assert service_host.start_when_meant() == service_host.AtStart()
+
+
+class _Ended:
+    """A service child that has ended, as ``subprocess.Popen`` gives it."""
+
+    pid = 4343
+
+    def poll(self) -> int:
+        return 0
+
+    def wait(self) -> int:
+        return 0
+
+
+@STARTS_A_SERVICE
+def test_a_failed_childs_own_reason_is_said_once(
+    login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child (``rlx service run``) ends saying ``✗ not started: <why>``: the start's words say
+    why once, with no "did not start: ✗ not started:" (tester's NIT 1, seq 8825), which the
+    installer and every update's refresh show."""
+    why = "rlx 0.10.2 (pid 77) runs another release on this home"
+
+    def ended(command: Any, out: Any) -> _Ended:
+        out.write(f"✗ not started: {why}\n".encode())
+        out.flush()
+        return _Ended()
+
+    monkeypatch.setattr(service_host, "_spawn_service", ended)
+    monkeypatch.setattr(service_host, "running_service", lambda **_: None)
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(service_host.ServiceError) as failed:
+        service_host.start_service()
+
+    assert str(failed.value) == f"{service_host.NOT_STARTED}: {why}"
+
+
+def test_held_back_prunes_nothing_from_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``held_back`` reads only (tester's NIT 2, seq 8825): a dead rlx's record stays for the
+    registry's own readers to prune."""
+    monkeypatch.setattr(instances, "live_instances", _LIVE_INSTANCES)
+    with asq_running(hold_lock=False, version=OLDER) as dead:
+        record = instances.registry_dir() / f"{dead.id}.json"
+
+        assert service_host.held_back() is None, "a dead rlx holds nothing back"
+
+        assert record.exists(), "pruned"
+        assert _LIVE_INSTANCES() == [] and not record.exists(), "control: a record pruning takes"
+
+
+_CHECKOUT = "an editable install of /src/rlx (uv)"
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize(
+    ("why", "said"),
+    [
+        pytest.param(
+            f"{service_host.NOT_STARTED}: its log said why",
+            "its last start failed: its log said why",
+            id="its-log",
+        ),
+        pytest.param(
+            f"{service_host.NOT_STARTED} within 10 s (pid 4242): it wrote nothing",
+            "its last start did not come up within 10 s (pid 4242): it wrote nothing",
+            id="within-10-s",
+        ),
+        pytest.param(
+            service_host.not_started(service_host._not_an_install(_CHECKOUT, item=True)),
+            f"its last start failed: this rlx is {_CHECKOUT}, which starts the home's service "
+            "only through its login item, and the OS did not start it from there; an installed "
+            "rlx starts it",
+            id="not-an-install",
+        ),
+        pytest.param(
+            service_host.not_started(service_host._not_an_install(_CHECKOUT, item=False)),
+            f"its last start failed: this rlx is {_CHECKOUT}, which starts the home's service "
+            "only through its login item, and none is set up; an installed rlx sets one up and "
+            "starts it",
+            id="not-an-install-no-item",
+        ),
+        pytest.param(
+            service_host.not_started(service_host.FROM_AN_SSH_LOGIN),
+            f"its last start failed: {service_host.FROM_AN_SSH_LOGIN}",
+            id="ssh",
+        ),
+        pytest.param(
+            service_host.not_started(f"the {service_host.SERVICE} already runs on this home"),
+            "its last start failed: the service already runs on this home",
+            id="a-lost-race",
+        ),
+    ],
+)
+def test_the_doctor_in_asq_says_the_last_starts_why_naming_no_command(
+    why: str, said: str, login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R13 (review seq 8818): the start's own why begins ``the rlx service did not start``, which
+    in asq reads as a command to type; the row says what the start met without those words."""
+    from aisquare.cli.ui.views.doctor import names_a_command
+    from aisquare.core import program
+
+    _the_owners_item(login_os)
+    monkeypatch.setattr(service_host, "_last_start", service_host.AtStart(why_not=why))
+    monkeypatch.setattr(program, "_in_app", True)
+    assert program.in_app() and names_a_command(why), "control: in asq, and the why names one"
+
+    row = _row(monkeypatch)
+
+    assert row.status is CheckStatus.warn
+    assert row.detail == f"not running, so the tray does not show; it starts at login; {said}"
+    assert not names_a_command(row.detail), row.detail
+
+
+@STARTS_A_SERVICE
+def test_a_start_someone_asks_for_forgets_asqs_last_start(
+    login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start since asq's that failed (``rlx service start``, the Doctor's): its why is no longer
+    the service's, should it stop again before asq's next start (review seq 8818, NIT E)."""
+    _the_owners_item(login_os)
+    why = f"{service_host.NOT_STARTED}: its log said why"
+    monkeypatch.setattr(service_host, "_last_start", service_host.AtStart(why_not=why))
+    assert service_host.last_start_why() == why, "control"
+
+    started = CliRunner().invoke(cli_app, ["service", "start"])
+
+    assert started.exit_code == 0, started.output
+    assert running() is not None and service_host.last_start_why() is None
 
 
 # --- a stop the person asked for stays stopped (review of #876, MAJOR 1) --------------------------
@@ -411,7 +545,234 @@ def test_from_a_checkout_asqs_start_goes_only_through_the_os(
     else:
         assert outcome.started is False and outcome.why_not is not None
         assert f"this rlx is {how}" in outcome.why_not
+        assert "none is set up" in outcome.why_not, "not that the OS did not start one (NIT C)"
         assert running() is None
+
+
+_NOT_AN_INSTALL = service_login.not_an_install
+"""The real check, which :func:`default_home` stands in for."""
+
+
+_A_WHEEL = (
+    "installed from /src/rlx/dist/aisquare_cli-0.10.3-py3-none-any.whl (uv pip), not from PyPI"
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "receipt", "said"),
+    [
+        pytest.param(install_route.EDITABLE, None, _CHECKOUT, id="editable"),
+        pytest.param(install_route.VENV, None, "a development venv at /src/rlx/.venv", id="venv"),
+        pytest.param(install_route.UVX, None, "a uvx run from uv's cache", id="uvx"),
+        pytest.param(install_route.LOCAL_SOURCE, None, _A_WHEEL, id="a-wheel-in-a-plain-venv"),
+        pytest.param(install_route.LOCAL_SOURCE, "a receipt", None, id="a-uv-tool-from-a-folder"),
+        pytest.param(install_route.UV_TOOL, "a receipt", None, id="a-uv-tool"),
+        pytest.param(
+            None, None, "an rlx whose install could not be told (no route read)", id="untold"
+        ),
+    ],
+)
+def test_not_an_install_takes_one_that_cannot_be_told_as_no_install(
+    kind: str | None, receipt: str | None, said: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout, a development venv and uvx's cache are no install; nor is a plain venv with
+    rlx from a local wheel, a folder or git (``uv pip install .``, no uv receipt), where a uv
+    tool from the same is (tester's MINOR 1, seq 8825); nor, on the safe side, one whose
+    install cannot be told (review seq 8818, NIT B)."""
+
+    def detect() -> Any:
+        if kind is None:
+            raise OSError("no route read")
+        described = said or f"a {kind} install at /src/rlx"  # an install is described too
+        return SimpleNamespace(kind=kind, receipt=receipt, describe=lambda: described)
+
+    monkeypatch.setattr(install_route, "detect", detect)
+
+    assert _NOT_AN_INSTALL() == said
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("case", ["undecided-no-item", "the-owners-item", "stopped-by-you"])
+def test_from_a_checkout_the_doctors_row_is_ok_and_offers_no_start(
+    case: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout's, a development venv's or uvx's Doctor: its service row is not amber for good,
+    and has no button, whose start would run that copy's code as the home's service; it says
+    that the installed rlx runs it (tester's MINOR 3, seq 8825; RELAX)."""
+    from aisquare.cli.ui.views.doctor import names_a_command
+    from aisquare.core import program
+
+    if case == "stopped-by-you":
+        _stopped_by_you(running)
+    elif case == "the-owners-item":
+        _the_owners_item(login_os)
+    assert case == "stopped-by-you" or service_login.meant_to_run(), "control: meant to run"
+    monkeypatch.setattr(service_login, "not_an_install", lambda: _CHECKOUT)
+    monkeypatch.setattr(program, "_in_app", True)
+
+    row = _row(monkeypatch)
+
+    assert row.status is CheckStatus.ok
+    assert row.fix is None and row.offer is None, "no button runs the checkout's code"
+    assert row.detail.startswith(
+        "not running: stopped by you, " if case == "stopped-by-you" else "not running, so "
+    ), row.detail
+    assert row.detail.endswith(
+        f"; this rlx is {_CHECKOUT}, which does not run the home's service: the installed rlx does"
+    ), row.detail
+    assert not names_a_command(row.detail), row.detail
+
+
+# --- a scratch HOME never reaches the person's own service (the manager's ruling, seq 8825) -------
+
+_NAMED_HOME = service_login._named_home
+"""The real rule, which :func:`default_home` stands in for."""
+
+
+@pytest.fixture
+def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """This account's own home folder, as the user database has it, with its default home made;
+    HOME is set to it, and no variable names a home, as in a person's own login."""
+    folder = tmp_path / "account"
+    (folder / ".rlx").mkdir(parents=True)
+    monkeypatch.setattr(service_login, "_named_home", _NAMED_HOME)
+    monkeypatch.setattr(service_login, "_account_home", lambda: folder)
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.delenv(paths.HOME_ENV_VAR, raising=False)
+    monkeypatch.delenv(paths.RLX_HOME_ENV, raising=False)
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("home", "variable", "default"),
+    [
+        pytest.param("account", None, True, id="a-persons-own-login"),
+        pytest.param("account", "account/.rlx", True, id="a-variable-naming-it"),
+        pytest.param("scratch", "account/.rlx", True, id="a-scratch-home-naming-it"),
+        pytest.param("account", "account/elsewhere", False, id="a-named-home"),
+        pytest.param("scratch", None, False, id="a-scratch-home"),
+        pytest.param("scratch", "scratch/.rlx", False, id="a-scratch-homes-own-rlx"),
+    ],
+)
+def test_the_default_home_is_the_accounts_own_whatever_home_says(
+    home: str, variable: str | None, default: bool, account: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default home, with the default label and unit, is ~/.rlx in the account's own home
+    folder, however it is reached. Under a scratch HOME (a sandbox's, a probe's, a harness's)
+    the home is tagged, as a home a variable names is."""
+    root = account.parent
+    monkeypatch.setenv("HOME", str(root / home))
+    if variable is not None:
+        monkeypatch.setenv(paths.RLX_HOME_ENV, str(root / variable))
+
+    tag = service_login.home_tag()
+
+    if default:
+        assert tag is None
+        assert service_login.label() == service_login.LABEL == "studio.aisquare.rlx.service"
+        assert service_login.unit_name() == "rlx.service"
+    else:
+        assert tag is not None
+        assert service_login.label() == f"{service_login.LABEL}.{tag}"
+        assert service_login.unit_name() == f"rlx-{tag}.service"
+
+
+@STARTS_A_SERVICE
+def test_the_accounts_own_default_home_is_still_on_by_default_and_started(
+    account: Path, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other side of the rule (the manager, seq 8827): with the real rule, the default home
+    in the account's own folder (as the user database has it) is still on by default, and asq's
+    start sets its item up under the default label, and launchd starts it. No scratch harness
+    can show this live any more; the tester's runs with a stand-in launchctl did (seq 8825)."""
+    monkeypatch.setattr(service_host, "_spawn_service", _no_spawn)
+    assert paths.aisquare_home() == account / ".rlx", "control: the account's own default home"
+    assert service_login.home_tag() is None and service_login.label() == service_login.LABEL
+    assert service_login.on_by_default() and service_login.meant_to_run()
+
+    assert service_host.start_when_meant() == service_host.AtStart(started=True)
+    assert _plist().name == f"{service_login.LABEL}.plist" and _plist().exists()
+    default = (str(_plist()), f"gui/501/{service_login.LABEL}")  # bootstrap's, or kickstart's
+    assert any(call[:2] in STARTS and call[-1] in default for call in login_os.calls), (
+        login_os.calls
+    )
+    assert running() is not None
+
+
+def test_a_scratch_home_whose_account_folder_cannot_be_read_is_tagged(
+    account: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox that refuses a read of the account's own folder: the safe side, a named home."""
+    home_of = paths.home_of
+
+    def refused(environment: Any = None, *, user_home: Path | None = None) -> Any:
+        if user_home is not None:
+            raise PermissionError(f"the sandbox refused {user_home}")
+        return home_of(environment)
+
+    monkeypatch.setenv("HOME", str(account.parent / "scratch"))
+    monkeypatch.setattr(paths, "home_of", refused)
+
+    assert service_login.home_tag() is not None
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("named_by", ["nothing", "RLX_HOME"])
+def test_a_scratch_home_never_reaches_the_persons_own_service(
+    named_by: str, account: Path, login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's ruling: a sandbox, a probe or a harness that sets HOME to a scratch folder,
+    with no variable or with RLX_HOME=$HOME/.rlx, once wrote the DEFAULT label's item, which
+    asq's start bootstrapped into the person's own launchd domain, where it kicked the person's
+    own service. Its home is tagged now, is not meant to run, and asq's start asks the OS
+    nothing; the installers' step sets up no item there, saying why."""
+    scratch = account.parent / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("HOME", str(scratch))
+    if named_by == "RLX_HOME":
+        monkeypatch.setenv(paths.RLX_HOME_ENV, str(scratch / ".rlx"))
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+    assert paths.aisquare_home() == scratch / ".rlx", "control: the scratch home is this one's"
+
+    assert service_login.home_tag() is not None
+    assert service_login.label() != service_login.LABEL
+    assert not service_login.on_by_default() and not service_login.meant_to_run()
+    assert service_host.start_when_meant() == service_host.AtStart()
+    said = service_login.register_by_default(by_installer=True)
+
+    assert login_os.calls == [], "nothing asked of launchd"
+    assert not list(service_login.launch_agents_dir().glob("*.plist")), "no item set up"
+    assert "a named home gets a login item only when asked" in said, said
+    assert ("named by RLX_HOME" if named_by == "RLX_HOME" else "named by HOME, a folder") in said
+
+
+@STARTS_A_SERVICE
+def test_a_scratch_homes_item_set_up_when_asked_names_its_home(
+    account: Path, login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked for (``rlx service install``) under a scratch HOME, its item carries the home: the OS
+    runs an item with the account's own HOME, where the default home is the person's."""
+    scratch = account.parent / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("HOME", str(scratch))
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+
+    body = plistlib.loads(service_login.item_body("launchd"))
+
+    assert body["Label"] == service_login.label() != service_login.LABEL
+    assert body["EnvironmentVariables"][paths.RLX_HOME_ENV] == str(scratch / ".rlx")
+
+
+def test_the_accounts_own_home_is_read_from_the_user_database_not_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":  # an `if`, not a skipif: mypy's platform check reads only this
+        pytest.skip("native Windows has no user database (pwd)")
+    import pwd
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert service_login._account_home() == Path(pwd.getpwuid(os.getuid()).pw_dir) != tmp_path
 
 
 # --- every update: it runs on the new release, from either starting point ------------------------
@@ -498,6 +859,64 @@ def test_every_updates_refresh_ends_with_this_release_running_from_either_starti
         assert said == "the rlx service runs now (pid 5150), as it is on by default"
     assert started == ([] if home == "owners-item" else ["here"])
     assert not _plist().exists() or home == "owners-item", "an upgrade never makes the item"
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("route", ["the-installers-step", "an-updates-refresh"])
+@pytest.mark.parametrize("off", ["off-in-rlx", "off-in-login-items", "a-named-home"])
+def test_a_service_turned_off_stays_off_after_the_installers_step_and_every_refresh(
+    route: str, off: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not only asq's start: the installers' step and every update's refresh leave a service the
+    person turned off, or a named home's nobody asked for, as it is (tester's MINOR 2, seq 8825:
+    a mutant that dropped ``start_as_set``'s check passed the suite)."""
+    started: list[str] = []
+    monkeypatch.setattr(service_host, "start_service", lambda **_: started.append("here"))
+    paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+    if off == "off-in-rlx":
+        _choose(False)
+    elif off == "off-in-login-items":  # set up in rlx, then turned off in System Settings
+        _the_owners_item(login_os)
+        _choose(True)
+        login_os.reply(
+            "launchctl",
+            "print-disabled",
+            said=f'disabled services = {{\n\t"{service_login.LABEL}" => disabled\n}}',
+        )
+    else:
+        monkeypatch.setattr(service_login, "_named_home", lambda: Path("/elsewhere"))
+    assert not service_login.meant_to_run(), "control: turned off"
+    argv = {
+        "the-installers-step": ["service", "install", "--if-undecided"],
+        "an-updates-refresh": ["service", "refresh"],
+    }[route]
+
+    done = CliRunner().invoke(cli_app, argv)
+
+    assert done.exit_code == 0, done.output
+    assert started == [] and running() is None, done.output
+    assert not any(call[:2] in STARTS for call in login_os.calls), login_os.calls
+
+
+def test_a_login_state_that_cannot_be_read_is_no_start_after_an_install_or_an_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The safe side, where the OS's login state cannot be read: not on by default, not meant to
+    run, and no start after an install or an update (tester's MINOR 2, seq 8825)."""
+
+    def unreadable() -> Any:
+        raise OSError("launchctl answered nothing")
+
+    def start_service(**_: Any) -> Any:
+        raise AssertionError("started")
+
+    monkeypatch.setattr(service_login, "at_login_state", unreadable)
+    monkeypatch.setattr(service_host, "running_service", lambda **_: None)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    assert service_login.on_by_default() is False
+    assert service_login.meant_to_run() is False
+    assert service_host.start_as_set(ran=False) is None
 
 
 # --- asq: once per start, quietly ---------------------------------------------------------------
