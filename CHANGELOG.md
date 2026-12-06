@@ -38,6 +38,11 @@ restart each agent, managers first.
   free is said once on the board, and the Doctor's disk row warns about it. On native
   Windows, where tidy only reports, rlx reads and says the size and frees nothing;
   App settings and the Doctor say so. It asks no one there.
+- **rlx is in your installed apps, with its icon:** on Linux (KDE, GNOME) as a menu entry,
+  on macOS as rlx Terminal (`~/Applications/rlx Terminal.app`). Choosing it opens rlx in
+  your terminal, the same one the tray's *Open rlx* uses. The installer, `rlx init` and
+  every update add it for the default home, `rlx app-entry remove` takes it away for good,
+  and the Doctor says whether it is in place.
 - **Claude Code on your Kimi Code subscription.** `rlx accounts add --kimi` makes a Claude
   Code account whose model is Kimi's (K3.1 Pro, 256K, or 1M with `--model 'k3.1-pro[1m]'`),
   from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
@@ -86,10 +91,9 @@ restart each agent, managers first.
     moves one between Kimi accounts. A conversation never moves between Kimi and Anthropic,
     judged from the provider recorded when the agent started: such a switch is refused
     before anything stops, and a restart or fork across starts fresh with a hand-off prompt.
-    A Claude Code fork picks its account once, weighing the model family it runs: the check
-    judges the account the fork then runs on, and the fork's receipt says why an account was
-    passed over. `rlx accounts remove` refuses a Kimi account a fleet agent still runs on;
-    `--force` removes it anyway and names the agents.
+    A fork's provider check judges the account the fork then runs on. `rlx accounts remove`
+    refuses a Kimi account a fleet agent still runs on; `--force` removes it anyway and
+    names the agents.
   - Its `settings.json` is its own, since it carries the login. Its agents run with no one
     to approve a command, so the add writes allow rules for the board commands they need,
     each by name: `task add/list/show/claim/next/review/done/block/release/reopen`, `note`,
@@ -176,10 +180,18 @@ restart each agent, managers first.
   again (Linux package installs too), and drops sudo when it ends; rlx never sees or keeps
   the password. An install stopped part-way (Ctrl-C, a failure or a signal) no longer leaves
   its idle keep-alive `sleep` running.
-- **After an install or an upgrade, and after rlx's home moves, rlx's service runs again**
-  (and its menu bar icon shows within seconds) when it was running before or when it starts
-  at login, never when you turned it off. The Doctor's service row and App settings ▸ User
-  preferences ▸ Tray say when the service is stopped, with a button that starts it.
+- **rlx's service now runs whenever it is meant to** (it starts at login, or nothing was
+  chosen on the default home, where it is on by default), and its menu bar icon shows within
+  seconds. Opening rlx starts it quietly, a login item launchd had not loaded is loaded, and
+  every install and update leaves it running on the new release, as a move of rlx's home
+  does. A stop you ask for stays stopped until you start it again, an install, an update or
+  the home's move starts it, or your next login does, and an install never turns a service
+  turned off in macOS's Login Items back on. A home under a `HOME` that is not your
+  account's own (a sandbox's, a probe's) is no longer taken for the default home, so it
+  never touches your own service. The installer shows the service step's words. The Doctor's
+  service row and App settings ▸ User preferences ▸ Tray say when the service is stopped,
+  with a button that starts it; the Doctor also says why it is not running, and an rlx run
+  from a checkout or a development venv says there that the installed rlx runs the service.
 - **The phone shows a restart's or a switch's notes once, beside the agent it started,** and
   a refusal or note that reaches the phone says where to act in rlx on the machine (for
   example "in rlx's role settings on the machine") instead of a page path the phone does not
@@ -187,10 +199,6 @@ restart each agent, managers first.
 - **`rlx fleet gate` waits for the CPU as well as memory** (at spawn admission's thresholds,
   running anyway after its bound), starts at most one gated run every 5 s, and caps a gated
   pytest at 3 xdist workers (`[fleet] test_gate_workers`).
-
-<!-- RP1 slot, filled at INT-11: the Changelog lines of SV2 #84 and SV3 #85 (the service
-starts and the menu bar or tray icon shows, on macOS and on Linux) and AE1 #86 (rlx in the
-installed apps), under Added, Changed or Fixed as each says. -->
 
 ### Fixed
 
@@ -226,6 +234,11 @@ installed apps), under Added, Changed or Fixed as each says. -->
 - **An install upgraded from 0.10.1 now gets the menu bar or tray icon too** (macOS, and
   Linux outside WSL): with nothing newer to install, `rlx upgrade` and the app's ⬆ row
   reinstall the release you run with the `tray` extra, keeping every extra you had.
+- **The Linux tray icon shows on KDE Plasma (and GNOME with the AppIndicator extension) even
+  when the rlx service started before the desktop,** at login or at boot: the service reads
+  the desktop's display and session bus as they are now, waits out a panel that comes up
+  after it, and opens rlx in KDE's chosen terminal. The Doctor says whether the icon shows,
+  or why not.
 - **A Claude Code or Codex session with only uv no longer says "hook failed" in the minutes
   after a new rlx release, before PyPI serves it.** The plugin runs the newest rlx uv can
   get until then, then the new one.
