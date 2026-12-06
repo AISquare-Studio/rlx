@@ -28,6 +28,7 @@ from uuid import uuid4
 
 import pytest
 from rich.color import Color as RichColor
+from textual import events
 from textual.app import App, ComposeResult
 from textual.geometry import Region
 from textual.notifications import Notification
@@ -49,7 +50,7 @@ from aisquare.models import FleetAgentState, FleetAgentStatus, TeamEvent
 from aisquare.services import remote_push, star, updates
 from aisquare.services import settings as settings_service
 from tests.test_ui_shell import Script, no_real_tmux, script, seed, status  # noqa: F401
-from tests.ui_workers import settle_page
+from tests.ui_workers import settle_page, settle_workers
 
 T = TypeVar("T")
 START = datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
@@ -335,6 +336,54 @@ def test_a_click_on_the_words_presses_nothing() -> None:
         return [*got, *(["still shown"] if asks(app) else [])]
 
     assert drive(go) == ["still shown"]
+
+
+def _at(x: int, y: int) -> dict[str, Any]:
+    """A mouse event's fields at screen cell (x, y), button 1, as the driver gives them."""
+    return {
+        **{"x": x, "y": y, "delta_x": 0, "delta_y": 0, "button": 1},
+        **{"shift": False, "meta": False, "ctrl": False, "screen_x": x, "screen_y": y},
+    }
+
+
+@pytest.mark.parametrize("released", ["on-the-words", "moved-under-the-pointer", "on-the-button"])
+def test_a_press_on_the_button_presses_only_when_released_on_it(released: str) -> None:
+    """A press that goes down on the button and comes up on the words presses nothing; down
+    and up on it, it presses (tester-stability's NIT 1, mutant O4). The events come as the
+    driver sends them, and Textual makes the release a click on the toast. A release moved to
+    the words is a drag already; the case only the button's own look catches is the pointer
+    held still while a new toast moves the ask down under it, so the same cell is its words."""
+
+    async def go(app: Host, pilot: Pilot[None]) -> list[str]:
+        got: list[str] = []
+        toasts.show_ask(
+            app,
+            WORDS,
+            button=star.BUTTON,
+            pressed=lambda: got.append("pressed"),
+            closed=lambda: got.append("closed"),
+            timeout=30,
+        )
+        await pilot.pause(0.05)
+        (ask,) = asks(app)
+        content = ask.content_region
+        press = (content.x + 2, content.bottom - 1)
+        release = (content.x + 3, content.y) if released == "on-the-words" else press
+        app.post_message(events.MouseDown(app.screen, **_at(*press)))
+        if released == "moved-under-the-pointer":
+            await pilot.pause(0.05)
+            _toast_now(app, "another word")  # newest on top: the ask moves down under it
+            await pilot.pause(0.1)
+            assert ask.region.contains(*press), "the pointer is still on the ask"
+            assert ask.content_region.bottom - 1 != press[1], "but no longer on its button"
+        else:
+            app.post_message(events.MouseMove(app.screen, **_at(*release)))
+        app.post_message(events.MouseUp(app.screen, **_at(*release)))
+        await pilot.pause(0.2)
+        return [*got, *(["still shown"] if asks(app) else [])]
+
+    expected = ["pressed"] if released == "on-the-button" else ["still shown"]
+    assert drive(go) == expected
 
 
 def test_time_stops_under_the_pointer() -> None:
@@ -639,10 +688,14 @@ def test_each_app_rule_blocks_the_ask_and_asks_gh_nothing(seams: Seams, rule: st
 
 
 def test_a_switch_turned_off_in_another_asq_is_read_before_gh(seams: Seams) -> None:
-    """NIT 5 (a01): this app's copy of the settings says on, the file says off (turned off in
-    another asq): the look reads the file before ``gh`` and asks nothing."""
+    """NIT 5 (a01), and tester-stability's MINOR 1 (b): this app's copy of the settings says
+    on, ``config.toml`` says off (turned off in another asq, or by ``rlx config set``): the look
+    reads the file before ``gh`` and asks nothing."""
+    from aisquare.core.config import load_config
+
     _state()
     settings_service.set_display_choice("ask_for_star", False)
+    assert load_config().ui.ask_for_star is False, "config.toml says off"
 
     async def go(app: Host, pilot: Pilot[None]) -> tuple[int, bool]:
         asker = await ready(app, pilot, seams)
@@ -656,12 +709,13 @@ def test_a_switch_turned_off_in_another_asq_is_read_before_gh(seams: Seams) -> N
     assert seams.gh.calls == []
 
 
-@pytest.mark.parametrize("meanwhile", ["needs-you", "silenced", "setting-off", "asked"])
+@pytest.mark.parametrize("meanwhile", ["needs-you", "dialog", "silenced", "setting-off", "asked"])
 def test_a_rule_broken_while_gh_is_asked_holds_the_ask_back(
     seams: Seams, monkeypatch: pytest.MonkeyPatch, meanwhile: str
 ) -> None:
-    """NIT 5 (a06): the rules are read again after the look at ``gh``; what changed while it was
-    asked (a need, silence, the switch, an ask shown) holds this ask back."""
+    """NIT 5 (a06), and tester-stability's MINOR 1 (a): the rules are read again after the look
+    at ``gh``; what changed while it was held (a need, a dialog pushed, silence, the switch, an
+    ask shown) holds this ask back."""
     _state()
     host: list[tuple[Host, StarAsk]] = []
 
@@ -669,6 +723,8 @@ def test_a_rule_broken_while_gh_is_asked_holds_the_ask_back(
         app, asker = host[0]
         if meanwhile == "needs-you":
             app.snapshot = SimpleNamespace(agents={"prj_a": [_row("attention")]})
+        elif meanwhile == "dialog":
+            app.call_from_thread(app.push_screen, Dialog())  # held until it is up
         elif meanwhile == "silenced":
             app.silenced = True
         elif meanwhile == "setting-off":
@@ -783,7 +839,7 @@ def test_the_close_snoozes_eight_days_and_the_next_good_moment_after_them_asks(
         ask = asks(app)[0]
         await pilot.click(offset=(ask.region.right - 2, ask.region.y))
         await until(pilot, lambda: not asks(app))
-        await app.workers.wait_for_complete()  # the snooze, written off the UI thread
+        await settle_workers(app, group=star_ask.STAR_WORKER)  # the snooze, off the UI thread
 
     drive(go)
     closed_at = seams.clock.at
@@ -822,7 +878,7 @@ def test_an_ask_left_to_time_out_snoozes_eight_days(
         shown_at = seams.clock.at
         seams.clock.move(minutes=1)
         await until(pilot, lambda: not asks(app))
-        await app.workers.wait_for_complete()  # the snooze, written off the UI thread
+        await settle_workers(app, group=star_ask.STAR_WORKER)  # the snooze, off the UI thread
         return shown_at
 
     drive(go)
@@ -882,7 +938,7 @@ def test_star_json_is_read_and_written_off_the_ui_thread(
         asker.consider(star.CALM)
         await until(pilot, lambda: bool(asks(app)))
         asks(app)[0].close_now()
-        await app.workers.wait_for_complete()
+        await settle_workers(app, group=star_ask.STAR_WORKER)
 
     drive(go)
     assert on_ui == []
