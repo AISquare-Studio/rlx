@@ -69,6 +69,9 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    :data:`RUN_QUIET`. It goes whole, as pytest's own cleanup frees a run, the repositories its
    tests made included: a run's folder is pytest's throwaway, which pytest itself deletes once
    newer runs follow. ``rlx tidy`` by hand never frees one, nor does a pass under the limit.
+   They count toward the limit, but the project's manager is asked about agents' work only
+   where rlx's own folders alone are over it (:func:`_after`). Where tidy deletes nothing
+   (native Windows, :data:`DELETES`) they are neither counted nor freed (:func:`_roots`).
 
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, and those lock names in the system temp
@@ -508,7 +511,9 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
         checkouts=real(project.root for project in every),
-        runs=real(_pytest_roots()),
+        # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
+        # are not counted either, so no limit is read against a size rlx cannot free there.
+        runs=real(_pytest_roots()) if DELETES else frozenset(),
     )
 
 
@@ -1451,7 +1456,11 @@ def _pytest_roots() -> list[Path]:
     """``pytest-of-<this user>`` in each system temp directory (:func:`_system_temp_dirs`, as
     rule 4 finds them, whatever this process's ``TMPDIR`` says), named as pytest names it
     (``getpass.getuser()``): each that is a folder, no link, and this user's, as pytest checks
-    before it uses one. Another user's, or a folder by any other name, is never looked in."""
+    before it uses one. Another user's, or a folder by any other name, is never looked in.
+
+    A system temp that is memory (``tmpfs``, a common Linux ``/tmp``) holds its runs in RAM, and
+    they count against the disk limit all the same: telling it needs the mount table, which
+    the standard library does not read, and a run freed there frees memory instead."""
     try:
         user = getpass.getuser()
     except (ImportError, KeyError, OSError):
@@ -1518,7 +1527,10 @@ def _run_ended(run: Path, at: datetime) -> bool:
     A lock that cannot be read, names no pid, or is no file keeps the run; so does a pid that
     another process has taken since (pytest itself frees such a run, its lock three days old).
     pytest's ``tmp_path_retention_policy = "none"`` makes no lock: such a run, while it runs,
-    is kept by the quiet time alone, as pytest's own cleanup keeps it by nothing."""
+    is kept by the quiet time alone, as pytest's own cleanup keeps it by nothing. So is a run
+    of a container that shares this ``/tmp`` and this uid in its own pid namespace: its lock's
+    pid means nothing here, so it reads as ended (or, by chance, alive), and such a run quiet
+    for ten minutes at its top two levels while a test still runs could go over the limit."""
     try:
         info = os.lstat(run)
     except OSError:
@@ -2070,7 +2082,8 @@ class DiskUse:
     """The paths the last pass could not free, named (OA6, :func:`failed_said`)."""
     pytest_runs: int = 0
     """pytest's runs in this user's ``pytest-of-<user>`` in the system temp (rule 6, A7):
-    counted with rlx's folders, measured after the temp roots in what is left of the budget."""
+    counted with rlx's folders, measured after the temp roots in what is left of the budget.
+    None where tidy deletes nothing (native Windows, :func:`_roots`)."""
 
     @property
     def total(self) -> int:
@@ -2481,7 +2494,10 @@ def _after(
     - where it began or ended over the limit it began with, by how much (``over``);
     - where it ended over it, the ask about what is held (:func:`_ask`), kept while still over
       and dropped once under, so the next time over is a new crossing; and none where nothing
-      is held (what is left over is pytest's runs it keeps, or what it could not free).
+      is held (what is left over is pytest's runs it keeps, or what it could not free);
+    - and none where rlx's own folders alone are under it (review of #872, MINOR 3): pytest's
+      runs count toward a pass that frees them, but what they still take (``runs_bytes``,
+      :func:`_runs_left`) is no agent's work for a manager to make room against.
 
     On native Windows (:data:`DELETES`), where the pass frees nothing, the count, the free space
     and the limit alone: no ``over``, nothing held and no ask (the manager's ruling on the
@@ -2515,7 +2531,12 @@ def _after(
         if ended > limit:
             held = _held(made, done, began)
             over["held_bytes"] = report["held"] = sum(found.bytes for found in held)
-            if held:  # else what is left is pytest's runs, or what failed: no manager to ask
+            runs = _runs_left(made, done, began)
+            if runs:
+                over["runs_bytes"] = runs
+            # Asked only where agents' work is held and rlx's own folders alone are over: else
+            # what is left is pytest's runs, or what failed, and no manager can act on it.
+            if held and ended - runs > limit:
                 ask = _ask(at, stamp, held, limit, ended)
                 said["ask"] = ask
                 if ask.get("at") == at.isoformat(timespec="seconds"):
@@ -2686,6 +2707,14 @@ class Held:
 def _resolved(path: Path) -> Path:
     """``path``'s real place, the part of it that is gone included (a freed item's)."""
     return Path(os.path.realpath(path))
+
+
+def _runs_left(made: Plan, done: Report, began: _Began) -> int:
+    """What pytest's runs (rule 6) still take once the pass is done: each run's size by the
+    pass's one walk, less the runs it freed."""
+    counted = sum(size for entry, size in began.sizes if entry.parent in made.roots.runs)
+    freed = sum(item.bytes for item in done.freed if item.rule == PYTEST_RUN)
+    return max(0, counted - freed)
 
 
 def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
@@ -2955,7 +2984,10 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
     - where no project can be named for any of what is held (a session's temp rlx has no row
       or board for), ``…; rlx could not tell which project it belongs to, so no one was asked``;
     - where nothing is held (what is left over is pytest's runs, rule 6, or what the pass could
-      not free), ``…, with no agents' work held, so no one was asked``.
+      not free), ``…, with no agents' work held, so no one was asked``;
+    - where pytest's runs keep them over and rlx's own folders alone are under it (review of
+      #872, MINOR 3), ``…; pytest's runs take 6.0 GB of it, and rlx's own folders are under
+      the limit without them, so no one was asked``.
 
     Over the limit is no warning: nothing failed."""
     over = reading.over
@@ -2978,6 +3010,12 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
         said += (
             f": {size_text(held)} of it is held (live or paused agents' work, or work not pushed "
             "yet), which rlx never frees by itself"
+        )
+    runs = over.get("runs_bytes")
+    if type(runs) is int and runs and ended - runs <= limit:
+        return (
+            f"{said}; pytest's runs take {size_text(runs)} of it, and rlx's own folders are "
+            "under the limit without them, so no one was asked"
         )
     ask = reading.ask
     asked = _ask_at(ask)

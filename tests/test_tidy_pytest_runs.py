@@ -209,6 +209,22 @@ def _seat_manager(project: ProjectInfo) -> None:
         store.upsert_fleet_agent(agent)
 
 
+def _live_coder(tree: Path) -> None:
+    """A live coder whose worktree is ``tree``: held, for its manager to be asked about."""
+    agent = FleetAgent(
+        id=f"agt_{uuid.uuid4().hex[:26]}",
+        project_id=BOARD,
+        label="coder-1",
+        role="coder",
+        pane_id="%8",
+        session_id=str(uuid.uuid4()),
+        cwd=tree,
+        created_at=T0 - timedelta(hours=5),
+    )
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+
+
 def _board_lines() -> list[str]:
     with store_session() as store:
         return [event.text for event in store.recent_events(BOARD, limit=200)]
@@ -398,7 +414,12 @@ def test_a_pytest_of_link_and_a_run_that_is_a_link_are_never_followed(
     (tmp_path / "set-aside").rename(temp.root)
     target = tmp_path / "a-run-elsewhere"
     target.mkdir()
-    (temp.root / "pytest-1").symlink_to(target, target_is_directory=True)
+    link = temp.root / "pytest-1"
+    link.symlink_to(target, target_is_directory=True)
+    # Quiet and lockless, the link and what it points at: only the link check keeps it (review
+    # of #872, MINOR 1). Its own time is set as a link's (POSIX alone, as is this test).
+    _age(target, QUIET)
+    os.utime(link, (QUIET.timestamp(), QUIET.timestamp()), follow_symlinks=False)
     for number in (7, 8, 9):
         temp.run(number, 10 * GB)
     assert tidy._ended_runs(temp.root.resolve(), T0) == []
@@ -482,6 +503,70 @@ def test_runs_go_largest_first_with_the_rest_of_the_pass_down_to_its_stop_line(
 
 
 @frees_here
+def test_the_manager_is_asked_only_where_rlx_s_own_folders_alone_are_over_the_limit(
+    temp: Temp, project: ProjectInfo, nudges: list[str]
+) -> None:
+    """Review of #872, MINOR 3: pytest's runs count toward a pass that frees them, but the ask
+    about agents' work waits until rlx's own folders alone are over. A live coder's tree holds
+    6 GB; a live run and the newest three hold 6 GB more: 12 GB against 10, and nothing the
+    pass may free. No one is asked, and that is said. Once the tree alone is over, it asks."""
+    _seat_manager(project)
+    assert temp.trees is not None
+    tree = temp.trees / "coder-1"
+    tree.mkdir()
+    temp.sizes[tree.resolve()] = 6 * GB
+    temp.free["bytes"] -= 6 * GB
+    _live_coder(tree)
+    temp.run(1, 3 * GB, lock=os.getpid())
+    for number in (2, 3, 4):
+        temp.run(number, 1 * GB)
+
+    done = tidy.periodic_pass(T0)
+
+    assert done is not None and done.freed == {} and tree.is_dir()
+    assert (done.limit, done.began, done.ended, done.held) == (10 * GB, 12 * GB, 12 * GB, 6 * GB)
+    assert done.asked is None and nudges == [] and _board_lines() == []
+    reading = tidy.size_reading()
+    assert reading.ask is None and reading.over is not None
+    assert reading.over["runs_bytes"] == 6 * GB
+    assert tidy.held_said(reading) == (
+        "the last pass left them over their 10.0 GB limit, at 12.0 GB: 6.0 GB of it is held "
+        "(live or paused agents' work, or work not pushed yet), which rlx never frees by "
+        "itself; pytest's runs take 6.0 GB of it, and rlx's own folders are under the limit "
+        "without them, so no one was asked"
+    )
+
+    temp.sizes[tree.resolve()] = 11 * GB  # the tree alone over: 11 GB against 10
+    temp.free["bytes"] -= 5 * GB
+    grown = tidy.periodic_pass(T0 + timedelta(days=1))
+
+    assert grown is not None and grown.asked == fleet_service.MANAGER_LABEL
+    assert nudges == [BOARD], "asked once rlx's own folders alone are over"
+
+
+def test_where_tidy_deletes_nothing_pytest_s_runs_are_not_counted(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #872, MINOR 2: on native Windows (``DELETES`` off; here on every platform)
+    rlx frees no run, so none counts: not in the pass's count, not in the Doctor's look, and
+    the Doctor never warns that a size it cannot free is over the limit."""
+    monkeypatch.setattr(tidy, "DELETES", False)
+    temp.run(1, 4 * GB)
+    for number in (2, 3, 4):
+        temp.run(number, 3 * GB)
+
+    assert tidy._disk_roots().runs == frozenset()
+    assert tidy.periodic_pass(T0) is not None
+    counted = tidy.last_count()
+    assert counted is not None and counted.bytes == 0, "13 GB of runs, none counted"
+    assert _left(temp) == ["pytest-1", "pytest-2", "pytest-3", "pytest-4"]
+    use = tidy.disk_use(budget_s=30, now=T0)
+    assert (use.pytest_runs, use.total) == (0, 0)
+    assert not diagnostics._over_the_limit(use)
+    assert "pytest" not in diagnostics._disk_detail(use)
+
+
+@frees_here
 def test_a_run_that_comes_back_before_it_goes_is_skipped_and_kept(temp: Temp) -> None:
     """Each run is asked again just before it goes: one whose lock names a live process now (a
     pytest's own cleanup holds it, or a pid read late) stays, said as skipped, not failed."""
@@ -518,11 +603,14 @@ def test_only_a_run_s_name_in_this_user_s_pytest_of_folder_is_allowed(tmp_path: 
 # --- the words ------------------------------------------------------------------------------------
 
 
-def test_the_doctor_names_pytest_runs_and_when_rlx_frees_them(temp: Temp) -> None:
-    """Measured after the temp roots in what is left of the budget, and said after them, where
-    there are any, with when rlx frees them (manager #8668): ``, pytest runs 13.0 GB (rlx frees
-    the ended ones while over the limit)``. On native Windows, where tidy frees nothing, the
-    size alone. None, and nothing is said of them."""
+@frees_here
+def test_the_doctor_names_pytest_runs_apart_from_rlx_s_folders_and_when_rlx_frees_them(
+    temp: Temp,
+) -> None:
+    """Measured after the temp roots in what is left of the budget, and said apart from rlx's
+    folders, after them (review of #872, NIT 6: they are not rlx's), where there are any: with
+    a limit, the two against it together, and when rlx frees them (manager #8668). None, and
+    nothing is said of them; no limit, their size alone."""
     temp.run(1, 4 * GB)
     temp.run(2, 9 * GB, lock=os.getpid())
 
@@ -531,15 +619,16 @@ def test_the_doctor_names_pytest_runs_and_when_rlx_frees_them(temp: Temp) -> Non
     assert use.pytest_runs == 13 * GB and use.total == 13 * GB
     assert use.would_free == 0, "rlx tidy by hand frees no run"
     detail = diagnostics._disk_detail(use)
-    when = " (rlx frees the ended ones while over the limit)" if tidy.DELETES else ""
     assert detail.startswith(
-        "rlx's folders take 13.0 GB of their 10.0 GB limit: worktrees 0 B (build caches 0 B of "
-        f"it), session and agent temp 0 B, pytest runs 13.0 GB{when}; "
+        "rlx's folders take 0 B: worktrees 0 B (build caches 0 B of it), session and agent temp "
+        "0 B; pytest's runs in the system temp take 13.0 GB, which count with them: 13.0 GB of "
+        "their 10.0 GB limit (rlx frees the ended runs while over it); "
     ), detail
     none = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "pytest_runs": 0}))
     assert "pytest" not in none, none
+    assert none.startswith("rlx's folders take 0 B of their 10.0 GB limit: "), none
     unlimited = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "limit": None}))
-    assert ", pytest runs 13.0 GB; " in unlimited, "no limit: nothing frees them"
+    assert "temp 0 B; pytest's runs in the system temp take 13.0 GB; " in unlimited, unlimited
 
 
 @frees_here
