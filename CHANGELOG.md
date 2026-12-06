@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.10.3] - 2026-12-05
 
+**After upgrading, restart your running agents.** An agent an earlier rlx started cannot
+read files in its board commands until it is restarted (see Security). The app says so once
+at its first start after the update: *Restart all…* under ⚙ Settings restarts every one, or
+restart each agent, managers first.
+
 ### Added
 
 - **The needs-you lane now flags what has stopped work and needs you to act:** an agent
@@ -22,9 +27,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   25 GB (the pick shows what that is now), or set it in App settings ▸ User preferences ▸
   Disk or as `[tidy] limit_gb`. When rlx's folders go over it, the watcher's tidy pass
   starts early and frees what `rlx tidy` frees by itself, largest first, down to 80% of the
-  limit. If agents' work still holds them over, rlx asks that project's manager about it,
-  each folder with its size and why it is held: once when they cross the limit, then again a
-  day on while they stay over, or sooner once what is held grows by a tenth of the limit.
+  limit. If agents' work still holds them over, rlx tells the manager of the project holding
+  the most about that project's own folders, each with its size and why it is held, and says
+  what other projects' work holds as one size: information, with no size to reach. It does
+  so once when they cross the limit, then again a day on while they stay over, or sooner
+  once what is held grows by a tenth of the limit.
   rlx frees none of that work itself, never asks you, takes no needs-you row and rings no
   bell. The Doctor's disk row and `rlx tidy` say how much rlx's folders take against the
   limit, what the last pass freed, what is held and whom rlx asked; a path tidy could not
@@ -54,15 +61,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `rlx accounts usage`, leaves it out as it leaves out a disabled account: it counts the
     enabled accounts whose figures it gives ("2 enabled Claude Code accounts").
   - `rlx accounts usage` and the Accounts page read its usage windows from Kimi, in their
-    session, week and month columns, and its plan column names its membership tier. Kimi's limit
-    messages mark the account full until the window resets (a month at most 31 days, lifted
-    sooner by a reading of the new month). A key Kimi refuses is said as such, and the
-    account is left out of automatic selection until it is re-keyed. A Kimi agent hands over
-    only to another opted-in Kimi account with room; with `[accounts] cross_agent_handover`
-    on and none left, it starts fresh on another agent's account. `rlx doctor --live` checks
-    its key file, Kimi's endpoint, the key and the model, and the doctor's `anthropic routing`
-    row names its base URL as Kimi Code's, with its region and account, not as your own
-    gateway.
+    session, week and month columns, and its plan column names its membership tier. Kimi's
+    limit messages mark the account full until the window resets (a month at most 31 days,
+    lifted sooner by a reading of the new month); they are read as Kimi's only on a Kimi
+    account, so an Anthropic account never gets a Kimi limit mark. A key Kimi refuses is
+    said as such, and the account is left out of automatic selection until it is re-keyed;
+    its agent's needs-you row reads "Kimi key was refused: open Accounts". A Kimi agent
+    hands over only to another opted-in Kimi account with room; with
+    `[accounts] cross_agent_handover` on and none left, it starts fresh on another agent's
+    account. `rlx doctor --live` checks its key file, Kimi's endpoint, the key and the
+    model, and the doctor's `anthropic routing` row names its base URL as Kimi Code's, with
+    its region and account, not as your own gateway. When a base URL is set, it alone
+    decides whether a session is Kimi's: a model variable that reads like a Kimi model id
+    beside your own base URL (a gateway alias such as `ANTHROPIC_MODEL=kimi-k2`) never makes
+    a launch on an Anthropic account drop that base URL, your API key, auth token or
+    Bedrock/Vertex settings.
   - Its tokens are counted, never priced at Claude's prices: `fleet top` shows `plan` in its
     row and in the total (`$1.20 + plan` beside priced agents), and `outcomes` and the usage
     page say "included in the Kimi plan". Model tiers run the
@@ -73,64 +86,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     moves one between Kimi accounts. A conversation never moves between Kimi and Anthropic,
     judged from the provider recorded when the agent started: such a switch is refused
     before anything stops, and a restart or fork across starts fresh with a hand-off prompt.
-    `rlx accounts remove` refuses a Kimi account a fleet agent still runs on; `--force`
-    removes it anyway and names the agents.
+    A Claude Code fork picks its account once, weighing the model family it runs: the check
+    judges the account the fork then runs on, and the fork's receipt says why an account was
+    passed over. `rlx accounts remove` refuses a Kimi account a fleet agent still runs on;
+    `--force` removes it anyway and names the agents.
   - Its `settings.json` is its own, since it carries the login. Its agents run with no one
     to approve a command, so the add writes allow rules for the board commands they need,
     each by name: `task add/list/show/claim/next/review/done/block/release/reopen`, `note`,
     `board` and `team show/status/log/verify/focus/signals`; `team spawn`, `team bind` and
-    `task drop` ask. Every launch makes sure the rules are there, and takes out a rule
-    allowing all of `task` or `team`, which an earlier build wrote. Your plain Claude Code's
-    permissions are merged in at the add, at `rlx accounts settings --sync` and, with
-    `share_settings` on, at each launch. A plain deny is always kept, and the launch names
-    the board commands it stops. A plain ask broader than a board command is left out, with
-    the allows it overrode.
+    `task drop` ask. Every launch makes sure the rules are there, points the key helper at
+    the key file where it is now (so a moved or copied rlx home keeps the key), and takes
+    out a rule allowing all of `task` or `team`, which an earlier build wrote. Your plain
+    Claude Code's permissions are merged in at the add, at `rlx accounts settings --sync`
+    and, with `share_settings` on, at each launch. A plain deny is always kept, and the
+    launch names the board commands it stops. A plain ask broader than a board command is
+    left out, with the allows it overrode.
   - Claude Code's auto mode, Remote Control and explainability tracing stand aside on a Kimi
     account, with one dim line each: its agents run in `acceptEdits`, because auto mode's
     safety check is on Anthropic's server. No credential crosses providers either way, and
     persona import's api engine refuses to run in a Kimi agent's pane.
 
-  See [Kimi Code](docs/kimi-code.md).
-
-### Security
-
-- **An agent's board commands read files only in its own tree, and act only as itself.**
-  This holds for every agent rlx starts, on any account (by `launch`, the fleet or
-  `accounts run`), Anthropic's included:
-  - `task add --detail-file` reads only a regular file of at most 1 MB inside the agent's own
-    tree: a file outside it, a link out of it or a `..` path is refused, so an agent cannot
-    put a key or a login on the board by naming it. A manager also reads one from its own rlx
-    state folder (`projects/<id>/manager/`), where it keeps its contracts, and from no other.
-    On native Windows, where no rlx agent runs, an agent's command reads no file by name,
-    and its refusal says to give the text with `--detail`.
-  - Its `note`, `task`, `team` and `brief` commands take `--as` only for its own session
-    (left out, it is its own), and name only its own board's tasks; anything else is refused
-    with nothing written. rlx's MCP server, when its launch mounts it (`[agents] mcp`), is
-    bound the same way: its tools act as the agent's own session and name only its own
-    board's tasks, an approved one too.
-  - A manager keeps its powers over its own board, and a person at a shell no agent started
-    is unchanged: they read any file, as before.
-  - **After upgrading, relaunch your running agents, managers first.** An agent an earlier
-    rlx started has no tree, so every `--detail-file` it passes is refused until it is
-    relaunched, and a manager passes its contracts by path.
+  See [Kimi Code](docs/kimi-code.md), which also says how to roll back to 0.10.2.1 with a
+  Kimi account.
 
 ### Changed
 
 - **The Accounts page reads the same for every agent.** One **+ Add account** button adds a
   Claude Code account, and its **▾** lists every kind rlx supports: Claude Code, Codex and
   Kimi (Claude Code on a Kimi Code key). An agent that isn't installed stays in the list,
-  dimmed, with a link to its install page. Each account is one row with the columns
-  session | week | month | plan: a window's bar and percent, and its reset (↻ 3h 10m) on the
-  line under it. A window an account doesn't have is a dim —, and the month column shows only
-  while a Kimi account is listed. The plan column names every account's plan, a Kimi
-  account's membership tier included (read from Kimi once a day; until then "Kimi Code"). A
-  Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's
-  buttons fold into one **⋯** menu and the names keep their width. The line above the table
-  names the accounts it counts. `rlx accounts usage` and `rlx accounts list --usage` use the
-  same columns, and `accounts usage` gains the plan. On a machine with Claude Code accounts
-  only, the JSON is the same as before, and `accounts usage` adds only the plan column and its
-  fleet line's opening words, which name the accounts it counts ("All 4 Claude Code
-  accounts:" where it said "Fleet:").
+  dimmed, with a link to its install page, and adding an account for it says so in the same
+  dim text. The Doctor, the Welcome page and the first run name these buttons as they are.
+  Each account is one row with the columns session | week | month | plan: a window's bar and
+  percent, and its reset (↻ 3h 10m) on the line under it. A window an account doesn't have
+  is a dim —, and the month column shows only while a Kimi account is listed. The plan
+  column names every account's plan, a Kimi account's membership tier included (read from
+  Kimi once a day; until then "Kimi Code"). A Kimi row offers **Replace key**, never *Log in
+  again*. A disabled account's row says "disabled" under its name at every width. On a
+  narrow terminal each row's buttons fold into one **⋯** menu and the names keep their
+  width. The line above the table names the accounts it counts. `rlx accounts usage` and
+  `rlx accounts list --usage` use the same columns, and `accounts usage` gains the plan. On
+  a machine with Claude Code accounts only, the JSON is the same as before, and
+  `accounts usage` adds only the plan column and its fleet line's opening words, which name
+  the accounts it counts ("All 4 Claude Code accounts:" where it said "Fleet:"). The page no
+  longer shows install lines at all times (Claude Code's version and path, the Codex
+  section), and **+ Add account** is no longer disabled when Claude Code is missing.
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no
@@ -138,8 +137,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "a project here needs you" on a group's header. Silence mode rings no bell and shows no
   needs-you dot until you click it off (🔇 shows it is on), in every rlx open on this home;
   it is kept across restarts, and it is the same switch as App settings ▸ Display ▸ Bell and
-  needs-you dots. If you had turned the bell off before, silence mode is on for you now; one
-  click brings the dots back.
+  needs-you dots, kept in the same setting the bell's switch was. So if you had turned the
+  bell off before, silence mode is on for you now: no needs-you dots either, until you click
+  it off.
 - **The needs-you lane lists only what needs you to act, as the sidebar does:** a permission
   you granted leaves it as soon as the agent moves on; cards in review or blocked stay in
   Work, not in the lane; and a question an agent asks you is its ❓ line on the board's
@@ -168,7 +168,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   remove an account through rlx, where before it read every account every ten seconds while
   the app ran. An account whose login failed (expired, refused or signed out) is read again
   every five minutes, so a sign-in done outside rlx shows in the service and the tray within
-  five minutes.
+  five minutes. A locked or refused read is kept until you press *↻ Refresh usage*, open the
+  Accounts page or sign in, so with a locked login Keychain, coming back to the app does not
+  bring up its unlock prompt again for every account.
 - **On a Mac without Homebrew, the one-line installer asks for your password once,** at
   sudo's own hidden prompt, then installs Homebrew, tmux, gh, git and Node without asking
   again (Linux package installs too), and drops sudo when it ends; rlx never sees or keeps
@@ -185,6 +187,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`rlx fleet gate` waits for the CPU as well as memory** (at spawn admission's thresholds,
   running anyway after its bound), starts at most one gated run every 5 s, and caps a gated
   pytest at 3 xdist workers (`[fleet] test_gate_workers`).
+
+<!-- RP1 slot, filled at INT-11: the Changelog lines of SV2 #84 and SV3 #85 (the service
+starts and the menu bar or tray icon shows, on macOS and on Linux) and AE1 #86 (rlx in the
+installed apps), under Added, Changed or Fixed as each says. -->
 
 ### Fixed
 
@@ -241,6 +247,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **An agent's board commands read files only in its own tree, and act only as itself.**
+  This holds for every agent rlx starts, on any account (by `launch`, the fleet or
+  `accounts run`), Anthropic's included:
+  - `task add --detail-file` reads only a regular file of at most 1 MB inside the agent's
+    own tree: a file outside it, a link out of it or a `..` path is refused, so an agent
+    cannot put a key or a login on the board by naming it. A manager also reads one from its
+    own rlx state folder (`projects/<id>/manager/`), where it keeps its contracts, and from
+    no other. A path to either spelled through a link (the `~/.aisquare` link the home move
+    leaves, a linked folder, `/tmp` and `/var` on macOS) is read too; one that leads outside
+    is still refused. On native Windows, where no rlx agent runs, an agent's command reads
+    no file by name, and its refusal says to give the text with `--detail`.
+  - Its `note`, `task`, `team` and `brief` commands take `--as` only for its own session
+    (left out, it is its own), and name only its own board's tasks; anything else is refused
+    with nothing written. So a launched agent, a parent or hub manager among them, can no
+    longer show, claim, finish or reopen another board's tasks. A Claude Code you start with
+    `rlx launch` or `rlx accounts run` counts as such an agent too: its `--detail-file`
+    reads only in its own tree, and each `accounts run` gets its own launch id, which its
+    first hook binds, so it claims, notes and finishes tasks as itself; on a Codex slot it
+    also leaves out the `CODEX_*` variables of a Codex tool shell it was typed in. rlx's MCP
+    server, when its launch mounts it (`[agents] mcp`), is bound the same way: its tools act
+    as the agent's own session and name only its own board's tasks, an approved one too.
+  - A manager keeps its powers over its own board, and a person at a shell no agent started
+    is unchanged: they read any file, as before.
+  - **After upgrading, restart your running agents.** An agent an earlier rlx started has no
+    tree, so every `--detail-file` it passes is refused until it is restarted (the refusal
+    says to restart it from rlx), and a manager passes its contracts by path. The app's
+    first start after the update says so once: *Restart all…* under ⚙ Settings restarts
+    every one, or restart each agent, managers first.
 - **rlx writes its explainability outbox readable only by your own account:** queued and
   dead-lettered insight records, the receiver's last error, the delivery count and receipts,
   the session join log and the SDK's inbox. Another account on the same machine can no
@@ -256,6 +290,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### For contributors
 
+- **Every agent rlx starts gets `AISQUARE_AGENT_TREE`, and every manager also
+  `AISQUARE_MANAGER_DIR`:** the tree and the state folder its board commands read files in.
 - **docs/relax-principle.md says what may ring the bell or take a needs-you row:** only
   something rlx itself failed at that a person must act on; waiting is never a need.
 - **A local test run no longer reads the machine it runs on:** the explainability proxy's
