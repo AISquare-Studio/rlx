@@ -130,8 +130,14 @@ from a shell that does not set it, which says what the item no longer sets.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
-login item launchd has not loaded yet is loaded, which starts it). `rlx service
-stop` stops it as before: a stop is not a crash, so it stays stopped. If a service already runs
+login item launchd has not loaded yet is loaded, which starts it). Opening rlx does the same,
+quietly, when the service is meant to run (it starts at login, or nothing was chosen on the default
+home) and none runs. On the default home with no item yet, rlx sets the item up first, as the
+installers do. An rlx run from a checkout, a development venv or uvx starts it only through the
+login item, never directly. `rlx service stop` (and the tray's *Quit rlx now*) stops it: a stop is
+not a crash, so it stays stopped, also when rlx opens again, until you start it again (`rlx service
+start`, or the start in the Doctor or App settings), an install or update starts it, or your next
+login does. The Doctor says it was stopped by you. If a service already runs
 when you log in, the one at login exits quietly, and is not started again either.
 
 ### Which homes
@@ -196,7 +202,8 @@ throwaway macOS user and on a Linux VM, never on a machine you work on:
 2. Log out and in again (on Linux, or reboot). With no rlx window open, `rlx service status`
    says it runs, and its `usage` part reads your accounts (on macOS: not `Keychain locked`).
 3. Kill the service (`kill -9` its pid). Within a minute it runs again, with a new pid.
-4. `rlx service stop`: it stays stopped (a stop is no crash). `rlx service start`: it runs
+4. `rlx service stop`: it stays stopped (a stop is no crash), also after you open rlx again, and the
+   Doctor says it was stopped by you. `rlx service start`: it runs
    again, started by launchd or systemd (`launchctl print gui/$(id -u)/studio.aisquare.rlx.service`
    or `systemctl --user status rlx.service` shows it running).
 5. Start an agent from the TUI, then `rlx service restart`: the agent's tmux pane is still there.

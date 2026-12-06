@@ -3347,9 +3347,10 @@ def _check_service() -> DoctorCheck | None:
     it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
     Windows, where it runs inside WSL. Not running while it is meant to run
     (``service_login.meant_to_run``: on at login, or undecided on the default home) warns, saying
-    what holds it back when an rlx of another release does, its fix the one button that starts
-    it: rlx failed there, and the person acts (the owner's relax principle; no bell, no need).
-    Turned off by the person, it is an ok row whose button is quiet."""
+    why (an rlx of another release that holds it back, else what asq's last start met), its fix
+    the one button that starts it: rlx failed there, and the person acts (the owner's relax
+    principle; no bell, no need). Stopped by the person (``rlx service stop``, the tray's Quit)
+    or turned off, it is an ok row whose button is quiet: nothing failed."""
     if sys.platform == "win32":
         return None
     from aisquare.services import service_host, service_login
@@ -3360,7 +3361,8 @@ def _check_service() -> DoctorCheck | None:
             return uncreated
         found = service_host.service_status()
         at_login = service_login.at_login_state()
-        meant = found.instance is None and service_login.meant_to_run()
+        stopped = found.instance is None and service_host.stopped_by_you()
+        meant = found.instance is None and not stopped and service_login.meant_to_run()
         held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
@@ -3373,9 +3375,18 @@ def _check_service() -> DoctorCheck | None:
             name,
             f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
         )
+    if stopped:
+        return _ok(
+            name,
+            f"not running: {service_host.STOPPED_BY_YOU}, so the tray does not show; {login}"
+            + prog.detail_advice(f"; `{start}` starts it"),
+            offer=start,
+        )
     if meant:
-        why = "" if held is None else f"; {held.removeprefix('not started: ')}"
-        return _warn(name, f"not running, so the tray does not show; {login}{why}", start)
+        # What holds it back now, else what asq's last start met (its log's end, the OS's word).
+        why = held.removeprefix("not started: ") if held else service_host.last_start_why()
+        said = f"; {why}" if why else ""
+        return _warn(name, f"not running, so the tray does not show; {login}{said}", start)
     return _ok(
         name,
         f"not running, so the tray does not show; {login}"

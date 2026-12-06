@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,11 +66,14 @@ _LIVE_INSTANCES = instances.live_instances
 @pytest.fixture(autouse=True)
 def default_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default home (no variable names it, as for a person), no CI, a local login session,
-    and nothing else registered: the suite's own registry is the test's."""
+    an installed rlx (the suite runs from a checkout), nothing else registered (the suite's own
+    registry is the test's), and no earlier start of asq's remembered."""
     monkeypatch.setattr(service_login, "_named_home", lambda: None)
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(service_host, "keychain_out_of_reach", lambda: False)
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(instances, "live_instances", lambda **_: [])
+    monkeypatch.setattr(service_host, "_last_start", None)
 
 
 @pytest.fixture
@@ -184,23 +188,20 @@ def test_asqs_start_loads_the_owners_unloaded_item_and_the_service_runs(
 
 
 @STARTS_A_SERVICE
-def test_asqs_start_starts_an_undecided_default_homes_service_with_no_item_directly(
+def test_asqs_start_sets_up_an_undecided_default_homes_item_first_and_launchd_starts_it(
     login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Undecided on the default home, no item yet: on by default, so it runs, started directly
-    (the OS has nothing to start it from); asq adds no login item, which is the installer's."""
-    started: list[str] = []
-
-    def start_service(**_: Any) -> AnInstance:
-        started.append("start")
-        return AnInstance(5150, __version__)
-
-    monkeypatch.setattr(service_host, "start_service", start_service)
+    """Undecided on the default home, no item yet: on by default, so it runs. The item is set up
+    first, as the installers set it up (review of #876, MINOR 4), so the service is launchd's, its
+    own responsible process, and comes back after a reboot; never started directly."""
+    monkeypatch.setattr(service_host, "_spawn_service", _no_spawn)
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+    assert service_login.on_by_default(), "control: on by default, no item"
 
     assert service_host.start_when_meant() == service_host.AtStart(started=True)
-    assert started == ["start"]
-    assert not _plist().exists() and service_login.read_choice() is None
+    assert _plist().exists() and service_login.read_choice() is True
+    assert any(call[:2] in STARTS for call in login_os.calls), login_os.calls
+    assert running() is not None
 
 
 @STARTS_A_SERVICE
@@ -284,10 +285,13 @@ def test_a_start_that_fails_is_said_for_the_doctor_and_never_raises(
         raise service_host.ServiceError(f"{service_host.NOT_STARTED}: its log said why")
 
     monkeypatch.setattr(service_host, "start_service", refused)
+    why = f"{service_host.NOT_STARTED}: its log said why"
 
-    assert service_host.start_when_meant() == service_host.AtStart(
-        why_not=f"{service_host.NOT_STARTED}: its log said why"
-    )
+    assert service_host.start_when_meant() == service_host.AtStart(why_not=why)
+    assert service_host.last_start_why() == why, "kept for the Doctor's row"
+    row = _row(monkeypatch)
+    assert row.status is CheckStatus.warn
+    assert row.detail == f"not running, so the tray does not show; it starts at login; {why}"
 
 
 @STARTS_A_SERVICE
@@ -307,6 +311,107 @@ def test_a_start_another_asq_won_reads_as_running_not_failed(
     monkeypatch.setattr(service_host, "start_service", refused)
 
     assert service_host.start_when_meant() == service_host.AtStart()
+
+
+# --- a stop the person asked for stays stopped (review of #876, MAJOR 1) --------------------------
+
+
+def _stopped_by_you(running: Running) -> None:
+    """``rlx service stop``, as a person runs it (the tray's Quit rlx now runs it too), with a
+    service of this release running from the owner's item."""
+    _the_owners_item(running.login_os)
+    running.before = AnInstance(4242, __version__)
+    stopped = CliRunner().invoke(cli_app, ["service", "stop"])
+    assert stopped.exit_code == 0, stopped.output
+    assert running.stopped == [4242] and running() is None
+
+
+@STARTS_A_SERVICE
+def test_a_stop_the_person_asked_for_holds_at_asqs_start_and_reads_ok(
+    login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is still meant to run (it starts at login), and nothing runs: asq's start leaves it
+    stopped, and the Doctor's row is ok, stopped by you, with the start button: nothing failed,
+    so no warning (RELAX)."""
+    monkeypatch.setattr(service_host, "_spawn_service", _no_spawn)
+    _stopped_by_you(running)
+    assert service_login.meant_to_run(), "control: still meant to run"
+
+    assert service_host.start_when_meant() == service_host.AtStart()
+    assert not any(call[:2] in STARTS for call in login_os.calls), login_os.calls
+    row = _row(monkeypatch)
+    assert row.status is CheckStatus.ok
+    assert row.detail.startswith(
+        f"not running: {service_host.STOPPED_BY_YOU}, so the tray does not show; it starts at login"
+    ), row.detail
+    assert row.fix is None and row.offer is not None, "the start button, quiet: no warning's fix"
+
+
+def _next_login() -> None:
+    """launchd's start at the next login: ``rlx service run --at-login``, the home's service for a
+    moment (asked to stop at once)."""
+    stop = threading.Event()
+    stop.set()
+    service_host.run_service(stop=stop, parts=[], signals=False)
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("ended_by", ["service-start", "an-install", "an-update", "the-next-login"])
+def test_a_stop_holds_until_a_start_someone_asks_for_an_install_an_update_or_the_next_login(
+    ended_by: str, login_os: LoginOs, running: Running
+) -> None:
+    """Any of these ends the stop; asq's next start then starts it again when it is not running."""
+    _stopped_by_you(running)
+    assert service_host.stopped_by_you(), "control: the stop is recorded"
+
+    if ended_by == "the-next-login":
+        _next_login()
+    else:
+        argv = {
+            "service-start": ["service", "start"],
+            "an-install": ["service", "install", "--if-undecided"],
+            "an-update": ["service", "refresh"],
+        }[ended_by]
+        done = CliRunner().invoke(cli_app, argv)
+        assert done.exit_code == 0, done.output
+        assert running() is not None, "started"
+
+    assert not service_host.stopped_by_you()
+
+
+# --- from a checkout, a development venv or uvx: only through the OS (review of #876, MINOR 2) ----
+
+
+@STARTS_A_SERVICE
+@pytest.mark.parametrize("home", ["owners-item", "no-item"])
+def test_from_a_checkout_asqs_start_goes_only_through_the_os(
+    home: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An asq from a checkout, a development venv or uvx must never make its own code the home's
+    service: through the item's installed rlx, or not at all, said for the Doctor; no item is set
+    up from here either (``entry_point`` refuses one)."""
+    how = "an editable install of /src/rlx (uv)"
+    monkeypatch.setattr(service_login, "not_an_install", lambda: how)
+    monkeypatch.setattr(service_host, "_spawn_service", _no_spawn)
+
+    def register_by_default(**_: Any) -> str:
+        raise AssertionError("an item set up from a checkout")
+
+    monkeypatch.setattr(service_login, "register_by_default", register_by_default)
+    if home == "owners-item":
+        _the_owners_item(login_os)
+    else:
+        paths.aisquare_home().mkdir(parents=True, exist_ok=True)
+
+    outcome = service_host.start_when_meant()
+
+    if home == "owners-item":
+        assert outcome == service_host.AtStart(started=True)
+        assert ("launchctl", "bootstrap", "gui/501", str(_plist())) in login_os.calls
+    else:
+        assert outcome.started is False and outcome.why_not is not None
+        assert f"this rlx is {how}" in outcome.why_not
+        assert running() is None
 
 
 # --- every update: it runs on the new release, from either starting point ------------------------
@@ -402,15 +507,27 @@ def _open_asq(
     service_start: ui_app.ServiceStart | None, *, after_update: bool = False
 ) -> tuple[list[str], int]:
     """One asq start, ticking its refresh a few times: every toast it asked for, and how many
-    times the Doctor ran."""
+    times the Doctor ran. The start ends once the start-up checks have begun, so a read again
+    after it is a second run, never one that takes the place of a first not yet begun (the
+    Doctor's worker is exclusive)."""
     doctors: list[int] = []
+    first_read = threading.Event()
 
     def doctor() -> list[Any]:
         doctors.append(1)
+        first_read.set()
         return []
 
+    def start() -> service_host.AtStart:
+        assert service_start is not None
+        first_read.wait(10)
+        return service_start()
+
     app = FleetApp(
-        refresh_seconds=0.05, doctor=doctor, service_start=service_start, after_update=after_update
+        refresh_seconds=0.05,
+        doctor=doctor,
+        service_start=None if service_start is None else start,
+        after_update=after_update,
     )
     said = _toasts_of(app)
 
@@ -472,7 +589,7 @@ def test_a_start_that_failed_is_no_toast_and_no_bell(monkeypatch: pytest.MonkeyP
     toasts, doctors = _open_asq(lambda: service_host.AtStart(why_not=why))
 
     assert not any("service" in toast for toast in toasts), toasts
-    assert (rang, doctors) == ([], 1)
+    assert (rang, doctors) == ([], 2), "the Doctor read again, for the start's why"
 
 
 def test_an_app_a_test_builds_starts_no_service(monkeypatch: pytest.MonkeyPatch) -> None:

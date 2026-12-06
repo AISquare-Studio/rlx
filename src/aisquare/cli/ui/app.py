@@ -4863,12 +4863,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         )
 
     def _service_started(self, event: Worker.StateChanged) -> None:
-        """The start's outcome, said nowhere but the Doctor: a service this start started is read
-        there again, as the start-up checks may have read it before it ran."""
+        """The start's outcome, said nowhere but the Doctor: read there again after a start that
+        started it or failed (``service_host.last_start_why``), as the start-up checks may have
+        read the service before the start ended."""
         if event.state is not WorkerState.SUCCESS:
             return
         outcome = event.worker.result
-        if isinstance(outcome, service_host.AtStart) and outcome.started:
+        if isinstance(outcome, service_host.AtStart) and (outcome.started or outcome.why_not):
             self.run_doctor()
 
     def _reattach(self) -> None:

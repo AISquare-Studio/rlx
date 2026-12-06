@@ -277,9 +277,10 @@ def entry_point() -> Path:
     from aisquare.services import install_route
 
     route = install_route.detect()
-    if route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX):
+    how = _not_an_install(route)
+    if how is not None:
         raise LoginError(
-            f"this {PRODUCT_NAME} is {route.describe()}, which a login item should not run: "
+            f"this {PRODUCT_NAME} is {how}, which a login item should not run: "
             f"install {PRODUCT_NAME}, then set it up from that install"
         )
     if route.receipt is not None:
@@ -290,6 +291,30 @@ def entry_point() -> Path:
     if beside.is_file():
         return beside
     raise LoginError(f"no {PRODUCT_NAME} program was found beside {paths.shown(beside.parent)}")
+
+
+def _not_an_install(route: Any) -> str | None:
+    """``route`` described when it is no install the home's service may run (a checkout, a
+    development venv, uvx's cache); ``None`` for an install."""
+    from aisquare.services import install_route
+
+    if route.kind in (install_route.EDITABLE, install_route.VENV, install_route.UVX):
+        described: str = route.describe()
+        return described
+    return None
+
+
+def not_an_install() -> str | None:
+    """What this rlx is when its code must never become the home's service (SV2): a checkout, a
+    development venv or uvx's cache, as :func:`entry_point` refuses to name in a login item; asq's
+    start then starts the service only through the OS. ``None`` for an install. One that cannot
+    be told is said as such, and taken as no install: the safe side."""
+    from aisquare.services import install_route
+
+    try:
+        return _not_an_install(install_route.detect())
+    except Exception as exc:
+        return f"an rlx whose install could not be told ({exc})"
 
 
 def service_argv() -> list[str]:
@@ -1297,6 +1322,7 @@ __all__ = [
     "login_how",
     "meant_to_run",
     "named_home",
+    "not_an_install",
     "on_by_default",
     "place_env",
     "plist_bytes",
