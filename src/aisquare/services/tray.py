@@ -477,23 +477,36 @@ class Tray:
             self.error = f"Could not {action.replace('-', ' ')}: {exc}"
 
     def open_rlx(self) -> None:
-        rlx = selfcli.argv_for([])
-        script: Path | None = None
-        if self.platform == "darwin":
-            folder = self.folder
-            if folder is None:
-                from aisquare.services import service_host
+        open_rlx_in_terminal(
+            self.platform, terminal=self.terminal, folder=self.folder, carry=self.carry
+        )
 
-                folder = service_host.service_dir()
-            script = folder / COMMAND_FILE
-        argv = terminal_argv(self.platform, rlx=rlx, choice=self.terminal, command_file=script)
-        if script is not None:
-            # Started with the script as its command (`open -na <app> --args …`), the app runs
-            # no login shell first: the script carries the service's PATH (#94, round 2).
-            text = command_script(rlx, os.environ, self.carry, path="--args" in argv)
-            script.write_text(text, encoding="utf-8")
-            script.chmod(0o700)
-        _spawn_terminal(argv)
+
+def open_rlx_in_terminal(
+    platform: str, *, terminal: str = "", folder: Path | None = None, carry: Sequence[str] = ()
+) -> None:
+    """Open rlx in the person's terminal: THE path the tray's *Open rlx* and the app entry
+    (``services.app_entry``, AE1) both take, so both open the same terminal the same way:
+    ``terminal`` (App settings' *Open rlx in*), else the person's own (:func:`terminal_argv`).
+    On macOS through the ``.command`` file in ``folder`` (the service's, by default), which
+    carries this process's home and ``carry``. :class:`TrayError` when no terminal is found."""
+    rlx = selfcli.argv_for([])
+    script: Path | None = None
+    if platform == "darwin":
+        if folder is None:
+            from aisquare.services import service_host
+
+            folder = service_host.service_dir()
+        script = folder / COMMAND_FILE
+    argv = terminal_argv(platform, rlx=rlx, choice=terminal, command_file=script)
+    if script is not None:
+        # Started with the script as its command (`open -na <app> --args …`), the app runs no
+        # login shell first: the script carries this process's PATH (#94, round 2).
+        script.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        text = command_script(rlx, os.environ, carry, path="--args" in argv)
+        script.write_text(text, encoding="utf-8")
+        script.chmod(0o700)
+    _spawn_terminal(argv)
 
 
 class Backend(Protocol):

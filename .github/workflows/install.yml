@@ -425,6 +425,29 @@ jobs:
           asq --version
           rlx --version
           relax --version
+          # rlx in the installed apps (AE1). This job's HOME is a scratch folder, not the
+          # runner account's own, so its home is a named one (SV2, the ruling on #876): the
+          # installer writes no entry, and one asked for is the named home's own, "rlx Terminal
+          # (.rlx)", its identity tagged as its login item's label would be (8 hex of the
+          # home's path). Then: in ~/Applications, never the rlx app's identity, its program
+          # opening rlx through this install, and its icon.
+          test ! -e "$HOME/Applications/rlx Terminal.app"
+          rlx app-entry install
+          tag=$(printf '%s' "$HOME/.rlx" | shasum -a 256 | cut -c1-8)
+          app="$HOME/Applications/rlx Terminal (.rlx).app/Contents"
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "studio.aisquare.rlx.terminal.$tag"
+          test ! -e "$HOME/Applications/rlx Terminal.app"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          test -x "$app/MacOS/$exe"
+          sh -n "$app/MacOS/$exe"
+          # The rlx the program runs (its last line: `<rlx> app-entry open || <alert>`) has the verb.
+          prog=$(tail -n 1 "$app/MacOS/$exe" | sed 's/ app-entry open ||.*//')
+          "$prog" app-entry open --help >/dev/null
+          test -s "$app/Resources/rlx.icns"
+          sips -g pixelWidth "$app/Resources/rlx.icns"
+          test ! -e "$HOME/Applications/rlx.app"
+          test ! -e /Applications/rlx.app || ! grep -q AISquareAppEntry /Applications/rlx.app/Contents/Info.plist
 
       - name: The machine-wide checks that do not depend on a bare machine
         env:

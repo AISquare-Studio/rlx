@@ -294,7 +294,26 @@ def service_refresh() -> None:
     refreshed = service_login.refresh_the_item()
     started = _after_an_install(service_host)
     item = "the login item was refreshed" if refreshed else "the login item was left as it is"
-    _say({"refreshed": refreshed, "service": started}, "\n".join(filter(None, (item, started))))
+    entry = (
+        _refresh_the_app_entry()
+    )  # said in words; the JSON stays the login item's and the service's
+    _say(
+        {"refreshed": refreshed, "service": started},
+        "\n".join(filter(None, (item, started, entry))),
+    )
+
+
+def _refresh_the_app_entry() -> str | None:
+    """rlx in the installed apps (AE1), written or refreshed by the install now in place: this
+    step is the one every upgrade runs on it, whichever release runs the upgrade (0.10.2.1's
+    included, which knows nothing of the entry). The default home's, unless the person removed
+    it. Never fails the step."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.write_if_wanted()
+    except Exception as exc:  # the login item and the service matter more; said, not raised
+        return f"rlx's app entry was not refreshed: {exc}"
 
 
 @app.command("uninstall")

@@ -39,6 +39,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("reports", "seal"),
     ("serve",),
     ("service",),  # tests/test_rlx_service.py; `run` runs until stopped, `start` a real process
+    ("app-entry",),  # tests/test_app_entry.py; `open` opens the person's terminal
     ("captain", "serve"),
     ("captain",),
     ("captain", "say"),

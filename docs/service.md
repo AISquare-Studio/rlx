@@ -368,6 +368,30 @@ whose fleet is live.
 7. Note the tray process's memory and CPU, and its idle wakeups, over ten minutes (`ps` and
    `top`, as in the table above), with the real menu bar or tray this time.
 
+## rlx in your installed apps
+
+rlx is in your installed apps, with its icon, so you can open it as any other app: on Linux
+(KDE's launcher and KRunner, GNOME's apps, any XDG desktop) as
+`~/.local/share/applications/rlx.desktop` with its icon in `~/.local/share/icons/hicolor`
+(`$XDG_DATA_HOME` when you set it), and on macOS (Spotlight, Launchpad, Finder) as **rlx
+Terminal**, `~/Applications/rlx Terminal.app`, beside the rlx app's own **rlx**. Choosing it
+opens rlx in your terminal: the one App settings ▸ User preferences ▸ Tray names, else your
+desktop's default, as the tray's **Open rlx** does. The installer, `rlx init` and every update
+add it for the default home, rewritten for the install in place; a home `RLX_HOME` or
+`AISQUARE_HOME` names, and any home under a `HOME` that is not your account's (a sandbox's, a
+probe's), as with the login item, gets one only when you run `rlx app-entry install` for it: its
+own, **rlx Terminal (<its folder>)** on macOS and `rlx-<tag>.desktop` on Linux. `rlx app-entry
+remove` takes it away, as does putting it in the Trash or deleting it in your desktop's menu
+editor, and no update adds it back until you run `rlx app-entry install`; hiding it in the menu
+editor is kept too. `rlx uninstall` takes it away with the rest, and a move back to a release
+before it (0.10.2.1 or older) takes it away, since that release cannot open from it; should one
+be left, choosing it says that rlx did not open and to start it from your terminal. rlx keeps
+its record of the entries it wrote, and of one you removed, beside them in
+`.rlx-app-entries.json`: a plain `rlx uninstall` keeps it, as it keeps your settings, so an entry
+you removed stays removed after you install rlx again, and `rlx uninstall --purge` deletes it. rlx writes and removes only files that carry its own
+mark, and the Doctor's **app entry** row says whether it is in place. Native Windows has none
+yet.
+
 ## Where it runs
 
 macOS and Linux. On Windows, the fleet runs in WSL, and so does the service. `rlx service`

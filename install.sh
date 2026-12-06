@@ -2880,6 +2880,12 @@ has_the_login_item() {
     aisquare service install --help >/dev/null 2>&1
 }
 
+# Whether the installed aisquare writes rlx's app entry (0.10.3 on): asked by the exit code, as
+# has_the_login_item asks.
+has_the_app_entry() {
+    aisquare app-entry install --help >/dev/null 2>&1
+}
+
 # A tilde inside quotes does not expand — which is exactly what is wanted here:
 # these strings are DISPLAY TEXT telling a person where things went, and `~` is
 # how a person writes that. shellcheck cannot tell a path being used from a path
@@ -2923,6 +2929,7 @@ init_home() {
         if [ "$WANT_SERVICE" = 1 ]; then
             printf '  %swould run:%s aisquare service install --if-undecided\n' "$C_DIM" "$C_RESET"
         fi
+        printf '  %swould run:%s aisquare app-entry install --if-wanted\n' "$C_DIM" "$C_RESET"
         return 0
     fi
     if ! run aisquare "$@"; then
@@ -2956,6 +2963,20 @@ init_home() {
         else
             say_lines "$service_said"
             warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
+        fi
+    fi
+    # rlx in the installed apps, with its icon (AE1): the menu entry or ~/Applications/rlx.app
+    # that opens rlx in the person's terminal. The default home's, unless the person removed it;
+    # a home a variable names gets none. Said, never fatal.
+    if has_the_app_entry; then
+        debug "run: aisquare app-entry install --if-wanted"
+        if entry_said=$(aisquare app-entry install --if-wanted 2>&1); then
+            # Its own words: where the entry is, or why it is not (nothing when unchanged).
+            if [ -n "$entry_said" ]; then
+                note "$entry_said"
+            fi
+        else
+            warn "rlx's app entry could not be written: rlx is not in the installed apps.${entry_said:+ $entry_said}"
         fi
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
