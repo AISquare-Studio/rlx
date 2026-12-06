@@ -195,6 +195,10 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/diagnostics.py", "_left_from_before_capture"): "each captured row itself",
     ("services/diagnostics.py", "_check_dead_managers"): _WALKED,
     ("services/diagnostics.py", "_account_limit_checks"): _ROW_OF_SESSION,
+    ("services/claude_accounts.py", "_stop_or_reap"): (
+        "each live row's own ``project_id``, any project, on the Kimi slot ``accounts remove`` "
+        "refuses (tester on #97, B1)"
+    ),
     ("services/fleet.py", "_replaced"): _FLEET_OP,
     ("services/fleet.py", "_in_hand_over"): _FLEET_OP,
     ("services/fleet.py", "_refuse_an_agents_setting_command"): _FLEET_OP,

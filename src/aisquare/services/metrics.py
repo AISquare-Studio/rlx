@@ -467,6 +467,9 @@ def summarize_tokens(
         if model.priced:
             summary.weighted_tokens += model.weighted
             summary.cost_usd += model.cost_usd
+        elif (included := pricing.included_in_plan(name)) is not None:
+            summary.included_models[name] = included
+            summary.included_tokens += model.total
         else:
             summary.unpriced_models.append(name)
             summary.unpriced_tokens += model.total

@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from aisquare.core.agent_adapters import claude_screen
+from aisquare.core.agent_adapters import claude_provider, claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.services import team as team_service
 
@@ -234,15 +234,22 @@ _OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
 """A failed turn's error that another account mends: Claude Code's ``billing_error``."""
 
 
-def failed_turn_said(label: str, failure: str) -> str:
+def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -> str:
     """What the lane says of ``label``'s failed turn (``failure``: its ``turn_failed`` line,
     ``<error>: <message>``): what happened, and the one thing to do, read off the error alone
     (the message is the API's, and may say anything). A login that expired is signed in again
     in its pane; credit run out is mended on another account, as its Move does; anything else
     (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
-    at 100 columns, its key's words too, for a label of up to 10 characters."""
+    at 100 columns, its key's words too, for a label of up to 10 characters.
+
+    An agent on a Kimi Code key (``provider``, its launch spec's: ``LaunchSpec.provider``) has
+    no login to sign in again: the key was refused, and a new one goes in on the Accounts page
+    (its row's *Replace key*). A sign-in in its pane would put an Anthropic login into the Kimi
+    slot (RR1 of 0.10.3, MINOR 8)."""
     error = failure.split(":", 1)[0].strip()
     if _SIGNED_OUT.search(error):
+        if provider == claude_provider.KIMI:
+            return f"{label}'s Kimi key was refused: open Accounts"
         return f"{label}'s login expired: open it to sign in"
     if _OUT_OF_CREDIT.search(error):
         return f"{label} is out of credit: open it to move it"
@@ -306,7 +313,9 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
     if kind == CRASHED:
         return crashed_said(label)
     if kind == FAILED:
-        return failed_turn_said(label, status.turn_failed or "")
+        spec = status.agent.launch_spec
+        provider = spec.provider if spec is not None else None
+        return failed_turn_said(label, status.turn_failed or "", provider=provider)
     if kind == HANDOVER:
         return handover_said(
             label,
