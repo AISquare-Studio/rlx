@@ -53,7 +53,7 @@ from aisquare.cli.ui.views.doctor import DoctorView
 from aisquare.core import selfcli
 from aisquare.core.config import load_config
 from aisquare.models import FleetAgent
-from aisquare.services import install_route, lifecycle, updates
+from aisquare.services import install_route, lifecycle, service_host, updates
 from aisquare.services.install_route import Facts, InstallRoute, LatestRelease
 from aisquare.services.lifecycle import UpgradePlan
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
@@ -1187,6 +1187,7 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
         {
             "release_check": updates.check_for_release,
             "restart_check": updates.restart_after_update,
+            "service_start": service_host.start_when_meant,
             "after_update": True,
         }
     ]

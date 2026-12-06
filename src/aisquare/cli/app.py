@@ -16,6 +16,7 @@ import typer
 from aisquare.cli import (
     accounts,
     agents,
+    app_entry,
     auth,
     brief,
     captain,
@@ -378,6 +379,7 @@ command_reports.register(app)  # `exec` forwards everything after -- to the comm
 app.command("serve")(serve.serve)
 app.add_typer(remote.app, name="remote")
 app.add_typer(service.app, name="service")
+app.add_typer(app_entry.app, name="app-entry")
 app.add_typer(fleet.app, name="fleet")
 app.add_typer(watcher.app, name="watch")
 app.add_typer(code.app, name="code")

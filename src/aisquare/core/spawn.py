@@ -453,8 +453,14 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/tray.py::_spawn_terminal": Seam(
         EXCLUDED,
-        "the tray's Open rlx: the person's terminal app running rlx, on its own, so it outlives "
-        "the tray; a window for the person, not an agent session (#34)",
+        "the tray's Open rlx, and the app entry's (AE1): the person's terminal app running rlx, "
+        "on its own, so it outlives the tray; a window for the person, not an agent session (#34)",
+        strips_identity=True,
+    ),
+    "aisquare/services/app_entry.py::_run_tool": Seam(
+        EXCLUDED,
+        "the app entry's OS tools (AE1): `update-desktop-database`, `kbuildsycoca6`/`5` and "
+        "Launch Services' `lsregister`, so the menus and Spotlight list rlx; never a model process",
         strips_identity=True,
     ),
     "aisquare/core/terminal_app.py::_ask": Seam(
@@ -472,8 +478,9 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
-        "`launchctl`, `systemctl --user` and `loginctl`: the rlx service's login item added, "
-        "read and taken away (#33); the OS's own tools, never a model process",
+        "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
+        "added, read and taken away (#33), and the desktop session its tray reads (SV3); the "
+        "OS's own tools, never a model process",
         strips_identity=True,
     ),
     "aisquare/services/active_ping.py::_spawn": Seam(

@@ -251,6 +251,14 @@ fi
 
 say() { printf '%s\n' "$*"; }
 note() { printf '  %s%s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+# Each non-empty line of $1, indented as a step's own words: what a command said of itself.
+say_lines() {
+    printf '%s\n' "$1" | while IFS= read -r _sl_line; do
+        if [ -n "$_sl_line" ]; then
+            printf '  %s\n' "$_sl_line"
+        fi
+    done
+}
 step() { printf '%s==>%s %s\n' "$C_BOLD" "$C_RESET" "$*"; }
 good() { printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 
@@ -2872,6 +2880,12 @@ has_the_login_item() {
     aisquare service install --help >/dev/null 2>&1
 }
 
+# Whether the installed aisquare writes rlx's app entry (0.10.3 on): asked by the exit code, as
+# has_the_login_item asks.
+has_the_app_entry() {
+    aisquare app-entry install --help >/dev/null 2>&1
+}
+
 # A tilde inside quotes does not expand — which is exactly what is wanted here:
 # these strings are DISPLAY TEXT telling a person where things went, and `~` is
 # how a person writes that. shellcheck cannot tell a path being used from a path
@@ -2915,6 +2929,7 @@ init_home() {
         if [ "$WANT_SERVICE" = 1 ]; then
             printf '  %swould run:%s aisquare service install --if-undecided\n' "$C_DIM" "$C_RESET"
         fi
+        printf '  %swould run:%s aisquare app-entry install --if-wanted\n' "$C_DIM" "$C_RESET"
         return 0
     fi
     if ! run aisquare "$@"; then
@@ -2938,10 +2953,30 @@ init_home() {
     fi
     # The rlx service at each login (S2): installing is the person's act, so this registers an
     # undecided default home even under CI, where init alone does not. A choice on record, and
-    # a home a variable names, are left as they are. Said, never fatal.
+    # a home a variable names, are left as they are. Said, never fatal: its own lines, whether
+    # the service runs now or why not, are shown, never only with --verbose (SV2: it exits 0
+    # either way, and a start that failed went unseen).
     if [ "$WANT_SERVICE" = 1 ] && has_the_login_item; then
-        if ! run aisquare service install --if-undecided; then
-            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login. Rerun with --verbose to see its output."
+        debug "run: aisquare service install --if-undecided"
+        if service_said=$(aisquare service install --if-undecided 2>&1); then
+            say_lines "$service_said"
+        else
+            say_lines "$service_said"
+            warn "\`aisquare service install --if-undecided\` failed: the rlx service may not start at login."
+        fi
+    fi
+    # rlx in the installed apps, with its icon (AE1): the menu entry or ~/Applications/rlx.app
+    # that opens rlx in the person's terminal. The default home's, unless the person removed it;
+    # a home a variable names gets none. Said, never fatal.
+    if has_the_app_entry; then
+        debug "run: aisquare app-entry install --if-wanted"
+        if entry_said=$(aisquare app-entry install --if-wanted 2>&1); then
+            # Its own words: where the entry is, or why it is not (nothing when unchanged).
+            if [ -n "$entry_said" ]; then
+                note "$entry_said"
+            fi
+        else
+            warn "rlx's app entry could not be written: rlx is not in the installed apps.${entry_said:+ $entry_said}"
         fi
     fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then

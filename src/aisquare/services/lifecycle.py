@@ -1182,6 +1182,28 @@ def lacks_the_service(release: str) -> bool:
     return install_route.is_newer(FIRST_SERVICE, release) is True
 
 
+def lacks_the_app_entry(release: str) -> bool:
+    """Whether ``release`` predates rlx's app entry (:data:`FIRST_APP_ENTRY`, AE1): the entry
+    would run ``app-entry open`` there, which it does not have."""
+    return install_route.is_newer(FIRST_APP_ENTRY, release) is True
+
+
+def _no_app_entry_for(app_entry: ModuleType, release: str) -> str | None:
+    """A move back to a release before the app entry takes every home's away, as it does the
+    login items (:func:`_no_login_item_for`): clicked, it would run a command that release does
+    not have. Said in words when there was one; never fails the upgrade."""
+    # ``app_entry`` is passed in, imported before the installer swapped the package: the
+    # release being moved back to has no such module (review of #875, C1 of #8830).
+    try:
+        gone = app_entry.remove_files(app_entry.ours_everywhere())
+        app_entry.forget(gone.files)
+    except Exception as exc:  # the release is in place either way
+        return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
+    if not gone.files:
+        return None
+    return f"rlx's app entry was taken away from your apps: {release} cannot open from it"
+
+
 def lacks_agent_hooks(agent: str, release: str) -> bool:
     """Whether ``release`` has no hooks for ``agent`` to write: one up to the adapter's
     ``capabilities.hookless_through`` (Codex's 0.8.2). Claude Code's have been there since
@@ -1659,13 +1681,15 @@ def upgrade(
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
     # Before the installer: nothing is imported after.
-    from aisquare.services import service_host, service_login
+    from aisquare.services import app_entry, service_host, service_login
 
     service_ran = _stop_the_service(plan.command)
     # One that did not run is started after too when it starts at login, as the next login
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
     # installer, as everything this process reads of the service is.
     at_login = not service_ran and service_login.starts_at_login()
+    # Or with no item yet, nothing chosen on the default home, where it is on by default (SV2).
+    by_default = not service_ran and not at_login and service_login.on_by_default()
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
@@ -1708,13 +1732,19 @@ def upgrade(
         item_said = item_said or _no_login_item_for(service_login, version)[0]
     elif version is not None and taken is not None:
         item_said = _put_the_login_items_back(service_login, taken) or item_said
+    # And rlx's app entry (AE1), which a release before it cannot open.
+    entry_said = (
+        _no_app_entry_for(app_entry, version)
+        if version is not None and lacks_the_app_entry(version)
+        else None
+    )
     if problem is not None:
         if version is not None and not lacks_the_service(version):
             _refresh_the_login_item(plan)
         service_said = _start_as_set(
-            service_host, plan, version, ran=service_ran, at_login=at_login
+            service_host, plan, version, ran=service_ran, at_login=at_login, by_default=by_default
         )
-        said = tuple(note for note in (item_said, service_said) if note)
+        said = tuple(note for note in (item_said, entry_said, service_said) if note)
         return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
     home = None
     if plan.home_move is not None and not plan.backwards:
@@ -1731,9 +1761,15 @@ def upgrade(
         _refresh_the_login_item(plan)
     moved = home is not None and home.moved
     service_said = _start_as_set(
-        service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
+        service_host,
+        plan,
+        version,
+        ran=service_ran,
+        at_login=at_login,
+        by_default=by_default,
+        moved=moved,
     )
-    notes: list[str] = [note for note in (item_said, service_said) if note]
+    notes: list[str] = [note for note in (item_said, entry_said, service_said) if note]
     latest = plan.latest_version
     moved_elsewhere = latest is not None and not install_route.same_version(version or "", latest)
     pypis = plan.latest is not None and plan.latest.cutoff is None
@@ -1863,11 +1899,13 @@ def _start_as_set(
     *,
     ran: bool,
     at_login: bool,
+    by_default: bool = False,
     moved: bool = False,
 ) -> str | None:
     """The service after an upgrade that put a release in place (SV1): started again when it ran
     before (``ran``), and started now when it did not but starts at login (``at_login``, read
-    before the installer), as the next login would start it, so the tray shows now. One that
+    before the installer), as the next login would start it, so the tray shows now, or is on by
+    default with no item yet (``by_default``, SV2), as asq's start would start it. One that
     did not run is started only into a release told to have the service: where the release in
     place has none, or could not be told, nothing is said of it. ``None`` when nothing was to
     do; a service the person turned off stays off. A failed install never asks: it starts again
@@ -1881,13 +1919,18 @@ def _start_as_set(
         return None
     if ran:
         return _start_the_service_again(service_host, plan, version)
-    if not at_login or version is None or lacks_the_service(version):
+    if not (at_login or by_default) or version is None or lacks_the_service(version):
         return None
-    return _start_the_service_again(service_host, plan, version, ran=False)
+    return _start_the_service_again(service_host, plan, version, ran=False, by_default=by_default)
 
 
 def _start_the_service_again(
-    service_host: ModuleType, plan: UpgradePlan, version: str | None, *, ran: bool = True
+    service_host: ModuleType,
+    plan: UpgradePlan,
+    version: str | None,
+    *,
+    ran: bool = True,
+    by_default: bool = False,
 ) -> str:
     """Start the rlx service that :func:`_stop_the_service` stopped (``ran``), or one that did
     not run and starts at login (:func:`_start_as_set`), as a new process of the install now in
@@ -1910,10 +1953,9 @@ def _start_the_service_again(
         said: str = service_host.not_started(str(exc), again=ran)
         return said
     if not ran:
-        return (
-            f"the {service_host.SERVICE} runs now (pid {service.pid}), on {service.version}, "
-            "as it starts at login"
-        )
+        why = service_host.why_it_runs_now(by_default)
+        on = f"on {service.version}"
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), {on}, {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
 
 
@@ -2053,6 +2095,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 #: The first release with ``rlx service`` (S1) and its login item (S2): a release before it
 #: has no command for the item to run, and none to take it away.
 FIRST_SERVICE = "0.10.2.dev0"
+#: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
+FIRST_APP_ENTRY = "0.10.3.dev0"
 
 
 def refresh_hooks_argv(agent: str = HOOK_AGENT) -> tuple[str, ...]:
@@ -2234,6 +2278,13 @@ class UninstallPlan:
     (:func:`plugin_answers`), each where it or what a launcher cut short left beside it is
     there (:func:`_plugin_answers_there`): outside the home, so named beside it, and
     deleted with --purge (:attr:`deletes_answers`)."""
+    app_entry_record: Path | None = None
+    """rlx's record of its app entries (AE1, ``app_entry.LEDGER``), where it holds what a purge
+    would take (``app_entry.record_held``): outside the home, so named beside it, as the
+    plugin's answers are. A plain uninstall keeps it, as it keeps ``config.toml``, so an entry
+    the person removed stays removed after a reinstall; --purge takes it
+    (:attr:`takes_the_app_entry_record`): the file for a machine-wide run, this home's record
+    in it for a named home's (the manager's ruling on #8844)."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -2256,6 +2307,9 @@ class UninstallPlan:
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
     line is left naming ``asq-statusline`` once the package is gone."""
+    app_entry: tuple[Path, ...] = ()
+    """This home's app entry (AE1, ``services.app_entry``): the files rlx wrote that are there,
+    each carrying rlx's marker. Taken away with the rest; a later install adds it again."""
     only_home: Path | None = None
     """The home this run keeps to: a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, run without
     ``--all`` (RB3 of 0.10.2, the owner's ruling). It takes away that home's own login item and
@@ -2330,6 +2384,18 @@ class UninstallPlan:
         a home already gone is no reason to keep them, and they hold uv's paths and the
         session's PATH (round 27 of #257)."""
         return self.purge and self.purge_refusal is None and not self.blocked and self.machine_wide
+
+    @property
+    def takes_the_app_entry_record(self) -> bool:
+        """Whether this run takes :attr:`app_entry_record`: with --purge on a home the guard
+        lets it delete, unless a site whose hooks cannot be taken out keeps the package
+        (:attr:`blocked`), as the plugin's answers (:attr:`deletes_answers`)."""
+        return (
+            self.app_entry_record is not None
+            and self.purge
+            and self.purge_refusal is None
+            and not self.blocked
+        )
 
     def in_home(self, path: Path) -> bool:
         """Whether ``path`` is inside the home, so a purge deletes it with everything in it."""
@@ -2517,6 +2583,10 @@ class UninstallReport:
     plugin_answers_errors: tuple[tuple[Path, str], ...] = ()
     """Each answers file of the plan's that could not be deleted, and why. A cache: said,
     and it fails nothing."""
+    app_entry_record_taken: bool = False
+    """Whether the plan's :attr:`UninstallPlan.app_entry_record` was taken, unless
+    :attr:`app_entry_record_error` says why not (said, and it fails nothing)."""
+    app_entry_record_error: str | None = None
     notes: tuple[str, ...] = ()
 
     @property
@@ -3152,6 +3222,29 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
+def _app_entry_record(*, every_home: bool, taking: Sequence[Path]) -> Path | None:
+    """The plan's :attr:`UninstallPlan.app_entry_record`, a record that outlives the run's
+    forget of the entry files it takes (``taking``); ``None`` when it cannot be read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.record_held(every_home=every_home, taking=taking)
+    except Exception:  # a plan reads only, and never fails over the entry
+        return None
+
+
+def _app_entry_files(*, every_home: bool) -> list[Path]:
+    """The app entry files that are rlx's (AE1), for the plan: every home's for a run that
+    takes every home's login item (from the default home, or ``--all``), else this home's;
+    none when they cannot be read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.ours_everywhere() if every_home else app_entry.ours_in_place()
+    except Exception:  # a plan reads only, and never fails over the entry
+        return []
+
+
 def uninstall_plan(*, purge: bool = False, every: bool = False) -> UninstallPlan:
     """Decide what ``aisquare uninstall`` would do. Reads only; never creates the home.
 
@@ -3322,11 +3415,13 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         and agent_core.dir_identity(accounts_core.accounts_root(adapter.id)) != described
         for slot, _home in _account_homes(adapter)
     )
+    entry_files = tuple(_app_entry_files(every_home=only is None))
     return UninstallPlan(
         route=route,
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
+        app_entry=entry_files,
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
         package_env=install_route.installer_env(route),
@@ -3347,6 +3442,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         listening=tuple(label for label, answer in answers if answer == "answers"),
         plugins=plugins,
         plugin_answers=_plugin_answers_there(),
+        app_entry_record=_app_entry_record(every_home=only is None, taking=entry_files),
         account_homes=account_homes,
         remote=running_remote(),
         asqs=running_asqs(),
@@ -3412,6 +3508,13 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             removals.append(HookRemoval(site.config_dir, False, why, agent=site.agent))
         else:
             removals.append(HookRemoval(site.config_dir, True, agent=site.agent))
+    if plan.app_entry:
+        # Only the files carrying rlx's marker; not remembered as the person's choice, so a
+        # later install adds the entry again (AE1).
+        from aisquare.services import app_entry
+
+        app_entry.remove_files(plan.app_entry)
+        app_entry.forget(plan.app_entry)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.
@@ -3445,6 +3548,13 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         error = _delete_plugin_answers(answers)
         if error is not None:
             answers_errors.append((answers, error))
+    # rlx's record of its app entries, outside the home as the answers are: --purge only.
+    record_taken = plan.takes_the_app_entry_record and not hooks_failed
+    record_left: str | None = None
+    if record_taken:
+        from aisquare.services import app_entry
+
+        record_left = app_entry.drop_record(every_home=plan.machine_wide)
     if not purged:
         # The purge that would have taken them did not happen: they are still there.
         removals.extend(
@@ -3471,6 +3581,8 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         purge_error=purge_error,
         answers_deleted=answers_deleted,
         plugin_answers_errors=tuple(answers_errors),
+        app_entry_record_taken=record_taken,
+        app_entry_record_error=record_left,
         notes=(
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),
             # A home the purge deleted took its config.toml, and what it held, with it.

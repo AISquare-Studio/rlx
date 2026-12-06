@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__, release_name
+from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -230,6 +230,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Beside the rlx processes that run: whether rlx's service does, which the tray shows
             # with (SV1). It warns only when it starts at login and does not run: a late row.
             *_optional(_check_service()),
+            *_optional(_check_app_entry()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -3371,15 +3372,21 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
-    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
-    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
-    one button that starts it: rlx failed there, and the person acts (the owner's relax
-    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
-    quiet."""
+    """``service`` (SV1, SV2, SV3): whether rlx's service runs, which the tray shows with,
+    whether it starts at login, and, while it runs, whether its icon is up, or why not (SV3,
+    ``service_tray.icon_words``, from the service's status). Read-only: the registry, the
+    service's status and the OS's login tools. ``None`` on native Windows, where it runs inside
+    WSL. Not running while it is meant to run (``service_login.meant_to_run``: on at login, or
+    undecided on the default home) warns, saying why (an rlx of another release that holds it
+    back, else what asq's last start met), its fix the one button that starts it: rlx failed
+    there, and the person acts (the owner's relax principle; no bell, no need). Stopped by the
+    person (``rlx service stop``, the tray's Quit) or turned off, it is an ok row whose button is
+    quiet: nothing failed. From a checkout, a development venv or uvx
+    (``service_login.not_an_install``), an ok row with no button: that copy's code never runs as
+    the home's service, which the installed rlx runs."""
     if sys.platform == "win32":
         return None
-    from aisquare.services import service_host, service_login
+    from aisquare.services import service_host, service_login, service_tray
 
     name = "service"  # not "rlx service", which reads as a command in asq (R13)
     try:
@@ -3387,6 +3394,12 @@ def _check_service() -> DoctorCheck | None:
             return uncreated
         found = service_host.service_status()
         at_login = service_login.at_login_state()
+        stopped = found.instance is None and service_host.stopped_by_you()
+        dev = service_login.not_an_install() if found.instance is None else None
+        meant = (
+            found.instance is None and not stopped and dev is None and service_login.meant_to_run()
+        )
+        held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
     login = (
@@ -3394,18 +3407,85 @@ def _check_service() -> DoctorCheck | None:
     )
     start = prog.words("service", "start")
     if found.instance is not None:
+        icon = service_tray.icon_words((getattr(found, "status", None) or {}).get("parts"))
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}; "
+            f"{icon}",
         )
-    if at_login.on:
-        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    if dev is not None:
+        # A checkout, a development venv, uvx's cache: its code is never the home's service, so
+        # no button starts it from here, and nothing failed (tester's MINOR 3, seq 8825; RELAX).
+        by_you = f": {service_host.STOPPED_BY_YOU}" if stopped else ""
+        return _ok(
+            name,
+            f"not running{by_you}, so the tray does not show; {login}; this {PRODUCT_NAME} is "
+            f"{dev}, which does not run the home's service: the installed {PRODUCT_NAME} does",
+        )
+    if stopped:
+        return _ok(
+            name,
+            f"not running: {service_host.STOPPED_BY_YOU}, so the tray does not show; {login}"
+            + prog.detail_advice(f"; `{start}` starts it"),
+            offer=start,
+        )
+    if meant:
+        # What holds it back now, else what asq's last start met (its log's end, the OS's word).
+        last = service_host.last_start_why()
+        why = held.removeprefix("not started: ") if held else _last_start(last) if last else None
+        said = f"; {why}" if why else ""
+        return _warn(name, f"not running, so the tray does not show; {login}{said}", start)
     return _ok(
         name,
         f"not running, so the tray does not show; {login}"
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _check_app_entry() -> DoctorCheck | None:
+    """``app entry`` (AE1): whether rlx is in the installed apps with its icon (the Linux
+    ``.desktop`` entry, the macOS ``~/Applications`` bundle), as this install would write it.
+    Read-only. ``None`` where rlx writes none (native Windows, WSL). Missing or written by
+    another install warns, its fix the one button that writes it; removed by the person, or a
+    named home's, it is an ok row that says so (the relax principle: no bell)."""
+    from aisquare.services import app_entry
+
+    name = "app entry"
+    try:
+        found = app_entry.entry_status()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    if found.state == "not here":
+        return None
+    where = f": {paths.shown(found.where)}" if found.where is not None else ""
+    if found.state == "in place":
+        # A hide the person made in the menu editor is theirs (AE1, MINOR 3 of #8830): said.
+        hidden = (
+            f"; {app_entry.HIDDEN_BY_PERSON}" if app_entry.HIDDEN_BY_PERSON in found.detail else ""
+        )
+        return _ok(name, f"rlx is in the installed apps{where}{hidden}")
+    if found.state in ("absent", "stale"):
+        said = "not in the installed apps" if found.state == "absent" else found.detail
+        return _warn(name, f"{said}{where}", prog.words("app-entry", "install"))
+    return _ok(name, f"{found.detail}{where}")
+
+
+def _last_start(why: str) -> str:
+    """asq's last start's why (``service_host.last_start_why``), said without the words that
+    begin it, ``the rlx service did not start``: asq alone keeps that why, and in asq they read
+    as a command to type (R13), as they do in one a lost race left (``the rlx service already
+    runs on this home``). Its log's end, the 10 s it waited, the OS's word stay."""
+    from aisquare.services import service_host
+
+    rest = why.removeprefix(service_host.NOT_STARTED).replace(
+        f"the {service_host.SERVICE}", "the service"
+    )
+    if rest.startswith(":"):
+        return f"its last start failed{rest}"
+    if rest.startswith(" "):  # " within 10 s (pid N): …"
+        return f"its last start did not come up{rest}"
+    return f"its last start failed: {rest}"
 
 
 def _check_watcher() -> DoctorCheck:
