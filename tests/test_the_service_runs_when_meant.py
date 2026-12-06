@@ -506,7 +506,10 @@ _NO_PID = 4_194_305
 @STARTS_A_SERVICE
 @pytest.mark.parametrize("old_kind", ["native", "service"], ids=["an-old-asq", "an-old-service"])
 def test_the_reopen_after_the_update_starts_the_service_once_the_old_release_has_quit(
-    old_kind: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+    old_kind: instances.Kind,
+    login_os: LoginOs,
+    running: Running,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first start after 0.10.2.1 to 0.10.3 (seq 8701, 8722): the service is started on the
     new release only once the old release's rlx has gone: an asq open elsewhere, or its service,
