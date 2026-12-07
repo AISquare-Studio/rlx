@@ -6,11 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.10.3] - 2026-12-05
+## [0.10.3] - 2026-12-07
 
 **After upgrading, restart your running agents.** An agent an earlier rlx started cannot
 read files in its board commands until it is restarted (see Security). The app says so once
-at its first start after the update: *Restart all…* under ⚙ Settings restarts every one, or
+at its first start after the update: *Restart all…* under ⚙︎ Settings restarts every one, or
 restart each agent, managers first.
 
 ### Added
@@ -48,15 +48,17 @@ restart each agent, managers first.
   folder and it is empty. A file of the entry that rlx cannot delete (in a folder it may not
   write) never stops the uninstall: it says which file and why, and the rest goes on;
   `rlx app-entry remove` says the same and exits 1.
-- **Now and then, at a good moment, rlx asks for a GitHub star** in one calm toast with one
-  button, *★ Star rlx*: when a task is done (the third or later), after an update, at a calm
-  moment (every agent at rest after half an hour of work, with nothing that needs you), or
-  on the fifth day you open rlx, and at most once each time rlx opens. The button stars rlx
-  through `gh` when `gh` is signed in, and opens rlx's GitHub page otherwise. Closing the
-  ask, or letting it time out, rests it 8 days, and once rlx is starred it never asks again.
-  It is never a need: no bell, no needs-you dot, no phone push. Nothing is sent to rlx or
-  AISquare: it calls only `gh`, on github.com. App settings ▸ Display ▸ *Ask for a GitHub
-  star now and then* turns it off.
+- **Now and then, at a good moment, rlx asks for a GitHub star** in its own small card in
+  the corner, with one button, *★ Star on GitHub*, and a *Not now*: when a task is done (the
+  third or later), after an update, at a calm moment (every agent at rest after half an hour
+  of work, with nothing that needs you), or on the fifth day you open rlx, and at most once
+  each time rlx opens. The card never takes the keyboard, and on a screen too small for it
+  the ask is a calm toast instead. The Star button stars rlx through `gh` when `gh` is
+  signed in, and opens rlx's GitHub page otherwise. *Not now*, closing the ask, or letting
+  it time out rests it 8 days, and once rlx is starred it never asks again. It is never a
+  need: no bell, no needs-you dot, no phone push. Nothing is sent to rlx or AISquare: it
+  calls only `gh`, on github.com. App settings ▸ Display ▸ *Ask for a GitHub star now and
+  then* turns it off.
 - **Claude Code on your Kimi Code subscription.** `rlx accounts add --kimi` makes a Claude
   Code account whose model is Kimi's (K3.1 Pro, 256K, or 1M with `--model 'k3.1-pro[1m]'`),
   from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
@@ -148,21 +150,24 @@ restart each agent, managers first.
   the accounts it counts ("All 4 Claude Code accounts:" where it said "Fleet:"). The page no
   longer shows install lines at all times (Claude Code's version and path, the Codex
   section), and **+ Add account** is no longer disabled when Claude Code is missing.
-- **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
+- **The app draws its own marks instead of colour emoji:** one cell wide, in each role's
+  colour, the same on macOS, Linux and Windows. Pick their look under App settings ▸ Display
+  ▸ *Icons*: *Outline* (the default), *Solid*, *Symbols* or *Colour bar*.
+- **What needs you is one calm dot now, and a ♪ beside ⚙︎ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no
   count, and its tooltip says so in words: "this project needs you" on a project's card, and
   "a project here needs you" on a group's header. Silence mode rings no bell and shows no
-  needs-you dot until you click it off (🔇 shows it is on), in every rlx open on this home;
-  it is kept across restarts, and it is the same switch as App settings ▸ Display ▸ Bell and
-  needs-you dots, kept in the same setting the bell's switch was. So if you had turned the
-  bell off before, silence mode is on for you now: no needs-you dots either, until you click
-  it off.
+  needs-you dot until you click it off (the ♪ struck through shows it is on), in every rlx
+  open on this home; it is kept across restarts, and it is the same switch as App settings ▸
+  Display ▸ Bell and needs-you dots, kept in the same setting the bell's switch was. So if
+  you had turned the bell off before, silence mode is on for you now: no needs-you dots
+  either, until you click it off.
 - **The needs-you lane lists only what needs you to act, as the sidebar does:** a permission
   you granted leaves it as soon as the agent moves on; cards in review or blocked stay in
   Work, not in the lane; and a question an agent asks you is its ❓ line on the board's
   Stream, not a lane row (`/` then ❓ shows only the questions).
-- **A usage-limited agent whose move to another account failed shows 🚫 on its own sidebar
+- **A usage-limited agent whose move to another account failed shows ⊘ on its own sidebar
   row,** and its needs-you row says what opening it offers: Move, the time another account
   is free, or why none can take it.
 - **The board's Stream reads more quietly:** a past day's date is said once, on that day's
@@ -300,7 +305,7 @@ restart each agent, managers first.
   - **After upgrading, restart your running agents.** An agent an earlier rlx started has no
     tree, so every `--detail-file` it passes is refused until it is restarted (the refusal
     says to restart it from rlx), and a manager passes its contracts by path. The app's
-    first start after the update says so once: *Restart all…* under ⚙ Settings restarts
+    first start after the update says so once: *Restart all…* under ⚙︎ Settings restarts
     every one, or restart each agent, managers first.
 - **rlx writes its explainability outbox readable only by your own account:** queued and
   dead-lettered insight records, the receiver's last error, the delivery count and receipts,
