@@ -55,6 +55,7 @@ from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
     Script,
     card_for,
+    composited_text,
     drive,
     fleet_app,
     row_for,
@@ -194,6 +195,8 @@ def test_choosing_each_set_saves_it_draws_it_at_once_and_ctrl_z_puts_the_one_bef
             await settle(app)
             row, footer = drawn(app)
             seen[style] = (load_config().ui.icons, icons.active_style(), row, footer)
+            label = select.query_one("SelectCurrent #label", Static)
+            seen[f"{style} closed"] = (composited_text(app, label).strip(), label.region.height)
         seen["told"] = list(told)
         select.focus()
         await pilot.press("ctrl+z")
@@ -211,6 +214,9 @@ def test_choosing_each_set_saves_it_draws_it_at_once_and_ctrl_z_puts_the_one_bef
         assert (file, active) == (style, style), style
         assert row.lstrip().startswith(f"{own.roles['coder']} coder-1"), (style, row)
         assert footer.startswith(f"{own.settings} Settings"), (style, footer)
+        # The closed select shows the whole choice on its one row (a narrower one wrapped
+        # Outline's last mark onto a second).
+        assert seen[f"{style} closed"] == (icon_style_prompt(style).plain, 1), style
     assert [t for t in seen["told"] if t.startswith("Saved Icons")] == [
         f"Saved Icons: {icons.STYLE_NAMES[style]} · Undo: ctrl+z" for style in order
     ]

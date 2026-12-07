@@ -829,7 +829,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView .row { height: auto; margin-bottom: 1; }
     AppSettingsView .row Label { width: 1fr; max-width: 24; padding-top: 1; }
     AppSettingsView .row Select { width: 26; }
-    AppSettingsView #ui-icons { width: 32; }
+    AppSettingsView #ui-icons { width: 1fr; min-width: 26; max-width: 36; }
+    AppSettingsView #ui-icons #label { text-wrap: nowrap; text-overflow: ellipsis; }
     AppSettingsView .row Input { width: 26; }
     AppSettingsView .row Switch { margin-left: 1; }
     AppSettingsView .role { height: auto; margin-bottom: 1; }
