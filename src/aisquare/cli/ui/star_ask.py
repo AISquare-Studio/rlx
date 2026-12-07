@@ -22,14 +22,16 @@ look, from what the app already sees:
 At a good moment, :meth:`StarAsk.consider` reads the rules (``star.why_not``) with what only the
 app knows (asked already this run, a need waiting, a dialog open, the time since the open);
 then, off the UI thread, ``star.json``'s rules and ``gh`` (``star.ready_to_ask``); then the
-app's rules once more, and the ask shows (``toasts.show_ask``). Its button stars rlx off the UI
-thread (``star.star_clicked``) and says what it did; ``✕`` or the time running out rests it
-(``star.snooze_ask``). ``star.json`` is read and written on thread workers only.
+app's rules once more, and the ask shows: its own card in the corner (SC1, ``cli.ui.star_card``),
+or, on a screen too narrow or too short for it, ST1's toast (``toasts.show_ask``). Its Star
+button stars rlx off the UI thread (``star.star_clicked``) and says what it did, in the card
+or as a toast; Not now, ``✕`` or the time running out rests it (``star.snooze_ask``).
+``star.json`` is read and written on thread workers only.
 
 Never a need (RELAX): it touches no bell, no needs-you mark, no phone push, nothing but the
-toast. Off (App settings ▸ Display), it never asks and never asks ``gh``, and the frame reads
-nothing of the board for it; each open is still recorded in ``star.json``, so the 5th day counts
-once it is turned on.
+card or the toast. Off (App settings ▸ Display), it never asks and never asks ``gh``, and the
+frame reads nothing of the board for it; each open is still recorded in ``star.json``, so the
+5th day counts once it is turned on.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 from textual.screen import ModalScreen
 
-from aisquare.cli.ui import toasts
+from aisquare.cli.ui import star_card, toasts
 from aisquare.core.version import __version__
 from aisquare.services import needs as needs_model
 from aisquare.services import star
@@ -169,8 +171,10 @@ class StarAsk:
         """The one-click update's word on the agents it kept (``FleetApp._reattached``):
         ``none`` (no such reopen), ``pending``, ``said``, or ``trouble`` (a warning or an error:
         no ask for this update)."""
+        self.card: star_card.StarCard | None = None
+        """The ask's card, once shown (SC1); ``None`` when the ask was the toast, or none."""
         self.outcome_said: Callable[[str, float], object] = self._thank
-        """How a click's outcome is said (a toast); tests may watch it."""
+        """How a click's outcome is said (in the card, else a toast); tests may watch it."""
 
     # --- the open -------------------------------------------------------------------------
 
@@ -363,7 +367,16 @@ class StarAsk:
             return  # a toast came meanwhile (the look waits again) or the reopen went wrong
         self.asked = True
         self._off_ui(star.record_ask)
-        toasts.show_ask(
+        self.card = star_card.show_card(
+            self.app,
+            trigger,
+            pressed=self.star_pressed,
+            closed=self._star_closed,
+            timeout=star.ASK_SECONDS,
+        )
+        if self.card is not None:
+            return
+        toasts.show_ask(  # too narrow or too short a screen for the card: ST1's toast
             self.app,
             star.WORDS[trigger],
             button=star.BUTTON,
@@ -373,7 +386,8 @@ class StarAsk:
         )
 
     def _star_closed(self) -> None:
-        """``✕``, or the time ran out: rested ``star.SNOOZE``, written off the UI thread."""
+        """Not now, Escape, ``✕``, or the time ran out: rested ``star.SNOOZE``, written off the
+        UI thread."""
         self._off_ui(star.snooze_ask)
 
     def star_pressed(self) -> None:
@@ -387,6 +401,12 @@ class StarAsk:
         self._on_ui(self.outcome_said, star.OUTCOME_SAID[outcome], seconds)
 
     def _thank(self, said: str, seconds: float) -> None:
+        """The outcome said in place, in the card that asked; else (the toast asked, or the card
+        has gone) as a toast."""
+        card = self.card
+        if card is not None and card.is_attached and not card.gone:
+            card.show_card_outcome(said, seconds)
+            return
         self.app.notify(said, severity="information", timeout=seconds, markup=False)
 
     # --- threads --------------------------------------------------------------------------
