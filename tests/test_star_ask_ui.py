@@ -1,7 +1,11 @@
-"""ST1 in the app: the ask's toast, its four good moments, and what each click does.
+"""ST1 in the app: the ask, its four good moments, and what each click does.
 
-The toast is a calm toast with exactly one button, "★ Star rlx", drawn as a button, and a ✕
-dimmer than other toasts'; top-right with the others; 30 seconds, stopped under the pointer.
+The ask is its own card in the corner since SC1 (``cli.ui.star_card``, its look and its keyboard
+in ``tests/test_star_card.py``); here, the engine's part through it: each moment's headline,
+Star and its outcome in place, Not now and the time running out. ST1's toast stays for a screen
+too narrow for the card: a calm toast with exactly one button, "★ Star rlx", drawn as a button,
+and a ✕ dimmer than other toasts'; top-right with the others; 30 seconds, stopped under the
+pointer.
 Driven through real Textual apps: a ``ClipboardApp`` host for the toast and the engine's part
 (``cli.ui.star_ask.StarAsk``), and a real ``FleetApp`` for the wiring of each good moment to the
 app's own event (the frame read for a win, UP1's note for an update).
@@ -38,10 +42,11 @@ from textual.widgets import Static
 from textual.widgets._toast import Toast
 
 from aisquare.cli.ui import app as ui_app
-from aisquare.cli.ui import star_ask, toasts
+from aisquare.cli.ui import star_ask, star_card, toasts
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.clipboard import ClipboardApp
 from aisquare.cli.ui.star_ask import StarAsk
+from aisquare.cli.ui.star_card import StarCard
 from aisquare.cli.ui.toasts import DISMISS, WIDTH, AskToast, CalmToast
 from aisquare.core.config import UiSettings
 from aisquare.core.store import store_session
@@ -178,8 +183,51 @@ async def until(pilot: Pilot[Any], done: Callable[[], bool], seconds: float = 8.
     return done()
 
 
-def asks(app: App[Any]) -> list[AskToast]:
-    return list(app.screen.query(AskToast))
+def asks(app: App[Any]) -> list[Any]:
+    """The asks on the screen: the card (SC1) while it stays, or ST1's toast."""
+    cards = [card for card in app.screen.query(StarCard) if not card.gone]
+    return [*cards, *app.screen.query(AskToast)]
+
+
+def headline(ask: Any) -> str:
+    """What the ask says first: the card's headline, or the toast's words."""
+    if isinstance(ask, StarCard):
+        return ask.headline
+    return str(ask.render().plain.split("\n")[0])
+
+
+def headlines(app: App[Any]) -> list[str]:
+    return [headline(ask) for ask in asks(app)]
+
+
+def close(ask: Any) -> None:
+    """The ask closed unanswered: the card's Not now, or the toast's ✕."""
+    if isinstance(ask, StarCard):
+        ask.card_not_now()
+    else:
+        ask.close_now()
+
+
+async def shown_card(app: App[Any], pilot: Pilot[Any]) -> StarCard:
+    """The card on the screen, once laid out where it shows (as :func:`shown_ask`).
+
+    Its Star button is read off the card, never queried: the card is on the screen a moment
+    before its buttons are composed, and a query then raised ``NoMatches`` out of the wait
+    instead of waiting (windows-py3.12, run 47894635149)."""
+
+    def placed() -> bool:
+        found = asks(app)
+        return (
+            len(found) == 1
+            and isinstance(found[0], StarCard)
+            and found[0].star_button.region.area > 0
+            and laid_out(app)
+        )
+
+    assert await until(pilot, placed), "the card was never laid out on the screen"
+    card = asks(app)[0]
+    assert isinstance(card, StarCard)
+    return card
 
 
 def said(app: App[Any]) -> list[str]:
@@ -199,7 +247,9 @@ async def shown_ask(app: App[Any], pilot: Pilot[Any]) -> AskToast:
         return len(found) == 1 and found[0].region.area > 0 and laid_out(app)
 
     assert await until(pilot, placed), "the ask was never laid out on the screen"
-    return asks(app)[0]
+    ask = asks(app)[0]
+    assert isinstance(ask, AskToast)
+    return ask
 
 
 def on_button(ask: AskToast) -> tuple[int, int]:
@@ -456,15 +506,15 @@ def test_a_win_asks_once_three_tasks_are_done_and_another_reaches_done(
         _done(2)
         asker.star_frame({}, board_seq=12, tasks_done=2)
         await pilot.pause(0.3)
-        before = [a.render().plain for a in asks(app)]
+        before = headlines(app)
         _done(1)
         asker.star_frame({}, board_seq=13, tasks_done=1)
         await until(pilot, lambda: bool(asks(app)))
-        return before, [a.render().plain for a in asks(app)]
+        return before, headlines(app)
 
     before, after = drive(go)
     assert before == [], "two wins: no ask"
-    assert after == [f"{star.WORDS['win']}\n\n {star.BUTTON} "]
+    assert after == [star_card.HEADLINES["win"]]
     assert len(seams.gh.calls) == 1, "one gh check, before it showed"
     assert star.load_state().asks == 1
 
@@ -483,18 +533,18 @@ def test_a_calm_moment_asks_after_half_an_hour_of_work_when_every_agent_is_idle(
             seams.clock.move(seconds=30)
         asker.star_frame(quiet)
         await pilot.pause(0.3)
-        early = [a.render().plain for a in asks(app)]
+        early = headlines(app)
         for _ in range(31):
             asker.star_frame(busy)
             seams.clock.move(seconds=30)
         app.snapshot = SimpleNamespace(agents=quiet)
         asker.star_frame(quiet)
         await until(pilot, lambda: bool(asks(app)))
-        return early, [a.render().plain.split("\n")[0] for a in asks(app)]
+        return early, headlines(app)
 
     early, asked = drive(go)
     assert early == []
-    assert asked == [star.WORDS["calm"]]
+    assert asked == [star_card.HEADLINES["calm"]]
 
 
 def test_a_frame_late_by_a_sleep_counts_no_half_hour_of_work(seams: Seams) -> None:
@@ -530,11 +580,11 @@ def test_a_calm_moment_is_every_agent_at_rest_and_no_other_state(seams: Seams, t
         app.snapshot = SimpleNamespace(agents=frame)
         asker.star_frame(frame)
         await until(pilot, lambda: bool(asks(app)), seconds=8.0 if then in AT_REST else 0.5)
-        return [a.render().plain.split("\n")[0] for a in asks(app)]
+        return headlines(app)
 
     asked = drive(go)
     if then in AT_REST:
-        assert asked == [star.WORDS["calm"]]
+        assert asked == [star_card.HEADLINES["calm"]]
     else:
         assert asked == [], f"{then}: not done, so no 'All quiet'"
         assert seams.gh.calls == []
@@ -576,9 +626,9 @@ def test_the_fifth_day_asks_once_the_two_minutes_after_the_open_have_passed(
         assert await until(pilot, lambda: asker.ready)
         seams.clock.move(minutes=1)
         await until(pilot, lambda: bool(asks(app)))
-        return [a.render().plain.split("\n")[0] for a in asks(app)]
+        return headlines(app)
 
-    assert drive(go) == [star.WORDS["days"]]
+    assert drive(go) == [star_card.HEADLINES["days"]]
 
 
 def test_the_fifth_day_s_timer_itself_waits_out_the_minutes_after_the_open(
@@ -596,9 +646,9 @@ def test_the_fifth_day_s_timer_itself_waits_out_the_minutes_after_the_open(
     async def go(app: Host, pilot: Pilot[None]) -> list[str]:
         StarAsk(app).star_opened()
         await until(pilot, lambda: bool(asks(app)), seconds=10.0)
-        return [a.render().plain.split("\n")[0] for a in asks(app)]
+        return headlines(app)
 
-    assert drive(go) == [star.WORDS["days"]]
+    assert drive(go) == [star_card.HEADLINES["days"]]
 
 
 def test_an_update_asks_only_after_its_note_has_gone_never_beside_it(
@@ -617,15 +667,15 @@ def test_an_update_asks_only_after_its_note_has_gone_never_beside_it(
         # Within the 2 minutes after the open: an update need not wait them.
         asker.star_updated(ui_app.RESTART_AFTER_UPDATE)
         await pilot.pause(1.0)  # five times the wait for the note to show
-        beside = [a.render().plain for a in asks(app)]
+        beside = headlines(app)
         note = next(n for n in app._notifications if n.message == ui_app.RESTART_AFTER_UPDATE)
         app._unnotify(note)
         await until(pilot, lambda: bool(asks(app)))
-        return beside, [a.render().plain.split("\n")[0] for a in asks(app)], said(app)
+        return beside, headlines(app), said(app)
 
     beside, asked, shown = drive(go)
     assert beside == []
-    assert asked == [star.WORDS["updated"]]
+    assert asked == [star_card.HEADLINES["updated"]]
     assert ui_app.RESTART_AFTER_UPDATE not in shown
 
 
@@ -635,9 +685,9 @@ def test_another_release_since_the_last_open_is_an_update_too(seams: Seams) -> N
     async def go(app: Host, pilot: Pilot[None]) -> list[str]:
         StarAsk(app).star_opened()
         await until(pilot, lambda: bool(asks(app)))
-        return [a.render().plain.split("\n")[0] for a in asks(app)]
+        return headlines(app)
 
-    assert drive(go) == [star.WORDS["updated"]]
+    assert drive(go) == [star_card.HEADLINES["updated"]]
 
 
 @pytest.mark.parametrize("bound", [0.5, 60.0], ids=["still-busy-at-the-bound", "control"])
@@ -748,7 +798,7 @@ def test_each_app_rule_blocks_the_ask_and_asks_gh_nothing(seams: Seams, rule: st
             assert asker.done_after() is None, "off: the frame reads nothing of the board"
         asker.consider(star.CALM)
         await pilot.pause(0.3)
-        return [a.render().plain for a in app.screen.query(AskToast)]
+        return headlines(app)
 
     assert drive(go) == []
     assert seams.gh.calls == []
@@ -822,7 +872,7 @@ def test_one_ask_per_run_and_a_look_that_finds_it_starred_never_asks(seams: Seam
         asker = await ready(app, pilot, seams)
         asker.consider(star.CALM)
         await until(pilot, lambda: bool(asks(app)))
-        asks(app)[0].close_now()
+        close(asks(app)[0])
         await pilot.pause(0.05)
         star.save_state(star.StarState(first_seen=START - timedelta(days=10)))  # not even snoozed
         asker.consider(star.DAYS)
@@ -877,16 +927,17 @@ def test_clicking_star_does_what_its_case_says(
 
         monkeypatch.setattr(star, "_open_url", headless)
 
-    async def go(app: Host, pilot: Pilot[None]) -> list[str]:
+    async def go(app: Host, pilot: Pilot[None]) -> tuple[str | None, list[str]]:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        ask = await shown_ask(app, pilot)
-        assert await pilot.click(ask, offset=on_button(ask))
-        await until(pilot, lambda: toast in said(app))
-        return said(app)
+        card = await shown_card(app, pilot)
+        assert await pilot.click("#star-card-star")
+        await until(pilot, lambda: card.outcome is not None)
+        return card.outcome, said(app)
 
-    shown = drive(go)
-    assert toast in shown
+    outcome, toasts_said = drive(go)
+    assert outcome == toast, "said in place, in the card"
+    assert toasts_said == [], "no toast beside it"
     assert seams.pages == pages
     state = star.load_state()
     assert state.starred is (case == "gh-works")
@@ -901,8 +952,8 @@ def test_the_close_snoozes_eight_days_and_the_next_good_moment_after_them_asks(
     async def go(app: Host, pilot: Pilot[None]) -> None:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        ask = await shown_ask(app, pilot)
-        assert await pilot.click(ask, offset=on_close(ask))
+        await shown_card(app, pilot)
+        assert await pilot.click("#star-card-not-now")
         await until(pilot, lambda: not asks(app))
         await settle_workers(app, group=star_ask.STAR_WORKER)  # the snooze, off the UI thread
 
@@ -952,22 +1003,22 @@ def test_an_ask_left_to_time_out_snoozes_eight_days(
 
 def test_the_ask_is_never_a_need(seams: Seams) -> None:
     """RELAX: an ask shown, pressed and thanked rings no bell and pushes nothing to a phone;
-    its toasts are information; the engine imports nothing that writes a need, a push, a tray
+    any toast is information; the engine imports nothing that writes a need, a push, a tray
     badge or an OS notification."""
     _state()
 
     async def go(app: Host, pilot: Pilot[None]) -> list[str]:
         asker = await ready(app, pilot, seams)
         asker.consider(star.DAYS)
-        ask = await shown_ask(app, pilot)
+        card = await shown_card(app, pilot)
         severities: list[str] = [t._notification.severity for t in app.screen.query(Toast)]
-        assert await pilot.click(ask, offset=on_button(ask))
-        await until(pilot, lambda: star.STARRED_SAID in said(app))
+        assert await pilot.click("#star-card-star")
+        await until(pilot, lambda: card.outcome == star.STARRED_SAID)
         return [*severities, *(n.severity for n in app._notifications)]
 
-    assert set(drive(go)) == {"information"}
+    assert set(drive(go)) <= {"information"}
     assert seams.rang == [] and seams.pushed == []
-    for module in (star, star_ask):
+    for module in (star, star_ask, star_card):
         source = Path(module.__file__ or "").read_text()
         imports = [
             line for line in source.splitlines() if line.lstrip().startswith(("import ", "from "))
@@ -1001,7 +1052,7 @@ def test_star_json_is_read_and_written_off_the_ui_thread(
         asker = await ready(app, pilot, seams)
         asker.consider(star.CALM)
         await until(pilot, lambda: bool(asks(app)))
-        asks(app)[0].close_now()
+        close(asks(app)[0])
         await settle_workers(app, group=star_ask.STAR_WORKER)
 
     drive(go)
@@ -1083,9 +1134,9 @@ def test_in_fleetapp_a_task_reaching_done_asks_through_the_frame_read(
         _done(1)
         app.refresh_data()
         await until(pilot, lambda: bool(asks(app)))
-        return [a.render().plain.split("\n")[0] for a in asks(app)]
+        return headlines(app)
 
-    assert _fleet(go, star=True) == [star.WORDS["win"]]
+    assert _fleet(go, star=True) == [star_card.HEADLINES["win"]]
     assert seams.rang == []
 
 
@@ -1103,15 +1154,15 @@ def test_in_fleetapp_the_update_note_is_followed_by_the_ask_not_joined(
         assert engine is not None
         assert await until(pilot, lambda: engine.ready)
         await pilot.pause(0.5)
-        beside = [a.render().plain for a in asks(app)]
+        beside = headlines(app)
         note = next(n for n in app._notifications if n.message == ui_app.RESTART_AFTER_UPDATE)
         app._unnotify(note)
         await until(pilot, lambda: bool(asks(app)))
-        return beside, [a.render().plain.split("\n")[0] for a in asks(app)]
+        return beside, headlines(app)
 
     beside, asked = _fleet(go, star=True, restart_check=lambda _alive: True)
     assert beside == []
-    assert asked == [star.WORDS["updated"]]
+    assert asked == [star_card.HEADLINES["updated"]]
 
 
 @pytest.mark.parametrize("reopen", ["reattached", "failed", "no-record", "error"])
@@ -1159,12 +1210,12 @@ def test_in_fleetapp_the_update_s_ask_waits_for_the_reopen_and_never_follows_tro
         words = said(app)
         _clear(app)
         await until(pilot, lambda: bool(asks(app)), seconds=8.0 if reopen == "reattached" else 1.0)
-        return waiting, beside, words, [a.render().plain.split("\n")[0] for a in asks(app)]
+        return waiting, beside, words, headlines(app)
 
     waiting, beside, words, asked = _fleet(go, star=True, after_update=True)
     assert (waiting, beside) == (0, 0), words
     if reopen == "reattached":
-        assert asked == [star.WORDS["updated"]]
+        assert asked == [star_card.HEADLINES["updated"]]
         assert len(seams.gh.calls) == 1
     else:
         assert asked == [], f"{reopen}: {words}"
