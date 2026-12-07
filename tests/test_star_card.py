@@ -40,7 +40,7 @@ from aisquare.cli.ui.star_card import (
     STAR_CONTRAST,
     StarCard,
     StarCorner,
-    card_inks,
+    star_card_inks,
 )
 from aisquare.cli.ui.theme import RLX_THEME, TEXT_CONTRAST, contrast_ratio, register_themes
 from aisquare.cli.ui.toasts import AskToast
@@ -178,7 +178,7 @@ def test_the_card_is_sample_a_row_by_row() -> None:
 def test_the_inks_are_the_theme_s_and_the_one_gold() -> None:
     """Under rlx: the surface for the ground, the primary for ``//``, the gold fill with the
     theme's darkest ink on it, the star in the gold where it reads."""
-    inks = card_inks(RLX_THEME)
+    inks = star_card_inks(RLX_THEME)
     assert inks.ground == RLX_THEME.surface
     assert inks.eyebrow == RLX_THEME.primary
     assert inks.fill == GOLD == inks.star
@@ -215,7 +215,7 @@ def test_the_bare_star_reads_at_three_to_one_on_every_theme_as_drawn(name: str) 
     assert words.style is not None
     ground = mark.style.bgcolor
     assert ground is not None and ground.triplet is not None
-    assert ground.triplet.hex.upper() == card_inks(theme).ground.upper(), "the card's ground"
+    assert ground.triplet.hex.upper() == star_card_inks(theme).ground.upper(), "the card's ground"
 
     def ratio(style: Any) -> float:
         return contrast_ratio(
@@ -241,8 +241,8 @@ def test_a_theme_switch_repaints_the_card_live() -> None:
         return before, card.styles.background.hex
 
     dark, light = drive(go)
-    assert dark == card_inks(BUILTIN_THEMES["textual-dark"]).ground
-    assert light == card_inks(BUILTIN_THEMES["textual-light"]).ground
+    assert dark == star_card_inks(BUILTIN_THEMES["textual-dark"]).ground
+    assert light == star_card_inks(BUILTIN_THEMES["textual-light"]).ground
 
 
 def test_no_key_and_no_command_in_its_words() -> None:

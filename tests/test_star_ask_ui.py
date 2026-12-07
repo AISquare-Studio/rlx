@@ -203,7 +203,7 @@ def headlines(app: App[Any]) -> list[str]:
 def close(ask: Any) -> None:
     """The ask closed unanswered: the card's Not now, or the toast's ✕."""
     if isinstance(ask, StarCard):
-        ask.not_now()
+        ask.card_not_now()
     else:
         ask.close_now()
 

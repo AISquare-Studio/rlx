@@ -24,9 +24,9 @@ picked A, this one:
   :data:`TEXT_CONTRAST` on the gold.
 - **Narrower screens**: :data:`CARD_WIDTH` cells, less where the main pane is narrower, never
   under :data:`NARROWEST`; below that, or too short a screen, the ask is ST1's toast as it was
-  (:func:`fits`, ``cli.ui.star_ask``).
+  (:func:`star_card_fits`, ``cli.ui.star_ask``).
 - **Answers**: Star calls :attr:`StarCard.pressed` and the card waits, then says the outcome in
-  place (:meth:`StarCard.show_outcome`) for as long as it is given, and goes. Not now, Escape
+  place (:meth:`StarCard.show_card_outcome`) for as long as it is given, and goes. Not now, Escape
   with the focus in the card, or the time running out (stopped while the pointer is over the
   card or the focus in it) call :attr:`StarCard.closed`. What those do is ST1's engine's
   (``cli.ui.star_ask``, ``services.star``), unchanged.
@@ -127,7 +127,7 @@ HEADLINES: dict[star.Trigger, str] = {
 
 @dataclass(frozen=True)
 class CardInks:
-    """The card's colours under one theme (:func:`card_inks`)."""
+    """The card's colours under one theme (:func:`star_card_inks`)."""
 
     ground: str
     """The card's ground: the theme's surface."""
@@ -149,7 +149,7 @@ class CardInks:
     """The Star button's text: the theme's darkest ink, at :data:`TEXT_CONTRAST` on the gold."""
 
 
-def card_inks(theme: Theme) -> CardInks:
+def star_card_inks(theme: Theme) -> CardInks:
     """The card's colours under ``theme``. A theme of the terminal's own ANSI colours, whose ratios
     no one can know, takes the terminal's own: its default ground, its dim grey for the line and
     the muted words (as the guide line and the Board's muted ink are there), its yellow for the
@@ -177,27 +177,27 @@ def card_inks(theme: Theme) -> CardInks:
     return CardInks(
         ground=ground.hex,
         line=guide_colours(theme)[f"{GUIDE_PREFIX}surface"],
-        eyebrow=_reads(Color.parse(colours["primary"]), ground, STAR_CONTRAST).hex,
-        text=_reads(foreground, ground, TEXT_CONTRAST).hex,
-        muted=_reads(ground.blend(foreground, 0.6), ground, TEXT_CONTRAST).hex,
-        star=_reads(gold, ground, STAR_CONTRAST).hex,
+        eyebrow=_card_ink_reads(Color.parse(colours["primary"]), ground, STAR_CONTRAST).hex,
+        text=_card_ink_reads(foreground, ground, TEXT_CONTRAST).hex,
+        muted=_card_ink_reads(ground.blend(foreground, 0.6), ground, TEXT_CONTRAST).hex,
+        star=_card_ink_reads(gold, ground, STAR_CONTRAST).hex,
         fill=gold.hex,
         fill_hover=hover.hex,
-        on_fill=_reads(darkest, hover, TEXT_CONTRAST, also=gold).hex,
+        on_fill=_card_ink_reads(darkest, hover, TEXT_CONTRAST, also=gold).hex,
     )
 
 
-def _reads(ink: Color, ground: Color, floor: float, *, also: Color | None = None) -> Color:
+def _card_ink_reads(ink: Color, ground: Color, floor: float, *, also: Color | None = None) -> Color:
     """``ink`` made :func:`theme.readable` at ``floor`` on ``ground`` (and on ``also``): the card
     is never on the faded side, so no faded floor."""
     grounds = (ground,) if also is None else (ground, also)
     return readable(ink, *grounds, floor=floor, faded_floor=1.0)
 
 
-def star_reads(theme: Theme) -> float:
+def star_card_star_reads(theme: Theme) -> float:
     """The bare star's contrast on the card's ground under ``theme``; ``inf`` for a theme of the
     terminal's own colours, whose ratio no one can know."""
-    inks = card_inks(theme)
+    inks = star_card_inks(theme)
     if inks.star.startswith("ansi"):
         return float("inf")
     return contrast_ratio(Color.parse(inks.star), Color.parse(inks.ground))
@@ -206,17 +206,17 @@ def star_reads(theme: Theme) -> float:
 # --- where it fits --------------------------------------------------------------------------
 
 
-def _rows(text: str, width: int) -> int:
+def _card_text_rows(text: str, width: int) -> int:
     return max(1, len(textwrap.wrap(text, max(width, 1))))
 
 
-def card_rows(width: int, headline: str) -> int:
+def star_card_rows(width: int, headline: str) -> int:
     """How many rows the card takes at ``width`` cells, its headline ``headline``."""
     column = width - 2 - 4 - INDENT  # borders, padding, the star's indent
-    return FIXED_ROWS + _rows(headline, column) + _rows(WORDS, column)
+    return FIXED_ROWS + _card_text_rows(headline, column) + _card_text_rows(WORDS, column)
 
 
-def card_width(screen: Screen[Any]) -> int:
+def star_card_width(screen: Screen[Any]) -> int:
     """The card's width on ``screen`` now: :data:`CARD_WIDTH`, narrower where the main pane (the
     app's ``#content``, else the screen) has less room; possibly under :data:`NARROWEST`."""
     left = 0
@@ -226,13 +226,13 @@ def card_width(screen: Screen[Any]) -> int:
     return min(CARD_WIDTH, screen.size.width - left - LEFT_GAP - RIGHT_GAP)
 
 
-def fits(screen: Screen[Any], headline: str) -> bool:
+def star_card_fits(screen: Screen[Any], headline: str) -> bool:
     """Whether the card fits on ``screen``: :data:`NARROWEST` cells at least, and its rows with
     :data:`TOP_ROOM` above and :data:`BOTTOM_GAP` below. Else the ask is ST1's toast."""
-    width = card_width(screen)
+    width = star_card_width(screen)
     if width < NARROWEST:
         return False
-    return card_rows(width, headline) + TOP_ROOM + BOTTOM_GAP <= screen.size.height
+    return star_card_rows(width, headline) + TOP_ROOM + BOTTOM_GAP <= screen.size.height
 
 
 def show_card(
@@ -244,14 +244,14 @@ def show_card(
     timeout: float,
 ) -> StarCard | None:
     """Show the ask for ``trigger`` as the card on ``app``'s screen; ``None``, and nothing shown,
-    when it does not fit there (:func:`fits`). Star calls ``pressed``; Not now, Escape, or
+    when it does not fit there (:func:`star_card_fits`). Star calls ``pressed``; Not now, Escape, or
     ``timeout`` seconds unanswered call ``closed``. On the UI thread only."""
     headline = HEADLINES[trigger]
     screen = app.screen
-    if not fits(screen, headline):
+    if not star_card_fits(screen, headline):
         return None
     card = StarCard(headline, pressed=pressed, closed=closed, timeout=timeout)
-    card.styles.width = card_width(screen)
+    card.styles.width = star_card_width(screen)
     screen.mount(StarCorner(card))
     return card
 
@@ -268,7 +268,7 @@ class CardButton(Static):
     can_focus = True
 
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("enter,space", "press", "Press", show=False),
+        Binding("enter,space", "press_card_button", "Press", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -294,23 +294,23 @@ class CardButton(Static):
         if event.button == 1:
             self.post_message(self.Pressed(self))
 
-    def action_press(self) -> None:
+    def action_press_card_button(self) -> None:
         card = next((node for node in self.ancestors if isinstance(node, StarCard)), None)
         if card is not None and card.keys_ok:
             self.post_message(self.Pressed(self))
 
     def on_enter(self, event: events.Enter) -> None:
         self.hover = True
-        self._paint()
+        self._repaint_card_button()
 
     def on_leave(self, event: events.Leave) -> None:
         self.hover = False
-        self._paint()
+        self._repaint_card_button()
 
-    def _paint(self) -> None:
+    def _repaint_card_button(self) -> None:
         card = next((node for node in self.ancestors if isinstance(node, StarCard)), None)
         if card is not None and card.inks is not None:
-            card.paint_button(self)
+            card.paint_card_button(self)
 
 
 class StarCorner(Container):
@@ -342,14 +342,14 @@ class StarCorner(Container):
     def on_resize(self, event: events.Resize) -> None:
         """A narrower or wider screen: the card narrows or widens with it, never under
         :data:`NARROWEST` once shown."""
-        self.card.styles.width = max(NARROWEST, card_width(self.screen))
+        self.card.styles.width = max(NARROWEST, star_card_width(self.screen))
 
 
 class StarCard(Vertical):
     """The star ask's card (SC1). See the module's words."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape", "not_now", "Not now", show=False),
+        Binding("escape", "card_not_now", "Not now", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -389,7 +389,8 @@ class StarCard(Vertical):
         """What the card says once Star's outcome came."""
         self.keys_ok = False
         """The focus came into the card by Tab, from a control still there: Enter and Space
-        press its buttons. Focus that lands any other way is handed on (:meth:`_focus_moved`)."""
+        press its buttons. Focus that lands any other way is handed on
+        (:meth:`_card_focus_moved`)."""
         self.inks: CardInks | None = None
         self._eyebrow = Static(id="star-card-eyebrow")
         self._mark = Static(id="star-card-mark")
@@ -414,26 +415,26 @@ class StarCard(Vertical):
         yield self._buttons
 
     def on_mount(self) -> None:
-        self._paint()
-        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint())
-        self.watch(self.screen, "focused", self._focus_moved, init=False)
-        self._timer = self.set_timer(self.timeout, self._time_up)
+        self._paint_card()
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_card())
+        self.watch(self.screen, "focused", self._card_focus_moved, init=False)
+        self._timer = self.set_timer(self.timeout, self._card_time_up)
 
     # --- the look ---------------------------------------------------------------------
 
-    def _paint(self) -> None:
-        """Every colour from the theme now (:func:`card_inks`), at the start and at each theme
+    def _paint_card(self) -> None:
+        """Every colour from the theme now (:func:`star_card_inks`), at the start and at each theme
         change."""
-        inks = self.inks = card_inks(self.app.current_theme)
+        inks = self.inks = star_card_inks(self.app.current_theme)
         self.styles.background = inks.ground
         self.styles.border = ("solid", inks.line)
         self._eyebrow.update(Content.assemble(("//", inks.eyebrow), (f" {EYEBROW}", inks.text)))
         self._mark.update(Content.styled("★", f"bold {inks.star}"))
-        self._paint_words()
+        self._paint_card_words()
         for button in (self.star_button, self.not_now_button):
-            self.paint_button(button)
+            self.paint_card_button(button)
 
-    def _paint_words(self) -> None:
+    def _paint_card_words(self) -> None:
         inks = self.inks
         if inks is None:
             return
@@ -442,7 +443,7 @@ class StarCard(Vertical):
         self._ask.update(Content.styled(WORDS, inks.muted))
         self._ask.display = self.outcome is None
 
-    def paint_button(self, button: CardButton) -> None:
+    def paint_card_button(self, button: CardButton) -> None:
         """A button's colours: the Star button filled gold (lighter under the pointer), Not now
         in the muted ink (the text colour under the pointer)."""
         inks = self.inks
@@ -457,9 +458,9 @@ class StarCard(Vertical):
 
     # --- the keyboard -----------------------------------------------------------------
 
-    def _focus_moved(self, old: Widget | None, new: Widget | None) -> None:
+    def _card_focus_moved(self, old: Widget | None, new: Widget | None) -> None:
         """The screen's focus moved. Into the card: by Tab only once the card can tell the
-        control it came from is still there (:meth:`_check_entry`); until then, a key presses
+        control it came from is still there (:meth:`_check_card_entry`); until then, a key presses
         nothing. Out of it: keys press nothing again."""
         inside = new is not None and self in new.ancestors
         was_inside = old is not None and self in old.ancestors
@@ -471,11 +472,11 @@ class StarCard(Vertical):
         self.keys_ok = False
         self._came_from = old
         if old is None:  # a screen's first focus, or one handed on from nothing
-            self._hand_on(old)
+            self._hand_the_keyboard_on(old)
             return
-        self.call_later(self._check_entry, old)
+        self.call_later(self._check_card_entry, old)
 
-    def _check_entry(self, old: Widget) -> None:
+    def _check_card_entry(self, old: Widget) -> None:
         """The focus came into the card from ``old``. Tab or Shift+Tab leave ``old`` where it was;
         Textual's own fallback when the focused widget goes (removed, or no longer focusable)
         does not: the focus is handed on, as it would have been with no card."""
@@ -486,9 +487,9 @@ class StarCard(Vertical):
         if live:
             self.keys_ok = True
         else:
-            self._hand_on(old)
+            self._hand_the_keyboard_on(old)
 
-    def _hand_on(self, old: Widget | None) -> None:
+    def _hand_the_keyboard_on(self, old: Widget | None) -> None:
         """Focus where it would be with no card: the first control outside it for a screen's
         first focus, else the last (Textual's fallback, which passed over the end of the chain
         onto the card); none if there is none."""
@@ -505,64 +506,64 @@ class StarCard(Vertical):
     def on_card_button_pressed(self, event: CardButton.Pressed) -> None:
         event.stop()
         if event.button is self.star_button:
-            self.press_star()
+            self.press_card_star()
         else:
-            self.not_now()
+            self.card_not_now()
 
-    def action_not_now(self) -> None:
-        self.not_now()
+    def action_card_not_now(self) -> None:
+        self.card_not_now()
 
     # --- the answers ------------------------------------------------------------------
 
-    def press_star(self) -> None:
+    def press_card_star(self) -> None:
         """Star: the buttons go, :attr:`pressed` is called, and the card waits for the outcome
-        (:meth:`show_outcome`), at most :data:`OUTCOME_WAIT_AT_MOST`."""
+        (:meth:`show_card_outcome`), at most :data:`OUTCOME_WAIT_AT_MOST`."""
         if self.answer is not None or self._gone:
             return
         self.answer = "star"
-        self._leave_the_keyboard()
+        self._card_leaves_the_keyboard()
         self._buttons.display = False
-        self._restart_timer(OUTCOME_WAIT_AT_MOST)
+        self._restart_card_timer(OUTCOME_WAIT_AT_MOST)
         self.pressed()
 
-    def not_now(self) -> None:
+    def card_not_now(self) -> None:
         """Not now, or Escape with the focus in the card: gone, and :attr:`closed` called."""
         if self.answer is not None or self._gone:
             return
         self.answer = "not now"
-        self.close()
+        self.close_card()
         self.closed()
 
-    def show_outcome(self, said: str, seconds: float) -> None:
+    def show_card_outcome(self, said: str, seconds: float) -> None:
         """Star's outcome, in place of the headline and the ask, for ``seconds`` (stopped while
         the pointer is over the card), then gone."""
         if self._gone:
             return
         self.outcome = said
-        self._paint_words()
-        self._restart_timer(seconds)
+        self._paint_card_words()
+        self._restart_card_timer(seconds)
 
-    def _time_up(self) -> None:
+    def _card_time_up(self) -> None:
         """The time ran out: not while the pointer is over the card or the focus in it (it
         runs again, :data:`toasts.RESUME_AT_LEAST`). Unanswered, :attr:`closed` is called."""
         if self._gone:
             return
         if self.is_mouse_over or self.has_focus_within:
-            self._restart_timer(RESUME_AT_LEAST)
+            self._restart_card_timer(RESUME_AT_LEAST)
             return
         unanswered = self.answer is None
         if unanswered:
             self.answer = "time"
-        self.close()
+        self.close_card()
         if unanswered:
             self.closed()
 
-    def _restart_timer(self, seconds: float) -> None:
+    def _restart_card_timer(self, seconds: float) -> None:
         if self._timer is not None:
             self._timer.stop()
-        self._timer = self.set_timer(seconds, self._time_up)
+        self._timer = self.set_timer(seconds, self._card_time_up)
 
-    def _leave_the_keyboard(self) -> None:
+    def _card_leaves_the_keyboard(self) -> None:
         """The focus out of the card before it goes or its buttons do: back to the control it
         came from, else where it would be with no card."""
         focused = self.screen.focused
@@ -573,16 +574,16 @@ class StarCard(Vertical):
         if back is not None and back.is_attached and back.focusable:
             self.screen.set_focus(back, scroll_visible=False)
         else:
-            self._hand_on(focused)
+            self._hand_the_keyboard_on(focused)
 
-    def close(self) -> None:
+    def close_card(self) -> None:
         """The card gone, its place with it."""
         if self._gone:
             return
         self._gone = True
         if self._timer is not None:
             self._timer.stop()
-        self._leave_the_keyboard()
+        self._card_leaves_the_keyboard()
         holder = self.parent
         (holder if isinstance(holder, StarCorner) else self).remove()
 

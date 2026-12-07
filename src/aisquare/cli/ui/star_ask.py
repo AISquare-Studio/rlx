@@ -405,7 +405,7 @@ class StarAsk:
         has gone) as a toast."""
         card = self.card
         if card is not None and card.is_attached and not card.gone:
-            card.show_outcome(said, seconds)
+            card.show_card_outcome(said, seconds)
             return
         self.app.notify(said, severity="information", timeout=seconds, markup=False)
 
