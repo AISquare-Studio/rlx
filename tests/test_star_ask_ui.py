@@ -209,14 +209,18 @@ def close(ask: Any) -> None:
 
 
 async def shown_card(app: App[Any], pilot: Pilot[Any]) -> StarCard:
-    """The card on the screen, once laid out where it shows (as :func:`shown_ask`)."""
+    """The card on the screen, once laid out where it shows (as :func:`shown_ask`).
+
+    Its Star button is read off the card, never queried: the card is on the screen a moment
+    before its buttons are composed, and a query then raised ``NoMatches`` out of the wait
+    instead of waiting (windows-py3.12, run 47894635149)."""
 
     def placed() -> bool:
         found = asks(app)
         return (
             len(found) == 1
             and isinstance(found[0], StarCard)
-            and found[0].query_one("#star-card-star").region.area > 0
+            and found[0].star_button.region.area > 0
             and laid_out(app)
         )
 
