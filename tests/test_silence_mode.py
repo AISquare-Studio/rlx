@@ -125,15 +125,24 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
 SHOWN_OFF = icons.SOUND_ON_ICON
 """The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
 colour."""
-SHOWN_ON = f"{icons.SOUND_OFF_ICON} (muted)"
-"""The toggle while silence is on: the sound-off icon in the muted ink (its ``-on`` class). In a
-set where the two are one glyph (IC1), the ink is what says silence is on."""
+SHOWN_ON = f"{icons.SOUND_OFF_ICON} (struck) (muted)"
+"""The toggle while silence is on: the sound-off icon struck through, in the muted ink (its
+``-on`` class). In a set where the two are one glyph (IC1), the stroke says silence is on
+without colour (WCAG 1.4.1), and the ink with it."""
+
+
+def struck_text(widget: Widget) -> str:
+    """What ``widget`` draws struck through on its first line, as it renders it."""
+    strip = widget.render_line(0)
+    return "".join(s.text for s in strip if s.style is not None and s.style.strike).strip()
 
 
 def _toggle_seen(app: FleetApp) -> tuple[str, str, bool]:
     toggle = app.query_one(sidebar_mod.SilenceToggle)
+    drawn = shown(toggle)
+    struck = " (struck)" if drawn and struck_text(toggle) == drawn.strip() else ""
     muted = " (muted)" if toggle.has_class("-on") else ""
-    return f"{shown(toggle)}{muted}", str(toggle.tooltip), app.silenced
+    return f"{drawn}{struck}{muted}", str(toggle.tooltip), app.silenced
 
 
 # --- the toggle: one click, one switch, kept -----------------------------------------------
@@ -726,19 +735,22 @@ def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tester #7687 (NIT): at 80x24 the line was cut ("…in their panes are not"). As drawn
-    there, with silence on and nothing else to list, it is the whole line."""
+    there, with silence on and nothing else to list, it is the whole line. The toggle's mark
+    in it is struck through, as the toggle draws it in silence (IC1, addendum 2)."""
     _without_questions(monkeypatch)
 
-    async def go(pilot: Pilot[None]) -> str:
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
         app = fleet_app(pilot)
         panel = await _alphas_board(pilot)
         await _click_the_toggle(pilot, app)
         panel.query_one("#tasks").focus()
         await settle(app)
-        return composited_text(app, panel.query_one("#lane-lead"))
+        lead = panel.query_one("#lane-lead")
+        return composited_text(app, lead), struck_text(lead)
 
-    drawn = drive(go, size=(80, 24))
+    drawn, struck = drive(go, size=(80, 24))
     assert drawn.strip() == board_mod.SILENCED_LANE, drawn
+    assert struck == icons.SOUND_OFF_ICON, (struck, drawn)
 
 
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------

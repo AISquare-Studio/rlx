@@ -119,7 +119,7 @@ def team_strip_text(
     styles: Mapping[str, str] | None = None,
     inks: Mapping[str, str] | None = None,
 ) -> Text | None:
-    """``■ 2▶  ▲ 1‖  ◉ 1●  · board for detail`` — the team under the manager (#287, 2b).
+    """``□ 2▶  △ 1‖  ◎ 1●  · board for detail`` — the team under the manager (#287, 2b).
 
     Each live agent but the manager, counted per role and, within a role, per state: the
     role's icon, then each state's count and chip in the sidebar's colours, roles in the

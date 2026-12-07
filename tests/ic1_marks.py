@@ -37,9 +37,12 @@ EMOJI_VARIATION = "\ufe0f"
 
 def as_drawn_now(value: Any) -> Any:
     """``value`` (a recorded answer: a string, or lists and dicts of them) with each of
-    :data:`BEFORE_IC1`'s emoji, and its emoji variation selector, spelt as the app draws it."""
+    :data:`BEFORE_IC1`'s emoji, and its emoji variation selector, spelt as the app draws it:
+    where the active set draws no such mark, the name alone, as ``icons.with_icon`` spells it."""
     if isinstance(value, str):
         for before, now in BEFORE_IC1.items():
+            if not now:  # a set that draws no such mark (D's group and project): the name alone
+                value = value.replace(f"{before}{EMOJI_VARIATION} ", "").replace(f"{before} ", "")
             value = value.replace(before + EMOJI_VARIATION, now).replace(before, now)
         return value
     if isinstance(value, list):

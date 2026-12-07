@@ -218,8 +218,8 @@ STOP_STATES: frozenset[str] = ALIVE_STATES | {"exited", "paused"}
 """Where **Stop** is offered — the agent view's button and the sidebar's ``x`` ask
 this one constant, never a copy of it: a process to stop (``ALIVE_STATES``), or an
 exited agent's dead window — `remain-on-exit` keeps it for the last screen, and Stop
-on the 💤 row removes it, which takes the row off the listing (``fleet stop`` on an
-ended row, #138). A ✗ lost row has neither: it is ``fleet reap``'s business. A ⏸ paused
+on the ◌ row removes it, which takes the row off the listing (``fleet stop`` on an
+ended row, #138). A ✗ lost row has neither: it is ``fleet reap``'s business. A ‖ paused
 agent's Stop ends its pause for good: its kept claims go back to the board, and
 ``fleet resume`` leaves it (``fleet stop`` of a paused agent)."""
 
@@ -516,7 +516,7 @@ def agent_row_text(
     selected: bool = False,
     role_style: str | None = None,
 ) -> Text:
-    """``◆ manager       ▶ #1·42% · skeptic`` — icon, label, state chip, the account's slot
+    """``◇ manager       ▶ #1·42% · skeptic`` — icon, label, state chip, the account's slot
     and the session use on it, exit status when exited, persona.
 
     The icon is the role's (``icons.role_icon``), one cell, in ``role_style``: the role's ink
@@ -658,7 +658,7 @@ def relabel_preview(typed: str, agent: FleetAgent, taken: Collection[str] = ()) 
 
 
 def project_title_text(project: ProjectInfo, icon_style: str | None = None) -> Text:
-    """``□ Auth rewrite`` — the name a person gave it (else the folder's), and nothing else.
+    """``▢ Auth rewrite`` — the name a person gave it (else the folder's), and nothing else.
 
     The codename is not on the card (Q3), only in the title's tooltip. The chips are their own
     widget (:func:`project_chips_text`), so a long name is cut before them, not them. The icon
@@ -678,7 +678,7 @@ def rings_the_bell(status: FleetAgentStatus) -> bool:
     (``services.needs``, the rule the board's lane reads too) finds a need in it — an agent
     waiting on the person (``attention``), one at its usage limit whose automatic hand-over
     failed with no reset to resume at (#104), or one lost or crashed (RA4). That failed
-    hand-over's row draws 🚫, not ⏳ (:func:`row_mark`, RA11), and the card's ⏳ counts it no
+    hand-over's row draws ⊘, not ◔ (:func:`row_mark`, RA11), and the card's ◔ counts it no
     more. The card reads :func:`bells_of`, which reads the rows together."""
     return needs_model.agent_need(status) is not None
 
@@ -709,12 +709,12 @@ def project_chips_text(
     *,
     quiet: bool = False,
 ) -> Text:
-    """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
+    """``  captured  3 · ● · ◔2`` — what follows the name: captured, agents alive, the needs-you
     mark while an agent or the project needs the person (:func:`bells_of`; one dot, however
-    many: OA3), and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent
-    is alive and parked, and the card said nothing of it until its row was found). The ⏳
+    many: OA3), and the ◔ count of agents at a usage limit (M1 of the UX audit: a limited agent
+    is alive and parked, and the card said nothing of it until its row was found). The ◔
     counts the rows that draw it (:func:`row_mark`): a limited agent whose hand-over failed
-    draws 🚫, and shows in the needs-you mark alone (RA11). ``styles``, :func:`state_styles`:
+    draws ⊘, and shows in the needs-you mark alone (RA11). ``styles``, :func:`state_styles`:
     the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2),
     no mark."""
     text = Text(no_wrap=True)
@@ -1376,7 +1376,7 @@ class NicknameInput(InPlaceField, Input):
 
 class CardChips(Static):
     """What follows the name on the card's header (:func:`project_chips_text`): captured,
-    agents alive, the needs-you mark, the ⏳ count.
+    agents alive, the needs-you mark, the ◔ count.
 
     A widget of its own so the name is what a narrow card cuts, never the chips. A
     click on it is a click on the name. The mark is in its theme's ink, painted again when the
@@ -1786,7 +1786,7 @@ def group_header_text(
     quiet: bool = False,
     icon_style: str | None = None,
 ) -> Text:
-    """``▾ ▣ frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
+    """``▾ ▤ frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
     The roll-up sums ``ALIVE_STATES`` over EVERY member, the pinned ones included (they
     are listed under Pinned but they are still the group's), so a collapsed group still
@@ -2638,7 +2638,9 @@ SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 class SilenceToggle(Static):
     """Silence mode's one-click toggle, at the end of the *Settings* row, beside the doctor's
     ✗/⚠ (OA2): ``icons.SOUND_ON_ICON`` in the text colour while silence is off,
-    ``icons.SOUND_OFF_ICON`` in the muted ink while it is on (the ``-on`` class). There it costs
+    ``icons.SOUND_OFF_ICON`` struck through in the muted ink while it is on (the ``-on`` class:
+    the stroke says it without colour, on a monochrome terminal or one of ANSI colours, where
+    the muted ink may barely differ; WCAG 1.4.1). There it costs
     no cell of the status line under it, whose figures a narrow sidebar sheds first. A click
     posts :class:`SilenceToggled`; the app saves ``[ui] bell``, the switch App settings ▸
     Display turns too, and repaints the marks. Not a row: the arrows never reach it, and it is
@@ -2646,7 +2648,7 @@ class SilenceToggle(Static):
 
     DEFAULT_CSS = """
     SilenceToggle { width: auto; height: 1; padding-left: 1; }
-    SilenceToggle.-on { color: $text-muted; }
+    SilenceToggle.-on { color: $text-muted; text-style: strike; }
     """
 
     ALLOW_SELECT = False

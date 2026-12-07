@@ -257,7 +257,7 @@ def feed_line(
     quiet: bool = False,
     role_styles: Mapping[str, str] | None = None,
 ) -> Text:
-    """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
+    """One bot-style feed line: ``□ coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
     ``follows``, a line that continues its author's run, with the author left blank
     (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it

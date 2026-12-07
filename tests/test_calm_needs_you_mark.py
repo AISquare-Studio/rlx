@@ -181,7 +181,10 @@ def test_a_group_header_shows_one_dot_and_no_count() -> None:
         group, _undo = groups_service.create_group(store, "tools", [project.id])
     entry = GroupEntry(group=group, members=[project], pinned_members=[])
     agents = {project.id: _agents("working", "attention", "attention")}
-    assert group_header_text(entry, agents).plain == f"▾ {icons.GROUP_ICON} tools  3 · {MARK}"
+    assert (
+        group_header_text(entry, agents).plain
+        == f"▾ {icons.with_icon(icons.GROUP_ICON, 'tools')}  3 · {MARK}"
+    )
 
 
 def test_the_words_go_where_the_mark_goes() -> None:

@@ -338,10 +338,23 @@ SILENCED_LANE = f"silence hides agents waiting — {SOUND_OFF_ICON} shows them"
 """What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
 which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
 whether or not one waits, so the line itself is no mark. ♪ is the toggle, as the sidebar's
-bottom bar shows it in silence. Whole in asq at 80 columns, where the lane has 47 cells
+bottom bar shows it in silence: struck through, here too (:func:`silenced_lane`). Whole in asq
+at 80 columns, where the lane has 47 cells
 (tester #7687 found the longer line cut there)."""
 SILENCED_LANE_ALONE = f"silence hides agents waiting — turn it off in rlx, beside {SETTINGS_NAME}"
 """:data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
+
+
+def silenced_lane() -> Text:
+    """:data:`SILENCED_LANE` as asq's lane draws it: muted, the toggle's mark struck through as
+    the toggle draws it in silence (``sidebar.SilenceToggle``'s ``-on``), so the words name the
+    mark the person sees."""
+    line = Text(SILENCED_LANE, style="dim")
+    at = SILENCED_LANE.index(SOUND_OFF_ICON)
+    line.stylize("strike", at, at + len(SOUND_OFF_ICON))
+    return line
+
+
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
     (needs_model.MARK, "needs you: click the agent and answer in its pane"),
     ("❓", "asks you: its line on the Stream (/❓ finds them); click the asker to answer"),
@@ -1705,7 +1718,7 @@ class BoardPanel(Vertical):
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
         elif silenced(self):
-            lead = Text(SILENCED_LANE_ALONE if self.standalone else SILENCED_LANE, style="dim")
+            lead = Text(SILENCED_LANE_ALONE, style="dim") if self.standalone else silenced_lane()
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")

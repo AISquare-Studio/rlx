@@ -17,6 +17,7 @@ bar's colour on the highlight bar; a group's and a project's in the muted ink.
 from __future__ import annotations
 
 import ast
+import asyncio
 import sys
 import unicodedata
 from datetime import UTC, datetime
@@ -27,12 +28,15 @@ from rich.cells import cell_len
 from rich.console import Console
 from rich.style import Style
 from rich.text import Text
+from textual.app import App, ComposeResult
 
 from aisquare.cli import launch
 from aisquare.cli.ui import icons, sidebar
+from aisquare.cli.ui.app import HelpScreen
 from aisquare.cli.ui.sidebar import (
     LABEL_WIDTH,
     STATE_CHIP,
+    SilenceToggle,
     agent_row_text,
     group_header_text,
     project_title_text,
@@ -373,3 +377,46 @@ def test_a_projects_and_a_groups_icon_are_muted(
 def test_with_icon_leaves_the_bare_name_for_a_set_with_none() -> None:
     assert icons.with_icon("", "frontend") == "frontend"
     assert icons.with_icon("▣", "frontend") == "▣ frontend"
+
+
+class _Toggle(App[None]):
+    """The bottom bar's silence toggle, alone."""
+
+    def compose(self) -> ComposeResult:
+        yield SilenceToggle()
+
+
+@pytest.mark.parametrize("icon_set", icons.SETS)
+def test_silence_on_is_its_mark_struck_through_not_its_colour_alone(
+    icon_set: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every set draws silence on and off as one glyph, so the ink alone told them apart, and on
+    a monochrome terminal or one of the terminal's ANSI colours the muted ink may barely differ
+    (WCAG 1.4.1). On, the toggle draws its mark struck through; off again, whole (addendum 2).
+    The ``?`` legend draws it as the toggle does, and says so."""
+    chosen = _draw_with(monkeypatch, icon_set)
+
+    async def go() -> list[tuple[str, str]]:
+        seen: list[tuple[str, str]] = []
+        app = _Toggle()
+        async with app.run_test(size=(8, 1)) as pilot:
+            toggle = app.query_one(SilenceToggle)
+            for on in (False, True, False):
+                toggle.show(on)
+                await pilot.pause()
+                strip = toggle.render_line(0)
+                struck = "".join(s.text for s in strip if s.style is not None and s.style.strike)
+                seen.append((strip.text.strip(), struck.strip()))
+        return seen
+
+    off, on, off_again = asyncio.run(go())
+    assert off == off_again == (chosen.sound_on, ""), (off, off_again)
+    assert on == (chosen.sound_off, chosen.sound_off), on
+
+    legend = HelpScreen("f12").keys_text()
+    said = "a click turns it on, "
+    at = legend.plain.index(said) + len(said)
+    assert legend.plain[at:].startswith(f"{chosen.sound_off} struck\n"), legend.plain[at : at + 20]
+    assert any(
+        span.start <= at < span.end and "strike" in str(span.style) for span in legend.spans
+    ), legend.spans

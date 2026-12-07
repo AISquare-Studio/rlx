@@ -17,13 +17,18 @@ import re
 from collections.abc import Collection, Iterable
 from pathlib import Path
 
+from aisquare.cli.ui import icons
 from aisquare.services import needs
+from tests.ic1_marks import BEFORE_IC1
 
 PAGE = Path(__file__).resolve().parents[1] / "docs" / "relax-principle.md"
 
 _ROW = re.compile(r"^\| `(?P<kind>[a-z_]+)` \| (?P<by>[^|]+?) \| [^|]+ \| (?P<rings>yes|no) \|")
 """A row of the page's table of kinds: its kind, who raises it, when it shows, and whether it
 rings. The header row names no kind in backticks, so it is no row here."""
+
+_MARK = re.compile(r"([^\s(]+) \(`icons\.([A-Z_]+)`\)")
+"""A mark the page draws beside its name in ``cli.ui.icons``: ``◌ (`icons.EXITED_ICON`)``."""
 
 AGENT = "an agent"
 PROJECT = "the project"
@@ -126,3 +131,20 @@ def test_each_row_is_read_whole() -> None:
     in_the_table = re.findall(r"^\| `([a-z_]+)` \|", page, flags=re.MULTILINE)
     assert sorted(named) == sorted(in_the_table)
     assert {by for by, _ in named.values()} <= {AGENT, PROJECT, BOARD}
+
+
+def test_each_mark_the_page_draws_is_the_apps() -> None:
+    """IC1: a mark the page draws beside its name in ``cli.ui.icons`` is that mark of the active
+    set, so a pick of another set that changes one fails here until the page says it; and no
+    emoji the app drew before IC1 is left on the page."""
+    page = PAGE.read_text(encoding="utf-8")
+    drawn = _MARK.findall(page)
+    assert {name for _, name in drawn} >= {
+        "EXITED_ICON",
+        "NOT_MOVED_ICON",
+        "LIMITED_ICON",
+        "SOUND_ON_ICON",
+        "SOUND_OFF_ICON",
+    }, drawn
+    assert [(mark, name) for mark, name in drawn if mark != getattr(icons, name)] == []
+    assert [emoji for emoji in BEFORE_IC1 if emoji in page] == []

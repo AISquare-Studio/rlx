@@ -1001,9 +1001,9 @@ def test_the_card_names_the_project_not_its_codename_and_a_path_tells_twins_apar
 
     cards = drive(go)
     assert [cards[pid][0] for pid in ("prj_w", "prj_o", "prj_u")] == [
-        f"{icons.PROJECT_ICON} api",
-        f"{icons.PROJECT_ICON} api",
-        f"{icons.PROJECT_ICON} unique",
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "unique"),
     ]
     # The two `api` projects are told apart by their path alone: no codename on a card (Q3);
     # the unique one is not decorated. In the platform's own spelling: on Windows the suite's
@@ -1056,14 +1056,16 @@ def test_a_long_project_name_is_cut_with_an_ellipsis_not_wrapped_out_of_sight(
 
     held, long_row, short_row, selected, manager_row, chips = drive(go)
     assert selected
-    assert held == f"{icons.PROJECT_ICON} AISquare-Explainability-SDK"  # the data, intact
+    assert held == icons.with_icon(
+        icons.PROJECT_ICON, "AISquare-Explainability-SDK"
+    )  # the data, intact
     assert long_row.startswith(
-        f"{icons.PROJECT_ICON} AISquare-Explainab"
+        icons.with_icon(icons.PROJECT_ICON, "AISquare-Explainab")
     )  # the NAME reaches the row
     assert long_row.rstrip().endswith("…")  # and the cut is declared, not silent
     assert chips.strip() == "1", "the name is what is cut, never the chips after it"
     # Controls: a name that fits is shown whole and uncut; the agent row still renders.
-    assert short_row.rstrip() == f"{icons.PROJECT_ICON} api"
+    assert short_row.rstrip() == icons.with_icon(icons.PROJECT_ICON, "api")
     assert manager_row.split()[:2] == [f"{MANAGER_ICON}", "manager"]
 
 
@@ -6582,7 +6584,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
     assert pinned == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
     assert undone == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert folded == ["group:tools", "prj_a"], "a folded group hides its members"
-    assert rollup.startswith(f"▸ {icons.GROUP_ICON} tools"), rollup
+    assert rollup.startswith(f"▸ {icons.with_icon(icons.GROUP_ICON, 'tools')}"), rollup
     assert unfolded == ["group:tools", "prj_c", "prj_b", "prj_a"]
 
     async def relaunch(pilot: Pilot[None]) -> list[str]:
@@ -6608,7 +6610,9 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
 
     header, cards = drive(go)
     assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
-    assert f"{icons.GROUP_ICON} all" in header and header.rstrip().endswith("2 · ●"), header
+    assert icons.with_icon(icons.GROUP_ICON, "all") in header and header.rstrip().endswith(
+        "2 · ●"
+    ), header
 
 
 async def _as_the_terminal_sends(
@@ -7009,7 +7013,7 @@ def test_a_group_named_like_markup_is_listed_as_typed_and_can_be_picked(
         return listed, shown(app.sidebar.query_one(GroupHeader)), _cards(app)
 
     listed, header, grouped = drive(go)
-    assert listed[0] == f"{icons.GROUP_ICON} {name}", listed
+    assert listed[0] == icons.with_icon(icons.GROUP_ICON, name), listed
     assert name in header
     assert grouped == [f"group:{name}", "prj_b", "prj_a"]
 
@@ -7210,7 +7214,7 @@ def test_a_drag_dims_the_card_it_moves_and_marks_only_a_place(
     assert dimmed, "the card it moves dims"
     assert not own_mark, "a card is no place to drop itself"
     assert header_marked and rows == 1, (header_marked, rows)
-    assert f"{icons.GROUP_ICON} tools" in name, name
+    assert icons.with_icon(icons.GROUP_ICON, "tools") in name, name
     assert not still_dimmed
     assert group_dimmed and not own_header_mark, "a header is no place to drop its group"
     assert cards == ["group:tools", "prj_b", "prj_c", "prj_a"], "dropped on the header: last"

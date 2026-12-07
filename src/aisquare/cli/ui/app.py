@@ -1044,14 +1044,15 @@ class HelpScreen(ModalScreen[None]):
         text.append(f"  {'✗ 1  ⚠ 2':<11}", style="bold cyan")
         text.append(" what the doctor's last run found; its page has the report\n")
         # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there. One
-        # glyph for both where the set says so: the muted ink says silence is on.
+        # glyph for both where the set says so; on, it is struck through (``SilenceToggle``).
         same = SOUND_OFF_ICON == SOUND_ON_ICON
         icons = SOUND_ON_ICON if same else f"{SOUND_ON_ICON} {SOUND_OFF_ICON}"
-        on = f"{SOUND_OFF_ICON} muted" if same else SOUND_OFF_ICON
         text.append(f"  {icons}", style="bold cyan")
         text.append(" " * max(1, 11 - cell_len(icons)))
-        text.append(f" silence, at the row's end: a click turns it on ({on}):\n")
-        text.append("              no bell and no needs-you dots; another click, off\n")
+        text.append(" silence, at the row's end: a click turns it on, ")
+        text.append(SOUND_OFF_ICON, style="strike dim")
+        text.append(" struck\n")
+        text.append("              through: no bell and no needs-you dots; another click, off\n")
         text.append(f"\nThe line under {SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -2072,7 +2073,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             # wait=False here and below: a Remote that stops runs down on a thread of its own,
             # since stopping uvicorn and ngrok froze the fleet UI for seconds (r3 review of #243).
             remote.restore(wait=False)
-        # "📡 remote · N devices" under the status line while Remote is on (#33).
+        # "⊙ remote · N devices" under the status line while Remote is on (#33).
         self.query_one("#others").mount(RemoteChip(remote, id="remote-chip"))
         self._remote_revive = self.set_interval(30.0, remote.revive_tunnel_if_dead)
 
@@ -4511,7 +4512,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
         """The board's needs-you row: the agent it names, selected in the sidebar. Its live row
         when it has one, else the label's newest row the frame keeps, which a need may name: a
-        crashed agent's (RA4) or a down manager's (RA5), its 💤 window still standing, or a
+        crashed agent's (RA4) or a down manager's (RA5), its ◌ window still standing, or a
         hand-over's that could not start its replacement (RA6). That row is where Restart is."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
         named = [s.agent for s in rows if s.agent.label == event.label]

@@ -18,7 +18,7 @@ same ``services.fleet.stop`` the CLI runs. With ``[ui] confirm_stop`` off (the
 dialog's *Don't ask again*) the shell opens no dialog and stops the agent at
 once, gracefully (``FleetApp._stop_at_once``). It shows where
 ``sidebar.STOP_STATES`` says: while the agent HAS a process (``ALIVE_STATES``,
-the constant the card's "agents alive" chip counts by), and on a 💤 exited
+the constant the card's "agents alive" chip counts by), and on a ◌ exited
 row, whose dead window `remain-on-exit` kept for the last screen (#138) — Stop
 there removes it and the row leaves the listing. A ✗ lost row offers no Stop:
 it is ``fleet reap``'s business. **Restart** (#138) runs the service off the
@@ -126,7 +126,7 @@ def account_text(status: FleetAgentStatus, labels: Mapping[int, str] | None = No
 
 LABEL_STYLE = "bold"
 DETAIL_STYLE = "italic"
-"""Not dim: the ``💤`` and ``·`` chips it can follow are."""
+"""Not dim: the ``◌`` and ``·`` chips it can follow are."""
 TASK_STYLE = "magenta"
 """The agent's task, ``#14 Agent view…``: a colour no neighbour has."""
 MODEL_STYLE = "dim cyan"
@@ -155,7 +155,7 @@ def info_line(
     mark_style: str | None = None,
     role_style: str | None = None,
 ) -> Text:
-    """``■ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
+    """``□ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
 
     The Agent view's header and the Manager tab's first line, both:
@@ -396,7 +396,7 @@ def parked(status: FleetAgentStatus) -> bool:
     hand-over failed (``FleetAgentStatus.handover_failed``). A failed hand-over with no reset
     reads ``limited`` only while its session is fresh (``fleet._derive``: ``_STALE_AFTER``),
     and such a row stands for hours; after that it reads ``waiting`` or ``working`` from tmux,
-    still flagged and drawn 🚫, and the lane still says to open it to move it (review of #787,
+    still flagged and drawn ⊘, and the lane still says to open it to move it (review of #787,
     M1). The switch takes such a row as it takes a limited one."""
     return status.state == "limited" or status.handover_failed
 

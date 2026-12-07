@@ -18,7 +18,7 @@ this module's page had moved there, and is still defined here, where its tests i
 :class:`RemoteLink` is App settings' *Remote* tab: what Remote is, whether it is on, and *Open
 Remote control*, which opens the Remote page as ``R`` does.
 
-:class:`RemoteChip` is the sidebar's ``◎ remote · N devices`` while Remote is on: a click
+:class:`RemoteChip` is the sidebar's ``⊙ remote · N devices`` while Remote is on: a click
 opens the Remote page.
 """
 
@@ -362,7 +362,7 @@ class NgrokMissing(Vertical):
 
 
 class RemoteChip(Static):
-    """``📡 remote · N devices`` in the sidebar while this asq's Remote is on; hidden while it
+    """``⊙ remote · N devices`` in the sidebar while this asq's Remote is on; hidden while it
     is off. A click opens the Remote page.
 
     A ``Static``, not one of the sidebar's ``Activatable`` rows: never under the keyboard
