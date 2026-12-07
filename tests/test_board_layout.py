@@ -331,12 +331,17 @@ def test_scrolled_up_the_stream_says_how_many_came_in_and_since_when(
 
 # --- the Stream's runs: each author named once per run (the owner's feedback 2, B2) -------------
 
-CHIPS = {
-    MANAGER.id: f" {watch.role_icon('manager')} manager ",
-    CODER.id: f" {watch.role_icon('coder')} coder-auth ",
-    None: f" ⌨️ {team_service.PERSON} ",
-}
-"""Each author's chip as a Stream line draws it: the manager, the coder, and the person."""
+
+def chips() -> dict[str | None, str]:
+    """Each author's chip as a Stream line draws it: the manager, the coder, and the person.
+    Read as a test draws, in the set of marks drawn then: a table built at this module's import
+    read the marks then (IC1: that once read the person's setting from the config, at the
+    suite's collection)."""
+    return {
+        MANAGER.id: f" {watch.role_icon('manager')} manager ",
+        CODER.id: f" {watch.role_icon('coder')} coder-auth ",
+        None: f" ⌨️ {team_service.PERSON} ",
+    }
 
 
 def _author_in(line: str) -> str | None:
@@ -358,7 +363,8 @@ def _author_in(line: str) -> str | None:
     assert len(named) <= 1, f"two authors on one line: {line!r}"
     if not named:
         return None
-    chip = {"manager": CHIPS[MANAGER.id], "coder-auth": CHIPS[CODER.id], "you": CHIPS[None]}
+    chip_of = chips()
+    chip = {"manager": chip_of[MANAGER.id], "coder-auth": chip_of[CODER.id], "you": chip_of[None]}
     assert chip[named[0]] in line, f"named outside its chip: {line!r}"
     return named[0]
 

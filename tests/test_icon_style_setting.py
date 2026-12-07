@@ -13,6 +13,10 @@ stale one).
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -180,6 +184,94 @@ def test_a_drawn_mark_reads_no_setting_and_board_w_applies_it_as_it_starts(
     watch.run_watch(1.0)
     assert drew == [style] and reads == ["read"]
     assert watch.role_icon("coder") == icons.SETS[icons.STYLES[style]].roles["coder"]
+
+
+_IMPORT_EVERY_CLI_MODULE = r"""
+import importlib, json, os, pkgutil, pwd, sys
+
+real = pwd.getpwuid(os.getuid()).pw_dir
+watched = [os.environ["HOME"], os.path.join(real, ".rlx"), os.path.join(real, ".aisquare")]
+watched += [os.environ[name] for name in ("AISQUARE_HOME", "RLX_HOME") if name in os.environ]
+seen = []
+
+
+def hook(event, args):
+    if event not in ("open", "os.scandir", "os.listdir", "os.mkdir") or not args:
+        return
+    try:
+        path = os.path.abspath(os.fsdecode(os.fspath(args[0])))
+    except TypeError:  # a file descriptor
+        return
+    if any(path == top or path.startswith(top + os.sep) for top in watched):
+        seen.append([event, path])
+        raise PermissionError(f"a home read at import: {path}")
+
+
+sys.addaudithook(hook)
+import aisquare.cli
+
+failed = []
+for info in pkgutil.walk_packages(aisquare.cli.__path__, "aisquare.cli."):
+    try:
+        importlib.import_module(info.name)
+    except Exception as exc:  # noqa: BLE001
+        failed.append([info.name, repr(exc)])
+imported = sorted(name for name in sys.modules if name.startswith("aisquare.cli"))
+at_import = list(seen)
+from aisquare.services import settings as settings_service
+
+try:  # the control: a read of the setting is seen
+    settings_service.ui_settings()
+except Exception:  # noqa: BLE001
+    pass
+print(json.dumps({"seen": at_import, "control": seen[len(at_import):], "failed": failed,
+                  "imported": imported}))
+"""
+"""Every module under ``aisquare.cli`` imported in a fresh interpreter, each home watched by an
+audit hook that records and refuses any read of it; then, as its control, the setting read."""
+
+
+@pytest.mark.parametrize("homes", ["named", "unset"])
+def test_importing_every_cli_module_reads_no_config_file(tmp_path: Path, homes: str) -> None:
+    """Addendum 6, G3: no module reads the config, or anything else of a home, as it is
+    imported: a mark read at an import read the person's setting from the config, at the
+    suite's collection, before a test's home was its own. The homes named (as the suite runs)
+    or not set at all (the default home, under ``HOME``); the developer's own homes are watched
+    too, and refused. The home holds a config naming a set, so a read of it would be seen: the
+    control, the setting read after the imports, is."""
+    home = tmp_path / "home"
+    config = home / ".rlx" / "config.toml"  # the config path of both: the control reads it
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        f'config_version = {config_mod.CONFIG_VERSION}\n\n[ui]\nicons = "solid"\n',
+        encoding="utf-8",
+    )
+    before = sorted(home.rglob("*"))
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        **(
+            {"AISQUARE_HOME": str(config.parent), "RLX_HOME": str(config.parent)}
+            if homes == "named"
+            else {}
+        ),
+    }
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _IMPORT_EVERY_CLI_MODULE],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    assert seen["failed"] == [], seen["failed"]
+    assert len(seen["imported"]) > 50, "the premise: every cli module imported"
+    assert seen["seen"] == [], "a home read as a module was imported"
+    assert ["open", str(config)] in seen["control"], "the control: a read of it is seen"
+    assert sorted(home.rglob("*")) == before, "nothing made under the home"
 
 
 def test_the_phone_pages_marks_are_the_same_in_every_set() -> None:
