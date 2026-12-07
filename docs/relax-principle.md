@@ -42,9 +42,9 @@ for the whole sentence it says the short form (`needs.short_said`), which keeps 
 | `waiting` | an agent | the agent waits in its pane on a human gate, read off the fleet's derived state `attention`: a permission prompt, an MCP form, a Codex approval, an auto-mode refusal (RA2). It clears as soon as the pane moves on after a grant, not at the turn's end. Also a gate held before or outside a turn, where no hook runs (RA8, RA9): Claude Code's folder-trust question or Security notes, a Codex dialog before its first hook, a dialog Claude Code's screen reader does not know, and a first message no turn took. | yes | ● (`needs.MARK`) | `coder-1` waits for you in its pane; for a held gate, what holds it: "asks for folder trust: open it to answer", "shows Security notes: open it to go on", "is at a dialog: open it to answer", "asks to teach auto mode: open it", "is at a dialog rlx doesn't know: open it", "missed its message: open it to resend" |
 | `failed` | an agent | its turn ended on an API error (a login that expired, credit run out, the API overloaded past Claude Code's retries) and it has waited at its prompt since: nothing retries it (RA3). It clears with the next turn's first hook. | yes | ❗ | `coder-1`'s login expired: open it to sign in / `coder-1` is out of credit: open it to move it / `coder-1`'s turn failed: open it to retry |
 | `lost` | an agent | its pane is gone, or out of reach on another tmux server (RA4). Not for a row a stop or a hand-over is ending, and not once a newer row of its label took over. | yes | ✗ | `coder-1` is lost: open it to restart it (out of reach: "is out of reach: open it to see why") |
-| `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause. | yes | 💤 | `coder-1` crashed: open it to restart it |
-| `handover` | an agent | it is at its usage limit, its automatic hand-over failed, and there is no reset to resume at (#104). It counts in the marks and has its row, but has never rung. | no | 🚫 | `coder-1` couldn't be moved: open it to move it |
-| `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. | yes | 💤 | `coder-1` didn't restart: open it to restart it |
+| `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` crashed: open it to restart it |
+| `handover` | an agent | it is at its usage limit, its automatic hand-over failed, and there is no reset to resume at (#104). It counts in the marks and has its row, but has never rung. | no | ⊘ (`icons.NOT_MOVED_ICON`) | `coder-1` couldn't be moved: open it to move it |
+| `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. | yes | ◌ (`icons.EXITED_ICON`) | `coder-1` didn't restart: open it to restart it |
 
 ### Never a need
 
@@ -63,7 +63,7 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
 - a question an agent or the manager asks the owner on the board (RA7): no rlx failure. Its ❓
   line on the board's Stream says it, and the Stream's filter finds it (`/❓`); the phone's
   Needs list keeps it, to answer from there;
-- a usage limit with a known reset (⏳): it resumes by itself, as a hand-over that resumes at the
+- a usage limit with a known reset (◔ (`icons.LIMITED_ICON`)): it resumes by itself, as a hand-over that resumes at the
   reset does;
 - an agent the person or its manager stopped, a clean exit 0, a paused agent, and the row a stop
   or a hand-over is ending;
@@ -72,7 +72,8 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
 
 ## Silence mode (OA2)
 
-A one-click toggle at the end of the sidebar's ⚙ Settings row: 🔈 while off, 🔇 while on. It is
+A one-click toggle at the end of the sidebar's Settings row: ♪ (`icons.SOUND_ON_ICON`) while
+off; while on, ♪ (`icons.SOUND_OFF_ICON`) struck through in the muted ink. It is
 the same switch as App settings ▸ Display's bell setting (`[ui] bell`), saved in one place, and it
 lasts across restarts.
 
@@ -81,7 +82,7 @@ While it is on:
 - no needs-you dot is drawn anywhere (`needs.drawn`: an agent whose state is `attention` is drawn
   at the state it waits at). So the lane lists no `waiting` agent, and says "silence hides agents
   waiting" in place of "nothing needs you", which it cannot tell then;
-- the other kinds keep their rows and their own marks (❗, ✗, 💤, 🚫): they are no dot.
+- the other kinds keep their rows and their own marks (the table's): they are no dot.
 
 What needs the person does not change, and the bell compares the rows as they are
 (`needs.frame`). So turning silence off brings each dot back without ringing for a flip the bell

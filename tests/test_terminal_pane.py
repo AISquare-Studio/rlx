@@ -50,6 +50,7 @@ from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import ContentSwitcher, Footer, Input, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import terminal as terminal_module
 from aisquare.cli.ui.terminal import (
     _MOUNTED_PANES,
@@ -4385,7 +4386,9 @@ def _status(
 def test_the_info_line_carries_every_field_as_data() -> None:
     text = str(info_line(_status(label="[coder-1]", exit_status=1, state="exited")))
     assert "[coder-1]" in text  # brackets survive: appended as text, never markup
-    assert "💤 exited(1)" in text  # the exit status as the manager line always showed it
+    assert (
+        f"{icons.EXITED_ICON} exited(1)" in text
+    )  # the exit status as the manager line always showed it
     # The info line is the Manager tab's shape: no task, no working directory (the path
     # with brackets in it), and no separate "exited N" beside the chip.
     assert "task" not in text and "89abcdef" not in text

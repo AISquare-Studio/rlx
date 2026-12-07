@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from aisquare.cli.ui import icons
 from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter
@@ -348,7 +349,7 @@ def test_the_phone_s_words_for_each_place_name_no_page_and_say_them_once() -> No
     assert on_the_machine(said) == said
     # A tab of App settings the table does not name stays whole, never half said.
     tray = "name one in App settings ▸ User preferences ▸ Tray"
-    deeper = "⚙ Settings ▸ App settings ▸ User preferences ▸ Advanced ▸ Ask again"
+    deeper = f"{icons.SETTINGS_NAME} ▸ App settings ▸ User preferences ▸ Advanced ▸ Ask again"
     assert (on_the_machine(tray), on_the_machine(deeper)) == (tray, deeper)
 
 

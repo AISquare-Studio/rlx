@@ -23,7 +23,7 @@ from textual.widgets import Button, DataTable
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
-from aisquare.cli.ui import board_parts
+from aisquare.cli.ui import board_parts, icons
 from aisquare.cli.ui.board import EMPTY_ROW, NOTHING_NEEDS_YOU, BoardPanel, NeedsYou, needs_you
 from aisquare.core import event_time
 from aisquare.core import tmux as tmux_core
@@ -41,6 +41,9 @@ from aisquare.services import team as team_service
 from aisquare.services.captain import queue
 from tests.fleet_fakes import list_agents_as
 from tests.ui_workers import settle_page
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
 
 T = TypeVar("T")
 #: The panel reads its board with the real clock: a fixed date here aged the board's lines past
@@ -772,7 +775,7 @@ def test_a_count_on_the_strip_says_which_kind_it_goes_to(board: dict[str, Any]) 
     assert drive_strip(140, _needs(board), go) == ["waiting"]
 
 
-WORDED = "needs you: ● 1 waiting ❗ 1 turn failed 🚫 1 could not be moved"
+WORDED = f"needs you: ● 1 waiting ❗ 1 turn failed {icons.NOT_MOVED_ICON} 1 could not be moved"
 
 
 @pytest.mark.parametrize(
@@ -780,7 +783,7 @@ WORDED = "needs you: ● 1 waiting ❗ 1 turn failed 🚫 1 could not be moved"
     [
         (140, f"{WORDED} — click one to go to it"),
         (80, WORDED),
-        (50, "needs you: ● 1 ❗ 1 🚫 1"),
+        (50, f"needs you: ● 1 ❗ 1 {icons.NOT_MOVED_ICON} 1"),
     ],
 )
 def test_the_strip_fits_the_width_it_has(board: dict[str, Any], width: int, line: str) -> None:
@@ -1055,8 +1058,11 @@ def test_the_team_block_is_one_row_per_agent(board: dict[str, Any]) -> None:
 
     height, rows = drive(go)
     assert height == 2 + 1 + 2, "two agents, a row each, the closing newline, the border"
-    assert rows[0].startswith("🧭 manager") and rows[0].endswith("🎯 plan the release")
-    assert rows[1].startswith("🔨 coder-auth") and "🎯 wire the login ⏎ then the tests" in rows[1]
+    assert rows[0].startswith(f"{MANAGER_ICON} manager") and rows[0].endswith("🎯 plan the release")
+    assert (
+        rows[1].startswith(f"{CODER_ICON} coder-auth")
+        and "🎯 wire the login ⏎ then the tests" in rows[1]
+    )
 
 
 def test_in_the_shell_at_90_columns_the_board_tab_answers_at_once_and_its_footer_fits(

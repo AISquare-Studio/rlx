@@ -27,6 +27,7 @@ from textual.geometry import Region
 from textual.pilot import Pilot
 from textual.widgets import Button, Static, TabbedContent
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.sidebar import (
     GREEN,
@@ -161,7 +162,7 @@ def test_the_sidebar_has_the_projects_then_settings_and_its_status_and_nothing_e
     # release check never checks (services.updates.route_is_checked).
     assert order.index("SettingsRow") < order.index("UpdateRow") < order.index("StatusLine")
     assert offered is False
-    assert settings == "⚙︎ Settings"  # ⚙ in its text (monotone) presentation
+    assert settings == f"{icons.SETTINGS_NAME}"  # ⚙ in its text (monotone) presentation
     assert not focusable
 
 
@@ -614,7 +615,7 @@ def test_what_the_doctor_found_at_start_is_beside_settings_and_on_the_hubs_docto
         return _shown(row), badge_style, _shown(app.query_one("#hub-doctor-about", Static))
 
     row, style, about = _drive(go, doctor=lambda: [FAILING, WARNING, WARNING, PASSING])
-    assert row == "⚙︎ Settings  ✗ 1  ⚠ 2"
+    assert row == f"{icons.SETTINGS_NAME}  ✗ 1  ⚠ 2"
     assert "dim" in style and "not bold" in style, "a muted badge beside the bold name"
     assert about == "the checks — they run when the page opens · the last run found ✗ 1  ⚠ 2"
 
@@ -628,7 +629,7 @@ def test_all_clear_puts_nothing_beside_settings() -> None:
         return _shown(app.query_one(SettingsRow)), _shown(about)
 
     row, about = _drive(go, doctor=lambda: [PASSING])
-    assert row == "⚙︎ Settings"
+    assert row == f"{icons.SETTINGS_NAME}"
     assert about == "the checks — they run when the page opens"
 
 
@@ -660,7 +661,7 @@ def test_doctor_shows_the_report_from_start_while_it_runs_the_checks_again() -> 
     header, report, status = after
     assert "✓ store: v30" in report and "logged out" not in report
     assert status == "", "answered: the status line is clear again"
-    assert row == "⚙︎ Settings", "the badge follows the newest report"
+    assert row == f"{icons.SETTINGS_NAME}", "the badge follows the newest report"
 
 
 def test_the_doctor_page_names_the_project_its_checks_are_about(
@@ -812,7 +813,9 @@ def test_the_help_legend_of_the_line_names_no_aisquare_and_starts_codex_unindent
     the other agents' row starts in the claude row's column, as their line does in the sidebar
     (it was indented to sit under the AISquare dot)."""
     text = HelpScreen("f12").keys_text().plain
-    legend = text[text.index("The line under ⚙ Settings") : text.index("Esc closes this")]
+    legend = text[
+        text.index(f"The line under {icons.SETTINGS_NAME}") : text.index("Esc closes this")
+    ]
     assert "aisquare" not in legend.lower(), legend
     agents = [row for row in legend.splitlines() if row.lstrip().startswith("● ") and ": " in row]
     # In the line's own words (Q8), each starting in the same column.

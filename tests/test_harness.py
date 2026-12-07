@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from aisquare.cli.ui import icons
 from aisquare.core import harness
 from tests.cycles import MANAGER_MERGE_RULE, unscoped
 from tests.projects import add_project
@@ -966,11 +967,11 @@ def test_watch_names_a_parked_session_and_its_reset(monkeypatch: pytest.MonkeyPa
     rendered = _session_lines([parked, moving], switches={parked.id: switch}).plain
     # Its own row's project and label: alone, it switched the active project's (#259, round
     # 21), and named by the board's project, the hub's (round 22).
-    assert f"⏳ limited — `{switch}`" in rendered
+    assert f"{icons.LIMITED_ICON} limited — `{switch}`" in rendered
     assert "(resets in 2h" in rendered
     assert "⇄ switching accounts" in rendered
     bare = _session_lines([parked]).plain
-    assert "⏳ limited (resets in 2h" in bare, "no fleet row: the chip alone"
+    assert f"{icons.LIMITED_ICON} limited (resets in 2h" in bare, "no fleet row: the chip alone"
 
 
 def test_spawn_exec_requires_claude_on_path(
