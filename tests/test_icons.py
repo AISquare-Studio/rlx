@@ -6,8 +6,8 @@ two cells, or one or two by terminal and font, and painted its own colours over 
 ``cli.ui.icons`` holds every mark that was one, one table per kind, and every drawer reads it.
 
 ``icons.SETS`` holds the owner's four sets; the person picks one (``[ui] icons``: Outline, the
-default, Solid, Symbols or a colour bar), and ``icons.use`` makes it the one drawn, at once. These
-hold EVERY set to the rules, so any pick is proven already:
+default, Solid, Symbols or a colour bar), and ``icons.draw_style`` makes it the one drawn, at
+once. These hold EVERY set to the rules, so any pick is proven already:
 each mark is exactly one cell by Rich's count and by Unicode's East Asian Width, with no emoji
 presentation; each role table covers every role the app knows; and the sidebar's agent, project
 and group rows and its footer, drawn under each set, line up and fit. No drawer under ``cli.ui``
@@ -155,8 +155,8 @@ def test_the_default_is_one_word_and_an_unknown_style_draws_it(
     assert DEFAULT_ICON_STYLE == "outline" and icons.STYLES[DEFAULT_ICON_STYLE] == "B"
     assert set(icons.STYLES.values()) == set(icons.SETS)
     _draw_with(monkeypatch, "A")
-    assert icons.use("sparkly") is True and icons.active_style() == DEFAULT_ICON_STYLE
-    assert icons.use(None) is False and icons.use(DEFAULT_ICON_STYLE) is False
+    assert icons.draw_style("sparkly") is True and icons.active_style() == DEFAULT_ICON_STYLE
+    assert icons.draw_style(None) is False and icons.draw_style(DEFAULT_ICON_STYLE) is False
 
 
 def test_no_drawer_takes_a_copy_of_a_mark_at_import() -> None:
@@ -340,11 +340,11 @@ STYLE_OF: dict[str, str] = {key: style for style, key in icons.STYLES.items()}
 
 
 def _draw_with(monkeypatch: pytest.MonkeyPatch, icon_set: str) -> icons.IconSet:
-    """Draw with ``icon_set`` as the person's pick does (``icons.use``), every drawer reading
+    """Draw with ``icon_set`` as the person's pick does (``icons.draw_style``), every drawer reading
     it as it draws; the set drawn before is put back after the test."""
     for name in (*EXPORTS, "SETTINGS_NAME", "ACTIVE"):
         monkeypatch.setattr(icons, name, getattr(icons, name))  # restored at teardown
-    icons.use(STYLE_OF[icon_set])
+    icons.draw_style(STYLE_OF[icon_set])
     return icons.ACTIVE
 
 

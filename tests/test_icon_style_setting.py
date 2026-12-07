@@ -76,7 +76,7 @@ now = _now  # alpha_needs_you's own time, read as each test starts (#766)
 
 @pytest.fixture(autouse=True)
 def drawn_set_put_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The app applies the person's pick to ``icons``' module globals (``icons.use``), as a
+    """The app applies the person's pick to ``icons``' module globals (``icons.draw_style``), as a
     theme is the app's: the set drawn before each test is put back after it."""
     for name in (*EXPORTS, "SETTINGS_NAME", "ACTIVE", "_applied"):
         monkeypatch.setattr(icons, name, getattr(icons, name))  # restored at teardown
@@ -152,6 +152,34 @@ def test_each_choice_is_named_and_shows_a_few_of_its_own_marks() -> None:
         own = icons.SETS[icons.STYLES[style]]
         assert prompt.split("  ")[1].split() == [own.roles[role] for role in ICON_SAMPLE], style
         assert ("(default)" in prompt) is (style == DEFAULT_ICON_STYLE)
+
+
+def test_a_drawn_mark_reads_no_setting_and_board_w_applies_it_as_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mark read at a module's import (a test's table of chips) read the config there, at the
+    suite's collection, before a test's home is its own: the full suite's real-home guard
+    caught it. ``watch.role_icon`` reads the set drawn; ``board -w`` (``watch.run_watch``)
+    applies the person's as it starts, as the shell does."""
+    from aisquare.cli import watch
+
+    reads: list[str] = []
+    real = settings_service.ui_settings
+
+    def counted() -> UiSettings:
+        reads.append("read")
+        return real()
+
+    monkeypatch.setattr(settings_service, "ui_settings", counted)
+    monkeypatch.setattr(icons, "_applied", False)  # as a fresh command's process
+    assert watch.role_icon("coder") == icons.ROLE_ICON["coder"] and reads == []
+    style = next(s for s in ICON_STYLES if s != DEFAULT_ICON_STYLE)
+    settings_service.set_icon_style(style)
+    drew: list[str] = []
+    monkeypatch.setattr(watch, "_run_tui", lambda *_a, **_k: drew.append(icons.active_style()))
+    watch.run_watch(1.0)
+    assert drew == [style] and reads == ["read"]
+    assert watch.role_icon("coder") == icons.SETS[icons.STYLES[style]].roles["coder"]
 
 
 def test_the_phone_pages_marks_are_the_same_in_every_set() -> None:

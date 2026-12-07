@@ -26,16 +26,19 @@ from typing import Any
 
 import pytest
 from rich.style import Style
-from textual.app import App
+from textual.app import App, ComposeResult
 from textual.theme import BUILTIN_THEMES
 from textual.widgets import OptionList
+from textual.widgets._select import SelectOverlay
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import AttachTargetScreen
 from aisquare.cli.ui.groups import GroupPicker
 from aisquare.cli.ui.icons import GROUP_ICON, PAUSED_ICON
 from aisquare.cli.ui.sidebar import STATE_CHIP
-from aisquare.cli.ui.theme import RLX_THEME, register_themes
+from aisquare.cli.ui.theme import RLX_THEME, register_themes, rich_ink, role_ink
+from aisquare.cli.ui.views.app_settings import ICON_SAMPLE, IconStyleSelect, icon_style_prompt
+from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES
 from aisquare.core.orchestrator import team_project
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectGroup
 from aisquare.services import claude_accounts as accounts_service
@@ -276,7 +279,6 @@ def test_an_agents_bar_reads_at_four_and_a_half_to_one(
     """M8: Pause, Resume, Stop and Restart, every label on its fill at 4.5:1 or more, on every
     theme (catppuccin-latte's Pause was 2.32:1, solarized's Restart 3.41:1). Under the shell's
     own CSS (``RLX_CSS``), as ``FleetApp`` adds it."""
-    from textual.app import ComposeResult
     from textual.widgets import Button
 
     from aisquare.cli.ui.theme import RLX_CSS, theme_variable_defaults
@@ -621,3 +623,97 @@ def test_the_group_pickers_icon_takes_the_bars_colour_on_it_and_reads_off_it(the
         assert on_ink == on_name, f"{theme}: the icon on the bar is not in the bar's colour"
         assert off_ink != off_name, f"{theme}: the icon off the bar is not in the muted ink"
         assert off_ratio >= FLOOR, f"{theme}: the icon off the bar reads at {off_ratio:.2f}:1"
+
+
+class IconsSelectHost(App[None]):
+    """App settings ▸ Display's *Icons* select over an app that offers our themes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        register_themes(self)
+
+    def compose(self) -> ComposeResult:
+        yield IconStyleSelect(DEFAULT_ICON_STYLE, id="ui-icons")
+
+
+ChoiceRow = tuple[list[tuple[int, int, int]], tuple[int, int, int], list[float], float]
+"""A choice's row in the open Icons select: its marks' inks, its name's ink, each mark's ratio
+to the ground under it, and the name's."""
+
+ChoicesSeen = tuple[int, dict[str, ChoiceRow]]
+"""The highlighted choice's index, and each choice's row."""
+
+
+def icon_choice_rows(app: App[Any], overlay: Any) -> dict[str, ChoiceRow]:
+    """Each choice's row in the open select's list, by style."""
+    rows: dict[str, ChoiceRow] = {}
+    region = overlay.region
+    for y in range(region.y, region.bottom):
+        (strip,) = app.screen._compositor.render_full_update(simplify=True).strips[y]
+        cells = [(char, segment.style) for segment in strip for char in segment.text]
+        text = "".join(char for char, _ in cells)
+        for style in ICON_STYLES:
+            prompt = icon_style_prompt(style).plain
+            at = text.find(prompt)
+            if at < 0:
+                continue
+            name = cells[at][1]
+            marks = [
+                cells[x][1]
+                for x in range(at + len(prompt.split("  ")[0]), at + len(prompt))
+                if text[x] != " "
+            ]
+            assert name is not None and len(marks) == len(ICON_SAMPLE), (style, text)
+            inks = [_rgb(mark, "color") for mark in marks if mark is not None]
+            rows[style] = (
+                inks,
+                _rgb(name, "color"),
+                [contrast(_rgb(m, "color"), _rgb(m, "bgcolor")) for m in marks if m is not None],
+                contrast(_rgb(name, "color"), _rgb(name, "bgcolor")),
+            )
+    return rows
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_icons_selects_marks_take_the_bars_colour_on_it_and_their_roles_inks_off_it(
+    theme: str,
+) -> None:
+    """Tester of IC1 (#9022/#9023): the open Icons select drew each choice's marks in their role
+    inks on the highlight bar too, at 1.26 to 3.85:1 on rlx's dark bar and 1.00:1 (the
+    manager's mark the bar's own colour) on textual-light. On the bar they take the bar's own
+    text colour, the name's, at 3:1 or more; off it, each role's ink, as the sidebar draws it.
+    How well the bar's own text reads is the theme's (gruvbox's, 2.36:1, as in the group
+    picker): there the marks read as the name does, never less. Measured after a theme change
+    (its repaint), and again once the highlight has moved."""
+
+    async def go() -> tuple[ChoicesSeen, ChoicesSeen, Any]:
+        host = IconsSelectHost()
+        async with host.run_test(size=(80, 24)):
+            await settle_page(host)
+            host.theme = theme  # after the paint: the repaint a theme change brings is measured
+            await settle_page(host)
+            select = host.query_one(IconStyleSelect)
+            select.expanded = True
+            await settle_page(host)
+            overlay = select.query_one(SelectOverlay)
+            first = overlay.highlighted
+            assert first is not None, "the premise: the open list highlights the value"
+            seen = (first, icon_choice_rows(host, overlay))
+            overlay.highlighted = moved = (first + 2) % len(ICON_STYLES)
+            await settle_page(host)
+            return seen, (moved, icon_choice_rows(host, overlay)), host.current_theme
+
+    first, moved, shown = asyncio.run(go())
+    inks = {
+        role: _rgb(Style.parse(rich_ink(role_ink(shown, role))), "color") for role in ICON_SAMPLE
+    }
+    for bar, rows in (first, moved):
+        assert list(rows) == list(ICON_STYLES) or set(rows) == set(ICON_STYLES), (theme, rows)
+        for index, style in enumerate(ICON_STYLES):
+            marks, name, ratios, named = rows[style]
+            if index == bar:
+                assert all(ink == name for ink in marks), f"{theme}: {style}'s marks on the bar"
+                floor = min(FLOOR, named)  # the theme's own bar text, where it reads less
+                assert min(ratios) >= floor, f"{theme}: {style}'s marks on the bar: {ratios}"
+            else:
+                assert marks == [inks[role] for role in ICON_SAMPLE], f"{theme}: {style} off it"

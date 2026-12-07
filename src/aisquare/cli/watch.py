@@ -58,12 +58,12 @@ _log = logging.getLogger(__name__)
 def role_icon(role: str) -> str:
     """The role's icon as asq's left pane draws it (``cli.ui.icons.role_icon``: one cell, the
     app's own mark, IC1), so a board line and the agent's row in the sidebar show one icon for
-    one role (B1 #13), in the person's set (``[ui] icons``: read once, where no shell applied
-    it, as for a command's lines). Imported on first use: nothing under ``cli.ui`` loads at
-    ``cli.app``'s import."""
+    one role (B1 #13), in the person's set (``[ui] icons``), which the shell, or
+    :func:`run_watch` for ``board -w``, applied as it started: read here, it was read at the
+    import of any module that draws a mark at its top level. Imported on first use: nothing
+    under ``cli.ui`` loads at ``cli.app``'s import."""
     from aisquare.cli.ui import icons
 
-    icons.use_configured()
     return icons.role_icon(role)
 
 
@@ -677,7 +677,7 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             within a tick."""
             from aisquare.cli.ui import icons
 
-            icons.use(ui.icons)  # the person's set of marks (IC1), as asq draws them
+            icons.draw_style(ui.icons)  # the person's set of marks (IC1), as asq draws them
 
         def bell(self) -> None:
             """The terminal bell, unless silence mode is on (OA2): every bell this app sounds,
@@ -935,7 +935,11 @@ def _run_fallback(interval: float, project: ProjectInfo | None = None) -> None:
 
 def run_watch(interval: float, project: ProjectInfo | None = None) -> None:
     """The board watch entry point: interactive TUI, or Rich fallback; ``project``'s board,
-    or the one for the working directory."""
+    or the one for the working directory. Either draws the person's set of marks (``[ui]
+    icons``, IC1), applied here as it starts."""
+    from aisquare.cli.ui import icons
+
+    icons.use_configured()
     try:
         import textual  # noqa: F401
     except ImportError:

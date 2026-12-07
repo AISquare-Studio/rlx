@@ -14,14 +14,14 @@ and a project in the muted ink; a state mark in its state's tone (``sidebar.STAT
 
 The owner's four sets are here whole (:data:`SETS`), and the person picks the one drawn: ``[ui]
 icons`` (App settings ▸ Display ▸ *Icons*: Outline, the default, Solid, Symbols or a colour
-bar; :data:`STYLES`). The shell applies it at its start and again as it is chosen (:func:`use`),
-and every export below is then that set's. So a drawer reads a mark here as it draws it
-(``icons.GROUP_ICON``, :func:`role_icon`), never a copy taken at its import, and a switch
-repaints as a theme change does. The default is ``core.config.DEFAULT_ICON_STYLE``, one word. A
-set may draw no group or project icon (``""``, set D): the drawers leave the bare name then
-(:func:`with_icon`). ``tests/test_icons.py`` holds every set's marks to one cell with no emoji
-presentation and its role table to every role the app knows, and draws the sidebar's rows
-under each.
+bar; :data:`STYLES`). The shell applies it at its start and again as it is chosen
+(:func:`draw_style`), and every export below is then that set's. So a drawer reads a mark
+here as it draws it (``icons.GROUP_ICON``, :func:`role_icon`), never a copy taken at its
+import, and a switch repaints as a theme change does. The default is
+``core.config.DEFAULT_ICON_STYLE``, one word. A set may draw no group or project icon
+(``""``, set D): the drawers leave the bare name then (:func:`with_icon`).
+``tests/test_icons.py`` holds every set's marks to one cell with no emoji presentation and its
+role table to every role the app knows, and draws the sidebar's rows under each.
 
 Strings, and the config's names for the styles: ``cli.watch`` reads it (lazily, as nothing
 under ``cli.ui`` may load at ``cli.app``'s import), and so does the text board.
@@ -122,7 +122,7 @@ SETS: dict[str, IconSet] = {
     ),
     "C": IconSet(
         name="Symbols",
-        roles=_roles("✦", "λ", "✓", "◉", "⊡", "◈", "⇄"),
+        roles=_roles("✦", "λ", "✓", "◉", "⊡", "◈", "⊕"),
         custom="◇",
         group="▤",
         project="▢",
@@ -162,7 +162,7 @@ The same in every set."""
 MAY_BE_EMPTY: frozenset[str] = frozenset({"group", "project"})
 """The fields a set may leave empty: a group's and a project's name stand alone then."""
 
-# The set drawn now and its marks, each rebound by :func:`use`: read them here as you draw.
+# The set drawn now and its marks, each rebound by :func:`draw_style`: read them here as you draw.
 ACTIVE: IconSet = SETS[STYLES[DEFAULT_ICON_STYLE]]
 ROLE_ICON: dict[str, str] = ACTIVE.roles
 CUSTOM_ROLE_ICON = ACTIVE.custom
@@ -179,10 +179,10 @@ SETTINGS_NAME = f"{SETTINGS_ICON} Settings"
 """*Settings* as the sidebar draws it, for the words that name it ("Restart all… under
 Settings"): one mark, the drawn one."""
 _applied = False
-"""Whether a shell or a command applied the person's style yet (:func:`use`)."""
+"""Whether a shell or a command applied the person's style yet (:func:`draw_style`)."""
 
 
-def use(style: object) -> bool:
+def draw_style(style: object) -> bool:
     """Draw ``style``'s set (``[ui] icons``; unknown is the default) from now on: every mark
     this module exports is that set's. Whether that changed the set drawn: the shell then
     repaints, as for a theme change."""
@@ -216,13 +216,15 @@ def active_style() -> str:
 
 def use_configured() -> None:
     """Draw the person's ``[ui] icons`` if nothing in this process applied a style yet: a
-    command that prints marks (``cli.watch``'s lines) reads the setting asq draws, once. A
-    config it cannot read draws the default."""
+    command that prints marks (``board -w``: ``cli.watch.run_watch``) applies the setting asq
+    draws, once, as it starts. Never at an import: a mark read at a module's import (a test's
+    table of chips) read the config then, before a test's home is its own. A config it cannot
+    read draws the default."""
     if _applied:
         return
     from aisquare.services import settings as settings_service
 
-    use(settings_service.ui_settings().icons)
+    draw_style(settings_service.ui_settings().icons)
 
 
 def drawn() -> str:

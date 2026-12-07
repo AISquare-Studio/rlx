@@ -116,6 +116,7 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
+from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
@@ -398,7 +399,8 @@ ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
 
 def icon_style_prompt(style: str, theme: Theme | None = None) -> Text:
     """*Icons*' choice for ``style``: its name (the default's says so) and a few of its own marks,
-    each in its role's ink under ``theme``, as the sidebar draws them."""
+    each in its role's ink under ``theme``, as the sidebar draws them; with no ``theme``, in the
+    text's own colour (the highlight bar's, :class:`IconStyleSelect`)."""
     chosen = icons.SETS[icons.STYLES[style]]
     name = icons.STYLE_NAMES[style]
     text = Text(f"{name} (default)" if style == DEFAULT_ICON_STYLE else name)
@@ -408,6 +410,40 @@ def icon_style_prompt(style: str, theme: Theme | None = None) -> Text:
         text.append(" ")
         text.append(chosen.roles[role], style=ink)
     return text
+
+
+class IconStyleSelect(Select[str]):
+    """*Icons*' select: each choice its name and a few of its own marks (:func:`icon_style_prompt`),
+    the marks in their role inks, as the sidebar draws them; on the open list's highlight bar
+    in the bar's own text colour, as every mark on a bar is (the role inks read 1.0 to 3.9:1 on
+    it: tester of IC1, #9022/#9023; the group picker's rule, review of IC1). Painted again as
+    the highlight moves and on a theme change; the closed select's value in the theme's inks."""
+
+    def __init__(self, value: str, *, id: str | None = None) -> None:
+        super().__init__(
+            [(icon_style_prompt(style), style) for style in ICON_STYLES],
+            value=value,
+            allow_blank=False,
+            id=id,
+        )
+
+    def on_mount(self) -> None:
+        self.watch(self.query_one(SelectOverlay), "highlighted", self._paint_choices)
+        self.watch(self, "value", self._paint_choices)
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_choices())
+
+    def _paint_choices(self, _changed: object = None) -> None:
+        overlay = self.query_one(SelectOverlay)
+        if overlay.option_count != len(ICON_STYLES):  # before Select lists its options
+            return
+        theme = self.app.current_theme
+        for index, style in enumerate(ICON_STYLES):
+            on_bar = index == overlay.highlighted
+            overlay.replace_option_prompt_at_index(
+                index, icon_style_prompt(style, None if on_bar else theme)
+            )
+        if isinstance(self.value, str):
+            self.query_one(SelectCurrent).update(icon_style_prompt(self.value, theme))
 
 
 ASK_AGAIN_BUTTON = "ui-ask-again"
@@ -1469,13 +1505,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             label = Label(ICONS_LABEL)
             label.tooltip = ICONS_TIP
             yield label
-            theme = self.app.current_theme
-            yield Select(
-                [(icon_style_prompt(style, theme), style) for style in ICON_STYLES],
-                value=self.ui.icons,
-                allow_blank=False,
-                id=ICONS_CHOICE,
-            )
+            yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
         for wid, key in DISPLAY_CHOICES.items():
             yield Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"

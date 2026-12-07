@@ -1796,7 +1796,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # does not hold it (the pane hands it back to the sidebar itself); wide, it is not live.
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
-        icons.use(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
         self._ui_saves = 0
         """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
         silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
@@ -5258,7 +5258,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
-        if icons.use(event.ui.icons):
+        if icons.draw_style(event.ui.icons):
             self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
