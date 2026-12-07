@@ -24,7 +24,8 @@ picked A, this one:
   :data:`TEXT_CONTRAST` on the gold.
 - **Narrower screens**: :data:`CARD_WIDTH` cells, less where the main pane is narrower, never
   under :data:`NARROWEST`; below that, or too short a screen, the ask is ST1's toast as it was
-  (:func:`star_card_fits`, ``cli.ui.star_ask``).
+  (:func:`star_card_fits`, ``cli.ui.star_ask``). The same while it shows: a terminal resized or a
+  sidebar dragged re-fits the card as a fresh one would, or hands the ask to ST1's toast.
 - **Answers**: Star calls :attr:`StarCard.pressed` and the card waits, then says the outcome in
   place (:meth:`StarCard.show_card_outcome`) for as long as it is given, and goes. Not now, Escape
   with the focus in the card, or the time running out (stopped while the pointer is over the
@@ -37,6 +38,7 @@ No key or command in its words (R13).
 from __future__ import annotations
 
 import textwrap
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -52,6 +54,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Static
 
+from aisquare.cli.ui import toasts
 from aisquare.cli.ui.theme import (
     GUIDE_PREFIX,
     TEXT_CONTRAST,
@@ -216,20 +219,25 @@ def star_card_rows(width: int, headline: str) -> int:
     return FIXED_ROWS + _card_text_rows(headline, column) + _card_text_rows(WORDS, column)
 
 
-def star_card_width(screen: Screen[Any]) -> int:
-    """The card's width on ``screen`` now: :data:`CARD_WIDTH`, narrower where the main pane (the
-    app's ``#content``, else the screen) has less room; possibly under :data:`NARROWEST`."""
+def star_card_main_pane(screen: Screen[Any]) -> Widget | None:
+    """The main pane the card sits over: the app's ``#content``; ``None`` in an app without one
+    (the screen is then the card's room)."""
+    return next(iter(screen.query("#content")), None)
+
+
+def star_card_width(screen: Screen[Any], main: Widget | None = None) -> int:
+    """The card's width on ``screen`` now: :data:`CARD_WIDTH`, narrower where the main pane
+    (``main``, else the screen) has less room; possibly under :data:`NARROWEST`."""
     left = 0
-    content = next(iter(screen.query("#content")), None)
-    if content is not None and content.display and content.region.width > 0:
-        left = content.region.x
+    if main is not None and main.display and main.region.width > 0:
+        left = main.region.x
     return min(CARD_WIDTH, screen.size.width - left - LEFT_GAP - RIGHT_GAP)
 
 
-def star_card_fits(screen: Screen[Any], headline: str) -> bool:
+def star_card_fits(screen: Screen[Any], headline: str, main: Widget | None = None) -> bool:
     """Whether the card fits on ``screen``: :data:`NARROWEST` cells at least, and its rows with
     :data:`TOP_ROOM` above and :data:`BOTTOM_GAP` below. Else the ask is ST1's toast."""
-    width = star_card_width(screen)
+    width = star_card_width(screen, main)
     if width < NARROWEST:
         return False
     return star_card_rows(width, headline) + TOP_ROOM + BOTTOM_GAP <= screen.size.height
@@ -245,13 +253,20 @@ def show_card(
 ) -> StarCard | None:
     """Show the ask for ``trigger`` as the card on ``app``'s screen; ``None``, and nothing shown,
     when it does not fit there (:func:`star_card_fits`). Star calls ``pressed``; Not now, Escape, or
-    ``timeout`` seconds unanswered call ``closed``. On the UI thread only."""
+    ``timeout`` seconds unanswered call ``closed``. Should the screen or the main pane narrow
+    under it, the card narrows as a fresh one would, or gives way to ST1's toast
+    (:meth:`StarCard._refit_star_card`). On the UI thread only."""
     headline = HEADLINES[trigger]
     screen = app.screen
-    if not star_card_fits(screen, headline):
+    main = star_card_main_pane(screen)
+    if not star_card_fits(screen, headline, main):
         return None
-    card = StarCard(headline, pressed=pressed, closed=closed, timeout=timeout)
-    card.styles.width = star_card_width(screen)
+    card = StarCard(
+        headline, words=star.WORDS[trigger], pressed=pressed, closed=closed, timeout=timeout
+    )
+    card.card_width = star_card_width(screen, main)
+    card.styles.width = card.card_width
+    card.main_pane = main
     screen.mount(StarCorner(card))
     return card
 
@@ -339,11 +354,6 @@ class StarCorner(Container):
     def compose(self) -> ComposeResult:
         yield self.card
 
-    def on_resize(self, event: events.Resize) -> None:
-        """A narrower or wider screen: the card narrows or widens with it, never under
-        :data:`NARROWEST` once shown."""
-        self.card.styles.width = max(NARROWEST, star_card_width(self.screen))
-
 
 class StarCard(Vertical):
     """The star ask's card (SC1). See the module's words."""
@@ -372,12 +382,20 @@ class StarCard(Vertical):
         self,
         headline: str,
         *,
+        words: str,
         pressed: Callable[[], object],
         closed: Callable[[], object],
         timeout: float,
     ) -> None:
         super().__init__()
         self.headline = headline
+        self.words = words
+        """ST1's toast's words for the moment: what the ask says should it give way to the toast
+        (:meth:`_refit_star_card`)."""
+        self.card_width = CARD_WIDTH
+        """The width it was given, as a fresh card's (:func:`star_card_width`)."""
+        self.main_pane: Widget | None = None
+        """The main pane it sits over (:func:`star_card_main_pane`), found once at the show."""
         self.pressed = pressed
         """Star: ST1's engine stars rlx (or opens its page), off the UI thread."""
         self.closed = closed
@@ -403,6 +421,9 @@ class StarCard(Vertical):
         self._came_from: Widget | None = None
         """The control the focus came into the card from: where it goes back to."""
         self._timer: Timer | None = None
+        self._deadline = 0.0
+        """When its time runs out (``time.monotonic``): what a toast taking its place keeps."""
+        self._refit_due = False
         self._gone = False
 
     def compose(self) -> ComposeResult:
@@ -417,8 +438,58 @@ class StarCard(Vertical):
     def on_mount(self) -> None:
         self._paint_card()
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_card())
+        self.screen.screen_layout_refresh_signal.subscribe(self, self._card_layout_changed)
         self.watch(self.screen, "focused", self._card_focus_moved, init=False)
-        self._timer = self.set_timer(self.timeout, self._card_time_up)
+        self._restart_card_timer(self.timeout)
+
+    # --- the room ---------------------------------------------------------------------
+
+    def _card_layout_changed(self, _screen: object) -> None:
+        """The screen laid out again: a terminal resized, or the main pane moved (a sidebar
+        drag). Its place is invisible, and Textual sends a hidden widget no ``Resize``, so the
+        card looks here, once the layout is over (:meth:`_refit_star_card`)."""
+        if self._gone or self._refit_due:
+            return
+        self._refit_due = True
+        self.call_later(self._refit_star_card)
+
+    def _refit_star_card(self) -> None:
+        """The width and the place a fresh card would have on the screen as it is now: narrower
+        or wider; and where a fresh card would not fit, ST1's toast in its place
+        (:meth:`_card_gives_way_to_the_toast`)."""
+        self._refit_due = False
+        if self._gone or not self.is_attached:
+            return
+        screen = self.screen
+        if not star_card_fits(screen, self.headline, self.main_pane):
+            self._card_gives_way_to_the_toast()
+            return
+        width = star_card_width(screen, self.main_pane)
+        if width != self.card_width:
+            self.card_width = width
+            self.styles.width = width
+
+    def _card_gives_way_to_the_toast(self) -> None:
+        """No room for the card any more: it goes, and what it held carries over to a toast.
+        Unanswered: ST1's ask toast, its words and button, its answers the card's, for the
+        time the card had left. Its outcome shown: that outcome, for its time left. Star
+        pressed and the outcome not yet come: ST1's engine says it as a toast once it comes
+        (the card has gone). Nothing is rested or recorded here: the ask's rest is as it was."""
+        app = self.app
+        left = max(self._deadline - time.monotonic(), 1.0)
+        answer, outcome = self.answer, self.outcome
+        self.close_card()
+        if answer is None:
+            toasts.show_ask(
+                app,
+                self.words,
+                button=star.BUTTON,
+                pressed=self.pressed,
+                closed=self.closed,
+                timeout=left,
+            )
+        elif outcome is not None:
+            app.notify(outcome, severity="information", timeout=left, markup=False)
 
     # --- the look ---------------------------------------------------------------------
 
@@ -561,6 +632,7 @@ class StarCard(Vertical):
     def _restart_card_timer(self, seconds: float) -> None:
         if self._timer is not None:
             self._timer.stop()
+        self._deadline = time.monotonic() + seconds
         self._timer = self.set_timer(seconds, self._card_time_up)
 
     def _card_leaves_the_keyboard(self) -> None:

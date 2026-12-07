@@ -26,6 +26,7 @@ from rich.segment import Segment
 from textual import events
 from textual.app import App, ComposeResult
 from textual.color import Color
+from textual.geometry import Region
 from textual.pilot import Pilot
 from textual.screen import ModalScreen
 from textual.theme import BUILTIN_THEMES
@@ -383,6 +384,184 @@ def test_the_rows_beside_the_card_stay_the_app_s_to_click() -> None:
 
 def card_of(widget: Any) -> StarCard | None:
     return next((n for n in widget.ancestors_with_self if isinstance(n, StarCard)), None)
+
+
+# --- the room changing while it shows (tester-star's F1, #9011) ---------------------------------
+
+
+def fresh_width(app: App[Any]) -> int:
+    """The width a card shown now would have, read as a fresh show reads it."""
+    screen = app.screen
+    return star_card.star_card_width(screen, star_card.star_card_main_pane(screen))
+
+
+async def settled_width(app: App[Any], pilot: Pilot[Any], card: StarCard, width: int) -> bool:
+    """Wait for the card to be laid out at ``width``: bounded, never a window."""
+
+    def done() -> bool:
+        return laid_out(app) and card.region.width == width
+
+    return await until(pilot, done)
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"), [((80, 24), 46), ((90, 30), None), ((74, 30), NARROWEST)]
+)
+def test_in_fleetapp_a_resize_while_it_shows_refits_it_as_a_fresh_show_would(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+    size: tuple[int, int],
+    expected: int | None,
+) -> None:
+    """F1: 140x44 with the card up, then the terminal resized: the card takes the width and the
+    place a fresh show would (80x24: 46 wide, inside the main pane, not over the sidebar), and
+    widened back it is 58 again. Its place is invisible and gets no ``Resize``: the screen's own
+    layout is what it follows."""
+    seed(tmp_path, ("prj_a", "a", "able-ant"))
+    script["prj_a"] = [_row("waiting")]
+
+    async def go(app: FleetApp, pilot: Pilot[None]) -> dict[str, Any]:
+        card, got = show(app)
+        assert card is not None
+        await placed(app, pilot, card)
+        assert card.region.width == CARD_WIDTH
+        await pilot.resize_terminal(*size)
+        want = fresh_width(app)
+        assert await settled_width(app, pilot, card, want), (card.region, want)
+        narrowed = {
+            "card": card.region,
+            "content": app.query_one("#content").region,
+            "screen": app.screen.size,
+            "want": want,
+        }
+        await pilot.resize_terminal(140, 44)
+        assert await settled_width(app, pilot, card, CARD_WIDTH)
+        return {**narrowed, "back": card.region, "got": got, "gone": card.gone}
+
+    seen = _fleet(go, (140, 44))
+    card, content, screen = seen["card"], seen["content"], seen["screen"]
+    assert expected is None or seen["want"] == expected
+    assert card.width == seen["want"] >= NARROWEST
+    assert card.x > content.x, "over the main pane, never the sidebar"
+    assert card.right == screen.width - star_card.RIGHT_GAP
+    assert card.bottom == screen.height - star_card.BOTTOM_GAP
+    back = seen["back"]
+    assert back.width == CARD_WIDTH and back.right == 140 - star_card.RIGHT_GAP, "widened back"
+    assert seen["got"] == [] and seen["gone"] is False, "a resize answers nothing"
+
+
+@pytest.mark.parametrize("answered", ["unanswered", "outcome-shown"])
+def test_in_fleetapp_a_resize_past_its_fit_hands_the_ask_to_st1_s_toast(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+    answered: str,
+) -> None:
+    """F1: 140x44 with the card up, then 73x30, where a fresh show is ST1's toast: the card goes,
+    and what it held carries over. Unanswered, ST1's ask toast (its words, its button, the
+    card's answers); pressed there, the card's Star is called. Its outcome shown, that outcome
+    as a toast. Nothing is answered by the resize itself."""
+    seed(tmp_path, ("prj_a", "a", "able-ant"))
+    script["prj_a"] = [_row("waiting")]
+
+    async def go(app: FleetApp, pilot: Pilot[None]) -> tuple[list[str], list[str], list[str]]:
+        card, got = show(app)
+        assert card is not None
+        await placed(app, pilot, card)
+        if answered == "outcome-shown":
+            card.press_card_star()
+            card.show_card_outcome(star.STARRED_SAID, 30.0)
+        pressed_before = list(got)
+        await pilot.resize_terminal(73, 30)
+        assert not star_card.star_card_fits(
+            app.screen, card.headline, star_card.star_card_main_pane(app.screen)
+        )
+        assert await until(pilot, lambda: card.gone and bool(app._notifications))
+        before = got[len(pressed_before) :]
+        toasts_now = [n.message for n in app._notifications]
+        for toast in app.screen.query(AskToast):
+            toast.press_button()
+        await pilot.pause(0.05)
+        return before, toasts_now, got
+
+    before, shown, got = _fleet(go, (140, 44))
+    assert before == [], "the resize answers nothing"
+    assert not [w for w in shown if "Star on GitHub" in w]
+    if answered == "unanswered":
+        assert shown == [star.WORDS["win"]], "ST1's toast, its words"
+        assert got == ["pressed"], "its button is the card's Star"
+    else:
+        assert shown == [star.STARRED_SAID], "the outcome carried over"
+        assert got == ["pressed"], "pressed once, before the resize"
+
+
+def test_in_fleetapp_a_sidebar_drag_while_it_shows_refits_it(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+) -> None:
+    """reviewer-star's minor: the sidebar dragged wider while the card shows: the main pane
+    narrows and moves right, and the card follows it as a fresh show would; dragged back, the
+    card is 58 again."""
+    from tests.pane_harness import move, press, release
+
+    seed(tmp_path, ("prj_a", "a", "able-ant"))
+    script["prj_a"] = [_row("waiting")]
+
+    async def go(app: FleetApp, pilot: Pilot[None]) -> tuple[Region, Region, int, Region]:
+        card, _ = show(app)
+        assert card is not None
+        await placed(app, pilot, card)
+        divider = app.query_one("#divider")
+        start = divider.region.x
+
+        async def drag_to(x: int) -> None:
+            await press(pilot, divider, (0, 5))
+            await move(pilot, app.screen, (x, divider.region.y + 5), button=1)
+            await release(pilot, app.screen, (x, divider.region.y + 5))
+
+        await drag_to(88)
+        assert await until(pilot, lambda: laid_out(app) and divider.region.x > start + 20)
+        want = fresh_width(app)
+        assert want < CARD_WIDTH, "the drag left the card less room"
+        assert await settled_width(app, pilot, card, want), (card.region, want)
+        dragged = card.region
+        content = app.query_one("#content").region
+        await drag_to(start)
+        assert await settled_width(app, pilot, card, CARD_WIDTH)
+        return dragged, content, want, card.region
+
+    dragged, content, want, back = _fleet(go, (140, 44))
+    assert NARROWEST <= want < CARD_WIDTH
+    assert dragged.width == want and dragged.x > content.x
+    assert dragged.right == 140 - star_card.RIGHT_GAP
+    assert back.width == CARD_WIDTH
+
+
+def test_after_a_resize_the_rows_beside_the_card_still_reach_the_app(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+) -> None:
+    """tester-star's mutant MA (the card's place made visible) gave the card its Resize but took
+    the clicks beside it. After 140x44 -> 80x24 the card narrowed, and the cells beside it on
+    its rows, the main pane's and the sidebar's, are still theirs."""
+    seed(tmp_path, ("prj_a", "a", "able-ant"))
+    script["prj_a"] = [_row("waiting")]
+
+    async def go(app: FleetApp, pilot: Pilot[None]) -> tuple[list[Any], Any]:
+        card, _ = show(app)
+        assert card is not None
+        await placed(app, pilot, card)
+        await pilot.resize_terminal(80, 24)
+        assert await settled_width(app, pilot, card, fresh_width(app))
+        content = app.query_one("#content")
+        y = card.region.y + 1
+        beside = [app.screen.get_widget_at(x, y)[0] for x in (2, content.region.x)]
+        on = app.screen.get_widget_at(card.region.x + 4, y)[0]
+        return beside, on
+
+    beside, on = _fleet(go, (140, 44))
+    for widget in beside:
+        assert not isinstance(widget, StarCorner) and card_of(widget) is None, widget
+    assert card_of(on) is not None
 
 
 # --- the keyboard -------------------------------------------------------------------------------
