@@ -56,12 +56,15 @@ _log = logging.getLogger(__name__)
 
 
 def role_icon(role: str) -> str:
-    """The role's icon as asq's left pane draws it (``cli.ui.sidebar.ROLE_ICON``), so a board
-    line and the agent's row in the sidebar show one icon for one role (B1 #13). Imported on
-    first use: the sidebar's module imports ``cli.ui.theme``, which imports this one."""
-    from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON
+    """The role's icon as asq's left pane draws it (``cli.ui.icons.role_icon``: one cell, the
+    app's own mark, IC1), so a board line and the agent's row in the sidebar show one icon for
+    one role (B1 #13), in the person's set (``[ui] icons``), which the shell, or
+    :func:`run_watch` for ``board -w``, applied as it started: read here, it was read at the
+    import of any module that draws a mark at its top level. Imported on first use: nothing
+    under ``cli.ui`` loads at ``cli.app``'s import."""
+    from aisquare.cli.ui import icons
 
-    return ROLE_ICON.get(role, CUSTOM_ROLE_ICON)
+    return icons.role_icon(role)
 
 
 _ROLE_STYLE = {
@@ -256,7 +259,7 @@ def feed_line(
     quiet: bool = False,
     role_styles: Mapping[str, str] | None = None,
 ) -> Text:
-    """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
+    """One bot-style feed line: ``□ coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
     ``follows``, a line that continues its author's run, with the author left blank
     (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it
@@ -666,11 +669,15 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             super().__init__()
             register_themes(self)  # rlx: the fleet UI's default, and a pick it may have saved
             self._fleet_said_unread = False
-            self.silenced = settings_service.ui_settings().silenced
+            ui = settings_service.ui_settings()
+            self.silenced = ui.silenced
             """Silence mode (OA2): ``[ui] bell`` off, as asq's bottom-bar toggle or App
             settings ▸ Display saved it. No bell, and no needs-you mark (``theme.silenced``).
             Read at start, and again with each fleet read: a toggle in asq reaches this board
             within a tick."""
+            from aisquare.cli.ui import icons
+
+            icons.draw_style(ui.icons)  # the person's set of marks (IC1), as asq draws them
 
         def bell(self) -> None:
             """The terminal bell, unless silence mode is on (OA2): every bell this app sounds,
@@ -928,7 +935,11 @@ def _run_fallback(interval: float, project: ProjectInfo | None = None) -> None:
 
 def run_watch(interval: float, project: ProjectInfo | None = None) -> None:
     """The board watch entry point: interactive TUI, or Rich fallback; ``project``'s board,
-    or the one for the working directory."""
+    or the one for the working directory. Either draws the person's set of marks (``[ui]
+    icons``, IC1), applied here as it starts."""
+    from aisquare.cli.ui import icons
+
+    icons.use_configured()
     try:
         import textual  # noqa: F401
     except ImportError:

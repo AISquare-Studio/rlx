@@ -1960,7 +1960,7 @@ def top(
     process tree, uptime, and its session's tokens and cost so far — with a totals row.
 
     One `ps` and one tmux listing for every agent at once; reads only, stops nothing. In rlx:
-    ⚙ Settings ▸ Agent resources, which refreshes every few seconds while it is open.
+    Settings ▸ Agent resources, which refreshes every few seconds while it is open.
     """
     from aisquare.cli import fleet_top_render as render  # lazy: only `top` draws the table
     from aisquare.services import fleet_top

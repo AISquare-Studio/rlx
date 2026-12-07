@@ -33,7 +33,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import launch as launch_cli
 from aisquare.cli.app import app
-from aisquare.cli.ui.sidebar import ROLE_ICON
+from aisquare.cli.ui.icons import ROLE_ICON
 from aisquare.core import agents as agent_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import adapter_for_binary, get_adapter

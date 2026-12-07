@@ -102,6 +102,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import (
     Button,
@@ -115,14 +116,17 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
+from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.attach import NewBindScreen
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.sidebar import short_path
+from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
@@ -140,6 +144,8 @@ from aisquare.core.agent_adapters.types import (
 )
 from aisquare.core.config import (
     CLAUDE_PERMISSION_MODES,
+    DEFAULT_ICON_STYLE,
+    ICON_STYLES,
     AccountsSettings,
     AppConfig,
     FleetRoleSettings,
@@ -365,7 +371,8 @@ DISPLAY_LABELS = {
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
-mode's too (OA2): off, the bottom bar's toggle shows 🔇, and a click there turns this switch."""
+mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
+switch."""
 
 
 def display_label(wid: str) -> str:
@@ -377,6 +384,66 @@ def display_label(wid: str) -> str:
         return words
     glyphs = " ".join(adapter.mark.glyph for adapter in adapters() if adapter.mark is not None)
     return f"Agent marks ({glyphs}) in a mixed fleet" if glyphs else words
+
+
+ICONS_CHOICE = "ui-icons"
+"""*Display*'s *Icons* (``[ui] icons``, IC1): the look of the app's own marks, applied at once."""
+ICONS_LABEL = "Icons"
+ICONS_TIP = (
+    "The look of rlx's own marks: each role's, a group's and a project's, and Settings'. "
+    "It applies at once, as a theme does."
+)
+ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
+"""The roles whose marks each *Icons* choice shows, so its look is seen before it is chosen."""
+
+
+def icon_style_prompt(style: str, theme: Theme | None = None) -> Text:
+    """*Icons*' choice for ``style``: its name (the default's says so) and a few of its own marks,
+    each in its role's ink under ``theme``, as the sidebar draws them; with no ``theme``, in the
+    text's own colour (the highlight bar's, :class:`IconStyleSelect`)."""
+    chosen = icons.SETS[icons.STYLES[style]]
+    name = icons.STYLE_NAMES[style]
+    text = Text(f"{name} (default)" if style == DEFAULT_ICON_STYLE else name)
+    text.append(" ")
+    for role in ICON_SAMPLE:
+        ink = rich_ink(role_ink(theme, role)) if theme is not None else ""
+        text.append(" ")
+        text.append(chosen.roles[role], style=ink)
+    return text
+
+
+class IconStyleSelect(Select[str]):
+    """*Icons*' select: each choice its name and a few of its own marks (:func:`icon_style_prompt`),
+    the marks in their role inks, as the sidebar draws them; on the open list's highlight bar
+    in the bar's own text colour, as every mark on a bar is (the role inks read 1.0 to 3.9:1 on
+    it: tester of IC1, #9022/#9023; the group picker's rule, review of IC1). Painted again as
+    the highlight moves and on a theme change; the closed select's value in the theme's inks."""
+
+    def __init__(self, value: str, *, id: str | None = None) -> None:
+        super().__init__(
+            [(icon_style_prompt(style), style) for style in ICON_STYLES],
+            value=value,
+            allow_blank=False,
+            id=id,
+        )
+
+    def on_mount(self) -> None:
+        self.watch(self.query_one(SelectOverlay), "highlighted", self._paint_choices)
+        self.watch(self, "value", self._paint_choices)
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_choices())
+
+    def _paint_choices(self, _changed: object = None) -> None:
+        overlay = self.query_one(SelectOverlay)
+        if overlay.option_count != len(ICON_STYLES):  # before Select lists its options
+            return
+        theme = self.app.current_theme
+        for index, style in enumerate(ICON_STYLES):
+            on_bar = index == overlay.highlighted
+            overlay.replace_option_prompt_at_index(
+                index, icon_style_prompt(style, None if on_bar else theme)
+            )
+        if isinstance(self.value, str):
+            self.query_one(SelectCurrent).update(icon_style_prompt(self.value, theme))
 
 
 ASK_AGAIN_BUTTON = "ui-ask-again"
@@ -798,6 +865,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView .row { height: auto; margin-bottom: 1; }
     AppSettingsView .row Label { width: 1fr; max-width: 24; padding-top: 1; }
     AppSettingsView .row Select { width: 26; }
+    AppSettingsView #ui-icons { width: 1fr; min-width: 26; max-width: 36; }
+    AppSettingsView #ui-icons #label { text-wrap: nowrap; text-overflow: ellipsis; }
     AppSettingsView .row Input { width: 26; }
     AppSettingsView .row Switch { margin-left: 1; }
     AppSettingsView .role { height: auto; margin-bottom: 1; }
@@ -1432,6 +1501,11 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _compose_display(self) -> ComposeResult:
         yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
+        with Horizontal(classes="row", id="ui-icons-row"):
+            label = Label(ICONS_LABEL)
+            label.tooltip = ICONS_TIP
+            yield label
+            yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
         for wid, key in DISPLAY_CHOICES.items():
             yield Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
@@ -1515,7 +1589,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     def _form_changed(self, event: Select.Changed) -> None:
         """A pick is kept at once (M5); it changes what a spawn passes, and an agent pick
         changes whose accounts fit."""
-        if not self.is_mounted:
+        if not self.is_mounted or event.select.id == ICONS_CHOICE:  # Display's: saved alone
             return
         self._keep_control(event.select)
         self._paint_launch_lines()
@@ -1732,6 +1806,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             box = self.query_one(f"#{wid}", Checkbox)
             if box.value != getattr(ui, key):
                 box.value = getattr(ui, key)
+        icons_select = self.query_one(f"#{ICONS_CHOICE}", Select)
+        if icons_select.value != ui.icons:
+            icons_select.value = ui.icons
         self.query_one(f"#{NOT_ASKING_LINE}", Static).update(Text(said_not_asking(ui.dont_ask)))
         self.query_one(f"#{ASK_AGAIN_BUTTON}", Button).disabled = not ui.dont_ask
 
@@ -1750,6 +1827,37 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         box, back = event.checkbox, not event.value
 
         self.kept(said, lambda: self._tick(box, key, back))
+
+    @on(Select.Changed, f"#{ICONS_CHOICE}")
+    def _icons_chosen(self, event: Select.Changed) -> None:
+        """*Icons*, saved alone at once and drawn at once (``UiSettingsChanged``: the shell
+        repaints as for a theme change); one set to what the file already holds (a re-read's)
+        writes nothing. An unreadable file is not written over: the choice goes back, and a
+        toast says why."""
+        event.stop()
+        style = event.value
+        if not isinstance(style, str) or style == self.ui.icons:
+            return
+        before = self.ui.icons
+        if self._choose_icons(style):
+            self.kept(f"Icons: {icons.STYLE_NAMES[style]}", lambda: self._choose_icons(before))
+
+    def _choose_icons(self, style: str) -> bool:
+        """Save *Icons* as ``style``, shown on its select, and apply it; said and put back when
+        the file would not take it."""
+        select = self.query_one(f"#{ICONS_CHOICE}", Select)
+        try:
+            self.ui = settings_service.set_icon_style(style)
+        except Exception as exc:
+            with select.prevent(Select.Changed):
+                select.value = self.ui.icons
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        if select.value != style:
+            with select.prevent(Select.Changed):
+                select.value = style
+        self.post_message(UiSettingsChanged(self.ui))
+        return True
 
     def _tick(self, box: Checkbox, key: str, on: bool) -> bool:
         """Save a *Display* switch (``key``) as ``on``, shown on ``box``, and apply it; said

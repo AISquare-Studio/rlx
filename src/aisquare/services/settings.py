@@ -12,6 +12,7 @@ from aisquare.core import config as core_config
 from aisquare.core import paths
 from aisquare.core.config import (
     DONT_ASK_STOP,
+    ICON_STYLES,
     AppConfig,
     RoleLaunchProfile,
     UiSettings,
@@ -144,6 +145,19 @@ def set_display_choice(key: str, on: bool) -> UiSettings:
         raise KeyError(key)
     config = load_config()
     setattr(config.ui, key, on)
+    save_config(config)
+    return config.ui
+
+
+def set_icon_style(style: str) -> UiSettings:
+    """Display's *Icons* (``[ui] icons``, IC1), saved alone as it is chosen, as a Display switch
+    is (:func:`set_display_choice`), and ``[ui]`` as the file now holds it. ``ValueError`` for
+    a style that is not one of ``ICON_STYLES``; raises, having written nothing, on an
+    unreadable file."""
+    if style not in ICON_STYLES:
+        raise ValueError(f"no such icon style: {style!r}")
+    config = load_config()
+    config.ui.icons = style
     save_config(config)
     return config.ui
 

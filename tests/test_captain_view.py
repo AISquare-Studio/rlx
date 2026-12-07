@@ -104,7 +104,7 @@ def test_the_captain_slot_leads_the_actions_block_under_a_header_with_no_star(
             "captain-section",
             "spawn-agent",
         ]
-        assert shown(_start(pilot)) == "▶  Start captain"
+        assert shown(_start(pilot)) == "▶ Start captain"
 
     drive(body)
 

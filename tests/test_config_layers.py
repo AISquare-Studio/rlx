@@ -26,6 +26,7 @@ from aisquare.cli.app import app
 from aisquare.core.config import (
     _V1_DEFAULTS,
     CONFIG_VERSION,
+    DEFAULT_ICON_STYLE,
     FLEET_DENY_TOOLS,
     RETIRED_SECTIONS,
     AccountsSettings,
@@ -294,6 +295,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "bell": True,
             "board_autoscroll": True,
             "ask_for_star": True,
+            # The look of the app's own marks (IC1, 0.10.3): the owner's default.
+            "icons": DEFAULT_ICON_STYLE,
         },
         # The fleet's admission (#283), the role tool policy (#280: the reviewer's deny is its
         # own, not its extra_args), the first message's two (P0-W1a, #122), the idle check's

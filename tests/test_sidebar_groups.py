@@ -27,6 +27,7 @@ from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 
 from aisquare.cli import project as project_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.groups import NEW_GROUP, UNGROUP, GroupPicker
 from aisquare.cli.ui.project_menu import (
@@ -254,7 +255,7 @@ def test_dot_a_right_click_and_a_click_on_the_dots_open_the_group_menu_and_fold_
         return seen
 
     seen = drive(go)
-    assert seen["dot"] == "📁 tools"
+    assert seen["dot"] == icons.with_icon(icons.GROUP_ICON, "tools")
     card_border: Any = seen["card border"]
     assert card_border.top[0] == "round", card_border  # styled: the box's own border
     assert seen["border"] == card_border, "one border: the card menu's, unchanged"
