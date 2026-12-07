@@ -70,7 +70,8 @@ GOLD = "#FFC53D"
 """The one gold: the Star button's fill, and the bare star's colour where it reads."""
 
 STAR_CONTRAST = 3.0
-"""The least the bare ``★`` reads at on the card's ground, on every theme: a mark, not text."""
+"""The least the bare ``★`` reads at on the card's ground, on every theme: a mark, not text.
+The eyebrow's ``//`` too."""
 
 CARD_WIDTH = 58
 """The card's width, borders in, where the main pane has the room."""
@@ -133,7 +134,7 @@ class CardInks:
     line: str
     """The hairline border: the theme's line ink on the surface."""
     eyebrow: str
-    """``//``: the theme's primary, as text reads."""
+    """``//``: the theme's primary, a mark like the star (:data:`STAR_CONTRAST`)."""
     text: str
     """The eyebrow's words and the headline: the theme's text colour."""
     muted: str
@@ -176,7 +177,7 @@ def card_inks(theme: Theme) -> CardInks:
     return CardInks(
         ground=ground.hex,
         line=guide_colours(theme)[f"{GUIDE_PREFIX}surface"],
-        eyebrow=_reads(Color.parse(colours["primary"]), ground, TEXT_CONTRAST).hex,
+        eyebrow=_reads(Color.parse(colours["primary"]), ground, STAR_CONTRAST).hex,
         text=_reads(foreground, ground, TEXT_CONTRAST).hex,
         muted=_reads(ground.blend(foreground, 0.6), ground, TEXT_CONTRAST).hex,
         star=_reads(gold, ground, STAR_CONTRAST).hex,
@@ -390,21 +391,27 @@ class StarCard(Vertical):
         """The focus came into the card by Tab, from a control still there: Enter and Space
         press its buttons. Focus that lands any other way is handed on (:meth:`_focus_moved`)."""
         self.inks: CardInks | None = None
+        self._eyebrow = Static(id="star-card-eyebrow")
+        self._mark = Static(id="star-card-mark")
+        self._headline = Static(id="star-card-headline")
+        self._ask = Static(id="star-card-ask")
+        self.star_button = CardButton(STAR_LABEL, id="star-card-star", classes="-star")
+        self.not_now_button = CardButton(NOT_NOW_LABEL, id="star-card-not-now", classes="-not-now")
+        self._buttons = Horizontal(self.star_button, self.not_now_button, id="star-card-buttons")
+        """Its parts, kept here: painted before they are mounted, or after they have gone."""
         self._came_from: Widget | None = None
         """The control the focus came into the card from: where it goes back to."""
         self._timer: Timer | None = None
         self._gone = False
 
     def compose(self) -> ComposeResult:
-        yield Static(id="star-card-eyebrow")
+        yield self._eyebrow
         with Horizontal(id="star-card-say"):
-            yield Static(id="star-card-mark")
+            yield self._mark
             with Vertical(id="star-card-words"):
-                yield Static(id="star-card-headline")
-                yield Static(id="star-card-ask")
-        with Horizontal(id="star-card-buttons"):
-            yield CardButton(STAR_LABEL, id="star-card-star", classes="-star")
-            yield CardButton(NOT_NOW_LABEL, id="star-card-not-now", classes="-not-now")
+                yield self._headline
+                yield self._ask
+        yield self._buttons
 
     def on_mount(self) -> None:
         self._paint()
@@ -420,12 +427,10 @@ class StarCard(Vertical):
         inks = self.inks = card_inks(self.app.current_theme)
         self.styles.background = inks.ground
         self.styles.border = ("solid", inks.line)
-        self.query_one("#star-card-eyebrow", Static).update(
-            Content.assemble(("//", inks.eyebrow), (f" {EYEBROW}", inks.text))
-        )
-        self.query_one("#star-card-mark", Static).update(Content.styled("★", f"bold {inks.star}"))
+        self._eyebrow.update(Content.assemble(("//", inks.eyebrow), (f" {EYEBROW}", inks.text)))
+        self._mark.update(Content.styled("★", f"bold {inks.star}"))
         self._paint_words()
-        for button in self.query(CardButton):
+        for button in (self.star_button, self.not_now_button):
             self.paint_button(button)
 
     def _paint_words(self) -> None:
@@ -433,12 +438,9 @@ class StarCard(Vertical):
         if inks is None:
             return
         headline = self.headline if self.outcome is None else self.outcome
-        self.query_one("#star-card-headline", Static).update(
-            Content.styled(headline, f"bold {inks.text}")
-        )
-        ask = self.query_one("#star-card-ask", Static)
-        ask.update(Content.styled(WORDS, inks.muted))
-        ask.display = self.outcome is None
+        self._headline.update(Content.styled(headline, f"bold {inks.text}"))
+        self._ask.update(Content.styled(WORDS, inks.muted))
+        self._ask.display = self.outcome is None
 
     def paint_button(self, button: CardButton) -> None:
         """A button's colours: the Star button filled gold (lighter under the pointer), Not now
@@ -446,7 +448,7 @@ class StarCard(Vertical):
         inks = self.inks
         if inks is None:
             return
-        if button.id == "star-card-star":
+        if button is self.star_button:
             button.styles.background = inks.fill_hover if button.hover else inks.fill
             button.styles.color = inks.on_fill
         else:
@@ -502,7 +504,7 @@ class StarCard(Vertical):
 
     def on_card_button_pressed(self, event: CardButton.Pressed) -> None:
         event.stop()
-        if event.button.id == "star-card-star":
+        if event.button is self.star_button:
             self.press_star()
         else:
             self.not_now()
@@ -519,7 +521,7 @@ class StarCard(Vertical):
             return
         self.answer = "star"
         self._leave_the_keyboard()
-        self.query_one("#star-card-buttons").display = False
+        self._buttons.display = False
         self._restart_timer(OUTCOME_WAIT_AT_MOST)
         self.pressed()
 
