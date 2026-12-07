@@ -932,7 +932,7 @@ def test_clicking_star_does_what_its_case_says(
         asker.consider(star.DAYS)
         card = await shown_card(app, pilot)
         assert await pilot.click("#star-card-star")
-        await until(pilot, lambda: card.outcome is not None)
+        assert await until(pilot, lambda: card.outcome is not None)
         return card.outcome, said(app)
 
     outcome, toasts_said = drive(go)
@@ -954,7 +954,7 @@ def test_the_close_snoozes_eight_days_and_the_next_good_moment_after_them_asks(
         asker.consider(star.DAYS)
         await shown_card(app, pilot)
         assert await pilot.click("#star-card-not-now")
-        await until(pilot, lambda: not asks(app))
+        assert await until(pilot, lambda: not asks(app))
         await settle_workers(app, group=star_ask.STAR_WORKER)  # the snooze, off the UI thread
 
     drive(go)
@@ -1013,7 +1013,7 @@ def test_the_ask_is_never_a_need(seams: Seams) -> None:
         card = await shown_card(app, pilot)
         severities: list[str] = [t._notification.severity for t in app.screen.query(Toast)]
         assert await pilot.click("#star-card-star")
-        await until(pilot, lambda: card.outcome == star.STARRED_SAID)
+        assert await until(pilot, lambda: card.outcome == star.STARRED_SAID)
         return [*severities, *(n.severity for n in app._notifications)]
 
     assert set(drive(go)) <= {"information"}

@@ -44,7 +44,7 @@ from aisquare.cli.ui.star_card import (
     star_card_inks,
 )
 from aisquare.cli.ui.theme import RLX_THEME, TEXT_CONTRAST, contrast_ratio, register_themes
-from aisquare.cli.ui.toasts import AskToast
+from aisquare.cli.ui.toasts import AskToast, CalmToast
 from aisquare.services import star
 from tests.test_star_ask_ui import (
     Host,
@@ -459,11 +459,18 @@ def test_in_fleetapp_a_resize_past_its_fit_hands_the_ask_to_st1_s_toast(
     """F1: 140x44 with the card up, then 73x30, where a fresh show is ST1's toast: the card goes,
     and what it held carries over. Unanswered, ST1's ask toast (its words, its button, the
     card's answers); pressed there, the card's Star is called. Its outcome shown, that outcome
-    as a toast. Nothing is answered by the resize itself."""
+    as a toast. Nothing is answered by the resize itself.
+
+    The notification is on the app's list at once, its toast mounted a moment later: late on
+    a slow runner (CI run 47915417587, Windows), where a press aimed then found no toast and
+    pressed nothing. So this waits for the toast itself, finds exactly one, and presses that."""
     seed(tmp_path, ("prj_a", "a", "able-ant"))
     script["prj_a"] = [_row("waiting")]
+    toast_kind: type[CalmToast] = AskToast if answered == "unanswered" else CalmToast
 
-    async def go(app: FleetApp, pilot: Pilot[None]) -> tuple[list[str], list[str], list[str]]:
+    async def go(
+        app: FleetApp, pilot: Pilot[None]
+    ) -> tuple[list[str], list[str], list[type[CalmToast]], list[str]]:
         card, got = show(app)
         assert card is not None
         await placed(app, pilot, card)
@@ -478,19 +485,26 @@ def test_in_fleetapp_a_resize_past_its_fit_hands_the_ask_to_st1_s_toast(
         assert await until(pilot, lambda: card.gone and bool(app._notifications))
         before = got[len(pressed_before) :]
         toasts_now = [n.message for n in app._notifications]
-        for toast in app.screen.query(AskToast):
-            toast.press_button()
-        await pilot.pause(0.05)
-        return before, toasts_now, got
+        assert await until(pilot, lambda: bool(app.screen.query(toast_kind))), "no toast mounted"
+        mounted = [type(toast) for toast in app.screen.query(CalmToast)]
+        if answered == "unanswered":
+            asking = list(app.screen.query(AskToast))
+            assert len(asking) == 1, "exactly one ask toast to press"
+            at = len(got)
+            asking[0].press_button()
+            assert await until(pilot, lambda: len(got) > at), "its button called nothing"
+        return before, toasts_now, mounted, got
 
-    before, shown, got = _fleet(go, (140, 44))
+    before, shown, mounted, got = _fleet(go, (140, 44))
     assert before == [], "the resize answers nothing"
     assert not [w for w in shown if "Star on GitHub" in w]
     if answered == "unanswered":
         assert shown == [star.WORDS["win"]], "ST1's toast, its words"
+        assert mounted == [AskToast], "ST1's ask toast, with its button"
         assert got == ["pressed"], "its button is the card's Star"
     else:
         assert shown == [star.STARRED_SAID], "the outcome carried over"
+        assert mounted == [CalmToast], "a plain toast: an outcome asks nothing"
         assert got == ["pressed"], "pressed once, before the resize"
 
 
