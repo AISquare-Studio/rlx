@@ -22,7 +22,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from aisquare.cli.ui.icons import GROUP_ICON
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.theme import icon_ink
 from aisquare.models import ProjectGroup
 
@@ -194,8 +194,8 @@ class GroupPicker(ModalScreen[str | None]):
         bar in the bar's own text colour, as every mark on it (``icon_ink``): the muted ink read
         at 1.0 to 1.5:1 on the bar (review of IC1)."""
         text = Text()
-        if GROUP_ICON:
-            text.append(GROUP_ICON, style=icon_ink(self.app.current_theme, selected=on_bar))
+        if icons.GROUP_ICON:
+            text.append(icons.GROUP_ICON, style=icon_ink(self.app.current_theme, selected=on_bar))
             text.append(" ")
         text.append(name)
         return text

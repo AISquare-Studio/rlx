@@ -40,8 +40,8 @@ from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
-from aisquare.cli.ui.icons import SETTINGS_NAME
 from aisquare.cli.ui.sidebar import (
     AccountsSelected,
     AppSettingsSelected,
@@ -128,7 +128,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(SETTINGS_NAME), id="settings-title")
+        yield Static(Text(icons.SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
         for stem, label, about in LINKS:
             # Remote's only while it is on (#46): off, there is nothing of it to open.
@@ -156,6 +156,11 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     def on_mount(self) -> None:
         self._paint_fleet()
+        # The title's mark is the set drawn now (IC1): a switch publishes the theme's signal.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_title())
+
+    def _paint_title(self) -> None:
+        self.query_one("#settings-title", Static).update(Text(icons.SETTINGS_NAME))
 
     def show_findings(self, failing: int, warning: int) -> None:
         """What the newest doctor run found, under the Doctor link; nothing when all clear."""

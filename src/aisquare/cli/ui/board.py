@@ -50,7 +50,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, overload
 
 from rich.cells import cell_len
 from rich.terminal_theme import TerminalTheme
@@ -77,11 +77,11 @@ from textual.widgets.option_list import Option, OptionDoesNotExist
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import board_names, watch
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.icons import EXITED_ICON, NOT_MOVED_ICON, SETTINGS_NAME, SOUND_OFF_ICON
 from aisquare.cli.ui.theme import (
     CHIP_INK_PREFIX,
     CHIP_VARIABLE,
@@ -289,16 +289,45 @@ EMPTY_TASKS_ALONE = (
 """:data:`EMPTY_TASKS` in ``board -w``, which has no Manager tab of its own (B1 #8)."""
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
-NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
-    (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
-    (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
-    (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
-    (needs_model.FAILED, "❗", "turn failed", "turns failed"),
-    (needs_model.LOST, "✗", "lost", "lost"),
-    (needs_model.CRASHED, EXITED_ICON, "crashed", "crashed"),
-    (needs_model.HANDOVER, NOT_MOVED_ICON, "could not be moved", "could not be moved"),
-    (needs_model.NOT_RESTARTED, EXITED_ICON, "didn't restart", "didn't restart"),
-)
+
+
+class NeedKinds(Sequence[tuple[str, str, str, str]]):
+    """:data:`NEEDS_YOU`'s rows, each glyph that is one of the app's own marks read from
+    ``icons`` (the person's set) as the row is read: never a copy taken at import (IC1)."""
+
+    _KINDS: ClassVar[tuple[tuple[str, str, str, str], ...]] = (
+        (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
+        (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
+        (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
+        (needs_model.FAILED, "❗", "turn failed", "turns failed"),
+        (needs_model.LOST, "✗", "lost", "lost"),
+        (needs_model.CRASHED, "EXITED_ICON", "crashed", "crashed"),
+        (needs_model.HANDOVER, "NOT_MOVED_ICON", "could not be moved", "could not be moved"),
+        (needs_model.NOT_RESTARTED, "EXITED_ICON", "didn't restart", "didn't restart"),
+    )
+
+    def _drawn(self) -> tuple[tuple[str, str, str, str], ...]:
+        return tuple(
+            (kind, getattr(icons, glyph) if glyph.endswith("_ICON") else glyph, one, many)
+            for kind, glyph, one, many in self._KINDS
+        )
+
+    @overload
+    def __getitem__(self, index: int) -> tuple[str, str, str, str]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[tuple[str, str, str, str]]: ...
+
+    def __getitem__(
+        self, index: int | slice
+    ) -> tuple[str, str, str, str] | Sequence[tuple[str, str, str, str]]:
+        return self._drawn()[index]
+
+    def __len__(self) -> int:
+        return len(self._KINDS)
+
+
+NEEDS_YOU: Sequence[tuple[str, str, str, str]] = NeedKinds()
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
 many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as its own
@@ -334,24 +363,32 @@ NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
 """:data:`NOTHING_NEEDS_YOU` in ``board -w`` (B1 #8)."""
-SILENCED_LANE = f"silence hides agents waiting — {SOUND_OFF_ICON} shows them"
-"""What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
-which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
-whether or not one waits, so the line itself is no mark. ♪ is the toggle, as the sidebar's
-bottom bar shows it in silence: struck through, here too (:func:`silenced_lane`). Whole in asq
-at 80 columns, where the lane has 47 cells
-(tester #7687 found the longer line cut there)."""
-SILENCED_LANE_ALONE = f"silence hides agents waiting — turn it off in rlx, beside {SETTINGS_NAME}"
-""":data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
+
+
+def silenced_lane_words() -> str:
+    """What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs
+    you", which it cannot tell, since an agent waiting in its pane is the one need silence
+    hides. Said whether or not one waits, so the line itself is no mark. ♪ is the toggle, as the
+    sidebar's bottom bar shows it in silence: struck through, here too (:func:`silenced_lane`).
+    Whole in asq at 80 columns, where the lane has 47 cells (tester #7687 found the longer line
+    cut there). Its mark is the set's drawn now (IC1)."""
+    return f"silence hides agents waiting — {icons.SOUND_OFF_ICON} shows them"
+
+
+def silenced_lane_alone() -> str:
+    """:func:`silenced_lane_words` in ``board -w``, which has no toggle of its own: where to
+    turn silence off, *Settings* named as the sidebar draws it now (IC1)."""
+    return f"silence hides agents waiting — turn it off in rlx, beside {icons.SETTINGS_NAME}"
 
 
 def silenced_lane() -> Text:
-    """:data:`SILENCED_LANE` as asq's lane draws it: muted, the toggle's mark struck through as
-    the toggle draws it in silence (``sidebar.SilenceToggle``'s ``-on``), so the words name the
-    mark the person sees."""
-    line = Text(SILENCED_LANE, style="dim")
-    at = SILENCED_LANE.index(SOUND_OFF_ICON)
-    line.stylize("strike", at, at + len(SOUND_OFF_ICON))
+    """:func:`silenced_lane_words` as asq's lane draws it: muted, the toggle's mark struck
+    through as the toggle draws it in silence (``sidebar.SilenceToggle``'s ``-on``), so the
+    words name the mark the person sees."""
+    words = silenced_lane_words()
+    line = Text(words, style="dim")
+    at = words.index(icons.SOUND_OFF_ICON)
+    line.stylize("strike", at, at + len(icons.SOUND_OFF_ICON))
     return line
 
 
@@ -1070,6 +1107,8 @@ class BoardPanel(Vertical):
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
         self._feed_order: list[str] = []
+        self._icons_drawn = icons.drawn()
+        """The set of marks (IC1) the Stream's lines were built in: a switch builds them again."""
         self._follows: set[str] = set()
         """The Stream lines drawn without their author: each continues the run of the line shown
         above it (``watch.same_author_run``, feedback 2 B2)."""
@@ -1248,11 +1287,27 @@ class BoardPanel(Vertical):
         self._show_lane()
         if self._select_mode:
             self._paint_select_text()
+        else:
+            self._restream_if_switched()
         task = self._tasks_by_id.get(self._reading or "")
         if task is not None:
             self._render_reader(task, self._reader_history)
         if self._detail_event is not None:
             self.query_one("#detail", Static).update(self._event_detail(self._detail_event))
+
+    def _restream_if_switched(self) -> None:
+        """Every Stream line again in the set of marks drawn now (IC1), if it is not the one they
+        were built in: its author's icon. A theme alone needs none of this: a line's inks are
+        the theme's variables. Select mode's frozen copy is painted afresh as it is."""
+        if self._icons_drawn == icons.drawn():
+            return
+        self._icons_drawn = icons.drawn()
+        feed = self.query_one("#feed", OptionList)
+        for event_id in self._feed_order:
+            with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
+                feed.replace_option_prompt(
+                    event_id, self._stream_prompt(self._events_by_id[event_id])
+                )
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1718,7 +1773,7 @@ class BoardPanel(Vertical):
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
         elif silenced(self):
-            lead = Text(SILENCED_LANE_ALONE, style="dim") if self.standalone else silenced_lane()
+            lead = Text(silenced_lane_alone(), style="dim") if self.standalone else silenced_lane()
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")
@@ -1809,7 +1864,7 @@ class BoardPanel(Vertical):
             self._show_detail(detail)
             return
         elif kind in (needs_model.LOST, needs_model.CRASHED, needs_model.MANAGER_DOWN):
-            glyph = EXITED_ICON if kind == needs_model.CRASHED else "✗"
+            glyph = icons.EXITED_ICON if kind == needs_model.CRASHED else "✗"
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
             detail.append(f"\n{self._failure_cause(kind, label)}", style="dim")
             detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
@@ -2480,6 +2535,7 @@ class BoardPanel(Vertical):
             feed.remove_class("hidden")
             wrap.remove_class("active")
             feed.border_title = self._feed_title()
+            self._restream_if_switched()  # a set of marks chosen while it was frozen (IC1)
             self.refresh_data()  # apply the backlog accumulated while frozen
             if self.autoscroll:
                 feed.scroll_end(animate=False)

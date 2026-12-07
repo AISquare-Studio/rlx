@@ -55,9 +55,9 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
-from aisquare.cli.ui.icons import PAUSED_ICON, role_icon
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
     STATE_CHIP,
@@ -246,7 +246,7 @@ def _info_line(
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append(role_icon(agent.role), style=role_style or "")
+    text.append(icons.role_icon(agent.role), style=role_style or "")
     text.append(" ")
     text.append_text(label)
     text.append(SEPARATOR)
@@ -629,7 +629,7 @@ class InfoLine(Static):
         mark_style = needs_you_style(self.app)
         role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, role_style, quiet)
+        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
@@ -848,7 +848,7 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"{PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        node.notify(f"{icons.PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)

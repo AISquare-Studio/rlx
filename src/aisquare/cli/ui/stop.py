@@ -48,7 +48,7 @@ from textual.dom import DOMNode
 from textual.widgets import Button, Checkbox
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui.confirm_action import ASK_AGAIN_WHERE, STOP, ConfirmActionScreen
+from aisquare.cli.ui.confirm_action import STOP, ConfirmActionScreen, ask_again_where
 from aisquare.cli.ui.sidebar import ALIVE_STATES
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -56,7 +56,7 @@ from aisquare.services import fleet as fleet_service
 STOP_WORKER = "agent-stop"
 DONT_ASK = "stop-dont-ask"
 """The dialog's *Don't ask again* tick: ``stop`` in ``[ui] dont_ask``."""
-__all__ = ["ASK_AGAIN_WHERE", "DONT_ASK", "StopAgentScreen"]
+__all__ = ["DONT_ASK", "StopAgentScreen", "ask_again_where"]
 
 
 def grace_seconds() -> float:

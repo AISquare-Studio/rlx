@@ -1238,6 +1238,20 @@ class TraySettings(BaseModel):
         return data
 
 
+ICON_STYLES: tuple[str, ...] = ("outline", "solid", "symbols", "bar")
+"""``[ui] icons``' values: the app's four sets of marks (IC1, ``cli.ui.icons.STYLES``), in App
+settings ▸ Display's order."""
+DEFAULT_ICON_STYLE = "outline"
+"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: the
+owner's pick (2026-12-07). The team's poll picks this one word."""
+
+
+def icon_style_of(value: object) -> str:
+    """``[ui] icons`` as one of :data:`ICON_STYLES`: anything else, a typo or a later release's
+    style, is the default, with no error (IC1: a display preference never stops a start)."""
+    return value if isinstance(value, str) and value in ICON_STYLES else DEFAULT_ICON_STYLE
+
+
 class UiSettings(BaseModel):
     """``[ui]`` — how ``asq`` shows things to the person at it: the *User preferences* tab
     of App settings.
@@ -1273,6 +1287,10 @@ class UiSettings(BaseModel):
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
     about it).
 
+    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, the
+    default, Solid, Symbols, a colour bar), chosen under Display and drawn at once, as a theme
+    is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
+
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
@@ -1292,6 +1310,7 @@ class UiSettings(BaseModel):
     bell: bool = True
     board_autoscroll: bool = True
     ask_for_star: bool = True
+    icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
     @property
     def silenced(self) -> bool:

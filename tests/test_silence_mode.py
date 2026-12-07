@@ -633,7 +633,7 @@ def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_n
     if silence:
         assert not any("nothing needs you" in row for row in lane), lane
         assert lane[0].startswith("silence hides agents waiting"), lane
-        assert lane == [board_mod.SILENCED_LANE], lane
+        assert lane == [board_mod.silenced_lane_words()], lane
     else:
         lead, *rows = lane
         assert lead.startswith("needs you") and len(rows) == 1, lane
@@ -749,7 +749,7 @@ def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
         return composited_text(app, lead), struck_text(lead)
 
     drawn, struck = drive(go, size=(80, 24))
-    assert drawn.strip() == board_mod.SILENCED_LANE, drawn
+    assert drawn.strip() == board_mod.silenced_lane_words(), drawn
     assert struck == icons.SOUND_OFF_ICON, (struck, drawn)
 
 
@@ -785,7 +785,7 @@ def test_board_w_lane_in_silence_says_silence_hides_the_waiting_whether_or_not_o
     if silence:
         assert not any("nothing needs you" in row for row in seen["idle"]), seen["idle"]
         assert seen["idle"] == seen["waiting"], "the same line, whether or not one waits"
-        assert seen["idle"] == [board_mod.SILENCED_LANE_ALONE], seen
+        assert seen["idle"] == [board_mod.silenced_lane_alone()], seen
         assert seen["rung"] == [], seen["rung"]
     else:
         assert seen["idle"] == [board_mod.NOTHING_NEEDS_YOU_ALONE], seen["idle"]

@@ -64,7 +64,10 @@ from textual.widgets._footer import FooterKey
 from textual.worker import Worker, WorkerState, WorkType, active_worker, get_current_worker
 from textual.worker_manager import WorkerManager
 
-from aisquare.cli.ui import remote_workers  # Remote's worker names alone: no Remote
+from aisquare.cli.ui import (
+    icons,
+    remote_workers,  # Remote's worker names alone: no Remote
+)
 from aisquare.cli.ui.attach import NewAccountRequested, ReturnTo
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board import BoardPanel, board_help
@@ -84,7 +87,6 @@ from aisquare.cli.ui.groups import (
     TogglePin,
     UndoLayout,
 )
-from aisquare.cli.ui.icons import SETTINGS_NAME, SOUND_OFF_ICON, SOUND_ON_ICON
 from aisquare.cli.ui.project_menu import (
     COLLAPSE,
     DELETE,
@@ -333,12 +335,14 @@ NO_PRESS_TO_TAKE = (
 
 RESTART_AFTER_UPDATE = (
     "Restart the agents that were running before this update so their board commands can read "
-    f"files: Restart all… under {SETTINGS_NAME} does every one, or use each agent's Restart, "
-    "managers first. A restart resumes the agent's session"
+    "files: Restart all… under Settings does every one, or use each agent's Restart, managers "
+    "first. A restart resumes the agent's session"
 )
 """What the first start after an update into 0.10.3 says once, when agents run that the release
 before started (``updates.restart_after_update``): with no tree, a board command they run reads
-no file they name until they are restarted. In words, never a command (R13).
+no file they name until they are restarted. In words, never a command (R13). *Settings* by
+its word alone: the person's set of marks may change while asq runs (IC1), and these
+words are fixed at import.
 
 "Managers first" is for restarting them one by one: each agent's refusal ends with its own
 restart, whatever the order, but a manager names a file in its board commands most (a task's
@@ -953,7 +957,7 @@ class HelpScreen(ModalScreen[None]):
         text = Text()
         text.append("rlx — keys\n\n", style="bold")
         for key, what in (
-            ("click", f"select a project or an agent; {SETTINGS_NAME}; + adds a project"),
+            ("click", f"select a project or an agent; {icons.SETTINGS_NAME}; + adds a project"),
             # One highlight, the click's and the arrows'; passing over +, Spawn agent, Start
             # captain, ⬆ or a group header acts on nothing.
             ("↑ ↓", "move the highlight, opening a project, agent or Settings"),
@@ -1037,23 +1041,23 @@ class HelpScreen(ModalScreen[None]):
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
         text.append_text(board_help(mark_style=mark_style))
-        text.append(f"\nAccounts ({SETTINGS_NAME} ▸ Accounts)\n", style="bold")
+        text.append(f"\nAccounts ({icons.SETTINGS_NAME} ▸ Accounts)\n", style="bold")
         text.append(f"  {'F2 dblclick':<11}", style="bold cyan")
         text.append(" rename an account in place; Enter on its row does too\n")
-        text.append(f"\nBeside {SETTINGS_NAME}\n", style="bold")
+        text.append(f"\nBeside {icons.SETTINGS_NAME}\n", style="bold")
         text.append(f"  {'✗ 1  ⚠ 2':<11}", style="bold cyan")
         text.append(" what the doctor's last run found; its page has the report\n")
         # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there. One
         # glyph for both where the set says so; on, it is struck through (``SilenceToggle``).
-        same = SOUND_OFF_ICON == SOUND_ON_ICON
-        icons = SOUND_ON_ICON if same else f"{SOUND_ON_ICON} {SOUND_OFF_ICON}"
-        text.append(f"  {icons}", style="bold cyan")
-        text.append(" " * max(1, 11 - cell_len(icons)))
+        same = icons.SOUND_OFF_ICON == icons.SOUND_ON_ICON
+        toggle = icons.SOUND_ON_ICON if same else f"{icons.SOUND_ON_ICON} {icons.SOUND_OFF_ICON}"
+        text.append(f"  {toggle}", style="bold cyan")
+        text.append(" " * max(1, 11 - cell_len(toggle)))
         text.append(" silence, at the row's end: a click turns it on, ")
-        text.append(SOUND_OFF_ICON, style="strike dim")
+        text.append(icons.SOUND_OFF_ICON, style="strike dim")
         text.append(" struck\n")
         text.append("              through: no bell and no needs-you dots; another click, off\n")
-        text.append(f"\nThe line under {SETTINGS_NAME}", style="bold")
+        text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
         text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
@@ -1792,6 +1796,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # does not hold it (the pane hands it back to the sidebar itself); wide, it is not live.
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
+        icons.use(ui.icons)  # the person's set of marks (IC1), before anything is drawn
         self._ui_saves = 0
         """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
         silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
@@ -5253,6 +5258,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
         self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
+        if icons.use(event.ui.icons):
+            self.icons_switched()
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
         self._show_display(event.ui)
@@ -5272,6 +5279,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.sidebar.show_update(None)
         else:
             self.check_release()
+
+    def icons_switched(self) -> None:
+        """The person chose another set of marks (``[ui] icons``, IC1): everything drawn repaints
+        as for a theme change, by its own signal, which every surface that draws a mark follows
+        (the sidebar's rows, cards, groups and footer, the agent header, the team line, the
+        Board's team block and Stream, the Settings hub and the Remote chip). Each reads the
+        mark from ``icons`` as it paints, and its paint is keyed by the set drawn."""
+        self.theme_changed_signal.publish(self.current_theme)
 
     @property
     def shown_usage(self) -> Mapping[accounts_service.AccountKey, float]:

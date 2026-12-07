@@ -5,8 +5,9 @@ are a bit cheap feeling, we want the TUI to feel premium ... rich across all OSs
 two cells, or one or two by terminal and font, and painted its own colours over the theme's.
 ``cli.ui.icons`` holds every mark that was one, one table per kind, and every drawer reads it.
 
-``icons.SETS`` holds the owner's four candidate sets and ``icons.ACTIVE_SET`` names the one
-drawn, so a pick is one word. These hold EVERY set to the rules, so any pick is proven already:
+``icons.SETS`` holds the owner's four sets; the person picks one (``[ui] icons``: Outline, the
+default, Solid, Symbols or a colour bar), and ``icons.use`` makes it the one drawn, at once. These
+hold EVERY set to the rules, so any pick is proven already:
 each mark is exactly one cell by Rich's count and by Unicode's East Asian Width, with no emoji
 presentation; each role table covers every role the app knows; and the sidebar's agent, project
 and group rows and its footer, drawn under each set, line up and fit. No drawer under ``cli.ui``
@@ -18,7 +19,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import sys
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +31,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 
 from aisquare.cli import launch
-from aisquare.cli.ui import icons, sidebar
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import HelpScreen
 from aisquare.cli.ui.sidebar import (
     LABEL_WIDTH,
@@ -43,7 +43,7 @@ from aisquare.cli.ui.sidebar import (
     row_mark,
 )
 from aisquare.cli.ui.theme import ROLE_TONES
-from aisquare.core.config import ExplainabilitySettings
+from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES, ExplainabilitySettings
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectGroup, ProjectInfo
 from aisquare.services.project_groups import GroupEntry
 
@@ -128,28 +128,76 @@ def test_every_mark_of_every_set_is_one_cell_with_no_emoji_presentation(
         assert codepoint != EMOJI_VARIATION, f"{what}: asks for emoji presentation (VS16)"
 
 
-def test_the_active_set_is_one_of_the_sets_and_every_export_reads_it() -> None:
-    """A pick is one word: every mark the drawers import is the active set's."""
-    active = icons.SETS[icons.ACTIVE_SET]
-    assert icons.ACTIVE is active
-    assert icons.ROLE_ICON is active.roles
-    assert (
-        active.custom,
-        active.group,
-        active.project,
-    ) == (icons.CUSTOM_ROLE_ICON, icons.GROUP_ICON, icons.PROJECT_ICON)
-    assert (
-        active.exited,
-        active.limited,
-        active.paused,
-        active.not_moved,
-    ) == (icons.EXITED_ICON, icons.LIMITED_ICON, icons.PAUSED_ICON, icons.NOT_MOVED_ICON)
-    assert (
-        active.settings,
-        active.sound_on,
-        active.sound_off,
-    ) == (icons.SETTINGS_ICON, icons.SOUND_ON_ICON, icons.SOUND_OFF_ICON)
-    assert f"{active.settings} Settings" == icons.SETTINGS_NAME
+@pytest.mark.parametrize("style", ICON_STYLES)
+def test_each_style_draws_its_set_and_every_export_reads_it(
+    style: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``[ui] icons`` names a set (``icons.STYLES``), and once applied every mark ``icons``
+    exports is that set's, *Settings*' words too: what each drawer reads as it draws."""
+    chosen = _draw_with(monkeypatch, icons.STYLES[style])
+    assert icons.active_style() == style and icons.ACTIVE is chosen
+    assert {name: getattr(icons, name) for name in EXPORTS} == {
+        name: getattr(chosen, field) for name, field in EXPORTS.items()
+    }
+    assert f"{chosen.settings} Settings" == icons.SETTINGS_NAME
+    assert icons.drawn() == chosen.name
+
+
+def test_the_default_is_one_word_and_an_unknown_style_draws_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The team's poll picks the default, ``core.config.DEFAULT_ICON_STYLE``: one word. A style
+    this release does not know (a typo, a later release's) draws it, with no error; applying the
+    set already drawn changes nothing, so nothing repaints."""
+    assert tuple(icons.STYLES) == ICON_STYLES and set(icons.STYLE_NAMES) == set(ICON_STYLES)
+    assert DEFAULT_ICON_STYLE == "outline" and icons.STYLES[DEFAULT_ICON_STYLE] == "B"
+    assert set(icons.STYLES.values()) == set(icons.SETS)
+    _draw_with(monkeypatch, "A")
+    assert icons.use("sparkly") is True and icons.active_style() == DEFAULT_ICON_STYLE
+    assert icons.use(None) is False and icons.use(DEFAULT_ICON_STYLE) is False
+
+
+def test_no_drawer_takes_a_copy_of_a_mark_at_import() -> None:
+    """A switch is drawn at once only if every drawer reads the mark as it draws (addendum 4):
+    no module imports a mark's name from ``icons`` (a copy bound at import), and no table or
+    text built at import holds one: module- and class-level assignments read no mark of
+    ``icons`` (``STATE_CHIP`` and the lane's kinds name theirs, and read them as they are read).
+    ``SPAWN_ICON`` and the style tables are the same in every set."""
+    marks = {*EXPORTS, "SETTINGS_NAME", "ACTIVE", "role_icon"}
+    found: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        if path.name == "icons.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        where = path.relative_to(SRC)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "aisquare.cli.ui.icons":
+                found += [f"{where}:{node.lineno} imports {a.name}" for a in node.names]
+        bodies = [tree.body] + [n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+        for body in bodies:
+            for statement in body:
+                if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    continue
+                for node in ast.walk(statement):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id == "icons"
+                        and node.attr in marks
+                    ):
+                        found.append(f"{where}:{node.lineno} holds icons.{node.attr} at import")
+    assert found == []
+
+
+def test_the_import_scan_sees_a_copy() -> None:
+    """The control: the scan's own rules find a copy where one is."""
+    copy = ast.parse("from aisquare.cli.ui import icons\nMARK = f'{icons.PAUSED_ICON} Pause'\n")
+    statement = copy.body[1]
+    assert isinstance(statement, ast.Assign)
+    assert any(
+        isinstance(node, ast.Attribute) and node.attr == "PAUSED_ICON"
+        for node in ast.walk(statement)
+    )
 
 
 def test_the_checks_refuse_the_old_emoji() -> None:
@@ -285,24 +333,17 @@ EXPORTS: dict[str, str] = {
 """Each mark ``icons`` exports, by its :class:`icons.IconSet` field."""
 
 
+STYLE_OF: dict[str, str] = {key: style for style, key in icons.STYLES.items()}
+"""Each set's ``[ui] icons`` value."""
+
+
 def _draw_with(monkeypatch: pytest.MonkeyPatch, icon_set: str) -> icons.IconSet:
-    """Draw with ``icon_set`` as if it were :data:`icons.ACTIVE_SET`: every module that imported
-    a mark from ``icons`` (by its name, the very object) takes that set's, and ``icons`` too."""
-    chosen = icons.SETS[icon_set]
-    values = {name: getattr(chosen, field) for name, field in EXPORTS.items()}
-    values["SETTINGS_NAME"] = f"{chosen.settings} Settings"
-    for module in list(sys.modules.values()):
-        if module is icons or not getattr(module, "__name__", "").startswith("aisquare."):
-            continue
-        for name, value in values.items():
-            if getattr(module, name, None) is getattr(icons, name):
-                monkeypatch.setattr(module, name, value)
-    for name, value in values.items():
-        monkeypatch.setattr(icons, name, value)
-    monkeypatch.setattr(icons, "ACTIVE", chosen)
-    for state in ("exited", "limited", "paused"):
-        monkeypatch.setitem(STATE_CHIP, state, (getattr(chosen, state), STATE_CHIP[state][1]))
-    return chosen
+    """Draw with ``icon_set`` as the person's pick does (``icons.use``), every drawer reading
+    it as it draws; the set drawn before is put back after the test."""
+    for name in (*EXPORTS, "SETTINGS_NAME", "ACTIVE"):
+        monkeypatch.setattr(icons, name, getattr(icons, name))  # restored at teardown
+    icons.use(STYLE_OF[icon_set])
+    return icons.ACTIVE
 
 
 @pytest.mark.parametrize("icon_set", icons.SETS)
@@ -341,10 +382,10 @@ def test_the_sidebars_rows_line_up_and_fit_under_every_set(
     assert header.plain == f"{named}  1", header.plain
     assert header.cell_len == 2 + (2 if chosen.group else 0) + len("frontend") + 3
 
-    drawn = vars(sidebar)  # the names the sidebar draws its footer with, as imported there
-    assert f"{chosen.settings} Settings" == drawn["SETTINGS_NAME"]
-    assert cell_len(drawn["SETTINGS_NAME"]) == 2 + len("Settings")
-    assert cell_len(drawn["SOUND_ON_ICON"]) == cell_len(drawn["SOUND_OFF_ICON"]) == 1
+    # The footer's *Settings* row and silence toggle paint from these as they draw.
+    assert f"{chosen.settings} Settings" == icons.SETTINGS_NAME
+    assert cell_len(icons.SETTINGS_NAME) == 2 + len("Settings")
+    assert cell_len(icons.SOUND_ON_ICON) == cell_len(icons.SOUND_OFF_ICON) == 1
 
 
 def test_a_rows_icon_is_in_its_roles_ink_and_the_bars_colour_on_the_bar() -> None:

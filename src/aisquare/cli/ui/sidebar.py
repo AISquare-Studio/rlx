@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
@@ -60,6 +60,7 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.groups import (
     DragState,
     DropGroup,
@@ -71,19 +72,6 @@ from aisquare.cli.ui.groups import (
     ToggleCollapse,
     TogglePin,
     UndoLayout,
-)
-from aisquare.cli.ui.icons import (
-    EXITED_ICON,
-    GROUP_ICON,
-    LIMITED_ICON,
-    NOT_MOVED_ICON,
-    PAUSED_ICON,
-    PROJECT_ICON,
-    SETTINGS_NAME,
-    SOUND_OFF_ICON,
-    SOUND_ON_ICON,
-    SPAWN_ICON,
-    role_icon,
 )
 from aisquare.cli.ui.instances_chip import InstancesChip
 from aisquare.cli.ui.terminal import InPlaceField
@@ -120,22 +108,42 @@ if TYPE_CHECKING:
     from aisquare.cli.ui.attach import ReturnTo
     from aisquare.core.instances import Instance
 
-STATE_CHIP: dict[str, tuple[str, str]] = {
-    "working": ("▶", "green"),
-    # One meaning per mark (Q4): ‖ is paused, as Pause's own button and menu entry draw it, and
-    # waiting, an agent at rest at its prompt, is a muted mark, not a second yellow pause.
-    "waiting": ("◦", "dim"),
-    # One calm dot, no bell and no count (OA3): the theme's error, muted (``state_styles``).
-    "attention": (needs_model.MARK, NEEDS_YOU_FALLBACK),
-    "limited": (LIMITED_ICON, "magenta"),
-    "exited": (EXITED_ICON, "dim"),
-    "lost": ("✗", "red"),
-    "paused": (PAUSED_ICON, "cyan"),
-    "unknown": ("·", "dim"),
-}
+
+class StateChips(Mapping[str, tuple[str, str]]):
+    """Each state's mark and fallback style, its marks from ``icons`` (the person's set) as it
+    is read: a table, never a copy of a mark taken at import (IC1)."""
+
+    _CHIPS: ClassVar[dict[str, tuple[str, str]]] = {
+        "working": ("▶", "green"),
+        # One meaning per mark (Q4): ‖ is paused, as Pause's own button and menu entry draw it,
+        # and waiting, an agent at rest at its prompt, is a muted mark, not a second yellow pause.
+        "waiting": ("◦", "dim"),
+        # One calm dot, no bell and no count (OA3): the theme's error, muted (``state_styles``).
+        "attention": (needs_model.MARK, NEEDS_YOU_FALLBACK),
+        "limited": ("LIMITED_ICON", "magenta"),
+        "exited": ("EXITED_ICON", "dim"),
+        "lost": ("✗", "red"),
+        "paused": ("PAUSED_ICON", "cyan"),
+        "unknown": ("·", "dim"),
+    }
+    """Each state's mark, or the ``icons`` name it is read by, and its fallback style."""
+
+    def __getitem__(self, state: str) -> tuple[str, str]:
+        mark, style = self._CHIPS[state]
+        return (getattr(icons, mark) if mark.endswith("_ICON") else mark), style
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._CHIPS)
+
+    def __len__(self) -> int:
+        return len(self._CHIPS)
+
+
+STATE_CHIP: Mapping[str, tuple[str, str]] = StateChips()
 """Each state's mark, and a style for where no theme is at hand (a test's text, the help). The
 sidebar draws each mark in its theme's tone instead (:data:`STATE_TONE`). The marks that were
-emoji are the app's own (``ui.icons``, IC1): one cell, in the tone, on every OS."""
+emoji are the app's own (``ui.icons``, IC1): one cell, in the tone, on every OS, read from the
+set drawn now."""
 
 STATE_TONE: dict[str, str] = {
     "working": "success",
@@ -159,7 +167,7 @@ def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
     limited count (:func:`project_chips_text`)."""
     if status.handover_failed:
-        return NOT_MOVED_ICON, "attention"
+        return icons.NOT_MOVED_ICON, "attention"
     state = status.state if status.state in STATE_CHIP else "unknown"
     return STATE_CHIP[state][0], state
 
@@ -570,7 +578,7 @@ def agent_row_text(
         style = ""
         words = ""
         role_style = None
-    icon = Text(role_icon(agent.role), style=role_style or "")
+    icon = Text(icons.role_icon(agent.role), style=role_style or "")
     icon.append(" ")
     tail = Text()
     tail.append(chip, style=style)
@@ -666,8 +674,8 @@ def project_title_text(project: ProjectInfo, icon_style: str | None = None) -> T
     muted ink (:func:`icon_ink`), the bar's text colour on the highlight bar.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
-    if PROJECT_ICON:
-        text.append(PROJECT_ICON, style=icon_style or "")
+    if icons.PROJECT_ICON:
+        text.append(icons.PROJECT_ICON, style=icon_style or "")
         text.append(" ")
     text.append(project_name(project))
     return text
@@ -1258,7 +1266,7 @@ class ProjectTitle(DragHandle):
         self.selection_key = f"project:{project.id}"
         self.tooltip = project_title_tooltip(project)
         self._project = project
-        self._painted: tuple[ProjectInfo, str, bool] | None = None
+        self._painted: tuple[ProjectInfo, str, str, bool] | None = None
 
     def show(self, project: ProjectInfo) -> None:
         """Say ``project``'s name now: its icon in the theme's ink (:func:`icon_ink`)."""
@@ -1269,7 +1277,7 @@ class ProjectTitle(DragHandle):
         """The name, its icon in the muted ink, or the bar's colour while highlighted; nothing
         when neither the name, the theme nor the highlight changed."""
         selected = self.has_class("selected")
-        wanted = (self._project, self.app.theme, selected)
+        wanted = (self._project, self.app.theme, icons.drawn(), selected)
         if wanted == self._painted:
             return
         self._painted = wanted
@@ -1401,7 +1409,7 @@ class CardChips(Static):
     def paint(self, *, layout: bool = True) -> None:
         """Draw the chips in the theme now; nothing when neither they nor the theme changed."""
         quiet = silenced(self)
-        wanted = (*self._shown, self.app.theme, quiet)
+        wanted = (*self._shown, self.app.theme, icons.drawn(), quiet)
         if wanted == self._painted:
             return
         self._painted = wanted
@@ -1509,7 +1517,7 @@ class AgentRow(Activatable):
         self.status = status
         self.selection_key = f"agent:{status.agent.id}"
         self._painted: (
-            tuple[FleetAgentStatus, float | None, int, bool, str, bool, bool, bool] | None
+            tuple[FleetAgentStatus, float | None, int, bool, str, str, bool, bool, bool] | None
         ) = None
         self.prefill = ""
         """What the name field said when it opened: leaving it so is no change."""
@@ -1715,7 +1723,8 @@ class AgentRow(Activatable):
         dark = self.app.current_theme.dark
         selected = self.has_class("selected")
         status = self.drawn()  # silence mode (OA2) draws no needs-you mark
-        wanted = (status, percent, width, marked, self.app.theme, shown, menu, selected)
+        drawn = icons.drawn()
+        wanted = (status, percent, width, marked, self.app.theme, drawn, shown, menu, selected)
         if wanted != self._painted:
             self._painted = wanted
             mark = agent_mark(agent_kind(self.status), dark) if marked else None
@@ -1799,8 +1808,8 @@ def group_header_text(
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append("▸ " if entry.group.collapsed else "▾ ")
-    if GROUP_ICON:
-        text.append(GROUP_ICON, style=icon_style or "")
+    if icons.GROUP_ICON:
+        text.append(icons.GROUP_ICON, style=icon_style or "")
         text.append(" ")
     text.append(entry.group.name, style="bold")
     if entry.group.pinned_at is not None:
@@ -1902,7 +1911,7 @@ class GroupHeader(DragHandle):
         self.selection_key = f"group:{entry.group.id}"
         self._shown = (entry, agents, live)
         self._text = text
-        self._styled: tuple[str, bool, bool] | None = None
+        self._styled: tuple[str, str, bool, bool] | None = None
         """The theme :attr:`_text` was drawn in, whether in silence mode (OA2), and whether on
         the highlight bar: another draws it again, its mark in its ink, or none, and its icon
         in the muted ink or the bar's own colour."""
@@ -1945,8 +1954,8 @@ class GroupHeader(DragHandle):
         Its roll-up is drawn again for a frame and for a theme change, the mark in its ink."""
         quiet = silenced(self)
         selected = self.has_class("selected")
-        if self._styled != (self.app.theme, quiet, selected):
-            self._styled = (self.app.theme, quiet, selected)
+        if self._styled != (self.app.theme, icons.drawn(), quiet, selected):
+            self._styled = (self.app.theme, icons.drawn(), quiet, selected)
             entry, agents, live = self._shown
             styles = state_styles(self.app.current_theme, self.app.ansi_theme)
             ink = icon_ink(self.app.current_theme, selected=selected)
@@ -2345,8 +2354,9 @@ class SettingsRow(Activatable):
     """
 
     def __init__(self) -> None:
-        super().__init__(Text(SETTINGS_NAME), id="settings-row")
+        super().__init__(Text(icons.SETTINGS_NAME), id="settings-row")
         self.selection_key = SETTINGS_KEY
+        self._findings = (0, 0)
 
     def message(self) -> Message:
         return SettingsSelected()
@@ -2357,8 +2367,13 @@ class SettingsRow(Activatable):
         The doctor runs at start behind a hidden page: without this nothing said what it
         found until someone opened Doctor (review of #261, m9).
         """
-        text = Text(SETTINGS_NAME)
-        badge = doctor_badge(failing, warning)
+        self._findings = (failing, warning)
+        self.paint()
+
+    def paint(self) -> None:
+        """The name, *Settings* as the set drawn now marks it (IC1), and the findings."""
+        text = Text(icons.SETTINGS_NAME)
+        badge = doctor_badge(*self._findings)
         if badge:
             text.append(f"  {badge}", style="dim not bold")
         self.update(text)
@@ -2462,7 +2477,7 @@ class SpawnButton(ActionRow):
 
     def __init__(self) -> None:
         # U+FF0B, the fullwidth plus of the plan's mockup (§4): visibly not the header's +.
-        super().__init__(action_text(SPAWN_ICON, "Spawn agent"), id="spawn-agent")
+        super().__init__(action_text(icons.SPAWN_ICON, "Spawn agent"), id="spawn-agent")
         self.selection_key = SPAWN_AGENT_KEY
         self.tooltip = "Spawn an agent — you choose the project in the dialog"
 
@@ -2654,7 +2669,7 @@ class SilenceToggle(Static):
     ALLOW_SELECT = False
 
     def __init__(self, *, id: str | None = None) -> None:
-        super().__init__(SOUND_ON_ICON, id=id)
+        super().__init__(icons.SOUND_ON_ICON, id=id)
         self.on = False
         """Whether silence is on, as the toggle shows it."""
         self.tooltip = SILENCE_OFF_TIP
@@ -2663,7 +2678,7 @@ class SilenceToggle(Static):
         """Show silence ``on`` or off: the icon and the words."""
         self.on = on
         self.set_class(on, "-on")
-        self.update(SOUND_OFF_ICON if on else SOUND_ON_ICON)
+        self.update(icons.SOUND_OFF_ICON if on else icons.SOUND_ON_ICON)
         self.tooltip = SILENCE_ON_TIP if on else SILENCE_OFF_TIP
 
     def on_click(self, event: events.Click) -> None:
@@ -2893,6 +2908,11 @@ class Sidebar(Vertical):
             header.paint()
         for row in self.query(AgentRow):
             row.repaint_mark()
+        # The app's own marks (IC1): a switch of the set repaints by this same signal.
+        for title in self.query(ProjectTitle):
+            title.paint()
+        for settings in self.query(SettingsRow):
+            settings.paint()
 
     # --- data in -----------------------------------------------------------------
 

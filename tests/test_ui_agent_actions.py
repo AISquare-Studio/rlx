@@ -35,7 +35,7 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp, Panes
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.confirm_action import ASK_AGAIN_WHERE, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.confirm_action import ConfirmActionScreen, ask_again_where, ask_first
 from aisquare.cli.ui.sidebar import MENU_GLYPH, AgentRow, ProjectSelected
 from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.terminal import PANE_GONE, TMUX_UNAVAILABLE
@@ -405,7 +405,7 @@ def test_ticked_dont_ask_again_saves_the_kind_and_the_next_press_acts_at_once(
     assert asked_again is False, "one click acts"
     assert load_config().ui.dont_ask == [kind]
     assert load_config().ui.confirm_stop is True, "Stop still asks: the tick is per kind"
-    assert f"{verb} will not ask again. {ASK_AGAIN_WHERE} turns it back on." in said
+    assert f"{verb} will not ask again. {ask_again_where()} turns it back on." in said
     done = calls.paused if kind == "pause" else calls.restarted
     assert len(done) == 2, done
 

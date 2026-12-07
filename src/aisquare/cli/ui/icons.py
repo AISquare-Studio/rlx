@@ -12,19 +12,26 @@ How each is tinted is the drawer's: a role's icon in its role's ink (``theme.rol
 colour the Board gives that role, BF13), the bar's own text colour on the highlight bar; a group
 and a project in the muted ink; a state mark in its state's tone (``sidebar.STATE_TONE``).
 
-The owner's four candidate sets are here whole (:data:`SETS`), and :data:`ACTIVE_SET` names the
-one drawn: a pick, or a mix added as a set of its own, is that one word. A set may draw no
-group or project icon (``""``, set D): the drawers leave the bare name then. ``tests/
-test_icons.py`` holds every set's marks to one cell with no emoji presentation and its role
-table to every role the app knows, and draws the sidebar's rows under each.
+The owner's four sets are here whole (:data:`SETS`), and the person picks the one drawn: ``[ui]
+icons`` (App settings ▸ Display ▸ *Icons*: Outline, the default, Solid, Symbols or a colour
+bar; :data:`STYLES`). The shell applies it at its start and again as it is chosen (:func:`use`),
+and every export below is then that set's. So a drawer reads a mark here as it draws it
+(``icons.GROUP_ICON``, :func:`role_icon`), never a copy taken at its import, and a switch
+repaints as a theme change does. The default is ``core.config.DEFAULT_ICON_STYLE``, one word. A
+set may draw no group or project icon (``""``, set D): the drawers leave the bare name then
+(:func:`with_icon`). ``tests/test_icons.py`` holds every set's marks to one cell with no emoji
+presentation and its role table to every role the app knows, and draws the sidebar's rows
+under each.
 
-Pure strings, no import: ``cli.watch`` reads it (lazily, as nothing under ``cli.ui`` may load at
-``cli.app``'s import), and so does the text board.
+Strings, and the config's names for the styles: ``cli.watch`` reads it (lazily, as nothing
+under ``cli.ui`` may load at ``cli.app``'s import), and so does the text board.
 """
 
 from __future__ import annotations
 
 from typing import NamedTuple
+
+from aisquare.core.config import DEFAULT_ICON_STYLE, icon_style_of
 
 
 class IconSet(NamedTuple):
@@ -58,8 +65,8 @@ class IconSet(NamedTuple):
     sound_on: str
     """Silence mode's toggle (OA2) while silence is off: the bell and the needs-you dots on."""
     sound_off: str
-    """The toggle while silence is on, drawn in the muted ink (``sidebar.SilenceToggle``): where
-    it is :attr:`sound_on`'s glyph, the ink alone says silence is on."""
+    """The toggle while silence is on, struck through in the muted ink (``sidebar.SilenceToggle``):
+    where it is :attr:`sound_on`'s glyph, the stroke says silence is on."""
 
 
 def _roles(
@@ -136,11 +143,27 @@ SETS: dict[str, IconSet] = {
 }
 """The owner's four candidate sets (IC1), as the contract gives them."""
 
-ACTIVE_SET = "B"
-"""The set the app draws: the owner's pick (2026-12-07: B, while the team votes)."""
+STYLES: dict[str, str] = {"outline": "B", "solid": "A", "symbols": "C", "bar": "D"}
+"""Each ``[ui] icons`` value (:data:`ICON_STYLES`, in its order) and the set it draws."""
+STYLE_NAMES: dict[str, str] = {
+    "outline": "Outline",
+    "solid": "Solid",
+    "symbols": "Symbols",
+    "bar": "Colour bar",
+}
+"""Each style's name, as App settings ▸ Display offers it."""
 
-ACTIVE: IconSet = SETS[ACTIVE_SET]
+SPAWN_ICON = "\u271a"
+"""✚, *Spawn agent*'s in the sidebar's actions block: one cell, so its label starts where the
+captain's own row puts its name (after its one-cell role icon), and heavier than the header's
+``+``, which adds a project. It was the fullwidth plus, two cells, as the captain's emoji was.
+The same in every set."""
 
+MAY_BE_EMPTY: frozenset[str] = frozenset({"group", "project"})
+"""The fields a set may leave empty: a group's and a project's name stand alone then."""
+
+# The set drawn now and its marks, each rebound by :func:`use`: read them here as you draw.
+ACTIVE: IconSet = SETS[STYLES[DEFAULT_ICON_STYLE]]
 ROLE_ICON: dict[str, str] = ACTIVE.roles
 CUSTOM_ROLE_ICON = ACTIVE.custom
 GROUP_ICON = ACTIVE.group
@@ -152,19 +175,59 @@ NOT_MOVED_ICON = ACTIVE.not_moved
 SETTINGS_ICON = ACTIVE.settings
 SOUND_ON_ICON = ACTIVE.sound_on
 SOUND_OFF_ICON = ACTIVE.sound_off
-
-SPAWN_ICON = "\u271a"
-"""✚, *Spawn agent*'s in the sidebar's actions block: one cell, so its label starts where the
-captain's own row puts its name (after its one-cell role icon), and heavier than the header's
-``+``, which adds a project. It was the fullwidth plus, two cells, as the captain's emoji was.
-The same in every set."""
-
 SETTINGS_NAME = f"{SETTINGS_ICON} Settings"
 """*Settings* as the sidebar draws it, for the words that name it ("Restart all… under
 Settings"): one mark, the drawn one."""
+_applied = False
+"""Whether a shell or a command applied the person's style yet (:func:`use`)."""
 
-MAY_BE_EMPTY: frozenset[str] = frozenset({"group", "project"})
-"""The fields a set may leave empty: a group's and a project's name stand alone then."""
+
+def use(style: object) -> bool:
+    """Draw ``style``'s set (``[ui] icons``; unknown is the default) from now on: every mark
+    this module exports is that set's. Whether that changed the set drawn: the shell then
+    repaints, as for a theme change."""
+    global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
+    global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, SETTINGS_ICON, SOUND_ON_ICON
+    global SOUND_OFF_ICON, SETTINGS_NAME, _applied
+    _applied = True
+    chosen = SETS[STYLES[icon_style_of(style)]]
+    if chosen is ACTIVE:
+        return False
+    ACTIVE = chosen
+    ROLE_ICON = chosen.roles
+    CUSTOM_ROLE_ICON = chosen.custom
+    GROUP_ICON = chosen.group
+    PROJECT_ICON = chosen.project
+    EXITED_ICON = chosen.exited
+    LIMITED_ICON = chosen.limited
+    PAUSED_ICON = chosen.paused
+    NOT_MOVED_ICON = chosen.not_moved
+    SETTINGS_ICON = chosen.settings
+    SOUND_ON_ICON = chosen.sound_on
+    SOUND_OFF_ICON = chosen.sound_off
+    SETTINGS_NAME = f"{chosen.settings} Settings"
+    return True
+
+
+def active_style() -> str:
+    """The style drawn now (one of ``ICON_STYLES``)."""
+    return next(style for style, key in STYLES.items() if SETS[key] is ACTIVE)
+
+
+def use_configured() -> None:
+    """Draw the person's ``[ui] icons`` if nothing in this process applied a style yet: a
+    command that prints marks (``cli.watch``'s lines) reads the setting asq draws, once. A
+    config it cannot read draws the default."""
+    if _applied:
+        return
+    from aisquare.services import settings as settings_service
+
+    use(settings_service.ui_settings().icons)
+
+
+def drawn() -> str:
+    """The name of the set drawn now, for a paint's cache key: a switch paints again."""
+    return ACTIVE.name
 
 
 def role_icon(role: str | None) -> str:
