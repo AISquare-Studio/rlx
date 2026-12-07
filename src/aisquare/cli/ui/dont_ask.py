@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from aisquare.cli.ui.icons import SETTINGS_NAME
+
 STOP = "stop"
 PAUSE = "pause"
 RESTART = "restart"
@@ -18,7 +20,7 @@ VERB: dict[str, str] = {STOP: "Stop", PAUSE: "Pause", RESTART: "Restart"}
 
 ASK_AGAIN = "Ask again before every action"
 """The reset's button, under App settings ▸ User preferences ▸ Advanced."""
-ASK_AGAIN_WHERE = f"⚙ Settings ▸ App settings ▸ User preferences ▸ Advanced ▸ {ASK_AGAIN}"
+ASK_AGAIN_WHERE = f"{SETTINGS_NAME} ▸ App settings ▸ User preferences ▸ Advanced ▸ {ASK_AGAIN}"
 """Where the reset is: the toast that says a box will not ask again names it, since nothing
 else on screen will once the box has gone."""
 EVERY_ACTION_ASKS = "Every action asks first"

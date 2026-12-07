@@ -42,6 +42,7 @@ from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import claude_accounts as service
 from aisquare.statusline import FLEET_FILE
+from tests.ic1_marks import as_drawn_now
 from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - fixtures, by name
     SCENARIOS,
     _machine,
@@ -245,8 +246,10 @@ def test_reading_the_keychain_on_events_every_figure_shown_is_rcs(
 
     assert moved == sum(1 for slot in SCENARIOS[name].slots if slot.signed == "in")
     assert keychain.calls(), "the control: the logins were read from the Keychain"
-    recorded = {**_recorded()[name], **_recorded(SHOWN_106)[name]}
+    # rc's sidebar rows with the marks IC1 drew since (``tests.ic1_marks``): its figures and
+    # words are compared, and its emoji were redrawn on purpose.
+    recorded = as_drawn_now({**_recorded()[name], **_recorded(SHOWN_106)[name]})
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert answer == recorded[key], key
-    assert rcs_words_missed(_recorded()[name], shown_now) == []
+    assert rcs_words_missed(as_drawn_now(_recorded()[name]), shown_now) == []

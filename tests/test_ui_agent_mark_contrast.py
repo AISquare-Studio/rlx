@@ -32,7 +32,8 @@ from textual.widgets import OptionList
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import AttachTargetScreen
-from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP
+from aisquare.cli.ui.icons import PAUSED_ICON
+from aisquare.cli.ui.sidebar import STATE_CHIP
 from aisquare.cli.ui.theme import RLX_THEME, register_themes
 from aisquare.core.orchestrator import team_project
 from aisquare.models import FleetAgent, FleetAgentStatus
@@ -329,9 +330,10 @@ def test_an_agents_bar_reads_at_four_and_a_half_to_one(
 def test_paused_is_the_pause_mark_and_waiting_a_muted_one_not_yellow(
     theme: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Q4 (the UX audit): one meaning per mark. A paused row draws ⏸, as Pause's own button and
-    menu entry do; a waiting row, an agent at rest at its prompt, draws ``◦`` in the theme's
-    muted tone, where it drew a yellow ⏸ (and paused a ⏯)."""
+    """Q4 (the UX audit): one meaning per mark. A paused row draws the pause mark
+    (``icons.PAUSED_ICON``), as Pause's own button and menu entry do; a waiting row, an agent at
+    rest at its prompt, draws ``◦`` in the theme's muted tone, where it drew a yellow ⏸ (and
+    paused a ⏯)."""
     from textual.color import Color
 
     from aisquare.cli.ui.sidebar import AgentRow
@@ -359,13 +361,13 @@ def test_paused_is_the_pause_mark_and_waiting_a_muted_one_not_yellow(
                 seen[row.status.state] = [
                     (char, _rgb(style, "color"))
                     for char, style in cells[row.region.x : row.region.right]
-                    if char in "◦⏸⏯" and style is not None
+                    if char in {"◦", PAUSED_ICON, "⏸", "⏯"} and style is not None
                 ]
             return seen
 
     seen = asyncio.run(drawn())
     (_muted, warning) = (rgb for _, rgb in seen["tones"])
-    assert [char for char, _ in seen["paused"]] == ["⏸"], seen["paused"]
+    assert [char for char, _ in seen["paused"]] == [PAUSED_ICON], seen["paused"]
     assert [char for char, _ in seen["waiting"]] == ["◦"], seen["waiting"]
     ((_, ink),) = seen["waiting"]
     # A grey (the muted tone, lifted where it must read as well as 0.10.1's yellow did), never
@@ -383,10 +385,10 @@ MARK_FLOOR = 3.0
 """A state's mark anywhere, the selected row's highlight bar and the faded side included
 (WCAG 1.4.11, the manager's call on #6). Where the keyboard is, an unselected row's mark is
 held to text's 4.5:1 too, as the first test of the marks and Spawn agent measures it."""
-TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()} - {"⏳", "💤"}
-"""The marks drawn as text, in a colour of ours: the emoji ones keep their own colours."""
-EMOJI = {"⏳", "💤", *ROLE_ICON.values(), CUSTOM_ROLE_ICON}
-"""What a row draws in the emoji's own colours: every other cell is ink of ours."""
+TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()}
+"""The marks drawn as text, in a colour of ours: every one since IC1, whose marks are the app's
+own (``ui.icons``), where two were emoji in their own colours. So is a row's role icon, in its
+role's ink: every cell of a row is ink of ours."""
 
 
 @pytest.mark.parametrize("theme", THEMES)
@@ -446,7 +448,7 @@ def test_the_sidebar_and_the_agent_bar_read_where_the_keyboard_is_and_where_it_i
             cells = text_cells(app, row)
             if glyph in TEXT_MARKS:
                 seen[f"selected mark {glyph}"] = min(r for c, r in cells if c == glyph)
-            words = [r for c, r in cells if c != glyph and c not in EMOJI]
+            words = [r for c, r in cells if c != glyph]
             assert words, f"the {state} row drew no words: a measurement of nothing"
             seen[f"selected words {state}"] = min(words)
         for name, widgets in (

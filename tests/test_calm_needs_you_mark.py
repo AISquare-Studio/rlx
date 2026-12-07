@@ -36,6 +36,7 @@ from textual.widgets import Static, TabbedContent
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import (
@@ -180,7 +181,7 @@ def test_a_group_header_shows_one_dot_and_no_count() -> None:
         group, _undo = groups_service.create_group(store, "tools", [project.id])
     entry = GroupEntry(group=group, members=[project], pinned_members=[])
     agents = {project.id: _agents("working", "attention", "attention")}
-    assert group_header_text(entry, agents).plain == f"▾ 📁 tools  3 · {MARK}"
+    assert group_header_text(entry, agents).plain == f"▾ {icons.GROUP_ICON} tools  3 · {MARK}"
 
 
 def test_the_words_go_where_the_mark_goes() -> None:

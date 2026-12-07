@@ -57,7 +57,7 @@ NO_TREE = "this agent's launch named no tree"
 #: in-app note after an update (UP1 #83): Restart all… does every one, managers last by itself,
 #: so "managers first" is for restarts one by one.
 RESTART = (
-    "restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's "
+    "restart it in its project from rlx (Restart all… under Settings, or the agent's "
     "Restart, managers first)"
 )
 

@@ -39,6 +39,7 @@ from textual.widgets import Button, Input, Label, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.fresh import StartFresh
+from aisquare.cli.ui.icons import PAUSED_ICON
 from aisquare.cli.ui.save_model import (
     UNDO_BINDING,
     UNDO_SAID,
@@ -169,7 +170,9 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
         yield Static(fleet_id_line(self.project), id="fleet-id")
         can = applicable(self.agents, fleet_paused=self.fleet_paused)
         with Horizontal(classes="row", id="pause-row"):
-            yield Button("⏸ Pause agents…", id="pause-agents", disabled=not can["pause"])
+            yield Button(
+                f"{PAUSED_ICON} Pause agents…", id="pause-agents", disabled=not can["pause"]
+            )
             yield Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"])
             yield Static(
                 Text(

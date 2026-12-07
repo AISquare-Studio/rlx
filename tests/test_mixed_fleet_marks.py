@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AgentRow, agent_row_text
 from aisquare.cli.ui.views import accounts as accounts_view
@@ -269,7 +270,11 @@ def test_in_a_narrow_sidebar_the_mark_gives_way_and_no_chip_is_cut(
         _fleet_row("coder-codex", "codex", "attention", project=project.id, slot=5),
         _fleet_row("coder-claude", "claude-code", "working", project=project.id, slot=2),
     ]
-    tails = {"tester-1": "💤 exited(0)", "coder-codex": "● #5·100%", "coder-claude": "▶ #2·64%"}
+    tails = {
+        "tester-1": f"{icons.EXITED_ICON} exited(0)",
+        "coder-codex": "● #5·100%",
+        "coder-claude": "▶ #2·64%",
+    }
 
     async def run() -> dict[str, str]:
         app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=_overview)

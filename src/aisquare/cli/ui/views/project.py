@@ -38,9 +38,10 @@ from textual.widgets import Button, Static, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP, agent_name
+from aisquare.cli.ui.icons import CUSTOM_ROLE_ICON, ROLE_ICON
+from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style, silenced
+from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
 from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, key_spellings, shown_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
@@ -114,9 +115,11 @@ TEAM_STRIP_TAIL = "  · board for detail"
 
 
 def team_strip_text(
-    agents: Sequence[FleetAgentStatus], styles: Mapping[str, str] | None = None
+    agents: Sequence[FleetAgentStatus],
+    styles: Mapping[str, str] | None = None,
+    inks: Mapping[str, str] | None = None,
 ) -> Text | None:
-    """``🔨 2▶  🧪 1⏸  👀 1●  · board for detail`` — the team under the manager (#287, 2b).
+    """``■ 2▶  ▲ 1‖  ◉ 1●  · board for detail`` — the team under the manager (#287, 2b).
 
     Each live agent but the manager, counted per role and, within a role, per state: the
     role's icon, then each state's count and chip in the sidebar's colours, roles in the
@@ -124,6 +127,8 @@ def team_strip_text(
     (#138 keeps one while its window stands) are not the team. ``None`` when nobody but the
     manager runs: the strip is hidden then. Pure: it reads the frame it is handed.
     ``styles``, by state, overrides a chip's colour: the needs-you mark's theme ink (OA3).
+    ``inks``, by role, the colour of a role's icon (and of its name, for a role with no icon of
+    its own): the role's ink under the theme (``theme.role_ink``, BF13); none, the text's.
     """
     counts: dict[str, dict[str, int]] = {}
     for status in agents:
@@ -142,7 +147,9 @@ def team_strip_text(
         if index:
             text.append("  ")
         icon = ROLE_ICON.get(role)
-        text.append(f"{icon} " if icon is not None else f"{CUSTOM_ROLE_ICON} {role} ")
+        ink = (inks or {}).get(role) or ""
+        text.append(icon if icon is not None else f"{CUSTOM_ROLE_ICON} {role}", style=ink)
+        text.append(" ")
         by_state = counts[role]
         shown = sorted(by_state, key=lambda state: state_order.get(state, len(state_order)))
         for place, state in enumerate(shown):
@@ -288,7 +295,9 @@ class ManagerTab(Vertical):
         self._team = agents
         strip = self.query_one("#team-strip", TeamStrip)
         drawn = needs_model.drawn(agents, silenced=silenced(self))
-        text = team_strip_text(drawn, {"attention": needs_you_style(self.app)})
+        theme = self.app.current_theme
+        inks = {s.agent.role: rich_ink(role_ink(theme, s.agent.role)) for s in drawn}
+        text = team_strip_text(drawn, {"attention": needs_you_style(self.app)}, inks)
         strip.display = text is not None
         if text is not None:
             strip.update(text)

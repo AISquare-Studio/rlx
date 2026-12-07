@@ -41,8 +41,8 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.icons import SETTINGS_NAME
 from aisquare.cli.ui.sidebar import (
-    SETTINGS_ICON,
     AccountsSelected,
     AppSettingsSelected,
     DoctorSelected,
@@ -128,7 +128,7 @@ class SettingsHubView(VerticalScroll, can_focus=False):
     ]
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(f"{SETTINGS_ICON} Settings"), id="settings-title")
+        yield Static(Text(SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
         for stem, label, about in LINKS:
             # Remote's only while it is on (#46): off, there is nothing of it to open.

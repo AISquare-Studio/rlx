@@ -18,7 +18,7 @@ this module's page had moved there, and is still defined here, where its tests i
 :class:`RemoteLink` is App settings' *Remote* tab: what Remote is, whether it is on, and *Open
 Remote control*, which opens the Remote page as ``R`` does.
 
-:class:`RemoteChip` is the sidebar's ``📡 remote · N devices`` while Remote is on: a click
+:class:`RemoteChip` is the sidebar's ``◎ remote · N devices`` while Remote is on: a click
 opens the Remote page.
 """
 
@@ -38,6 +38,7 @@ from textual.message import Message
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui.icons import ROLE_ICON
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.remote_workers import CHECK_WORKER as CHECK_WORKER
 from aisquare.cli.ui.remote_workers import TOKEN_WORKER as TOKEN_WORKER
@@ -392,7 +393,7 @@ class RemoteChip(Static):
             return
         signed_in = sum(1 for device in controller.devices() if device.get("signed_in"))
         noun = "device" if signed_in == 1 else "devices"
-        self.update(Text(f"📡 remote · {signed_in} {noun}"))
+        self.update(Text(f"{ROLE_ICON['remote']} remote · {signed_in} {noun}"))
 
     def on_click(self, event: events.Click) -> None:
         event.stop()

@@ -84,6 +84,7 @@ from aisquare.cli.ui.groups import (
     TogglePin,
     UndoLayout,
 )
+from aisquare.cli.ui.icons import SETTINGS_NAME, SOUND_OFF_ICON, SOUND_ON_ICON
 from aisquare.cli.ui.project_menu import (
     COLLAPSE,
     DELETE,
@@ -108,9 +109,7 @@ from aisquare.cli.ui.sidebar import (
     HEADROOM_DOT,
     RED,
     SETTINGS_KEY,
-    SILENCE_OFF_ICON,
     SILENCE_OFF_SAID,
-    SILENCE_ON_ICON,
     SILENCE_ON_SAID,
     STATE_CHIP,
     AccountsSelected,
@@ -334,8 +333,8 @@ NO_PRESS_TO_TAKE = (
 
 RESTART_AFTER_UPDATE = (
     "Restart the agents that were running before this update so their board commands can read "
-    "files: Restart all… under ⚙ Settings does every one, or use each agent's Restart, managers "
-    "first. A restart resumes the agent's session"
+    f"files: Restart all… under {SETTINGS_NAME} does every one, or use each agent's Restart, "
+    "managers first. A restart resumes the agent's session"
 )
 """What the first start after an update into 0.10.3 says once, when agents run that the release
 before started (``updates.restart_after_update``): with no tree, a board command they run reads
@@ -954,7 +953,7 @@ class HelpScreen(ModalScreen[None]):
         text = Text()
         text.append("rlx — keys\n\n", style="bold")
         for key, what in (
-            ("click", "select a project or an agent; ⚙ Settings; + adds a project"),
+            ("click", f"select a project or an agent; {SETTINGS_NAME}; + adds a project"),
             # One highlight, the click's and the arrows'; passing over +, Spawn agent, Start
             # captain, ⬆ or a group header acts on nothing.
             ("↑ ↓", "move the highlight, opening a project, agent or Settings"),
@@ -1033,24 +1032,27 @@ class HelpScreen(ModalScreen[None]):
         for state, (mark, style) in STATE_CHIP.items():
             text.append("  ")
             text.append(mark, style=mark_style if state == "attention" else style)
-            # By cells, as the keys above line up: ⏳ and 💤 take two.
+            # By cells, as the keys above line up: every mark is one (``ui.icons``, IC1).
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
         text.append_text(board_help(mark_style=mark_style))
-        text.append("\nAccounts (⚙ Settings ▸ Accounts)\n", style="bold")
+        text.append(f"\nAccounts ({SETTINGS_NAME} ▸ Accounts)\n", style="bold")
         text.append(f"  {'F2 dblclick':<11}", style="bold cyan")
         text.append(" rename an account in place; Enter on its row does too\n")
-        text.append("\nBeside ⚙ Settings\n", style="bold")
+        text.append(f"\nBeside {SETTINGS_NAME}\n", style="bold")
         text.append(f"  {'✗ 1  ⚠ 2':<11}", style="bold cyan")
         text.append(" what the doctor's last run found; its page has the report\n")
-        # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there.
-        icons = f"{SILENCE_OFF_ICON} {SILENCE_ON_ICON}"
+        # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there. One
+        # glyph for both where the set says so: the muted ink says silence is on.
+        same = SOUND_OFF_ICON == SOUND_ON_ICON
+        icons = SOUND_ON_ICON if same else f"{SOUND_ON_ICON} {SOUND_OFF_ICON}"
+        on = f"{SOUND_OFF_ICON} muted" if same else SOUND_OFF_ICON
         text.append(f"  {icons}", style="bold cyan")
         text.append(" " * max(1, 11 - cell_len(icons)))
-        text.append(f" silence, at the row's end: a click turns it on ({SILENCE_ON_ICON}):\n")
+        text.append(f" silence, at the row's end: a click turns it on ({on}):\n")
         text.append("              no bell and no needs-you dots; another click, off\n")
-        text.append("\nThe line under ⚙ Settings", style="bold")
+        text.append(f"\nThe line under {SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
         text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")

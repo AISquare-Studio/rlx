@@ -90,6 +90,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
 from aisquare.cli.ui import adopt_picker
+from aisquare.cli.ui.icons import SPAWN_ICON
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.ticks import while_running
@@ -297,7 +298,7 @@ def next_step(projects: Sequence[ProjectInfo], managed: Collection[str]) -> Next
     if not any(project.id in managed for project in projects):
         name = project_service.display_name(projects[0])
         return NextStep(f"Next: open {name} and press Start manager", welcome=True)
-    return NextStep("Next: \uff0b Spawn agent")  # the sidebar's own action, as it reads
+    return NextStep(f"Next: {SPAWN_ICON} Spawn agent")  # the sidebar's own action, as it reads
 
 
 # --- pure helpers (unit-testable without a running app) ----------------------------------

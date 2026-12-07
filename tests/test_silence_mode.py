@@ -39,6 +39,7 @@ from typer.testing import CliRunner
 from aisquare.cli import watch
 from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -121,9 +122,18 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
     await settle(app)
 
 
+SHOWN_OFF = icons.SOUND_ON_ICON
+"""The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
+colour."""
+SHOWN_ON = f"{icons.SOUND_OFF_ICON} (muted)"
+"""The toggle while silence is on: the sound-off icon in the muted ink (its ``-on`` class). In a
+set where the two are one glyph (IC1), the ink is what says silence is on."""
+
+
 def _toggle_seen(app: FleetApp) -> tuple[str, str, bool]:
     toggle = app.query_one(sidebar_mod.SilenceToggle)
-    return shown(toggle), str(toggle.tooltip), app.silenced
+    muted = " (muted)" if toggle.has_class("-on") else ""
+    return f"{shown(toggle)}{muted}", str(toggle.tooltip), app.silenced
 
 
 # --- the toggle: one click, one switch, kept -----------------------------------------------
@@ -150,21 +160,21 @@ def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
     seen = drive(go)
     icon, tip, quiet, ui = seen["before"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
     )
     icon, tip, quiet, ui = seen["on"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_ON_ICON,
+        SHOWN_ON,
         sidebar_mod.SILENCE_ON_TIP,
         True,
         False,
     )
     icon, tip, quiet, ui = seen["off"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
@@ -204,7 +214,7 @@ def test_the_toggle_and_the_display_row_are_one_switch(tmp_path: Path, script: S
     assert seen["row"] is True and "needs-you dots" in seen["label"], seen
     assert seen["row after the toggle"] is False and seen["file after the toggle"] is False
     assert seen["toggle after the row"] == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
     ), seen
@@ -230,7 +240,7 @@ def test_silence_is_still_on_when_the_app_starts_again(tmp_path: Path, script: S
 
     assert drive(toggle) is True
     assert tomllib.loads(config.read_text(encoding="utf-8"))["ui"]["bell"] is False
-    assert drive(again) == (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
+    assert drive(again) == (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
 
 
 @pytest.mark.parametrize("size", [(60, 24), (100, 30)], ids=["60x24", "100x30"])
@@ -268,7 +278,7 @@ def test_the_bottom_bar_fits_the_toggle_at_the_end_of_the_settings_row(
     assert row.height == toggle.height == 1 and row.y == toggle.y, seen
     assert others.contains_region(row) and others.contains_region(toggle), seen
     assert row.right <= toggle.x and toggle.right == others.right, seen
-    icon = sidebar_mod.SILENCE_ON_ICON if silence else sidebar_mod.SILENCE_OFF_ICON
+    icon = icons.SOUND_OFF_ICON if silence else icons.SOUND_ON_ICON
     assert seen["drawn"].strip() == icon, seen["drawn"]
     assert seen["words"].endswith("Settings  ✗ 1  ⚠ 2"), seen["words"]
     assert line.y > row.y and (line.x, line.right) == (others.x, others.right), seen
@@ -392,8 +402,8 @@ def test_a_second_asq_on_the_same_home_follows_the_toggle_at_its_next_frame(
         return seen
 
     seen = drive(go, headroom=session_use((1, 42.0)))
-    on = (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
-    off = (sidebar_mod.SILENCE_OFF_ICON, sidebar_mod.SILENCE_OFF_TIP, False)
+    on = (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
+    off = (SHOWN_OFF, sidebar_mod.SILENCE_OFF_TIP, False)
     assert seen["clicked"] == on and seen["other before its frame"] == off, seen
     assert seen["other at its frame"] == (*on, False), seen["other at its frame"]
     assert not any(seen["other's marks"].values()), seen["other's marks"]

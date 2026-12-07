@@ -33,6 +33,7 @@ from rich.cells import cell_len
 from textual.pilot import Pilot
 
 from aisquare.cli.ui import app as app_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
 from aisquare.cli.ui.sidebar import (
@@ -947,7 +948,7 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
     assert seen["before"] == [], seen["before"]
     assert seen["lane"] == [
         "1  ✗ coder-1 is lost: open it to restart it",
-        "2  💤 coder-2 crashed: open it to restart it",
+        f"2  {icons.EXITED_ICON} coder-2 crashed: open it to restart it",
     ], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["tip"] == NEEDS_YOU_TIP, seen["tip"]
@@ -1151,7 +1152,7 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
         return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["rung"] == []
     lane, _detail = _board_w(limited_fleet)
@@ -1355,10 +1356,12 @@ def test_board_w_rings_once_for_a_crash_and_its_pick_shows_it(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it"], seen["lane"]
+    assert seen["lane"] == [f"1  {icons.EXITED_ICON} coder-2 crashed: open it to restart it"], seen[
+        "lane"
+    ]
     assert seen["bells"] == 1, "one bell for the one flip, over two reads"
     assert seen["detail"].splitlines()[:2] == [
-        "💤 coder-2 crashed: open it to restart it",
+        f"{icons.EXITED_ICON} coder-2 crashed: open it to restart it",
         "coder-2 exited with status 2, and nobody asked it to stop.",
     ], seen["detail"]
     assert seen["wanted"] == [], "board -w has no left pane to select it in"

@@ -33,7 +33,8 @@ from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
 from aisquare.cli.ui.confirm_button import ConfirmButton
-from aisquare.cli.ui.sidebar import SETTINGS_ICON
+from aisquare.cli.ui.icons import GROUP_ICON, PAUSED_ICON, SETTINGS_ICON
+from aisquare.cli.ui.theme import icon_ink
 from aisquare.models import ProjectGroup, ProjectInfo
 from aisquare.services.project import display_name
 
@@ -222,7 +223,7 @@ class ProjectMenu(RowMenu):
         resume = self.can.get(RESUME, True)
         options = []
         if pause or not resume:
-            options.append(Option("⏸ Pause agents…", id=PAUSE, disabled=not pause))
+            options.append(Option(f"{PAUSED_ICON} Pause agents…", id=PAUSE, disabled=not pause))
         if resume:
             options.append(Option("▶ Resume agents…", id=RESUME))
         return options
@@ -293,7 +294,12 @@ class GroupMenu(RowMenu):
         fold = "▾ Expand" if self.group.collapsed else "▸ Collapse"
         moves = self.move_options()
         with Vertical(id="project-menu"):
-            yield Static(Text(f"📁 {self.group.name}"), id="project-menu-title")
+            title = Text()
+            if GROUP_ICON:
+                title.append(GROUP_ICON, style=icon_ink(self.app.current_theme))
+                title.append(" ")
+            title.append(self.group.name)
+            yield Static(title, id="project-menu-title")
             yield MenuOptions(
                 Option("✎ Rename…", id=RENAME),
                 Option(f"📌 {pin}", id=PIN),

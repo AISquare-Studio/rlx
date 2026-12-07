@@ -365,7 +365,8 @@ DISPLAY_LABELS = {
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
-mode's too (OA2): off, the bottom bar's toggle shows 🔇, and a click there turns this switch."""
+mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
+switch."""
 
 
 def display_label(wid: str) -> str:

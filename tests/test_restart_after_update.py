@@ -23,6 +23,7 @@ from textual.app import App
 from textual.widgets._toast import Toast
 
 from aisquare.cli.ui import app as ui_app
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.core.store import store_session
 from aisquare.services import updates
@@ -173,7 +174,7 @@ def test_the_first_start_after_the_update_says_it_calmly_once_and_never_rings(
     assert [toast for toast, _ in again if toast == ui_app.RESTART_AFTER_UPDATE] == []
     assert rang == []
     words = ui_app.RESTART_AFTER_UPDATE
-    assert "Restart all… under ⚙ Settings does every one" in words
+    assert f"Restart all… under {icons.SETTINGS_NAME} does every one" in words
     # One by one, managers first; Restart all brings each manager back last (UP1 review, NIT 1).
     assert "each agent's Restart, managers first" in words
     assert words.count("managers first") == 1

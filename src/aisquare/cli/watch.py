@@ -56,12 +56,13 @@ _log = logging.getLogger(__name__)
 
 
 def role_icon(role: str) -> str:
-    """The role's icon as asq's left pane draws it (``cli.ui.sidebar.ROLE_ICON``), so a board
-    line and the agent's row in the sidebar show one icon for one role (B1 #13). Imported on
-    first use: the sidebar's module imports ``cli.ui.theme``, which imports this one."""
-    from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON
+    """The role's icon as asq's left pane draws it (``cli.ui.icons.role_icon``: one cell, the
+    app's own mark, IC1), so a board line and the agent's row in the sidebar show one icon for
+    one role (B1 #13). Imported on first use: nothing under ``cli.ui`` loads at ``cli.app``'s
+    import."""
+    from aisquare.cli.ui.icons import role_icon as drawn
 
-    return ROLE_ICON.get(role, CUSTOM_ROLE_ICON)
+    return drawn(role)
 
 
 _ROLE_STYLE = {

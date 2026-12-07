@@ -57,9 +57,9 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.icons import PAUSED_ICON, role_icon
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
-    ROLE_ICON,
     STATE_CHIP,
     STOP_STATES,
     StopAgent,
@@ -67,7 +67,7 @@ from aisquare.cli.ui.sidebar import (
     used_percent_text,
 )
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style, silenced
+from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
@@ -153,13 +153,15 @@ def info_line(
     named: bool = False,
     task: str | None = None,
     mark_style: str | None = None,
+    role_style: str | None = None,
 ) -> Text:
-    """``🔨 coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
+    """``■ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
 
     The Agent view's header and the Manager tab's first line, both:
     ``<icon> <label>  <chip> <state>[(exit)]  <account> · <pct>%  [#N title]  <model> <effort>
-    [detail][ · <persona>]``. The role icon and the label; the state chip (``💤 exited(N)``
+    [detail][ · <persona>]``. The role icon (one cell, in ``role_style``: the role's ink,
+    ``theme.role_ink``, IC1) and the label; the state chip (``◌ exited(N)``
     once it ended); the account (:func:`account_text`, its NAME alone — no ``#slot``) with its
     five-hour window percent USED from ``usage`` (agent and number → percent, the slow headroom
     read's: ``claude_accounts.limit_by_account``); the agent's ``task`` (:func:`task_words`,
@@ -203,7 +205,7 @@ def info_line(
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task, mark_style)
+    text, essential = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -221,7 +223,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task, mark_style)
+        text, _ = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
     return text
 
 
@@ -233,6 +235,7 @@ def _info_line(
     named: bool = False,
     task: str | None = None,
     mark_style: str | None = None,
+    role_style: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -243,7 +246,8 @@ def _info_line(
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append(f"{ROLE_ICON.get(agent.role, '🤖')} ")
+    text.append(role_icon(agent.role), style=role_style or "")
+    text.append(" ")
     text.append_text(label)
     text.append(SEPARATOR)
     exited = status.state == "exited" and agent.exit_status is not None
@@ -623,8 +627,9 @@ class InfoLine(Static):
             return
         width = self.content_size.width or None
         mark_style = needs_you_style(self.app)
+        role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, quiet)
+        wanted = (*self._line, width, mark_style, role_style, quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
@@ -639,6 +644,7 @@ class InfoLine(Static):
                     named=named,
                     task=task,
                     mark_style=mark_style,
+                    role_style=role_style,
                 ),
                 layout=layout,
             )
@@ -842,7 +848,7 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"⏸ {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        node.notify(f"{PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
