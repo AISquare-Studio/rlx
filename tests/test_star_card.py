@@ -23,6 +23,7 @@ from typing import Any, TypeVar
 import pytest
 from rich.cells import cell_len
 from rich.segment import Segment
+from textual import events
 from textual.app import App, ComposeResult
 from textual.color import Color
 from textual.pilot import Pilot
@@ -32,7 +33,6 @@ from textual.widgets import Input, Static
 
 from aisquare.cli.ui import star_ask, star_card
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.clipboard import ClipboardApp
 from aisquare.cli.ui.star_card import (
     CARD_WIDTH,
     GOLD,
@@ -44,10 +44,11 @@ from aisquare.cli.ui.star_card import (
 )
 from aisquare.cli.ui.theme import RLX_THEME, TEXT_CONTRAST, contrast_ratio, register_themes
 from aisquare.cli.ui.toasts import AskToast
-from aisquare.core.config import UiSettings
 from aisquare.services import star
 from tests.test_star_ask_ui import (
+    Host,
     Seams,
+    _at,
     _row,
     _state,
     asks,
@@ -63,17 +64,14 @@ from tests.ui_workers import laid_out, settle_page, settle_workers
 T = TypeVar("T")
 
 
-class Typist(ClipboardApp[None]):
-    """A host whose main pane is a field the person types into, as into an agent's pane."""
+class Typist(Host):
+    """ST1's host, its main pane a field the person types into, as into an agent's pane."""
 
     def __init__(self, *, focus_pane: bool = True, field: bool = True) -> None:
         super().__init__()
         register_themes(self)
         self.focus_pane = focus_pane
         self.field = field
-        self.ui_shown = UiSettings()
-        self.snapshot: Any = None
-        self.silenced = False
 
     def compose(self) -> ComposeResult:
         yield Input(id="pane") if self.field else Static("a pane", id="pane")
@@ -423,6 +421,29 @@ def test_a_click_presses_and_leaves_the_keyboard_where_it_was() -> None:
     got, focused, value = drive(go)
     assert got == ["pressed"]
     assert getattr(focused, "id", None) == "pane" and value == "ok"
+
+
+def test_a_press_dragged_off_a_button_presses_nothing_and_leaves_the_keyboard() -> None:
+    """Down on the Star button, up on the screen beside the card: no press, and the focus never
+    left the pane (a press alone takes no focus, ``FOCUS_ON_CLICK``)."""
+
+    async def go(app: Typist, pilot: Pilot[None]) -> tuple[list[str], Any, Any]:
+        card, got = show(app)
+        assert card is not None
+        await placed(app, pilot, card)
+        region = card.star_button.region
+        down = (region.x + 2, region.y)
+        app.post_message(events.MouseDown(app.screen, **_at(*down)))
+        await pilot.pause(0.05)
+        during = app.screen.focused
+        app.post_message(events.MouseMove(app.screen, **_at(2, down[1])))
+        app.post_message(events.MouseUp(app.screen, **_at(2, down[1])))
+        await pilot.pause(0.1)
+        return got, during, app.screen.focused
+
+    got, during, after = drive(go)
+    assert got == []
+    assert getattr(during, "id", None) == getattr(after, "id", None) == "pane"
 
 
 @pytest.mark.parametrize("key", ["enter", "space"])
