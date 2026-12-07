@@ -835,7 +835,7 @@ def read_in_tree(
 
 
 RESTART_IN_ITS_PROJECT = (
-    "restart it in its project from rlx (Restart all… under ⚙ Settings, or the agent's "
+    "restart it in its project from rlx (Restart all… under Settings, or the agent's "
     "Restart, managers first)"
 )
 """What :func:`read_named` asks of an agent whose launch named no tree: an rlx before 0.10.3

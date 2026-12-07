@@ -95,11 +95,6 @@ being the larger failure."""
 AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED, LOST, CRASHED})
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's :data:`MARK` shows."""
 
-HANDOVER_MARK = "🚫"
-"""The mark of a failed hand-over (:data:`HANDOVER`): its lane row's glyph, and its agent's own
-row's in the sidebar in place of its ⏳ (RA11), as the feed marks its line (``watch``'s 🚫
-"could not be moved")."""
-
 PROJECT_KINDS: frozenset[str] = frozenset({MANAGER_DOWN, FLEET_DOWN})
 """The kinds a project raises, one row for it whatever its rows say (:func:`agent_needs`)."""
 

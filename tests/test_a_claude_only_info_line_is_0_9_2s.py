@@ -28,9 +28,13 @@ from pathlib import Path
 import pytest
 from rich.text import Text
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.views.agent import info_line
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamSession
 from aisquare.services import claude_accounts as accounts_service
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 LABELS = {2: "work", 3: "account 3"}
@@ -85,36 +89,54 @@ ROWS = {
 }
 
 #: 0.9.2's painted line for each row at each width (a nowrap, ellipsis row of that width),
-#: less the pane id 0.10.2 took out of the header (Q2; the module docstring).
+#: less the pane id 0.10.2 took out of the header (Q2; the module docstring). Since IC1 the
+#: role icon is one cell where 0.9.2's emoji was two: a cut line shows one cell more of what
+#: it cut, and nothing it showed is cut.
 LINES_0_9_2 = {
-    ("manager", 38): "🧭 manager  ◦ waiting  account 3 · 0%",
-    ("manager", 45): "🧭 manager  ◦ waiting  account 3 · 0%",
-    ("manager", 60): "🧭 manager  ◦ waiting  account 3 · 0%",
-    ("manager", 200): "🧭 manager  ◦ waiting  account 3 · 0%",
-    ("coder-r2l", 38): "🔨 coder-…  ◦ waiting  account 3 · 0%…",
-    ("coder-r2l", 45): "🔨 coder-r2l  ◦ waiting  account 3 · 0%  cla…",
-    ("coder-r2l", 60): "🔨 coder-r2l  ◦ waiting  account 3 · 0%  claude-haiku-5-5 m…",
-    ("coder-r2l", 200): "🔨 coder-r2l  ◦ waiting  account 3 · 0%  claude-haiku-5-5 medium",
-    ("coder-01m78wvz", 38): "🔨 coder-01m78…  ▶ working  work · 7%…",
-    ("coder-01m78wvz", 45): "🔨 coder-01m78wvz  ▶ working  work · 7%  cla…",
-    ("coder-01m78wvz", 60): "🔨 coder-01m78wvz  ▶ working  work · 7%  claude-opus-5-5 hi…",
-    ("coder-01m78wvz", 200): "🔨 coder-01m78wvz  ▶ working  work · 7%  claude-opus-5-5 high",
+    ("manager", 38): f"{MANAGER_ICON} manager  ◦ waiting  account 3 · 0%",
+    ("manager", 45): f"{MANAGER_ICON} manager  ◦ waiting  account 3 · 0%",
+    ("manager", 60): f"{MANAGER_ICON} manager  ◦ waiting  account 3 · 0%",
+    ("manager", 200): f"{MANAGER_ICON} manager  ◦ waiting  account 3 · 0%",
+    ("coder-r2l", 38): f"{CODER_ICON} coder-r…  ◦ waiting  account 3 · 0%…",
+    ("coder-r2l", 45): f"{CODER_ICON} coder-r2l  ◦ waiting  account 3 · 0%  clau…",
+    (
+        "coder-r2l",
+        60,
+    ): f"{CODER_ICON} coder-r2l  ◦ waiting  account 3 · 0%  claude-haiku-5-5 me…",
+    (
+        "coder-r2l",
+        200,
+    ): f"{CODER_ICON} coder-r2l  ◦ waiting  account 3 · 0%  claude-haiku-5-5 medium",
+    ("coder-01m78wvz", 38): f"{CODER_ICON} coder-01m78w…  ▶ working  work · 7%…",
+    (
+        "coder-01m78wvz",
+        45,
+    ): f"{CODER_ICON} coder-01m78wvz  ▶ working  work · 7%  clau…",
+    (
+        "coder-01m78wvz",
+        60,
+    ): f"{CODER_ICON} coder-01m78wvz  ▶ working  work · 7%  claude-opus-5-5 high",
+    (
+        "coder-01m78wvz",
+        200,
+    ): f"{CODER_ICON} coder-01m78wvz  ▶ working  work · 7%  claude-opus-5-5 high",
 }
 
 #: 0.9.2's line with its styles (``Text.markup``) where the label is cut and where it is not.
 MARKUP_0_9_2 = {
     ("coder-r2l", 38): (
-        "🔨 [bold]coder-…[/bold]  [dim]◦ waiting[/dim]  [blue]account 3[dim][/blue] · "
+        f"{CODER_ICON} [bold]coder-r…[/bold]  [dim]◦ waiting[/dim]  [blue]account 3[dim][/blue] · "
         "[#3fb950][/dim]0%[/#3fb950]  [dim cyan]claude-haiku-5-5[/dim cyan] [cyan]medium"
         "[/cyan]"
     ),
     ("coder-r2l", 200): (
-        "🔨 [bold]coder-r2l[/bold]  [dim]◦ waiting[/dim]  [blue]account 3[dim][/blue] · "
+        f"{CODER_ICON} [bold]coder-r2l[/bold]  [dim]◦ waiting[/dim]  [blue]account 3[dim][/blue] · "
         "[#3fb950][/dim]0%[/#3fb950]  [dim cyan]claude-haiku-5-5[/dim cyan] [cyan]medium"
         "[/cyan]"
     ),
     ("coder-01m78wvz", 38): (
-        "🔨 [bold]coder-01m78…[/bold]  [green]▶ working[/green]  [blue]work[dim][/blue] · "
+        f"{CODER_ICON} [bold]coder-01m78w…[/bold]  [green]▶ working[/green]  "
+        "[blue]work[dim][/blue] · "
         "[#3fb950][/dim]7%[/#3fb950]  [dim cyan]claude-opus-5-5[/dim cyan] [cyan]high[/cyan]"
     ),
 }
@@ -159,14 +181,18 @@ def test_beside_another_agents_accounts_a_narrow_row_keeps_0_9_2s_account_and_us
 @pytest.mark.parametrize(
     ("row", "line"),
     [
-        ("manager", "🧭 manager  ◦ waiting  account 3 · 0%  claude-code"),
+        (
+            "manager",
+            f"{MANAGER_ICON} manager  ◦ waiting  account 3 · 0%  claude-code",
+        ),
         (
             "coder-r2l",
-            "🔨 coder-r2l  ◦ waiting  account 3 · 0%  claude-code  claude-haiku-5-5 medium",
+            f"{CODER_ICON} coder-r2l  ◦ waiting  account 3 · 0%  claude-code  "
+            "claude-haiku-5-5 medium",
         ),
         (
             "coder-01m78wvz",
-            "🔨 coder-01m78wvz  ▶ working  work · 7%  claude-code  claude-opus-5-5 high",
+            f"{CODER_ICON} coder-01m78wvz  ▶ working  work · 7%  claude-code  claude-opus-5-5 high",
         ),
     ],
 )

@@ -25,6 +25,7 @@ from textual.pilot import Pilot
 from textual.widgets import Button, Input, Select
 
 from aisquare.cli.ui import app as app_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import AttachTargetScreen
 from aisquare.cli.ui.sidebar import AccountsSelected, SpawnAgent, action_text
@@ -396,7 +397,7 @@ def test_the_step_after_a_sign_in_names_the_sidebars_one_spawn_action(tmp_path: 
     assert next_step([alpha], set()).welcome, "no manager yet: Welcome walks through it"
     fleet_up = next_step([alpha], {alpha.id})
     assert not fleet_up.welcome
-    label = action_text("\uff0b", "Spawn agent").plain.split()
+    label = action_text(icons.SPAWN_ICON, "Spawn agent").plain.split()
     assert fleet_up.text.split()[1:] == label, (fleet_up.text, label)
 
 

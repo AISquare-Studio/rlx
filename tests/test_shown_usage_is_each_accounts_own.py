@@ -72,6 +72,7 @@ from aisquare.models import (
 )
 from aisquare.services import claude_accounts as service
 from aisquare.statusline import FLEET_FILE
+from tests.ic1_marks import as_drawn_now
 from tests.test_a_removed_slots_place_goes_with_it import ticking  # noqa: F401 - fixture
 from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - fixtures, by name
     CLAUDE,
@@ -654,12 +655,14 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
 
     shown_now = _shown(work, endpoint, script, tmp_path)
 
-    recorded = {**_recorded()[name], **_recorded(SHOWN_106)[name]}
+    # rc's sidebar rows with the marks IC1 drew since (``tests.ic1_marks``): its figures and
+    # words are compared, and its emoji were redrawn on purpose.
+    recorded = as_drawn_now({**_recorded()[name], **_recorded(SHOWN_106)[name]})
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert _as_compared(answer) == _as_compared(recorded[key]), key
     redrawn = {key: _as_compared(shown_now[key]) for key in REDRAWN}
-    assert rcs_words_missed(_recorded()[name], redrawn) == []
+    assert rcs_words_missed(as_drawn_now(_recorded()[name]), redrawn) == []
 
 
 #: Where a Windows runner's test directory is (windows-py3.12, run 47182580166).

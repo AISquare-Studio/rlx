@@ -173,7 +173,7 @@ def test_the_first_start_after_the_update_says_it_calmly_once_and_never_rings(
     assert [toast for toast, _ in again if toast == ui_app.RESTART_AFTER_UPDATE] == []
     assert rang == []
     words = ui_app.RESTART_AFTER_UPDATE
-    assert "Restart all… under ⚙ Settings does every one" in words
+    assert "Restart all… under Settings does every one" in words
     # One by one, managers first; Restart all brings each manager back last (UP1 review, NIT 1).
     assert "each agent's Restart, managers first" in words
     assert words.count("managers first") == 1
