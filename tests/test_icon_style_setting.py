@@ -51,7 +51,7 @@ from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES, UiSettings, lo
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
 from aisquare.services import settings as settings_service
-from tests import toast_log
+from tests import conftest, toast_log
 from tests.test_icons import EXPORTS
 from tests.test_the_bell_says_what_needs_you import _alphas_board
 from tests.test_the_bell_says_what_needs_you import alpha_needs_you as _alpha_needs_you
@@ -187,11 +187,16 @@ def test_a_drawn_mark_reads_no_setting_and_board_w_applies_it_as_it_starts(
 
 
 _IMPORT_EVERY_CLI_MODULE = r"""
-import importlib, json, os, pkgutil, pwd, sys
+import importlib, json, os, pkgutil, sys
 
-real = pwd.getpwuid(os.getuid()).pw_dir
-watched = [os.environ["HOME"], os.path.join(real, ".rlx"), os.path.join(real, ".aisquare")]
-watched += [os.environ[name] for name in ("AISQUARE_HOME", "RLX_HOME") if name in os.environ]
+
+def spelt(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+real = [spelt(top) for top in json.loads(sys.argv[1])]
+named = ("HOME", "USERPROFILE", "AISQUARE_HOME", "RLX_HOME")
+watched = real + [spelt(os.environ[name]) for name in named if name in os.environ]
 seen = []
 
 
@@ -199,7 +204,7 @@ def hook(event, args):
     if event not in ("open", "os.scandir", "os.listdir", "os.mkdir") or not args:
         return
     try:
-        path = os.path.abspath(os.fsdecode(os.fspath(args[0])))
+        path = spelt(os.fsdecode(os.fspath(args[0])))
     except TypeError:  # a file descriptor
         return
     if any(path == top or path.startswith(top + os.sep) for top in watched):
@@ -207,6 +212,13 @@ def hook(event, args):
         raise PermissionError(f"a home read at import: {path}")
 
 
+refused = []
+for top in real:  # the hook itself, called: it refuses each of them (no event, no read)
+    try:
+        hook("open", (os.path.join(top, "config.toml"), "r", 0))
+    except PermissionError:
+        refused.append(top)
+seen.clear()
 sys.addaudithook(hook)
 import aisquare.cli
 
@@ -225,10 +237,27 @@ try:  # the control: a read of the setting is seen
 except Exception:  # noqa: BLE001
     pass
 print(json.dumps({"seen": at_import, "control": seen[len(at_import):], "failed": failed,
-                  "imported": imported}))
+                  "imported": imported, "real": real, "refused": refused}))
 """
 """Every module under ``aisquare.cli`` imported in a fresh interpreter, each home watched by an
-audit hook that records and refuses any read of it; then, as its control, the setting read."""
+audit hook that records and refuses any read of it; then, as its control, the setting read.
+The developer's own homes come in as its one argument (:func:`developers_homes`)."""
+
+
+def developers_homes() -> list[str]:
+    """The developer's own rlx homes, ``.rlx`` and ``.aisquare``, under each name the run
+    knows the developer's home by: as the run found it (``Path.home``: ``HOME``, or
+    ``USERPROFILE`` on Windows), the ``USERPROFILE`` it found, and the user database's
+    (``paths.account_home``, none on Windows); and the home the shell named, if it named one.
+    Read here, in the suite, and handed to the child, which read the user database with
+    ``pwd`` before: Windows has none (IC1 CI 47914407418, shards 3 and 4)."""
+    tops = {conftest._DEVELOPERS_HOME, paths.account_home()}
+    if conftest._DEVELOPERS_USERPROFILE:
+        tops.add(Path(conftest._DEVELOPERS_USERPROFILE))
+    homes = {str(home) for top in tops if top for home in paths.default_homes(user_home=top)}
+    if conftest.SHELL_HOME:
+        homes.add(conftest.SHELL_HOME)
+    return sorted(homes)
 
 
 @pytest.mark.parametrize("homes", ["named", "unset"])
@@ -236,9 +265,10 @@ def test_importing_every_cli_module_reads_no_config_file(tmp_path: Path, homes: 
     """Addendum 6, G3: no module reads the config, or anything else of a home, as it is
     imported: a mark read at an import read the person's setting from the config, at the
     suite's collection, before a test's home was its own. The homes named (as the suite runs)
-    or not set at all (the default home, under ``HOME``); the developer's own homes are watched
-    too, and refused. The home holds a config naming a set, so a read of it would be seen: the
-    control, the setting read after the imports, is."""
+    or not set at all (the default home, under ``HOME``, and ``USERPROFILE`` on Windows); the
+    developer's own homes are watched too (:func:`developers_homes`), and the hook refuses each
+    of them. The home holds a config naming a set, so a read of it would be seen: the control,
+    the setting read after the imports, is."""
     home = tmp_path / "home"
     config = home / ".rlx" / "config.toml"  # the config path of both: the control reads it
     config.parent.mkdir(parents=True)
@@ -249,7 +279,10 @@ def test_importing_every_cli_module_reads_no_config_file(tmp_path: Path, homes: 
     before = sorted(home.rglob("*"))
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "HOME": str(home),
+        # Windows: asyncio's _overlapped opens a socket at import, which needs SYSTEMROOT
+        # (tests/test_remote_stays_off_the_hook_path.py); the home is USERPROFILE's there too.
+        **{name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ},
+        **dict.fromkeys(conftest.USER_HOME_VARS, str(home)),
         "PYTHONDONTWRITEBYTECODE": "1",
         **(
             {"AISQUARE_HOME": str(config.parent), "RLX_HOME": str(config.parent)}
@@ -257,8 +290,9 @@ def test_importing_every_cli_module_reads_no_config_file(tmp_path: Path, homes: 
             else {}
         ),
     }
+    real = developers_homes()
     done = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _IMPORT_EVERY_CLI_MODULE],
+        [sys.executable, "-I", "-B", "-c", _IMPORT_EVERY_CLI_MODULE, json.dumps(real)],
         env=env,
         capture_output=True,
         text=True,
@@ -269,8 +303,10 @@ def test_importing_every_cli_module_reads_no_config_file(tmp_path: Path, homes: 
     seen = json.loads(done.stdout.strip().splitlines()[-1])
     assert seen["failed"] == [], seen["failed"]
     assert len(seen["imported"]) > 50, "the premise: every cli module imported"
+    assert len(real) >= 2 and seen["refused"] == seen["real"], "the developer's homes refused"
     assert seen["seen"] == [], "a home read as a module was imported"
-    assert ["open", str(config)] in seen["control"], "the control: a read of it is seen"
+    config_seen = ["open", os.path.normcase(str(config))]
+    assert config_seen in seen["control"], "the control: a read of it is seen"
     assert sorted(home.rglob("*")) == before, "nothing made under the home"
 
 
