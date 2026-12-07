@@ -3879,7 +3879,12 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
     """Review of #240, "also confirmed": a refresh whose read of the project failed lists
     none of its agents (``refresh_data`` fails open, the cost on the card), and Stop on
     the agent's still-open view was then refused as "no longer listed" while the agent
-    ran. The dialog opens on the row the view shows; the service decides."""
+    ran. The dialog opens on the row the view shows; the service decides.
+
+    Each click's outcome is waited for, not a pause: the agent's view after the click on its
+    row, and the dialog or the refusal after the click on Stop. One pause after the row's click
+    read the view start opens, the project's, on windows-latest (IC1 CI 47914407418, shard 8):
+    the click had landed on the row and its view came up later."""
     seed(tmp_path, ("prj_a", "alpha", None))
     live = [status("prj_a", "coder-auth", "coder", "working")]
     failing: list[Exception] = []
@@ -3891,16 +3896,19 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
 
     list_agents_as(monkeypatch, fake)
 
+    def refused(app: FleetApp) -> bool:
+        return any("no longer listed" in str(n.message) for n in app._notifications)
+
     async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-auth"))
-        await pilot.pause()
+        await settle_until(app, lambda: _viewing(app, "coder-auth"))
         view = app.current_view()
-        assert isinstance(view, AgentView)
+        assert isinstance(view, AgentView), f"the row opened {type(view).__name__}"
         failing.append(fleet_service.FleetUnavailable("database is locked"))
         await refreshed(app)
         await pilot.click(view.query_one("#agent-stop", Button))
-        await pilot.pause()
+        await settle_until(app, lambda: isinstance(app.screen, StopAgentScreen) or refused(app))
         said = [str(n.message) for n in app._notifications]
         return type(app.screen).__name__, said
 
