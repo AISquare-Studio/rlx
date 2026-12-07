@@ -508,7 +508,9 @@ def test_projects_render_as_alternating_cards(tmp_path: Path, script: Script) ->
     assert [c[1] for c in cards] == [True, False, True]
     assert [c[2] for c in cards] == [False, True, False]
     assert all(even != odd for _, even, odd, _ in cards)  # never both, never neither
-    assert [c[3].split()[1] for c in cards] == ["alpha", "beta", "gamma"]
+    assert [c[3].strip() for c in cards] == [
+        icons.with_icon(icons.PROJECT_ICON, name) for name in ("alpha", "beta", "gamma")
+    ]
 
 
 def test_agent_rows_show_role_icon_state_chip_and_exit_status(

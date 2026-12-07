@@ -39,8 +39,10 @@ from aisquare.cli.ui.sidebar import (
     SilenceToggle,
     agent_row_text,
     group_header_text,
+    project_chips_text,
     project_title_text,
     row_mark,
+    state_styles,
 )
 from aisquare.cli.ui.theme import ROLE_TONES
 from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES, ExplainabilitySettings
@@ -413,6 +415,31 @@ def test_a_projects_and_a_groups_icon_are_muted(
     assert header.plain == f"▾ {chosen.group} frontend"
     assert _ink_at(header, 2) == "#8c8e94"
     assert _style_at(header, header.plain.index("frontend")).bold
+
+
+@pytest.mark.parametrize("theme_name", ["textual-dark", "textual-light", "nord", "ansi-dark"])
+def test_the_cards_limited_count_draws_its_mark_as_a_limited_row_does_and_its_count_bold(
+    theme_name: str,
+) -> None:
+    """Tester of IC1 (#8998): the card's ◔ count was drawn all bold in the text's colour, where
+    a limited agent's row draws the ◔ in the limited state's tone. State marks keep their tone:
+    the card's ◔ is drawn as the row's is, and its count bold, as it was. With no theme's styles
+    (a card before its first paint), :data:`STATE_CHIP`'s."""
+    from textual.theme import BUILTIN_THEMES
+
+    styles = state_styles(BUILTIN_THEMES[theme_name], App[None]().ansi_theme_dark)
+    limited = [_agent(f"reviewer-{n}", "reviewer", state="limited") for n in (1, 2)]
+    project = ProjectInfo(id="prj_1", root=Path("proj"), onboarded_at=NOW)
+    mark = icons.LIMITED_ICON
+    row = agent_row_text(limited[0], styles=styles)
+    for drawn, want in (
+        (project_chips_text(project, limited, styles), _style_at(row, row.plain.index(mark))),
+        (project_chips_text(project, limited), Style.parse(STATE_CHIP["limited"][1])),
+    ):
+        at = drawn.plain.index(f"{mark}2")
+        assert _style_at(drawn, at) == want, (theme_name, drawn.spans)
+        assert not _style_at(drawn, at).bold, "a state's mark is not bold (state_styles)"
+        assert _style_at(drawn, at + 1).bold, "the count, as it was"
 
 
 def test_with_icon_leaves_the_bare_name_for_a_set_with_none() -> None:

@@ -723,8 +723,9 @@ def project_chips_text(
     is alive and parked, and the card said nothing of it until its row was found). The ◔
     counts the rows that draw it (:func:`row_mark`): a limited agent whose hand-over failed
     draws ⊘, and shows in the needs-you mark alone (RA11). ``styles``, :func:`state_styles`:
-    the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2),
-    no mark."""
+    each mark in its theme's ink, else :data:`STATE_CHIP`'s: the ◔ in its state's tone, as a
+    limited agent's row draws it, its count bold (it was all bold, in the text's colour:
+    tester of IC1, #8998). ``quiet``: silence mode (OA2), no mark."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
@@ -732,16 +733,19 @@ def project_chips_text(
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     bells = 0 if quiet else bells_of(statuses)
     limited = sum(1 for s in statuses if row_mark(s)[1] == "limited")
-    counts: list[tuple[str, str]] = []
+    counts: list[Text] = []
     if alive:
-        counts.append((str(alive), "bold"))
+        counts.append(Text(str(alive), style="bold"))
     if bells:
-        counts.append(_needs_you_mark(styles))
+        counts.append(Text(*_needs_you_mark(styles)))
     if limited:
-        counts.append((f"{STATE_CHIP['limited'][0]}{limited}", "bold"))
-    for place, (count, style) in enumerate(counts):
+        mark, fallback = STATE_CHIP["limited"]
+        chip = Text(mark, style=(styles or {}).get("limited", fallback))
+        chip.append(str(limited), style="bold")
+        counts.append(chip)
+    for place, count in enumerate(counts):
         text.append("  " if place == 0 else " · ", style=None if place == 0 else "dim")
-        text.append(count, style=style)
+        text.append_text(count)
     return text
 
 

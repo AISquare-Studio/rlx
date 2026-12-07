@@ -342,12 +342,15 @@ CHIPS = {
 def _author_in(line: str) -> str | None:
     """Which author ``line`` names: ``manager``, ``coder-auth``, ``you`` or none. A line naming
     one by its name or its icon anywhere, without its whole chip, fails here: a follower must
-    not repeat any of it."""
+    not repeat any of it. An icon names its author only where no other author draws it: the
+    Colour bar set draws one ``▎`` for every role, in each role's ink (IC1)."""
+    drawn = {"manager": watch.role_icon("manager"), "coder-auth": watch.role_icon("coder")}
+    own = {who: (icon,) for who, icon in drawn.items() if [*drawn.values()].count(icon) == 1}
     named = [
         name
         for name, marks in (
-            ("manager", ("manager", watch.role_icon("manager"))),
-            ("coder-auth", ("coder-auth", watch.role_icon("coder"))),
+            ("manager", ("manager", *own.get("manager", ()))),
+            ("coder-auth", ("coder-auth", *own.get("coder-auth", ()))),
             ("you", ("⌨️",)),
         )
         if any(mark in line for mark in marks)

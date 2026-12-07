@@ -144,12 +144,9 @@ def test_each_choice_is_named_and_shows_a_few_of_its_own_marks() -> None:
     """R13: what the row names is what the app will draw: each choice's name, the default's
     said, and its own manager, coder, tester and reviewer marks."""
     names = {style: icon_style_prompt(style).plain for style in ICON_STYLES}
-    assert [name.split("  ")[0] for name in names.values()] == [
-        "Outline (default)" if DEFAULT_ICON_STYLE == "outline" else "Outline",
-        "Solid",
-        "Symbols",
-        "Colour bar",
-    ]
+    named = dict(zip(ICON_STYLES, ["Outline", "Solid", "Symbols", "Colour bar"], strict=True))
+    named[DEFAULT_ICON_STYLE] += " (default)"
+    assert [name.split("  ")[0] for name in names.values()] == list(named.values())
     for style, prompt in names.items():
         own = icons.SETS[icons.STYLES[style]]
         assert prompt.split("  ")[1].split() == [own.roles[role] for role in ICON_SAMPLE], style
