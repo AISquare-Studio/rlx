@@ -556,9 +556,9 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
   {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?,
-  keep_trailing_spaces?}`, `pty.subscribe {pty_id, read_only, keep_trailing_spaces?}`,
-  `pty.kill` and `pty.list`, each through `rlxd call` but the stream. Their shapes are
-  in `schemas/v1/README.md`.
+  keep_trailing_spaces?, include_modes?}`, `pty.subscribe {pty_id, read_only,
+  keep_trailing_spaces?, include_modes?}`, `pty.kill` and `pty.list`, each through
+  `rlxd call` but the stream. Their shapes are in `schemas/v1/README.md`.
 - **The stream:** `pty.subscribe` sends the screen (`pty.snapshot`), then the PTY's
   `pty.output` and `pty.exited`. A client too slow to keep up gets a fresh snapshot
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
@@ -567,7 +567,7 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
   prints for the same screen, byte for byte. `crate::vt` is tmux 3.8's own grid, screen
   writes and input parser, ported. Each ported file keeps tmux's ISC notice.
-  `tests/vt_tmux.rs` checks it against tmux itself on 61 screens, and `tests/pty.rs`
+  `tests/vt_tmux.rs` checks it against tmux itself on 87 screens, and `tests/pty.rs`
   runs the handoff's own `cmp`.
 - **Trailing spaces, on request** (task #92). `-e -p` drops each row's trailing spaces,
   coloured ones too, so a bar of coloured cells that reaches a row's end loses its last
@@ -579,6 +579,31 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   PTY print as they asked. Without it, or `false`, the text is `-e -p`'s as before.
   `tests/vt_tmux.rs` checks both against tmux on every screen. An rlxd from before the
   field ignores it, whatever its value, and answers with the trimmed text: no error.
+- **The modes and the main screen, on request** (task #95). A terminal that shows a
+  screen a program has been drawing must also take on the modes it set, or mouse
+  tracking, a scroll region or the keypad behave wrong until the program redraws. With
+  `include_modes: true`, `pty.screen`'s reply, and every `pty.snapshot` of a stream that
+  asked, also has:
+  - `modes`: `scroll_region [top, bottom]` (from 0, both in it), `wrap`, `insert`,
+    `origin`, `cursor_keys_app`, `keypad_app`, `mouse {standard, button, any, sgr,
+    utf8}`, `bracketed_paste`, `focus_events` and `extended_keys` (0, 1 or 2). Each is
+    what a tmux format says of the pane: `scroll_region_upper`/`_lower`, `wrap_flag`,
+    `insert_flag`, `origin_flag`, `keypad_cursor_flag`, `keypad_flag`,
+    `mouse_standard_flag` (1000), `mouse_button_flag` (1002), `mouse_all_flag` (1003:
+    tmux's `mouse_any_flag` is whether any of the three is on), `mouse_sgr_flag`,
+    `mouse_utf8_flag`, `bracket_paste_flag`, 1004 in `pane_private_modes` and
+    `pane_key_mode`.
+  - `main_screen`: while `alternate` is true, `{text, cursor}`, the main screen under
+    the alternate one as `capture-pane -e -p -a` prints it (`-N` too with
+    `keep_trailing_spaces`), and the cursor saved with it (`alternate_saved_x`/`_y`;
+    null when `?47h` or `?1047h` saved none). Otherwise null.
+
+  Without the flag, or `false`, the reply has neither key: a client built before them
+  never sees them. Other streams of the PTY get them only if they asked. The frame's
+  limit counts the main screen too: a screen and main screen too long together are
+  `screen_too_long`. `crate::vt` reports what it already tracks, as tmux does;
+  `tests/vt_tmux.rs` compares every field with tmux's format on every screen. An rlxd
+  from before the field ignores it and sends neither key.
 - **A program's output can't take rlxd down.** The model parses what a program writes,
   so it takes hostile bytes too; a seeded random test feeds it such bytes, with resizes
   in the middle of sequences, and checks it never panics and its memory stays bounded.

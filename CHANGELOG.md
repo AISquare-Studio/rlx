@@ -13,6 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
   dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
   stream. Without it the text is unchanged.
+- **rlxd can report a terminal's modes and the screen under a full-screen program.**
+  `pty.screen` and `pty.subscribe` take `include_modes: true` and then also give the
+  modes the program set (mouse tracking, the scroll region, the keypad and cursor keys,
+  bracketed paste, focus events, extended keys), as tmux reports them, and, while the
+  program uses the alternate screen, the main screen under it. A view opened while such
+  a program runs can then take the mouse and draw as it expects. Without the flag the
+  reply is unchanged.
 
 ### Changed
 
