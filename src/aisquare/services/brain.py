@@ -1037,6 +1037,13 @@ def _rlx_version() -> str:
     return __version__
 
 
+def _this_release() -> str:
+    """This rlx as a person reads it, ``rlx 0.11.0``: ``core.version.release_name`` (VR1)."""
+    from aisquare.core.version import release_name
+
+    return release_name()
+
+
 class Channel:
     """The protocol's two ends: frames read from ``reader``, written to ``writer``."""
 
@@ -1088,8 +1095,8 @@ def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
     protocol = _protocol_of(frame)
     if protocol not in PROTOCOLS:
         message = (
-            f"rlxd speaks brain protocol {frame.get('protocol')!r}, and this rlx "
-            f"{_rlx_version()} speaks {', '.join(map(str, PROTOCOLS))}: upgrade the older one"
+            f"rlxd speaks brain protocol {frame.get('protocol')!r}, and this "
+            f"{_this_release()} speaks {', '.join(map(str, PROTOCOLS))}: upgrade the older one"
         )
         channel.write(
             {
@@ -1105,7 +1112,7 @@ def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
     if theirs != list(ENV_NAMES):
         named = set(theirs) if isinstance(theirs, list) else set()
         message = (
-            f"rlxd sends other variables with a hook than this rlx {_rlx_version()} sets: "
+            f"rlxd sends other variables with a hook than this {_this_release()} sets: "
             f"only rlxd's {sorted(map(str, named - set(ENV_NAMES)))}, only rlx's "
             f"{sorted(set(ENV_NAMES) - named)}; install the rlx and rlxd of one release"
         )
