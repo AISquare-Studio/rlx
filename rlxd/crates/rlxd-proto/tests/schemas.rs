@@ -2888,6 +2888,32 @@ fn pty_documents_validate_and_print_back_as_themselves() {
             subscribe
         );
     }
+    // #92: keep_trailing_spaces, on both, is printed only when true: false is absent's.
+    for (given, printed) in [
+        (true, json!({"pty_id": PTY, "keep_trailing_spaces": true})),
+        (false, json!({ "pty_id": PTY })),
+    ] {
+        let screen = json!({"pty_id": PTY, "keep_trailing_spaces": given});
+        assert_eq!(
+            agrees::<PtyScreenParams>("pty-screen.json", &screen),
+            printed
+        );
+        let mut subscribe = screen.clone();
+        subscribe["read_only"] = json!(true);
+        let mut printed = printed.clone();
+        printed["read_only"] = json!(true);
+        assert_eq!(
+            agrees::<PtySubscribeParams>("pty-subscribe.json", &subscribe),
+            printed
+        );
+    }
+    let both = json!({"pty_id": PTY, "scrollback": 10, "keep_trailing_spaces": true});
+    assert_eq!(agrees::<PtyScreenParams>("pty-screen.json", &both), both);
+    let parsed: PtyScreenParams = serde_json::from_value(json!({ "pty_id": PTY })).unwrap();
+    assert!(!parsed.keep_trailing_spaces, "absent is false");
+    let parsed: PtySubscribeParams =
+        serde_json::from_value(json!({"pty_id": PTY, "read_only": true})).unwrap();
+    assert!(!parsed.keep_trailing_spaces, "absent is false");
 
     let live = json!({"pty_id": PTY, "text": "\u{1b}[31mred\u{1b}[39m plain\n\n",
         "cursor": {"x": 80, "y": 0, "visible": false}, "cols": 80, "rows": 2,
@@ -3003,6 +3029,22 @@ fn pty_documents_refuse_their_wrong_shapes() {
         json!({"pty_id": PTY, "scrollback": 50_001}),
     );
     both_refuse::<PtySubscribeParams>("pty-subscribe.json", json!({ "pty_id": PTY }));
+    for wrong in [
+        json!("yes"),
+        json!(1),
+        json!(null),
+        json!([true]),
+        json!("true"),
+    ] {
+        both_refuse::<PtyScreenParams>(
+            "pty-screen.json",
+            json!({"pty_id": PTY, "keep_trailing_spaces": wrong}),
+        );
+        both_refuse::<PtySubscribeParams>(
+            "pty-subscribe.json",
+            json!({"pty_id": PTY, "read_only": true, "keep_trailing_spaces": wrong}),
+        );
+    }
 
     let screen = |extra: Value| {
         let mut screen = json!({"pty_id": PTY, "text": "", "cursor": {"x": 0, "y": 0,
@@ -3225,6 +3267,25 @@ fn pty_builders_print_what_their_schemas_accept_and_refuse_the_rest() {
             .is_err()
     );
     assert!(PtySubscribeParams::new(PTY, true).is_ok());
+    // #92: the builders print the flag only when it is set.
+    let screen = PtyScreenParams::new(PTY).unwrap();
+    assert_eq!(
+        serde_json::to_value(screen.clone().with_keep_trailing_spaces(true)).unwrap(),
+        json!({"pty_id": PTY, "keep_trailing_spaces": true})
+    );
+    assert_eq!(
+        serde_json::to_value(screen.with_keep_trailing_spaces(false)).unwrap(),
+        json!({ "pty_id": PTY })
+    );
+    let subscribe = PtySubscribeParams::new(PTY, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(subscribe.clone().with_keep_trailing_spaces(true)).unwrap(),
+        json!({"pty_id": PTY, "read_only": true, "keep_trailing_spaces": true})
+    );
+    assert_eq!(
+        serde_json::to_value(subscribe.with_keep_trailing_spaces(false)).unwrap(),
+        json!({"pty_id": PTY, "read_only": true})
+    );
     assert!(PtyKillParams::new("").is_err());
     assert!(PtyRef::new(PTY).is_ok());
 }

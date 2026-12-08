@@ -565,12 +565,14 @@ impl Host {
         PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it.
+    /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it, or `-e -p -N`
+    /// when they keep trailing spaces.
     pub fn screen(&self, params: &PtyScreenParams) -> Result<PtyScreen, Refused> {
         let pty = self.find(&params.pty_id)?;
         let scrollback = params.scrollback.unwrap_or(0);
+        let keep_trailing_spaces = params.keep_trailing_spaces;
         let print = |terminal: &mut Terminal| {
-            let text = terminal.capture(scrollback);
+            let text = terminal.capture_with(scrollback, keep_trailing_spaces);
             let (cols, rows) = terminal.size();
             let state = (terminal.alternate(), terminal.history());
             (text, terminal.cursor(), cols, rows, state)

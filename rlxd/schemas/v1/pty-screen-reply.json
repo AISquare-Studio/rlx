@@ -69,7 +69,7 @@
       "minimum": 0
     },
     "text": {
-      "description": "The screen, byte for byte what `tmux capture-pane -e -p` prints for it (with\n`-S -n` for `scrollback`): each line, its colours and attributes as SGR sequences,\ntrailing spaces dropped, and a newline after every line, the blank ones too.",
+      "description": "The screen, byte for byte what `tmux capture-pane -e -p` prints for it (with\n`-S -n` for `scrollback`): each line, its colours and attributes as SGR sequences,\ntrailing spaces dropped, and a newline after every line, the blank ones too. With\n`keep_trailing_spaces`, what `-e -p -N` prints: the trailing spaces kept.",
       "type": "string"
     }
   },

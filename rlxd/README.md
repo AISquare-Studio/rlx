@@ -555,9 +555,10 @@ rlxd holds processes on pseudo-terminals (handoff 1.4), as tmux held the fleet's
 ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the screen.
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
-  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?}`,
-  `pty.subscribe {pty_id, read_only}`, `pty.kill` and `pty.list`, each through `rlxd
-  call` but the stream. Their shapes are in `schemas/v1/README.md`.
+  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?,
+  keep_trailing_spaces?}`, `pty.subscribe {pty_id, read_only, keep_trailing_spaces?}`,
+  `pty.kill` and `pty.list`, each through `rlxd call` but the stream. Their shapes are
+  in `schemas/v1/README.md`.
 - **The stream:** `pty.subscribe` sends the screen (`pty.snapshot`), then the PTY's
   `pty.output` and `pty.exited`. A client too slow to keep up gets a fresh snapshot
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
@@ -566,8 +567,18 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
   prints for the same screen, byte for byte. `crate::vt` is tmux 3.8's own grid, screen
   writes and input parser, ported. Each ported file keeps tmux's ISC notice.
-  `tests/vt_tmux.rs` checks it against tmux itself on 41 screens, and `tests/pty.rs`
+  `tests/vt_tmux.rs` checks it against tmux itself on 61 screens, and `tests/pty.rs`
   runs the handoff's own `cmp`.
+- **Trailing spaces, on request** (task #92). `-e -p` drops each row's trailing spaces,
+  coloured ones too, so a bar of coloured cells that reaches a row's end loses its last
+  cell. With `keep_trailing_spaces: true`, `pty.screen`'s `text` is what `capture-pane
+  -e -p -N` prints instead (`-S -n` still adds the `scrollback`): every cell tmux
+  allocated a row, its spaces kept. As in tmux, a row is not padded out to the width:
+  one never written to is still empty. `pty.subscribe` with the flag gets every
+  `pty.snapshot` of that stream so, its first and any resync's; other streams of the
+  PTY print as they asked. Without it, or `false`, the text is `-e -p`'s as before.
+  `tests/vt_tmux.rs` checks both against tmux on every screen. An rlxd from before the
+  field ignores it, whatever its value, and answers with the trimmed text: no error.
 - **A program's output can't take rlxd down.** The model parses what a program writes,
   so it takes hostile bytes too; a seeded random test feeds it such bytes, with resizes
   in the middle of sequences, and checks it never panics and its memory stays bounded.

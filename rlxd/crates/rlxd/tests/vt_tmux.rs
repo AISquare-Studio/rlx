@@ -1,6 +1,7 @@
 //! rlxd's screen model against tmux itself (handoff 0.11.0, 1.4): the same bytes go to a
 //! tmux pane and to `rlxd::vt::Terminal`, and `capture-pane -e -p` must equal the model's
-//! capture byte for byte, the cursor too.
+//! capture byte for byte, the cursor too. So must `capture-pane -e -p -N` the model's
+//! capture that keeps trailing spaces (#92), for every fixture.
 //!
 //! The bytes reach tmux through a pseudo-terminal, which turns each `\n` into `\r\n`
 //! (ONLCR), so the model gets them turned the same way. Without tmux on `PATH` the test
@@ -50,6 +51,21 @@ fn paragraph() -> String {
         "x".repeat(37),
         "y".repeat(50)
     )
+}
+
+/// rlx-app's coloured bar (#92): two spaces, then `cells` spaces each on its own
+/// truecolour background, then a reset and a newline.
+fn bar(cells: u32) -> String {
+    let mut text = String::from("  ");
+    for i in 0..cells {
+        text.push_str(&format!(
+            "\x1b[48;2;{};{};100m ",
+            (i * 5) % 256,
+            255 - (i * 5) % 256
+        ));
+    }
+    text.push_str("\x1b[0m\n");
+    text
 }
 
 fn fixtures() -> Vec<Fixture> {
@@ -191,6 +207,82 @@ fn fixtures() -> Vec<Fixture> {
             "\x1b[3;5H\x1b[1msaved\x1b7\x1b[10;10Hmoved\x1b8back",
         ),
     ];
+    // #92: trailing spaces, which -e -p drops and -N keeps, row by row as tmux allocated
+    // each. Every fixture is compared both ways; these are the ones where they differ.
+    all.extend([
+        fixture("rlx-app's coloured bar", bar(48)),
+        Fixture {
+            // 50 wide, the bar reaches the edge: -e -p loses its last coloured cell.
+            cols: 50,
+            rows: 6,
+            ..fixture("rlx-app's coloured bar to the edge", bar(48))
+        },
+        fixture(
+            "trailing default-background spaces",
+            "text   \nab \n\x1b[31mred\x1b[0m    \n   x   \n\x1b[1mbold   \x1b[0m",
+        ),
+        fixture(
+            "a full-width line",
+            format!(
+                "{}\n{}{}\n\x1b[44m{}\x1b[0m",
+                "f".repeat(80),
+                "g".repeat(70),
+                " ".repeat(10),
+                " ".repeat(80)
+            ),
+        ),
+        fixture(
+            "a wrapped line ending in spaces",
+            format!(
+                "{}\x1b[42m{}\x1b[0m   \nnext",
+                "w".repeat(78),
+                " ".repeat(6)
+            ),
+        ),
+        fixture(
+            "a wide character at the edge after spaces",
+            format!(
+                "{}中\n{}中\x1b[45m  \x1b[0m",
+                " ".repeat(78),
+                " ".repeat(79)
+            ),
+        ),
+        fixture(
+            "blank lines",
+            "one\n\n   \n\x1b[44m\x1b[K\x1b[0m\n\n\x1b[41m \x1b[0m\nseven",
+        ),
+        fixture(
+            "trailing spaces on the alternate screen",
+            format!(
+                "main  \n\x1b[?1049h\x1b[H\x1b[46m{}\x1b[0m  \n{}",
+                " ".repeat(20),
+                bar(30)
+            ),
+        ),
+    ]);
+    for (name, resize) in [
+        ("a bar resized narrower", (40, 24)),
+        ("a bar resized wider", (120, 24)),
+    ] {
+        all.push(Fixture {
+            cols: 60,
+            resize: Some(resize),
+            scrollback: 20,
+            ..fixture(name, format!("{}  spaces  \n{}", bar(50), bar(20)))
+        });
+    }
+    all.push(Fixture {
+        rows: 5,
+        scrollback: 30,
+        ..fixture("bars in the history", {
+            let mut text = String::new();
+            for i in 0..12 {
+                text.push_str(&bar(10 + i * 4));
+                text.push_str(&format!("row {i}   \n"));
+            }
+            text
+        })
+    });
     all.push(Fixture {
         scrollback: 10,
         ..fixture("history", {
@@ -398,8 +490,9 @@ impl Tmux {
     }
 
     /// Shows `fixture` in a pane of its own, and once the screen is still, returns its
-    /// capture and the cursor, and closes the pane's session.
-    fn show(&self, n: usize, fixture: &Fixture) -> (Vec<u8>, String) {
+    /// capture, its capture keeping trailing spaces (`-N`), and the cursor, and closes the
+    /// pane's session.
+    fn show(&self, n: usize, fixture: &Fixture) -> Shown {
         let file = self.dir.join(format!("{n}.bin"));
         std::fs::write(&file, &fixture.bytes).unwrap();
         let session = format!("f{n}");
@@ -429,6 +522,8 @@ impl Tmux {
                 args.extend(["-S", start.as_str()]);
             }
             let text = self.run(&args);
+            args.push("-N");
+            let kept = self.run(&args);
             let cursor = self.run(&[
                 "display-message",
                 "-p",
@@ -436,7 +531,11 @@ impl Tmux {
                 s,
                 "#{cursor_x},#{cursor_y} #{pane_width}x#{pane_height}",
             ]);
-            (text, String::from_utf8_lossy(&cursor).trim().to_owned())
+            Shown {
+                text,
+                kept,
+                cursor: String::from_utf8_lossy(&cursor).trim().to_owned(),
+            }
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut last = capture(&session);
@@ -451,6 +550,17 @@ impl Tmux {
         self.close(&session);
         shown
     }
+}
+
+/// A pane's screen as tmux printed it.
+#[derive(PartialEq)]
+struct Shown {
+    /// `capture-pane -e -p`.
+    text: Vec<u8>,
+    /// `capture-pane -e -p -N`: trailing spaces kept.
+    kept: Vec<u8>,
+    /// `cursor_x,cursor_y widthxheight`.
+    cursor: String,
 }
 
 impl Drop for Tmux {
@@ -494,21 +604,28 @@ fn check(tmux: &Tmux, fixtures: &[Fixture]) -> Vec<String> {
             );
             continue;
         }
-        let (expected, cursor) = tmux.show(n, fixture);
+        let Shown { text, kept, cursor } = tmux.show(n, fixture);
         let mut model = Terminal::new(fixture.cols, fixture.rows, 2000, "test");
         model.feed(&onlcr(&fixture.bytes));
         if let Some((x, y)) = fixture.resize {
             model.resize(x, y);
         }
-        let text = model.capture(fixture.scrollback);
+        let ours_text = model.capture(fixture.scrollback);
+        let ours_kept = model.capture_with(fixture.scrollback, true);
         let (x, y, _) = model.cursor();
         let (cols, rows) = model.size();
         let ours = format!("{x},{y} {cols}x{rows}");
-        if expected != text.as_bytes() {
+        if text != ours_text.as_bytes() {
             failures.push(format!(
                 "{}: the frame differs {}",
                 fixture.name,
-                first_difference(&expected, text.as_bytes())
+                first_difference(&text, ours_text.as_bytes())
+            ));
+        } else if kept != ours_kept.as_bytes() {
+            failures.push(format!(
+                "{}: the frame keeping trailing spaces (-N) differs {}",
+                fixture.name,
+                first_difference(&kept, ours_kept.as_bytes())
             ));
         } else if cursor != ours {
             failures.push(format!(

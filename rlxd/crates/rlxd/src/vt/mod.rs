@@ -134,6 +134,14 @@ impl Terminal {
     /// lines of history first, as many as there are, then every row, each with its SGR
     /// codes and a newline.
     pub fn capture(&self, scrollback: u32) -> String {
+        self.capture_with(scrollback, false)
+    }
+
+    /// [`capture`](Self::capture), or with `keep_trailing_spaces` the screen as
+    /// `capture-pane -e -p -N` prints it: each row to the width tmux allocated it, its
+    /// trailing spaces kept. A row is not padded out to the screen's width: tmux prints
+    /// only the cells a row was allocated, and a blank row it never wrote to is empty.
+    pub fn capture_with(&self, scrollback: u32, keep_trailing_spaces: bool) -> String {
         #[cfg(feature = "debug-methods")]
         if self.test_panic == Some(TestPanic::Screen) {
             panic!("debug.pty_panic: the screen model panics printing the screen");
@@ -149,6 +157,7 @@ impl Terminal {
                 py,
                 &mut last,
                 &self.screen.hyperlinks,
+                !keep_trailing_spaces,
             ));
             out.push(b'\n');
         }
@@ -250,6 +259,28 @@ mod tests {
         // read too: its code stays, its space is trimmed.
         let text = capture(80, 2, b"\x1b[41mX\x1b[0m");
         assert_eq!(text, "\x1b[41mX\x1b[49m\n\n");
+    }
+
+    #[test]
+    fn keeping_trailing_spaces_keeps_a_coloured_lines_last_cell_as_tmux_n_does() {
+        // rlx-app's bar, 8 wide: two spaces, then six coloured ones to the edge. -e -p
+        // trims the last spaces, the coloured ones too, so the row ends on the colour's
+        // code; -N keeps them. A row never written to is empty either way: -N prints a
+        // row's allocated cells, never out to the width.
+        let mut terminal = Terminal::new(8, 3, 0, "test");
+        terminal.feed(b"  \x1b[48;2;1;2;3m      \x1b[0m");
+        assert_eq!(terminal.capture(0), "  \x1b[48;2;1;2;3m\n\n\n");
+        assert_eq!(
+            terminal.capture_with(0, true),
+            "  \x1b[48;2;1;2;3m      \n\n\n"
+        );
+        assert_eq!(terminal.capture_with(0, false), terminal.capture(0));
+        // Default spaces after text: the line was allocated to the width (tmux's
+        // expand_line rounds 4 cells up to 8), so -N prints all 8 cells.
+        let mut terminal = Terminal::new(8, 1, 0, "test");
+        terminal.feed(b"ab  ");
+        assert_eq!(terminal.capture(0), "ab\n");
+        assert_eq!(terminal.capture_with(0, true), "ab      \n");
     }
 
     #[test]

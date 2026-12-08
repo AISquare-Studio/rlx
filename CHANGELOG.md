@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
+  `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
+  capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
+  dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
+  stream. Without it the text is unchanged.
+
 ### Changed
 
 - **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
