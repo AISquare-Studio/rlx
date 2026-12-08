@@ -26,6 +26,7 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.widgets import Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
@@ -56,6 +57,10 @@ from tests.test_codex_contract import ROLLOUT as CODEX_ROLLOUT
 from tests.test_codex_contract import TURN_CONTEXT
 from tests.test_ui_shell import Script, on_screen, on_slot, row_for, seed, settle
 
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+TESTER_ICON = icons.ROLE_ICON["tester"]
+
 # The shell suite's fixtures, bound here so pytest finds them for this module's tests
 # (``no_real_tmux`` is autouse there: every tmux call held to a private socket).
 no_real_tmux = ui_suite.no_real_tmux
@@ -66,6 +71,12 @@ FIXTURES = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 CWD = Path("/home/me/[archive]/repo")
 LABELS = {1: "plain claude", 2: "work", 3: "dev"}
+
+
+def _claude(by_number: dict[int, float]) -> dict[accounts_service.AccountKey, float]:
+    """``by_number`` as the shell hands an info line its use: by agent and number (#106), each
+    Claude Code's, as every agent row here is unless it says otherwise."""
+    return {(accounts_service.AGENT, number): used for number, used in by_number.items()}
 
 
 def _status(
@@ -143,15 +154,15 @@ def test_the_info_line_reads_in_the_owners_order_with_effort_and_account() -> No
     the state, the model and effort after them, the detail last; no pane id (Q2, 0.10.2)."""
     manager = _status(label="manager", role="manager", state="waiting", effort="xhigh", slot=2)
     coder = _status()
-    assert info_line(manager, LABELS, {2: 42.0}).plain == (
-        "🧭 manager  ◦ waiting  work · 42%  claude-opus-5-5 xhigh"
+    assert info_line(manager, LABELS, _claude({2: 42.0})).plain == (
+        f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  claude-opus-5-5 xhigh"
     )
-    assert info_line(coder, LABELS, {3: 87.0}).plain == (
-        "🔨 coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
+    assert info_line(coder, LABELS, _claude({3: 87.0})).plain == (
+        f"{CODER_ICON} coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
     )
     full = _status(state="attention", detail="Claude needs your permission", slot=2)
-    assert info_line(full, LABELS, {2: 42.0}).plain == (
-        "🔨 coder-auth  🔔 attention  work · 42%  claude-opus-5-5 high  "
+    assert info_line(full, LABELS, _claude({2: 42.0})).plain == (
+        f"{CODER_ICON} coder-auth  ● attention  work · 42%  claude-opus-5-5 high  "
         "Claude needs your permission"
     )
 
@@ -178,14 +189,19 @@ def test_the_header_names_the_agents_task_by_number_and_title_cut_to_fit() -> No
     words = task_words(task)
     assert words == "#14 Agent view: move a limited agent, task in header, no pane ids"
     assert task_words(None) is None
-    line = info_line(_status(slot=2), LABELS, {2: 42.0}, task=words)
+    line = info_line(_status(slot=2), LABELS, _claude({2: 42.0}), task=words)
     shown = "#14 Agent view: move a limited …"
     assert cell_len(shown) == TASK_KEEP and words.startswith(shown[:-1])
-    assert line.plain == f"🔨 coder-auth  ▶ working  work · 42%  {shown}  claude-opus-5-5 high"
-    short = info_line(_status(slot=2), LABELS, {2: 42.0}, task="#3 Fix it").plain
-    assert short == "🔨 coder-auth  ▶ working  work · 42%  #3 Fix it  claude-opus-5-5 high"
-    narrow = _cut(info_line(_status(slot=2), LABELS, {2: 42.0}, width=37, task=words), 37)
-    assert narrow == "🔨 coder-auth  ▶ working  work · 42%…"  # the task gives way first
+    assert (
+        line.plain
+        == f"{CODER_ICON} coder-auth  ▶ working  work · 42%  {shown}  claude-opus-5-5 high"
+    )
+    short = info_line(_status(slot=2), LABELS, _claude({2: 42.0}), task="#3 Fix it").plain
+    assert (
+        short == f"{CODER_ICON} coder-auth  ▶ working  work · 42%  #3 Fix it  claude-opus-5-5 high"
+    )
+    narrow = _cut(info_line(_status(slot=2), LABELS, _claude({2: 42.0}), width=37, task=words), 37)
+    assert narrow == f"{CODER_ICON} coder-auth  ▶ working  work · 42% …"  # the task gives way first
 
 
 def _cut(line: Text, width: int) -> str:
@@ -203,18 +219,18 @@ def test_a_line_too_wide_gives_way_in_its_label_first() -> None:
     first, as the sidebar's rows cut theirs, so ``<icon> <label…>  <chip> <state>  <account>
     · <pct>%`` and the ``…`` that cuts the rest fit; model, effort and detail are cut after
     that, at the line's end. A line that fits keeps its whole label."""
-    usage = {1: 42.0, 2: 42.0, 3: 42.0, 4: 42.0}
+    usage = _claude({1: 42.0, 2: 42.0, 3: 42.0, 4: 42.0})
     labels = {2: "work", 3: "max"}  # 1 and 4 unaliased: "plain claude", "account 4"
     coder = _status(label="coder-01k8zq7m", slot=3)
     line = info_line(coder, labels, usage, width=37)
-    assert _cut(line, 37) == "🔨 coder-01k8…  ▶ working  max · 42%…"
+    assert _cut(line, 37) == f"{CODER_ICON} coder-01k8z…  ▶ working  max · 42%…"
     assert line.plain.endswith("max · 42%  claude-opus-5-5 high")  # the rest, there to cut
     wide = info_line(coder, labels, usage, width=87)
-    assert wide.plain == "🔨 coder-01k8zq7m  ▶ working  max · 42%  claude-opus-5-5 high"
+    assert wide.plain == f"{CODER_ICON} coder-01k8zq7m  ▶ working  max · 42%  claude-opus-5-5 high"
     assert info_line(coder, labels, usage).plain == wide.plain  # no width: the whole label
     # A label that fits its room is not cut, though the rest is.
     assert _cut(info_line(_status(slot=3), labels, usage, width=37), 37) == (
-        "🔨 coder-auth  ▶ working  max · 42% …"
+        f"{CODER_ICON} coder-auth  ▶ working  max · 42%  …"
     )
 
 
@@ -222,22 +238,27 @@ def test_the_label_keeps_six_characters_and_a_narrower_row_is_cut_at_its_end() -
     """Ruling 3's floor, with the labels ``fleet spawn`` gives (``<role>-<task id[:8]>``) and
     the built-in names of unaliased accounts: ``plain claude · 42%`` cannot stay whole beside
     even ``coder-…``, so the label stops at six characters and the line is cut at its end."""
-    usage = {1: 42.0, 2: 42.0, 4: 42.0}
+    usage = _claude({1: 42.0, 2: 42.0, 4: 42.0})
     labels = {2: "work"}
 
     def at_37(**fields: object) -> str:
         return _cut(info_line(_status(**fields), labels, usage, width=37), 37)  # type: ignore[arg-type]
 
-    assert at_37(label="coder-01m5d34v", slot=1) == "🔨 coder-…  ▶ working  plain claude …"
-    assert at_37(label="tester-01m5d34v", role="tester", state="waiting", slot=4) == (
-        "🧪 tester…  ◦ waiting  account 4 · 4…"
+    assert (
+        at_37(label="coder-01m5d34v", slot=1) == f"{CODER_ICON} coder-…  ▶ working  plain claude ·…"
     )
+    assert at_37(label="tester-01m5d34v", role="tester", state="waiting", slot=4) == (
+        f"{TESTER_ICON} tester…  ◦ waiting  account 4 · 42…"
+    )
+    # The needs-you dot is one cell where the bell was two (OA3): the label keeps one more.
     assert at_37(label="coder-01m5d34v", state="attention", slot=2) == (
-        "🔨 coder-…  🔔 attention  work · 42%…"
+        f"{CODER_ICON} coder-01…  ● attention  work · 42%…"
     )
     # The manager's label is shorter than the floor: never cut.
     manager = _status(label="manager", role="manager", state="waiting", slot=1)
-    assert info_line(manager, labels, usage, width=37).plain.startswith("🧭 manager  ◦")
+    assert info_line(manager, labels, usage, width=37).plain.startswith(
+        f"{MANAGER_ICON} manager  ◦"
+    )
 
 
 def test_the_effort_follows_the_model_and_is_left_out_while_unknown() -> None:
@@ -252,20 +273,21 @@ def test_the_effort_follows_the_model_and_is_left_out_while_unknown() -> None:
 
 def test_the_account_is_its_name_and_the_session_use_beside_it() -> None:
     status = _status(slot=2)
-    assert "▶ working  work · 42%  claude-opus-5-5" in info_line(status, LABELS, {2: 42.0}).plain
+    line = info_line(status, LABELS, _claude({2: 42.0})).plain
+    assert "▶ working  work · 42%  claude-opus-5-5" in line
     # Another slot's figure is not this one's, and no figure is no " · ".
-    assert "▶ working  work  claude-opus-5-5" in info_line(status, LABELS, {3: 42.0}).plain
+    assert "▶ working  work  claude-opus-5-5" in info_line(status, LABELS, _claude({3: 42.0})).plain
     assert "▶ working  work  claude-opus-5-5" in info_line(status, LABELS).plain
     # Without the registry's labels, the built-in name — never "#2".
-    assert "▶ working  account 2 · 42%  claude" in info_line(status, None, {2: 42.0}).plain
+    assert "▶ working  account 2 · 42%  claude" in info_line(status, None, _claude({2: 42.0})).plain
 
 
 def test_with_no_slot_the_sessions_account_alone_and_with_neither_no_account() -> None:
     by_hand = _status(slot=None, account="/somewhere/.claude-work")
-    line = info_line(by_hand, LABELS, {1: 10.0, 2: 20.0, 3: 30.0}).plain
+    line = info_line(by_hand, LABELS, _claude({1: 10.0, 2: 20.0, 3: 30.0})).plain
     assert "▶ working  .claude-work  claude-opus-5-5" in line, line  # no figure, no " · "
-    neither = info_line(_status(slot=None, account=None), LABELS, {3: 30.0}).plain
-    assert neither == "🔨 coder-auth  ▶ working  claude-opus-5-5 high"
+    neither = info_line(_status(slot=None, account=None), LABELS, _claude({3: 30.0})).plain
+    assert neither == f"{CODER_ICON} coder-auth  ▶ working  claude-opus-5-5 high"
 
 
 def test_the_figure_is_the_window_that_limits() -> None:
@@ -278,7 +300,7 @@ def test_the_figure_is_the_window_that_limits() -> None:
     summary = accounts_service.fleet_headroom([account], {3: reading})
     assert summary.limit_by_slot == {3: 95.0}
     assert summary.left_by_slot == {3: 5.0}  # the pick ranks on the same window
-    line = info_line(_status(), LABELS, summary.limit_by_slot).plain
+    line = info_line(_status(), LABELS, _claude(summary.limit_by_slot)).plain
     assert "dev · 95%" in line and "12" not in line
     fresh_week = ClaudeUsage(available=True, session_percent=42.0, week_percent=10.0)
     assert accounts_service.fleet_headroom([account], {3: fresh_week}).limit_by_slot == {3: 42.0}
@@ -303,7 +325,7 @@ def test_the_session_figure_is_green_then_yellow_from_70_then_red_from_90(
     figure = used_percent_text(percent)
     assert (figure.plain, str(figure.style)) == (shown, colour)
     # The same figure, the same colour, in both places it is shown.
-    assert _style_of(info_line(_status(), LABELS, {3: percent}), shown) == colour
+    assert _style_of(info_line(_status(), LABELS, _claude({3: percent})), shown) == colour
     row = agent_row_text(_status(), percent)
     assert _style_of(row, shown) == colour and row.plain.rstrip().endswith(f"▶ #3·{shown}")
 
@@ -332,7 +354,7 @@ def test_a_persona_badge_gives_way_before_the_session_figure_never_after() -> No
                 assert badge.endswith("…"), (width, plain)
     # A row with room for everything shows the whole badge, the label still padded.
     wide = agent_row_text(_status(slot=1, persona="skeptic"), 42.0, width=60).plain
-    assert wide == "🔨 coder-auth    ▶ #1·42% · skeptic"
+    assert wide == f"{CODER_ICON} coder-auth    ▶ #1·42% · skeptic"
     # Too narrow even for a cut badge: it is dropped, the figure is not.
     # Nothing after the figure (n1: '"·sk" not in tight' could not fail, as a cut badge
     # reads " · s…").
@@ -345,10 +367,10 @@ def test_the_persona_ends_the_info_line_and_is_the_first_thing_a_narrow_row_drop
     """The owner's decision D4 on #267's m1: `` · <persona>`` closes the line. Narrow, it goes
     first, as a sidebar row's badge does: cut, and dropped below ``BADGE_KEEP`` cells rather
     than end the line in a bare ``·``; only then does the label give way, as before."""
-    usage = {3: 87.0}
+    usage = _claude({3: 87.0})
     status = _status(persona="skeptic")
     bare = info_line(_status(), LABELS, usage)  # the same agent with no persona
-    assert bare.plain == "🔨 coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
+    assert bare.plain == f"{CODER_ICON} coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
     assert info_line(status, LABELS, usage).plain == f"{bare.plain} · skeptic"
     wide = info_line(status, LABELS, usage, width=100)
     assert wide.plain == f"{bare.plain} · skeptic"
@@ -384,7 +406,7 @@ def test_a_mounted_info_line_shows_the_persona_wide_and_drops_it_narrow(wide: bo
 
     from aisquare.cli.ui.views.agent import InfoLine
 
-    usage = {3: 87.0}
+    usage = _claude({3: 87.0})
     status = _status(persona="skeptic")
     bare = info_line(_status(), LABELS, usage)
     width = 100 if wide else bare.cell_len + 3
@@ -455,7 +477,7 @@ def test_no_hash_tmux_command_role_task_or_working_directory_in_the_info_line() 
     or working directory. A task is named by its number and title, never its id (M2)."""
     for state, exit_status in (("working", None), ("exited", 2)):
         line = info_line(
-            _status(state=state, exit_status=exit_status, slot=2), LABELS, {2: 55.0}
+            _status(state=state, exit_status=exit_status, slot=2), LABELS, _claude({2: 55.0})
         ).plain
         assert "#" not in line
         assert "tmux" not in line and "attach" not in line and "asq-amber-otter" not in line
@@ -466,11 +488,14 @@ def test_no_hash_tmux_command_role_task_or_working_directory_in_the_info_line() 
 
 def test_an_exited_row_says_its_exit_once() -> None:
     line = info_line(_status(state="exited", exit_status=1, detail="exit 1"), LABELS).plain
-    assert "💤 exited(1)" in line
+    assert f"{icons.EXITED_ICON} exited(1)" in line
     assert "exit 1" not in line and "exited 1" not in line  # not a second time
     # Another detail on an exited row still shows, in the detail's place.
     gone = info_line(_status(state="exited", exit_status=None, detail="exit 3"), LABELS).plain
-    assert gone == "🔨 coder-auth  💤 exited  dev  claude-opus-5-5 high  exit 3"
+    assert (
+        gone
+        == f"{CODER_ICON} coder-auth  {icons.EXITED_ICON} exited  dev  claude-opus-5-5 high  exit 3"
+    )
 
 
 def test_the_detail_comes_last_after_the_account_and_the_model() -> None:
@@ -478,12 +503,12 @@ def test_the_detail_comes_last_after_the_account_and_the_model() -> None:
     cut at its end, so the detail goes after ``account · pct%`` and the model and effort —
     what gives way first. It ends the line: the pane id after it is gone (Q2, 0.10.2)."""
     status = _status(state="attention", detail="Claude needs your permission", slot=2)
-    assert info_line(status, LABELS, {2: 42.0}).plain.endswith(
+    assert info_line(status, LABELS, _claude({2: 42.0})).plain.endswith(
         "work · 42%  claude-opus-5-5 high  Claude needs your permission"
     )
     # Without an account, the detail follows the effort; without a session, the state.
     alone = _status(state="unknown", detail="tmux unavailable", session=False, slot=None)
-    assert info_line(alone, LABELS).plain == "🔨 coder-auth  · unknown  tmux unavailable"
+    assert info_line(alone, LABELS).plain == f"{CODER_ICON} coder-auth  · unknown  tmux unavailable"
     bare = _status(state="lost", detail="pane gone", slot=None)
     assert info_line(bare, LABELS).plain.endswith("claude-opus-5-5 high  pane gone")
 
@@ -508,7 +533,7 @@ def test_no_pane_id_in_the_header_in_any_state(state: str, held: bool) -> None:
     status = _status(state=state).model_copy(update={"held": held})
     for task in (None, "#14 Agent view: move a limited agent"):
         for width in (None, 37, 60, 200):
-            line = info_line(status, LABELS, {3: 42.0}, width=width, task=task).plain
+            line = info_line(status, LABELS, _claude({3: 42.0}), width=width, task=task).plain
             assert "%" not in line.replace("42%", ""), line
             assert "%4" not in line and "pane" not in line, line
 
@@ -555,12 +580,12 @@ def test_no_two_neighbouring_fields_share_a_style() -> None:
     ]
     for status in cases:
         for percent in (None, 10.0, 75.0, 95.0):
-            usage = {} if percent is None else {3: percent}
+            usage = _claude({} if percent is None else {3: percent})
             for task in (None, "#14 Agent view"):
                 segments = _segments(info_line(status, LABELS, usage, task=task))
                 for (left, left_style), (right, right_style) in pairwise(segments):
                     assert left_style != right_style, (status.state, left, right, left_style)
-    full = info_line(_status(), LABELS, {3: 50.0}, task="#14 Agent view")
+    full = info_line(_status(), LABELS, _claude({3: 50.0}), task="#14 Agent view")
     assert _style_of(full, "coder-auth") == "bold"
     assert _style_of(full, "▶ working") == "green"
     assert _style_of(full, "claude-opus-5-5") == "dim cyan"
@@ -579,7 +604,7 @@ def test_bracketed_labels_and_model_names_render_literally() -> None:
         state="attention",
     )
     labels = {2: "[i]work[/i]"}
-    line = info_line(status, labels, {2: 30.0}).plain
+    line = info_line(status, labels, _claude({2: 30.0})).plain
     for literal in ("[bold]coder[/bold]", "[red]opus[/]", "[x]", "[i]work[/i]", "[link=x]y[/link]"):
         assert literal in line
 
@@ -590,8 +615,8 @@ def test_bracketed_labels_and_model_names_render_literally() -> None:
 # (``token_count.rate_limits``, measured on 0.162.1 as 42 % of a 300-minute window, M9). The
 # readings below are those fixtures, read through the code that reads them in the app:
 # ``CodexAdapter.decode_event`` for the model and effort of the turn, the Codex accounts'
-# ``usage`` and ``fleet_headroom`` for the slot's figure, and ``limit_by_slot`` for the one
-# map every agent's slots share with Claude Code's.
+# ``usage`` and ``fleet_headroom`` for the slot's figure, and ``limit_by_account`` for the one
+# map every agent's accounts share with Claude Code's.
 
 CODEX_SLOT = 5
 
@@ -675,17 +700,20 @@ def test_a_codex_rows_line_and_sidebar_figure_come_from_its_own_readings(tmp_pat
         [ClaudeAccount(slot=2, config_dir=tmp_path / "claude-2", managed=True)],
         {2: ClaudeUsage(available=True, session_percent=87.0, week_percent=10.0)},
     )
-    # One map for every agent's slots: Claude Code's summary first, as the app reads them.
-    usage = accounts_service.limit_by_slot([claude, codex])
-    assert usage == {2: 87.0, CODEX_SLOT: 42.0}
+    # One map for every agent's accounts, by agent and number: Claude Code's summary first, as
+    # the app reads them.
+    usage = accounts_service.limit_by_account([(None, claude), ("codex", codex)])
+    assert usage == {(accounts_service.AGENT, 2): 87.0, ("codex", CODEX_SLOT): 42.0}
     status = _codex_status(_codex_turn(tmp_path))
     # A Codex row is listed beside Claude Code's accounts, so its line names its agent, after
     # the account and its use (C1 of #120).
     line = info_line(status, {CODEX_SLOT: "codex-1"}, usage, named=True)
-    assert line.plain == "🔨 coder-1  ▶ working  codex-1 · 42%  codex  gpt-5.5-codex high"
-    assert agent_row_text(status, usage.get(CODEX_SLOT)).plain.endswith("▶ #5·42%")
+    assert (
+        line.plain == f"{CODER_ICON} coder-1  ▶ working  codex-1 · 42%  codex  gpt-5.5-codex high"
+    )
+    assert agent_row_text(status, usage.get(("codex", CODEX_SLOT))).plain.endswith("▶ #5·42%")
     # Control: Claude Code's summary alone — what the line read before — has no figure for it.
-    alone = info_line(status, {CODEX_SLOT: "codex-1"}, claude.limit_by_slot).plain
+    alone = info_line(status, {CODEX_SLOT: "codex-1"}, _claude(claude.limit_by_slot)).plain
     assert "codex-1  gpt-5.5-codex high" in alone and "42%" not in alone
 
 

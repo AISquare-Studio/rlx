@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import process_table
+from aisquare.core import pricing, process_table
 from aisquare.core import usage as usage_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import ContextStore, store_session
@@ -70,6 +70,23 @@ class Spend:
     cost_usd: float
     """At list prices (``core.pricing``); a model with no price adds nothing (``priced``)."""
     priced: bool
+    included: str | None = None
+    """What the unpriced tokens' cost reads when a plan includes every one of them
+    (:func:`_included`)."""
+
+
+def _included(total: usage_core.Usage) -> str | None:
+    """``included in the Kimi plan`` when every model of ``total`` without a list price is one
+    a plan includes (``core.pricing.included_in_plan``), and there is one; else ``None``."""
+    notes = {
+        pricing.included_in_plan(name)
+        for name, model in total.models.items()
+        if not model.priced and model.total
+    }
+    if len(notes) != 1:
+        return None
+    (note,) = notes
+    return note
 
 
 class SpendReader:
@@ -106,7 +123,7 @@ class SpendReader:
                 state = scan.state
         self._seen[session_id] = (transcript, total, state, whose)
         totals = total.totals()
-        return Spend(totals.total, totals.cost_usd, totals.priced)
+        return Spend(totals.total, totals.cost_usd, totals.priced, _included(total))
 
     @staticmethod
     def _start(
@@ -160,9 +177,14 @@ class AgentUse:
     tokens: int | None = None
     cost_usd: float | None = None
     priced: bool = True
+    included: str | None = None
+    """What the cost of the tokens no list prices reads, when a plan includes every one of
+    them (``included in the Kimi plan``): a Kimi-backed slot's agent. ``None`` otherwise."""
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        """The row for ``--json``. ``included`` only when there is one, as :class:`Totals` says
+        it: a sample of an Anthropic-only fleet reads as it always has."""
+        out: dict[str, Any] = {
             "agent_id": self.agent_id,
             "project_id": self.project_id,
             "project": self.project,
@@ -183,6 +205,9 @@ class AgentUse:
             "cost_usd": None if self.cost_usd is None else round(self.cost_usd, 4),
             "priced": self.priced,
         }
+        if self.included is not None:
+            out["included"] = self.included
+        return out
 
 
 @dataclass(frozen=True)
@@ -197,9 +222,16 @@ class Totals:
     tokens: int
     cost_usd: float
     priced: bool
+    included: str | None = None
+    """What the unpriced tokens' cost reads when a plan includes every one of them, every
+    agent's alike (``included in the Kimi plan``): the rows' own word for it, so the total
+    says what they say. ``cost_usd`` is then the priced agents' alone. ``None`` when every
+    token is priced, or some no list prices and no plan includes."""
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        """The totals for ``--json``. ``included`` only when there is one: a sample with no
+        plan-included agent (an Anthropic-only fleet) reads as it always has."""
+        out: dict[str, Any] = {
             "agents": self.agents,
             "running": self.running,
             "cpu_percent": self.cpu,
@@ -209,6 +241,9 @@ class Totals:
             "cost_usd": round(self.cost_usd, 4),
             "priced": self.priced,
         }
+        if self.included is not None:
+            out["included"] = self.included
+        return out
 
 
 @dataclass(frozen=True)
@@ -226,6 +261,11 @@ class TopReport:
 
     def totals(self) -> Totals:
         running = [agent for agent in self.agents if agent.state == "running"]
+        # The plan the unpriced agents' tokens are in, when it is one and every one of them
+        # is (a Kimi-only fleet, or a mixed one whose priced rows add up beside it): the total
+        # says it as their rows do (docs walk, #31392: it read "$0.00*" beside rows of "plan").
+        unpriced = {agent.included for agent in self.agents if not agent.priced}
+        included = next(iter(unpriced)) if len(unpriced) == 1 else None
         return Totals(
             agents=len(self.agents),
             running=len(running),
@@ -235,6 +275,7 @@ class TopReport:
             tokens=sum(agent.tokens or 0 for agent in self.agents),
             cost_usd=sum(agent.cost_usd or 0.0 for agent in self.agents),
             priced=all(agent.priced for agent in self.agents),
+            included=included,
         )
 
     def sorted(self, by: SortKey = "cpu") -> list[AgentUse]:
@@ -389,6 +430,7 @@ def _agent_use(
         tokens=spent.tokens if spent else None,
         cost_usd=spent.cost_usd if spent else None,
         priced=spent.priced if spent else True,
+        included=spent.included if spent else None,
     )
     if panes is None or table is None:
         return base

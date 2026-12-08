@@ -38,6 +38,7 @@ from typing import Any
 import pytest
 
 from aisquare.core.paths import HOME_ENV_VAR
+from aisquare.core.store import _DEFAULT_BUSY_MS
 from tests.budgets import budget
 
 WRITERS = 8
@@ -46,10 +47,11 @@ READERS = 2
 #: The CI budget for the whole storm, NOT the pathology detector. It is the clock
 #: ``elapsed`` reads, from the readers' start to their end: the 280 CLI starts
 #: inside the box (200 writes, 80 reads). A hung call fails at ``_CLI_TIMEOUT``. A
-#: lock convoy does not: a write that waits on the store's lock past its 5 s busy
-#: timeout (``_DEFAULT_BUSY_MS``) exits ``store_locked``, so a convoy is a storm of
-#: loud drops inside both limits, and ``MAX_DROPPED`` is what fails it. So this box
-#: only has to hold what a healthy run costs on the slowest machine that runs it.
+#: lock convoy does not: a write that waits on the store's lock past its busy
+#: timeout (:func:`_busy_ms`: the product's 5 s, 15 s on Windows) exits ``store_locked``,
+#: so a convoy is a storm of loud drops inside both limits, and ``MAX_DROPPED`` is what
+#: fails it. So this box only has to hold what a healthy run costs on the slowest
+#: machine that runs it.
 #: Measured: 11.7 s on a 16-core workstation; 61.6 s and 61.7 s on GitHub's
 #: two-core ubuntu-latest runners (a4975fd on #108, c0946fb on main) against the
 #: 60 s this was set to when the CLI imported less — 200 CLI invocations at ~0.3 s
@@ -68,9 +70,10 @@ READERS = 2
 #: thread's stack to stderr and runs on, so a storm that passes in 300-400 s leaves
 #: stacks in the log that are a slow storm's, not a hang's. The Windows leg is held
 #: to ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py), 1200 s, 20 of its job's 25
-#: minutes: barely a box there, so ``MAX_DROPPED`` and ``_CLI_TIMEOUT`` are what
-#: hold that leg. The storm took 86-143 s on eight windows-latest runs, 191.7 s on
-#: a ninth (job 108259151826) and 195 s in 46171646076.
+#: minutes: barely a box there, so ``MAX_DROPPED`` and ``_CLI_TIMEOUT`` (90 s there,
+#: room for a write that waits its 15 s for the lock twice) are what hold that leg.
+#: The storm took 86-143 s on eight windows-latest runs, 191.7 s on a ninth (job
+#: 108259151826) and 195 s in 46171646076.
 TIME_BOX_SECONDS = 400.0
 #: How many of the storm's 200 writes may drop: none. Measured on one Mac (#73),
 #: three healthy storms dropped 0 of 200 (31-37 s in pytest's durations); in each
@@ -81,7 +84,31 @@ TIME_BOX_SECONDS = 400.0
 #: 61 at 0.5 s and 109 at 1 s, in 65, 96 and 124 s on the box's clock: inside the
 #: box each time, and without this bound the 1 s convoy passed.
 MAX_DROPPED = 0
-_CLI_TIMEOUT = 30.0  # any single call outliving this is already a failure
+_CLI_TIMEOUT = 30.0
+"""Any single call outliving this, ``budget``-scaled (90 s on Windows), is already a failure.
+``task add`` and ``task review`` take the store's write lock twice, so a write may wait twice
+its busy timeout (:func:`_busy_ms`) before it gives up as ``store_locked``: 2 x 15 s on
+Windows, which an unscaled 30 s cut short as a hung call, mislabelling a counted drop (review
+of #755, MINOR 1). 2 x 5 s elsewhere leaves the 30 s its room."""
+
+
+def _busy_ms() -> int:
+    """How long each of the storm's writes waits on the store's lock before it gives up as
+    ``store_locked``: the product's own default (``_DEFAULT_BUSY_MS``, 5 s), so a convoy in
+    our code drops writes here as it would on a person's machine; on Windows,
+    ``budget``-scaled (15 s), as every other clock in this suite is there.
+
+    Each write holds the lock from its first statement through its COMMIT, and in WAL mode
+    with SQLite's default ``synchronous=FULL`` that COMMIT flushes the WAL to the disk
+    (``FlushFileBuffers`` on Windows) before the lock is let go. A loaded windows-latest
+    runner stalls that for seconds: twenty small turn writes took p95 3375.5 ms in CI run
+    40251283541 against 33.7 ms in 40039412881 (``test_metrics_usage``), and the storm that
+    dropped 15 of 200 writes as ``store_locked`` (CI 46959175185, board #6815) took 189.9 s
+    against its usual 86-143 s. One stalled holder past 5 s drops every writer queued behind
+    it at once: the runner's stall, not a convoy of ours, which the Linux and macOS legs
+    still fail at the product's 5 s.
+    """
+    return round(budget(_DEFAULT_BUSY_MS / 1000) * 1000)
 
 
 @dataclass
@@ -106,7 +133,8 @@ def _json_or_none(text: str) -> dict[str, Any] | None:
 
 
 def _base_env(home: Path) -> dict[str, str]:
-    """The shared-subprocess environment: one home, hermetic knobs."""
+    """The shared-subprocess environment: one home, hermetic knobs, and the storm's wait on
+    the store's lock (:func:`_busy_ms`)."""
     env = os.environ.copy()
     for knob in (
         "AISQUARE_TEAM",
@@ -121,6 +149,7 @@ def _base_env(home: Path) -> dict[str, str]:
         env.pop(knob, None)
     env[HOME_ENV_VAR] = str(home)
     env["NO_COLOR"] = "1"
+    env["AISQUARE_DB_BUSY_MS"] = str(_busy_ms())
     return env
 
 
@@ -134,7 +163,7 @@ def _cli(args: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.Compl
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=_CLI_TIMEOUT,
+        timeout=budget(_CLI_TIMEOUT),
     )
 
 
@@ -275,6 +304,42 @@ def _stdio_daemon_pids(home: Path) -> list[int]:
     return found
 
 
+@pytest.mark.parametrize(
+    ("platform", "waits"), [("linux", "5000"), ("darwin", "5000"), ("win32", "15000")]
+)
+def test_the_storm_waits_on_the_lock_as_the_product_does_and_longer_on_windows_alone(
+    platform: str, waits: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The storm's writes wait on the store's lock for the product's own 5 s, so the Linux
+    and macOS legs fail a lock convoy of ours where a person's machine would drop writes.
+    Only the Windows leg waits ``budget``'s three times that: its runner stalls one commit's
+    flush for seconds, and the writers queued behind it dropped as ``store_locked`` (CI2,
+    :func:`_busy_ms`)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert _base_env(tmp_path)["AISQUARE_DB_BUSY_MS"] == waits
+
+
+@pytest.mark.parametrize(("platform", "seconds"), [("linux", 30), ("darwin", 30), ("win32", 90)])
+def test_a_call_has_room_to_wait_on_the_lock_twice_before_it_counts_as_hung(
+    platform: str, seconds: float, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``task add`` and ``task review`` take the write lock twice, so one call may wait twice
+    its busy timeout before it exits ``store_locked``. ``_CLI_TIMEOUT`` leaves room for that on
+    every leg, so a convoy is counted as a drop, never mislabelled a hung call (review of #755,
+    MINOR 1: an unscaled 30 s on Windows was exactly 2 x 15 s)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    asked: dict[str, Any] = {}
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        asked.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    _cli(["note", "x"], cwd=tmp_path, env=_base_env(tmp_path))
+    assert asked["timeout"] == seconds
+    assert asked["timeout"] > 2 * int(_base_env(tmp_path)["AISQUARE_DB_BUSY_MS"]) / 1000
+
+
 def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> None:
     home = tmp_path / "shared-home"
     project = tmp_path / "repo"
@@ -344,8 +409,9 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
         assert "✓" not in result.stdout + result.stderr
 
     # (e) ...and a healthy storm drops none. A write that waits on the store's lock past its
-    # 5 s busy timeout gives up as `store_locked`: loudly, so (b) passes it, and inside both
-    # `_CLI_TIMEOUT` and the time box. So a lock convoy fails here or nowhere (MAX_DROPPED).
+    # busy timeout (`_busy_ms`, 5 s; 15 s on Windows) gives up as `store_locked`: loudly, so
+    # (b) passes it, and inside both `_CLI_TIMEOUT` and the time box. So a lock convoy fails
+    # here or nowhere (MAX_DROPPED).
     assert len(dropped) <= MAX_DROPPED, (
         f"{len(dropped)} of {len(results)} writes dropped in {elapsed:.1f}s "
         f"({_dropped_summary(dropped)}); a healthy storm drops {MAX_DROPPED}"

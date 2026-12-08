@@ -158,7 +158,7 @@ def _installed(monkeypatch: pytest.MonkeyPatch, **found: str | None) -> None:
 def no_network(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Any usage request fails the test: Codex usage is read from files only."""
     fetch = Mock(side_effect=AssertionError("a usage request was made"))
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     return fetch
 
 
@@ -874,7 +874,8 @@ def test_accounts_list_and_usage_show_both_agents_with_codex_read_offline(
     row = next(line for line in listed.stdout.splitlines() if "me@example.com" in line)
     assert "Codex" in row and "plus" in row
 
-    usage = runner.invoke(app, ["accounts", "usage", "2"])
+    # Wide enough that no cell folds: the plan column (#106) folds "as of 3h ago" at 80.
+    usage = runner.invoke(app, ["accounts", "usage", "2"], env={"COLUMNS": "200"})
     assert usage.exit_code == 0, usage.output
     assert "12%" in usage.stdout and "48%" in usage.stdout and "as of 3h ago" in usage.stdout
     as_json = runner.invoke(app, ["--json", "accounts", "list", "--usage"])

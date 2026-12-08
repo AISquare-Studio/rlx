@@ -10,9 +10,10 @@ Found from what each OS keeps, with no network, no prompt and no window opened:
   Else the first installed of :data:`MAC_APPS`: Ghostty, iTerm2, WezTerm, kitty, Alacritty,
   Warp, then Terminal, which every Mac has.
 - Linux: ``$TERMINAL`` (as asq last saw it, when the service's own environment has none);
-  ``xdg-terminal-exec``; Debian's ``x-terminal-emulator``; GNOME's default terminal
-  (gsettings); KDE's ``TerminalApplication`` (kdeglobals), first on a KDE desktop, where
-  Konsole is the default; then the first installed of :data:`LINUX_TERMINALS`.
+  on a KDE desktop, KDE's ``TerminalApplication`` (kdeglobals); ``xdg-terminal-exec``;
+  Konsole on a KDE desktop, its default; Debian's ``x-terminal-emulator``; GNOME's default
+  terminal (gsettings); KDE's ``TerminalApplication`` elsewhere; then the first installed of
+  :data:`LINUX_TERMINALS`.
 - Windows: the terminal Windows' settings name as the default (``HKCU\\Console\\%%Startup``),
   else Windows Terminal when installed, else the console host.
 - WSL: the Windows side's, read through WSL's interop (``reg.exe``).
@@ -366,20 +367,27 @@ def _on_linux(system: System) -> Found | None:
         if words:
             name = PurePosixPath(words[0]).name
             return Found(name, "$TERMINAL", lead=tuple(linux_lead(words)))
+    on_kde = "KDE" in env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    if on_kde:
+        # KDE's own setting before xdg-terminal-exec (SV3): System Settings ▸ Default
+        # Applications writes it, and an xdg-terminal-exec that does not read it would open
+        # another terminal than the one the person picked there.
+        found = _kde(system)
+        if found is not None:
+            return found
     if system.which(XDG_TERMINAL_EXEC):
         return Found(XDG_TERMINAL_EXEC, XDG_TERMINAL_EXEC, lead=(XDG_TERMINAL_EXEC,))
+    if on_kde and system.which(KDE_DEFAULT):  # what KDE opens with no terminal picked (SV3)
+        return Found(KDE_DEFAULT, "KDE's default", lead=tuple(linux_lead([KDE_DEFAULT])))
     emulator = system.which("x-terminal-emulator")
     if emulator:
         real = PurePosixPath(system.realpath(emulator)).name.removesuffix(".wrapper")
         return Found(real, "x-terminal-emulator", lead=("x-terminal-emulator", "-e"))
-    on_kde = "KDE" in env.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
-    settings = (_kde, _gnome) if on_kde else (_gnome, _kde)
+    settings = (_gnome,) if on_kde else (_gnome, _kde)
     for read in settings:  # the desktop's own first: GNOME's key holds a default on KDE too
         found = read(system)
         if found is not None:
             return found
-    if on_kde and system.which(KDE_DEFAULT):
-        return Found(KDE_DEFAULT, "KDE's default", lead=tuple(linux_lead([KDE_DEFAULT])))
     for name, lead in LINUX_TERMINALS:
         if system.which(name):
             return Found(name, "installed", lead=(name, *lead))
