@@ -1196,6 +1196,41 @@ def test_a_failed_add_still_moves_the_home_with_the_release_kept(
         assert terminal.prompts == [] and terminal.reopened == []
 
 
+@pytest.mark.parametrize("exit_code", [1, 0], ids=["uv-fails", "receipt-lacks-tray"])
+def test_a_failed_add_fails_the_daemons_install_step_and_starts_nothing_before_the_move(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+) -> None:
+    """The 0.10.3 sync: 0.11.0's daemons' part (``upgrade_daemons.Around``, 4.2) around this
+    failed add. Its install step fails with the add's problem, no rlxd is swapped, and what it
+    stopped is not started on the home the move then leaves: the caller starts it after."""
+    _a_0_10_1_jumper(installed, monkeypatch, exit_code=exit_code, records=False)
+    said: list[object] = []
+    moved = lifecycle.move_home_in
+
+    def move(*args: Any, **kwargs: Any) -> lifecycle.HomeMove:
+        said.append("move")
+        return moved(*args, **kwargs)
+
+    class Around:  # the calls lifecycle.upgrade makes of upgrade_daemons.Around
+        def before_install(self) -> None:
+            said.append("stop")
+
+        def installed(
+            self, version: str | None, problem: str | None, *, start: bool = True
+        ) -> None:
+            said.append(("installed", version, problem, start))
+
+    monkeypatch.setattr(lifecycle, "move_home_in", move)
+    report = lifecycle.upgrade(lifecycle.upgrade_plan(), around=Around())  # type: ignore[arg-type]
+
+    assert report.tray_problem is not None and report.home is not None and report.home.moved
+    assert said == ["stop", ("installed", "0.10.2", report.tray_problem, False), "move"]
+
+
 def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinstalling(
     old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:

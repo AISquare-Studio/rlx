@@ -1334,15 +1334,15 @@ def _json_lines_run(
                     "daemon_stop_failed", exc.reason, f"the {service_host.SERVICE}"
                 ) from exc
             raise upgrade_daemons.Refused("upgrade_unsupported_route", str(exc)) from exc
+        # A tray-only run whose add failed says why in ``tray_problem`` alone (0.10.3, PL15).
+        problem = report.problem if report.tray_problem is None else report.tray_problem
         if not report.installed:
             raise upgrade_daemons.Refused(
-                "upgrade_failed", f"the upgrade failed: {report.problem}", report.problem
+                "upgrade_failed", f"the upgrade failed: {problem}", problem
             )
         if not report.upgraded:
             raise upgrade_daemons.Refused(
-                "upgrade_not_confirmed",
-                f"the upgrade could not be confirmed: {report.problem}",
-                report.problem,
+                "upgrade_not_confirmed", f"the upgrade could not be confirmed: {problem}", problem
             )
         around.finish(report.hooks)
     return report, around
