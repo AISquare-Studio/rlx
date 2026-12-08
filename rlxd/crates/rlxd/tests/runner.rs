@@ -993,9 +993,7 @@ fn after_kill_9_and_a_restart_the_run_failed_engine_restarted_and_no_process_is_
     assert!(processes_matching(&pattern(&home, "slow")) >= 1);
     let pid = home.status()["pid"].as_u64().unwrap();
     common::kill_hard(pid);
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start_dev();
     let listed = call(&home, "run.list", &json!({}));
     let mine: Vec<&Value> = listed["runs"]
@@ -1632,9 +1630,7 @@ fn a_run_recorded_in_another_boot_is_never_swept() {
         .status()
         .unwrap();
     assert!(killed.success());
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     let path = record_path(&home, &r);
     let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     record["boot"] = json!("00000000-0000-0000-0000-000000000000");
@@ -1898,9 +1894,9 @@ fn a_leaderless_group_that_took_the_runs_group_id_is_never_swept() {
     let _ = std::process::Command::new("pkill")
         .args(["-9", "-f", &pattern(&home, "slow")])
         .status();
-    common::eventually("rlxd and the run are gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-            && processes_matching(&pattern(&home, "slow")) == 0
+    home.wait_until_gone();
+    common::eventually("the run is gone", || {
+        processes_matching(&pattern(&home, "slow")) == 0
     });
     // A bystander: a sleep in a group and session of their own, whose leader has exited.
     let planted = std::process::Command::new("perl")
@@ -2188,9 +2184,7 @@ fn a_needs_you_whose_raise_a_crash_cut_off_is_held_again_after_the_restart() {
     common::kill_hard(home.status()["pid"].as_u64().unwrap());
     // The kill takes a moment to land: started before it has, the next rlxd found the
     // killed one still holding the home (already_running) under load.
-    common::eventually("the killed rlxd is not running", || {
-        home.rlxd(&["status", "--json"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start_dev();
     assert_eq!(
         call(&home, "run.get", &json!({"run_id": r}))["state"],
@@ -2775,9 +2769,7 @@ fn rlxd_and_its_guards_killed_together_leave_nothing_after_a_restart() {
         .status()
         .unwrap();
     assert!(killed.success());
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start_dev();
     common::eventually("nothing of the run is left", || {
         processes_matching(&pattern(&home, "slow")) == 0

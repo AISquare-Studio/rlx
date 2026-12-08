@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
+  `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
+  capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
+  dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
+  stream. Without it the text is unchanged.
+- **rlxd can report a terminal's modes and the screen under a full-screen program.**
+  `pty.screen` and `pty.subscribe` take `include_modes: true` and then also give the
+  modes the program set (mouse tracking, the scroll region, the keypad and cursor keys,
+  bracketed paste, focus events, extended keys), as tmux reports them, and, while the
+  program uses the alternate screen, the main screen under it. A view opened while such
+  a program runs can then take the mouse and draw as it expects. Without the flag the
+  reply is unchanged.
+
 ### Changed
 
 - **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
@@ -36,6 +51,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each call against that list; a call could reach rlx before rlx had read the list, and
   be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
   time limit, and still refuses a call whose tool isn't on it.
+- **A run the app stops as it denies a call now always ends waiting for you.** rlx ends
+  Claude Code soon after such a deny. When that came before Claude Code had answered
+  the deny, rlx reported the run as failed instead of as waiting for you.
+- **Turning telemetry off in rlxd's environment now reaches the rlx it runs.** rlxd
+  starts everything from a cleared environment, and `DO_NOT_TRACK` and
+  `AISQUARE_NO_TELEMETRY` were left out, so the rlx it runs for the app never saw them.
+  Both now pass through. A CI run, with `CI` set in rlxd's environment, now turns
+  telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
+  `[sharing]` settings in rlx's config always applied.
+
+### Security
+
+- **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
+  (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
+  values only from JSON text, so it was not exposed; the floor makes every program
+  built on rlxd-client take a fixed serde_json too.
 
 ## [0.10.2.1] - 2026-12-03
 

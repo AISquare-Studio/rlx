@@ -268,7 +268,7 @@ pub fn assert_canary_reached_no_start(home: &TestHome) -> usize {
     assert!(!rlxd.contains(value), "the canary's value in rlxd's log");
     assert!(
         rlxd.lines()
-            .any(|line| line.contains("child environment:") && line.contains(name)),
+            .any(|line| line.contains("are left out of every child's:") && line.contains(name)),
         "rlxd's log names {name} as left out"
     );
     starts.len()

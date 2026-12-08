@@ -47,15 +47,15 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rlxd_proto::{
-    MAX_PTY_SCROLLBACK, PtyCursor, PtyExited, PtyInfo, PtyInput, PtyKillParams, PtyList, PtyOutput,
-    PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtyWriteParams, VERSION,
-    event_types, pty_errors, topics,
+    MAX_PTY_SCROLLBACK, PtyCursor, PtyExited, PtyInfo, PtyInput, PtyKillParams, PtyList,
+    PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams,
+    PtySpawnParams, PtyWriteParams, VERSION, event_types, pty_errors, topics,
 };
 
 use crate::bus::{Audience, Bus};
 use crate::clock;
 use crate::log::{error, info, warning};
-use crate::vt::Terminal;
+use crate::vt::{self, Terminal};
 
 /// The most PTYs a home holds, live and exited.
 pub const MAX_PTYS: usize = 64;
@@ -565,15 +565,21 @@ impl Host {
         PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it.
+    /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it, or `-e -p -N`
+    /// when they keep trailing spaces; with the modes and the main screen under an
+    /// alternate one when they include modes.
     pub fn screen(&self, params: &PtyScreenParams) -> Result<PtyScreen, Refused> {
         let pty = self.find(&params.pty_id)?;
         let scrollback = params.scrollback.unwrap_or(0);
+        let keep_trailing_spaces = params.keep_trailing_spaces;
+        let include_modes = params.include_modes;
         let print = |terminal: &mut Terminal| {
-            let text = terminal.capture(scrollback);
+            let text = terminal.capture_with(scrollback, keep_trailing_spaces);
             let (cols, rows) = terminal.size();
             let state = (terminal.alternate(), terminal.history());
-            (text, terminal.cursor(), cols, rows, state)
+            let modes = include_modes
+                .then(|| (terminal.modes(), terminal.main_screen(keep_trailing_spaces)));
+            (text, terminal.cursor(), cols, rows, state, modes)
         };
         let mut state = pty.state();
         let printed = match state.on_screen(&pty.id, "printing the screen", print) {
@@ -588,7 +594,7 @@ impl Host {
                     .ok_or_else(|| Refused::ScreenFailed(pty.id.clone()))?
             }
         };
-        let (text, (x, y, visible), cols, rows, (alternate, history)) = printed;
+        let (text, (x, y, visible), cols, rows, (alternate, history), modes) = printed;
         let screen = PtyScreen::new(
             &pty.id,
             text,
@@ -602,9 +608,14 @@ impl Host {
             Some(exit) => screen.and_then(|screen| screen.with_exit(exit.status, exit.signal)),
             None => screen,
         };
-        screen
-            .and_then(|screen| screen.with_error(state.error.map(str::to_owned)))
-            .map_err(|e| Refused::Invalid(e.to_string()))
+        let screen = screen.and_then(|screen| screen.with_error(state.error.map(str::to_owned)));
+        let screen = match modes {
+            Some((modes, main)) => {
+                screen.and_then(|screen| screen.with_modes(pty_modes(&modes), main_screen(main)))
+            }
+            None => screen,
+        };
+        screen.map_err(|e| Refused::Invalid(e.to_string()))
     }
 
     /// Every PTY of the home that a connection reading as `reader` sees, in the order
@@ -988,6 +999,34 @@ fn home_dir() -> String {
                 "/".to_owned()
             }
         })
+}
+
+/// The vt's `modes`, as `pty.screen` reports them (#95).
+fn pty_modes(modes: &vt::Modes) -> PtyModes {
+    // Rows are under MAX_SIZE, so they fit; the reply's own check refuses one that didn't.
+    let row = |row: u32| u16::try_from(row).unwrap_or(u16::MAX);
+    let (top, bottom) = modes.scroll_region;
+    let mut reported = PtyModes::new([row(top), row(bottom)]);
+    reported.wrap = modes.wrap;
+    reported.insert = modes.insert;
+    reported.origin = modes.origin;
+    reported.cursor_keys_app = modes.cursor_keys;
+    reported.keypad_app = modes.keypad;
+    reported.mouse.standard = modes.mouse_standard;
+    reported.mouse.button = modes.mouse_button;
+    reported.mouse.any = modes.mouse_any;
+    reported.mouse.sgr = modes.mouse_sgr;
+    reported.mouse.utf8 = modes.mouse_utf8;
+    reported.bracketed_paste = modes.bracketed_paste;
+    reported.focus_events = modes.focus_events;
+    reported.extended_keys = modes.extended_keys;
+    reported
+}
+
+/// The vt's main screen under the alternate one, as `pty.screen` reports it (#95).
+fn main_screen(main: Option<(String, Option<(u32, u32)>)>) -> Option<PtyMainScreen> {
+    let cell = |at: u32| u16::try_from(at).unwrap_or(u16::MAX);
+    main.map(|(text, cursor)| PtyMainScreen::new(text, cursor.map(|(x, y)| (cell(x), cell(y)))))
 }
 
 #[cfg(test)]
