@@ -1228,6 +1228,30 @@ impl Drop for KillServer<'_> {
     }
 }
 
+/// What the program in `include_modes_reports_what_tmuxs_formats_say` sets, for the
+/// formats a tmux may not have: tmux 3.6 has no `bracket_paste_flag` nor
+/// `pane_private_modes` (3.6's format.c; every other format the test reads is in 3.6, with
+/// 3.8's callback). Where tmux lacks one, rlxd's value is checked against this, and the
+/// failure says so. The program sets both and never clears them, so they hold after
+/// `?1049l` too.
+#[cfg(unix)]
+const SET_WITHOUT_A_FORMAT: &[(&str, &str)] =
+    &[("bracket_paste_flag", "1"), ("pane_private_modes", "1004:1")];
+
+/// The formats this tmux has, as `display-message -a` lists them for a fresh pane, where
+/// each the test reads has a value. Formats named in `RLXD_TMUX_WITHOUT`
+/// (comma-separated) are left out, so a newer tmux can run the path an older one takes.
+#[cfg(unix)]
+fn known_formats(listed: &[u8]) -> std::collections::BTreeSet<String> {
+    let without = std::env::var("RLXD_TMUX_WITHOUT").unwrap_or_default();
+    let without: Vec<&str> = without.split(',').filter(|w| !w.is_empty()).collect();
+    String::from_utf8_lossy(listed)
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+        .filter(|name| !without.contains(&name.as_str()))
+        .collect()
+}
+
 /// tmux's formats for what #95 reports: `#{name}` each, one per line.
 #[cfg(unix)]
 const TMUX_MODE_FORMATS: &[&str] = &[
@@ -1337,6 +1361,19 @@ fn include_modes_reports_what_tmuxs_formats_say() {
             .status
             .success()
     );
+    let known = known_formats(&tmux(&["display-message", "-p", "-a", "-t", "hold"]).stdout);
+    let version = String::from_utf8_lossy(&Command::new("tmux").arg("-V").output().unwrap().stdout)
+        .trim()
+        .to_owned();
+    // The value the program set, for each format this tmux lacks.
+    let standing_in = |name: &str| {
+        (!known.contains(name)).then(|| {
+            SET_WITHOUT_A_FORMAT
+                .iter()
+                .find(|(lacking, _)| *lacking == name)
+                .map_or("(no value set for it)", |(_, set)| *set)
+        })
+    };
     assert!(
         tmux(&[
             "new-session",
@@ -1367,8 +1404,11 @@ fn include_modes_reports_what_tmuxs_formats_say() {
             .lines()
             .enumerate()
             .map(|(n, line)| {
-                // pane_private_modes: whether 1004 is among them.
-                if TMUX_MODE_FORMATS[n] == "pane_private_modes" {
+                let name = TMUX_MODE_FORMATS[n];
+                if let Some(set) = standing_in(name) {
+                    set.to_owned()
+                } else if name == "pane_private_modes" {
+                    // Whether 1004 is among them.
                     format!("1004:{}", u8::from(line.split(',').any(|m| m == "1004")))
                 } else {
                     line.to_owned()
@@ -1428,7 +1468,16 @@ fn include_modes_reports_what_tmuxs_formats_say() {
             .enumerate()
             .take(ours_formats.len())
         {
-            if ours_formats[n] != theirs_now[n] {
+            if ours_formats[n] == theirs_now[n] {
+                continue;
+            }
+            if standing_in(name).is_some() {
+                failures.push(format!(
+                    "{phase}: {version} has no #{{{name}}}, so rlxd is checked against the \
+                     value the program set: {:?}, and rlxd says {:?}",
+                    theirs_now[n], ours_formats[n]
+                ));
+            } else {
                 failures.push(format!(
                     "{phase}: #{{{name}}} is {:?} in tmux, {:?} in rlxd",
                     theirs_now[n], ours_formats[n]

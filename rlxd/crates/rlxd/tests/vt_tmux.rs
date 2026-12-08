@@ -16,6 +16,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use std::collections::BTreeSet;
+
 use rlxd::pty::{keys, paste};
 use rlxd::vt::Terminal;
 
@@ -33,10 +35,32 @@ const MODES_FORMAT: &str = "#{scroll_region_upper},#{scroll_region_lower} \
 /// tmux's [`MODES_FORMAT`] line as the model's is written: `private=` becomes whether
 /// 1004 is among the private modes, and the saved cursor, which tmux keeps from the last
 /// `?1049h` whether or not the alternate screen is on, counts only while it is.
-fn tmux_modes(line: &str) -> String {
+///
+/// A format this tmux doesn't have prints nothing: tmux 3.6 has no `bracket_paste_flag`
+/// nor `pane_private_modes` (3.6's format.c; every other format here is in 3.6, with the
+/// same callback as 3.8's). For those, the value `fixture` set stands in, as
+/// [`Fixture::paste_focus`] declares it, and the second value names them, so a failure
+/// says the model was checked against the fixture, not tmux. With every format known (tmux
+/// 3.8), all of it is tmux's.
+fn tmux_modes(
+    line: &str,
+    known: &BTreeSet<String>,
+    fixture: &Fixture,
+) -> (String, Vec<&'static str>) {
     let alternate = line.contains(" alt=1 ");
-    line.split(' ')
+    let (paste, focus) = fixture.paste_focus;
+    let mut standing_in = Vec::new();
+    let written = line
+        .split(' ')
         .map(|word| match word.split_once('=') {
+            Some(("paste", _)) if !known.contains("bracket_paste_flag") => {
+                standing_in.push("bracket_paste_flag");
+                format!("paste={}", u8::from(paste))
+            }
+            Some(("private", _)) if !known.contains("pane_private_modes") => {
+                standing_in.push("pane_private_modes");
+                format!("focus={}", u8::from(focus))
+            }
             Some(("private", list)) => {
                 format!("focus={}", u8::from(list.split(',').any(|n| n == "1004")))
             }
@@ -44,7 +68,22 @@ fn tmux_modes(line: &str) -> String {
             _ => word.to_owned(),
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    (written, standing_in)
+}
+
+/// The formats this tmux has, as `display-message -a` lists them for a fresh pane (where
+/// every one of [`MODES_FORMAT`]'s has a value: `pane_private_modes` is `7,25`). Formats
+/// named in `RLXD_TMUX_WITHOUT` (comma-separated) are left out, so a newer tmux can run
+/// the path an older one takes.
+fn known_formats(listed: &[u8]) -> BTreeSet<String> {
+    let without = std::env::var("RLXD_TMUX_WITHOUT").unwrap_or_default();
+    let without: Vec<&str> = without.split(',').filter(|w| !w.is_empty()).collect();
+    String::from_utf8_lossy(listed)
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+        .filter(|name| !without.contains(&name.as_str()))
+        .collect()
 }
 
 /// The model's modes and alternate screen, written as [`tmux_modes`] writes tmux's.
@@ -91,6 +130,9 @@ struct Fixture {
     resize: Option<(u16, u16)>,
     /// The oldest tmux whose frame this matches: older ones print it otherwise.
     since: Option<(u32, u32)>,
+    /// Whether the bytes leave bracketed paste (`?2004`) and focus events (`?1004`) on:
+    /// what the model must say where tmux has no format for them (tmux 3.6).
+    paste_focus: (bool, bool),
 }
 
 fn fixture(name: &'static str, bytes: impl Into<Vec<u8>>) -> Fixture {
@@ -102,6 +144,7 @@ fn fixture(name: &'static str, bytes: impl Into<Vec<u8>>) -> Fixture {
         scrollback: 0,
         resize: None,
         since: None,
+        paste_focus: (false, false),
     }
 }
 
@@ -358,7 +401,10 @@ fn fixtures() -> Vec<Fixture> {
             "mouse on and off",
             "\x1b[?1003h\x1b[?1006h\x1b[?1003l\x1b[?1006l\x1b[?1005h\x1b[?1005l",
         ),
-        fixture("bracketed paste and focus", "\x1b[?2004h\x1b[?1004h"),
+        Fixture {
+            paste_focus: (true, true),
+            ..fixture("bracketed paste and focus", "\x1b[?2004h\x1b[?1004h")
+        },
         fixture(
             "bracketed paste and focus off",
             "\x1b[?2004h\x1b[?1004h\x1b[?2004l\x1b[?1004l",
@@ -383,14 +429,17 @@ fn fixtures() -> Vec<Fixture> {
             "a cursor saved by an earlier alternate screen",
             "a\x1b[3;4H\x1b[?1049hX\x1b[?1049l\x1b[10;10H\x1b[?1047hY",
         ),
-        fixture(
-            "a full-screen program's modes",
-            format!(
-                "{}\x1b[?1049h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\
-                 \x1b[>4;1m\x1b[2;20r\x1b[Hdialog",
-                bar(30)
-            ),
-        ),
+        Fixture {
+            paste_focus: (true, true),
+            ..fixture(
+                "a full-screen program's modes",
+                format!(
+                    "{}\x1b[?1049h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\
+                     \x1b[>4;1m\x1b[2;20r\x1b[Hdialog",
+                    bar(30)
+                ),
+            )
+        },
     ]);
     for (name, resize) in [
         ("a scroll region resized", (80, 12)),
@@ -680,7 +729,7 @@ impl Tmux {
                 text,
                 kept,
                 cursor: String::from_utf8_lossy(&cursor).trim().to_owned(),
-                modes: tmux_modes(String::from_utf8_lossy(&modes).trim()),
+                modes: String::from_utf8_lossy(&modes).trim().to_owned(),
                 main,
                 main_kept,
             }
@@ -709,7 +758,7 @@ struct Shown {
     kept: Vec<u8>,
     /// `cursor_x,cursor_y widthxheight`.
     cursor: String,
-    /// [`MODES_FORMAT`], as [`tmux_modes`] writes it.
+    /// [`MODES_FORMAT`], as tmux prints it.
     modes: String,
     /// `capture-pane -e -p -a`: the main screen under the alternate one, or nothing.
     main: Vec<u8>,
@@ -748,6 +797,7 @@ fn check(tmux: &Tmux, fixtures: &[Fixture]) -> Vec<String> {
     let mut failures = Vec::new();
     let version = tmux.numbers();
     tmux.hold();
+    let known = known_formats(&tmux.run(&["display-message", "-p", "-a", "-t", "hold"]));
     // As the fleet's tmux and the model (vt::screen::EXTENDED_KEYS) have it: a program
     // that asks for extended keys gets them.
     tmux.run(&["set-option", "-s", "extended-keys", "on"]);
@@ -799,9 +849,20 @@ fn check(tmux: &Tmux, fixtures: &[Fixture]) -> Vec<String> {
         }
         // #95: the modes and the main screen, compared for every fixture.
         let ours_modes = model_modes(&model);
+        let (modes, standing_in) = tmux_modes(&modes, &known, fixture);
         if modes != ours_modes {
+            let checked = if standing_in.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (tmux {}.{} has no #{{{}}}: for those, the values the fixture set)",
+                    version.0,
+                    version.1,
+                    standing_in.join("}, #{")
+                )
+            };
             failures.push(format!(
-                "{}: the modes differ\n  tmux: {modes}\n  rlxd: {ours_modes}",
+                "{}: the modes differ{checked}\n  tmux: {modes}\n  rlxd: {ours_modes}",
                 fixture.name
             ));
         }
