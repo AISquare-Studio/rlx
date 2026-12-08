@@ -1578,8 +1578,9 @@ def keychain_code(account: ClaudeAccount) -> KeychainCode:
     Read as the rows read it (:func:`item_login`, through the Keychain memo), so a listing
     that just described the slot asks ``security`` nothing again. It must be asked before
     anything forgets the memo or outlasts it (``accounts list --usage``: its forced refresh,
-    or a fetch slower than :data:`KEYCHAIN_MEMO_SECONDS`): after that, it would ask the item
-    again, and could disagree with the row's ``signed_in`` and ``token_state``.
+    or a fetch that outlasts a failed login's :data:`USAGE_MAX_AGE_SECONDS`): after that, it
+    would ask the item again, and could disagree with the row's ``signed_in`` and
+    ``token_state``.
 
     - ``ok``: the Keychain answered. The item, or that there is none: no item (exit 44), or
       no login Keychain at all (37, 50), which is a sign-in to do, not a Keychain to fix.

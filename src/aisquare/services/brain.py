@@ -905,7 +905,8 @@ def _usage(params: Mapping[str, Any]) -> Result:
     - ``resets_at``: for a limited account, when the last of what limits it ends (RFC 3339,
       UTC), or ``None`` when none says.
 
-    The private readers it goes through are the same on rc/0.10.2 and rc/0.11.0.
+    The private readers it goes through are the same on rc/0.10.2 and rc/0.11.0; since
+    0.10.3 the marks are kept by each account's agent and number (``marks_on``).
     """
     del params
     from datetime import UTC, timedelta
@@ -938,7 +939,7 @@ def _usage(params: Mapping[str, Any]) -> Result:
     rows: list[dict[str, Any]] = []
     for account in listed:
         reading = readings.get(account.slot)
-        ends = [mark.until for mark in marks.get(account.slot, []) if mark.blocks(None)]
+        ends = [mark.until for mark in accounts.marks_on(account, marks) if mark.blocks(None)]
         limiting = reading.limiting if reading is not None else None
         spent = limiting is not None and (limiting.used_percent or 0.0) >= 100.0
         if spent and limiting is not None and limiting.resets_at is not None:
