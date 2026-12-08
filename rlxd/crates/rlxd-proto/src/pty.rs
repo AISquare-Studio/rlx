@@ -6,10 +6,11 @@
 //!   `keys` are tmux's key names, and `paste` is a bracketed paste, as `paste-buffer -p`
 //!   makes one
 //! - `pty.resize {pty_id, cols, rows}` → [`PtyRef`]
-//! - `pty.screen {pty_id, scrollback?}` → [`PtyScreen`]: the screen as `tmux
-//!   capture-pane -e -p` prints it, byte for byte
-//! - `pty.subscribe {pty_id, read_only}`: a stream of the screen ([`PtyScreen`] as
-//!   `pty.snapshot`), then the PTY's output and its end
+//! - `pty.screen {pty_id, scrollback?, keep_trailing_spaces?}` → [`PtyScreen`]: the
+//!   screen as `tmux capture-pane -e -p` prints it, byte for byte, or as `-e -p -N`
+//!   prints it with `keep_trailing_spaces: true`
+//! - `pty.subscribe {pty_id, read_only, keep_trailing_spaces?}`: a stream of the screen
+//!   ([`PtyScreen`] as `pty.snapshot`), then the PTY's output and its end
 //! - `pty.kill {pty_id}` → [`PtyRef`]: ends the process and every process in its group or
 //!   job, and frees the PTY
 //! - `pty.list` → [`PtyList`]
@@ -277,6 +278,7 @@ struct UncheckedResize {
 ///
 /// ```json
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "scrollback": 100}
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "keep_trailing_spaces": true}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "PtyScreenParams")]
@@ -290,6 +292,12 @@ pub struct PtyScreenParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, range(max = 50_000))]
     pub scrollback: Option<u32>,
+    /// Keeps each line's trailing spaces, as `capture-pane -N` does: every line is
+    /// printed to the width tmux allocated it, so a coloured cell at a line's end keeps
+    /// its space. Absent or false, they are dropped, as `capture-pane -e -p` drops them.
+    /// An rlxd from before this field ignores it, whatever its value, and drops them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_trailing_spaces: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -302,6 +310,13 @@ struct UncheckedScreenParams {
         deserialize_with = "present"
     )]
     scrollback: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    keep_trailing_spaces: bool,
+}
+
+/// Whether `keep` is false, so the field is left out of the params as their default.
+fn is_false(keep: &bool) -> bool {
+    !*keep
 }
 
 /// `pty.kill`'s params.
@@ -325,11 +340,12 @@ struct UncheckedKill {
     pty_id: String,
 }
 
-/// `pty.subscribe`'s params: which PTY to stream, and whether this connection may still
-/// write to it.
+/// `pty.subscribe`'s params: which PTY to stream, whether this connection may still
+/// write to it, and how its snapshots print the screen.
 ///
 /// ```json
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "read_only": true}
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "read_only": true, "keep_trailing_spaces": true}
 /// ```
 ///
 /// The stream that follows carries, in order:
@@ -350,6 +366,11 @@ pub struct PtySubscribeParams {
     /// Watch only: this connection's `pty.write` to the PTY gets `read_only`. An `app`
     /// or `remote` connection must say `true`.
     pub read_only: bool,
+    /// Every `pty.snapshot` this stream sends, its first and any after output it missed,
+    /// keeps each line's trailing spaces, as `pty.screen`'s `keep_trailing_spaces` does.
+    /// It holds for this stream alone: another of the same PTY prints as it asked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_trailing_spaces: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -357,6 +378,8 @@ pub struct PtySubscribeParams {
 struct UncheckedSubscribe {
     pty_id: String,
     read_only: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    keep_trailing_spaces: bool,
 }
 
 /// Where the cursor is, from the screen's top left, and whether the program shows it.
@@ -396,7 +419,8 @@ pub struct PtyScreen {
     pub pty_id: String,
     /// The screen, byte for byte what `tmux capture-pane -e -p` prints for it (with
     /// `-S -n` for `scrollback`): each line, its colours and attributes as SGR sequences,
-    /// trailing spaces dropped, and a newline after every line, the blank ones too.
+    /// trailing spaces dropped, and a newline after every line, the blank ones too. With
+    /// `keep_trailing_spaces`, what `-e -p -N` prints: the trailing spaces kept.
     pub text: String,
     /// The cursor.
     pub cursor: PtyCursor,
@@ -921,6 +945,7 @@ impl PtyScreenParams {
         let params = Self {
             pty_id: pty_id.into(),
             scrollback: None,
+            keep_trailing_spaces: false,
         };
         params.validate()?;
         Ok(params)
@@ -930,6 +955,14 @@ impl PtyScreenParams {
     #[must_use]
     pub fn with_scrollback(mut self, lines: u32) -> Self {
         self.scrollback = Some(lines);
+        self
+    }
+
+    /// These params, keeping each line's trailing spaces when `keep`, as
+    /// `capture-pane -N` does.
+    #[must_use]
+    pub fn with_keep_trailing_spaces(mut self, keep: bool) -> Self {
+        self.keep_trailing_spaces = keep;
         self
     }
 
@@ -965,9 +998,18 @@ impl PtySubscribeParams {
         let params = Self {
             pty_id: pty_id.into(),
             read_only,
+            keep_trailing_spaces: false,
         };
         params.validate()?;
         Ok(params)
+    }
+
+    /// These params, with every snapshot of the stream keeping each line's trailing
+    /// spaces when `keep`, as `capture-pane -N` does.
+    #[must_use]
+    pub fn with_keep_trailing_spaces(mut self, keep: bool) -> Self {
+        self.keep_trailing_spaces = keep;
+        self
     }
 
     /// Whether these params keep every rule of `pty-subscribe.json`.

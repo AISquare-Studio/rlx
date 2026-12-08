@@ -1101,6 +1101,119 @@ fn check_2_the_frame_matches_tmux_byte_for_byte() {
     assert!(String::from_utf8_lossy(&ours).starts_with("\x1b[31mred\x1b[39m plain\n"));
 }
 
+/// rlx-app's coloured bar (#92), `rows` times: two spaces, then 48 spaces each on its
+/// own truecolour background, then a reset and a newline. 50 wide, a bar reaches the
+/// edge, and `capture-pane -e -p` drops its last coloured cell with the trailing spaces.
+#[cfg(unix)]
+fn bars(rows: u32) -> Vec<u8> {
+    let mut text = String::new();
+    for row in 0..rows {
+        text.push_str("  ");
+        for i in 0..48 {
+            text.push_str(&format!("\x1b[48;2;{};{};{row}m ", i * 5, 255 - i * 5));
+        }
+        text.push_str("\x1b[0m\n");
+    }
+    text.into_bytes()
+}
+
+/// Whether any line of `text` ends in a space, as a bar's does when its last cell is kept.
+#[cfg(unix)]
+fn a_line_ends_in_a_space(text: &str) -> bool {
+    text.lines().any(|line| line.ends_with(' '))
+}
+
+/// #92: `pty.screen` with `keep_trailing_spaces: true` is `capture-pane -e -p -N` byte for
+/// byte, and without it (or false) `-e -p`, both with `-S -n` for `scrollback`. The
+/// screen is rlx-app's bar, 50 wide, where `-e -p` drops each bar's last coloured cell.
+/// A flag that isn't a boolean is `invalid_params`.
+#[cfg(unix)]
+#[test]
+fn keep_trailing_spaces_prints_the_screen_as_capture_pane_n() {
+    let required = std::env::var_os("RLXD_TMUX_REQUIRED").is_some_and(|v| v == "1");
+    if Command::new("tmux").arg("-V").output().is_err() {
+        assert!(!required, "RLXD_TMUX_REQUIRED=1, and tmux is not on PATH");
+        eprintln!("tmux is not on PATH: the frame was not compared");
+        return;
+    }
+    let home = TestHome::new();
+    home.start();
+    let file = home.root().join("bars.bin");
+    std::fs::write(&file, bars(10)).unwrap();
+    let script = format!("cat '{}'; printf end; sleep 30", file.display());
+    let socket = format!("rlxd-keep-{}", std::process::id());
+    let tmux = |args: &[&str]| {
+        Command::new("tmux")
+            .args(["-L", &socket, "-f", "/dev/null"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        tmux(&["new-session", "-d", "-x", "50", "-y", "6", &script])
+            .status
+            .success()
+    );
+    let id = spawn(
+        &home,
+        json!({"argv": ["sh", "-c", script], "cols": 50, "rows": 6}),
+    );
+    let mut failures = Vec::new();
+    let mut frames = Vec::new();
+    for (flags, params) in [
+        (&[][..], json!({ "pty_id": id })),
+        (
+            &[][..],
+            json!({"pty_id": id, "keep_trailing_spaces": false}),
+        ),
+        (
+            &["-N"][..],
+            json!({"pty_id": id, "keep_trailing_spaces": true}),
+        ),
+        (&["-S", "-20"][..], json!({"pty_id": id, "scrollback": 20})),
+        (
+            &["-N", "-S", "-20"][..],
+            json!({"pty_id": id, "scrollback": 20, "keep_trailing_spaces": true}),
+        ),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (theirs, ours) = loop {
+            let mut args = vec!["capture-pane", "-e", "-p"];
+            args.extend(flags);
+            let theirs = String::from_utf8_lossy(&tmux(&args).stdout).into_owned();
+            let run = call(&home, "pty.screen", &params);
+            assert_eq!(run.code(), Some(0), "{run:?}");
+            assert_valid("pty-screen-reply.json", &run.data());
+            let ours = run.data()["text"].as_str().unwrap().to_owned();
+            if (theirs == ours && theirs.contains("end")) || Instant::now() > deadline {
+                break (theirs, ours);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if theirs != ours {
+            failures.push(format!(
+                "{params}: tmux {flags:?}\n{theirs:?}\nrlxd\n{ours:?}"
+            ));
+        }
+        frames.push(ours);
+    }
+    let _ = tmux(&["kill-server"]);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    // The flag is what changed the frame: the bars keep their last cell only with it.
+    assert_eq!(frames[0], frames[1], "false is the default");
+    assert!(!a_line_ends_in_a_space(&frames[0]), "{:?}", frames[0]);
+    assert!(a_line_ends_in_a_space(&frames[2]), "{:?}", frames[2]);
+    assert!(frames[4].len() > frames[2].len(), "with the history above");
+    for wrong in [json!("yes"), json!(1), json!(null), json!([true])] {
+        let run = call(
+            &home,
+            "pty.screen",
+            &json!({"pty_id": id, "keep_trailing_spaces": wrong}),
+        );
+        assert_eq!(run.error_code(), "invalid_params", "{wrong}: {run:?}");
+    }
+}
+
 /// `pty.write`'s keys and pastes reach the program as tmux would send them, through the
 /// PTY, in order: a raw-mode program that asked for application cursor keys and
 /// bracketed paste prints what it reads, in hex.
@@ -1601,6 +1714,84 @@ fn a_resync_keeps_the_ptys_own_end_read_before_the_gap() {
         read.last()
     );
     assert_eq!(ended[0]["data"]["status"], 5);
+}
+
+/// #92: a stream that asked to keep trailing spaces gets them in every `pty.snapshot`, its
+/// first and the one a slow reader gets after the output it missed, as `pty.screen` with
+/// the flag prints the screen; another stream of the same PTY, which didn't ask, gets the
+/// trimmed screen at the same moments. Both stall while 40 MB go by, so each is resynced.
+#[cfg(unix)]
+#[test]
+fn a_stream_keeps_trailing_spaces_in_every_snapshot_and_alone() {
+    let home = TestHome::new();
+    home.start();
+    let file = home.root().join("bars.bin");
+    std::fs::write(&file, bars(2)).unwrap();
+    let script = format!(
+        "cat '{file}'; echo READY; read x; \
+         yes 'the quick brown fox jumps over the lazy dog 0123456789' | head -c 40000000; \
+         printf '\\033[2J\\033[H'; cat '{file}'; echo DONE; sleep 60",
+        file = file.display()
+    );
+    let id = spawn(
+        &home,
+        json!({"argv": ["sh", "-c", script], "cols": 50, "rows": 6}),
+    );
+    let shown = |keep: bool| {
+        let run = call(
+            &home,
+            "pty.screen",
+            &json!({"pty_id": id, "keep_trailing_spaces": keep}),
+        );
+        assert_eq!(run.code(), Some(0), "{run:?}");
+        run.data()["text"].as_str().unwrap().to_owned()
+    };
+    eventually("the bars are up", || shown(false).contains("READY"));
+    let keep = PtySubscribeParams::new(&id, true)
+        .unwrap()
+        .with_keep_trailing_spaces(true);
+    let mut kept = connect(&home, Role::Tui).subscribe_pty(&keep).unwrap();
+    let plain = PtySubscribeParams::new(&id, true).unwrap();
+    let mut trimmed = connect(&home, Role::Tui).subscribe_pty(&plain).unwrap();
+    let snapshot = |events: &[Value]| {
+        let last = events.last().unwrap();
+        assert_eq!(last["type"], "pty.snapshot", "{last}");
+        assert_valid("pty-screen-reply.json", &last["data"]);
+        last["data"]["text"].as_str().unwrap().to_owned()
+    };
+    let first_kept = snapshot(&stream_until(&mut kept, |e| e["type"] == "pty.snapshot"));
+    let first_trimmed = snapshot(&stream_until(&mut trimmed, |e| e["type"] == "pty.snapshot"));
+    assert_eq!(first_kept, shown(true));
+    assert_eq!(first_trimmed, shown(false));
+    assert!(a_line_ends_in_a_space(&first_kept), "{first_kept:?}");
+    assert!(
+        !a_line_ends_in_a_space(&first_trimmed),
+        "the stream that didn't ask: {first_trimmed:?}"
+    );
+    // Neither reads while the flood goes by.
+    assert_eq!(
+        call(&home, "pty.write", &json!({"pty_id": id, "text": "\r"})).code(),
+        Some(0)
+    );
+    let deadline = Instant::now() + Duration::from_secs(240);
+    while !shown(false).contains("DONE") {
+        assert!(
+            Instant::now() < deadline,
+            "the PTY never got through its output"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for (subscription, keep) in [(&mut kept, true), (&mut trimmed, false)] {
+        let resumed = stream_until(subscription, |e| {
+            e["type"] == "pty.snapshot" && e["data"]["text"].as_str().unwrap().contains("DONE")
+                || e["type"] == "daemon.gap"
+                || e["type"] == "pty.exited"
+        });
+        // The first snapshot came before DONE: one that shows it is a resync's.
+        let text = snapshot(&resumed);
+        assert_eq!(text, shown(keep), "keep_trailing_spaces {keep}");
+        assert_eq!(a_line_ends_in_a_space(&text), keep, "{text:?}");
+    }
 }
 
 /// #2685 (d): `rlxd attach` ends when a resync's snapshot says the process ended, its

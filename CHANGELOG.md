@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
+  `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
+  capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
+  dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
+  stream. Without it the text is unchanged.
+
 ### Changed
 
 - **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
@@ -45,6 +53,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Both now pass through. A CI run, with `CI` set in rlxd's environment, now turns
   telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
   `[sharing]` settings in rlx's config always applied.
+
+### Security
+
+- **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
+  (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
+  values only from JSON text, so it was not exposed; the floor makes every program
+  built on rlxd-client take a fixed serde_json too.
 
 ## [0.10.1] - 2026-11-18
 
