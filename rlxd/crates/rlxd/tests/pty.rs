@@ -1235,8 +1235,10 @@ impl Drop for KillServer<'_> {
 /// failure says so. The program sets both and never clears them, so they hold after
 /// `?1049l` too.
 #[cfg(unix)]
-const SET_WITHOUT_A_FORMAT: &[(&str, &str)] =
-    &[("bracket_paste_flag", "1"), ("pane_private_modes", "1004:1")];
+const SET_WITHOUT_A_FORMAT: &[(&str, &str)] = &[
+    ("bracket_paste_flag", "1"),
+    ("pane_private_modes", "1004:1"),
+];
 
 /// The formats this tmux has, as `display-message -a` lists them for a fresh pane, where
 /// each the test reads has a value. Formats named in `RLXD_TMUX_WITHOUT`
