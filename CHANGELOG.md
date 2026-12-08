@@ -61,6 +61,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
   `[sharing]` settings in rlx's config always applied.
 
+### Security
+
+- **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
+  (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
+  values only from JSON text, so it was not exposed; the floor makes every program
+  built on rlxd-client take a fixed serde_json too.
+
 ## [0.10.1] - 2026-11-18
 
 ### Added
