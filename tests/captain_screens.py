@@ -116,3 +116,293 @@ WORKING_QUOTING = [f"Reading coder-1's pane: {MARK} 1. Yes / Esc to cancel", "·
 def pane(*transcript: str, box: bool = True) -> list[str]:
     """A pane: the conversation, then (unless a dialog replaced it) the input box."""
     return [*transcript, *(INPUT_BOX if box else [])]
+
+
+TEACH_AUTO_MODE = [
+    "● Read 4 files; the review starts with the diff.",
+    "",
+    REAL_RULE,
+    " Teach auto mode about your environment?",
+    "",
+    " Claude Code reads this project, your recent Claude sessions, and optionally your shell",
+    " history and other repositories. Claude analyzes this data and customizes auto mode to make",
+    " better decisions.",
+    "",
+    "   How you use Claude here       Mixed",
+    f" {MARK} Also scan shell history       on",
+    "   Also scan your other repos    off",
+    "",
+    "   Continue",
+]
+"""RECONSTRUCTED, not captured (RA9; the manager on #7438: no capture of it exists): Claude
+Code's auto-mode setup, the form #6420's reviewer was held at, its shell-history scan on. Its
+words are Claude Code 2.1.335's own, read off the installed bundle: the title, the paragraph,
+``How you use Claude here`` (Work, Open source, Hobby, Mixed), the toggles ``Also scan shell
+history`` (on by default, and focused: ``confirmFocus`` 1) and ``Also scan your other repos``,
+and ``Continue``. Drawn in the permission dialogs' frame (``color: "permission"``), as
+:data:`REAL_CHOOSER` is, under the transcript: a rule, then the form. How it draws a toggle and
+its footer are not known, so this screen has no footer and the reader keys on the title and the
+``Continue`` row (:data:`TEACH_AUTO_MODE_60`, and with a footer, :data:`TEACH_AUTO_MODE_FOOTED`)."""
+TEACH_AUTO_MODE_60 = [
+    REAL_RULE[:60],
+    " Teach auto mode about your environment?",
+    "",
+    " Claude Code reads this project, your recent Claude",
+    " sessions, and optionally your shell history and other",
+    " repositories. Claude analyzes this data and customizes",
+    " auto mode to make better decisions.",
+    "",
+    "   How you use Claude here       Mixed",
+    f" {MARK} Also scan shell history       on",
+    "   Also scan your other repos    off",
+    "",
+    f" {MARK} Continue",
+]
+""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) on a 60-column pane, its paragraph wrapped onto four
+rows and ``Continue`` highlighted as it is once the arrows reach it."""
+TEACH_AUTO_MODE_FOOTED = [*TEACH_AUTO_MODE, "", " Enter to continue · Esc to cancel"]
+""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) with a footer in the frame's usual words."""
+TEACH_AUTO_MODE_QUOTED = pane(
+    "● reviewer-final is held at Claude Code's 'Teach auto mode about your environment?' form.",
+    "  Its rows: How you use Claude here, Also scan shell history, Also scan your other repos,",
+    "  Continue",
+)
+"""A reply that names the form and its ``Continue`` row, above the drawn box: the transcript,
+never a dialog."""
+BOXED_CHOOSER = [
+    "● Working on it.",
+    "",
+    "╭──────────────────────────────────────────────────╮",
+    "│ Resume where you left off?                       │",
+    "│                                                  │",
+    f"│ {MARK} Resume the last session                       │",
+    "│   Start a new one                                │",
+    "╰──────────────────────────────────────────────────╯",
+]
+"""A dialog in a shape the reader knows nothing of (RA9): a chooser drawn in a box at the bottom
+of the pane, in the input box's place, one row highlighted, with no footer. Made up, as the
+unknown dialog of a future Claude Code would be."""
+BOXED_BANNER = [
+    "╭──────────────────────────────────────────────────╮",
+    "│ ✻ Welcome to Claude Code!                        │",
+    "│                                                  │",
+    "│   /help for help, /status for your current setup │",
+    "╰──────────────────────────────────────────────────╯",
+]
+"""A box with no row highlighted in it, alone on the pane (a banner, a tool's panel): no
+chooser, however it is framed."""
+BOXED_TABLE = [
+    "╭─────────────────┬──────────────────╮",
+    f"│ {MARK} coder-1       │ waiting          │",
+    "│   coder-2       │ working          │",
+    "╰─────────────────┴──────────────────╯",
+]
+"""A rounded table at the bottom of a pane with no input box drawn, one of its rows led by the
+mark (review of #774, NIT 5): its columns are split by ``│``, so it is no chooser. Made up."""
+BOXED_SHELL_LOG = [
+    "╭──────────────────────────────────────╮",
+    f"│ {MARK} ls                                 │",
+    "│ README.md  pyproject.toml  src       │",
+    "│ tests                                │",
+    "╰──────────────────────────────────────╯",
+]
+"""A shell's log in a panel at the bottom of a pane with no input box drawn, its one command led
+by the shell's prompt, the same mark (review of #774, NIT 5): its other lines start under the
+mark, not under the command, so it is no chooser. Made up."""
+BUSY_BOXED_OUTPUT = pane(
+    "╭──────────────────────────────────────────────────╮",
+    f"│ {MARK} 1. Resume the last session                    │",
+    "│   2. Start a new one                             │",
+    "╰──────────────────────────────────────────────────╯",
+    "✻ Thinking… (esc to interrupt)",
+)
+"""A turn printing a boxed chooser into its transcript, its box drawn and its spinner live:
+busy output, never a dialog (RA9: no false needs)."""
+MCP_SERVER_QUESTION = [
+    " New MCP server found in .mcp.json: github",
+    "",
+    " MCP servers may execute code or access system resources. All tool calls require approval.",
+    " Learn more in the MCP documentation.",
+    "",
+    f" {MARK} 1. Use this and all future MCP servers in this project",
+    "   2. Use this MCP server",
+    "   3. Continue without using this MCP server",
+    "",
+    " Enter to confirm · Esc to reject",
+]
+"""RECONSTRUCTED, not captured (RA9b; the tester of #805 and the manager's ruling on #8169: no
+capture of it exists): Claude Code's question at its start about the one server a project's
+committed ``.mcp.json`` names, which each spelling of the project asks at its next session
+(``claude_installs._project_servers``). Its options and footer are the tester's reconstruction;
+the reader keys on its title alone (``claude_screen.MCP_SERVERS_QUESTION``)."""
+MCP_SERVERS_QUESTION = [
+    " New MCP servers found in .mcp.json",
+    " Select any you wish to enable.",
+    "",
+    f" {MARK} [ ] github",
+    "   [ ] linear",
+    "",
+    " Space to select · Enter to confirm · Esc to reject all",
+]
+""":data:`MCP_SERVER_QUESTION` (RECONSTRUCTED) for several servers: a list to tick, no numbers."""
+MCP_SERVER_QUESTION_2_1_326 = [
+    "─" * 120,
+    " New MCP server found in .mcp.json: github",
+    "",
+    " MCP servers may execute code or access system resources. All tool calls require approval."
+    " Learn more in the MCP",
+    " documentation.",
+    "",
+    f" {MARK} Use this and all future MCP servers in this project",
+    "   Use this MCP server",
+    "   Continue without using this MCP server",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+""":data:`MCP_SERVER_QUESTION` (RECONSTRUCTED) in the layout of 2.1.326's real ``--add-dir``
+question (``fixtures/agent_screens``): under a rule, its options unnumbered."""
+FIRST_RUN_THEME_CHOICE = [
+    " Welcome to Claude Code",
+    " Let's get started.",
+    " Choose the text style that looks best with your terminal",
+    " To change this later, run /theme",
+    "",
+    f" {MARK} 1. Dark mode ✔",
+    "   2. Light mode",
+    "   3. Dark mode (colorblind-friendly)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (RA9b; the tester of #805: no capture of a first run exists):
+Claude Code's first-run theme choice, its onboarding's first question, numbered."""
+FIRST_RUN_THEME_CHOICE_2_1_327 = [
+    " Welcome to Claude Code v2.1.327",
+    "",
+    " Let's get started.",
+    "",
+    " Choose the text style that looks best with your terminal",
+    " To change this later, run /theme",
+    "",
+    "     Auto (match terminal)",
+    f" {MARK} ✔ Dark mode",
+    "     Light mode",
+    "     Dark mode (colorblind-friendly)",
+    "     Light mode (colorblind-friendly)",
+    "",
+    " Enter to select · Esc to cancel",
+]
+""":data:`FIRST_RUN_THEME_CHOICE` (RECONSTRUCTED) in the layout of 2.1.327's real ``/theme``
+picker, with no panel edge."""
+FIRST_RUN_THEME_UNDER_AN_EDGE = [
+    "▔" * 100,
+    "  Theme",
+    "",
+    "  Let's get started.",
+    "",
+    "  Choose the text style that looks best with your terminal",
+    "  To change this later, run /theme",
+    "",
+    "      Auto (match terminal)",
+    f"  {MARK} ✔ Dark mode",
+    "      Light mode",
+    "",
+    "  Enter to select · Esc to cancel",
+]
+""":data:`FIRST_RUN_THEME_CHOICE` (RECONSTRUCTED) drawn under a panel's edge, as ``/theme`` is:
+made up, as a later Claude Code might draw it. Its words, not its edge, say what it is."""
+BYPASS_WARNING = [
+    " WARNING: Claude Code running in Bypass Permissions mode",
+    "",
+    " In Bypass Permissions mode, Claude Code will not ask for your approval before running"
+    " potentially dangerous commands.",
+    "",
+    f" {MARK} 1. No, exit",
+    "   2. Yes, I accept",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): Claude Code's warning at a start in Bypass
+Permissions mode, its mark on ``No, exit``."""
+API_KEY_QUESTION = [
+    " Detected a custom API key in your environment",
+    " ANTHROPIC_API_KEY: sk-ant-...abcd",
+    " Do you want to use this API key?",
+    "",
+    "   1. Yes",
+    f" {MARK} 2. No (recommended)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): Claude Code's question at its start about an
+API key in its environment, its mark on ``No (recommended)``."""
+ALLOW_ALL_EDITS = [
+    " Edit file",
+    " Do you want to make this edit to notes.md?",
+    f" {MARK} 1. Yes, allow all edits during this session (shift+tab)",
+    "   2. No, and tell Claude what to do differently (esc)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): the permission chooser for an edit, its Yes
+worded ``Yes, allow all edits during this session``."""
+A_DIALOG_NOBODY_KNOWS = [
+    "─" * 100,
+    " Claude Code has a new way to sign in.",
+    "",
+    f" {MARK} Show me",
+    "   Later",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""Made up (RA9b): a dialog rlx knows nothing of, as a later Claude Code's would be, with no Yes,
+no panel edge and no words the reader knows: it defaults to a need before the first hook."""
+A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE = [
+    "● The panel's top edge, as a picker draws it:",
+    "",
+    "▔" * 60,
+    "",
+    *A_DIALOG_NOBODY_KNOWS,
+]
+"""Made up (the tester of #805's fold, MINOR 1): :data:`A_DIALOG_NOBODY_KNOWS` under a
+transcript holding a stray panel edge. The edge is above the dialog's rule, in the transcript:
+no picker, so a need before the first hook."""
+A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE = [
+    "● The /model picker opens on its title, a row of its own:",
+    "",
+    "Select model",
+    "",
+    *A_DIALOG_NOBODY_KNOWS,
+]
+"""Made up (the tester of #805's fold, MINOR 1): :data:`A_DIALOG_NOBODY_KNOWS` under a
+transcript row reading ``Select model`` alone, above the dialog's rule: no picker, a need."""
+AN_UNKNOWN_CHOOSER_IN_THE_PERMISSION_SHAPE = [
+    f"{MARK} tidy the repo",
+    " Do you want to frobnicate the widget?",
+    f" {MARK} 1. Frobnicate it",
+    "   2. Leave it",
+    " Esc to cancel · Tab to amend",
+]
+"""Made up (RA9c; the tester of #805, seq 8337): a dialog rlx does not know, drawn as the real
+permission chooser is, with no rule on screen (numbered options, its footer), but with no Yes
+among its options: a numbered choice, a need before the first hook."""
+AN_UNKNOWN_DIALOG_IN_THE_TRUST_SHAPE = [
+    " Quick check: shall rlx frobnicate this folder before it starts?",
+    f" {MARK} Not now",
+    "   Frobnicate it",
+    " Enter to confirm · Esc to cancel",
+]
+"""Made up (RA9c; the tester of #805, seq 8337): a dialog rlx does not know, drawn as the real
+trust dialog is, with no rule on screen, its options unnumbered and no Yes among them: a dialog
+waiting for Enter or Esc, a need before the first hook."""
+A_YES_CHOOSER_UNDER_AN_EDGE = [
+    "▔" * 100,
+    " Bash command",
+    "   git push origin HEAD",
+    " Do you want to proceed?",
+    f" {MARK} 1. Yes",
+    "   2. No, and tell Claude what to do differently (esc)",
+    "",
+    " Esc to cancel",
+]
+"""Made up (RA9b): a permission chooser drawn under a panel's edge, as a picker is. A chooser
+with a Yes asks the person, wherever it is drawn (#7998)."""

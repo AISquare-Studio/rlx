@@ -93,6 +93,41 @@ does not (2.1.327 cuts the footer, never the edge, on a short pane). 2.1.327 als
 footers (``Esc to close``, ``Esc to go back``), so the edge, not a footer, is what is read. The
 box's own rules are ``─``: no idle or working screen draws it, and it is read only with no box
 drawn."""
+TEACH_AUTO_MODE = re.compile(r"Teach auto mode about your environment\?")
+"""The title of Claude Code's auto-mode setup, which it puts up by itself (2.1.335's
+``auto-mode-setup``): a form, not a chooser, with ``How you use Claude here``, two toggles
+(``Also scan shell history``, on by default, and ``Also scan your other repos``) and a
+``Continue`` row. No hook tells the board of it, and a typed line's Enter lands on
+``Continue``, which scans what the toggles say (#6420: the owner's answer is Esc, scan
+nothing). Read with :data:`CONTINUE_ACTION` under it, never by its footer: no capture of it
+exists, so its footer's words are not known (RA9; the reconstruction in
+``tests/captain_screens.py`` is from the bundle's own strings)."""
+CONTINUE_ACTION = re.compile(r"^\s*(?:" + PROMPT_MARK + r"\s*)?Continue\s*$")
+"""The ``Continue`` row of :data:`TEACH_AUTO_MODE`'s form, highlighted or not."""
+TEACH_LINES = 24
+"""How many non-blank rows at the bottom :data:`TEACH_AUTO_MODE`'s title is looked for in: its
+form is about a dozen rows at 100 columns, and its paragraph wraps onto more on a narrow pane."""
+MCP_SERVERS_QUESTION = re.compile(r"New MCP servers? found in \.mcp\.json")
+"""The title of Claude Code's question at its start about the MCP servers a project's committed
+``.mcp.json`` names (``New MCP server found in .mcp.json: github``, or ``New MCP servers found
+in .mcp.json`` for several): each config dir and spelling of a project that has not answered
+asks at its next session there (``claude_installs._project_servers``), and a spawn's worktree
+is a new spelling. It holds the agent's start, and no hook tells of it (RA9b). RECONSTRUCTED:
+no capture of it exists (``tests/captain_screens.MCP_SERVER_QUESTION``), so it is read by its
+title alone, wherever its options and footer sit."""
+FIRST_RUN_THEME = re.compile(r"Choose the text style")
+"""The question of Claude Code's first-run theme choice (its onboarding), which ``/theme``'s
+picker asks in the same words: told apart by :data:`FIRST_RUN` beside it."""
+FIRST_RUN = re.compile(r"Let's get started|To change this later")
+"""What only the first-run theme choice says beside :data:`FIRST_RUN_THEME` (``Let's get
+started.``, ``To change this later, run /theme``): ``/theme``'s picker says neither (2.1.327,
+50x22 and 120x40). RECONSTRUCTED: no capture of the first run exists
+(``tests/captain_screens.FIRST_RUN_THEME_CHOICE``)."""
+BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
+BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
+BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
+"""A row inside a box-drawn panel (``│``), whether the mark highlights it, and where its text
+starts (the match's end)."""
 RATING = re.compile(r"How is Claude doing this session")
 EFFORT_ROW = re.compile(r"·\s*/effort\s*$")
 """The effort row Claude Code draws just above its box since 2.1.318 (``◉ xhigh · /effort``,
@@ -329,6 +364,13 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     up to 36 rows above the bottom of a 120x40 pane). A ``[y/N]`` line is a prompt to answer,
     not a dialog: the captain's own pane is Claude Code, which never shows one, and ``say``
     types text.
+
+    And, with no box drawn, two that no footer is read for (RA9): Claude Code's auto-mode
+    setup, by its title and its ``Continue`` row (:data:`TEACH_AUTO_MODE`), and any chooser
+    drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
+    the mark (:func:`boxed_chooser`): a dialog rlx does not know is still no place to type.
+    And Claude Code's own questions at its start, by their words (:func:`start_question`,
+    RA9b): the ``.mcp.json`` servers question and the first-run theme choice.
     """
     rows = tail(lines)
     if not rows:
@@ -341,6 +383,11 @@ def modal_showing(lines: Sequence[str]) -> str | None:
             top -= 1
         above = "\n".join(rows[max(0, top - 2) : top])
         return "the session-rating prompt" if RATING.search(above) else None
+    if teach_auto_mode(lines):
+        return TEACH_AUTO_MODE_SAID
+    asked = start_question(lines)
+    if asked is not None:
+        return asked
     prompt = prompt_showing(rows)
     if prompt is not None:
         if prompt.shape == "trust":
@@ -355,4 +402,152 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         return "a dialog waiting for Enter or Esc"
     if any(PANEL_EDGE.match(row) for row in strip_escapes(lines)):
         return "a dialog waiting for Enter or Esc"
+    if boxed_chooser(rows):
+        return UNKNOWN_DIALOG_SAID
     return None
+
+
+TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
+""":func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`."""
+UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"
+""":func:`modal_showing`'s words for a chooser it reads only by its box (:func:`boxed_chooser`)."""
+MCP_SERVERS_SAID = "the question about the servers in .mcp.json"
+""":func:`modal_showing`'s words for :data:`MCP_SERVERS_QUESTION`."""
+FIRST_RUN_THEME_SAID = "the first-run theme choice"
+""":func:`modal_showing`'s words for the first-run theme choice (:data:`FIRST_RUN_THEME`)."""
+RAISED_ITSELF = frozenset(
+    {TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID, MCP_SERVERS_SAID, FIRST_RUN_THEME_SAID}
+)
+"""The dialogs :func:`modal_showing` names that Claude Code puts up by itself, which no hook
+tells of (RA9): its auto-mode setup, a chooser rlx knows only by its box, and its questions at
+its start (RA9b: the ``.mcp.json`` servers, the first-run theme)."""
+
+
+def raised_dialog(lines: Sequence[str]) -> str | None:
+    """:func:`modal_showing`'s words for a dialog Claude Code put up by itself, no hook telling
+    of it (:data:`RAISED_ITSELF`), or ``None``. Not its pickers: ``/model``'s numbered models,
+    and ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``, ``/status``,
+    ``/theme`` and ``/help`` with their Enter/Esc footers. The person opened those, and is
+    there; :func:`modal_showing` names them, as a line must not go into them, but nothing
+    needs the person (review of #774). Its permission chooser has its ``Notification``."""
+    asking = modal_showing(lines)
+    return asking if asking in RAISED_ITSELF else None
+
+
+def start_question(lines: Sequence[str]) -> str | None:
+    """:func:`modal_showing`'s words for one of Claude Code's own questions at its start, read
+    by its words (RA9b), or ``None``: the ``.mcp.json`` servers question
+    (:data:`MCP_SERVERS_QUESTION`) and the first-run theme choice (:data:`FIRST_RUN_THEME` with
+    :data:`FIRST_RUN`). Read below the last rule or panel edge, so the transcript above a
+    picker, which may quote anything, is never read for one. Asked only with no input box
+    drawn (:func:`modal_showing`): a reply quoting the words sits above the box."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    while rows and (RULE.match(rows[-1]) or PANEL_EDGE.match(rows[-1])):
+        rows.pop()
+    edges = [at for at, row in enumerate(rows) if RULE.match(row) or PANEL_EDGE.match(row)]
+    shown = "\n".join(rows[edges[-1] + 1 :] if edges else rows)
+    if MCP_SERVERS_QUESTION.search(shown):
+        return MCP_SERVERS_SAID
+    if FIRST_RUN_THEME.search(shown) and FIRST_RUN.search(shown):
+        return FIRST_RUN_THEME_SAID
+    return None
+
+
+MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")
+"""The title of Claude Code's model picker (``/model``'s ``Select model``; the suite's own
+``Select a model``), a row of its own."""
+TABS_FOOTER = re.compile(r"↑ to (?:switch )?tabs\b")
+"""The footer of Claude Code's tabbed settings panel (``/config``, ``/status``): ``↑ to tabs``
+(2.1.318), ``↑ to switch tabs`` (2.1.327)."""
+TRANSCRIPT_ROW = re.compile(r"^\s*(?:[●⏺✻✳✶✢✽]\s|⎿)|" + LIVE_SPINNER.pattern)
+"""A row of the transcript, never of a picker's panel: a reply's bullet (``● Done.``), a turn's
+status line (``✻ Cogitated for 1s · done``), a tool's result (``⎿``) or a turn's live spinner
+(:data:`LIVE_SPINNER`, ``✽ Sautéing…``). A ``·`` or a ``*`` first on a row counts only in the
+spinner's shape, its ellipsis and all: Claude Code joins a picker footer's keys with `` · ``,
+and a narrow pane wraps the footer, so a picker's own row can start ``· Enter to save · Esc to
+cancel`` (RA9c's check, seq 8441). A panel's edge or the model picker's title with one of
+these under it was the transcript's, and the panel is not on screen (:func:`picker_opened`,
+RA9c)."""
+
+
+def picker_opened(lines: Sequence[str]) -> bool:
+    """Whether the pane shows one of Claude Code's pickers, which the person opens with a slash
+    command and is at (``/model``, ``/config``, ``/resume``, ``/permissions``, ``/hooks``,
+    ``/memory``, ``/status``, ``/theme``, ``/help``): a panel under its edge
+    (:data:`PANEL_EDGE`, which 27 of the suite's 29 picker captures show), or one of the two it
+    holds with no edge on screen, by their words: 2.1.318's ``/config`` scrolled past its edge
+    (its tabs' footer, :data:`TABS_FOOTER`) and the model picker's title
+    (:data:`MODEL_PICKER_TITLE`). Before an agent's first hook, any other dialog
+    :func:`modal_showing` names needs the person, an unknown one included (RA9b): one held for
+    good with no row and no bell is worse than one bell for an odd picker. A question of its own
+    (:func:`start_question`) is never one, under an edge or not.
+
+    The edge and the title count only below the last rule (:data:`RULE`), as
+    :func:`start_question` reads, and only with no transcript row (:data:`TRANSCRIPT_ROW`)
+    under them. The transcript above a dialog may hold either row (a quoted edge, a line reading
+    ``Select model``), and a dialog rlx does not know under it was read as a picker, and no
+    need: under its own rule (the tester of #805's fold, MINOR 1), and, drawn with no rule as
+    the permission chooser and the trust dialog are, under the transcript's last reply (RA9c).
+    A picker's panel holds no transcript row, so each real one reads as before, a stray row
+    above it or not. A rule left on the last rows is set aside first, as
+    :func:`dialog_region` does: the top rule of the box a picker was drawn over (2.1.318)."""
+    if start_question(lines) is not None:
+        return False
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if input_box_at(tail(rows)) is not None:
+        return False
+    region = dialog_region(tail(rows))
+    shown = list(rows)
+    while shown and RULE.match(shown[-1]):
+        shown.pop()
+    rules = [at for at, row in enumerate(shown) if RULE.match(row)]
+    below = shown[rules[-1] + 1 :] if rules else shown
+    said = [at for at, row in enumerate(below) if TRANSCRIPT_ROW.match(row)]
+    since = below[said[-1] + 1 :] if said else below
+    return (
+        any(PANEL_EDGE.match(row) for row in since)
+        or any(MODEL_PICKER_TITLE.match(row) for row in since)
+        or bool(region and TABS_FOOTER.search(region[-1]))
+    )
+
+
+def teach_auto_mode(lines: Sequence[str]) -> bool:
+    """Whether the pane shows Claude Code's auto-mode setup (:data:`TEACH_AUTO_MODE`): its
+    title in the last :data:`TEACH_LINES` non-blank rows, and its ``Continue`` row under it.
+    Asked only with no input box drawn (:func:`modal_showing`): a reply that names the dialog
+    sits above the box, and is the transcript."""
+    rows = [row for row in strip_escapes(lines) if row.strip()][-TEACH_LINES:]
+    titled = next((at for at, row in enumerate(rows) if TEACH_AUTO_MODE.search(row)), None)
+    return titled is not None and any(CONTINUE_ACTION.match(row) for row in rows[titled + 1 :])
+
+
+def boxed_chooser(rows: Sequence[str]) -> bool:
+    """Whether ``rows`` (:func:`tail`'s) end on a panel drawn in a box, ``╭`` to ``╰`` (a
+    footer may sit under it), whose rows are a chooser: one highlighted by the mark, and at
+    least one more option whose text starts where the highlighted one's does. A box with no
+    mark in it (a banner, a tool's output) is no chooser, nor is a table (a ``│`` between its
+    columns) or a log whose lines start under the mark, not under its text (a shell prompt
+    drawn with the same mark; review of #774, NIT 5). Asked only with no input box drawn
+    (:func:`modal_showing`)."""
+    bottom = next(
+        (
+            at
+            for at in range(len(rows) - 1, max(-1, len(rows) - 4), -1)
+            if BOX_BOTTOM.match(rows[at])
+        ),
+        None,
+    )
+    if bottom is None:
+        return False
+    top = next((at for at in range(bottom - 1, -1, -1) if BOX_TOP.match(rows[at])), None)
+    if top is None:
+        return False
+    inside = rows[top + 1 : bottom]
+    if any("│" in row.strip()[1:-1] for row in inside):
+        return False
+    options = [match for match in map(BOX_OPTION.match, inside) if match is not None]
+    highlighted = [match for match in options if match.group(1)]
+    if len(highlighted) != 1:
+        return False
+    starts = highlighted[0].span()[1]  # not `.end()`: a remote module's method of that name
+    return any(match.span()[1] == starts for match in options if not match.group(1))

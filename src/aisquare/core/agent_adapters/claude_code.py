@@ -9,11 +9,14 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, paths, pricing
+from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters.claude_screen import (
     box_drawn,
     box_idle,
     modal_showing,
+    picker_opened,
     prompt_showing,
+    raised_dialog,
 )
 from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
@@ -229,6 +232,8 @@ class ClaudeCodeAdapter:
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,
         modal_on_screen=modal_showing,
+        unhooked_dialog=raised_dialog,
+        picker_on_screen=picker_opened,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
@@ -342,11 +347,14 @@ class ClaudeCodeAdapter:
     telemetry_reader = None  # no native telemetry: its traffic goes through the proxy
     #: Anthropic's list prices, the table ``core.pricing`` keeps (``PRICES_SOURCE``), by
     #: reference until the shared code prices through this slot alone.
+    #: A Kimi-backed slot's models are none of them: included in the Kimi plan, never priced
+    #: (``claude_kimi.INCLUDED``, its source and date there).
     price_table: PriceTable | None = PriceTable(
         pricing.PRICES_AS_OF,
         pricing.PRICES_SOURCE,
         MappingProxyType(pricing.PRICES),
         pricing.canonical_model,
+        included=claude_kimi.included_note,
     )
 
     @property

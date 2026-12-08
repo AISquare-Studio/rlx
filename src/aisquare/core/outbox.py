@@ -19,6 +19,11 @@ depth is a directory listing rather than a bookkeeping problem.
 Primary-path functions here fail open and return instead of raising. A
 spool that cannot be written is a lost trace; a spool that raises is a lost
 prompt.
+
+Everything this module creates is this account's alone: files 0600 from their
+first byte, folders 0700. A record holds scrubbed prompt and note text, and the
+umask default (0644 in a 0755 folder) let any other local account read it (SH1;
+the CodeQL triage of #545, hardening point 2).
 """
 
 from __future__ import annotations
@@ -46,6 +51,12 @@ _CLAIMED_SUFFIX = ".claimed"
 #: Generous: a slow gateway must not cause double delivery, and the only cost
 #: of waiting is latency on a record that is already late.
 _CLAIM_STALE_SECONDS = 900.0
+
+#: Owner read and write, nothing for anyone else: every file this module creates.
+_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR
+
+#: Owner only: every folder this module creates.
+_FOLDER_MODE = stat.S_IRWXU
 
 
 def root() -> Path:
@@ -101,8 +112,9 @@ def temporary_write_error(exc: OSError) -> bool:
 def report_failure(exc: BaseException) -> None:
     """Persist a bounded, non-sensitive diagnostic for the next doctor run."""
     with contextlib.suppress(OSError):
-        root().mkdir(parents=True, exist_ok=True)
-        (root() / "last-error.json").write_text(
+        make_folder(root())
+        _write_owner_only(
+            root() / "last-error.json",
             json.dumps(
                 {
                     "at": time.time(),
@@ -110,7 +122,6 @@ def report_failure(exc: BaseException) -> None:
                     "code": getattr(exc, "sqlite_errorname", None) or getattr(exc, "errno", None),
                 }
             ),
-            encoding="utf-8",
         )
 
 
@@ -141,26 +152,79 @@ def enqueue_retryable(record: dict[str, object], *, filename: str | None = None)
 
 def _spool(record: dict[str, object], *, filename: str | None = None) -> Path:
     """Write one record into the queue, raising whatever the write raised."""
-    staging: Path | None = None
+    directory = queue_dir()
+    make_folder(directory)
+    # Time-ordered name so a drain delivers roughly in the order the user
+    # acted, with a uuid tail because two hooks can fire in the same
+    # nanosecond bucket on different processes.
+    target = directory / (filename or f"{time.time_ns():019d}-{uuid.uuid4().hex[:8]}.json")
+    _write_owner_only(target, json.dumps(record, ensure_ascii=False, default=str))
+    return target
+
+
+def owner_only(path: str, flags: int) -> int:
+    """``open``'s opener: a file it creates is 0600 from the ``open`` that makes it. Every
+    file written under :func:`root` opens through it, the board's join log too.
+
+    The umask can only narrow those bits. On Windows they mean only "not
+    read-only", as for every file ``open`` makes there: the file takes the
+    DACL its folder hands down, as the spool always has.
+    ``atomic.write_replacing(owner_only=True)`` adds an ``icacls`` subprocess
+    for that, which is the key files' price and not one every hook fire pays.
+    """
+    return os.open(path, flags, _FILE_MODE)
+
+
+def make_folder(directory: Path) -> None:
+    """Create ``directory`` (the root or a folder in it) and the root, each 0700: every
+    folder made under :func:`root`, the doctor's probe of the queue and the SDK's inbox
+    folder among them.
+
+    Only the folders this creates: one that exists keeps the bits it has. The
+    home above the root is created as every other writer of the home creates it.
+    """
+    top = root()
+    top.parent.mkdir(parents=True, exist_ok=True)
+    top.mkdir(mode=_FOLDER_MODE, exist_ok=True)
+    if directory != top:
+        directory.mkdir(mode=_FOLDER_MODE, exist_ok=True)
+
+
+def create_owner_only(database: Path) -> None:
+    """Create ``database`` empty and 0600 unless it exists, for SQLite to open next.
+
+    ``sqlite3.connect`` creates a missing file at the umask default, and SQLite gives
+    the journal, WAL and shared-memory files it writes beside it the database file's
+    bits; an empty file is an empty database to it. The receipts here, and the SDK's
+    inbox (``services.explainability``), which holds the spans on their way out.
+    """
+    with contextlib.suppress(FileExistsError):
+        os.close(owner_only(str(database), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+
+
+def _write_owner_only(target: Path, text: str) -> None:
+    """Put ``text`` at ``target`` by write-then-rename, 0600 from its first byte.
+
+    Write-then-rename: a sweeper listing the queue must never find a
+    half-written record and dead-letter it as corrupt, nor the doctor half a
+    ``last-error.json``. The staging file is created by the ``open`` that writes
+    it, exclusively and 0600 (:func:`owner_only`), so it never holds a byte
+    under wider bits, and nothing chmods it afterwards; the rename keeps the
+    bits. Its name is this write's own: a writer killed before its rename
+    leaves a ``.partial`` no later write opens, and two writers of one target
+    (two receivers' ``last-error.json``) never share one.
+    """
+    staging = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.partial")
     try:
-        directory = queue_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        # Time-ordered name so a drain delivers roughly in the order the user
-        # acted, with a uuid tail because two hooks can fire in the same
-        # nanosecond bucket on different processes.
-        target = directory / (filename or f"{time.time_ns():019d}-{uuid.uuid4().hex[:8]}.json")
-        payload = json.dumps(record, ensure_ascii=False, default=str)
-        # Write-then-rename: a sweeper listing the directory must never find a
-        # half-written record and dead-letter it as corrupt.
-        staging = target.with_suffix(".partial")
-        staging.write_text(payload, encoding="utf-8")
-        staging.replace(target)
-        staging = None
-        return target
-    finally:
-        if staging is not None:
-            with contextlib.suppress(OSError):
-                staging.unlink(missing_ok=True)
+        with open(staging, "x", encoding="utf-8", opener=owner_only) as handle:
+            handle.write(text)
+        # NTFS refuses a rename over a file another process has open, even to
+        # read: the doctor reading ``last-error.json`` while a receiver rewrites it.
+        paths.despite_windows_contention(lambda: staging.replace(target))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            staging.unlink(missing_ok=True)  # this write's own name, never another writer's
+        raise
 
 
 @contextlib.contextmanager
@@ -171,8 +235,10 @@ def _receipts() -> Iterator[sqlite3.Connection]:
     Claimers take the same lock and commit receipts before shipping, so a retry
     also remains a no-op after the queue file has been delivered and removed.
     """
-    root().mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(root() / "native-receipts.sqlite", timeout=2)
+    make_folder(root())
+    database = root() / "native-receipts.sqlite"
+    create_owner_only(database)
+    connection = sqlite3.connect(database, timeout=2)
     try:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute(
@@ -359,11 +425,11 @@ def mark_dead(claimed: Path, reason: str) -> Path | None:
     """
     try:
         directory = dead_dir()
-        directory.mkdir(parents=True, exist_ok=True)
+        make_folder(directory)
         body = _read_record(claimed) or {}
         body["dead_letter_reason"] = reason
         target = directory / claimed.name.replace(_CLAIMED_SUFFIX, "")
-        target.write_text(json.dumps(body, ensure_ascii=False, default=str), encoding="utf-8")
+        _write_owner_only(target, json.dumps(body, ensure_ascii=False, default=str))
         claimed.unlink()
         return target
     except Exception:  # losing the corpse must not stop the drain
@@ -405,8 +471,8 @@ def _bump_counter() -> None:
     """
     try:
         path = sent_counter_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a+", encoding="utf-8") as fh:  # need a+ handle
+        make_folder(path.parent)
+        with open(path, "a+", encoding="utf-8", opener=owner_only) as fh:  # need a+ handle
             fh.seek(0)
             try:
                 current = int(fh.read().strip() or 0)

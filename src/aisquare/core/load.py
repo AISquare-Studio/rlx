@@ -222,12 +222,19 @@ def evaluate(
     Linux's CPU pressure is listed only where the kernel has it. ``file_events``: fseventsd's
     resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
     signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92)."""
-    signals = [_load_signal(load, thresholds.load_per_cpu)]
-    if load.psi_some_avg60 is not None:
-        signals.append(_psi_signal(load.psi_some_avg60, thresholds.cpu_psi))
+    signals = list(cpu_signals(load, thresholds))
     signals.append(_memory_signal(head, thresholds.memory, file_events))
     signals.append(_thermal_signal(heat, thresholds.thermal))
     return Reading(tuple(signals))
+
+
+def cpu_signals(load: CpuLoad, thresholds: Thresholds) -> tuple[Signal, ...]:
+    """The CPU half of :func:`evaluate`: the load per CPU, then Linux's CPU pressure where the
+    kernel has it. ``fleet gate`` waits on these (PL9), at admission's own thresholds."""
+    signals = [_load_signal(load, thresholds.load_per_cpu)]
+    if load.psi_some_avg60 is not None:
+        signals.append(_psi_signal(load.psi_some_avg60, thresholds.cpu_psi))
+    return tuple(signals)
 
 
 def _load_signal(load: CpuLoad, at: float) -> Signal:

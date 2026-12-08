@@ -6,6 +6,7 @@ from rich.table import Table
 from rich.text import Text
 
 from aisquare.cli import usage_format as fmt
+from aisquare.core import pricing
 from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.models import SharingStatus, ShipReport, UsageStats
@@ -73,7 +74,11 @@ def emit_usage_stats(stats: UsageStats) -> None:
         for column in ("model", "tokens", "share", "cost"):
             table.add_column(column, justify="left" if column == "model" else "right")
         for model in stats.models:
-            cost = fmt.money(model.cost_usd) if model.priced else "unpriced"
+            cost = (
+                fmt.money(model.cost_usd)
+                if model.priced
+                else pricing.included_in_plan(model.model) or "unpriced"
+            )
             table.add_row(
                 model.model, fmt.tokens(model.tokens.total), fmt.percent(model.share), cost
             )
@@ -88,7 +93,16 @@ def emit_usage_stats(stats: UsageStats) -> None:
             f"\n⚠ no list price for {', '.join(stats.unpriced_models)}: in the token totals, "
             "not in the cost"
         )
-    console.print(Text(f"\ncost at list prices as of {stats.prices_as_of}", style="dim"))
+    console.print(Text(f"\n{_prices_dated(stats)}", style="dim"))
+
+
+def _prices_dated(stats: UsageStats) -> str:
+    """The date of the prices the cost is at: one when one agent's list priced it all (or none
+    did), else each agent's own list's, as ``metrics tokens`` names them."""
+    if len(stats.price_lists) < 2:
+        return f"cost at list prices as of {stats.prices_as_of}"
+    each = ", ".join(f"{listed['agent']}'s as of {listed['as_of']}" for listed in stats.price_lists)
+    return f"cost at list prices: {each}"
 
 
 def _repos(stats: UsageStats) -> None:

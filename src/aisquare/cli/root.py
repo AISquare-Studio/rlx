@@ -132,6 +132,16 @@ def init(
             report.notes.append(service_login.decline_by_default())
         else:
             report.notes.append(service_login.register_by_default())
+    # rlx in the installed apps (AE1): the default home's entry, unless the person removed it;
+    # a named home's only when asked (`app-entry install` there).
+    from aisquare.services import app_entry
+
+    try:
+        said = app_entry.write_if_wanted()
+    except Exception as exc:  # the entry never fails init, the installer or onboarding
+        said = f"rlx's app entry was not written: {exc}"
+    if said:
+        report.notes.append(said)
     emit_setup(report)
 
 
@@ -157,8 +167,11 @@ def _explainability_decision(flag: bool | None) -> bool | None:
             return None
     except Exception:  # an optional step may not break setup
         return None
-    captures = explainability_service.ShippingOffer.CAPTURES
-    return typer.confirm(f"Ship {captures} to the explainability gateway?", default=False)
+    level = explainability_service.redaction_now()
+    question = f"Ship {explainability_service.what_ships(level)} to the explainability gateway?"
+    # Said before the question, with redaction off: what the answer sends (SH2).
+    said = explainability_service.redaction_off_said(level)
+    return typer.confirm(f"{said} {question}" if said else question, default=False)
 
 
 def status() -> None:

@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, get_args
 
 from aisquare.core import harness, paths
+from aisquare.core.places import PRESETS_IN_SETTINGS as PRESETS_IN_SETTINGS
+from aisquare.core.places import ROLES_IN_SETTINGS as ROLES_IN_SETTINGS
 
 if TYPE_CHECKING:
     from aisquare.core.agent_adapters.transcripts import PendingTool, TranscriptTail
@@ -638,6 +640,22 @@ class AgentScreen:
     just above its box, and any other dialog with an Enter or Esc footer and no box. ``None``
     takes :attr:`dialog_on_screen`'s words (Codex's), else :attr:`screen_prompt`'s
     question."""
+    unhooked_dialog: Callable[[Sequence[str]], str | None] | None = None
+    """What a dialog the agent put up by itself, which no hook tells of, asks, read off its
+    screen (its visible rows) while its hooks say it waits or works, in the owner's words; or
+    ``None`` for a screen with none (RA9). The fleet reads an agent held there as a need
+    (``services.fleet._held_at_dialog``). Claude Code's ``claude_screen.raised_dialog``: its
+    auto-mode setup and a chooser known only by its box, never its own pickers (``/model``,
+    ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
+    them. ``None`` for an agent whose screen the fleet does not read for one after its
+    start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
+    picker_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) shows a picker the person opened and is at
+    (Claude Code's ``/model``, ``/config``…: ``claude_screen.picker_opened``), which asks
+    nothing of them. Before the agent's first hook, the fleet reads every other dialog
+    :attr:`modal_on_screen` names as a need, one it does not know included
+    (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
+    dialog is a need."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1511,6 +1529,15 @@ class PriceTable:
     canonical: Callable[[str], str]
     """A model id as :attr:`prices` keys it (no date, no provider prefix, no context-window
     suffix): every key of :attr:`prices` is its own canonical spelling."""
+    included: Callable[[str], str | None] | None = None
+    """For a model whose tokens a plan includes rather than prices (a Kimi Code model on a
+    Kimi-backed Claude Code slot), what its cost reads (``included in the Kimi plan``);
+    ``None`` for every other. Such a model is never priced, by this table or any other."""
+
+    def included_note(self, model: str) -> str | None:
+        """What ``model``'s cost reads when a plan includes it (:attr:`included`), else
+        ``None``."""
+        return self.included(model) if self.included is not None else None
 
     def price_for(self, model: str) -> Price | None:
         """The list price of ``model``, or ``None`` where the table does not have it."""
@@ -2312,15 +2339,6 @@ def fleet_extra_args(
     ]
 
 
-ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
-"""Where the app keeps a role's permission, its agents' own permission settings (Claude Code's
-mode; a sandboxed agent's sandbox, approval and approve for me) and its persona: Agent settings'
-Advanced, folded by default. A refusal of them says it there, never a key (R13; #86)."""
-
-PRESETS_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Presets"
-"""Where the app keeps a role's preset: its binary, environment and args (#86)."""
-
-
 class BadEffortError(ValueError):
     """An explicit reasoning level is invalid for the selected agent."""
 
@@ -2577,7 +2595,8 @@ class AgentAccounts(Protocol):
     ) -> ClaudeIdentity | None: ...
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
         """A login is recorded in the slot and usable; ``fresh`` reads the store it is kept in
-        again rather than take a read of the last few seconds (Claude Code's Keychain)."""
+        again rather than take the read this process kept (Claude Code's Keychain, until
+        something can have changed the item: ``claude_accounts.forget_keychain_reads``)."""
         ...
 
     def subscription(self, account: ClaudeAccount) -> str | None: ...
@@ -2621,8 +2640,9 @@ class AgentAccounts(Protocol):
         when the store would not say (a locked Keychain, its ``problem`` ``"locked"``):
         ``None`` there would let the login already stored land. For an agent of
         :attr:`keychain_login`, the rows' look on every tick asks it through Claude Code's
-        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once
-        per ``KEYCHAIN_MEMO_SECONDS``, a refusal until the next forced refresh. Its row
+        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once,
+        and again only once something can have changed the item (focus, the Accounts page
+        opened, a forced refresh: ``forget_keychain_reads``). Its row
         carries no expiry, so a locked process serves that login's readings until the row
         names another."""
         ...

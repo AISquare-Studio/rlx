@@ -316,6 +316,9 @@ class _Messages(BaseHTTPRequestHandler):
         elif verb == "write":
             path_, _, text = rest.partition(" ")
             reply = tool_reply(model, "Write", {"file_path": path_, "content": text + "\n"})
+        elif verb == "mcp":  # `[[mcp <rlx's tool> <its arguments, as JSON>]]`
+            tool, _, arguments = rest.partition(" ")
+            reply = tool_reply(model, f"mcp__aisquare__{tool}", json.loads(arguments or "{}"))
         elif verb == "stall":
             self._stall(model)
             return
