@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.10.3] - 2026-12-07
+## [0.10.3] - 2026-12-08
 
 **After upgrading, restart your running agents.** An agent an earlier rlx started cannot
 read files in its board commands until it is restarted (see Security). The app says so once
