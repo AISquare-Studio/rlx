@@ -195,9 +195,10 @@ struct Subscription {
 /// A `pty.subscribe` stream's PTY.
 struct PtyWatch {
     id: String,
-    /// Whether this stream's snapshots keep trailing spaces (`capture-pane -N`): its own
-    /// choice, which no other stream of the PTY shares.
-    keep_trailing_spaces: bool,
+    /// How this stream's snapshots print the screen, its first and every resync's:
+    /// trailing spaces kept (`capture-pane -N`, #92), the modes and the main screen
+    /// included (#95). Its own choice, which no other stream of the PTY shares.
+    screen: PtyScreenParams,
     snapshot: Line,
 }
 
@@ -951,9 +952,9 @@ impl Daemon {
         ))
     }
 
-    /// `pty.subscribe {pty_id, read_only, keep_trailing_spaces?}`: the stream of one PTY,
-    /// which starts with its snapshot. Only `cli` and `tui` may watch with
-    /// `read_only: false`.
+    /// `pty.subscribe {pty_id, read_only, keep_trailing_spaces?, include_modes?}`: the
+    /// stream of one PTY, which starts with its snapshot. Only `cli` and `tui` may watch
+    /// with `read_only: false`.
     fn pty_subscribe(
         &self,
         session: &Session,
@@ -972,9 +973,11 @@ impl Daemon {
                  read_only true.",
             ));
         }
-        let keep_trailing_spaces = params.keep_trailing_spaces;
-        let (snapshot, seq) =
-            off_worker(|| self.pty_snapshot(&params.pty_id, keep_trailing_spaces))?;
+        let screen = PtyScreenParams::new(&params.pty_id)
+            .map_err(|e| error(codes::INVALID_PARAMS, &e.to_string()))?
+            .with_keep_trailing_spaces(params.keep_trailing_spaces)
+            .with_include_modes(params.include_modes);
+        let (snapshot, seq) = off_worker(|| self.pty_snapshot(&screen))?;
         let topics = Topics::of([topics::PTY]).expect("the bus carries pty events");
         let cursor = self
             .bus
@@ -987,23 +990,16 @@ impl Daemon {
             cursor,
             pty: Some(PtyWatch {
                 id: params.pty_id,
-                keep_trailing_spaces,
+                screen,
                 snapshot,
             }),
         })
     }
 
-    /// `pty_id`'s screen as a `pty.snapshot` event's line, and the seq it is pinned to:
-    /// with its trailing spaces when `keep_trailing_spaces`, as the stream asked.
-    fn pty_snapshot(
-        &self,
-        pty_id: &str,
-        keep_trailing_spaces: bool,
-    ) -> Result<(Line, u64), ErrorBody> {
-        let params = PtyScreenParams::new(pty_id)
-            .map_err(|e| error(codes::INVALID_PARAMS, &e.to_string()))?
-            .with_keep_trailing_spaces(keep_trailing_spaces);
-        let screen = self.ptys.screen(&params).map_err(pty_refused)?;
+    /// The screen `params` ask for as a `pty.snapshot` event's line, and the seq it is
+    /// pinned to: printed as the stream asked.
+    fn pty_snapshot(&self, params: &PtyScreenParams) -> Result<(Line, u64), ErrorBody> {
+        let screen = self.ptys.screen(params).map_err(pty_refused)?;
         let data = screen
             .to_data()
             .map_err(|e| error(codes::INTERNAL, &e.to_string()))?;
@@ -2213,10 +2209,9 @@ fn pty_lines(
     let mut kept = Vec::with_capacity(lines.len());
     for line in lines {
         if contains(&line, b"\"type\":\"daemon.gap\"") {
-            // As the stream asked for its first snapshot: its own choice of trailing spaces.
+            // As the stream asked for its first snapshot: its own choice of how.
             let (snapshot, seq) =
-                off_worker(|| daemon.pty_snapshot(&pty.id, pty.keep_trailing_spaces))
-                    .map_err(|_| ())?;
+                off_worker(|| daemon.pty_snapshot(&pty.screen)).map_err(|_| ())?;
             // Its topics and its reach, the connection's role's, as before the gap.
             daemon.bus.resync(cursor, seq).map_err(|_| ())?;
             // The snapshot stands for the output before it, not for the PTY's end: a

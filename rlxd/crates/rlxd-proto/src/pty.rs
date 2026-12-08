@@ -6,11 +6,13 @@
 //!   `keys` are tmux's key names, and `paste` is a bracketed paste, as `paste-buffer -p`
 //!   makes one
 //! - `pty.resize {pty_id, cols, rows}` → [`PtyRef`]
-//! - `pty.screen {pty_id, scrollback?, keep_trailing_spaces?}` → [`PtyScreen`]: the
-//!   screen as `tmux capture-pane -e -p` prints it, byte for byte, or as `-e -p -N`
-//!   prints it with `keep_trailing_spaces: true`
-//! - `pty.subscribe {pty_id, read_only, keep_trailing_spaces?}`: a stream of the screen
-//!   ([`PtyScreen`] as `pty.snapshot`), then the PTY's output and its end
+//! - `pty.screen {pty_id, scrollback?, keep_trailing_spaces?, include_modes?}` →
+//!   [`PtyScreen`]: the screen as `tmux capture-pane -e -p` prints it, byte for byte, or
+//!   as `-e -p -N` prints it with `keep_trailing_spaces: true`; with `include_modes:
+//!   true`, the modes the program set ([`PtyModes`]) and the main screen under an
+//!   alternate one ([`PtyMainScreen`]) too
+//! - `pty.subscribe {pty_id, read_only, keep_trailing_spaces?, include_modes?}`: a stream
+//!   of the screen ([`PtyScreen`] as `pty.snapshot`), then the PTY's output and its end
 //! - `pty.kill {pty_id}` → [`PtyRef`]: ends the process and every process in its group or
 //!   job, and frees the PTY
 //! - `pty.list` → [`PtyList`]
@@ -279,6 +281,7 @@ struct UncheckedResize {
 /// ```json
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "scrollback": 100}
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "keep_trailing_spaces": true}
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "include_modes": true}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "PtyScreenParams")]
@@ -298,6 +301,12 @@ pub struct PtyScreenParams {
     /// An rlxd from before this field ignores it, whatever its value, and drops them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_trailing_spaces: bool,
+    /// Adds the reply's `modes` and `main_screen`: the modes the program set, which a
+    /// terminal showing the screen must take on, and the main screen under an alternate
+    /// one. Absent or false, the reply has neither key. An rlxd from before this field
+    /// ignores it, whatever its value, and sends neither.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub include_modes: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -312,6 +321,8 @@ struct UncheckedScreenParams {
     scrollback: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     keep_trailing_spaces: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    include_modes: bool,
 }
 
 /// Whether `keep` is false, so the field is left out of the params as their default.
@@ -346,6 +357,7 @@ struct UncheckedKill {
 /// ```json
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "read_only": true}
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "read_only": true, "keep_trailing_spaces": true}
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "read_only": true, "include_modes": true}
 /// ```
 ///
 /// The stream that follows carries, in order:
@@ -371,6 +383,11 @@ pub struct PtySubscribeParams {
     /// It holds for this stream alone: another of the same PTY prints as it asked.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_trailing_spaces: bool,
+    /// Every `pty.snapshot` this stream sends, its first and any after output it missed,
+    /// carries `modes` and `main_screen`, as `pty.screen`'s `include_modes` does. It holds
+    /// for this stream alone: another of the same PTY gets neither unless it asked.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub include_modes: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -380,6 +397,8 @@ struct UncheckedSubscribe {
     read_only: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     keep_trailing_spaces: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    include_modes: bool,
 }
 
 /// Where the cursor is, from the screen's top left, and whether the program shows it.
@@ -403,6 +422,108 @@ impl PtyCursor {
     }
 }
 
+/// The modes the program set that a terminal showing its screen must take on, so that
+/// what comes next draws and is answered as under tmux (#95): mouse tracking, the scroll
+/// region, the keypad and cursor keys, bracketed paste, focus events, extended keys. Each
+/// is what a tmux format says of the pane, named below.
+///
+/// ```json
+/// {"scroll_region": [0, 23], "wrap": true, "insert": false, "origin": false,
+///  "cursor_keys_app": true, "keypad_app": false,
+///  "mouse": {"standard": false, "button": true, "any": false, "sgr": true, "utf8": false},
+///  "bracketed_paste": true, "focus_events": true, "extended_keys": 1}
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct PtyModes {
+    /// The scroll region (DECSTBM): its top and bottom rows, from 0, both in it, as
+    /// `scroll_region_upper` and `scroll_region_lower`. The whole screen when the program
+    /// set none, or after a resize.
+    #[schemars(inner(range(max = 999)))]
+    pub scroll_region: [u16; 2],
+    /// Autowrap (DECAWM, `?7`): `wrap_flag`.
+    pub wrap: bool,
+    /// Insert mode (IRM, `4`): `insert_flag`.
+    pub insert: bool,
+    /// Origin mode (DECOM, `?6`): `origin_flag`.
+    pub origin: bool,
+    /// Application cursor keys (DECCKM, `?1`): `keypad_cursor_flag`.
+    pub cursor_keys_app: bool,
+    /// Application keypad (DECKPAM, `ESC =`; DECKPNM, `ESC >`, ends it): `keypad_flag`.
+    pub keypad_app: bool,
+    /// Mouse tracking and its encodings.
+    pub mouse: PtyMouseModes,
+    /// Bracketed paste (`?2004`): `bracket_paste_flag`.
+    pub bracketed_paste: bool,
+    /// Focus events (`?1004`): 1004 in `pane_private_modes`, as tmux has no flag for it.
+    pub focus_events: bool,
+    /// Extended keys, as the program asked with `CSI > 4 ; n m`: 0, 1 or 2, as
+    /// `pane_key_mode` is `VT10x`, `Ext 1` or `Ext 2`.
+    #[schemars(range(max = 2))]
+    pub extended_keys: u8,
+}
+
+/// The mouse modes a program set: which events it is sent, and how they are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct PtyMouseModes {
+    /// Normal tracking, presses and releases (`?1000`): `mouse_standard_flag`.
+    pub standard: bool,
+    /// Button-event tracking, motion with a button down too (`?1002`):
+    /// `mouse_button_flag`.
+    pub button: bool,
+    /// Any-event tracking, all motion (`?1003`): tmux's `mouse_all_flag`. (tmux's
+    /// `mouse_any_flag` is whether any of `standard`, `button` and `any` is on.)
+    pub any: bool,
+    /// SGR coordinates (`?1006`): `mouse_sgr_flag`.
+    pub sgr: bool,
+    /// UTF-8 coordinates (`?1005`): `mouse_utf8_flag`.
+    pub utf8: bool,
+}
+
+/// The main screen while the alternate one is on (#95): what the program left there,
+/// which comes back when it leaves the alternate screen.
+///
+/// ```json
+/// {"text": "$ vim notes.txt\n\n", "cursor": {"x": 15, "y": 0}}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = crate::connector::all_required)]
+#[non_exhaustive]
+pub struct PtyMainScreen {
+    /// The main screen as `tmux capture-pane -e -p -a` prints it, byte for byte (with
+    /// `-N` when the call or the stream keeps trailing spaces): each row to the screen's
+    /// width now, as tmux reads the saved screen after a resize.
+    pub text: String,
+    /// The cursor saved with it, which comes back with it: tmux's `alternate_saved_x` and
+    /// `alternate_saved_y`. Null when the program saved none, as `?47h` and `?1047h` alone
+    /// save none (tmux's read 4294967295 then). Always present.
+    #[serde(deserialize_with = "nullable")]
+    pub cursor: Option<PtyPoint>,
+}
+
+/// For a field that is always present but may be `null`: absent is refused, as the
+/// schema refuses it.
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// A cell's place, from the screen's top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct PtyPoint {
+    /// The column, from 0: up to the width, as a cursor waiting to wrap is.
+    #[schemars(range(max = 1000))]
+    pub x: u16,
+    /// The row, from 0.
+    #[schemars(range(max = 999))]
+    pub y: u16,
+}
+
 /// `pty.screen`'s reply, and a `pty.snapshot`'s data: the screen, as tmux would print it.
 ///
 /// ```json
@@ -411,7 +532,7 @@ impl PtyCursor {
 ///  "alternate": false, "history": 0, "exited": false, "seq": 41}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
-#[schemars(title = "PtyScreen", transform = exit_rules)]
+#[schemars(title = "PtyScreen", transform = screen_rules)]
 #[non_exhaustive]
 pub struct PtyScreen {
     /// The PTY.
@@ -455,6 +576,15 @@ pub struct PtyScreen {
     /// The last event `seq` this screen takes in: a stream goes on from the event after
     /// it.
     pub seq: u64,
+    /// The modes the program set, present only when the call or the stream asked for
+    /// them with `include_modes`, with `main_screen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub modes: Option<PtyModes>,
+    /// The main screen under the alternate one, present only with `modes`: null unless
+    /// `alternate` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_screen: Option<Option<PtyMainScreen>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -487,6 +617,19 @@ struct UncheckedScreen {
     )]
     error: Option<String>,
     seq: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    modes: Option<PtyModes>,
+    // Present is `Some`: null in it is `Some(None)`, the main screen while not alternate.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    main_screen: Option<Option<PtyMainScreen>>,
 }
 
 /// One PTY, as `pty.list` lists it.
@@ -946,6 +1089,7 @@ impl PtyScreenParams {
             pty_id: pty_id.into(),
             scrollback: None,
             keep_trailing_spaces: false,
+            include_modes: false,
         };
         params.validate()?;
         Ok(params)
@@ -963,6 +1107,13 @@ impl PtyScreenParams {
     #[must_use]
     pub fn with_keep_trailing_spaces(mut self, keep: bool) -> Self {
         self.keep_trailing_spaces = keep;
+        self
+    }
+
+    /// These params, asking for the reply's `modes` and `main_screen` when `include`.
+    #[must_use]
+    pub fn with_include_modes(mut self, include: bool) -> Self {
+        self.include_modes = include;
         self
     }
 
@@ -999,6 +1150,7 @@ impl PtySubscribeParams {
             pty_id: pty_id.into(),
             read_only,
             keep_trailing_spaces: false,
+            include_modes: false,
         };
         params.validate()?;
         Ok(params)
@@ -1009,6 +1161,14 @@ impl PtySubscribeParams {
     #[must_use]
     pub fn with_keep_trailing_spaces(mut self, keep: bool) -> Self {
         self.keep_trailing_spaces = keep;
+        self
+    }
+
+    /// These params, with every snapshot of the stream carrying `modes` and
+    /// `main_screen` when `include`.
+    #[must_use]
+    pub fn with_include_modes(mut self, include: bool) -> Self {
+        self.include_modes = include;
         self
     }
 
@@ -1042,9 +1202,24 @@ impl PtyScreen {
             signal: None,
             error: None,
             seq,
+            modes: None,
+            main_screen: None,
         };
         screen.validate()?;
         Ok(screen)
+    }
+
+    /// This screen, with the `modes` the program set and, while it is on the alternate
+    /// screen, the `main_screen` under it, as `include_modes` asks.
+    pub fn with_modes(
+        mut self,
+        modes: PtyModes,
+        main_screen: Option<PtyMainScreen>,
+    ) -> Result<Self, Invalid> {
+        self.modes = Some(modes);
+        self.main_screen = Some(main_screen);
+        self.validate()?;
+        Ok(self)
     }
 
     /// This screen, whose process rlxd is ending or has ended itself, for `error`.
@@ -1087,7 +1262,76 @@ impl PtyScreen {
             u64::from(MAX_SCROLLBACK),
         )?;
         exit_fields(self.exited, self.status, self.signal)?;
-        check_error("error", self.error.as_deref())
+        check_error("error", self.error.as_deref())?;
+        mode_fields(
+            self.rows,
+            self.alternate,
+            self.modes.as_ref(),
+            self.main_screen.as_ref(),
+        )
+    }
+}
+
+/// `modes` and `main_screen` together or neither; the main screen exactly while the
+/// alternate screen is on; the scroll region on the screen; extended keys 0 to 2.
+fn mode_fields(
+    rows: u16,
+    alternate: bool,
+    modes: Option<&PtyModes>,
+    main_screen: Option<&Option<PtyMainScreen>>,
+) -> Result<(), Invalid> {
+    let (modes, main_screen) = match (modes, main_screen) {
+        (None, None) => return Ok(()),
+        (Some(modes), Some(main_screen)) => (modes, main_screen),
+        _ => {
+            return Err(Invalid::new(
+                "main_screen",
+                "is given exactly when modes is, with include_modes",
+            ));
+        }
+    };
+    if main_screen.is_some() != alternate {
+        return Err(Invalid::new(
+            "main_screen",
+            "is the main screen while alternate is true, and null otherwise",
+        ));
+    }
+    let [top, bottom] = modes.scroll_region;
+    if top > bottom || bottom >= rows {
+        return Err(Invalid::new(
+            "modes.scroll_region",
+            "is a top row and a bottom row on the screen, the top no lower than the bottom",
+        ));
+    }
+    check::at_most("modes.extended_keys", u64::from(modes.extended_keys), 2)
+}
+
+impl PtyModes {
+    /// The modes of a screen whose scroll region is `scroll_region`, every other off.
+    /// Set the rest on the value: its fields are public.
+    pub fn new(scroll_region: [u16; 2]) -> Self {
+        Self {
+            scroll_region,
+            wrap: false,
+            insert: false,
+            origin: false,
+            cursor_keys_app: false,
+            keypad_app: false,
+            mouse: PtyMouseModes::default(),
+            bracketed_paste: false,
+            focus_events: false,
+            extended_keys: 0,
+        }
+    }
+}
+
+impl PtyMainScreen {
+    /// The main screen printed as `text`, its saved `cursor` (column, row) if any.
+    pub fn new(text: impl Into<String>, cursor: Option<(u16, u16)>) -> Self {
+        Self {
+            text: text.into(),
+            cursor: cursor.map(|(x, y)| PtyPoint { x, y }),
+        }
     }
 }
 
@@ -1324,6 +1568,22 @@ fn exit_rules(schema: &mut Schema) {
             },
         ]),
     );
+}
+
+/// A screen's rules: [`exit_rules`], then `modes` and `main_screen` together or neither,
+/// and `main_screen` null exactly when `alternate` is false.
+fn screen_rules(schema: &mut Schema) {
+    exit_rules(schema);
+    if let Some(Value::Array(rules)) = schema.get_mut("allOf") {
+        rules.push(json!({
+            "dependentRequired": {"modes": ["main_screen"], "main_screen": ["modes"]},
+        }));
+        rules.push(json!({
+            "if": {"properties": {"alternate": {"const": false}}, "required": ["alternate"]},
+            "then": {"properties": {"main_screen": {"type": "null"}}},
+            "else": {"properties": {"main_screen": {"not": {"type": "null"}}}},
+        }));
+    }
 }
 
 /// Exactly one of `text`, `keys` and `paste`.

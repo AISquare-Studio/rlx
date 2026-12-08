@@ -35,6 +35,21 @@
       "maximum": 50000,
       "minimum": 0
     },
+    "main_screen": {
+      "description": "The main screen under the alternate one, present only with `modes`: null unless\n`alternate` is true.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PtyMainScreen"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "modes": {
+      "description": "The modes the program set, present only when the call or the stream asked for\nthem with `include_modes`, with `main_screen`.",
+      "$ref": "#/$defs/PtyModes"
+    },
     "pty_id": {
       "description": "The PTY.",
       "type": "string",
@@ -106,6 +121,44 @@
           "status"
         ]
       }
+    },
+    {
+      "dependentRequired": {
+        "main_screen": [
+          "modes"
+        ],
+        "modes": [
+          "main_screen"
+        ]
+      }
+    },
+    {
+      "else": {
+        "properties": {
+          "main_screen": {
+            "not": {
+              "type": "null"
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "alternate": {
+            "const": false
+          }
+        },
+        "required": [
+          "alternate"
+        ]
+      },
+      "then": {
+        "properties": {
+          "main_screen": {
+            "type": "null"
+          }
+        }
+      }
     }
   ],
   "required": [
@@ -147,6 +200,157 @@
         "x",
         "y",
         "visible"
+      ]
+    },
+    "PtyMainScreen": {
+      "description": "The main screen while the alternate one is on (#95): what the program left there,\nwhich comes back when it leaves the alternate screen.\n\n```json\n{\"text\": \"$ vim notes.txt\\n\\n\", \"cursor\": {\"x\": 15, \"y\": 0}}\n```",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "description": "The cursor saved with it, which comes back with it: tmux's `alternate_saved_x` and\n`alternate_saved_y`. Null when the program saved none, as `?47h` and `?1047h` alone\nsave none (tmux's read 4294967295 then). Always present.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PtyPoint"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "description": "The main screen as `tmux capture-pane -e -p -a` prints it, byte for byte (with\n`-N` when the call or the stream keeps trailing spaces): each row to the screen's\nwidth now, as tmux reads the saved screen after a resize.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cursor",
+        "text"
+      ]
+    },
+    "PtyModes": {
+      "description": "The modes the program set that a terminal showing its screen must take on, so that\nwhat comes next draws and is answered as under tmux (#95): mouse tracking, the scroll\nregion, the keypad and cursor keys, bracketed paste, focus events, extended keys. Each\nis what a tmux format says of the pane, named below.\n\n```json\n{\"scroll_region\": [0, 23], \"wrap\": true, \"insert\": false, \"origin\": false,\n \"cursor_keys_app\": true, \"keypad_app\": false,\n \"mouse\": {\"standard\": false, \"button\": true, \"any\": false, \"sgr\": true, \"utf8\": false},\n \"bracketed_paste\": true, \"focus_events\": true, \"extended_keys\": 1}\n```",
+      "type": "object",
+      "properties": {
+        "bracketed_paste": {
+          "description": "Bracketed paste (`?2004`): `bracket_paste_flag`.",
+          "type": "boolean"
+        },
+        "cursor_keys_app": {
+          "description": "Application cursor keys (DECCKM, `?1`): `keypad_cursor_flag`.",
+          "type": "boolean"
+        },
+        "extended_keys": {
+          "description": "Extended keys, as the program asked with `CSI > 4 ; n m`: 0, 1 or 2, as\n`pane_key_mode` is `VT10x`, `Ext 1` or `Ext 2`.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 0
+        },
+        "focus_events": {
+          "description": "Focus events (`?1004`): 1004 in `pane_private_modes`, as tmux has no flag for it.",
+          "type": "boolean"
+        },
+        "insert": {
+          "description": "Insert mode (IRM, `4`): `insert_flag`.",
+          "type": "boolean"
+        },
+        "keypad_app": {
+          "description": "Application keypad (DECKPAM, `ESC =`; DECKPNM, `ESC >`, ends it): `keypad_flag`.",
+          "type": "boolean"
+        },
+        "mouse": {
+          "description": "Mouse tracking and its encodings.",
+          "$ref": "#/$defs/PtyMouseModes"
+        },
+        "origin": {
+          "description": "Origin mode (DECOM, `?6`): `origin_flag`.",
+          "type": "boolean"
+        },
+        "scroll_region": {
+          "description": "The scroll region (DECSTBM): its top and bottom rows, from 0, both in it, as\n`scroll_region_upper` and `scroll_region_lower`. The whole screen when the program\nset none, or after a resize.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 999,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "wrap": {
+          "description": "Autowrap (DECAWM, `?7`): `wrap_flag`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scroll_region",
+        "wrap",
+        "insert",
+        "origin",
+        "cursor_keys_app",
+        "keypad_app",
+        "mouse",
+        "bracketed_paste",
+        "focus_events",
+        "extended_keys"
+      ]
+    },
+    "PtyMouseModes": {
+      "description": "The mouse modes a program set: which events it is sent, and how they are written.",
+      "type": "object",
+      "properties": {
+        "any": {
+          "description": "Any-event tracking, all motion (`?1003`): tmux's `mouse_all_flag`. (tmux's\n`mouse_any_flag` is whether any of `standard`, `button` and `any` is on.)",
+          "type": "boolean"
+        },
+        "button": {
+          "description": "Button-event tracking, motion with a button down too (`?1002`):\n`mouse_button_flag`.",
+          "type": "boolean"
+        },
+        "sgr": {
+          "description": "SGR coordinates (`?1006`): `mouse_sgr_flag`.",
+          "type": "boolean"
+        },
+        "standard": {
+          "description": "Normal tracking, presses and releases (`?1000`): `mouse_standard_flag`.",
+          "type": "boolean"
+        },
+        "utf8": {
+          "description": "UTF-8 coordinates (`?1005`): `mouse_utf8_flag`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "standard",
+        "button",
+        "any",
+        "sgr",
+        "utf8"
+      ]
+    },
+    "PtyPoint": {
+      "description": "A cell's place, from the screen's top left.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "description": "The column, from 0: up to the width, as a cursor waiting to wrap is.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 1000,
+          "minimum": 0
+        },
+        "y": {
+          "description": "The row, from 0.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 999,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "x",
+        "y"
       ]
     }
   }

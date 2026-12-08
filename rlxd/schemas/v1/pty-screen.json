@@ -1,9 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PtyScreenParams",
-  "description": "`pty.screen`'s params, and `pty.kill`'s and `pty.subscribe`'s are alike.\n\n```json\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"scrollback\": 100}\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"keep_trailing_spaces\": true}\n```",
+  "description": "`pty.screen`'s params, and `pty.kill`'s and `pty.subscribe`'s are alike.\n\n```json\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"scrollback\": 100}\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"keep_trailing_spaces\": true}\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"include_modes\": true}\n```",
   "type": "object",
   "properties": {
+    "include_modes": {
+      "description": "Adds the reply's `modes` and `main_screen`: the modes the program set, which a\nterminal showing the screen must take on, and the main screen under an alternate\none. Absent or false, the reply has neither key. An rlxd from before this field\nignores it, whatever its value, and sends neither.",
+      "type": "boolean"
+    },
     "keep_trailing_spaces": {
       "description": "Keeps each line's trailing spaces, as `capture-pane -N` does: every line is\nprinted to the width tmux allocated it, so a coloured cell at a line's end keeps\nits space. Absent or false, they are dropped, as `capture-pane -e -p` drops them.\nAn rlxd from before this field ignores it, whatever its value, and drops them.",
       "type": "boolean"

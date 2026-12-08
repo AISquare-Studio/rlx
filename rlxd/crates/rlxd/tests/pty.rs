@@ -1214,6 +1214,328 @@ fn keep_trailing_spaces_prints_the_screen_as_capture_pane_n() {
     }
 }
 
+/// Kills the private tmux server on the socket it names when dropped, so a failed test
+/// leaves no server waiting.
+#[cfg(unix)]
+struct KillServer<'a>(&'a str);
+
+#[cfg(unix)]
+impl Drop for KillServer<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .args(["-L", self.0, "kill-server"])
+            .output();
+    }
+}
+
+/// tmux's formats for what #95 reports: `#{name}` each, one per line.
+#[cfg(unix)]
+const TMUX_MODE_FORMATS: &[&str] = &[
+    "scroll_region_upper",
+    "scroll_region_lower",
+    "wrap_flag",
+    "insert_flag",
+    "origin_flag",
+    "keypad_cursor_flag",
+    "keypad_flag",
+    "mouse_standard_flag",
+    "mouse_button_flag",
+    // Any-event tracking (1003). tmux's mouse_any_flag is any tracking mode at all, which
+    // the test compares on its own.
+    "mouse_all_flag",
+    "mouse_sgr_flag",
+    "mouse_utf8_flag",
+    "bracket_paste_flag",
+    "pane_private_modes",
+    "pane_key_mode",
+    "alternate_on",
+    "alternate_saved_x",
+    "alternate_saved_y",
+];
+
+/// A reply's `modes` and `main_screen.cursor` as tmux's [`TMUX_MODE_FORMATS`] print
+/// them, one per line, so the two compare as text. Focus events are 1004 among
+/// `pane_private_modes`, whose other numbers #95 doesn't report: only 1004 is compared.
+#[cfg(unix)]
+fn as_tmux_formats(screen: &Value) -> Vec<String> {
+    let modes = &screen["modes"];
+    let flag = |value: &Value| u8::from(value.as_bool().expect("a bool")).to_string();
+    let saved = |axis: &str| match &screen["main_screen"]["cursor"] {
+        Value::Null => "4294967295".to_owned(),
+        cursor => cursor[axis].to_string(),
+    };
+    vec![
+        modes["scroll_region"][0].to_string(),
+        modes["scroll_region"][1].to_string(),
+        flag(&modes["wrap"]),
+        flag(&modes["insert"]),
+        flag(&modes["origin"]),
+        flag(&modes["cursor_keys_app"]),
+        flag(&modes["keypad_app"]),
+        flag(&modes["mouse"]["standard"]),
+        flag(&modes["mouse"]["button"]),
+        flag(&modes["mouse"]["any"]),
+        flag(&modes["mouse"]["sgr"]),
+        flag(&modes["mouse"]["utf8"]),
+        flag(&modes["bracketed_paste"]),
+        format!("1004:{}", flag(&modes["focus_events"])),
+        ["VT10x", "Ext 1", "Ext 2"][modes["extended_keys"].as_u64().unwrap() as usize].to_owned(),
+        flag(&screen["alternate"]),
+        saved("x"),
+        saved("y"),
+    ]
+}
+
+/// #95: `pty.screen` with `include_modes: true` reports the modes the program set as
+/// tmux's own formats say them, field by field, and the main screen under the alternate
+/// one as `capture-pane -e -p -a` prints it (`-N` too with `keep_trailing_spaces`), with
+/// the cursor tmux saved. Without the flag, or false, the reply has neither key; off the
+/// alternate screen, `main_screen` is null. A flag that isn't a boolean is
+/// `invalid_params`.
+#[cfg(unix)]
+#[test]
+fn include_modes_reports_what_tmuxs_formats_say() {
+    let required = std::env::var_os("RLXD_TMUX_REQUIRED").is_some_and(|v| v == "1");
+    if Command::new("tmux").arg("-V").output().is_err() {
+        assert!(!required, "RLXD_TMUX_REQUIRED=1, and tmux is not on PATH");
+        eprintln!("tmux is not on PATH: the modes were not compared");
+        return;
+    }
+    let home = TestHome::new();
+    home.start();
+    let file = home.root().join("modes.bin");
+    // A main screen with a coloured line and trailing spaces, the cursor moved, then the
+    // alternate screen with a full-screen program's modes.
+    std::fs::write(
+        &file,
+        "main one\r\n\x1b[31mred main\x1b[0m   \r\n\x1b[44m  \x1b[0m\x1b[5;7Hcursor\
+         \x1b[?1049h\x1b[H\x1b[4;18r\x1b[?6h\x1b[4h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\
+         \x1b[?2004h\x1b[?1004h\x1b[>4;1mdialog",
+    )
+    .unwrap();
+    let script = format!(
+        "cat '{}'; read x; printf '\\033[?1049l'; sleep 30",
+        file.display()
+    );
+    let socket = format!("rlxd-modes-{}", std::process::id());
+    let _server = KillServer(&socket);
+    let tmux = |args: &[&str]| {
+        Command::new("tmux")
+            .args(["-L", &socket, "-f", "/dev/null"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    // The server first, set as rlxd's model has it, then the program.
+    assert!(
+        tmux(&["new-session", "-d", "-s", "hold", "sleep 60"])
+            .status
+            .success()
+    );
+    assert!(
+        tmux(&["set-option", "-s", "extended-keys", "on"])
+            .status
+            .success()
+    );
+    assert!(
+        tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "p",
+            "-x",
+            "80",
+            "-y",
+            "24",
+            &script
+        ])
+        .status
+        .success()
+    );
+    let id = spawn(
+        &home,
+        json!({"argv": ["sh", "-c", script], "cols": 80, "rows": 24}),
+    );
+    let formats = TMUX_MODE_FORMATS
+        .iter()
+        .map(|name| format!("#{{{name}}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let theirs = || {
+        let out = tmux(&["display-message", "-p", "-t", "p", &formats]);
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .enumerate()
+            .map(|(n, line)| {
+                // pane_private_modes: whether 1004 is among them.
+                if TMUX_MODE_FORMATS[n] == "pane_private_modes" {
+                    format!("1004:{}", u8::from(line.split(',').any(|m| m == "1004")))
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let capture = |flags: &[&str]| {
+        let mut args = vec!["capture-pane", "-e", "-p", "-q", "-t", "p"];
+        args.extend(flags);
+        String::from_utf8_lossy(&tmux(&args).stdout).into_owned()
+    };
+    let ours = |params: Value| {
+        let run = call(&home, "pty.screen", &params);
+        assert_eq!(run.code(), Some(0), "{run:?}");
+        assert_valid("pty-screen-reply.json", &run.data());
+        run.data()
+    };
+    let mut failures = Vec::new();
+    for (phase, alternate) in [
+        ("on the alternate screen", true),
+        ("back on the main screen", false),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (mut theirs_now, mut ours_now);
+        loop {
+            theirs_now = theirs();
+            ours_now = ours(json!({"pty_id": id, "include_modes": true}));
+            let settled = ours_now["alternate"] == alternate
+                && theirs_now
+                    .get(15)
+                    .is_some_and(|on| on == if alternate { "1" } else { "0" });
+            if (settled && as_tmux_formats(&ours_now) == theirs_now) || Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut ours_formats = as_tmux_formats(&ours_now);
+        if !alternate {
+            // Off the alternate screen tmux still prints the cursor the last ?1049h saved;
+            // rlxd reports none, as main_screen is null.
+            assert_eq!(ours_now["main_screen"], Value::Null, "{phase}");
+            ours_formats.truncate(16);
+            theirs_now.truncate(16);
+        }
+        let tracking = ["standard", "button", "any"]
+            .iter()
+            .any(|mode| ours_now["modes"]["mouse"][*mode] == true);
+        let any_flag = tmux(&["display-message", "-p", "-t", "p", "#{mouse_any_flag}"]);
+        assert_eq!(
+            String::from_utf8_lossy(&any_flag.stdout).trim(),
+            if tracking { "1" } else { "0" },
+            "{phase}: #{{mouse_any_flag}} is any of the three tracking modes"
+        );
+        for (n, name) in TMUX_MODE_FORMATS
+            .iter()
+            .enumerate()
+            .take(ours_formats.len())
+        {
+            if ours_formats[n] != theirs_now[n] {
+                failures.push(format!(
+                    "{phase}: #{{{name}}} is {:?} in tmux, {:?} in rlxd",
+                    theirs_now[n], ours_formats[n]
+                ));
+            }
+        }
+        if alternate {
+            for (keep, flags) in [(false, &["-a"][..]), (true, &["-a", "-N"][..])] {
+                let screen = ours(json!({"pty_id": id, "include_modes": true,
+                                         "keep_trailing_spaces": keep}));
+                let theirs_main = capture(flags);
+                if screen["main_screen"]["text"] != theirs_main.as_str() {
+                    failures.push(format!(
+                        "{phase}: capture-pane {flags:?}\n{theirs_main:?}\nrlxd\n{:?}",
+                        screen["main_screen"]["text"]
+                    ));
+                }
+            }
+            assert_ne!(
+                capture(&["-a"]),
+                capture(&["-a", "-N"]),
+                "the main screen has trailing spaces for -N to keep"
+            );
+        }
+        // Without the flag, or false: neither key, and the screen is the same.
+        for params in [
+            json!({ "pty_id": id }),
+            json!({"pty_id": id, "include_modes": false}),
+        ] {
+            let plain = ours(params);
+            let keys: Vec<&String> = plain.as_object().unwrap().keys().collect();
+            assert!(
+                !keys.iter().any(|k| *k == "modes" || *k == "main_screen"),
+                "{phase}: {keys:?}"
+            );
+            assert_eq!(plain["text"], ours_now["text"], "{phase}");
+        }
+        if alternate {
+            assert!(tmux(&["send-keys", "-t", "p", "Enter"]).status.success());
+            assert_eq!(
+                call(&home, "pty.write", &json!({"pty_id": id, "text": "\r"})).code(),
+                Some(0)
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for wrong in [json!("yes"), json!(1), json!(null), json!([true])] {
+        let run = call(
+            &home,
+            "pty.screen",
+            &json!({"pty_id": id, "include_modes": wrong}),
+        );
+        assert_eq!(run.error_code(), "invalid_params", "{wrong}: {run:?}");
+    }
+}
+
+/// #95: a frame's limit counts the main screen too. A screen and a main screen that each
+/// fit a client's 16 MiB line, but not together, are refused as `screen_too_long` with
+/// `include_modes`, by `pty.screen` and by `pty.subscribe`; without it the screen comes.
+#[cfg(unix)]
+#[test]
+fn include_modes_counts_the_main_screen_against_the_frame_limit() {
+    let home = TestHome::new();
+    home.start();
+    // Bold on and off each cell: 10 bytes of the reply's JSON a cell, so 1000 by 1000 is
+    // about 10 MB and the alternate screen's 750 rows about 7.5 MB.
+    let row = format!("{}\x1b[0m", "\x1b[1mx\x1b[22mx".repeat(500));
+    let rows = |n: usize| vec![row.as_str(); n].join("\r\n");
+    let bytes = format!("{}\x1b[?1049h\x1b[H{}\r\ndone", rows(1000), rows(750));
+    let file = home.root().join("big.bin");
+    std::fs::write(&file, bytes).unwrap();
+    let script = format!("cat '{}'; sleep 120", file.display());
+    let id = spawn(
+        &home,
+        json!({"argv": ["sh", "-c", script], "cols": 1000, "rows": 1000}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let shown = screen(&home, &id);
+        if shown["alternate"] == true && shown["text"].as_str().unwrap().contains("done") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the screens never filled");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // Each fits alone: the screen, and (on its own, as it was) the main screen.
+    let alone = screen(&home, &id);
+    let long = alone.to_string().len();
+    assert!(
+        long > 6_000_000 && long < 16_000_000,
+        "the screen alone: {long} bytes"
+    );
+    let both = call(
+        &home,
+        "pty.screen",
+        &json!({"pty_id": id, "include_modes": true}),
+    );
+    assert_eq!(both.error_code(), "screen_too_long", "{both:?}");
+    let params = PtySubscribeParams::new(&id, true)
+        .unwrap()
+        .with_include_modes(true);
+    let mut stream = connect(&home, Role::Tui).subscribe_pty(&params).unwrap();
+    let end = stream_until(&mut stream, |_| false);
+    let last = end.last().unwrap();
+    assert_eq!(last["error"]["code"], "screen_too_long", "{last}");
+}
+
 /// `pty.write`'s keys and pastes reach the program as tmux would send them, through the
 /// PTY, in order: a raw-mode program that asked for application cursor keys and
 /// bracketed paste prints what it reads, in hex.
@@ -1791,6 +2113,101 @@ fn a_stream_keeps_trailing_spaces_in_every_snapshot_and_alone() {
         let text = snapshot(&resumed);
         assert_eq!(text, shown(keep), "keep_trailing_spaces {keep}");
         assert_eq!(a_line_ends_in_a_space(&text), keep, "{text:?}");
+    }
+}
+
+/// #95: a stream that asked for the modes gets them in every `pty.snapshot`, its first
+/// and the one a slow reader gets after the output it missed, so a mode the program set
+/// between the two shows in the resync's; another stream of the same PTY, which didn't
+/// ask, gets neither `modes` nor `main_screen` in any. Both stall while 40 MB go by.
+#[cfg(unix)]
+#[test]
+fn a_stream_gets_the_modes_in_every_snapshot_and_alone() {
+    let home = TestHome::new();
+    home.start();
+    let script = "printf 'main screen\\033[?1049h\\033[?1000h'; echo READY; read x; \
+                  yes 'the quick brown fox jumps over the lazy dog 0123456789' | head -c 40000000; \
+                  printf '\\033[?1006h\\033[2;5r'; echo DONE; sleep 60";
+    let id = spawn(
+        &home,
+        json!({"argv": ["sh", "-c", script], "cols": 80, "rows": 24}),
+    );
+    eventually("the program is ready", || {
+        screen(&home, &id)["text"]
+            .as_str()
+            .unwrap()
+            .contains("READY")
+    });
+    let asked = PtySubscribeParams::new(&id, true)
+        .unwrap()
+        .with_include_modes(true);
+    let mut with = connect(&home, Role::Tui).subscribe_pty(&asked).unwrap();
+    let plain = PtySubscribeParams::new(&id, true).unwrap();
+    let mut without = connect(&home, Role::Tui).subscribe_pty(&plain).unwrap();
+    let snapshot = |events: &[Value]| {
+        let last = events.last().unwrap().clone();
+        assert_eq!(last["type"], "pty.snapshot", "{last}");
+        assert_valid("pty-screen-reply.json", &last["data"]);
+        last["data"].clone()
+    };
+    let has_modes = |data: &Value| {
+        let object = data.as_object().unwrap();
+        let (modes, main) = (
+            object.contains_key("modes"),
+            object.contains_key("main_screen"),
+        );
+        assert_eq!(modes, main, "both or neither: {data}");
+        modes
+    };
+    let first = snapshot(&stream_until(&mut with, |e| e["type"] == "pty.snapshot"));
+    let first_plain = snapshot(&stream_until(&mut without, |e| e["type"] == "pty.snapshot"));
+    assert!(has_modes(&first), "{first}");
+    assert_eq!(first["modes"]["mouse"]["standard"], true);
+    assert_eq!(first["modes"]["mouse"]["sgr"], false);
+    assert_eq!(first["modes"]["scroll_region"], json!([0, 23]));
+    assert!(
+        first["main_screen"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("main screen\n")
+    );
+    assert!(
+        !has_modes(&first_plain),
+        "the stream that didn't ask: {first_plain}"
+    );
+    assert_eq!(first_plain["text"], first["text"]);
+    // Neither reads while the flood goes by.
+    assert_eq!(
+        call(&home, "pty.write", &json!({"pty_id": id, "text": "\r"})).code(),
+        Some(0)
+    );
+    let deadline = Instant::now() + Duration::from_secs(240);
+    while !screen(&home, &id)["text"]
+        .as_str()
+        .unwrap()
+        .contains("DONE")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the PTY never got through its output"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for (subscription, asked) in [(&mut with, true), (&mut without, false)] {
+        // The first snapshot came before DONE: one that shows it is a resync's.
+        let resumed = stream_until(subscription, |e| {
+            e["type"] == "pty.snapshot" && e["data"]["text"].as_str().unwrap().contains("DONE")
+                || e["type"] == "daemon.gap"
+                || e["type"] == "pty.exited"
+        });
+        let data = snapshot(&resumed);
+        assert_eq!(has_modes(&data), asked, "include_modes {asked}: {data}");
+        if asked {
+            // Set between the first snapshot and the resync's.
+            assert_eq!(data["modes"]["mouse"]["sgr"], true, "{}", data["modes"]);
+            assert_eq!(data["modes"]["scroll_region"], json!([1, 4]));
+            assert_eq!(data["main_screen"]["text"], first["main_screen"]["text"]);
+        }
     }
 }
 

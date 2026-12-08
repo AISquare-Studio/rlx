@@ -35,8 +35,9 @@ mod utf8;
 
 use input::Input;
 use screen::{
-    MODE_BRACKETPASTE, MODE_CURSOR, MODE_KCURSOR, MODE_KEYS_EXTENDED, MODE_KEYS_EXTENDED_2,
-    MODE_KKEYPAD, Screen,
+    EXTENDED_KEY_MODES, MODE_BRACKETPASTE, MODE_CURSOR, MODE_FOCUSON, MODE_INSERT, MODE_KCURSOR,
+    MODE_KEYS_EXTENDED, MODE_KEYS_EXTENDED_2, MODE_KKEYPAD, MODE_MOUSE_ALL, MODE_MOUSE_BUTTON,
+    MODE_MOUSE_SGR, MODE_MOUSE_STANDARD, MODE_MOUSE_UTF8, MODE_ORIGIN, MODE_WRAP, Screen,
 };
 
 /// The modes a program set that decide how keys and pastes reach it.
@@ -49,6 +50,42 @@ pub struct InputModes {
     /// Bracketed paste (mode 2004).
     pub bracketed_paste: bool,
     /// Extended keys: 0 off, 1 or 2 for modifyOtherKeys 1 or 2.
+    pub extended_keys: u8,
+}
+
+/// The modes a terminal showing the screen must take on to go on as the program left it
+/// (#95): each as a tmux format says it of a pane, which the format names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Modes {
+    /// The scroll region's top and bottom rows, from 0, both in it: `scroll_region_upper`
+    /// and `scroll_region_lower`.
+    pub scroll_region: (u32, u32),
+    /// Autowrap (DECAWM): `wrap_flag`.
+    pub wrap: bool,
+    /// Insert mode (IRM): `insert_flag`.
+    pub insert: bool,
+    /// Origin mode (DECOM): `origin_flag`.
+    pub origin: bool,
+    /// Application cursor keys (DECCKM): `keypad_cursor_flag`.
+    pub cursor_keys: bool,
+    /// Application keypad (DECKPAM): `keypad_flag`.
+    pub keypad: bool,
+    /// Mouse, normal tracking (1000): `mouse_standard_flag`.
+    pub mouse_standard: bool,
+    /// Mouse, button-event tracking (1002): `mouse_button_flag`.
+    pub mouse_button: bool,
+    /// Mouse, any-event tracking (1003): `mouse_all_flag`. tmux's `mouse_any_flag` is
+    /// another thing: whether any of 1000, 1002 and 1003 is on.
+    pub mouse_any: bool,
+    /// Mouse, SGR coordinates (1006): `mouse_sgr_flag`.
+    pub mouse_sgr: bool,
+    /// Mouse, UTF-8 coordinates (1005): `mouse_utf8_flag`.
+    pub mouse_utf8: bool,
+    /// Bracketed paste (2004): `bracket_paste_flag`.
+    pub bracketed_paste: bool,
+    /// Focus events (1004): 1004 in `pane_private_modes`, which has no flag of its own.
+    pub focus_events: bool,
+    /// Extended keys: 0, 1 or 2, as `pane_key_mode` is `VT10x`, `Ext 1` or `Ext 2`.
     pub extended_keys: u8,
 }
 
@@ -155,6 +192,7 @@ impl Terminal {
             out.extend(grid::string_cells(
                 grid,
                 py,
+                grid.sx,
                 &mut last,
                 &self.screen.hyperlinks,
                 !keep_trailing_spaces,
@@ -163,6 +201,59 @@ impl Terminal {
         }
         String::from_utf8(out)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    }
+
+    /// The modes the program set, as tmux's formats report them for a pane (#95).
+    pub fn modes(&self) -> Modes {
+        let screen = &self.screen;
+        let on = |bit: u32| screen.mode & bit != 0;
+        Modes {
+            scroll_region: (screen.rupper, screen.rlower),
+            wrap: on(MODE_WRAP),
+            insert: on(MODE_INSERT),
+            origin: on(MODE_ORIGIN),
+            cursor_keys: on(MODE_KCURSOR),
+            keypad: on(MODE_KKEYPAD),
+            mouse_standard: on(MODE_MOUSE_STANDARD),
+            mouse_button: on(MODE_MOUSE_BUTTON),
+            mouse_any: on(MODE_MOUSE_ALL),
+            mouse_sgr: on(MODE_MOUSE_SGR),
+            mouse_utf8: on(MODE_MOUSE_UTF8),
+            bracketed_paste: on(MODE_BRACKETPASTE),
+            focus_events: on(MODE_FOCUSON),
+            // As pane_key_mode's switch: both bits at once, which tmux never sets, is
+            // neither.
+            extended_keys: match screen.mode & EXTENDED_KEY_MODES {
+                MODE_KEYS_EXTENDED => 1,
+                MODE_KEYS_EXTENDED_2 => 2,
+                _ => 0,
+            },
+        }
+    }
+
+    /// While the alternate screen is on, the main screen under it, as `capture-pane -e -p
+    /// -a` prints it (`-N` too with `keep_trailing_spaces`), and the cursor saved with
+    /// it: None for the cursor when the program saved none (`?47h` or `?1047h` alone,
+    /// where tmux's `alternate_saved_x` reads 4294967295). None on the main screen.
+    pub fn main_screen(&self, keep_trailing_spaces: bool) -> Option<(String, Option<(u32, u32)>)> {
+        let (saved, cursor) = self.screen.saved()?;
+        // As capture-pane -a reads the saved grid: its rows, to the screen's width now.
+        let mut last = grid::Cell::default();
+        let mut out = Vec::new();
+        for py in saved.hsize..saved.hsize + saved.sy {
+            out.extend(grid::string_cells(
+                saved,
+                py,
+                self.screen.grid.sx,
+                &mut last,
+                &self.screen.hyperlinks,
+                !keep_trailing_spaces,
+            ));
+            out.push(b'\n');
+        }
+        let text = String::from_utf8(out)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Some((text, cursor))
     }
 
     /// The cursor: column and row from 0, and whether the program shows it. The column
@@ -281,6 +372,41 @@ mod tests {
         terminal.feed(b"ab  ");
         assert_eq!(terminal.capture(0), "ab\n");
         assert_eq!(terminal.capture_with(0, true), "ab      \n");
+    }
+
+    #[test]
+    fn modes_and_the_main_screen_are_reported_as_tmuxs_formats_say() {
+        let mut terminal = Terminal::new(20, 6, 0, "test");
+        let modes = terminal.modes();
+        assert_eq!(modes.scroll_region, (0, 5));
+        assert!(modes.wrap && !modes.insert && !modes.origin);
+        assert_eq!(
+            terminal.main_screen(false),
+            None,
+            "not on the alternate screen"
+        );
+        terminal.feed(
+            b"main  \x1b[3;2H\x1b[?1049h\x1b[2;4r\x1b[?1002h\x1b[?1006h\x1b[>4;2m\x1b[?1004halt",
+        );
+        let modes = terminal.modes();
+        assert_eq!(modes.scroll_region, (1, 3));
+        assert!(modes.mouse_button && modes.mouse_sgr);
+        assert!(!modes.mouse_any && !modes.mouse_standard && !modes.mouse_utf8);
+        assert!(modes.focus_events && !modes.bracketed_paste);
+        assert_eq!(modes.extended_keys, 2);
+        // The main screen, its row allocated to 10 cells, and the cursor ?1049h saved.
+        let (text, cursor) = terminal.main_screen(false).unwrap();
+        assert_eq!(cursor, Some((1, 2)));
+        assert_eq!(text, "main\n\n\n\n\n\n");
+        let (kept, _) = terminal.main_screen(true).unwrap();
+        assert_eq!(kept, "main      \n\n\n\n\n\n");
+        // ?1047h saves no cursor: None, where tmux reads UINT_MAX.
+        let mut terminal = Terminal::new(20, 2, 0, "test");
+        terminal.feed(b"x\x1b[?1047hy");
+        assert_eq!(
+            terminal.main_screen(false),
+            Some(("x\n\n".to_owned(), None))
+        );
     }
 
     #[test]

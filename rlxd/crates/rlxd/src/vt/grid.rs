@@ -1740,12 +1740,15 @@ fn cells_code(
 }
 
 /// Line `py`'s cells as `capture-pane -e -p` prints them, after `last`, the last cell of
-/// the line before, which this leaves at its own last cell: every allocated cell, padding
-/// skipped, codes before each change, trailing spaces trimmed when `trim_spaces`. Without
-/// it, as `-N` prints them: every allocated cell, its spaces too, and no more.
+/// the line before, which this leaves at its own last cell: every allocated cell up to
+/// `nx`, padding skipped, codes before each change, trailing spaces trimmed when
+/// `trim_spaces`. Without it, as `-N` prints them: every allocated cell, its spaces too,
+/// and no more. `nx` is the screen's width, which `capture-pane -a` gives the saved
+/// main screen too, even when the screen was resized since it was saved.
 pub fn string_cells(
     grid: &Grid,
     py: u32,
+    nx: u32,
     last: &mut Cell,
     links: &Hyperlinks,
     trim_spaces: bool,
@@ -1757,7 +1760,7 @@ pub fn string_cells(
     let mut has_link = false;
     // tmux's `code`: the last cell's codes, which the line's end appends to (below).
     let mut code = Vec::new();
-    let end = line.cellsize().min(grid.sx);
+    let end = line.cellsize().min(nx);
     for xx in 0..end {
         let cell = line.get(xx as usize, &grid.chars);
         if cell.flags & FLAG_PADDING != 0 {
