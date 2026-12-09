@@ -89,6 +89,9 @@ _STATE_CHIP = {
     "paused": "⏸ paused",
     "unknown": "· unknown",
 }
+DONE_CHIP = "✓ done"
+"""A row auto-stop parked once its agent finished (AS1, ``FleetAgentStatus.done``): its state is
+``paused`` underneath, but no pause of the owner's, and something addressed to it wakes it."""
 QUIET_ATTENTION_CHIP = "NEEDS YOU"
 """``attention``'s chip in silence mode (OA2): its words, with no needs-you dot, as the Stream
 and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a row held at a
@@ -182,6 +185,10 @@ def _agent_line(
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
     extra = f"  {status.detail}" if status.detail else ""
+    if status.done:
+        chip = DONE_CHIP
+        rest = (status.detail or "").removeprefix(fleet_service.DONE_CLOSED_DETAIL)
+        extra = f"  {rest.strip(' ·')}" if rest.strip(" ·") else ""
     where = "  (worktree)" if agent.worktree else ""
     # The slot the spawn resolved to (#145), so a row says which limit pool it
     # draws on — under the label the launch line, the feed and the Accounts

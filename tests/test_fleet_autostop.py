@@ -42,6 +42,8 @@ project = fleet_suite.project
 
 LATER = timedelta(minutes=10)
 
+pytestmark = pytest.mark.usefixtures("tree")
+
 
 @pytest.fixture(autouse=True)
 def nudges(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -54,6 +56,26 @@ def nudges(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(fleet_service, "nudge_manager", record)
     return calls
+
+
+#: The first pid :func:`_worker` gives a pane's agent; each next worker's is one more.
+AGENT_PID = 41000
+
+
+@pytest.fixture
+def tree(monkeypatch: pytest.MonkeyPatch, tmux: FakeTmux) -> list[tuple[int, int, str]]:
+    """The process table auto-stop reads (``autostop._read_ps``, AS1), as ``ps`` prints it:
+    each pane's agent (``tmux.pids``), ``claude`` under launchd and nothing under it, and
+    whatever a test appends here, ``(pid, ppid, comm)``, under it."""
+    extra: list[tuple[int, int, str]] = []
+
+    def read() -> str:
+        lines = [f"{pid:>6} 1 0.0 51200 10:00 claude" for pid in tmux.pids.values()]
+        lines += [f"{pid:>6} {ppid} 0.0 2048 00:10 {comm}" for pid, ppid, comm in extra]
+        return "\n".join(lines) + "\n"
+
+    monkeypatch.setattr(autostop, "_read_ps", read)
+    return extra
 
 
 @pytest.fixture
@@ -83,6 +105,7 @@ def _worker(
     and its board row reads ``waiting``."""
     agent = fleet_service.spawn(project, role, task_id=task_id, worktree=False).agent
     assert agent.session_id is not None
+    tmux.pids[agent.pane_id] = AGENT_PID + len(tmux.pids)
     tmux.set_command(agent.pane_id, "claude")
     tmux.screens[agent.pane_id] = _box()
     tmux.output_at[agent.pane_id] = datetime.now(tz=UTC) - LATER
@@ -247,20 +270,35 @@ def test_the_pane_is_captured_once_for_the_last_check_before_a_stop(
     assert tmux.captured.count(reviewer.pane_id) == 1, tmux.captured
 
 
-def test_a_manager_or_a_coder_is_never_a_candidate(
+def test_every_worker_role_is_a_candidate_by_default_and_a_manager_or_the_captain_never(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, later: None
 ) -> None:
-    """Coders opt in through ``auto_stop_roles``; a manager or the captain never can."""
+    """AS1: ``auto_stop_roles`` covers every worker role by default, coders included; the key
+    still narrows it. A manager or the captain is never a candidate, whatever it lists."""
+    assert load_config().fleet.auto_stop_roles == [
+        "coder",
+        "runner",
+        "tester",
+        "reviewer",
+        "validator",
+        "ui-tester",
+    ]
     coder = _worker(project, tmux, role="coder")
     _result(coder)
-    assert _verdict(coder).blocked == "coder is not in auto_stop_roles"
+    assert _verdict(coder).finished, "a coder, by default"
     config = load_config()
-    config.fleet.auto_stop_roles = [*config.fleet.auto_stop_roles, "coder", "manager"]
+    config.fleet.auto_stop_roles = ["tester", "reviewer", "manager", "captain"]
     save_config(config)
-    assert _verdict(coder).finished, "opted in"
+    assert _verdict(coder).blocked == "coder is not in auto_stop_roles", "narrowed"
     manager = _worker(project, tmux, role="manager")
     _result(manager)
     assert _verdict(manager).blocked == "manager is not in auto_stop_roles"
+    captain = fleet_service.status_of(manager).model_copy(
+        update={"agent": manager.model_copy(update={"role": "captain"})}
+    )
+    with store_session() as store:
+        verdict = autostop.finished(captain, store, load_config().fleet)
+    assert verdict.blocked == "captain is not in auto_stop_roles"
 
 
 # --- (a) the Stop hook arms a worker; a later turn supersedes it -----------------------------
@@ -485,7 +523,9 @@ def test_the_manager_cycle_says_which_workers_stop_by_themselves() -> None:
     def cycle() -> str:
         return " ".join(harness.role_cycle("manager", "abcd1234", fleet=lambda verb: verb))
 
-    assert "stop by themselves (tester, reviewer, validator, ui-tester;" in cycle()
+    said = cycle()
+    assert "stop by themselves (coder, runner, tester, reviewer, validator, ui-tester;" in said
+    assert "wake with their session when you tell them" in said
     config = load_config()
     config.fleet.auto_stop_finished = False
     save_config(config)

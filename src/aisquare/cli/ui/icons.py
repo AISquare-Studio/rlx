@@ -4,9 +4,10 @@ Every mark the app drew as an emoji is here, one table per kind, and every drawe
 here: a role's icon (its row in the sidebar, the agent view's header, the project view's team
 line, the Board's team block and Stream), a group's and a project's, the four state marks that
 were emoji (an agent at its usage limit, one that exited, one paused, one that could not be
-moved), Settings' and silence's. The owner's model is waiting's ``◦``: one cell, a text glyph,
-in the theme's ink, the same on macOS, Linux and Windows. An emoji took two cells, or one or
-two by terminal and font, and painted its own colours over the theme's.
+moved) and done's (an agent that finished and was stopped, AS1), Settings' and silence's. The
+owner's model is waiting's ``◦``: one cell, a text glyph, in the theme's ink, the same on
+macOS, Linux and Windows. An emoji took two cells, or one or two by terminal and font, and
+painted its own colours over the theme's.
 
 How each is tinted is the drawer's: a role's icon in its role's ink (``theme.role_ink``, the
 colour the Board gives that role, BF13), the bar's own text colour on the highlight bar; a group
@@ -60,6 +61,9 @@ class IconSet(NamedTuple):
     not_moved: str
     """A hand-over that failed: an agent at its limit that could not be moved to another
     account (RA11), on its row, in the needs-you lane and in its view."""
+    done: str
+    """An agent that had finished and that auto-stop stopped (AS1): its row is dim, ``done ·
+    wakes when told``, and anything addressed to it brings it back with its session."""
     settings: str
     """*Settings*' row in the sidebar's footer, the hub's title, and the words that name it."""
     sound_on: str
@@ -92,7 +96,7 @@ def _roles(
     }
 
 
-_STATES = {"exited": "◌", "limited": "◔", "paused": "‖", "not_moved": "⊘"}
+_STATES = {"exited": "◌", "limited": "◔", "paused": "‖", "not_moved": "⊘", "done": "✓"}
 """The state marks, the same in every set."""
 _GEAR = "\u2699\ufe0e"
 """⚙ in its text presentation (VS15): a monotone gear, never the coloured emoji."""
@@ -172,6 +176,7 @@ EXITED_ICON = ACTIVE.exited
 LIMITED_ICON = ACTIVE.limited
 PAUSED_ICON = ACTIVE.paused
 NOT_MOVED_ICON = ACTIVE.not_moved
+DONE_ICON = ACTIVE.done
 SETTINGS_ICON = ACTIVE.settings
 SOUND_ON_ICON = ACTIVE.sound_on
 SOUND_OFF_ICON = ACTIVE.sound_off
@@ -187,7 +192,7 @@ def draw_style(style: object) -> bool:
     this module exports is that set's. Whether that changed the set drawn: the shell then
     repaints, as for a theme change."""
     global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
-    global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, SETTINGS_ICON, SOUND_ON_ICON
+    global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, DONE_ICON, SETTINGS_ICON, SOUND_ON_ICON
     global SOUND_OFF_ICON, SETTINGS_NAME, _applied
     _applied = True
     chosen = SETS[STYLES[icon_style_of(style)]]
@@ -202,6 +207,7 @@ def draw_style(style: object) -> bool:
     LIMITED_ICON = chosen.limited
     PAUSED_ICON = chosen.paused
     NOT_MOVED_ICON = chosen.not_moved
+    DONE_ICON = chosen.done
     SETTINGS_ICON = chosen.settings
     SOUND_ON_ICON = chosen.sound_on
     SOUND_OFF_ICON = chosen.sound_off

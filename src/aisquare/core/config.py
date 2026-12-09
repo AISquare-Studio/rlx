@@ -869,11 +869,15 @@ class FleetSettings(BaseModel):
     Unbounded, ``busy_hold_minutes = inf`` saved, and every held spawn then crashed
     computing its retry time instead of refusing.
 
-    Auto-stop (P2-W1b, #283): with ``auto_stop_finished`` a worker of a role in
-    ``auto_stop_roles`` that has finished — its task closed (or a ``result`` posted),
-    nothing claimed, nothing addressed to it unread, nothing queued for it, an empty input
-    box — and has sat idle ``auto_stop_idle_minutes`` is stopped, ``actor=auto-stop``.
-    Coders are not in the default list: a coder in review may be reopened.
+    Auto-stop (P2-W1b, #283; AS1): with ``auto_stop_finished`` a worker of a role in
+    ``auto_stop_roles`` that has finished — its work handed off (its task closed, in review
+    as its coder's, or its verdict posted), no claim but on a task in review, nothing
+    addressed to it unread, nothing queued for it, an empty input box, nothing of its own
+    running — and has sat idle ``auto_stop_idle_minutes`` is stopped, ``actor=auto-stop``,
+    and parked: its claims, worktree and session kept, and woken when something is
+    addressed to it. The default covers every worker role, coders included (a coder in
+    review that is reopened wakes); a manager or the captain is never stopped. Narrow the
+    list to keep a role running.
 
     ``first_prompt`` is how an agent's first message reaches it (P0-W1a, #122):
     ``argv``, Claude Code's own command line (``claude -- "<prompt>"``), for a Claude
@@ -940,7 +944,7 @@ class FleetSettings(BaseModel):
     auto_stop_finished: bool = True
     auto_stop_idle_minutes: float = Field(default=5.0, ge=0)
     auto_stop_roles: list[str] = Field(
-        default_factory=lambda: ["tester", "reviewer", "validator", "ui-tester"]
+        default_factory=lambda: ["coder", "runner", "tester", "reviewer", "validator", "ui-tester"]
     )
     pane_clipboard: Literal["off", "on"] = "off"
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's

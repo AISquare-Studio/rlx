@@ -109,7 +109,7 @@ def test_a_reader_that_reads_nothing_is_no_table() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="no ps on Windows: the fleet has no tmux")
 def test_the_real_ps_lists_this_process_under_its_parent() -> None:
     argv = process_table.ps_argv()
-    assert argv is not None and argv[1:] == ["-A", "-o", "pid=,ppid=,pcpu=,rss=,etime="]
+    assert argv is not None and argv[1:] == ["-A", "-o", "pid=,ppid=,pcpu=,rss=,etime=,comm="]
 
     table = process_table.read()
 

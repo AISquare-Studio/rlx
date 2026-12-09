@@ -166,9 +166,13 @@ def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
     (``icons.NOT_MOVED_ICON``, ⊘) in ``attention``'s ink, in place of its limited mark (RA11).
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
-    limited count (:func:`project_chips_text`)."""
+    limited count (:func:`project_chips_text`). An agent auto-stop parked once it finished
+    (``FleetAgentStatus.done``, AS1) draws ``icons.DONE_ICON`` (✓) in an ended row's ink."""
     if status.handover_failed:
         return icons.NOT_MOVED_ICON, "attention"
+    if status.done:
+        # Finished and parked by auto-stop (AS1): a quiet ✓ in an ended row's muted ink.
+        return icons.DONE_ICON, "exited"
     state = status.state if status.state in STATE_CHIP else "unknown"
     return STATE_CHIP[state][0], state
 
@@ -579,11 +583,19 @@ def agent_row_text(
         style = ""
         words = ""
         role_style = None
+    if status.done and not on_bar:
+        role_style = words  # a dim row: finished, nothing of it runs (AS1)
     icon = Text(icons.role_icon(agent.role), style=role_style or "")
     icon.append(" ")
     tail = Text()
     tail.append(chip, style=style)
-    if status.state == "exited":
+    wakes = Text()
+    if status.done:
+        # `✓ done · wakes when told`: the last words only where the label keeps its length.
+        tail.append(" done", style=words)
+        if status.detail == fleet_service.DONE_DETAIL:
+            wakes = Text(" · wakes when told", style=words)
+    elif status.state == "exited":
         # The mark alone read as "sleeping" (#138); the word says what happened.
         tail.append(" exited", style=words)
         if agent.exit_status is not None:
@@ -601,7 +613,18 @@ def agent_row_text(
     badge = persona_badge(status)
     if on_bar:
         badge = Text(badge.plain)
-    label = Text(agent.label)
+    label = Text(agent.label, style=words if status.done and not on_bar else "")
+    if wakes.cell_len and (
+        width is None
+        or width
+        - icon.cell_len
+        - (mark.cell_len + 1 if mark is not None else 0)
+        - 1
+        - tail.cell_len
+        - wakes.cell_len
+        >= label.cell_len
+    ):
+        tail.append_text(wakes)
     if (
         mark is not None
         and width is not None
