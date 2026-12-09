@@ -5734,7 +5734,7 @@ AUTO_PLAN_SHARE = 0.25
 """Under automatic usage management (OA10), the week that resets soonest goes first only
 among plans at least this share of the biggest candidate's: a Max 5x beside a Max 20x is
 one, a Pro beside it is not. One agent fills a Pro's five hours, so preferring a Pro for
-its reset sent agents into its five-hour limit (docs/plans/auto-usage.md §1)."""
+its reset sent agents into its five-hour limit."""
 
 STALL_JUDGED_AFTER = timedelta(minutes=30)
 """How far into its five hours a window must be before :func:`stalling` judges its pace: in
@@ -5805,13 +5805,13 @@ def balanced_pick(
        score breaking ties: quota that resets in hours is worth less than quota that must
        last days. Ties go to the priority order.
 
-    ``auto`` is automatic usage management (OA10, docs/plans/auto-usage.md): steps 1 and 2 as
-    they are, and in place of step 3, for every tier alike, a seat whose five hours would
-    stall an agent (:func:`stalling`) after every seat with five-hour room, then the week that
-    resets soonest among the plans big enough to take an agent (:data:`AUTO_PLAN_SHARE`; a
-    seat with no reset known, or a smaller plan, after them), then the score, then the
-    priority order. Spending first the week that lapses first leaves the most room after
-    each reset. ``names`` is slot → what the reason calls an account (``account 3``).
+    ``auto`` is automatic usage management (OA10): steps 1 and 2 as they are, and in place of
+    step 3, for every tier alike, a seat whose five hours would stall an agent
+    (:func:`stalling`) after every seat with five-hour room, then the week that resets soonest
+    among the plans big enough to take an agent (:data:`AUTO_PLAN_SHARE`; a seat with no reset
+    known, or a smaller plan, after them), then the score, then the priority order. Spending
+    first the week that lapses first leaves the most room after each reset. ``names`` is slot →
+    what the reason calls an account (``account 3``).
     """
     if not seats:
         return Placement(None, tier)
@@ -6102,12 +6102,11 @@ def auto_usage_line(
     labels: Mapping[int, str] | None = None,
     now: datetime | None = None,
 ) -> str:
-    """The line under the Accounts page's *Automatic usage management* tick (OA10,
-    docs/plans/auto-usage.md §7): on, where a normal agent's launch goes now and why, by
-    :func:`balanced_pick`'s ``auto`` order on ``readings`` (slot → the reading the page
-    shows); off, what launches do instead. Pure: ``balance`` (:func:`balance_for`), ``plans``
-    (slot → ``accounts list``'s plan) and ``labels`` (slot → alias, as
-    :func:`summary_sentence` takes them) are read by the caller.
+    """The line under the Accounts page's *Automatic usage management* tick (OA10): on, where a
+    normal agent's launch goes now and why, by :func:`balanced_pick`'s ``auto`` order on
+    ``readings`` (slot → the reading the page shows); off, what launches do instead. Pure:
+    ``balance`` (:func:`balance_for`), ``plans`` (slot → ``accounts list``'s plan) and
+    ``labels`` (slot → alias, as :func:`summary_sentence` takes them) are read by the caller.
 
     The accounts weighed are the enabled ones of the agent the order puts first, the agent a
     launch of the default agent runs; one unread is left out, as the launch's account rung

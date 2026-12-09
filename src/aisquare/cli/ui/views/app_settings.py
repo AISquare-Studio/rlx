@@ -199,9 +199,10 @@ PREFER_MODES: tuple[tuple[str, str], ...] = (
     ("the week that resets soonest", "reset-soonest"),
     ("automatic usage management", "auto"),
 )
-"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The third is
-the Accounts page's tick (OA10, ``[accounts] auto_usage``): shown while it is on, and chosen,
-it turns the tick on; another choice turns it off (``_form_accounts``)."""
+"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The third,
+always listed, is the Accounts page's tick (OA10, ``[accounts] auto_usage``): the select shows
+it chosen while the tick is on; choosing it turns the tick on, and another choice turns it off
+(``_form_accounts``)."""
 _ORDER_SELECTS = ("accounts-pick", "accounts-prefer")
 """The selects automatic usage management shows through: while it is on, launches pick by
 room and the order is its own (``AccountsSettings.by_room``, ``AccountsSettings.order``), so

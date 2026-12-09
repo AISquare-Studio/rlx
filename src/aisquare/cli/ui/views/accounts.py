@@ -164,7 +164,7 @@ AUTO_USAGE_TIP = (
     "account whose week resets next, unless its five hours are nearly used. Best with several "
     "accounts whose weeks reset on different days."
 )
-"""The tick's tip (OA10, docs/plans/auto-usage.md §7)."""
+"""The tick's tip (OA10)."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
 """Reads the conversations *Adopt a conversation…* offers: ``adopt_picker.AdoptFlow``'s."""
 ADOPT_WORKER = adopt_picker.ADOPT_WORKER

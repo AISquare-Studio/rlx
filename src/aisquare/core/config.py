@@ -1146,9 +1146,9 @@ class AccountsSettings(BaseModel):
     agent: a family week (Opus, Sonnet) only ever makes an account read fuller.
 
     ``auto_usage``, off by default, is automatic usage management (OA10, the Accounts page's
-    tick; docs/plans/auto-usage.md): while on, every choice ``prefer`` orders spends first the
-    week that resets soonest, for every tier, passing over an account whose five hours are
-    nearly used or filling faster than they reset, and a plan too small to take an agent
+    tick): while on, every choice ``prefer`` orders spends first the week that resets soonest,
+    for every tier, passing over an account whose five hours are nearly used or filling faster
+    than they reset, and a plan too small to take an agent
     (``services.claude_accounts.balanced_pick``'s ``auto``). It takes ``prefer``'s place while
     on (:attr:`order`), and a launch then picks by room whatever ``pick`` says
     (:attr:`by_room`): a launch on the default account spends nothing by its reset. ``prefer``

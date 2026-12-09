@@ -1,11 +1,11 @@
 """OA10 — automatic usage management's order: the week that resets soonest goes first.
 
-The tick (docs/plans/auto-usage.md) changes only the order the balanced pick ranks its seats
-in: a seat whose five hours would stall an agent after every seat with five-hour room, then
-the week that resets soonest among plans big enough to take an agent, then the score, then
-the priority order, for every tier alike. Room, the person's reserve and the fair share are
-the balanced pick's own, unchanged. Each test feeds the pure pick figures, and pins rc's own
-answer beside the tick's where the two differ, so it says what the tick changes.
+The tick changes only the order the balanced pick ranks its seats in: a seat whose five hours
+would stall an agent after every seat with five-hour room, then the week that resets soonest
+among plans big enough to take an agent, then the score, then the priority order, for every
+tier alike. Room, the person's reserve and the fair share are the balanced pick's own,
+unchanged. Each test feeds the pure pick figures, and pins rc's own answer beside the tick's
+where the two differ, so it says what the tick changes.
 """
 
 from __future__ import annotations
