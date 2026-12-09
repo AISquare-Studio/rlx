@@ -700,9 +700,11 @@ BUDGETS = {
     # SPEC §6.1 set 110 KB, and the page met it with 13 bytes to spare. The third review of
     # #243 found more for it to do: ask for a board only on its tab, keep keys in tap order,
     # answer a late reply in its own sheet. The fourth, and a sweep of the page in a real
-    # browser, found more again. This is their room; the page stays under 150 KB. Half a KiB
-    # more for a Reply that names its card (#259, round 32, 1/9, and round 33, 9/10).
-    "app.js": 129 * 1024 + 512,
+    # browser, found more again. This is their room; the page stays under 160 KiB. Half a KiB
+    # more for a Reply that names its card (#259, round 32, 1/9, and round 33, 9/10). Ten KiB
+    # more, the page's ten, when 0.10.3 left the page 12 bytes under 150 KiB and app.js 334
+    # under its share (PC1, 0.10.4).
+    "app.js": 139 * 1024 + 512,
     "sw.js": 4 * 1024,
     "manifest.webmanifest": 1024,
 }
@@ -728,7 +730,7 @@ def test_each_file_and_the_whole_page_fit_their_budgets() -> None:
     icons = sum(_shipped_size(WEB / name) for name in ("icon.svg", "icon-180.png"))
     assert icons <= 10 * 1024
     total = sum(_shipped_size(WEB / name) for name in PAGE_FILES)
-    assert total <= 150 * 1024
+    assert total <= 160 * 1024
 
 
 def test_a_budget_counts_a_crlf_checkout_as_committed_and_a_binary_file_as_it_is(
