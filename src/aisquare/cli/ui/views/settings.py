@@ -38,6 +38,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Label, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.fresh import StartFresh
 from aisquare.cli.ui.save_model import (
     UNDO_BINDING,
@@ -169,7 +170,9 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
         yield Static(fleet_id_line(self.project), id="fleet-id")
         can = applicable(self.agents, fleet_paused=self.fleet_paused)
         with Horizontal(classes="row", id="pause-row"):
-            yield Button("⏸ Pause agents…", id="pause-agents", disabled=not can["pause"])
+            yield Button(
+                f"{icons.PAUSED_ICON} Pause agents…", id="pause-agents", disabled=not can["pause"]
+            )
             yield Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"])
             yield Static(
                 Text(
@@ -233,6 +236,11 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
         # The nickname's writer as the page goes (M5): set here, not in compose (see
         # AppSettingsView.on_mount).
         self.query_one("#nickname", CommitInput).leaving = self._settings_keep_left_nickname
+        # Pause's mark is the set drawn now (IC1): a switch publishes the theme's signal.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._mark_pause())
+
+    def _mark_pause(self) -> None:
+        self.query_one("#pause-agents", Button).label = f"{icons.PAUSED_ICON} Pause agents…"
 
     def _settings_keep_left_nickname(self, field: CommitInput) -> None:
         """rlx quitting with a nickname typed and not left: written now, on this thread, showing

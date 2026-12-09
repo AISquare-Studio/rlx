@@ -36,6 +36,8 @@ from textual.widgets import Static, TabbedContent
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
+from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import (
@@ -182,7 +184,10 @@ def test_a_group_header_shows_one_dot_and_no_count() -> None:
         group, _undo = groups_service.create_group(store, "tools", [project.id])
     entry = GroupEntry(group=group, members=[project], pinned_members=[])
     agents = {project.id: _agents("working", "attention", "attention")}
-    assert group_header_text(entry, agents).plain == f"▾ 📁 tools  3 · {MARK}"
+    assert (
+        group_header_text(entry, agents).plain
+        == f"▾ {icons.with_icon(icons.GROUP_ICON, 'tools')}  3 · {MARK}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -434,7 +439,9 @@ def test_drawn_the_mark_sits_where_the_bell_was_and_cuts_nothing_more(
     row = row.model_copy(update={"agent": row.agent.model_copy(update={"account_slot": 1})})
     now = agent_row_text(row, 42.0, width=seen["row width"]).plain
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(STATE_CHIP, "attention", (BELL, "bold red"))
+        # STATE_CHIP is read-only (it reads each mark from the set drawn, IC1): today's table
+        # with the bell, as a copy, for this one row.
+        patch.setattr(sidebar_mod, "STATE_CHIP", {**STATE_CHIP, "attention": (BELL, "bold red")})
         then = agent_row_text(row, 42.0, width=seen["row width"]).plain
     assert cell_len(now) <= cell_len(then) and now.endswith("#1·42%"), (now, then)
     assert len(now.split(MARK)[0]) >= len(then.split(BELL)[0]), (now, then)

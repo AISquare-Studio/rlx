@@ -40,6 +40,7 @@ from typer.testing import CliRunner
 from aisquare.cli import watch
 from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -128,9 +129,27 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
     await settle(app)
 
 
+SHOWN_OFF = icons.SOUND_ON_ICON
+"""The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
+colour."""
+SHOWN_ON = f"{icons.SOUND_OFF_ICON} (struck) (muted)"
+"""The toggle while silence is on: the sound-off icon struck through, in the muted ink (its
+``-on`` class). In a set where the two are one glyph (IC1), the stroke says silence is on
+without colour (WCAG 1.4.1), and the ink with it."""
+
+
+def struck_text(widget: Widget) -> str:
+    """What ``widget`` draws struck through on its first line, as it renders it."""
+    strip = widget.render_line(0)
+    return "".join(s.text for s in strip if s.style is not None and s.style.strike).strip()
+
+
 def _toggle_seen(app: FleetApp) -> tuple[str, str, bool]:
     toggle = app.query_one(sidebar_mod.SilenceToggle)
-    return shown(toggle), str(toggle.tooltip), app.silenced
+    drawn = shown(toggle)
+    struck = " (struck)" if drawn and struck_text(toggle) == drawn.strip() else ""
+    muted = " (muted)" if toggle.has_class("-on") else ""
+    return f"{drawn}{struck}{muted}", str(toggle.tooltip), app.silenced
 
 
 # --- the toggle: one click, one switch, kept -----------------------------------------------
@@ -157,21 +176,21 @@ def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
     seen = drive(go)
     icon, tip, quiet, ui = seen["before"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
     )
     icon, tip, quiet, ui = seen["on"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_ON_ICON,
+        SHOWN_ON,
         sidebar_mod.SILENCE_ON_TIP,
         True,
         False,
     )
     icon, tip, quiet, ui = seen["off"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
@@ -211,7 +230,7 @@ def test_the_toggle_and_the_display_row_are_one_switch(tmp_path: Path, script: S
     assert seen["row"] is True and "needs-you dots" in seen["label"], seen
     assert seen["row after the toggle"] is False and seen["file after the toggle"] is False
     assert seen["toggle after the row"] == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
     ), seen
@@ -237,7 +256,7 @@ def test_silence_is_still_on_when_the_app_starts_again(tmp_path: Path, script: S
 
     assert drive(toggle) is True
     assert tomllib.loads(config.read_text(encoding="utf-8"))["ui"]["bell"] is False
-    assert drive(again) == (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
+    assert drive(again) == (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
 
 
 @pytest.mark.parametrize("size", [(60, 24), (100, 30)], ids=["60x24", "100x30"])
@@ -275,7 +294,7 @@ def test_the_bottom_bar_fits_the_toggle_at_the_end_of_the_settings_row(
     assert row.height == toggle.height == 1 and row.y == toggle.y, seen
     assert others.contains_region(row) and others.contains_region(toggle), seen
     assert row.right <= toggle.x and toggle.right == others.right, seen
-    icon = sidebar_mod.SILENCE_ON_ICON if silence else sidebar_mod.SILENCE_OFF_ICON
+    icon = icons.SOUND_OFF_ICON if silence else icons.SOUND_ON_ICON
     assert seen["drawn"].strip() == icon, seen["drawn"]
     assert seen["words"].endswith("Settings  ✗ 1  ⚠ 2"), seen["words"]
     assert line.y > row.y and (line.x, line.right) == (others.x, others.right), seen
@@ -399,8 +418,8 @@ def test_a_second_asq_on_the_same_home_follows_the_toggle_at_its_next_frame(
         return seen
 
     seen = drive(go, headroom=session_use((1, 42.0)))
-    on = (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
-    off = (sidebar_mod.SILENCE_OFF_ICON, sidebar_mod.SILENCE_OFF_TIP, False)
+    on = (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
+    off = (SHOWN_OFF, sidebar_mod.SILENCE_OFF_TIP, False)
     assert seen["clicked"] == on and seen["other before its frame"] == off, seen
     assert seen["other at its frame"] == (*on, False), seen["other at its frame"]
     assert not any(seen["other's marks"].values()), seen["other's marks"]
@@ -622,7 +641,7 @@ def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_n
     if silence:
         assert not any("nothing needs you" in row for row in lane), lane
         assert lane[0].startswith("silence hides agents waiting"), lane
-        assert lane == [board_mod.SILENCED_LANE], lane
+        assert lane == [board_mod.silenced_lane_words()], lane
     else:
         lead, *rows = lane
         assert lead.startswith("needs you") and len(rows) == 1, lane
@@ -724,19 +743,22 @@ def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tester #7687 (NIT): at 80x24 the line was cut ("…in their panes are not"). As drawn
-    there, with silence on and nothing else to list, it is the whole line."""
+    there, with silence on and nothing else to list, it is the whole line. The toggle's mark
+    in it is struck through, as the toggle draws it in silence (IC1, addendum 2)."""
     _without_questions(monkeypatch)
 
-    async def go(pilot: Pilot[None]) -> str:
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
         app = fleet_app(pilot)
         panel = await _alphas_board(pilot)
         await _click_the_toggle(pilot, app)
         panel.query_one("#tasks").focus()
         await settle(app)
-        return composited_text(app, panel.query_one("#lane-lead"))
+        lead = panel.query_one("#lane-lead")
+        return composited_text(app, lead), struck_text(lead)
 
-    drawn = drive(go, size=(80, 24))
-    assert drawn.strip() == board_mod.SILENCED_LANE, drawn
+    drawn, struck = drive(go, size=(80, 24))
+    assert drawn.strip() == board_mod.silenced_lane_words(), drawn
+    assert struck == icons.SOUND_OFF_ICON, (struck, drawn)
 
 
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------
@@ -771,7 +793,7 @@ def test_board_w_lane_in_silence_says_silence_hides_the_waiting_whether_or_not_o
     if silence:
         assert not any("nothing needs you" in row for row in seen["idle"]), seen["idle"]
         assert seen["idle"] == seen["waiting"], "the same line, whether or not one waits"
-        assert seen["idle"] == [board_mod.SILENCED_LANE_ALONE], seen
+        assert seen["idle"] == [board_mod.silenced_lane_alone()], seen
         assert seen["rung"] == [], seen["rung"]
     else:
         assert seen["idle"] == [board_mod.NOTHING_NEEDS_YOU_ALONE], seen["idle"]
@@ -1092,8 +1114,8 @@ def test_the_critical_only_choice_sits_under_the_bells_row_and_the_toggle_says_i
     assert seen["under the bell"] is True, seen
     toggle, ui = seen["ticked"]
     assert (ui.bell, ui.critical_while_silenced) == (True, True)
-    off = (sidebar_mod.SILENCE_OFF_ICON, sidebar_mod.SILENCE_OFF_CRITICAL_TIP, False)
-    on = (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
+    off = (SHOWN_OFF, sidebar_mod.SILENCE_OFF_CRITICAL_TIP, False)
+    on = (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
     assert toggle == off, toggle
     assert seen["on"] == (on, SILENCE_CRITICAL), seen["on"]
     assert seen["off"] == (off, SILENCE_OFF), seen["off"]
@@ -1202,7 +1224,7 @@ def test_with_silence_off_the_critical_only_choice_changes_nothing(
     assert seen["rung"] == ["FleetApp"], "silence off: one bell per flip, as on rc"
     assert seen["rung later"] == ["FleetApp", "FleetApp"], "Textual's own bell, as on rc"
     assert seen["toggle"] == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_CRITICAL_TIP,
         False,
     ), seen["toggle"]
@@ -1252,7 +1274,7 @@ def test_a_critical_need_seen_in_silence_rings_no_later_when_the_choice_or_silen
         "alpha row": False,
     }, dots
     assert bells == [] and seen["next frame"] == [], "seen while silent: no late bell"
-    assert toggle == (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
+    assert toggle == (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
     dots, bells = seen["off"]
     assert all(dots.values()) and bells == [], seen["off"]
     assert seen["rung for a new need"] == ["FleetApp"], seen["rung for a new need"]
@@ -1284,11 +1306,11 @@ def test_the_critical_only_choice_saved_elsewhere_is_followed_before_the_next_fr
 
     seen = drive(go, headroom=session_use((1, 42.0)))
     assert seen["before"] == (
-        (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True),
+        (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True),
         False,
     ), seen["before"]
     assert seen["after"] == (
-        (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_CRITICAL_TIP, True),
+        (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True),
         True,
         SILENCE_CRITICAL,
     ), seen["after"]

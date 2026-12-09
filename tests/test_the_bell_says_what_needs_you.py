@@ -29,6 +29,7 @@ from textual.pilot import Pilot
 from textual.widgets import DataTable, Static, TabbedContent
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import Panes, PaneSwitch
 from aisquare.cli.ui.board import GROUP_ROW, BoardPanel
 from aisquare.cli.ui.board_parts import LaneRow
@@ -294,12 +295,14 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     rung = [row.agent.label for row in rows if rings_the_bell(row)]
     on_the_lane = [label for kind, label in seen["kinds"] if kind in needs_model.AGENT_KINDS]
     assert rung == on_the_lane == ["coder-1", "coder-3"], (rung, seen["kinds"])
-    assert seen["chips"].count("●") == 1 and "⏳1" in seen["chips"], seen["chips"]
+    assert seen["chips"].count("●") == 1 and f"{icons.LIMITED_ICON}1" in seen["chips"], seen[
+        "chips"
+    ]
     assert "●" in seen["rows"]["coder-1"], seen["rows"]
     assert "●" not in seen["rows"]["coder-2"], "granted: the row moved on, as the lane did"
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
-        "2  🚫 coder-3 couldn't be moved: open it to move it",
+        f"2  {icons.NOT_MOVED_ICON} coder-3 couldn't be moved: open it to move it",
     ], seen["lane"]
 
 
@@ -492,7 +495,7 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime
     return alpha
 
 
-FAILED_ROW = "1  🚫 coder-1 can't be moved: open it to see why"
+FAILED_ROW = f"1  {icons.NOT_MOVED_ICON} coder-1 can't be moved: open it to see why"
 """``coder-1``'s lane row. The suite's home has no other account it could move to, and asq's
 view of it offers no *Move*: its row promises none (RA16). What its key does is the lane's
 heading's to say, once for every row (BF8)."""
@@ -527,7 +530,7 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
         return seen
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["opened"] == "agent-agt_coder_1"
 
@@ -643,7 +646,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
         }
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
     assert lane == [FAILED_ROW], lane
@@ -677,7 +680,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
     seen = drive(go)
     assert seen["on the feed at first"] and not seen["on the feed after"], seen
     assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
 
 

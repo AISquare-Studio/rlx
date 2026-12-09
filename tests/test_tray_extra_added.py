@@ -76,9 +76,14 @@ def a_tray_could_run_here(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     """A session the tray would show in once added (``install_route.tray_could_run``, through
     the real ``service_tray.why_no_tray``), whatever the host: a Linux desktop with a session
     bus, and the Mac's login session, not SSH. ``[tray] enabled`` is the scratch config's
-    default, on. A test that says otherwise takes one of them away."""
+    default, on. A test that says otherwise takes one of them away. The bus is systemd's user
+    bus, ``$XDG_RUNTIME_DIR/bus``: a runtime folder with none in it is no bus the tray's D-Bus
+    library can reach (SV3)."""
+    run = tmp_path / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "bus").touch()
     monkeypatch.setenv("DISPLAY", ":0")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
     monkeypatch.setattr("aisquare.core.login_session.remote_session", lambda: False)
 
 

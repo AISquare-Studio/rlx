@@ -1023,8 +1023,10 @@ class TidySettings(BaseModel):
 
     ``limit_gb``: how much rlx's folders may take on disk (OA6, ``services.tidy.limit_bytes``).
     ``"auto"`` is the lower of a tenth of the free space and 25 GB; a number is that many GB;
-    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it; nothing
-    is freed by it yet (OA6's next step).
+    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it. Over it,
+    the watcher's tidy pass frees what ``rlx tidy`` frees by itself, largest first, down to 80%
+    of it, and tells the project's manager what its agents' work still holds; it frees none of
+    that work itself. On native Windows it only says the size.
     """
 
     idle_build_hours: float = Field(default=24, ge=0)
@@ -1258,6 +1260,20 @@ def silence_of(bell: bool, critical_while_silenced: bool) -> Silence:
     return SILENCE_CRITICAL if critical_while_silenced else SILENCE_ALL
 
 
+ICON_STYLES: tuple[str, ...] = ("outline", "solid", "symbols", "bar")
+"""``[ui] icons``' values: the app's four sets of marks (IC1, ``cli.ui.icons.STYLES``), in App
+settings ▸ Display's order."""
+DEFAULT_ICON_STYLE = "outline"
+"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: the
+owner's pick (2026-12-07). The team's poll picks this one word."""
+
+
+def icon_style_of(value: object) -> str:
+    """``[ui] icons`` as one of :data:`ICON_STYLES`: anything else, a typo or a later release's
+    style, is the default, with no error (IC1: a display preference never stops a start)."""
+    return value if isinstance(value, str) and value in ICON_STYLES else DEFAULT_ICON_STYLE
+
+
 class UiSettings(BaseModel):
     """``[ui]`` — how ``asq`` shows things to the person at it: the *User preferences* tab
     of App settings.
@@ -1290,8 +1306,14 @@ class UiSettings(BaseModel):
     silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
     :attr:`silenced`), ``critical_while_silenced`` (off by default: while silenced, what rlx
     failed at and a person must act on still rings and draws the project's dot, SM1;
-    :attr:`silence`) and ``board_autoscroll`` (the board follows its live feed when it opens;
-    ``a`` still toggles it).
+    :attr:`silence`), ``board_autoscroll`` (the board follows its live feed when it opens;
+    ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
+    asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
+    about it).
+
+    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, the
+    default, Solid, Symbols, a colour bar), chosen under Display and drawn at once, as a theme
+    is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
@@ -1313,6 +1335,8 @@ class UiSettings(BaseModel):
     bell: bool = True
     critical_while_silenced: bool = False
     board_autoscroll: bool = True
+    ask_for_star: bool = True
+    icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
     @property
     def silenced(self) -> bool:

@@ -23,6 +23,7 @@ from textual.widgets import Button, DataTable, Input, OptionList, Static
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import (
     BOARD_KEYS,
     GROUP_ROW,
@@ -44,6 +45,9 @@ from aisquare.models import (
 )
 from aisquare.services import team as team_service
 from tests.ui_workers import settle_page
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
 
 T = TypeVar("T")
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -276,7 +280,7 @@ def test_the_stream_is_one_row_a_line_with_chips_for_agent_kind_and_status(
     options, rows, claimed, blocked = drive(size, go)
     assert rows == options == len(EVENTS)
     # The coder's chip on its run's first line; its second line leaves it out (B2's runs).
-    assert " 🔨 coder-auth " in claimed and " 🤝 claimed " in claimed
+    assert f" {CODER_ICON} coder-auth " in claimed and " 🤝 claimed " in claimed
     assert "coder-auth" not in blocked and " 🧱 hit a wall on " in blocked
     # The task's later moves say its #2 in the title's place, its note kept (BF4).
     assert " ⛔ blocked " in blocked and blocked.endswith(
@@ -327,23 +331,31 @@ def test_scrolled_up_the_stream_says_how_many_came_in_and_since_when(
 
 # --- the Stream's runs: each author named once per run (the owner's feedback 2, B2) -------------
 
-CHIPS = {
-    MANAGER.id: f" {watch.role_icon('manager')} manager ",
-    CODER.id: f" {watch.role_icon('coder')} coder-auth ",
-    None: f" ⌨️ {team_service.PERSON} ",
-}
-"""Each author's chip as a Stream line draws it: the manager, the coder, and the person."""
+
+def chips() -> dict[str | None, str]:
+    """Each author's chip as a Stream line draws it: the manager, the coder, and the person.
+    Read as a test draws, in the set of marks drawn then: a table built at this module's import
+    read the marks then (IC1: that once read the person's setting from the config, at the
+    suite's collection)."""
+    return {
+        MANAGER.id: f" {watch.role_icon('manager')} manager ",
+        CODER.id: f" {watch.role_icon('coder')} coder-auth ",
+        None: f" ⌨️ {team_service.PERSON} ",
+    }
 
 
 def _author_in(line: str) -> str | None:
     """Which author ``line`` names: ``manager``, ``coder-auth``, ``you`` or none. A line naming
     one by its name or its icon anywhere, without its whole chip, fails here: a follower must
-    not repeat any of it."""
+    not repeat any of it. An icon names its author only where no other author draws it: the
+    Colour bar set draws one ``▎`` for every role, in each role's ink (IC1)."""
+    drawn = {"manager": watch.role_icon("manager"), "coder-auth": watch.role_icon("coder")}
+    own = {who: (icon,) for who, icon in drawn.items() if [*drawn.values()].count(icon) == 1}
     named = [
         name
         for name, marks in (
-            ("manager", ("manager", watch.role_icon("manager"))),
-            ("coder-auth", ("coder-auth", watch.role_icon("coder"))),
+            ("manager", ("manager", *own.get("manager", ()))),
+            ("coder-auth", ("coder-auth", *own.get("coder-auth", ()))),
             ("you", ("⌨️",)),
         )
         if any(mark in line for mark in marks)
@@ -351,7 +363,8 @@ def _author_in(line: str) -> str | None:
     assert len(named) <= 1, f"two authors on one line: {line!r}"
     if not named:
         return None
-    chip = {"manager": CHIPS[MANAGER.id], "coder-auth": CHIPS[CODER.id], "you": CHIPS[None]}
+    chip_of = chips()
+    chip = {"manager": chip_of[MANAGER.id], "coder-auth": chip_of[CODER.id], "you": chip_of[None]}
     assert chip[named[0]] in line, f"named outside its chip: {line!r}"
     return named[0]
 
@@ -668,9 +681,9 @@ def test_enter_on_a_task_opens_the_reader_full_height_with_its_history(
     history = seen["text"].split("\nhistory\n", 1)[1].splitlines()
     assert seen["text"].startswith("fix the login race\n#2 · blocked")
     assert [line.split("  ", 1)[1] for line in history] == [
-        "🧭 manager 📌 added",
-        "🔨 coder-auth 🤝 claimed",
-        "🔨 coder-auth 🧱 hit a wall — no API key",
+        f"{MANAGER_ICON} manager 📌 added",
+        f"{CODER_ICON} coder-auth 🤝 claimed",
+        f"{CODER_ICON} coder-auth 🧱 hit a wall — no API key",
     ], "a move without the title the heading says (BF4)"
     assert seen["main"] is False and seen["height"] >= size[1] - 10, "it takes the board's height"
     assert seen["back"] == (True, "tasks")

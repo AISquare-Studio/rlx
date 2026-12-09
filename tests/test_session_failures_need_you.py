@@ -30,6 +30,7 @@ from textual.pilot import Pilot
 from textual.widgets import Static
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import spawn as spawn_ui
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow, NeedRow, fit_label, fit_need
@@ -317,7 +318,7 @@ def test_the_listing_flags_a_failed_turn_by_the_phone_s_rule_and_fleet_json_keep
 
 # --- RA6: a hand-over that stopped its agent and could not start the replacement -------------
 
-NOT_RESTARTED_ROW = "1  💤 coder-1 didn't restart: open it to restart it"
+NOT_RESTARTED_ROW = f"1  {icons.EXITED_ICON} coder-1 didn't restart: open it to restart it"
 
 
 @TMUX_ONLY
@@ -362,7 +363,7 @@ def test_a_hand_over_whose_replacement_did_not_start_takes_one_lane_row_and_ring
     assert lane == [NOT_RESTARTED_ROW], lane
     assert "●" in chips.split(), chips  # one dot, no count (OA3)
     assert bells == ["rung"], "one bell for the one flip"
-    assert "coder-1" in seen["row"] and "💤 exited" in seen["row"], seen["row"]
+    assert "coder-1" in seen["row"] and f"{icons.EXITED_ICON} exited" in seen["row"], seen["row"]
     assert seen["later"] == seen["abandoned"], "it stands: no second bell, no second row"
     assert seen["opened"] == f"agent-{CODER}"
 
@@ -489,7 +490,7 @@ def test_waiting_and_a_stop_someone_asked_for_take_no_row_and_ring_no_bell(
     assert seen["bells"] == [], seen["bells"]
     assert not any(seen["needs"].values()), seen["needs"]
     if then in (_limited_with_a_reset, _waits_for_the_reset):
-        assert "⏳1" in seen["chips"].split(), seen["chips"]
+        assert f"{icons.LIMITED_ICON}1" in seen["chips"].split(), seen["chips"]
 
 
 def _manager(state: str, now: datetime) -> None:
@@ -566,7 +567,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
 
     seen = drive(go, size=size)
     failed = "1  ❗ coder-2's turn failed: open it to retry"
-    restart = "2  💤 coder-1 didn't restart: open it to restart it"
+    restart = f"2  {icons.EXITED_ICON} coder-1 didn't restart: open it to restart it"
     assert seen["cells"][0] == {100: 67, 60: 58}[size[0]], "the lane, as measured"
     assert seen["drawn"] == [failed, restart], seen
 
@@ -682,7 +683,9 @@ def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
             "the name is cut by just what the row needs"
         )
     whole_names = [name for name in names if name in LONG_LABELS]
-    assert len(whole_names) == {100: 2, 80: 0, 70: 0, 60: 1}[size[0]], names
+    # At 100 columns two more names are whole since IC1: each row's mark is one cell, where
+    # the crashed and not-restarted rows' emoji were two.
+    assert len(whole_names) == {100: 4, 80: 0, 70: 0, 60: 1}[size[0]], names
     assert shortened == SHORTENED[size[0]], "the short form only where the whole cannot fit"
 
 
@@ -732,13 +735,20 @@ def test_the_fit_cuts_the_name_in_its_middle_never_the_action() -> None:
     where it fits, else its name cut in its middle. It says nothing of what its key does (BF8:
     the lane's heading says that, once)."""
     lead = Text("1  ")
-    need = NeedRow("💤", "coder-plucky-ibex-mended", " didn't restart: open it to restart it")
-    sentence = "1  💤 coder-plucky-ibex-mended didn't restart: open it to restart it"
+    w = 2 - cell_len(icons.EXITED_ICON)  # IC1: the mark is one cell where the emoji was two
+    need = NeedRow(
+        f"{icons.EXITED_ICON}", "coder-plucky-ibex-mended", " didn't restart: open it to restart it"
+    )
+    sentence = (
+        f"1  {icons.EXITED_ICON} coder-plucky-ibex-mended didn't restart: open it to restart it"
+    )
     assert fit_need(lead, need, 200).plain == sentence
     assert fit_need(lead, need, cell_len(sentence)).plain == sentence
-    cut = fit_need(lead, need, 58).plain
-    assert cut == "1  💤 coder-p…mended didn't restart: open it to restart it", cut
-    assert cell_len(cut) == 58
+    cut = fit_need(lead, need, 58 - w).plain
+    assert cut == f"1  {icons.EXITED_ICON} coder-p…mended didn't restart: open it to restart it", (
+        cut
+    )
+    assert cell_len(cut) == 58 - w
     assert fit_label("coder-1", 7) == "coder-1"
     assert fit_label("coder-plucky-ibex-mended", 12) == "coder-…ended"
     assert fit_label("coder-plucky-ibex-mended", 1) == "co…ed", "never under LABEL_MIN"
@@ -747,20 +757,33 @@ def test_the_fit_cuts_the_name_in_its_middle_never_the_action() -> None:
 
 def test_under_49_cells_the_row_says_its_short_form_and_a_short_name_stays_whole() -> None:
     """#7544: the whole sentence while a name of ``LABEL_MIN`` cells leaves room for it (49
-    cells for this one), else the short form, ending at the action, its name cut to fit that.
+    cells for this one with a two-cell mark, 48 with IC1's one-cell mark: ``w``), else the
+    short form, ending at the action, its name cut to fit that.
     Only a row too narrow for even that is cut at its end (by the row). And a name of
     ``LABEL_MIN`` cells or fewer is never cut: no ellipsis that cuts nothing (NIT 1)."""
     lead = Text("1  ")
     label = "coder-plucky-ibex-mended"
     said = f"{label} didn't restart: open it to restart it"
     short = needs.short_said(said)
-    need = NeedRow("💤", label, said.removeprefix(label), short.removeprefix(label))
-    assert fit_need(lead, need, 49).plain == "1  💤 co…ed didn't restart: open it to restart it"
-    assert fit_need(lead, need, 48).plain == "1  💤 coder-plu…x-mended didn't restart: open it"
-    assert fit_need(lead, need, 38).plain == "1  💤 code…ded didn't restart: open it"
-    assert cell_len(fit_need(lead, need, 30).plain) == 35, "cut at its end by the row"
-    unshortened = NeedRow("💤", label, need.rest)
-    assert fit_need(lead, unshortened, 38).plain == fit_need(lead, unshortened, 49).plain, (
+    w = 2 - cell_len(icons.EXITED_ICON)  # IC1: the mark is one cell where the emoji was two
+    need = NeedRow(
+        f"{icons.EXITED_ICON}", label, said.removeprefix(label), short.removeprefix(label)
+    )
+    assert (
+        fit_need(lead, need, 49 - w).plain
+        == f"1  {icons.EXITED_ICON} co…ed didn't restart: open it to restart it"
+    )
+    assert (
+        fit_need(lead, need, 48 - w).plain
+        == f"1  {icons.EXITED_ICON} coder-plu…x-mended didn't restart: open it"
+    )
+    assert (
+        fit_need(lead, need, 38 - w).plain
+        == f"1  {icons.EXITED_ICON} code…ded didn't restart: open it"
+    )
+    assert cell_len(fit_need(lead, need, 30 - w).plain) == 35 - w, "cut at its end by the row"
+    unshortened = NeedRow(f"{icons.EXITED_ICON}", label, need.rest)
+    assert fit_need(lead, unshortened, 38 - w).plain == fit_need(lead, unshortened, 49 - w).plain, (
         "a row with no short form keeps its sentence"
     )
     assert [fit_label(name, cells) for name, cells in [("mgr", 1), ("cod3", 3), ("c", 0)]] == [
@@ -794,7 +817,12 @@ def test_every_kind_has_a_short_form_ending_at_its_action_that_fits_70_columns()
         "coder-1 waits for you in its pane",
     ]
     for short in shorts:
-        assert cell_len("1  💤 ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
+        assert (
+            cell_len(f"1  {icons.EXITED_ICON} ")
+            + LABEL_MIN
+            + cell_len(short.removeprefix("coder-1"))
+            <= 38
+        )
 
 
 # --- silence's critical-only choice (SM1) ---------------------------------------------------
