@@ -6526,12 +6526,10 @@ def spawn(
         # The model family the agent will run, for the pick's per-family weeks (#277): the
         # one answer the dialog's label reads too (`spawn_runs`). A family is AISquare's model
         # ladder's (``capabilities.model_ladders``), so an agent that keeps its own models
-        # runs none.
-        family = (
-            harness.model_family(models.runs.model)
-            if selected.adapter.capabilities.model_ladders
-            else None
-        )
+        # runs none. One that names no model runs the account's own default, which may be
+        # Opus: every family's week counts (``claude_accounts.UNKNOWN_FAMILY``), as for a
+        # session whose model is not on record, or it started on a spent Opus week.
+        family = claude_accounts_service.session_family(selected.adapter.id, models.runs.model)
         try:
             choice = claude_accounts_service.choose(
                 account,
@@ -12995,13 +12993,15 @@ def ladder_family(
     """The model family a new spawn of ``role`` runs on an agent of AISquare's model ladders
     (``capabilities.model_ladders``: Claude Code), by :func:`spawn_runs` on it: what a spawn's
     agent rung weighs, which picks the agent before it is known (``agent_launch.resolve``,
-    ``claude_accounts.agent_pick``, #277). ``None`` for no model (the account's own default)
-    or no such agent."""
+    ``claude_accounts.agent_pick``, #277). For no model (the account's own default, which may
+    be Opus) ``claude_accounts.UNKNOWN_FAMILY``, every family's week counting, as
+    ``claude_accounts.session_family`` says for a session whose model is not on record;
+    ``None`` for no such agent."""
     ladder = next((kind for kind in adapters() if kind.capabilities.model_ladders), None)
     if ladder is None:
         return None
     runs = spawn_runs(role, agent_args, model=model, effort=effort, config=config, agent=ladder.id)
-    return harness.model_family(runs.model)
+    return claude_accounts_service.session_family(ladder.id, runs.model)
 
 
 def named_model(agent_args: Sequence[str] = (), model: str | None = None) -> str | None:
@@ -13097,7 +13097,8 @@ def launch_default(
     return claude_accounts_service.launch_default(
         role,
         project=project,
-        family=harness.model_family(runs.model) if kind.capabilities.model_ladders else None,
+        # As the spawn weighs it: no model, every family's week (``UNKNOWN_FAMILY``).
+        family=claude_accounts_service.session_family(kind.id, runs.model),
         agent=kind.id,
         pick=pick,
     )

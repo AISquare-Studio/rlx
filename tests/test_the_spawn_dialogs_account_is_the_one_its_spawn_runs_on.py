@@ -102,7 +102,9 @@ def _home() -> dict[str, ClaudeAccount]:
     [
         ("configured", "spare"),  # [agents.models.claude-code] coder = fable
         ("last-pick", "spare"),  # the owner's last pick, opus
-        ("neither", "work"),  # no model: the account's default, no family
+        # No model: the account's default, which may be Opus, so every family's week counts
+        # (SL-2b), and each Claude slot has one spent: Codex has room.
+        ("neither", "codex-a"),
         ("every-claude-slot-spent", "codex-a"),  # fable spent on both: Codex has room
     ],
 )
@@ -121,8 +123,8 @@ def test_the_label_of_the_dialogs_default_path_is_the_account_the_spawn_runs_on(
         monkeypatch,
         {
             home["work"].slot: _reading(("opus", "fable")),
-            # Fuller than work: with no family, work wins even keeping the 20% of its week the
-            # balanced pick (#35) leaves on rank 1 for the person.
+            # Fuller than work: by the windows every model shares, work wins even keeping the
+            # 20% of its week the balanced pick (#35) leaves on rank 1 for the person.
             home["spare"].slot: _reading(spare_spent or ("sonnet", "haiku"), week=40.0),
             home["codex-a"].slot: _reading(),
             home["codex-b"].slot: _reading(),
@@ -167,7 +169,7 @@ def _every_claude_week_of_fable_spent(monkeypatch: pytest.MonkeyPatch) -> dict[s
         monkeypatch,
         {
             home["work"].slot: _reading(("opus", "fable")),
-            # Fuller than work, as above: a spawn of no family stays on work (#35's reserve).
+            # Fuller than work, as above: by the shared windows alone, work wins (#35's reserve).
             home["spare"].slot: _reading(("opus", "sonnet", "haiku", "fable"), week=40.0),
             home["codex-a"].slot: _reading(),
             home["codex-b"].slot: _reading(),
@@ -299,7 +301,7 @@ def test_the_label_follows_what_the_dialog_sends_not_only_the_agent_it_follows(
     assert shown_label == label, "the label names where it ran"
 
 
-def test_a_cleared_model_field_weighs_no_family_where_the_last_pick_would(
+def test_a_cleared_model_field_weighs_every_family_where_the_last_pick_weighs_its_own(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     codex_on_path: Path,  # noqa: F811
@@ -307,16 +309,27 @@ def test_a_cleared_model_field_weighs_no_family_where_the_last_pick_would(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """tester-43b's MA: the agent rung's family read without the spawn's own Model field.
-    With the last pick Fable and Fable spent on every Claude slot, a spawn given no model
-    weighs Fable and crosses to codex-a; one whose Model field is cleared runs the account's
-    default, no family, and stays on work, where its label says it runs."""
-    home = _every_claude_week_of_fable_spent(monkeypatch)
+    With the last pick Fable and Opus spent on every Claude slot, a spawn given no model
+    weighs Fable and stays on work, where Fable has room. One whose Model field is cleared
+    runs the account's default, which may be Opus: every family's week counts (SL-2b), no
+    Claude slot has room for it, and it crosses to codex-a, where its label says it runs.
+    Read without the field, it weighed the last pick's Fable and stayed on work."""
+    home = _home()
+    _scripted(
+        monkeypatch,
+        {
+            home["work"].slot: _reading(("opus",)),
+            home["spare"].slot: _reading(("opus",), week=40.0),
+            home["codex-a"].slot: _reading(),
+            home["codex-b"].slot: _reading(),
+        },
+    )
     model_memory.remember(model="fable", effort="high")
 
-    crossed = fleet_service.launch_default(project, "coder").choice.account
+    kept = fleet_service.launch_default(project, "coder").choice.account
     cleared = fleet_service.launch_default(project, "coder", model="").choice.account
     receipt = fleet_service.spawn(project, "coder", model="")
 
-    assert crossed is not None and crossed.slot == home["codex-a"].slot
-    assert cleared is not None and cleared.slot == home["work"].slot
-    assert (receipt.agent.agent, receipt.agent.account_slot) == ("claude-code", home["work"].slot)
+    assert kept is not None and kept.slot == home["work"].slot
+    assert cleared is not None and cleared.slot == home["codex-a"].slot
+    assert (receipt.agent.agent, receipt.agent.account_slot) == ("codex", home["codex-a"].slot)
