@@ -71,7 +71,9 @@ def test_the_pick_across_never_takes_an_account_over_the_line_for_want_of_a_bett
     pick = handoff.pick_across("codex", full.slot)
 
     assert pick.account is None and pick.agent is None
-    least_bad = accounts_service.choose_any(exclude=(full.slot,), live=True, least_bad=True)
+    least_bad = accounts_service.choose_any(
+        exclude=(("codex", full.slot),), live=True, least_bad=True
+    )
     assert least_bad.account is not None and least_bad.account.slot == claude.slot
 
 
@@ -113,7 +115,7 @@ def test_the_pick_across_reads_usage_now_not_through_the_minute_cache(
     claude = _slot("c@example.com", "tok-c", expires_in=timedelta(days=3650))
     monkeypatch.setattr(accounts_service, "_now", lambda: NOW)  # every window still open
     usage = _Usage({"tok-c": _payload(20)})
-    monkeypatch.setattr(accounts_service, "_http_get", usage)
+    monkeypatch.setattr(accounts_service, "http_get", usage)
     assert accounts_service.cached_usage([claude])[claude.slot].session_used_percent == 20.0
     primed = len(usage.calls)
     accounts_service.cached_usage([claude], max_age=accounts_service.PICK_MAX_AGE_SECONDS)

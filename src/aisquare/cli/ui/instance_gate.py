@@ -35,6 +35,7 @@ from aisquare.core import program as prog
 from aisquare.core.console import stderr_console
 from aisquare.core.instance_scan import UnregisteredUi
 from aisquare.core.instances import Instance, Unreadable
+from aisquare.core.version import release_name
 
 QUIT_WAIT_SECONDS = 15.0
 """How long a yes waits for the other asq to quit: its own quit waits up to a few seconds
@@ -82,7 +83,7 @@ def _confirm(question: str) -> bool:
 
 
 def _release(instance: Instance) -> str:
-    return f"rlx {instance.version} (store schema {instance.schema})"
+    return f"{release_name(instance.version)} (store schema {instance.schema})"
 
 
 def _by_hand(instance: Instance) -> str:
@@ -127,8 +128,8 @@ def _quit_others(
         for other in unaskable:
             on = "" if other.host == me.host else f" on {other.host}"
             _say(
-                f"rlx {other.version} (pid {other.pid}) predates being asked to quit, so it "
-                f"cannot be asked from here. Quit it in its own terminal (q), or end it with "
+                f"{release_name(other.version)} (pid {other.pid}) predates being asked to quit, "
+                f"so it cannot be asked from here. Quit it in its own terminal (q), or end it with "
                 f"`kill {other.pid}`{on}: {SIGTERM_LOSES}."
             )
         for record in unreadable:
@@ -158,8 +159,8 @@ def _quit_others(
         )
     for other in differing:
         _say(
-            f"asking rlx {other.version} (pid {other.pid}) to quit: it saves what it can, and "
-            f"says what it could not in its own terminal…"
+            f"asking {release_name(other.version)} (pid {other.pid}) to quit: it saves what it "
+            f"can, and says what it could not in its own terminal…"
         )
         try:
             instances.request_quit(other, by=me)
@@ -169,12 +170,12 @@ def _quit_others(
     for other in differing:
         if not instances.wait_gone(other, wait_s, held=other.id in held):
             raise _refuse(
-                f"rlx {other.version} (pid {other.pid}) has not quit within {wait_s:g} s: it "
-                f"may be finishing work it does not cut off (a restart of the fleet), which it "
-                f"says on its screen. Quit it there — {_by_hand(other)} — then start "
-                f"{prog.word()} again."
+                f"{release_name(other.version)} (pid {other.pid}) has not quit within "
+                f"{wait_s:g} s: it may be finishing work it does not cut off (a restart of the "
+                f"fleet), which it says on its screen. Quit it there — {_by_hand(other)} — then "
+                f"start {prog.word()} again."
             )
-        _say(f"✓ rlx {other.version} (pid {other.pid}) quit")
+        _say(f"✓ {release_name(other.version)} (pid {other.pid}) quit")
 
 
 def _accounted(found: instances.Roll, me: Instance) -> set[int]:

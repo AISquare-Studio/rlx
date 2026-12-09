@@ -1908,6 +1908,9 @@ class ContextStore(Protocol):
         self, project_id: str, statuses: Collection[TaskStatus]
     ) -> list[TeamTask]: ...
     def team_task_statuses(self, project_id: str, task_ids: Collection[str]) -> dict[str, str]: ...
+    def team_task_heads(
+        self, project_id: str, task_ids: Collection[str]
+    ) -> dict[str, tuple[int | None, str]]: ...
     def team_task_counts(
         self, project_id: str, statuses: Collection[TaskStatus]
     ) -> dict[str, int]: ...
@@ -2064,6 +2067,9 @@ class ContextStore(Protocol):
         self, project_id: str, session_id: str, kind: str, *, since: datetime
     ) -> TeamEvent | None: ...
     def latest_seq(self, project_id: str) -> int: ...
+    def newest_event_seq(self) -> int: ...
+    def tasks_done_after(self, seq: int) -> int: ...
+    def first_event_at(self) -> datetime | None: ...
     def terminal_events(self, project_id: str) -> dict[str, TeamEvent]: ...
     def set_codename(self, project_id: str, codename: str) -> ProjectInfo: ...
     def swap_codename(self, project_id: str, codename: str) -> tuple[str | None, ProjectInfo]: ...
@@ -2096,6 +2102,7 @@ class ContextStore(Protocol):
     def fleet_board(self, project_id: str) -> str | None: ...
     def fleet_manager_board(self, project_id: str) -> str | None: ...
     def fleet_agent_for_session(self, session_id: str) -> FleetAgent | None: ...
+    def fleet_agent_of_session(self, session_id: str) -> FleetAgent | None: ...
     def fleet_labels_for_sessions(self, session_ids: Collection[str]) -> dict[str, str]: ...
     def fleet_session_ids(self) -> set[str]: ...
     def land_fleet_session(self, agent_id: str) -> bool: ...
@@ -4284,6 +4291,24 @@ class SqliteStore:
             statuses.update({row["id"]: row["status"] for row in rows})
         return statuses
 
+    def team_task_heads(
+        self, project_id: str, task_ids: Collection[str]
+    ) -> dict[str, tuple[int | None, str]]:
+        """Each of ``task_ids``' number and title, by id, of those on the board: what a Stream
+        line about a task says in its title's place on a run's later lines (``#12``, BF4),
+        read without the rest of it, as :meth:`team_task_statuses` reads a status (#44)."""
+        named = sorted(set(task_ids))
+        heads: dict[str, tuple[int | None, str]] = {}
+        for start in range(0, len(named), 500):  # well under SQLite's bound on parameters
+            chunk = named[start : start + 500]
+            rows = self._conn.execute(
+                "SELECT id, number, title FROM team_task WHERE project_id = ? "
+                f"AND id IN ({', '.join('?' * len(chunk))})",
+                (project_id, *chunk),
+            ).fetchall()
+            heads.update({row["id"]: (row["number"], row["title"]) for row in rows})
+        return heads
+
     def team_task_counts(self, project_id: str, statuses: Collection[TaskStatus]) -> dict[str, int]:
         """How many of the board's tasks are in each of ``statuses`` (none: left out), counted
         on the ``(project_id, status)`` index: the done archive's size, unread (#44)."""
@@ -5616,6 +5641,28 @@ class SqliteStore:
         ).fetchone()
         return int(row[0])
 
+    def newest_event_seq(self) -> int:
+        """The newest board event's number on any board (``0`` for none): where the star
+        engine's look for tasks done starts (``services.star``). The key's own maximum."""
+        row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM team_event").fetchone()
+        return int(row[0])
+
+    def tasks_done_after(self, seq: int) -> int:
+        """How many tasks reached done (``task_done``) on any board after event ``seq``: a
+        range of the key from ``seq`` on, so a frame that asks reads only what came since."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM team_event WHERE seq > ? AND kind = 'task_done'", (seq,)
+        ).fetchone()
+        return int(row[0])
+
+    def first_event_at(self) -> datetime | None:
+        """When the oldest board event left was written, on any board; ``None`` for none: how
+        long this home has been used, for the star engine's first look (``services.star``)."""
+        row = self._conn.execute(
+            "SELECT created_at FROM team_event ORDER BY seq LIMIT 1"
+        ).fetchone()
+        return None if row is None else datetime.fromisoformat(row["created_at"])
+
     # --- fleet -----------------------------------------------------------------
 
     def set_codename(self, project_id: str, codename: str) -> ProjectInfo:
@@ -6701,6 +6748,26 @@ class SqliteStore:
             "(session_id IS NULL AND (SELECT value FROM team_meta "
             "WHERE key = 'fleet-session:' || fleet_agent.id) = ?)) "
             "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (session_id, session_id),
+        ).fetchone()
+        return self._bound_fleet_agent(row) if row is not None else None
+
+    def fleet_agent_of_session(self, session_id: str) -> FleetAgent | None:
+        """The fleet row recorded against ``session_id``, LIVE OR ENDED, in whichever project
+        it is: a live one, as :meth:`fleet_agent_for_session` picks it, else the newest.
+
+        What a session's own ``SessionEnd`` asks when it lands after its row has ended
+        (``services.team.hook_session_end``, HM3). A pause or a hand-over ends the row before
+        the process it stopped has always run its hook: one killed or slow to exit fires it
+        seconds later, outside the hand-over's mark. Then only the ended row says the fleet
+        stopped it. Not on the live rows' index, so asked on that path alone.
+        """
+        row = self._conn.execute(
+            f"SELECT {self._fleet_agent_read} FROM fleet_agent "
+            "WHERE session_id = ? OR "
+            "(session_id IS NULL AND (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id) = ?) "
+            "ORDER BY ended_at IS NULL DESC, created_at DESC, id DESC LIMIT 1",
             (session_id, session_id),
         ).fetchone()
         return self._bound_fleet_agent(row) if row is not None else None

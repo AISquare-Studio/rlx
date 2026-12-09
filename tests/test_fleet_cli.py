@@ -548,7 +548,7 @@ def test_ls_prints_the_session_header_and_one_row_per_agent(
     assert "api · amber-otter · asq-amber-otter" in out
     assert "manager manager ◦ waiting %1" in out
     assert "coder-auth coder ▶ working (worktree) %7" in out
-    assert "tester-py311 tester 🔔 NEEDS YOU permission %9" in out
+    assert "tester-py311 tester ● NEEDS YOU permission %9" in out
     assert "coder-old coder 💤 exited(1) %3" in out
 
 
@@ -2445,11 +2445,18 @@ def test_ls_shows_the_persona_on_its_row_and_json_carries_it(
 # --- capacity and the test-run gate (#283) ---------------------------------------------
 
 
+#: A calm CPU for the gate's memory tests: 1.4 on 14 CPUs, under any threshold (PL9).
+CALM_CPU = (1.4, 14)
+
+
 def _headroom(monkeypatch: pytest.MonkeyPatch, *answers: int | None) -> list[float]:
     """Each probe answers the next of ``answers`` (the last repeats); time passes only
-    when the gate sleeps, so a 15-minute wait is instant."""
-    from aisquare.core import memory
+    when the gate sleeps, so a 15-minute wait is instant. The CPU reads calm: the gate
+    reads it too since PL9, and these are its memory tests, never the machine's real load."""
+    from aisquare.core import load, memory
 
+    load5, cpus = CALM_CPU
+    monkeypatch.setattr(load, "cpu_load", lambda: load.CpuLoad(load5, cpus, None))
     queue = list(answers)
     slept: list[float] = []
     clock = [0.0]
@@ -2534,6 +2541,12 @@ def test_gate_json_at_the_deadline_is_one_object(
         "needed_mb": 2048,
         "waited_seconds": 1.0,
         "pressure": "normal",
+        "cpu": {
+            "name": "cpu load",
+            "value": "0.10 per CPU (load5 1.4 / 14)",
+            "threshold": ">= 1 per CPU",
+            "verdict": "ok",
+        },
     }
 
 

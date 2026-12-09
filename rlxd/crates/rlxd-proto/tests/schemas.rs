@@ -13,14 +13,14 @@ use rlxd_proto::{
     ErrorBody, Event, GatePairData, GateRoute, GateTrust, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST,
     HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply,
     InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths,
-    PreferredAccount, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef,
-    PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RouteBy, RoutePreference, RunAccount, RunScope,
-    SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
-    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeData,
-    SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys, event_types,
-    hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of, routing,
-    schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_known,
+    PreferredAccount, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyMainScreen,
+    PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams,
+    PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy, RoutePreference,
+    RunAccount, RunScope, SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams,
+    SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams, StatusData,
+    SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys,
+    event_types, hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of,
+    routing, schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_known,
     setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
@@ -2957,6 +2957,56 @@ fn pty_documents_validate_and_print_back_as_themselves() {
             subscribe
         );
     }
+    // #92: keep_trailing_spaces, on both, is printed only when true: false is absent's.
+    for (given, printed) in [
+        (true, json!({"pty_id": PTY, "keep_trailing_spaces": true})),
+        (false, json!({ "pty_id": PTY })),
+    ] {
+        let screen = json!({"pty_id": PTY, "keep_trailing_spaces": given});
+        assert_eq!(
+            agrees::<PtyScreenParams>("pty-screen.json", &screen),
+            printed
+        );
+        let mut subscribe = screen.clone();
+        subscribe["read_only"] = json!(true);
+        let mut printed = printed.clone();
+        printed["read_only"] = json!(true);
+        assert_eq!(
+            agrees::<PtySubscribeParams>("pty-subscribe.json", &subscribe),
+            printed
+        );
+    }
+    let both = json!({"pty_id": PTY, "scrollback": 10, "keep_trailing_spaces": true});
+    assert_eq!(agrees::<PtyScreenParams>("pty-screen.json", &both), both);
+    // #95: include_modes, the same way: printed only when true.
+    for (given, printed) in [
+        (true, json!({"pty_id": PTY, "include_modes": true})),
+        (false, json!({ "pty_id": PTY })),
+    ] {
+        let screen = json!({"pty_id": PTY, "include_modes": given});
+        assert_eq!(
+            agrees::<PtyScreenParams>("pty-screen.json", &screen),
+            printed
+        );
+        let mut subscribe = screen.clone();
+        subscribe["read_only"] = json!(true);
+        let mut printed = printed.clone();
+        printed["read_only"] = json!(true);
+        assert_eq!(
+            agrees::<PtySubscribeParams>("pty-subscribe.json", &subscribe),
+            printed
+        );
+    }
+    let all = json!({"pty_id": PTY, "scrollback": 10, "keep_trailing_spaces": true,
+                     "include_modes": true});
+    assert_eq!(agrees::<PtyScreenParams>("pty-screen.json", &all), all);
+    let parsed: PtyScreenParams = serde_json::from_value(json!({ "pty_id": PTY })).unwrap();
+    assert!(!parsed.include_modes, "absent is false");
+    let parsed: PtyScreenParams = serde_json::from_value(json!({ "pty_id": PTY })).unwrap();
+    assert!(!parsed.keep_trailing_spaces, "absent is false");
+    let parsed: PtySubscribeParams =
+        serde_json::from_value(json!({"pty_id": PTY, "read_only": true})).unwrap();
+    assert!(!parsed.keep_trailing_spaces, "absent is false");
 
     let live = json!({"pty_id": PTY, "text": "\u{1b}[31mred\u{1b}[39m plain\n\n",
         "cursor": {"x": 80, "y": 0, "visible": false}, "cols": 80, "rows": 2,
@@ -2966,6 +3016,25 @@ fn pty_documents_validate_and_print_back_as_themselves() {
         "cols": 80, "rows": 24, "alternate": false, "history": 0, "exited": true,
         "status": 137, "signal": 9, "seq": 41});
     assert_eq!(agrees::<PtyScreen>("pty-screen-reply.json", &ended), ended);
+    // #95: with include_modes, the modes, and the main screen: under the alternate
+    // screen, with its saved cursor or none, and null on the main screen.
+    let modes = json!({"scroll_region": [3, 17], "wrap": true, "insert": false,
+        "origin": true, "cursor_keys_app": true, "keypad_app": false,
+        "mouse": {"standard": false, "button": true, "any": false, "sgr": true, "utf8": false},
+        "bracketed_paste": true, "focus_events": true, "extended_keys": 2});
+    for (alternate, main_screen) in [
+        (
+            true,
+            json!({"text": "$ vim\n\n", "cursor": {"x": 5, "y": 0}}),
+        ),
+        (true, json!({"text": "main\n", "cursor": null})),
+        (false, json!(null)),
+    ] {
+        let reply = json!({"pty_id": PTY, "text": "\n", "cursor": {"x": 0, "y": 0,
+            "visible": true}, "cols": 80, "rows": 24, "alternate": alternate, "history": 0,
+            "exited": false, "seq": 7, "modes": modes, "main_screen": main_screen});
+        assert_eq!(agrees::<PtyScreen>("pty-screen-reply.json", &reply), reply);
+    }
     // A PTY whose screen model failed: named while rlxd ends it, and after.
     for (exited, status) in [(false, None), (true, Some(129))] {
         let mut failed = json!({"pty_id": PTY, "text": "\n", "cursor": {"x": 0, "y": 0,
@@ -3072,6 +3141,30 @@ fn pty_documents_refuse_their_wrong_shapes() {
         json!({"pty_id": PTY, "scrollback": 50_001}),
     );
     both_refuse::<PtySubscribeParams>("pty-subscribe.json", json!({ "pty_id": PTY }));
+    for wrong in [
+        json!("yes"),
+        json!(1),
+        json!(null),
+        json!([true]),
+        json!("true"),
+    ] {
+        both_refuse::<PtyScreenParams>(
+            "pty-screen.json",
+            json!({"pty_id": PTY, "include_modes": wrong}),
+        );
+        both_refuse::<PtySubscribeParams>(
+            "pty-subscribe.json",
+            json!({"pty_id": PTY, "read_only": true, "include_modes": wrong}),
+        );
+        both_refuse::<PtyScreenParams>(
+            "pty-screen.json",
+            json!({"pty_id": PTY, "keep_trailing_spaces": wrong}),
+        );
+        both_refuse::<PtySubscribeParams>(
+            "pty-subscribe.json",
+            json!({"pty_id": PTY, "read_only": true, "keep_trailing_spaces": wrong}),
+        );
+    }
 
     let screen = |extra: Value| {
         let mut screen = json!({"pty_id": PTY, "text": "", "cursor": {"x": 0, "y": 0,
@@ -3082,6 +3175,41 @@ fn pty_documents_refuse_their_wrong_shapes() {
         }
         screen
     };
+    // #95: the modes and the main screen together, the main screen exactly under the
+    // alternate screen, and modes on the screen and in range.
+    let modes = json!({"scroll_region": [0, 23], "wrap": true, "insert": false,
+        "origin": false, "cursor_keys_app": false, "keypad_app": false,
+        "mouse": {"standard": false, "button": false, "any": false, "sgr": false,
+                  "utf8": false},
+        "bracketed_paste": false, "focus_events": false, "extended_keys": 0});
+    let with_modes = |change: &dyn Fn(&mut Value)| {
+        let mut modes = modes.clone();
+        change(&mut modes);
+        screen(json!({ "modes": modes, "main_screen": null }))
+    };
+    for wrong in [
+        screen(json!({ "modes": modes })),
+        screen(json!({"main_screen": null})),
+        screen(json!({"modes": modes, "main_screen": {"text": "", "cursor": null}})),
+        screen(json!({"alternate": true, "modes": modes, "main_screen": null})),
+        screen(json!({"alternate": true, "modes": modes, "main_screen": {"text": ""}})),
+        screen(json!({"alternate": true, "modes": modes,
+                      "main_screen": {"cursor": null}})),
+        with_modes(&|m| m["extended_keys"] = json!(3)),
+        with_modes(&|m| m["scroll_region"] = json!([0, 1, 2])),
+        with_modes(&|m| m["scroll_region"] = json!([0, 1000])),
+        with_modes(&|m| m["wrap"] = json!("yes")),
+        with_modes(&|m| m["mouse"]["sgr"] = json!(null)),
+    ] {
+        both_refuse::<PtyScreen>("pty-screen-reply.json", wrong);
+    }
+    // Against the screen's own rows, which a JSON Schema can't compare: the type refuses.
+    for region in [json!([5, 2]), json!([0, 24])] {
+        let wrong = with_modes(&|m| m["scroll_region"] = region.clone());
+        assert_valid("pty-screen-reply.json", &wrong);
+        let error = serde_json::from_value::<PtyScreen>(wrong).unwrap_err();
+        assert!(error.to_string().contains("modes.scroll_region"), "{error}");
+    }
     for wrong in [
         screen(json!({"exited": true})),
         screen(json!({"status": 0})),
@@ -3294,6 +3422,76 @@ fn pty_builders_print_what_their_schemas_accept_and_refuse_the_rest() {
             .is_err()
     );
     assert!(PtySubscribeParams::new(PTY, true).is_ok());
+    // #92: the builders print the flag only when it is set.
+    let screen = PtyScreenParams::new(PTY).unwrap();
+    assert_eq!(
+        serde_json::to_value(screen.clone().with_keep_trailing_spaces(true)).unwrap(),
+        json!({"pty_id": PTY, "keep_trailing_spaces": true})
+    );
+    assert_eq!(
+        serde_json::to_value(screen.with_keep_trailing_spaces(false)).unwrap(),
+        json!({ "pty_id": PTY })
+    );
+    // #95: with_include_modes, the same way.
+    assert_eq!(
+        serde_json::to_value(PtyScreenParams::new(PTY).unwrap().with_include_modes(true)).unwrap(),
+        json!({"pty_id": PTY, "include_modes": true})
+    );
+    assert_eq!(
+        serde_json::to_value(
+            PtySubscribeParams::new(PTY, true)
+                .unwrap()
+                .with_include_modes(true)
+        )
+        .unwrap(),
+        json!({"pty_id": PTY, "read_only": true, "include_modes": true})
+    );
+    let shown = PtyScreen::new(PTY, "x\n", PtyCursor::new(1, 0, true), 80, 24, 3).unwrap();
+    let mut modes = PtyModes::new([2, 9]);
+    modes.mouse.any = true;
+    modes.extended_keys = 1;
+    let main = PtyMainScreen::new("main\n", Some((4, 0)));
+    assert!(
+        shown.clone().with_modes(modes, Some(main.clone())).is_err(),
+        "not alternate"
+    );
+    let alternate = shown.clone().with_state(true, 0).unwrap();
+    let data = alternate
+        .with_modes(modes, Some(main))
+        .unwrap()
+        .to_data()
+        .unwrap();
+    assert_valid("pty-screen-reply.json", &Value::Object(data.clone()));
+    assert_eq!(data["modes"]["mouse"]["any"], true);
+    assert_eq!(data["modes"]["scroll_region"], json!([2, 9]));
+    assert_eq!(data["main_screen"]["cursor"], json!({"x": 4, "y": 0}));
+    let data = shown
+        .clone()
+        .with_modes(modes, None)
+        .unwrap()
+        .to_data()
+        .unwrap();
+    assert_eq!(data["main_screen"], Value::Null);
+    let plain = shown.to_data().unwrap();
+    assert!(!plain.contains_key("modes") && !plain.contains_key("main_screen"));
+    let mut wide = PtyModes::new([0, 24]);
+    wide.wrap = true;
+    assert!(
+        PtyScreen::new(PTY, "", PtyCursor::new(0, 0, true), 80, 24, 1)
+            .unwrap()
+            .with_modes(wide, None)
+            .is_err(),
+        "a region past the screen"
+    );
+    let subscribe = PtySubscribeParams::new(PTY, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(subscribe.clone().with_keep_trailing_spaces(true)).unwrap(),
+        json!({"pty_id": PTY, "read_only": true, "keep_trailing_spaces": true})
+    );
+    assert_eq!(
+        serde_json::to_value(subscribe.with_keep_trailing_spaces(false)).unwrap(),
+        json!({"pty_id": PTY, "read_only": true})
+    );
     assert!(PtyKillParams::new("").is_err());
     assert!(PtyRef::new(PTY).is_ok());
 }

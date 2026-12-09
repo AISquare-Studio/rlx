@@ -389,6 +389,48 @@ fn set_env(home: &TestHome, change: &str) {
     assert_eq!(set.code(), Some(0), "{set:?}");
 }
 
+/// #84: a user's telemetry opt-out reaches the brain, and so every rlx rlxd runs:
+/// `DO_NOT_TRACK` and `AISQUARE_NO_TELEMETRY` as rlxd has them. A CI run, a non-empty `CI`
+/// in rlxd's environment, gives `AISQUARE_NO_TELEMETRY=1` unless rlxd has its own; `CI`
+/// itself never reaches the brain.
+#[test]
+fn a_users_telemetry_opt_out_reaches_the_brain() {
+    // What the brain of an rlxd started with `vars` has: nothing of the test's own
+    // opt-outs or `CI` (a CI runner's `CI=true`), only `vars`.
+    let brain_has = |vars: &[(&str, &str)]| -> Value {
+        let home = TestHome::new().with_rlx(fake_brain("print-env"));
+        let mut serve = home.command(&["serve", "--detach"]);
+        serve.stdin(std::process::Stdio::null());
+        for name in ["CI", "DO_NOT_TRACK", "AISQUARE_NO_TELEMETRY"] {
+            serve.env_remove(name);
+        }
+        for (name, value) in vars {
+            serve.env(name, value);
+        }
+        let started = common::run(serve, None);
+        assert_eq!(started.code(), Some(0), "{started:?}");
+        ping(&home)
+    };
+    let none = brain_has(&[]);
+    for name in ["DO_NOT_TRACK", "AISQUARE_NO_TELEMETRY", "CI"] {
+        assert_eq!(none[name], "", "{name}: {none}");
+    }
+    let dnt = brain_has(&[("DO_NOT_TRACK", "1")]);
+    assert_eq!(dnt["DO_NOT_TRACK"], "1", "{dnt}");
+    let off = brain_has(&[("AISQUARE_NO_TELEMETRY", "1")]);
+    assert_eq!(off["AISQUARE_NO_TELEMETRY"], "1", "{off}");
+    let ci = brain_has(&[("CI", "true")]);
+    assert_eq!(ci["AISQUARE_NO_TELEMETRY"], "1", "{ci}");
+    assert_eq!(ci["CI"], "", "CI stays rlxd's own: {ci}");
+    let own = brain_has(&[("CI", "true"), ("AISQUARE_NO_TELEMETRY", "0")]);
+    assert_eq!(own["AISQUARE_NO_TELEMETRY"], "0", "rlxd's own says: {own}");
+    let empty = brain_has(&[("CI", "")]);
+    assert_eq!(
+        empty["AISQUARE_NO_TELEMETRY"], "",
+        "an empty CI is none: {empty}"
+    );
+}
+
 /// 4.3: the brain runs with the app's environment, as a run's Claude Code does. An
 /// `env.set` that changes it starts the brain again with the new values once it is idle:
 /// a request it runs ends first, answered by the brain it started on. One that changes

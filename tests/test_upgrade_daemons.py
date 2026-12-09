@@ -449,6 +449,28 @@ def test_a_failed_install_starts_the_old_daemons_again_at_once(fake: Daemons) ->
     assert around.restarted == ["rlxd"]
 
 
+def test_a_failed_tray_add_whose_home_moves_starts_the_daemons_only_after_the_move(
+    fake: Daemons,
+) -> None:
+    """The 0.10.3 sync: a tray-only run whose add failed still moves its home
+    (``lifecycle._moves_the_home_anyway``). Its install step fails and nothing is swapped, but
+    what was stopped waits for :meth:`Around.finish` (or ``guard_daemons``), after the move,
+    rather than start on the home the move leaves."""
+    old = fake.start()
+    around, out = _around(fake, Options(restart_daemons=True))
+
+    around.before_install()
+    around.installed("1.0.0", "uv exited 1", start=False)
+
+    assert fake.live("rlxd") == [], "nothing started before the move"
+    assert ("install", "failed") in _steps(_events(out))
+    around.finish(None)  # after the move
+    again = fake.wait_live("rlxd", not_pid=old.pid)
+    assert fake.rlxd.daemon_status() == {"pid": again.pid, "version": "1.0.0"}
+    assert fake.swaps == [], "no swap after a failed add"
+    assert around.restarted == ["rlxd"]
+
+
 def test_a_stop_that_fails_installs_nothing_and_starts_again_what_it_stopped(
     fake: Daemons,
 ) -> None:
@@ -1607,9 +1629,13 @@ def test_a_pty_opened_while_another_daemon_stops_refuses_before_rlxd_stops(
     (fake.dir / "stuck-watch").write_text("", encoding="utf-8")
 
     def later() -> None:
-        time.sleep(1.0)
+        # The PTY opens once the watch has taken its stop: the upgrade is past its check
+        # and stopping the other daemons. After a fixed sleep instead, a slow check could
+        # see it first and refuse there (#85).
+        asked, deadline = fake.dir / "asked-watch", time.monotonic() + 60
+        while not asked.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         fake.state(ptys=[{"pty_id": "p-late", "exited": False}])
-        time.sleep(0.5)
         (fake.dir / "stuck-watch").unlink()
 
     threading.Thread(target=later, daemon=True).start()

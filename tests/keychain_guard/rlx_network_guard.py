@@ -8,7 +8,8 @@ the tests off every real service, credentials or not.
 
 It refuses, by raising :class:`NetworkRefused` (a ``PermissionError``) before a packet goes out,
 anything but this machine, which is a literal loopback address (``127.0.0.0/8``, ``::1``, or one
-mapped into IPv6), the plain name ``localhost``, or a Unix socket:
+mapped into IPv6), the plain name ``localhost``, or a Unix socket; and on this machine, the
+explainability proxy's port (:data:`PROXY_PORT`), where a developer's real proxy listens (CI9):
 
 - a socket connecting or sending a datagram given a NAME (``socket.socket``'s ``connect``,
   ``connect_ex``, ``sendto`` and ``sendmsg``, wrapped): refused before the C call, which would
@@ -60,13 +61,28 @@ from typing import Any
 LOG_VAR = "RLX_TESTS_NETWORK_LOG"
 """The file each refusal is a line of (conftest's, or a guard test's own)."""
 OPEN_VAR = "RLX_TESTS_NETWORK_OPEN"
-"""``1`` while a test that may reach the network runs (conftest's ``NETWORK_FILES``)."""
+"""``1`` while a test that may reach the network runs (conftest's ``NETWORK_FILES``): every host
+but the proxy's port on this machine (:data:`PROXY_PORT`)."""
 BOOT_VAR = "RLX_TESTS_NETWORK_GUARD"
 """``1`` while a test run is in force: the ``.pth``'s switch, never a path."""
 PTH_NAME = "rlx_tests_network_guard.pth"
 """The ``.pth`` conftest writes into a run-owned venv's ``site-packages`` for ``-E`` children."""
 INSTALLED_MARK = "_rlx_tests_network_guard"
 """Set on ``sys`` once the guard is in: never twice, however many copies of this module load."""
+PROXY_PORT = 9090
+"""The explainability proxy's port as rlx ships it (``explainability.proxy_url``'s default,
+``http://127.0.0.1:9090``; ``tests/test_no_test_reaches_the_network.py`` pins the two together).
+On a machine that runs the real proxy (an owner's Mac) a loopback connect there reads a REAL
+service, so a test that made one passed or failed by what ran there (CI9). It is refused as a
+host off this machine is, on every loopback address and by ``localhost``, and also while the
+network is open (:data:`OPEN_VAR`): a test that may reach the network, and its children, have
+no business with a developer's proxy either (CI9b n1). Only the ``proxy_port`` mark lifts it
+(:data:`PROXY_PORT_OPEN_VAR`). Any other loopback port is a test's own: a stand-in served on an
+ephemeral port is let through."""
+PROXY_PORT_OPEN_VAR = "RLX_TESTS_NETWORK_PROXY_OPEN"
+"""``1`` while a test marked ``proxy_port`` runs, one that serves its own stand-in on
+:data:`PROXY_PORT` (conftest's ``no_real_proxy``): the port rule is lifted for it and its
+children."""
 
 EVENTS = frozenset(
     {
@@ -102,9 +118,17 @@ KNOWN_LIMITS = (
 
 ADVICE = (
     "a test reaches no real service: stub the call at its seam (the usage fetch is "
-    "claude_accounts._http_get, as tests/test_usage_aware_accounts.py's _Usage does), or serve "
+    "claude_accounts.http_get, as tests/test_usage_aware_accounts.py's _Usage does), or serve "
     "it on 127.0.0.1; a test file that exists to talk to a real agent's API is listed in "
     "tests/conftest.py's NETWORK_FILES"
+)
+PROXY_ADVICE = (
+    f"port {PROXY_PORT} on this machine is the explainability proxy's, a real one on a "
+    "developer's machine: the proxy's health read is stubbed for every test at "
+    "services.explainability.urlopen (tests/conftest.py's no_real_proxy), so stub this call at "
+    "its seam too, or point proxy_url at a stand-in on an ephemeral port "
+    "(tests/proxy_stub.py's healthy_proxy); a test that serves its own stand-in on that port "
+    "is marked @pytest.mark.proxy_port"
 )
 
 
@@ -154,6 +178,13 @@ def is_open(environ: Any = None) -> bool:
     return (os.environ if environ is None else environ).get(OPEN_VAR) == "1"
 
 
+def proxy_port_closed(port: object, environ: Any = None) -> bool:
+    """Whether ``port``, on this machine, is the proxy's (:data:`PROXY_PORT`) and not lifted
+    for what runs now (:data:`PROXY_PORT_OPEN_VAR`)."""
+    lifted = (os.environ if environ is None else environ).get(PROXY_PORT_OPEN_VAR) == "1"
+    return port == PROXY_PORT and not lifted
+
+
 def local(host: object) -> bool:
     """Whether ``host`` is this machine: a literal loopback address (an IPv4-mapped one too)
     or the plain name ``localhost``. ``None`` or ``""`` are this machine's own addresses."""
@@ -184,7 +215,9 @@ def refusal(event: str, args: Sequence[Any]) -> tuple[str, object] | None:
         if not isinstance(address, tuple) or not address:
             return None  # a Unix socket's path, or a connected socket's send
         host, port = address[0], address[1] if len(address) > 1 else None
-        return None if local(host) else (_name(host), port)
+        if local(host) and not proxy_port_closed(port):
+            return None
+        return _name(host), port
     if event == "socket.getnameinfo":
         address = args[0] if args else None
         host = address[0] if isinstance(address, tuple) and address else None
@@ -194,6 +227,20 @@ def refusal(event: str, args: Sequence[Any]) -> tuple[str, object] | None:
     if event != "socket.gethostbyaddr" and _address(_name(host)) is not None:
         return None  # an IP literal resolves without a query; its connect is judged
     return None if local(host) else (_name(host), port)
+
+
+def proxy_port_reached(event: str, args: Sequence[Any]) -> tuple[str, object] | None:
+    """``(host, port)`` when ``event`` with ``args`` reaches the proxy's port on this machine
+    and its rule is not lifted (:func:`proxy_port_closed`), else ``None``: judged ahead of the
+    open network (:data:`OPEN_VAR`), which a test that may reach the network lifts and its
+    children inherit, so the port is closed for them too (CI9b n1, #7965). Starts nothing."""
+    if event not in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        return None
+    address = args[1] if len(args) > 1 else None
+    if not isinstance(address, tuple) or len(address) < 2:
+        return None
+    host, port = address[0], address[1]
+    return (_name(host), port) if local(host) and proxy_port_closed(port) else None
 
 
 def named(address: object) -> tuple[str, object] | None:
@@ -230,9 +277,11 @@ def _wrapped(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _hook(event: str, args: tuple[Any, ...]) -> None:
-    if not event.startswith("socket.") or is_open():
+    if not event.startswith("socket."):
         return
-    reached = refusal(event, args)
+    reached = proxy_port_reached(event, args)
+    if reached is None and not is_open():
+        reached = refusal(event, args)
     if reached is not None:
         _refuse(event, *reached, where="audit")
 
@@ -251,7 +300,8 @@ def _refuse(event: str, host: str, port: object, *, where: str) -> None:
         with open(log, "a", encoding="utf-8") as out:
             out.write(json.dumps(entry) + "\n")
     at = host if port is None else f"{host}:{port}"
-    raise NetworkRefused(f"rlx test guard: refused {event} to {at} in {entry['test']}: {ADVICE}")
+    advice = PROXY_ADVICE if local(host) else ADVICE
+    raise NetworkRefused(f"rlx test guard: refused {event} to {at} in {entry['test']}: {advice}")
 
 
 def read_log(log: str | os.PathLike[str], start: int = 0) -> tuple[list[dict[str, Any]], int]:
@@ -267,14 +317,27 @@ def read_log(log: str | os.PathLike[str], start: int = 0) -> tuple[list[dict[str
 
 
 def failure(nodeid: str, entries: Sequence[dict[str, Any]]) -> str:
-    """What a test the guard refused fails with: the test, and each host it tried."""
-    return f"{nodeid} reached for the network: {_tried(entries)}. {ADVICE}"
+    """What a test the guard refused fails with: the test, each host it tried, and what to do:
+    the proxy's port on this machine names its own seam (:data:`PROXY_ADVICE`)."""
+    return f"{nodeid} reached for the network: {_tried(entries)}. {_advice(entries)}"
 
 
 def outside(entries: Sequence[dict[str, Any]]) -> str:
     """What the session fails with for refusals no test's window held: a session or module
     fixture's, or a child that outlived its test."""
-    return f"the network was reached outside every test's window: {_tried(entries)}. {ADVICE}"
+    return (
+        f"the network was reached outside every test's window: {_tried(entries)}. "
+        f"{_advice(entries)}"
+    )
+
+
+def _advice(entries: Sequence[dict[str, Any]]) -> str:
+    """:data:`ADVICE` for a host off this machine, :data:`PROXY_ADVICE` for the proxy's port on
+    it; both when the entries hold both."""
+    said = [PROXY_ADVICE] if any(local(entry.get("host")) for entry in entries) else []
+    if not entries or any(not local(entry.get("host")) for entry in entries):
+        said.insert(0, ADVICE)
+    return "; and ".join(said)
 
 
 def _tried(entries: Sequence[dict[str, Any]]) -> str:
@@ -304,6 +367,9 @@ __all__ = [
     "KNOWN_LIMITS",
     "LOG_VAR",
     "OPEN_VAR",
+    "PROXY_ADVICE",
+    "PROXY_PORT",
+    "PROXY_PORT_OPEN_VAR",
     "PTH_NAME",
     "WRAPPED",
     "NetworkRefused",
@@ -314,6 +380,7 @@ __all__ = [
     "local",
     "named",
     "outside",
+    "proxy_port_closed",
     "pth_line",
     "read_log",
     "refusal",

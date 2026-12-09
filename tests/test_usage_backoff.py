@@ -1,6 +1,6 @@
 """A rate-limited usage read backs off, and the last good reading stays on the row (F1 of #400).
 
-The owner's report: "HTTP 429 from the usage endpoint", and it stuck. ``_http_get``
+The owner's report: "HTTP 429 from the usage endpoint", and it stuck. ``http_get``
 dropped ``Retry-After``, a failure was remembered only in the process that saw it, and
 ``--refresh`` skipped even that, so every poller kept the account rate-limited while
 the row showed ``—``. The controls, each against a scripted endpoint that counts the
@@ -125,7 +125,7 @@ def test_refresh_during_a_wait_sends_nothing_and_says_how_old_the_figure_is(
 ) -> None:
     _slot("work@example.com", "tok-work")
     endpoint = _Endpoint({"tok-work": _payload(40)})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     assert runner.invoke(app, ["accounts", "usage"]).exit_code == 0
     live = json.loads(runner.invoke(app, ["--json", "accounts", "usage"]).stdout)
     assert [row["usage"]["kept"] for row in live if row["account"]["slot"] == 2] == [False]
@@ -225,7 +225,7 @@ def test_a_503_without_retry_after_is_not_a_back_off(fake_home: Path) -> None:
 
 
 def test_the_real_fetch_hands_back_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``_http_get`` returns the answer's headers, an HTTP error's included."""
+    """``http_get`` returns the answer's headers, an HTTP error's included."""
     import io
     import urllib.error
     import urllib.request
@@ -238,7 +238,7 @@ def test_the_real_fetch_hands_back_the_headers(monkeypatch: pytest.MonkeyPatch) 
         raise urllib.error.HTTPError(request.full_url, 429, "Too Many", sent, io.BytesIO(b""))
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
-    status, body, headers = service._http_get("https://example.invalid", {}, 1.0)
+    status, body, headers = service.http_get("https://example.invalid", {}, 1.0)
     assert (status, body, dict(headers)) == (429, b"", {"Retry-After": "30"})
 
 
@@ -463,11 +463,12 @@ def test_a_kept_reading_has_no_trend(fake_home: Path, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(service, "usage_trend", trend)
     endpoint = _Endpoint({"tok-work": _payload(40)})
-    live = service.cached_usage_with_trends([work], now=NOW, fetch=endpoint)[work.slot]
+    key = service.account_key(work)
+    live = service.cached_usage_with_trends([work], now=NOW, fetch=endpoint)[key]
     endpoint.by_token["tok-work"] = (429, {"Retry-After": "600"})
     _new_process()
     later = NOW + timedelta(minutes=6)
-    kept = service.cached_usage_with_trends([work], now=later, fetch=endpoint)[work.slot]
+    kept = service.cached_usage_with_trends([work], now=later, fetch=endpoint)[key]
 
     assert live[1] is pace and not service.is_kept(live[0])
     assert service.is_kept(kept[0]) and kept[0].session_percent == 40
@@ -657,12 +658,12 @@ def test_a_family_week_that_has_reset_shows_live_and_cached(
         "utilization": 45,
         "resets_at": (NOW - timedelta(hours=1)).isoformat(),
     }
-    monkeypatch.setattr(service, "_http_get", _Endpoint({"tok-work": payload}))
+    monkeypatch.setattr(service, "http_get", _Endpoint({"tok-work": payload}))
     _at(monkeypatch, NOW)
     # One line a row: the week cell unwrapped beside slot 1's not-signed-in fix (#13).
     monkeypatch.setenv("COLUMNS", "300")
     live = runner.invoke(app, ["accounts", "usage", "--refresh"])
-    monkeypatch.setattr(service, "_http_get", _Endpoint({"tok-work": 503}))  # never asked
+    monkeypatch.setattr(service, "http_get", _Endpoint({"tok-work": 503}))  # never asked
     _new_process()
     _at(monkeypatch, NOW + timedelta(minutes=1))
     cached = runner.invoke(app, ["accounts", "usage"])
@@ -685,11 +686,11 @@ def test_the_cli_shows_a_kept_readings_reset_window_as_reset(
     _slot("work@example.com", "tok-work")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Endpoint({"tok-work": _payload(40, resets_at=NOW + timedelta(hours=1))}),
     )
     assert runner.invoke(app, ["accounts", "usage"]).exit_code == 0
-    monkeypatch.setattr(service, "_http_get", _Endpoint({"tok-work": 503}))
+    monkeypatch.setattr(service, "http_get", _Endpoint({"tok-work": 503}))
     _at(monkeypatch, NOW + timedelta(hours=2))
     shown = runner.invoke(app, ["accounts", "usage"])
     assert "reset 1h ago" in shown.stdout, shown.stdout
@@ -731,7 +732,7 @@ def test_a_kept_reading_says_the_failed_tries_fix_on_the_page_and_in_the_cli(
     work = _slot("work@example.com", "tok-work")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Endpoint({"tok-work": _payload(40, resets_at=NOW + timedelta(hours=9))}),
     )
     _at(monkeypatch, NOW)
@@ -740,7 +741,7 @@ def test_a_kept_reading_says_the_failed_tries_fix_on_the_page_and_in_the_cli(
     def failing(*_args: Any) -> tuple[int, bytes]:
         raise error
 
-    monkeypatch.setattr(service, "_http_get", failing)
+    monkeypatch.setattr(service, "http_get", failing)
     _new_process()
     later = NOW + timedelta(minutes=10)
     _at(monkeypatch, later)
@@ -768,7 +769,7 @@ def test_during_a_wait_the_cli_says_no_try_was_made_now(
     now'. Nothing was sent, and --refresh will not send before the wait ends."""
     _slot("work@example.com", "tok-work")
     endpoint = _Endpoint({"tok-work": _payload(40, resets_at=NOW + timedelta(hours=9))})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     runner.invoke(app, ["accounts", "usage"])
     endpoint.by_token["tok-work"] = (429, {"Retry-After": str(6 * 3600)})
     _at(monkeypatch, NOW + timedelta(minutes=5))
@@ -916,7 +917,7 @@ def test_a_cached_read_keeps_the_family_weeks_the_live_one_saw(
     assert cached[work.slot].family_week_percent == {"opus": 100.0, "sonnet": 45.0}
     assert cached[work.slot].family_week_resets_at["opus"] == NOW + timedelta(days=1)
 
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     _at(monkeypatch, NOW + timedelta(minutes=3))
     _new_process()
     shown = runner.invoke(app, ["accounts", "usage"])

@@ -62,9 +62,9 @@ bound both validators agree on.
 | `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |
 | `pty-write.json` | `pty.write`'s params: `{pty_id}` and exactly one of `text`, `keys` (tmux's key names) and `paste` (a bracketed paste) |
 | `pty-resize.json` | `pty.resize`'s params: `{pty_id, cols, rows}` |
-| `pty-screen.json` | `pty.screen`'s params: `{pty_id, scrollback?}`, at most 50,000 lines of history |
-| `pty-screen-reply.json` | `pty.screen`'s reply, and a `pty.snapshot`'s data: `{pty_id, text, cursor{x, y, visible}, cols, rows, alternate, history, exited, status?, signal?, error?, seq}`. `text` is byte for byte what `tmux capture-pane -e -p` prints. `status` comes exactly when `exited` |
-| `pty-subscribe.json` | `pty.subscribe`'s params: `{pty_id, read_only}` |
+| `pty-screen.json` | `pty.screen`'s params: `{pty_id, scrollback?, keep_trailing_spaces?, include_modes?}`, at most 50,000 lines of history; `keep_trailing_spaces: true` prints as `capture-pane -N` does; `include_modes: true` adds the reply's `modes` and `main_screen` |
+| `pty-screen-reply.json` | `pty.screen`'s reply, and a `pty.snapshot`'s data: `{pty_id, text, cursor{x, y, visible}, cols, rows, alternate, history, exited, status?, signal?, error?, seq}`. `text` is byte for byte what `tmux capture-pane -e -p` prints, or `-e -p -N` when the call or stream asked to keep trailing spaces. `status` comes exactly when `exited`. With `include_modes`, and only then, `modes{scroll_region[top, bottom], wrap, insert, origin, cursor_keys_app, keypad_app, mouse{standard, button, any, sgr, utf8}, bracketed_paste, focus_events, extended_keys}` and `main_screen`: `{text, cursor{x, y} or null}` while `alternate`, null otherwise |
+| `pty-subscribe.json` | `pty.subscribe`'s params: `{pty_id, read_only, keep_trailing_spaces?, include_modes?}`; with either flag, every snapshot of that stream is printed so |
 | `pty-kill.json` | `pty.kill`'s params: `{pty_id}` |
 | `pty-list-reply.json` | `pty.list`'s reply: `{ptys: [{pty_id, label?, argv, cwd, pid, cols, rows, started_at, exited, status?, signal?, error?}]}`, in the order they started |
 | `pty-output.json` | `pty.output`'s data, on the `pty` topic: `{pty_id, bytes_b64}`, the process's bytes in standard base64 |
@@ -264,7 +264,10 @@ every connection's `pty.list`.
   prints for the same screen, byte for byte, so a renderer that reads tmux's captures
   reads it: SGR sequences in tmux's forms and order, trailing spaces dropped, and a
   newline after every row. `scrollback: n` puts up to `n` lines of history above it, as
-  `-S -n` does.
+  `-S -n` does. `keep_trailing_spaces: true` keeps the trailing spaces, as `-N` does:
+  each row is printed to the width tmux allocated it, so a coloured cell at a row's end
+  keeps its space, and a row never written to is still empty. An rlxd from before the
+  field ignores it, whatever its value.
 - **Input is tmux's.** `keys` are tmux's key names, sent as `send-keys` sends them,
   honouring the modes the program set; a name tmux doesn't know is typed as its
   characters, as `send-keys` types it. `paste` is `paste-buffer -p`'s: newlines as
@@ -281,8 +284,16 @@ every connection's `pty.list`.
   rlxd".
 - **`pty.kill`** ends the process and every process in its group (on Windows, its job),
   and frees the PTY. A process that left the group itself is not ended, as under tmux.
-- **The stream.** `pty.subscribe {pty_id, read_only}` first sends a `pty.snapshot`, the
-  screen as `pty-screen-reply.json` describes it, whose `seq` the stream goes on from.
+- **The modes and the main screen** (`include_modes: true`): the modes the program set
+  that a terminal showing the screen must take on, each as a tmux format says it of the
+  pane (`modes`), and while the alternate screen is on the main screen under it, as
+  `capture-pane -e -p -a` prints it, with the cursor saved with it (`main_screen`, null
+  otherwise). Both keys come only when asked. A screen and main screen too long together
+  for one line are `screen_too_long`.
+- **The stream.** `pty.subscribe {pty_id, read_only, keep_trailing_spaces?,
+  include_modes?}` first sends a `pty.snapshot`, the screen as `pty-screen-reply.json`
+  describes it, whose `seq` the stream goes on from. Every snapshot of a stream that
+  asked to keep trailing spaces or to include the modes does so, and only that stream's.
   Then come the PTY's `pty.output` and `pty.exited` events. A client too slow to keep up
   never holds the PTY back: what it missed is dropped, and it gets a new `pty.snapshot`.
   The reply, `{seq}`, ends the stream once the PTY is killed or rlxd stops.

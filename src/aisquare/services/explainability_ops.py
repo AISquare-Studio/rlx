@@ -75,6 +75,7 @@ from aisquare.services.explainability import (
     EDITABLE_INSTALL_HINT,
     FALLBACK_ROLE,
     KEY_ENV_VAR,
+    REDACTION_OFF_LEAVES,
     ProxyProbe,
     ShippingState,
     clear_project_api_key,
@@ -1568,7 +1569,7 @@ def _check_outbox(settings: ExplainabilitySettings | None = None) -> DoctorCheck
         settings = load_config().explainability if settings is None else settings
         if not settings.enabled or not settings.ship:
             return _ok(name, "Insight shipping is disabled")
-        directory.mkdir(parents=True, exist_ok=True)
+        outbox.make_folder(directory)  # 0700, as the spool's own writes make it
         with tempfile.TemporaryDirectory(prefix=".doctor-", dir=directory) as scratch:
             source = Path(scratch) / "probe"
             source.write_bytes(b"aisquare spool write probe")
@@ -1778,9 +1779,7 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
 #: easy to blur and expensive to blur, because a reader who thinks their local
 #: history is scrubbed goes hunting for prompts that are sitting right there.
 _REDACTION_SUMMARY = {
-    RedactionLevel.off: (
-        "off — insights leave this machine exactly as typed; local capture is unchanged"
-    ),
+    RedactionLevel.off: f"off — {REDACTION_OFF_LEAVES}; local capture is unchanged",
     RedactionLevel.standard: (
         "standard — credentials are removed from insights leaving this machine "
         "(paths and hostnames are kept); local capture keeps what you typed"

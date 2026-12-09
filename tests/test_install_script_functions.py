@@ -71,6 +71,8 @@ def sh(
     cwd: Path | None = None,
     path: str | None = None,
     no_terminal: bool = False,
+    shell: str | None = None,
+    timeout: float = 120,
 ) -> subprocess.CompletedProcess[str]:
     """Source install.sh as a library, run `snippet`, return the result.
 
@@ -85,6 +87,9 @@ def sh(
     §0.9 is about (CI, a Dockerfile, a provisioner). It found a fatal bug in
     `tty_available`, so it is a first-class option here rather than a trick
     inside one test.
+
+    `shell` runs it under another sh than this machine's (`SH`): dash, Ubuntu's
+    /bin/sh, behaves where macOS's does not (review of #754).
     """
     environment = dict(os.environ)
     # The hand-off to the release's own installer is
@@ -101,12 +106,12 @@ def sh(
     if env:
         environment.update(env)
     return subprocess.run(
-        [SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
+        [shell or SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
         capture_output=True,
         text=True,
         env=environment,
         cwd=cwd,
-        timeout=120,
+        timeout=timeout,
         # setsid(2). Without it the child inherits the session's terminal, so a
         # test of the no-terminal path would silently test the other one.
         start_new_session=no_terminal,
@@ -449,7 +454,7 @@ def test_the_dnf_major_is_read_because_the_repo_syntax_differs(
 
 
 def test_sudo_is_not_used_when_already_root(tmp_path: Path) -> None:
-    """§3.7: sudo for one command, and never when it would be pointless."""
+    """§3.7: one password, then sudo for each command, and never when it would be pointless."""
     stubs = stub_dir(tmp_path, "bin", "apt-get", "sudo")
     fake_id = stub_dir(tmp_path, "idbin", "id", body='[ "$1" = -u ] && echo 0 || echo root')
     result = sh(
@@ -4021,15 +4026,46 @@ def test_the_refresh_runs_after_init_only_with_an_agent(
     result = sh(f"parse_args {flags}; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    # Less the rlx service's login item (S2, #33): its probe and its step.
+    # Less the rlx service's login item (S2, #33) and the app entry (AE1): their probes and
+    # their steps.
     ran = [
         line
         for line in calls.read_text(encoding="utf-8").splitlines()
-        if not line.startswith("service install")
+        if not line.startswith(("service install", "app-entry install"))
     ]
     assert ran[0].startswith("init --local --yes"), ran
     assert (ran[1:] == ["agents refresh-hooks --recorded"]) is refreshed, ran
     assert any("refresh-hooks" in line for line in ran) is refreshed, ran
+
+
+def test_the_installer_shows_the_app_entrys_own_words(tmp_path: Path) -> None:
+    """A41 of #8834: the step's words reach the person (where the entry is, or why not)."""
+    words = "rlx is in your installed apps: ~/.local/share/applications/rlx.desktop"
+    body = f'case "$*" in "app-entry install --if-wanted") echo "{words}" ;; esac\nexit 0'
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=body)
+    result = sh(
+        "parse_args --yes --no-project; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert words in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("flags", ["--yes --no-project", "--no-agent --yes --no-project"])
+def test_the_app_entry_is_written_after_init_with_or_without_an_agent(
+    tmp_path: Path, flags: str
+) -> None:
+    """rlx in the installed apps (AE1): after init, probed by its --help as the login item's step
+    is, then written for the default home (`--if-wanted`), agent or none."""
+    calls = tmp_path / "calls.log"
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=f'printf "%s\\n" "$*" >> "{calls}"\nexit 0')
+    result = sh(f"parse_args {flags}; DRY_RUN=0; init_home", path=f"{cli}:{base_path(tmp_path)}")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = calls.read_text(encoding="utf-8").splitlines()
+    entry = [line for line in ran if line.startswith("app-entry")]
+    assert entry == ["app-entry install --help", "app-entry install --if-wanted"], ran
+    assert ran.index("app-entry install --if-wanted") > 0  # after init
 
 
 @pytest.mark.parametrize(
@@ -4900,6 +4936,52 @@ def test_the_installer_sets_the_service_at_login_unless_no_service_says_not_to(
     assert ("service install --if-undecided" in ran) is asked, ran
     if asked:
         assert ran.index("service install --if-undecided") > ran.index(init), ran
+
+
+@pytest.mark.parametrize(
+    ("said", "code"),
+    [
+        (
+            "the rlx service starts at login (~/Library/LaunchAgents/studio.aisquare.rlx.service"
+            ".plist)\nthe rlx service runs now (pid 5150), as it starts at login",
+            0,
+        ),
+        (
+            "the rlx service starts at login (~/Library/LaunchAgents/studio.aisquare.rlx.service"
+            ".plist)\nthe rlx service did not start: not started: rlx 0.10.2.1 (native on mini, "
+            "pid 4242) runs another release on this home",
+            0,
+        ),
+        ("config.toml cannot be written", 1),
+    ],
+    ids=["runs", "did-not-start", "failed"],
+)
+def test_the_installer_shows_what_the_service_step_says(
+    tmp_path: Path, said: str, code: int
+) -> None:
+    """SV2: the step exits 0 whether or not the service started, and its words went to
+    /dev/null, so an install never said that the service did not start. Each line is shown now,
+    with --verbose or without; a step that fails warns too."""
+    calls = tmp_path / "calls.log"
+    lines = tmp_path / "said.txt"
+    lines.write_text(said + "\n", encoding="utf-8")
+    body = (
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        '[ "$*" = "service install --help" ] && exit 0\n'
+        f'if [ "$*" = "service install --if-undecided" ]; then cat "{lines}"; exit {code}; fi\n'
+        "exit 0"
+    )
+    cli = stub_dir(tmp_path, "cli", "aisquare", body=body)
+
+    result = sh(
+        "parse_args --yes --no-project --no-agent; DRY_RUN=0; init_home",
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for line in said.splitlines():
+        assert f"  {line}\n" in result.stdout, result.stdout
+    assert ("service install --if-undecided` failed" in result.stderr) is (code != 0), result.stderr
 
 
 _STARTS = "  start    the rlx service, now and at each login (unless turned off before)\n"
