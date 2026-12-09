@@ -14,8 +14,10 @@ reads busy (``services.fleet``):
   it holds 2 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
   owner's Mac that held 11 GB while every hold said only "memory pressure warn".
 - **Power saver** (PS1): while the person's power saver is on and rlx is over its CPU or
-  memory limit (``services.power_saver``), read there and handed in first (``first``), so
-  the hold says "power saver".
+  memory limit (``services.power_saver``), read there and handed to :func:`evaluate` first
+  by ``fleet capacity``, which names it ahead of the machine's own. A spawn reads it on its
+  own (``fleet._admit_by_power_saver``): it holds an agent's spawn at any count, never the
+  person's.
 - **Thermal**: on macOS, the thermal pressure level the kernel posts
   (``notifyutil -g com.apple.system.thermalpressurelevel``: 0 nominal, 1 moderate,
   2 heavy, 3 trapping, 4 sleeping; no root), busy at ``busy_thermal``. Elsewhere there is
@@ -203,22 +205,14 @@ def _notifyutil(key: str) -> str | None:
     return completed.stdout if completed.returncode == 0 else None
 
 
-def read(thresholds: Thresholds, *, first: Sequence[Signal] = ()) -> Reading:
-    """Every probe, now, against ``thresholds``, after ``first`` (:func:`evaluate`). Never
-    raises: whatever breaks reads every signal ``unknown``, and an unknown signal holds
-    nothing."""
+def read(thresholds: Thresholds) -> Reading:
+    """Every probe, now, against ``thresholds``. Never raises: whatever breaks reads every
+    signal ``unknown``, and an unknown signal holds nothing."""
     try:
         head = memory.headroom()
-        return evaluate(
-            cpu_load(),
-            head,
-            thermal(),
-            thresholds,
-            file_events=file_events_held(head),
-            first=first,
-        )
+        return evaluate(cpu_load(), head, thermal(), thresholds, file_events=file_events_held(head))
     except Exception:  # a probe is an answer or unknown, never a crash at spawn
-        return evaluate(UNKNOWN_LOAD, memory.UNKNOWN, UNKNOWN_THERMAL, thresholds, first=first)
+        return evaluate(UNKNOWN_LOAD, memory.UNKNOWN, UNKNOWN_THERMAL, thresholds)
 
 
 def file_events_held(head: memory.Headroom) -> int | None:
@@ -243,9 +237,9 @@ def evaluate(
     resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
     signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92).
 
-    ``first``: signals read elsewhere that go before the machine's own, so a hold names them
-    when they read busy: power saver's (PS1, ``services.power_saver.busy_signal``), which is
-    the person's own limit on rlx and says why better than a load average would."""
+    ``first``: signals read elsewhere that go before the machine's own, so ``fleet capacity``
+    names them first: power saver's (PS1, ``services.power_saver.busy_signal``), which is the
+    person's own limit on rlx and says why better than a load average would."""
     signals = list(first)
     signals.extend(cpu_signals(load, thresholds))
     signals.append(_memory_signal(head, thresholds.memory, file_events))

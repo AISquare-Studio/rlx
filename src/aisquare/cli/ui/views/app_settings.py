@@ -1504,7 +1504,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _compose_preferences(self) -> ComposeResult:
         # Power saver (PS1) first, in sight as the tab opens: the owner turns it on as a
-        # meeting starts (the design's place for it, #9885). Off, it is its title and one row,
+        # meeting starts (the design's place for it). Off, it is its title and one row,
         # so at 80x24 the release check and the fold below still show. Its own module, as the
         # tray's.
         from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection

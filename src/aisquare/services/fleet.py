@@ -6424,11 +6424,14 @@ def spawn(
     seats = _Seats(cap if isinstance(cap, int) else None)
     if admit and not experimental.captain_role(role):
         notes.extend(_admit_or_make_room(config))
-        # Auto admission, after the hard floors above: they refuse below its floor too.
-        # Never the manager's: it runs the others, and held, a project had nobody left to
-        # retry what auto held, nor to come back after a resume. Nor a paused agent's resume
-        # (`auto_admit`): it brings back what the pause stopped, no new agent (review of
-        # RC092-MI, round 2, M1).
+        # Power saver's hold and auto admission, after the hard floors above: they refuse
+        # below its floor too. Never the manager's: it runs the others, and held, a project
+        # had nobody left to retry what auto held, nor to come back after a resume. Nor a
+        # paused agent's resume (`auto_admit`): it brings back what the pause stopped, no new
+        # agent (review of RC092-MI, round 2, M1). Power saver's holds an agent's spawn at
+        # any count, in either mode (PS1).
+        if auto_admit and role != "manager":
+            _admit_by_power_saver(project, counted, spawned_by, config, notes)
         # By the fixed cap's count above, the one count (`_counted_agents`).
         if not isinstance(cap, int) and auto_admit and role != "manager":
             seats = _admit_by_load(project, counted, config, notes)
@@ -8992,18 +8995,24 @@ def busy_thresholds(config: FleetSettings) -> load_core.Thresholds:
 
 def power_saver_signals() -> tuple[load_core.Signal, ...]:
     """Power saver's busy signal while it is on (PS1, ``services.power_saver.busy_signal``):
-    busy while rlx is over the person's CPU or memory limit, so a hold says "power saver";
-    none while it is off. Read before the machine's own signals, which it goes ahead of."""
+    busy while rlx is over the person's CPU or memory limit; none while it is off. Read on its
+    own by a spawn (:func:`_admit_by_power_saver`), the gate (:func:`wait_for_room`) and the
+    watcher (:func:`freed_holds`), and first among ``fleet capacity``'s signals, which it goes
+    ahead of. Never in auto admission's machine reading: the person's own spawn is not held
+    by it."""
     from aisquare.services import power_saver
 
     signal = power_saver.busy_signal()
     return (signal,) if signal is not None else ()
 
 
-def busy_reading(config: FleetSettings) -> load_core.Reading:
-    """Every busy signal now: power saver's (:func:`power_saver_signals`), then the
-    machine's against ``[fleet] busy_*`` (``core.load.read``)."""
-    return load_core.read(busy_thresholds(config), first=power_saver_signals())
+def _power_saver_busy() -> load_core.Signal | None:
+    """Power saver's signal while it reads rlx over a limit; else ``None``."""
+    return next((each for each in power_saver_signals() if each.busy), None)
+
+
+HOLD_POWER_SAVER = "power-saver"
+"""A power saver hold's kind (:attr:`Hold.saver`)."""
 
 
 @dataclass(frozen=True)
@@ -9027,6 +9036,16 @@ class Hold:
     burst: bool = False
     """Held by ``busy_burst`` rather than by a busy machine: a retry inside it is answered by
     the admits it counts, read again, never by the hold alone (:func:`_burst_retry`)."""
+    saver: bool = False
+    """Held by power saver (PS1, :func:`_admit_by_power_saver`): a spawn an agent asked for
+    while rlx was over the person's limit. A retry reads power saver again, never the hold
+    alone; the person's own spawn is never held by it, and turning power saver off releases
+    it (:func:`release_power_saver_holds`)."""
+
+    @property
+    def kind(self) -> str:
+        """The hold's kind as the store and ``admission.jsonl`` keep it."""
+        return "burst" if self.burst else HOLD_POWER_SAVER if self.saver else "busy"
 
     def as_meta(self) -> str:
         return json.dumps(
@@ -9035,7 +9054,7 @@ class Hold:
                 "until": self.until.isoformat(),
                 "signal": self.signal,
                 "project": self.project_name,
-                "kind": "burst" if self.burst else "busy",
+                "kind": self.kind,
             }
         )
 
@@ -9060,6 +9079,7 @@ class Hold:
             signal = str(said["signal"])
             name = said.get("project")
             burst = said.get("kind") == "burst"
+            saver = said.get("kind") == HOLD_POWER_SAVER
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         if held_at.utcoffset() is None or until.utcoffset() is None:
@@ -9073,7 +9093,7 @@ class Hold:
         except (OverflowError, ValueError, OSError):
             return None
         name = name if isinstance(name, str) else ""
-        return cls(project_id, held_at, until, signal, name, burst=burst)
+        return cls(project_id, held_at, until, signal, name, burst=burst, saver=saver)
 
 
 def holds() -> list[Hold]:
@@ -9110,6 +9130,60 @@ def release_hold(project_id: str, held_at: datetime | None = None) -> None:
         store.delete_meta(key)
 
 
+def release_power_saver_holds() -> int:
+    """Forget every hold power saver made (:attr:`Hold.saver`), as it turns off (PS1), so the
+    "carry on" its managers are told is true at once rather than once ``busy_hold_minutes``
+    pass; every other hold stays. How many were; never fails."""
+    released = 0
+    for hold in holds():
+        if hold.saver:
+            release_hold(hold.project_id, hold.held_at)
+            released += 1
+    return released
+
+
+def _admit_by_power_saver(
+    project: ProjectInfo,
+    live: int,
+    spawned_by: str,
+    config: FleetSettings,
+    notes: list[str],
+) -> None:
+    """Power saver's hold on one spawn into ``project`` (PS1), in auto admission and with a
+    fixed ``max_agents_per_project`` alike: while it reads rlx over the person's limit, a spawn
+    an agent asks for is held at any agent count (``capacity_busy``, a hold with its retry and
+    the watcher's wake); the person's own spawn (:func:`_the_owners_spawn`) is started, and
+    its receipt says power saver is on. Read again at every spawn, never answered by a hold
+    alone: one rlx is no longer over is released."""
+    signal = _power_saver_busy()
+    if signal is None:
+        kept = _hold_of(project.id)
+        if kept is not None and kept.saver:
+            release_hold(project.id, kept.held_at)
+        return
+    if _the_owners_spawn(spawned_by):
+        notes.append(
+            f"power saver is on and rlx is over its limit ({signal.value}) — started, as "
+            "yours: a spawn an agent asks for is held until rlx is under it"
+        )
+        return
+    now = _now()
+    until = now + timedelta(minutes=_hold_minutes(config))
+    fresh = Hold(project.id, now, until, signal.said(), _name(project), saver=True)
+    try:
+        with store_session() as store:
+            hold = _hold_project(store, fresh, live=live, floor=_busy_floor(config))
+    except Exception:  # a hold that cannot be written still refuses, unremembered
+        hold = fresh
+    raise CapacityRefused(
+        "capacity_busy",
+        f"{_name(project)} is held, nothing started: power saver is on and rlx is over the "
+        f"owner's limit — {signal.said()}; a spawn an agent asks for waits while it is, "
+        f"whatever the count; {_retry(hold, now)}",
+        retry_at=hold.until,
+    )
+
+
 def _admit_by_load(
     project: ProjectInfo, live: int, config: FleetSettings, notes: list[str]
 ) -> _Seats:
@@ -9130,10 +9204,12 @@ def _admit_by_load(
     """
     now = _now()
     hold = _hold_of(project.id)
+    if hold is not None and hold.saver:
+        hold = None  # power saver's own: read and released by its check alone
     if hold is not None and now < hold.until and not hold.burst:
         busy: str | None = hold.signal
     else:
-        signal = busy_reading(config).busy
+        signal = load_core.read(busy_thresholds(config)).busy
         busy = signal.said() if signal is not None else None
     if busy is None:
         seats = _admit_by_burst(project, live, config, notes, now)
@@ -9343,7 +9419,7 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
     wakes the manager when it frees up."""
     text = store.get_meta(_BUSY_HOLD_META + fresh.project_id)
     kept = Hold.from_meta(fresh.project_id, text) if text else None
-    if kept is not None and kept.burst == fresh.burst and fresh.held_at < kept.until:
+    if kept is not None and kept.kind == fresh.kind and fresh.held_at < kept.until:
         return kept
     store.set_meta(_BUSY_HOLD_META + fresh.project_id, fresh.as_meta())
     _log_admission(
@@ -9353,7 +9429,7 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
             "live": live,
             "busy_floor": floor,
             "signal": fresh.signal,
-            "kind": "burst" if fresh.burst else "busy",
+            "kind": fresh.kind,
         },
     )
     return fresh
@@ -9443,6 +9519,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
     config = settings()
     cap = config.max_agents_per_project
     reading: load_core.Reading | None = None
+    saver: list[load_core.Signal | None] = []  # power saver's reading, asked once
     out: list[Freed] = []
     for hold in found:
         try:
@@ -9454,7 +9531,13 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
         if project is None:
             release_hold(hold.project_id, hold.held_at)
             continue
-        if isinstance(cap, int):
+        if hold.saver:
+            if not saver:
+                saver.append(_power_saver_busy())
+            if saver[0] is not None:
+                continue
+            why = "power saver no longer reads rlx over its limit"
+        elif isinstance(cap, int):
             why = f"max_agents_per_project = {cap}: auto admission holds nothing now"
         elif live < _busy_floor(config):
             why = f"{live} live agents, below busy_floor = {_busy_floor(config)}"
@@ -9463,7 +9546,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
             admits = _burst_admits_of(hold.project_id)
             if _burst_retry(admits, _busy_burst(config), window, now) is not None:
                 continue
-            reading = reading or busy_reading(config)
+            reading = reading or load_core.read(busy_thresholds(config))
             if reading.busy is not None:
                 continue
             why = (
@@ -9473,7 +9556,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 else "busy_burst = 0: the burst guard holds nothing now"
             )
         elif now >= hold.until:
-            reading = reading or busy_reading(config)
+            reading = reading or load_core.read(busy_thresholds(config))
             if reading.busy is not None:
                 continue
             why = "the machine is no longer busy"
@@ -9744,7 +9827,7 @@ def capacity() -> CapacityReport:
     ).signals
     now = _now()
     auto = config.max_agents_per_project == "auto"
-    in_force = [hold for hold in holds() if now < hold.until] if auto else []
+    in_force = [hold for hold in holds() if now < hold.until and (auto or hold.saver)]
     for hold in in_force:
         if hold.project_id not in rows:
             rows[hold.project_id] = _project_row(hold.project_id)
@@ -12993,6 +13076,14 @@ def _the_owners_spawn(spawned_by: str, store: ContextStore | None = None) -> boo
     # In a fleet agent's environment the captain's own call path alone is the owner's: never
     # an `--as captain` any agent can type (seq 3609, 2).
     return _the_captains_row(own, store)
+
+
+def from_the_owner() -> bool:
+    """Whether this process acts for the owner, as :func:`_the_owners_spawn` decides for
+    ``user``: no fleet agent's environment, or the captain's own call path. What is the
+    owner's alone asks it: power saver's switch and limits (PS1, ``services.settings``), as
+    ending a pause asks :func:`_the_owners`."""
+    return _the_owners_spawn("user")
 
 
 def _spawn_author(spawned_by: str) -> str:

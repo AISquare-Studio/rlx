@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import sys
 import threading
@@ -87,6 +88,7 @@ from aisquare.cli.ui.groups import (
     TogglePin,
     UndoLayout,
 )
+from aisquare.cli.ui.power_saver_mark import PowerSaverShown
 from aisquare.cli.ui.project_menu import (
     COLLAPSE,
     DELETE,
@@ -382,6 +384,10 @@ FOLDED_SWEEP_SECONDS = 30.0
 panes that died there are ended (:func:`_read_fleet`'s ``sweep_folded``): a frame reads only
 what it shows (#83), and the view left behind another no longer keeps its folded project read
 (rlx#557). A read that fails does not count (:meth:`FleetApp._fleet_read`): the next one sweeps."""
+POWER_SAVER_WORKER = "power-saver-tick"
+"""The thread worker that takes power saver's tick where no rlx service hosts it (PS1,
+``FleetApp._tick_power_saver``): its own, since a pause waits out its grace and a turn-off
+resumes agents, never inside the frame's read."""
 HEADROOM_WORKER = "sidebar-headroom"
 """The thread worker that reads the status line's headroom (``FleetApp.refresh_headroom``)."""
 HOUSEKEEPING_SECONDS = 30.0
@@ -664,6 +670,9 @@ class _FleetRead:
     """``[power_saver]`` as the read found the file (PS1), for the sidebar's mark
     (:func:`_power_saver_frame`); ``None`` when the file could not be read, or the read did not
     ask (a read a test builds): the mark stays as it is."""
+    power_saver_due: bool = False
+    """Whether this asq takes power saver's tick now (:func:`_power_saver_frame`), in a worker
+    of its own the paint starts (``FleetApp._tick_power_saver``)."""
     board_seq: int | None = None
     """The newest board event on any board, read in the fleet's session when the star engine
     asked (``star_ask.read_done``); ``None`` when it did not, or the read failed."""
@@ -696,31 +705,34 @@ def _read_frame(
         done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
+    power_saver, due = _power_saver_frame(enforce=service is None)
     return replace(
         read,
         asqs=asqs,
         service=service,
         silence=settings_service.silence_setting(),
-        power_saver=_power_saver_frame(enforce=service is None),
+        power_saver=power_saver,
+        power_saver_due=due,
     )
 
 
-def _power_saver_frame(*, enforce: bool) -> PowerSaverSettings | None:
-    """``[power_saver]`` for the frame (:attr:`_FleetRead.power_saver`); ``None`` when the file
-    could not be read. With ``enforce``, no rlx service hosting it (the same pick as the
-    held-back nudges, #32), its tick too, on this read's thread: no timer of its own, at most
-    one every ``power_saver.TICK_SECONDS``, and none while it is off with nothing to undo
-    (``power_saver.tick_when_due``). Not on Windows, where rlx runs no agents. Never raises: a
-    tick that fails is the next one's to try."""
+def _power_saver_frame(*, enforce: bool) -> tuple[PowerSaverSettings | None, bool]:
+    """``[power_saver]`` for the frame (:attr:`_FleetRead.power_saver`), ``None`` when the file
+    could not be read; and whether this asq takes its tick now. With ``enforce``, no rlx
+    service hosting it (the same pick as the held-back nudges, #32): at most one every
+    ``power_saver.TICK_SECONDS``, and none while it is off with nothing left to undo
+    (``power_saver.tui_tick_due``). Only decided here: the tick runs in a worker of its own
+    (``FleetApp._tick_power_saver``). Not on Windows, where rlx runs no agents. Never raises."""
     settings = settings_service.power_saver_setting()
     if settings is None:
-        return None
+        return None, False
+    due = False
     if enforce and sys.platform != "win32":
         from aisquare.services import power_saver  # lazy: only a frame with no service ticks
 
         with contextlib.suppress(Exception):
-            power_saver.tick_when_due(settings)
-    return settings
+            due = power_saver.tui_tick_due(settings)
+    return settings, due
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -1841,6 +1853,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._headroom = headroom
         self.headroom_seconds = headroom_seconds
         self._headroom_worker: Worker[list[_AgentHeadroomRead]] | None = None
+        self._power_saver_worker: Worker[object] | None = None
         """The headroom read in flight, or the last one; only one runs at a time."""
         self._headroom_owed = False
         """A headroom read was asked for while one ran: read once more after it."""
@@ -2066,6 +2079,28 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if self._remote is None:
             raise AttributeError("remote: Remote is off")
         return self._remote
+
+    def on_power_saver_shown(self, event: PowerSaverShown) -> None:
+        """App settings' power saver switch (PS1): the sidebar's mark follows it at once."""
+        self.sidebar.show_power_saver(event.settings)
+
+    def _tick_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver's tick, where no rlx service hosts it (PS1), in a thread worker of its
+        own (:data:`POWER_SAVER_WORKER`): a pause waits out its grace and a turn-off resumes
+        agents, which never hold up the sidebar's read. None while one still runs; a tick
+        that fails is the next one's to try."""
+        running = self._power_saver_worker
+        if running is not None and not running.is_finished:
+            return
+        from aisquare.services import power_saver  # lazy: only an asq with no service ticks
+
+        self._power_saver_worker = self.run_worker(
+            functools.partial(power_saver.tick_power_saver, settings=settings),
+            name=POWER_SAVER_WORKER,
+            group=POWER_SAVER_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
 
     async def on_remote_switched(self, event: RemoteSwitched) -> None:
         """Settings' *Remote* box (#46): all that :attr:`remote_on` gates, at once, with no
@@ -2668,6 +2703,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
         if read.power_saver is not None:  # PS1: its mark, read beside the store
             sidebar.show_power_saver(read.power_saver)
+            if read.power_saver_due:
+                self._tick_power_saver(read.power_saver)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -5998,6 +6035,7 @@ def _waited_reads() -> dict[str, str]:
         REFRESH_WORKER: "the update dialog's ask of PyPI",
         ACCOUNTS_WORKER: "the accounts' read",
         HEADROOM_WORKER: "the accounts' headroom",
+        POWER_SAVER_WORKER: "power saver's tick",
         doctor.ROUTE_WORKER: "how rlx was installed",
         accounts.USAGE_WORKER: "the accounts' usage",
         accounts.CREDITS_WORKER: "the workspaces' credits",

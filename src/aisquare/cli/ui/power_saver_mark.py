@@ -4,12 +4,14 @@ Power saver keeps rlx's agents light while the person needs the machine: lower p
 fewer spawns, one gated run at a time (``services.power_saver``). Turned on and forgotten, it
 would quietly slow every agent down, so the sidebar says it is on, beside the accounts' line
 the person reads anyway. It is read with the fleet's frame, on that read's thread
-(``FleetApp._paint_fleet``), as the asqs chip is: no timer of its own.
+(``FleetApp._paint_fleet``), as the asqs chip is: no timer of its own. The switch in this
+asq's App settings shows it at once (:class:`PowerSaverShown`), not a frame later.
 """
 
 from __future__ import annotations
 
 from rich.text import Text
+from textual.message import Message
 from textual.widgets import Static
 
 from aisquare.core.config import PowerSaverSettings
@@ -25,6 +27,15 @@ def mark_tooltip(settings: PowerSaverSettings) -> str:
         f" {settings.memory_percent}% memory, as best it can. App settings \u25b8 User"
         " preferences or the tray's menu turns it off."
     )
+
+
+class PowerSaverShown(Message):
+    """Power saver as App settings now shows it, for the sidebar's mark: the app hands it on
+    (``FleetApp``), so the mark follows the switch at once."""
+
+    def __init__(self, settings: PowerSaverSettings) -> None:
+        super().__init__()
+        self.settings = settings
 
 
 class PowerSaverMark(Static):

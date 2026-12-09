@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from aisquare.core import config as core_config
 from aisquare.core import paths
+from aisquare.core import program as prog
 from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
@@ -190,11 +191,50 @@ def power_saver_setting() -> PowerSaverSettings | None:
         return None
 
 
+class NotTheOwners(Exception):
+    """A change to power saver asked for from a fleet agent's environment (PS1): its switch and
+    its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``). Nothing
+    was written; the message says whom to ask and how they do it."""
+
+
+def _owners_alone(change: str, how: str) -> None:
+    """Refuse, having written nothing, a change to power saver this process may not make: one
+    asked for from a fleet agent's environment, other than the captain's own call path
+    (``fleet.from_the_owner``). ``change`` is what was asked, ``how`` the owner's way to it."""
+    from aisquare.services import fleet as fleet_service
+
+    if fleet_service.from_the_owner():
+        return
+    raise NotTheOwners(
+        f"power saver is the owner's switch, and only the owner {change} — ask the owner: "
+        f"their {how}; nothing was changed"
+    )
+
+
+def _owners_switch(on: bool) -> None:
+    word = "on" if on else "off"
+    _owners_alone(
+        f"turns it {word}",
+        f"`{prog.word()} power-saver {word}` (or Power saver in App settings, or the tray's "
+        f"menu) turns it {word}",
+    )
+
+
+def _owners_limits() -> None:
+    _owners_alone(
+        "moves its limits",
+        f"`{prog.word()} power-saver on --cpu <percent> --memory <percent>` (or the sliders "
+        "under Power saver in App settings) moves them",
+    )
+
+
 def set_power_saver(on: bool) -> PowerSaverSettings:
     """Power saver's switch (``[power_saver] enabled``), saved alone: what App settings' switch,
     the tray's item and ``rlx power-saver on|off`` all write. ``[power_saver]`` as the file now
     holds it; raises, having written nothing, on an unreadable file, as
-    :func:`stop_asking_first` does."""
+    :func:`stop_asking_first` does, and :class:`NotTheOwners` from a fleet agent's
+    environment: the switch is the owner's."""
+    _owners_switch(on)
     config = load_config()
     config.power_saver.enabled = on
     save_config(config)
@@ -206,9 +246,11 @@ def set_power_saver_limit(key: str, percent: float) -> PowerSaverSettings:
     its range's nearest step first (``core.config.POWER_SAVER_RANGES``). ``[power_saver]`` as
     the file now holds it, whose :attr:`~aisquare.core.config.PowerSaverSettings.clamped` says
     when the value given was moved. ``KeyError`` for another key; raises, having written
-    nothing, on an unreadable file."""
+    nothing, on an unreadable file, and :class:`NotTheOwners` from a fleet agent's
+    environment."""
     if key not in POWER_SAVER_RANGES:
         raise KeyError(key)
+    _owners_limits()
     config = load_config()
     data = config.power_saver.model_dump()
     data[key] = percent
@@ -246,8 +288,14 @@ def get_value(key: str) -> str:
 def set_value(key: str, value: str) -> str:
     """Set one configuration value, save, and return the stored value.
 
-    Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value.
+    Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value; a
+    ``power_saver`` key raises :class:`NotTheOwners` from a fleet agent's environment (PS1).
     """
+    if key.partition(".")[0] == "power_saver":
+        _owners_alone(
+            "turns it on or off or moves its limits",
+            f"`{prog.word()} power-saver on|off` (or Power saver in App settings) does it",
+        )
     data = load_config().model_dump(mode="json")
     _assign(data, key, value)
     _stop_set_in_step(data, key)

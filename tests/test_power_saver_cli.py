@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import paths
 from aisquare.core.config import load_config
+from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.services import power_saver as ps
 from aisquare.services import service_host, tray, tray_linux
 from aisquare.services import settings as settings_service
@@ -97,7 +98,7 @@ def _seed_over() -> None:
             measured_at=now,
             usage=ps.Usage(41.0, 9.0, "normal", 6, 140),
             over_cpu=True,
-            lowered=frozenset([5, 6, 7]),
+            lowered={5: now, 6: now, 7: now},
             paused=(ps.Paused("agt_x", "prj_a", "coder-2", now),),
         )
     )
@@ -132,6 +133,78 @@ def test_status_as_json_is_one_object() -> None:
     assert [p["label"] for p in found["paused"]] == ["coder-2"]
     assert found["machine"] == {"cpus": 14, "memory_kb": 48 * 1024 * 1024}
     assert found["steps"] == ps.steps_here()
+
+
+def test_off_with_a_resume_that_failed_status_and_json_say_what_is_left() -> None:
+    """Off is not "off" while something it did is not undone: the status says what is left and
+    the last problem, and ``--json`` says ``left_to_undo``."""
+    now = datetime.now(UTC)
+    ps.write_state(
+        ps.State(
+            measured_at=now,
+            usage=ps.Usage(3.0, 2.0),
+            paused=(ps.Paused("agt_x", "prj_a", "coder-2", now),),
+            lowered={5: now},
+            problem="resume coder-2: FleetError: coder-2 would not start",
+            tried_at=now,
+        )
+    )
+    lines = _rlx("power-saver", "status").stdout.splitlines()
+    assert lines[0] == "Power saver is off, with some of it not yet undone."
+    assert "  Still paused:  coder-2 (its resume failed; tried again every 1 min)" in lines
+    assert any(line.startswith("  Still lowered: 1 process(es)") for line in lines)
+    assert "  Last problem:  resume coder-2: FleetError: coder-2 would not start" in lines
+    found = json.loads(_rlx("--json", "power-saver", "status").stdout)
+    assert found["left_to_undo"] is True and found["problem"].startswith("resume coder-2")
+
+
+def test_off_says_on_its_now_line_what_it_could_not_undo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings_service.set_power_saver(True)
+    now = datetime.now(UTC)
+    left = ps.State(
+        paused=(ps.Paused("agt_x", "prj_a", "coder-2", now),),
+        problem="resume coder-2: FleetError: coder-2 would not start",
+        tried_at=now,
+    )
+    monkeypatch.setattr(ps, "tick_power_saver", lambda: ps.Report(left, ("turned off",)))
+    said = _rlx("power-saver", "off").stdout
+    assert "Now: turned off; rlx not measured; not done: resume coder-2: FleetError" in said
+    assert "still paused: coder-2 (tried again every 1 min while off)." in said
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["power-saver", "off"],
+        ["power-saver", "on", "--cpu", "40"],
+        ["config", "set", "power_saver.memory_percent", "50"],
+        ["config", "set", "power_saver.enabled", "false"],
+    ],
+)
+def test_from_a_fleet_agents_shell_the_switch_and_its_limits_are_refused(
+    argv: list[str], ticks: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is the person's: from an agent's environment ``on``, ``off`` and a limit
+    refuse, as ending a pause does, and nothing is written or ticked. The control: the same
+    from the person's shell is taken (the other tests)."""
+    settings_service.set_power_saver(True)
+    before = paths.config_path().read_bytes()
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = _rlx("--json", *argv)
+    assert result.exit_code == 1, result.output
+    said = json.loads(result.stdout)
+    assert said["error"] == "owner_only"
+    assert "power saver is the owner's switch, and only the owner" in said["detail"]
+    assert said["detail"].endswith("nothing was changed")
+    assert paths.config_path().read_bytes() == before and ticks == []
+
+
+def test_from_a_fleet_agents_shell_status_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = _rlx("power-saver", "status")
+    assert result.exit_code == 0 and result.stdout.startswith("Power saver is off.")
 
 
 def test_status_while_off_says_how_to_turn_it_on() -> None:
@@ -254,6 +327,11 @@ def test_the_service_hosts_a_power_saver_part_every_five_seconds() -> None:
         (ps.Report(ps.State(), skipped="off"), "off", "power saver is off"),
         (ps.Report(ps.State(on=True), ("lowered 3 new process(es)",)), "ok", None),
         (ps.Report(ps.State(on=True, problem="ps could not be read")), "error", None),
+        (
+            ps.Report(ps.State(paused=(ps.Paused("a", "p", "coder-1", datetime.now(UTC)),))),
+            "error",
+            None,
+        ),
         (ps.Report(ps.State(), skipped="another rlx enforces power saver"), "ok", None),
     ],
 )
@@ -274,6 +352,10 @@ def test_the_cli_never_writes_the_config_from_the_tray_process(tmp_path: Path) -
     before = config.read_bytes()
     assert tray.power_saver_on(config) is True
     assert config.read_bytes() == before
-    config.write_text("[power_saver]\nenabled = 1\n", encoding="utf-8")
-    assert tray.power_saver_on(config) is False, "only true is on"
+    for on in ("1", '"yes"', '"on"'):
+        config.write_text(f"[power_saver]\nenabled = {on}\n", encoding="utf-8")
+        assert tray.power_saver_on(config) is True, f"on as the engine reads {on}"
+        assert load_config(config).power_saver.enabled is True
+    config.write_text('[power_saver]\nenabled = "maybe"\n', encoding="utf-8")
+    assert tray.power_saver_on(config) is None, "a value the config refuses: no item"
     assert tray.power_saver_on(tmp_path / "missing.toml") is False

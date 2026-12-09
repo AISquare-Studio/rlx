@@ -31,6 +31,7 @@ from textual.timer import Timer
 from textual.widgets import Label, Static, Switch
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui.power_saver_mark import PowerSaverShown
 from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.widgets.slider import Slider
@@ -41,8 +42,8 @@ from aisquare.services import settings as settings_service
 
 TITLE = ("Power saver", f"keep {PRODUCT_NAME} light while you need the machine")
 LABEL = f"Limit {PRODUCT_NAME}'s CPU and memory"
-"""The switch's words: what it does, under the section's title (the manager's review, #9885).
-Off, the section is this one row: its title's words say what it is for."""
+"""The switch's words: what it does, under the section's title (the manager's review). Off,
+the section is this one row: its title's words say what it is for."""
 CPU_LABEL = "CPU limit"
 MEMORY_LABEL = "Memory limit"
 READING = f"{PRODUCT_NAME} now: reading…"
@@ -293,6 +294,8 @@ class PowerSaverSection(Vertical):
         why not, when the config would not take it."""
         try:
             saved = write()
+        except settings_service.NotTheOwners as exc:  # an asq in an agent's shell (PS1)
+            return str(exc)
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — power saver is left as it was: {exc}"
         except Exception as exc:  # a broken config.toml: said, nothing written
@@ -334,6 +337,7 @@ class PowerSaverSection(Vertical):
         clamped.update(Text("\n".join(settings.clamp_lines())))
         clamped.display = bool(settings.clamped)
         self._follow_now(settings.enabled)
+        self.post_message(PowerSaverShown(settings))  # the sidebar's mark, now, not next frame
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file (Reset all, a page opened again): what it holds now."""

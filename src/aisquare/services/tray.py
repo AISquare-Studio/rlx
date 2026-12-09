@@ -207,13 +207,20 @@ def tray_table(config: Path, name: str = "tray") -> Mapping[str, Any] | None:
 
 def power_saver_on(config: Path) -> bool | None:
     """Whether ``config`` has power saver on (``[power_saver] enabled``, PS1), read as the menu
-    opens; off when the file or the table is not there, as the config's default is. ``None``
-    when the file will not read or parse: the menu then shows no power saver item, rather than
-    a tick that may be wrong."""
+    opens, through ``core.config.PowerSaverSettings`` as the engine reads it (``1`` or
+    ``"yes"`` is on there, so here too); off when the file or the table is not there, as the
+    config's default is. ``None`` when the file will not read or parse, or the table is not
+    one the config takes: the menu then shows no power saver item, rather than a tick that
+    may be wrong."""
+    from aisquare.core.config import PowerSaverSettings  # lazy: read as the menu opens
+
     table = tray_table(config, "power_saver")
     if table is None:
         return None
-    return table.get("enabled") is True
+    try:
+        return PowerSaverSettings.model_validate(table).enabled
+    except ValueError:  # pydantic's ValidationError: a table the config refuses
+        return None
 
 
 # --- the menu -------------------------------------------------------------------------------------

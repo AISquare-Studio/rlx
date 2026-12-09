@@ -467,8 +467,8 @@ class PowerSaverPart:
             return PartHealth("off", "power saver is off")
         state = report.state
         extra: dict[str, Any] = {"over": state.over, "paused": len(state.paused)}
-        if state.problem:
-            return PartHealth("error", f"{report.said()}; {state.problem}", extra=extra)
+        if state.problem or state.left_to_undo:  # said by report.said(), as the CLI's Now line
+            return PartHealth("error", report.said(), extra=extra)
         return PartHealth("ok", report.said(), extra=extra)
 
     def stop_part(self) -> None:

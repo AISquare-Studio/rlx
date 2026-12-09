@@ -5,7 +5,12 @@ Power saver keeps rlx's agents to a CPU and memory budget while the person needs
 ``off`` save ``[power_saver] enabled`` (``services.settings.set_power_saver``), then take one
 tick at once, so the change is not left to the next one; a running rlx service or window that
 holds the tick's lock takes it from there within ``TICK_SECONDS``. ``status`` says the limits,
-rlx's share now, what is held, lowered and paused, and what this platform gets.
+rlx's share now, what is held, lowered and paused, what turning off left undone, and what
+this platform gets.
+
+``on`` and ``off`` (and their limits) are the owner's: from a fleet agent's environment they
+refuse and change nothing (``services.settings.NotTheOwners``), as ending a pause does.
+``status`` is open to anyone.
 
 The functions' names are their own (``cli_power_saver_on``, not ``on``):
 ``tests/test_config_writes_stay_in_the_cli.py`` follows calls by name, and an ``x.on(...)``
@@ -53,7 +58,7 @@ def cli_power_saver_on(
     """Turn power saver on: rlx's agents run at background priority, spawns and gated test
     runs are held while rlx is over a limit, running managers are told, and an idle agent is
     paused while memory stays over. Off by default; the same switch as App settings' and the
-    tray's."""
+    tray's. The owner's alone: refused from a fleet agent's shell."""
     notes: list[str] = []
     try:
         with expected_config_write_errors():
@@ -67,6 +72,8 @@ def cli_power_saver_on(
                 if moved:
                     notes.append(moved)
             settings = settings_service.set_power_saver(True)
+    except settings_service.NotTheOwners as exc:
+        fail(str(exc), error="owner_only", detail=str(exc))
     except ValueError as exc:  # a file that will not read: nothing was turned on
         fail(
             f"power saver could not be turned on: {exc}",
@@ -81,10 +88,13 @@ def cli_power_saver_on(
 @app.command("off")
 def cli_power_saver_off() -> None:
     """Turn power saver off: agents back at normal priority, the agents it paused resumed, and
-    running managers told to carry on."""
+    running managers told to carry on. The owner's alone: refused from a fleet agent's
+    shell."""
     try:
         with expected_config_write_errors():
             settings = settings_service.set_power_saver(False)
+    except settings_service.NotTheOwners as exc:
+        fail(str(exc), error="owner_only", detail=str(exc))
     except ValueError as exc:  # a file that will not read: nothing was turned off
         fail(
             f"power saver could not be turned off: {exc}",
@@ -96,8 +106,8 @@ def cli_power_saver_off() -> None:
 
 @app.command("status")
 def cli_power_saver_status() -> None:
-    """Whether power saver is on, its limits, rlx's share of the machine now, and what it holds,
-    lowered and paused."""
+    """Whether power saver is on, its limits, rlx's share of the machine now, what it holds,
+    lowered and paused, and what turning it off left undone."""
     settings = settings_service.power_saver_settings()
     now = power_saver.now_reading(settings=settings)
     machine = _machine()
@@ -167,6 +177,8 @@ def _status_lines(now: power_saver.Now, machine: power_saver.Machine | None) -> 
     if settings.enabled:
         since = _when(state.since) if state.on else None
         head = "Power saver is on" + (f", since {since}" if since else "") + "."
+    elif state.left_to_undo:
+        head = "Power saver is off, with some of it not yet undone."
     else:
         head = f"Power saver is off. Turn it on: {word} power-saver on"
     cpu = f"{settings.cpu_percent}%"
@@ -195,10 +207,29 @@ def _status_lines(now: power_saver.Now, machine: power_saver.Machine | None) -> 
         else:
             lines.append("  Paused:        none")
         lines.append(f"  Enforced:      {_ticked(now)}")
-        if state.problem:
-            lines.append(f"  Last problem:  {state.problem}")
+    else:
+        lines += _left_lines(state)
+    if state.problem:
+        lines.append(f"  Last problem:  {state.problem}")
     lines.append(f"  On this machine: {power_saver.steps_here()}")
     lines += [f"note: {line}" for line in settings.clamp_lines()]
+    return lines
+
+
+def _left_lines(state: power_saver.State) -> list[str]:
+    """Off: what turning off left undone, which a running rlx tries again."""
+    if not state.left_to_undo:
+        return []
+    minutes = int(power_saver.RETRY_EVERY.total_seconds() // 60)
+    lines = [
+        f"  Still paused:  {each.label} (its resume failed; tried again every {minutes} min)"
+        for each in state.paused
+    ]
+    if state.lowered:
+        lines.append(
+            f"  Still lowered: {len(state.lowered)} process(es) at background priority (put "
+            "back once ps reads)"
+        )
     return lines
 
 
@@ -220,5 +251,6 @@ def _status_json(now: power_saver.Now, machine: power_saver.Machine | None) -> d
         "paused": [each.as_json() for each in state.paused],
         "ticking": state.measured_at is not None and state.fresh(datetime.now(UTC)),
         "problem": state.problem,
+        "left_to_undo": state.left_to_undo,
         "steps": power_saver.steps_here(),
     }

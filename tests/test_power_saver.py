@@ -31,6 +31,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import load, locking, paths, process_table
 from aisquare.core.config import PowerSaverSettings, load_config
+from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import power_saver as ps
@@ -52,9 +53,10 @@ T0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 #: Ten CPUs and 10,000,000 KiB: every share below is a round sum over ten.
 TEN = ps.Machine(cpus=10, total_kb=10_000_000)
 
-#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``: a tmux server (100) with three panes,
-#: coder-1 (200, its claude 201: 2.3 GB), coder-2 (210, 211: 1.0 GB) and the manager (300,
-#: 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999) that is never rlx's.
+#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=`` at :data:`T0`: a tmux server (100) with three
+#: panes, coder-1 (200, its claude 201: 2.3 GB), coder-2 (210, 211: 1.0 GB) and the manager
+#: (300, 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999) that is never
+#: rlx's. Read later, every ``etime`` is that much older (:func:`_aged`).
 PS = """\
     1     0   0.0     1000 10-00:00:00
   100     1   2.0     2000    01:00:00
@@ -68,6 +70,32 @@ PS = """\
   999     1 300.0  5000000       01:00
 """
 AGENT_PIDS = [200, 201, 210, 211, 300, 301]
+
+
+def _seconds(etime: str) -> int:
+    """A line's ``etime`` as seconds; negative (``-00:55``) for a process started after T0."""
+    if etime.startswith("-"):
+        return -(process_table.parse_etime(etime[1:]) or 0)
+    return process_table.parse_etime(etime) or 0
+
+
+def _etime(seconds: int) -> str:
+    days, rest = divmod(seconds, 86_400)
+    hours, rest = divmod(rest, 3_600)
+    minutes, left = divmod(rest, 60)
+    clock = f"{hours:02d}:{minutes:02d}:{left:02d}"
+    return f"{days}-{clock}" if days else clock
+
+
+def _aged(text: str, by: timedelta) -> str:
+    """``text``, a ``ps`` as at T0, read ``by`` later: every ``etime`` that much older, as a
+    real machine's are, so each process's start (``power_saver.starts``) stays where it was."""
+    lines = []
+    for line in text.splitlines():
+        pid, ppid, cpu, rss, etime = line.split()
+        age = _etime(_seconds(etime) + int(by.total_seconds()))
+        lines.append(f"{pid:>5} {ppid:>5} {cpu:>5} {rss:>8} {age:>12}")
+    return "\n".join(lines) + "\n"
 
 
 def _row(label: str, *, role: str = "coder", project_id: str = "prj_a") -> FleetAgent:
@@ -119,6 +147,8 @@ class Fleet:
         self.notes: list[tuple[str, str]] = []
         self.paused: list[str] = []
         self.resumed: list[str] = []
+        self.resume_fails = False
+        self.holds_released = 0
         self.state_file = tmp_path / "power-saver.json"
         self.lock = tmp_path / "power-saver.lock"
 
@@ -126,7 +156,7 @@ class Fleet:
         return ps.Seams(
             rows=lambda: [row for row in self.rows if row.label not in self.paused],
             roots=lambda rows: {r.id: self.roots[r.id] for r in rows if r.id in self.roots},
-            read_ps=lambda: self.ps,
+            read_ps=lambda: None if self.ps is None else _aged(self.ps, self.now - T0),
             machine=lambda: TEN,
             pressure=lambda: self.pressure,  # type: ignore[arg-type,return-value]
             own=lambda: [400],
@@ -135,14 +165,21 @@ class Fleet:
             idle=lambda row: row.label in self.idle,
             pause=lambda row: self.paused.append(row.label),
             resume=self._resume,
+            release_holds=self._release_holds,
             clock=lambda: self.now,
             platform=platform,
         )
 
     def _resume(self, paused: ps.Paused) -> bool:
+        if self.resume_fails:
+            raise fleet_service.FleetError(f"{paused.label} would not start")
         self.resumed.append(paused.label)
         self.paused.remove(paused.label)
         return True
+
+    def _release_holds(self) -> int:
+        self.holds_released += 1
+        return 1
 
     def tick(self, settings: PowerSaverSettings, *, after: timedelta | None = None) -> ps.Report:
         if after is not None:
@@ -279,12 +316,12 @@ def test_every_agent_process_is_lowered_once_new_ones_as_seen_and_all_restored_o
     fleet.ps += "  212   211  30.0   100000       00:05\n"  # coder-2 started a test run
     fleet.tick(_on(), after=timedelta(seconds=10))
     assert fleet.priority.lowered == [AGENT_PIDS, [212]], "the new process alone"
-    assert fleet.state().lowered == frozenset([*AGENT_PIDS, 212])
+    assert set(fleet.state().lowered) == {*AGENT_PIDS, 212}
 
     fleet.tick(OFF, after=timedelta(seconds=15))
     assert fleet.priority.restored == [sorted([*AGENT_PIDS, 212])]
     assert all(pid not in (100, 400, 999, 1) for call in fleet.priority.lowered for pid in call)
-    assert fleet.state().on is False and fleet.state().lowered == frozenset()
+    assert fleet.state().on is False and not fleet.state().lowered
 
 
 def test_an_ended_process_is_forgotten_and_one_started_under_a_lowered_one_is_restored_too(
@@ -301,13 +338,64 @@ def test_an_ended_process_is_forgotten_and_one_started_under_a_lowered_one_is_re
     assert fleet.priority.restored == [[200, 201, 205, 210, 300, 301]]
 
 
-def test_with_ps_unread_at_turn_off_the_pids_it_lowered_are_restored_all_the_same(
+def test_with_ps_unread_at_turn_off_no_pid_is_touched_and_a_later_off_tick_puts_them_back(
     fleet: Fleet,
 ) -> None:
+    """Unread, the pids it lowered are never restored as they are (one may be another
+    process's since, which a restore would take out of the background it chose): kept, said,
+    and put back by the first off tick ``RETRY_EVERY`` later that reads ``ps``."""
     fleet.tick(_on())
-    fleet.ps = None
-    fleet.tick(OFF, after=timedelta(seconds=5))
+    read, fleet.ps = fleet.ps, None
+    report = fleet.tick(OFF, after=timedelta(seconds=5))
+    assert fleet.priority.restored == []
+    assert set(report.state.lowered) == set(AGENT_PIDS) and report.state.left_to_undo
+    said = report.said()
+    assert "not done: ps could not be read" in said
+    assert "6 process(es) still at background priority" in said
+
+    fleet.ps = read
+    waiting = fleet.tick(OFF, after=timedelta(seconds=35))
+    assert waiting.skipped is not None and waiting.skipped.startswith("off; 6 process(es)")
+    assert fleet.priority.restored == [], "tried again once a minute, not every tick"
+    fleet.tick(OFF, after=timedelta(seconds=5) + ps.RETRY_EVERY)
     assert fleet.priority.restored == [AGENT_PIDS]
+    assert not fleet.state().left_to_undo
+    assert fleet.tick(OFF, after=timedelta(minutes=3)).skipped == "off", "nothing left"
+    assert [text for _, text in fleet.notes].count(ps.NOTE_OFF) == 1, "told once, as it turned off"
+
+
+def test_a_lowered_process_that_detached_or_whose_tmux_did_not_answer_is_put_back_on_off(
+    fleet: Fleet,
+) -> None:
+    """A pid it lowered is forgotten only once ``ps`` no longer lists it, never because it left
+    an agent's tree: one that detached (``setsid``, a double fork: launchd's now), and a whole
+    tree whose tmux server did not answer at the off tick, are put back all the same."""
+    assert fleet.ps is not None
+    fleet.ps += "  202   201   1.0    10000       00:30\n"  # coder-1's child
+    fleet.tick(_on())
+    assert 202 in fleet.state().lowered
+    fleet.ps = fleet.ps.replace("  202   201", "  202     1")  # it detached
+    fleet.tick(_on(), after=timedelta(seconds=5))
+    assert 202 in fleet.state().lowered, "detached, still the process it lowered"
+    del fleet.roots["agt_coder-2"]  # coder-2's tmux did not answer at the off tick
+    fleet.tick(OFF, after=timedelta(seconds=10))
+    assert fleet.priority.restored == [sorted([*AGENT_PIDS, 202])]
+    assert not fleet.state().left_to_undo
+
+
+def test_a_pid_reused_since_is_another_process_and_never_touched(fleet: Fleet) -> None:
+    """Each pid is kept with its start: one ``ps`` lists with another start is another
+    process (here one of the person's, in coder-2's claude's pid), which turning off never
+    restores, and which is forgotten as the one it lowered."""
+    fleet.tick(_on())
+    assert fleet.ps is not None
+    # coder-2's claude ended; 55 s after T0 a process of the person's took its pid.
+    fleet.ps = fleet.ps.replace(
+        "  211   210  40.0   800000       01:00\n", "  211     1   9.0   100000      -00:55\n"
+    )
+    report = fleet.tick(OFF, after=timedelta(minutes=1))
+    assert fleet.priority.restored == [[200, 201, 210, 300, 301]]
+    assert 211 not in report.state.lowered and not report.state.left_to_undo
 
 
 def test_macos_priority_is_what_taskpolicy_b_calls_and_0_puts_it_back() -> None:
@@ -489,6 +577,37 @@ def test_macos_memory_pressure_alone_counts_as_memory_over_for_the_pause(fleet: 
     assert fleet.paused == ["coder-1"]
 
 
+def test_a_resume_that_fails_is_kept_said_and_tried_again_by_a_later_off_tick(
+    fleet: Fleet,
+) -> None:
+    """Off forgets nothing it could not undo: the paused agent whose resume failed stays in the
+    state, the "Now:" line says so, and the next off tick a minute on resumes it."""
+    over = _on(memory_percent=35)
+    fleet.tick(over)
+    fleet.tick(over, after=timedelta(minutes=2))
+    assert fleet.paused == ["coder-1"]
+    fleet.resume_fails = True
+    report = fleet.tick(OFF, after=timedelta(minutes=3))
+    assert [each.label for each in fleet.state().paused] == ["coder-1"]
+    said = report.said()
+    assert "not done: resume coder-1: FleetError: coder-1 would not start" in said
+    assert "still paused: coder-1 (tried again every 1 min while off)" in said
+
+    waiting = fleet.tick(OFF, after=timedelta(minutes=3, seconds=30))
+    assert waiting.skipped == "off; still paused: coder-1 (tried again every 1 min while off)"
+    fleet.resume_fails = False
+    fleet.tick(OFF, after=timedelta(minutes=4))
+    assert fleet.resumed == ["coder-1"] and fleet.state().paused == ()
+    assert [text for _, text in fleet.notes].count(ps.NOTE_OFF) == 1, "told once, as it turned off"
+
+
+def test_turning_off_releases_power_savers_holds_so_carry_on_is_true(fleet: Fleet) -> None:
+    fleet.tick(_on())
+    report = fleet.tick(OFF, after=timedelta(seconds=5))
+    assert fleet.holds_released == 1
+    assert "released 1 hold on spawns" in report.did
+
+
 def test_turning_off_resumes_exactly_the_agents_it_paused(fleet: Fleet) -> None:
     fleet.rows.append(_row("coder-3"))  # paused by the person, not by power saver
     over = _on(memory_percent=35)
@@ -537,25 +656,22 @@ def test_off_with_nothing_to_undo_a_tick_reads_and_does_nothing(fleet: Fleet) ->
 def test_the_tuis_tick_waits_its_turn_and_skips_an_off_switch_with_nothing_to_undo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ticks: list[PowerSaverSettings] = []
-    monkeypatch.setattr(ps, "tick_power_saver", lambda *, settings: ticks.append(settings))
     monkeypatch.setattr(ps, "_tui_ticked", None)
     clock = [100.0]
-    assert ps.tick_when_due(OFF, clock=lambda: clock[0]) is None
-    assert ticks == [], "off, nothing on in the state: no tick, no lock, no write"
 
-    clock[0] = 106.0
-    ps.tick_when_due(_on(), clock=lambda: clock[0])
-    clock[0] = 108.0
-    ps.tick_when_due(_on(), clock=lambda: clock[0])
-    clock[0] = 111.0
-    ps.tick_when_due(_on(), clock=lambda: clock[0])
-    assert len(ticks) == 2, "at most one every five seconds"
+    def due(settings: PowerSaverSettings, at: float) -> bool:
+        clock[0] = at
+        return ps.tui_tick_due(settings, clock=lambda: clock[0])
+
+    assert due(OFF, 100.0) is False, "off, nothing on in the state: no tick, no lock, no write"
+    assert [due(_on(), 106.0), due(_on(), 108.0), due(_on(), 111.0)] == [True, False, True]
 
     ps.write_state(ps.State(on=True))
-    clock[0] = 120.0
-    ps.tick_when_due(OFF, clock=lambda: clock[0])
-    assert len(ticks) == 3, "off with steps to undo: it ticks"
+    assert due(OFF, 120.0) is True, "off with steps to undo: it ticks"
+    ps.write_state(ps.State(paused=(ps.Paused("agt_x", "prj_a", "coder-1", T0),)))
+    assert due(OFF, 130.0) is True, "off, a resume left to try again: it ticks"
+    ps.write_state(ps.State())
+    assert due(OFF, 140.0) is False
 
 
 def test_the_state_reads_back_and_a_broken_file_reads_as_none(tmp_path: Path) -> None:
@@ -565,17 +681,21 @@ def test_the_state_reads_back_and_a_broken_file_reads_as_none(tmp_path: Path) ->
         measured_at=T0,
         usage=ps.Usage(18.5, 72.0, "warn", 3, 8),
         over_cpu=True,
-        lowered=frozenset([5, 6]),
+        lowered={5: T0 - timedelta(minutes=1), 6: T0},
         paused=(ps.Paused("agt_x", "prj_a", "coder-1", T0),),
         last_note_at=T0,
+        problem="resume coder-1: FleetError: no",
+        tried_at=T0,
     )
     path = tmp_path / "state.json"
     ps.write_state(state, path)
     assert ps.read_state(path) == state
     path.write_text("{not json", encoding="utf-8")
     assert ps.read_state(path) == ps.State()
-    path.write_text(json.dumps({"on": "yes", "lowered": ["x", 5], "paused": [{}]}), "utf-8")
-    assert ps.read_state(path).lowered == frozenset([5])
+    started = T0.isoformat()
+    lowered = ["x", 5, {"pid": 5}, {"pid": 6, "started": "noon"}, {"pid": 7, "started": started}]
+    path.write_text(json.dumps({"on": "yes", "lowered": lowered, "paused": [{}]}), "utf-8")
+    assert ps.read_state(path).lowered == {7: T0}, "a pid with no start is no pid it can tell"
 
 
 # --- step 2: the hold -------------------------------------------------------------------------
@@ -617,30 +737,80 @@ def ps_headroom() -> Any:
     return memory.Headroom(65_536, 131_072, "normal", None, "test")
 
 
+AGENT = "ses_manager_1"
+"""A spawn an agent asks for (``fleet spawn … --as <its session>``); ``user`` is the person's."""
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="rlx runs no fleet on Windows")
-def test_a_spawn_past_the_floor_is_held_with_the_reason_power_saver(
+@pytest.mark.parametrize("cap", ["auto", "5"])
+def test_an_agents_spawn_is_held_at_any_count_and_the_persons_is_started_with_a_note(
+    cap: str,
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
     machine: admission.Machine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The machine reads calm; rlx is over the person's limit: the hold names power saver, and
-    ``fleet capacity`` does too. Off, the same spawn is admitted (the control)."""
+    """While rlx is over the person's limit (the machine itself calm): an agent's spawn is held
+    with no agent running, by auto admission and by a fixed max_agents_per_project alike; the
+    person's own spawn starts, its receipt saying power saver is on. Under the limit, the
+    watcher wakes the manager and the agent's spawn starts, its hold released."""
     monkeypatch.setattr(fleet_service, "nudge_manager", lambda *a, **k: True)
+    settings_service.set_value("fleet.max_agents_per_project", cap)
     settings_service.set_power_saver(True)
     _fresh(ps.Usage(41.0, 9.0, "normal"))
-    admitted = [fleet_service.spawn(project, "coder", worktree=False) for _ in range(3)]
-    assert all(any("power saver" in note for note in r.notes) for r in admitted)
-    with pytest.raises(fleet_service.CapacityRefused, match="power saver on, rlx at 41% CPU"):
-        _coder(project)
+    with pytest.raises(fleet_service.CapacityRefused, match="power saver on, rlx at 41% CPU") as no:
+        _coder(project, spawned_by=AGENT)
+    assert "a spawn an agent asks for waits while it is, whatever the count" in str(no.value)
     [hold] = fleet_service.holds()
-    assert "power saver" in hold.signal
+    assert hold.saver and hold.kind == "power-saver"
     capacity = CliRunner().invoke(app, ["--json", "fleet", "capacity"])
     assert "power saver" in capacity.stdout
 
-    settings_service.set_power_saver(False)
-    assert ps.busy_signal() is None
+    mine = fleet_service.spawn(project, "coder", worktree=False)
+    assert any(
+        note.startswith("power saver is on and rlx is over its limit") for note in mine.notes
+    )
+    assert fleet_service.freed_holds() == [], "still over: nothing to wake for"
+
+    _fresh(ps.Usage(12.0, 9.0, "normal"))
+    [freed] = fleet_service.freed_holds()
+    assert freed.why == "power saver no longer reads rlx over its limit"
+    _coder(project, spawned_by=AGENT)
+    assert fleet_service.holds() == [], "admitted under the limit: its hold released"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="rlx runs no fleet on Windows")
+def test_off_an_agents_spawn_is_not_held_and_a_resume_never_is(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: admission.Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: the same reading with power saver off holds nothing."""
+    monkeypatch.setattr(fleet_service, "nudge_manager", lambda *a, **k: True)
+    _fresh(ps.Usage(41.0, 9.0, "normal"))
+    _coder(project, spawned_by=AGENT)
+    assert fleet_service.holds() == [] and ps.busy_signal() is None
+
+
+def test_release_takes_away_power_savers_holds_and_no_other() -> None:
+    """Turning off (``Seams.release_holds``) forgets power saver's holds at once, so the "carry
+    on" note is true; a busy machine's hold stays."""
+    now = datetime.now(UTC)
+    until = now + timedelta(minutes=5)
+    saver = fleet_service.Hold("prj_s", now, until, "power saver on, rlx at 41% CPU", saver=True)
+    busy = fleet_service.Hold("prj_b", now, until, "cpu load 2.0 per CPU, busy at >= 1.0")
+    with store_session() as store:
+        for hold in (saver, busy):
+            store.set_meta(fleet_service._BUSY_HOLD_META + hold.project_id, hold.as_meta())
+    assert {hold.project_id: hold.kind for hold in fleet_service.holds()} == {
+        "prj_s": "power-saver",
+        "prj_b": "busy",
+    }
+    assert fleet_service.release_power_saver_holds() == 1
+    assert [hold.project_id for hold in fleet_service.holds()] == ["prj_b"]
 
 
 # --- step 2: the gate, one run at a time ----------------------------------------------------------

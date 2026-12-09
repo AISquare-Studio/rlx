@@ -10,6 +10,9 @@ adopts it.
 from __future__ import annotations
 
 import sys
+import threading
+import time
+from collections.abc import Callable
 
 import pytest
 from rich.text import Text
@@ -26,6 +29,7 @@ from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
 from aisquare.cli.ui.widgets.slider import Slider
 from aisquare.core import paths
 from aisquare.core.config import PowerSaverSettings, load_config
+from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.services import power_saver
 from aisquare.services import settings as settings_service
 from tests.test_ui_shell import drive, fleet_app, settle
@@ -36,8 +40,26 @@ from tests.test_ui_shell import script as _script
 no_real_tmux = _no_real_tmux
 script = _script
 
-#: Past the sliders' rest (``SAVE_AFTER``): long enough for its timer to fire.
-RESTED = section_view.SAVE_AFTER + 0.4
+#: The most a test waits for the sliders' save (``SAVE_AFTER`` after they rest), polling the
+#: file: never a fixed wait used as the sync.
+SAVED_WITHIN = 10.0
+
+
+async def _saved(pilot: Pilot[None], read: Callable[[], int], want: int) -> int:
+    """What ``read`` (the file's value) gives once it is ``want``, asked every 50 ms for at most
+    :data:`SAVED_WITHIN`; what it last gave, if never."""
+    deadline = time.monotonic() + SAVED_WITHIN
+    while (got := read()) != want and time.monotonic() < deadline:
+        await pilot.pause(0.05)
+    return got
+
+
+def _cpu() -> int:
+    return load_config().power_saver.cpu_percent
+
+
+def _memory() -> int:
+    return load_config().power_saver.memory_percent
 
 
 # --- the Slider, alone ------------------------------------------------------------------------
@@ -186,21 +208,34 @@ def _limits_shown(section: PowerSaverSection) -> bool:
     return bool(section.query_one(f"#{section_view.LIMITS}").display)
 
 
-def test_the_switch_shows_the_limits_only_while_on_and_saves_at_once() -> None:
-    async def go(pilot: Pilot[None]) -> list[tuple[bool, bool]]:
+def test_the_switch_shows_the_limits_only_while_on_saves_at_once_and_the_mark_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Saved at once, the limits shown while on, and the sidebar's mark with it: from the
+    switch, not a frame later (here no frame reads ``[power_saver]``, so only the switch can
+    show it)."""
+    monkeypatch.setattr(ui_app, "_power_saver_frame", lambda *, enforce: (None, False))
+
+    async def go(pilot: Pilot[None]) -> list[tuple[bool, bool, bool]]:
         app, section = await _section(pilot)
-        seen = [(load_config().power_saver.enabled, _limits_shown(section))]
+        mark = app.query_one(PowerSaverMark)
+
+        def now() -> tuple[bool, bool, bool]:
+            return load_config().power_saver.enabled, _limits_shown(section), bool(mark.display)
+
+        seen = [now()]
         for _ in range(2):
             await pilot.click(f"#{section_view.SWITCH}")
             await settle(app)
-            seen.append((load_config().power_saver.enabled, _limits_shown(section)))
+            seen.append(now())
         return seen
 
-    assert drive(go, size=(120, 40)) == [(False, False), (True, True), (False, False)]
+    on, off = (True, True, True), (False, False, False)
+    assert drive(go, size=(120, 40)) == [off, on, off]
 
 
 def test_power_saver_is_the_first_section_of_user_preferences_and_off_is_one_row() -> None:
-    """The design's place (the manager's review, #9885): first in the tab, in sight as it
+    """The design's place (the manager's review): first in the tab, in sight as it
     opens, since it is turned on as a meeting starts; off, its title and the switch's row,
     whose words say what it does."""
 
@@ -232,18 +267,13 @@ def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_f
         seen: dict[str, object] = {"shown": (cpu.value, memory.value)}
         cpu.focus()
         await pilot.press("right", "right")
-        seen["before rest"] = load_config().power_saver.cpu_percent
-        await pilot.pause(RESTED)
-        await settle(app)
-        seen["cpu saved"] = load_config().power_saver.cpu_percent
+        seen["before rest"] = _cpu()
+        seen["cpu saved"] = await _saved(pilot, _cpu, 35)
         memory.focus()
         await pilot.press("end")
-        await pilot.pause(RESTED)
-        await settle(app)
+        seen["memory at the end"] = await _saved(pilot, _memory, 80)
         await pilot.press("home")
-        await pilot.pause(RESTED)
-        await settle(app)
-        seen["memory saved"] = load_config().power_saver.memory_percent
+        seen["memory saved"] = await _saved(pilot, _memory, 20)
         # Changed in the file by another surface (the CLI, the tray): the form reads it again.
         settings_service.set_power_saver_limit("cpu_percent", 60)
         section.reread(load_config())
@@ -256,6 +286,7 @@ def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_f
         "shown": (25, 35),
         "before rest": 25,
         "cpu saved": 35,
+        "memory at the end": 80,
         "memory saved": 20,
         "reread": 60,
     }
@@ -265,15 +296,13 @@ def test_a_click_on_a_limits_track_sets_and_saves_it() -> None:
     settings_service.set_power_saver(True)
 
     async def go(pilot: Pilot[None]) -> tuple[int, int]:
-        app, section = await _section(pilot)
+        _, section = await _section(pilot)
         memory = section.query_one(f"#{section_view.MEMORY}", Slider)
         content = memory.content_region
         track = memory._track_width(content.width)
         x, y = content.x - memory.region.x, content.y - memory.region.y
         await pilot.click(f"#{section_view.MEMORY}", offset=(x + track - 1, y))
-        await pilot.pause(RESTED)
-        await settle(app)
-        return memory.value, load_config().power_saver.memory_percent
+        return memory.value, await _saved(pilot, _memory, 80)
 
     assert drive(go, size=(120, 40)) == (80, 80)
 
@@ -332,6 +361,21 @@ def test_a_switch_the_config_will_not_take_is_refused_and_put_back(
     assert load_config().power_saver.enabled is False
 
 
+def test_from_a_fleet_agents_environment_the_switch_is_refused_in_the_owners_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+
+    async def go(pilot: Pilot[None]) -> bool:
+        app, section = await _section(pilot)
+        await pilot.click(f"#{section_view.SWITCH}")
+        await settle(app)
+        return section.query_one(f"#{section_view.SWITCH}", Switch).value
+
+    assert drive(go, size=(120, 40)) is False
+    assert load_config().power_saver.enabled is False
+
+
 # --- the sidebar's mark, and the TUI's tick ---------------------------------------------------
 
 
@@ -355,18 +399,67 @@ def test_the_sidebar_says_power_saver_while_it_is_on() -> None:
     assert tip is not None and "30% CPU and 35% memory" in tip
 
 
-def test_a_frame_with_no_service_ticks_power_saver_and_one_with_a_service_does_not(
+def test_a_frame_with_no_service_picks_the_tick_and_never_runs_it_in_its_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(power_saver, "_tui_ticked", None)
     ticked: list[bool] = []
-    monkeypatch.setattr(
-        power_saver, "tick_when_due", lambda settings: ticked.append(settings.enabled)
-    )
+    monkeypatch.setattr(power_saver, "tick_power_saver", lambda **_: ticked.append(True))
     settings_service.set_power_saver(True)
-    found = ui_app._power_saver_frame(enforce=False)
-    assert found is not None and found.enabled and ticked == []
-    ui_app._power_saver_frame(enforce=True)
-    assert ticked == ([] if sys.platform == "win32" else [True])
+    found, due = ui_app._power_saver_frame(enforce=False)
+    assert found is not None and found.enabled and due is False, "a service ticks it"
+    found, due = ui_app._power_saver_frame(enforce=True)
+    assert due is (sys.platform != "win32")
+    assert ticked == [], "decided in the frame's read, never ticked there"
 
     paths.config_path().write_text("[power_saver\n", encoding="utf-8")
-    assert ui_app._power_saver_frame(enforce=True) is None, "unreadable: the mark stays"
+    assert ui_app._power_saver_frame(enforce=True) == (None, False), "unreadable: the mark stays"
+
+
+def test_the_paint_starts_the_tick_in_a_worker_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pause waits out its grace and a turn-off resumes agents: the tick a frame picks runs
+    off the UI thread, in its own named worker, never in the sidebar's read."""
+    ticks: list[tuple[bool, str]] = []
+
+    def tick(*, settings: PowerSaverSettings) -> None:
+        ticks.append((threading.current_thread() is threading.main_thread(), str(settings.enabled)))
+
+    monkeypatch.setattr(power_saver, "tick_power_saver", tick)
+    monkeypatch.setattr(
+        ui_app, "_power_saver_frame", lambda *, enforce: (PowerSaverSettings(enabled=True), True)
+    )
+
+    async def go(pilot: Pilot[None]) -> None:
+        await settle(fleet_app(pilot))
+
+    drive(go)
+    assert ticks and all(not on_main and on == "True" for on_main, on in ticks)
+
+
+def test_one_tick_at_a_time_a_frame_while_one_runs_starts_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = threading.Event()
+    ticks: list[int] = []
+
+    def tick(*, settings: PowerSaverSettings) -> None:
+        ticks.append(1)
+        release.wait(10)
+
+    monkeypatch.setattr(power_saver, "tick_power_saver", tick)
+
+    async def go(pilot: Pilot[None]) -> str:
+        app = fleet_app(pilot)
+        await settle(app)
+        settings = PowerSaverSettings(enabled=True)
+        app._tick_power_saver(settings)
+        worker = app._power_saver_worker
+        assert worker is not None
+        app._tick_power_saver(settings)  # the first still runs: none
+        assert app._power_saver_worker is worker
+        release.set()
+        await worker.wait()
+        return worker.name
+
+    assert drive(go) == ui_app.POWER_SAVER_WORKER
+    assert ticks == [1]

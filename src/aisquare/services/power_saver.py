@@ -20,14 +20,19 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    -p <pid>`` makes, ``setpriority(PRIO_DARWIN_PROCESS, pid, PRIO_DARWIN_BG)``, made here
    without a process per pid, and undone as ``taskpolicy -B`` undoes it (measured the same on
    macOS 27: a child's ``pri`` 31 to 4 and back, no root); on Linux nice 19 and the idle I/O
-   class (``ionice -c3``); on Windows, which runs no fleet, nothing. Off, the processes rlx
-   lowered get normal priority back (Linux lets only root raise a nice value again: there
-   those keep nice 19 until they end, said in :attr:`Report.kept_low`). Nothing outside the
-   agents' trees is touched.
-2. **Hold.** While rlx is over either limit, a spawn is held with the reason "power saver":
-   :func:`busy_signal` is a busy signal beside ``core.load``'s (``fleet.busy_reading``), so
-   the hold's words and ``fleet capacity`` name it, and ``fleet gate`` admits one run at a
-   time (``fleet.wait_for_room``).
+   class (``ionice -c3``); on Windows, which runs no fleet, nothing. Nothing outside the
+   agents' trees is lowered. Each pid is kept with its start (``ps``'s ``etime``), so a pid
+   is put back only while it is still the process rlx lowered, never one reused since. Off,
+   they get normal priority back, and the processes started under one since, wherever they
+   run then: still in an agent's tree, detached from it, or in a tree whose tmux did not
+   answer (Linux lets only root raise a nice value again: there those keep nice 19 until
+   they end, said in :attr:`State.kept_low`).
+2. **Hold.** While rlx is over either limit, a spawn an agent asks for is held with the
+   reason "power saver", at any agent count and with a fixed ``max_agents_per_project`` too
+   (``fleet._admit_by_power_saver``, on :func:`busy_signal`); the person's own spawn is not
+   held, and its receipt says power saver is on. ``fleet capacity`` names it first among
+   the busy signals, ``fleet gate`` admits one run at a time (``fleet.wait_for_room``), and
+   turning off releases its holds at once.
 3. **Managers.** A board note to every running manager as it turns on, again at most every
    :data:`NOTE_EVERY` while rlx stays over a limit, and "carry on" as it turns off, through
    ``team.add_note`` addressed to the manager: the board's own path, which wakes it.
@@ -38,9 +43,14 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    are resumed. Nothing is frozen (no ``SIGSTOP`` duty cycle): tests stopped and started would
    fail on timing, and agents would chase failures that are not real.
 
+**Off is undone in full.** What turning off could not undo stays in the state: an agent whose
+resume failed, and the processes it lowered while ``ps`` could not be read. A tick tries again
+every :data:`RETRY_EVERY` while the switch stays off, and the CLI says what is left, on or off.
+
 **Where it ticks.** In the long-running rlx that is up: the rlx service
-(``service_host.PowerSaverPart``) when it runs, a TUI's own timer when none does, as the
-manager nudges pick one (``cli.ui.service_client``). A tick holds :data:`LOCK_NAME` and one
+(``service_host.PowerSaverPart``) when it runs, else a TUI, in a worker of its own that its
+frame starts (:func:`tui_tick_due`), as the manager nudges pick one
+(``cli.ui.service_client``). A tick holds :data:`LOCK_NAME` and one
 that finds it held does nothing, so two TUIs on a home never both enforce. What a tick found is
 kept in :data:`STATE_NAME` under the run folder (:class:`State`): the hold, the gate, the CLI's
 status and the settings page read it, and the next tick, in this process or another, goes on
@@ -78,6 +88,13 @@ NOTE_EVERY = timedelta(minutes=10)
 """The least time between two notes to the managers while rlx stays over a limit."""
 PAUSE_AFTER = timedelta(minutes=2)
 """How long memory stays over its limit before an idle agent is paused."""
+RETRY_EVERY = timedelta(minutes=1)
+"""While the switch is off, how often a tick tries again what turning off could not undo: a
+resume that failed, or processes put back once ``ps`` reads again."""
+START_SLACK = timedelta(seconds=3)
+"""How far apart two reads of one process's start may be and still be that process: ``etime``
+is whole seconds, read a moment after the tick's clock. Further apart, the pid is another
+process's (reused since), which power saver never touches."""
 FRESH_SECONDS = 3 * TICK_SECONDS
 """How old a tick's reading may be for the hold and the gate to take it as now; an older one
 (no rlx ticking) is measured again where it is asked."""
@@ -328,18 +345,45 @@ class State:
     memory_limit: int | None = None
     memory_over_since: datetime | None = None
     last_note_at: datetime | None = None
-    lowered: frozenset[int] = frozenset()
-    """The pids rlx put at background priority, which it puts back as it turns off."""
+    lowered: Mapping[int, datetime] = field(default_factory=dict)
+    """The processes rlx put at background priority, by pid, each with its start as ``ps``
+    read it (:func:`starts`): put back as it turns off while the pid is still that process.
+    Forgotten once ``ps`` no longer lists it so (ended, or the pid reused), never only because
+    it left an agent's tree."""
     paused: tuple[Paused, ...] = ()
-    """The agents rlx paused, which it resumes as it turns off."""
+    """The agents rlx paused, which it resumes as it turns off; off, the ones whose resume
+    failed, tried again."""
     kept_low: int = 0
     """Processes whose priority could not be put back (Linux's nice: only root raises it)."""
     problem: str | None = None
-    """What the last tick could not do, said by the status."""
+    """What the last tick could not do, said by the status and the CLI, on or off."""
+    tried_at: datetime | None = None
+    """Off with something left to undo: when a tick last tried (:data:`RETRY_EVERY`)."""
 
     @property
     def over(self) -> bool:
         return self.over_cpu or self.over_memory
+
+    @property
+    def left_to_undo(self) -> bool:
+        """Off, with agents it paused or processes it lowered that it could not put back yet."""
+        return not self.on and bool(self.lowered or self.paused)
+
+    def retry_due(self, now: datetime) -> bool:
+        """Whether an off tick tries again now what is left to undo."""
+        return self.tried_at is None or not timedelta(0) <= now - self.tried_at < RETRY_EVERY
+
+    def left_said(self) -> str | None:
+        """What turning off left undone, in words; ``None`` when nothing is."""
+        if not self.left_to_undo:
+            return None
+        parts = []
+        if self.paused:
+            parts.append("still paused: " + ", ".join(each.label for each in self.paused))
+        if self.lowered:
+            parts.append(f"{len(self.lowered)} process(es) still at background priority")
+        minutes = int(RETRY_EVERY.total_seconds() // 60)
+        return "; ".join(parts) + f" (tried again every {minutes} min while off)"
 
     def fresh(self, now: datetime, within: float = FRESH_SECONDS) -> bool:
         """Whether its reading is recent enough to stand for now."""
@@ -359,10 +403,13 @@ class State:
             "memory_limit": self.memory_limit,
             "memory_over_since": _iso(self.memory_over_since),
             "last_note_at": _iso(self.last_note_at),
-            "lowered": sorted(self.lowered),
+            "lowered": [
+                {"pid": pid, "started": at.isoformat()} for pid, at in sorted(self.lowered.items())
+            ],
             "paused": [each.as_json() for each in self.paused],
             "kept_low": self.kept_low,
             "problem": self.problem,
+            "tried_at": _iso(self.tried_at),
         }
 
     @classmethod
@@ -384,9 +431,7 @@ class State:
             memory_limit=_whole(data.get("memory_limit")),
             memory_over_since=_when(data.get("memory_over_since")),
             last_note_at=_when(data.get("last_note_at")),
-            lowered=frozenset(
-                pid for pid in (lowered if isinstance(lowered, list) else []) if _whole(pid)
-            ),
+            lowered=_lowered_from(lowered),
             paused=tuple(
                 each
                 for each in (Paused.from_saved(item) for item in paused or [])
@@ -396,7 +441,21 @@ class State:
             else (),
             kept_low=_whole(data.get("kept_low")) or 0,
             problem=problem if isinstance(problem, str) else None,
+            tried_at=_when(data.get("tried_at")),
         )
+
+
+def _lowered_from(data: object) -> dict[int, datetime]:
+    """The lowered pids ``data`` keeps, each with its start; one that does not read is left
+    out (no start, no way to tell it from a pid reused since)."""
+    found: dict[int, datetime] = {}
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, Mapping):
+            continue
+        pid, at = _whole(item.get("pid")), _when(item.get("started"))
+        if pid and at is not None:
+            found[pid] = at
+    return found
 
 
 def _iso(when: datetime | None) -> str | None:
@@ -659,7 +718,8 @@ def pick_to_pause(
 @dataclass
 class Seams:
     """What a tick reads and does, each replaceable by a test: the fleet's rows and their panes'
-    pids, ``ps``, the machine, the priority calls, the board, and the fleet's pause and resume."""
+    pids, ``ps``, the machine, the priority calls, the board, the fleet's pause and resume,
+    and its holds on spawns."""
 
     rows: Callable[[], list[FleetAgent]]
     roots: Callable[[list[FleetAgent]], dict[str, int]]
@@ -672,6 +732,7 @@ class Seams:
     idle: Callable[[FleetAgent], bool]
     pause: Callable[[FleetAgent], None]
     resume: Callable[[Paused], bool]
+    release_holds: Callable[[], int]
     clock: Callable[[], datetime] = _now
     platform: str = sys.platform
 
@@ -690,6 +751,7 @@ def default_seams() -> Seams:
         idle=_idle,
         pause=_pause,
         resume=_resume,
+        release_holds=_release_holds,
     )
 
 
@@ -777,6 +839,12 @@ def _resume(paused: Paused) -> bool:
     return True
 
 
+def _release_holds() -> int:
+    from aisquare.services import fleet as fleet_service
+
+    return fleet_service.release_power_saver_holds()
+
+
 @dataclass(frozen=True)
 class Reading:
     """One look at the fleet: its rows, their roots, the table, and rlx's share."""
@@ -832,11 +900,19 @@ class Report:
     """Why the tick did nothing: off, or another rlx enforces."""
 
     def said(self) -> str:
+        """What it did, rlx's share, what it could not do, and what turning off left undone:
+        the CLI's "Now:" line and the service's health."""
         if self.skipped is not None:
             return self.skipped
-        usage = self.state.usage
-        head = f"rlx at {usage.said()}" if usage is not None else "rlx not measured"
-        return "; ".join([*self.did, head])
+        state = self.state
+        usage = state.usage
+        said = [*self.did, f"rlx at {usage.said()}" if usage is not None else "rlx not measured"]
+        if state.problem:
+            said.append(f"not done: {state.problem}")
+        left = state.left_said()
+        if left:
+            said.append(left)
+        return "; ".join(said)
 
 
 def tick_power_saver(
@@ -864,38 +940,43 @@ def tick_power_saver(
 
 
 _tui_ticked: float | None = None
-"""When (``time.monotonic``) :func:`tick_when_due` last looked."""
+"""When (``time.monotonic``) :func:`tui_tick_due` last looked."""
 
 
-def tick_when_due(
+def tui_tick_due(
     settings: PowerSaverSettings,
     *,
     every: float = TICK_SECONDS,
     clock: Callable[[], float] = time.monotonic,
-) -> Report | None:
-    """A TUI's tick, where no rlx service hosts it (``cli.ui.app``'s frame read, which sends
-    the held-back nudges the same way): at most one look every ``every`` seconds, and no tick
-    while power saver is off with nothing left to undo, so an asq with it off reads one small
-    file now and then and writes nothing. ``None`` when it did not tick."""
+) -> bool:
+    """Whether a TUI, where no rlx service hosts the tick (``cli.ui.app``'s frame read, which
+    picks it as the held-back nudges are picked), starts one tick now, in a worker of its own:
+    a pause waits out its grace and a turn-off resumes agents, never inside the frame's read.
+    At most one look every ``every`` seconds, and none while power saver is off with nothing
+    left to undo, so an asq with it off reads one small file now and then and writes
+    nothing."""
     global _tui_ticked
     now = clock()
     if _tui_ticked is not None and 0 <= now - _tui_ticked < every:
-        return None
+        return False
     _tui_ticked = now
-    if not settings.enabled and not read_state().on:
-        return None
-    return tick_power_saver(settings=settings)
+    if settings.enabled:
+        return True
+    state = read_state()
+    return state.on or state.left_to_undo
 
 
 def _tick_held(
     seams: Seams | None, settings: PowerSaverSettings, state_file: Path | None
 ) -> Report:
     state = read_state(state_file)
-    if not settings.enabled and not state.on:
+    if not settings.enabled and not state.on and not state.left_to_undo:
         return Report(state, skipped="off")
     seams = seams or default_seams()
     now = seams.clock()
     if not settings.enabled:
+        if not state.on and not state.retry_due(now):
+            return Report(state, skipped=f"off; {state.left_said()}")
         report = _turn_off(seams, state, now)
         write_state(report.state, state_file)
         return report
@@ -947,15 +1028,18 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
     elif note_due(replace(state, last_note_at=last_note), now, verdict):
         problems += _tell(seams, reading.rows, note_on(settings, usage), did)
         last_note = now
-    # Step 1: every agent process at background priority, each new one as it is seen.
-    lowered = state.lowered
+    # Step 1: every agent process at background priority, each new one as it is seen. One it
+    # lowered is kept while ps lists that process (detached from its tree or not), forgotten
+    # once it ended or its pid is another's.
+    lowered = dict(state.lowered)
     if reading.table is not None:  # unread, what it lowered is kept for its turn-off
-        pids = reading.agent_pids()
-        fresh = sorted(pids - state.lowered)
-        now_low = seams.priority.lower_priority(fresh) if fresh else frozenset()
-        lowered = (state.lowered & pids) | now_low
-        if fresh:
-            did.append(f"lowered {len(lowered - state.lowered)} new process(es)")
+        started = starts(reading.table, now)
+        lowered = still_ours(state.lowered, started)
+        fresh = sorted(pid for pid in reading.agent_pids() if pid in started and pid not in lowered)
+        done = seams.priority.lower_priority(fresh) if fresh else frozenset()
+        lowered.update((pid, started[pid]) for pid in done)
+        if done:
+            did.append(f"lowered {len(done)} new process(es)")
     # Step 4: memory over for PAUSE_AFTER, one idle agent a tick, the largest first.
     over_since = (state.memory_over_since or now) if verdict.memory_over else None
     paused = list(state.paused)
@@ -994,57 +1078,121 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
 
 def _turn_off(seams: Seams, state: State, now: datetime) -> Report:
     """Power saver turned off: normal priority back for the processes rlx lowered (and what
-    they started since, which took their priority), exactly the agents it paused resumed, and
-    "carry on" to the managers."""
-    did: list[str] = ["turned off"]
+    they started since, which took their priority), exactly the agents it paused resumed, its
+    holds on spawns released, and "carry on" to the managers, so that note is true at once.
+
+    What it could not undo stays in the state, and a later tick tries again while the switch
+    stays off (:data:`RETRY_EVERY`): an agent whose resume failed, and the processes it lowered
+    while ``ps`` could not be read (never the raw pids then: one may be another's since). The
+    managers are told once, as it turns off."""
+    turning = state.on
+    did: list[str] = ["turned off" if turning else "tried again"]
     problems: list[str] = []
     reading = read_fleet(seams)
-    kept_low = 0
-    if state.lowered:
-        # Unread, the pids it lowered as the last read found them: normal priority for one
-        # that is no agent's now is what it has anyway, and only root could raise one's nice.
-        back = sorted(
-            _lowered_or_under(reading, state.lowered)
-            if reading.table is not None
-            else state.lowered
-        )
-        restored = seams.priority.restore_priority(back) if back else frozenset()
-        kept_low = len(back) - len(restored)
-        did.append(f"normal priority back for {len(restored)} process(es)")
-        if kept_low:
-            did.append(f"{kept_low} kept their lower priority (only root may raise it here)")
-    resumed = 0
-    for each in state.paused:
-        try:
-            resumed += bool(seams.resume(each))
-        except Exception as exc:  # said; the others are resumed all the same
-            problems.append(f"resume {each.label}: {type(exc).__name__}: {exc}")
-    if resumed:
-        did.append(f"resumed {resumed} agent{'s' if resumed != 1 else ''} it paused")
-    rows = reading.rows if reading.rows else seams.rows()
-    problems += _tell(seams, rows, NOTE_OFF, did)
+    lowered, kept_low = _put_back(seams, reading, state, now, did, problems)
+    paused = _resume_paused(seams, state.paused, did, problems)
+    try:
+        released = seams.release_holds()
+        if released:
+            did.append(f"released {released} hold{'s' if released != 1 else ''} on spawns")
+    except Exception as exc:  # a hold left lapses at its own time
+        problems.append(f"holds: {type(exc).__name__}: {exc}")
+    if turning:
+        problems += _tell(seams, reading.rows, NOTE_OFF, did)
+    left = bool(lowered or paused)
     return Report(
         State(
             on=False,
             measured_at=now,
             usage=reading.usage,
+            lowered=lowered,
+            paused=paused,
             kept_low=kept_low,
             problem="; ".join(problems) or None,
+            tried_at=now if left else None,
         ),
         tuple(did),
     )
 
 
-def _lowered_or_under(reading: Reading, lowered: Collection[int]) -> frozenset[int]:
-    """The agent processes rlx lowered, and those started under one since (which took its
-    priority), as the table now has them: never a process outside the agents' trees."""
-    table = reading.table
-    if table is None:
-        return frozenset()
-    agents = reading.agent_pids()
+def _put_back(
+    seams: Seams,
+    reading: Reading,
+    state: State,
+    now: datetime,
+    did: list[str],
+    problems: list[str],
+) -> tuple[dict[int, datetime], int]:
+    """Normal priority back for what rlx lowered that ``ps`` still lists as that process,
+    and what was started under one since: what is left (all of it while ``ps`` is unread),
+    and how many kept their lower priority."""
+    if not state.lowered:
+        return {}, state.kept_low
+    if reading.table is None:
+        problems.append(
+            f"ps could not be read: {len(state.lowered)} process(es) stay at background "
+            "priority until it reads"
+        )
+        return dict(state.lowered), state.kept_low
+    ours = still_ours(state.lowered, starts(reading.table, now))
+    back = sorted(lowered_or_under(reading.table, ours))
+    restored = seams.priority.restore_priority(back) if back else frozenset()
+    kept_low = len(back) - len(restored)
+    did.append(f"normal priority back for {len(restored)} process(es)")
+    if kept_low:
+        did.append(f"{kept_low} kept their lower priority (only root may raise it here)")
+    return {}, kept_low
+
+
+def _resume_paused(
+    seams: Seams, paused: Sequence[Paused], did: list[str], problems: list[str]
+) -> tuple[Paused, ...]:
+    """Each agent power saver paused, resumed; the ones whose resume failed, kept."""
+    kept: list[Paused] = []
+    resumed = 0
+    for each in paused:
+        try:
+            resumed += bool(seams.resume(each))
+        except Exception as exc:  # said and kept; the others are resumed all the same
+            problems.append(f"resume {each.label}: {type(exc).__name__}: {exc}")
+            kept.append(each)
+    if resumed:
+        did.append(f"resumed {resumed} agent{'s' if resumed != 1 else ''} it paused")
+    return tuple(kept)
+
+
+def starts(table: process_table.Table, now: datetime) -> dict[int, datetime]:
+    """When each process in ``table`` started, by pid, read at ``now`` from ``ps``'s
+    ``etime``: what tells a process rlx lowered from another given its pid since. One whose
+    ``etime`` did not read is left out, and so never lowered."""
+    return {
+        pid: now - timedelta(seconds=proc.elapsed)
+        for pid, proc in table.procs.items()
+        if proc.elapsed is not None
+    }
+
+
+def still_ours(
+    lowered: Mapping[int, datetime], started: Mapping[int, datetime]
+) -> dict[int, datetime]:
+    """The lowered pids still the processes rlx lowered: listed, with the start it kept
+    (within :data:`START_SLACK`)."""
+    kept: dict[int, datetime] = {}
+    for pid, at in lowered.items():
+        now_at = started.get(pid)
+        if now_at is not None and abs(now_at - at) <= START_SLACK:
+            kept[pid] = at
+    return kept
+
+
+def lowered_or_under(table: process_table.Table, lowered: Collection[int]) -> frozenset[int]:
+    """The processes in ``lowered`` (still the ones rlx lowered, :func:`still_ours`) and every
+    process started under one since, which took its priority, wherever it runs now: in an
+    agent's tree, detached from it, or in a tree whose tmux did not answer. Never a process
+    with no lowered one above it."""
     marked = set(lowered)
     found: set[int] = set()
-    for pid in agents:
+    for pid in table.procs:
         node: int | None = pid
         seen: set[int] = set()
         while node is not None and node not in seen and node in table.procs:
