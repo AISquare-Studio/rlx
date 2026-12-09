@@ -58,6 +58,9 @@ class IconSet(NamedTuple):
     paused: str
     """An agent paused: Resume brings it back on the same task. The Pause button and menu
     entries draw it too: one mark, one meaning (Q4)."""
+    suspended: str
+    """An agent suspended (CZ1): its process, or one it runs, stopped, which asq's Resume
+    continues (``services.suspended``). Its row's mark and its pane's bar."""
     not_moved: str
     """A hand-over that failed: an agent at its limit that could not be moved to another
     account (RA11), on its row, in the needs-you lane and in its view."""
@@ -96,7 +99,14 @@ def _roles(
     }
 
 
-_STATES = {"exited": "◌", "limited": "◔", "paused": "‖", "not_moved": "⊘", "done": "✓"}
+_STATES = {
+    "exited": "◌",
+    "limited": "◔",
+    "paused": "‖",
+    "suspended": "☾",
+    "not_moved": "⊘",
+    "done": "✓",
+}
 """The state marks, the same in every set."""
 _GEAR = "\u2699\ufe0e"
 """⚙ in its text presentation (VS15): a monotone gear, never the coloured emoji."""
@@ -175,6 +185,7 @@ PROJECT_ICON = ACTIVE.project
 EXITED_ICON = ACTIVE.exited
 LIMITED_ICON = ACTIVE.limited
 PAUSED_ICON = ACTIVE.paused
+SUSPENDED_ICON = ACTIVE.suspended
 NOT_MOVED_ICON = ACTIVE.not_moved
 DONE_ICON = ACTIVE.done
 SETTINGS_ICON = ACTIVE.settings
@@ -192,8 +203,8 @@ def draw_style(style: object) -> bool:
     this module exports is that set's. Whether that changed the set drawn: the shell then
     repaints, as for a theme change."""
     global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
-    global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, DONE_ICON, SETTINGS_ICON, SOUND_ON_ICON
-    global SOUND_OFF_ICON, SETTINGS_NAME, _applied
+    global LIMITED_ICON, PAUSED_ICON, SUSPENDED_ICON, NOT_MOVED_ICON, DONE_ICON, SETTINGS_ICON
+    global SOUND_ON_ICON, SOUND_OFF_ICON, SETTINGS_NAME, _applied
     _applied = True
     chosen = SETS[STYLES[icon_style_of(style)]]
     if chosen is ACTIVE:
@@ -206,6 +217,7 @@ def draw_style(style: object) -> bool:
     EXITED_ICON = chosen.exited
     LIMITED_ICON = chosen.limited
     PAUSED_ICON = chosen.paused
+    SUSPENDED_ICON = chosen.suspended
     NOT_MOVED_ICON = chosen.not_moved
     DONE_ICON = chosen.done
     SETTINGS_ICON = chosen.settings

@@ -608,15 +608,15 @@ def test_claude_codes_footer_counts_its_background_work_and_nothing_above_it() -
 
 def test_own_work_is_the_shells_under_the_agent_and_what_they_run() -> None:
     table = process_table.parse(
-        "  500     1 12.5 512000 1:02:03 claude\n"
-        "  501   500  1.0  80000   05:09 /opt/homebrew/bin/node\n"
-        "  505   501  0.0   2000   05:09 sh\n"
-        "  502   500  0.0   4000   04:00 /bin/zsh\n"
-        "  503   502 85.0 300000   00:40 /Library/Frameworks/Python Framework/Python\n"
-        "  504   500  0.0   1000   01:00 caffeinate\n"
-        "  700     1  1.0  80000   05:09 node\n"
-        "  701   700  1.0  80000   05:00 codex\n"
-        "  702   701  0.0   4000   00:10 -zsh\n"
+        "  500     1 12.5 512000 1:02:03 Ss+ claude\n"
+        "  501   500  1.0  80000   05:09 S   /opt/homebrew/bin/node\n"
+        "  505   501  0.0   2000   05:09 S   sh\n"
+        "  502   500  0.0   4000   04:00 S   /bin/zsh\n"
+        "  503   502 85.0 300000   00:40 R   /Library/Frameworks/Python Framework/Python\n"
+        "  504   500  0.0   1000   01:00 S   caffeinate\n"
+        "  700     1  1.0  80000   05:09 S   node\n"
+        "  701   700  1.0  80000   05:00 S   codex\n"
+        "  702   701  0.0   4000   00:10 Ss  -zsh\n"
     )
 
     work = table.own_work(500)
@@ -626,7 +626,7 @@ def test_own_work_is_the_shells_under_the_agent_and_what_they_run() -> None:
     codex = table.own_work(700, agent_names={"codex"})
     assert codex is not None and [proc.pid for proc in codex] == [702]
     assert table.own_work(999) is None
-    blind = process_table.parse("  500 1 0.0 100 00:10 claude\n  501 500 0.0 100 00:10\n")
+    blind = process_table.parse("  500 1 0.0 100 00:10 S claude\n  501 500 0.0 100 00:10 S\n")
     assert blind.own_work(500) is None, "a child read with no name cannot be told apart"
 
 
@@ -642,7 +642,7 @@ def test_the_one_predicate_power_saver_shares(tmux: FakeTmux, project: ProjectIn
         created_at=datetime.now(tz=UTC),
     )
     quiet = _box()
-    table = process_table.parse("  500 1 0.0 100 00:10 claude\n")
+    table = process_table.parse("  500 1 0.0 100 00:10 S claude\n")
     assert fleet_top.own_work_running(agent, root=500, table=table, lines=quiet) is None
     assert fleet_top.own_work_running(agent, root=500, table=None, lines=quiet) == (
         "the process table could not be read"

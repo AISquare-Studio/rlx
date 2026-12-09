@@ -70,8 +70,8 @@ def tree(monkeypatch: pytest.MonkeyPatch, tmux: FakeTmux) -> list[tuple[int, int
     extra: list[tuple[int, int, str]] = []
 
     def read() -> str:
-        lines = [f"{pid:>6} 1 0.0 51200 10:00 claude" for pid in tmux.pids.values()]
-        lines += [f"{pid:>6} {ppid} 0.0 2048 00:10 {comm}" for pid, ppid, comm in extra]
+        lines = [f"{pid:>6} 1 0.0 51200 10:00 Ss+ claude" for pid in tmux.pids.values()]
+        lines += [f"{pid:>6} {ppid} 0.0 2048 00:10 S {comm}" for pid, ppid, comm in extra]
         return "\n".join(lines) + "\n"
 
     monkeypatch.setattr(autostop, "_read_ps", read)

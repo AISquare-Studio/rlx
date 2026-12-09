@@ -173,6 +173,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import explainability as explainability_service
@@ -4118,6 +4119,9 @@ class _PaneView:
     last_output: datetime | None
     """When the window last produced output, from ``#{window_activity}``; ``None``
     when tmux did not say."""
+    pid: int | None = None
+    """The pid tmux started in the pane (``WindowInfo.pid``), where the window listing said
+    it; ``None`` from a pane's own facts, which do not ask (:func:`_with_suspended`)."""
 
 
 class _Held:
@@ -4433,6 +4437,7 @@ def _observe(
                     window.dead_status,
                     window.current_command,
                     output_at.get(pane_id),
+                    window.pid,
                 )
                 continue
             if placement.row.ended_at is not None and placement.row.id not in also:
@@ -11387,9 +11392,46 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
+    statuses = _with_suspended(statuses, placements, views)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+def _with_suspended(
+    statuses: list[FleetAgentStatus],
+    placements: Sequence[Placement],
+    views: Mapping[_Address, _Observed | None],
+) -> list[FleetAgentStatus]:
+    """``statuses``, each live row whose pane's tree holds a stopped process flagged
+    (``services.suspended``, CZ1): ``suspended`` when that is the agent itself, the pane's
+    root, and ``program_stopped`` when it is only a program the agent runs, which keeps its
+    row's word to its state (review of #914). Its state stays its own either way, and nothing
+    restarts it for that. The pane's pid is the window listing's (``_PaneView.pid``); with
+    none known for any row no ``ps`` runs at all, and the read is kept for
+    ``suspended.READ_EVERY``."""
+    roots: dict[str, int] = {}
+    for placement in placements:
+        if placement.row.ended_at is not None:
+            continue
+        observed = _view(placement, views)
+        pane = _pane_in(placement.agent, observed) if observed is not None else None
+        if pane is not None and not pane.dead and pane.pid is not None:
+            roots[placement.row.id] = pane.pid
+    stopped = suspended.stopped_rows(roots)
+    if not stopped:
+        return statuses
+    return [
+        status.model_copy(
+            update={
+                "suspended": stopped[status.agent.id],
+                "program_stopped": not stopped[status.agent.id],
+            }
+        )
+        if status.agent.id in stopped and status.state in PROCESS_STATES
+        else status
+        for status in statuses
+    ]
 
 
 def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
