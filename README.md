@@ -55,14 +55,14 @@ The package is `aisquare-cli`. Its command is `rlx`; `relax`, `asq` and
 
 ## Get started
 
-`rlx` opens on Welcome, three steps to a running fleet:
+A new install opens rlx on Welcome, which asks for the first git repo to work on:
 
-1. **Project:** use the folder you are in, or choose another.
+1. **Pick a repo:** the one you installed from is offered first, or choose another.
 2. **Coding agent:** Claude Code or Codex. Connect it: Welcome links its
    install page if it is missing, and offers the sign-in if it is signed out.
-3. **Fleet:** press *Start fleet*: the manager's pane opens. Answer the
-   agent's one-time question about trusting the folder there, and the two
-   coders start on their own: a manager and two coders, each a real session.
+3. **Manager:** picking the repo starts its manager, and its pane opens. Answer the
+   agent's one-time question about trusting the folder there. The manager starts
+   coders, testers and reviewers itself when there is work, each a real session.
    **Type your goal to the manager in plain words.**
 
 Click an agent to drive its session. **Press `F12`** to hand focus back to the

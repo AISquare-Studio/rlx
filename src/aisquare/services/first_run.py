@@ -1,13 +1,13 @@
-"""The guided first run behind the Welcome page: what this machine has, and the fleet it starts.
+"""The guided first run behind the Welcome page: what this machine has, and the manager it starts.
 
-Roadmap 9.2. The Welcome view walks a new user from an empty home to a manager
-and two coders in three steps: a project, the coding agent installed and
-connected, then the fleet. What the view needs to ASK of the machine is here, as
-data, and so is the one thing it DOES that no other service did for it: start the
-fleet. Adding a project is ``services.onboarding`` (``init`` then ``doctor``, as
-the Onboard view runs them), and connecting the agent is the doctor's own
-one-click fix (``onboarding.KNOWN_FIXES``), so neither has a second
-implementation here.
+Roadmap 9.2, and ON1 (0.10.4): the Welcome view walks a new user from an empty home to a
+running manager: the coding agent installed and connected, then the repo they pick, whose
+manager starts on the pick. The manager starts coders, testers and reviewers itself when
+there is work; Welcome starts none. What the view needs to ASK of the machine is here, as
+data, and so is the one thing it DOES that no other service did for it: start the manager.
+Adding a project is ``services.onboarding`` (``init`` then ``doctor``, as the Onboard view
+runs them), and connecting the agent is the doctor's own one-click fix
+(``onboarding.KNOWN_FIXES``), so neither has a second implementation here.
 
 The coding agent is the one ``fleet.spawn`` would start the manager on
 (``agent_launch.resolve``): Claude Code unless something chose another, and on a
@@ -29,14 +29,13 @@ Two rules shape :func:`start_fleet`:
   question picks "No, exit"; ``fleet.spawn`` now types a prompt into Claude Code
   only once its ``SessionStart`` has come, past the question, and files it as a
   board note when that does not come in time, which would leave the manager's
-  first job a note behind a dialog. So the user answers it in the manager's pane,
-  and the coders start after that, from their
-  own button. A coder whose window is gone is not started but restarted
+  first job a note behind a dialog. So the user answers it in the manager's pane, which
+  Welcome opens as the manager starts. A coder whose window is gone is not started but restarted
   (:class:`Restarter`), as the agent view's Restart does it, and restart types its
   own line: that coder has run in its folder before. Codex asks the same question
   of a new folder, so the rule holds for it as it does for Claude Code.
 - **It is idempotent.** It never starts a second manager, and it tops the coders
-  up to :data:`CODERS` rather than adding two more each time it runs.
+  up to the ``coders`` asked for (none, from Welcome) rather than adding more each time.
 """
 
 from __future__ import annotations
@@ -66,9 +65,6 @@ from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services.onboarding import FixCommand, FixResult, PathVerdict, Runner
-
-CODERS = 2
-"""How many coders the Welcome page starts beside the manager."""
 
 FLEET_ROLE = "manager"
 """The role whose agent step 2 looks for: the first agent Welcome starts."""
@@ -974,6 +970,9 @@ class FleetStep:
     about, so a caller can tell that row from a later one under the same label."""
     notes: tuple[str, ...] = ()
     """What the spawn's receipt said beside the agent (a reused worktree, a size note)."""
+    code: str | None = None
+    """A refusal's kind, where the fleet names one (``fleet.CapacityRefused.code``:
+    ``capacity_memory`` for the memory floor, ...): Welcome words some of them its own way."""
 
 
 @dataclass(frozen=True)
@@ -1023,17 +1022,17 @@ LiveAgents = Callable[[ProjectInfo], list[FleetAgentStatus]]
 
 def is_a_fleet(running: Iterable[str]) -> bool:
     """Whether agents of these roles, each one running, are a fleet that is up, as Welcome's
-    step 3 says "Your fleet is up": a manager and :data:`CODERS` coders."""
-    roles = list(running)
-    return FLEET_ROLE in roles and roles.count(CODER_ROLE) >= CODERS
+    step 3 says "Your manager is up": a running manager. It starts the others itself when
+    there is work (ON1), so no coder is waited for."""
+    return FLEET_ROLE in running
 
 
 def fleet_is_up(rows: Iterable[FleetAgentStatus]) -> bool:
     """Whether a project's fleet is up (:func:`is_a_fleet`), by the listing's rows of it: an
     agent whose row has not ended and that the listing sees there (:data:`RUNNING`).
 
-    What the shell's usage-sharing question waits for (Q6: after "Your fleet is up", never
-    mid-setup), whichever page rlx opens on: until a listed project's fleet is up, a first run
+    What the shell's usage-sharing question waits for (Q6: after "Your manager is up", never
+    mid-setup), whichever page rlx opens on: until a listed project's manager runs, a first run
     is still being set up."""
     return is_a_fleet(
         row.agent.role for row in rows if row.agent.ended_at is None and row.state in RUNNING
@@ -1079,7 +1078,13 @@ def _spawn(
         else:
             receipt = spawn(project, role, label=label, worktree=worktree, agent=coding_agent)
     except fleet_service.FleetError as exc:
-        return FleetStep(label=label or role, role=role, outcome="refused", detail=_why(exc))
+        return FleetStep(
+            label=label or role,
+            role=role,
+            outcome="refused",
+            detail=_why(exc),
+            code=getattr(exc, "code", None),
+        )
     except Exception as exc:  # a bug in the fleet path is a refusal to show, not a crash
         return FleetStep(
             label=label or role,
@@ -1148,7 +1153,7 @@ def start_fleet(
     project: ProjectInfo,
     *,
     manager: bool = True,
-    coders: int = CODERS,
+    coders: int = 0,
     spawn: Spawner | None = None,
     live: LiveAgents | None = None,
     on_step: Callable[[FleetStep], None] | None = None,
@@ -1266,7 +1271,7 @@ def start_on_agent(
     project: ProjectInfo,
     *,
     manager: bool = True,
-    coders: int = CODERS,
+    coders: int = 0,
     which: Callable[[str], str | None] = shutil.which,
     on_step: Callable[[FleetStep], None] | None = None,
     run: Runner = selfcli.run,
@@ -1307,11 +1312,11 @@ def start_on_agent(
     return FleetStart((dataclasses.replace(first, notes=(*notes, *first.notes)), *rest))
 
 
-# --- the coders, once the manager's folder is trusted (M4/L3) -----------------------------
+# --- the manager's folder-trust answer (M4/L3; ON1: nothing starts on it) ------------------
 
 TRUST_WAIT = 30 * 60.0
 """How long :func:`wait_for_trust` waits for the manager's folder-trust answer, in seconds:
-past it, step 3's *Start the coders* is the user's."""
+past it, the page stops holding the usage-sharing question back."""
 
 TRUST_POLL = 1.0
 """How often it asks, in seconds."""
@@ -1358,11 +1363,9 @@ def wait_for_trust(
     the wait ended: its row ended, the caller cancelled (``cancelled``: Welcome's worker, at a
     quit), or ``wait`` seconds passed. Reads, and writes nothing: a quit may cut it off.
 
-    Welcome's *Start fleet* opens the manager's pane for that answer and runs this; on a
-    ``True`` it starts the coders as *Start the coders* does (:func:`start_on_agent` with no
-    manager), so they follow the answer on their own (M4/L3). Each coder, started first, would
-    ask the same question in a pane nobody is looking at. The two halves are two workers: this
-    wait, which a quit may cut off, and the start, which a quit waits for."""
+    Welcome opens the manager's pane for that answer as the pick starts it, and runs this
+    meanwhile, so the shell's usage-sharing question never covers the pane while the question
+    is open (ON1); nothing else starts on the answer. A quit may cut the wait off."""
     deadline = clock() + wait
     while not answered(manager):
         if cancelled() or ended(manager) or clock() >= deadline:

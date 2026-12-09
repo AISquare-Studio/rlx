@@ -2884,7 +2884,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             from aisquare.cli.ui.views.welcome import WelcomeView
 
             for welcome in content.query_children(WelcomeView):
-                welcome.note_frame()  # shown or not: what step 3's refusals were about stands
+                welcome.note_frame()  # shown or not: the manager the pick started opens
         for agent_view in content.query_children(AgentView):
             fresh = snapshot.agent(agent_view.status.agent.project_id, agent_view.status.agent.id)
             if fresh is not None and fresh != agent_view.status:
@@ -5121,10 +5121,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         snapshot = self.snapshot
         if snapshot is None or not snapshot.projects:
             return
-        # Never mid-setup (Q6): the question waits for "Your fleet is up", a listed project's
-        # manager and coders running (``first_run.fleet_is_up``), whichever page rlx opened
-        # on; then while Welcome sets another fleet up, or the sign-in it started is open. It
-        # comes at the next page change after that.
+        # Never mid-setup (Q6): the question waits for "Your manager is up", a listed project's
+        # manager running (``first_run.fleet_is_up``; ON1: it starts the coders itself),
+        # whichever page rlx opened on; then while Welcome starts a manager or its pane's
+        # trust question is open, or the sign-in it started is open. It comes at the next page
+        # change after that.
         from aisquare.services import first_run
 
         if not any(first_run.fleet_is_up(snapshot.agents.get(p.id, [])) for p in snapshot.projects):
@@ -5832,7 +5833,6 @@ def _writing_workers() -> dict[str, str]:
         welcome.worker_name("choose"): "the default agent's save",
         welcome.worker_name("sign-in"): "a sign-in's start",
         welcome.worker_name("manager"): "a manager start",
-        welcome.worker_name("coders"): "the coders' start",
         project.SPAWN_WORKER: "a manager start",
         settings.NICKNAME_WORKER: "a project's rename",
         stop.STOP_WORKER: "an agent's stop",

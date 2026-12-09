@@ -23,11 +23,12 @@ from aisquare.cli.app import app
 from aisquare.cli.ui import app as ui_app
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core import paths
+from aisquare.core.selfcli import CliResult
 from aisquare.core.store import store_session
 from aisquare.models import ProjectInfo
-from aisquare.services import first_run_mark
+from aisquare.services import first_run_mark, onboarding
 from aisquare.services import project as project_service
-from tests.test_ui_shell import Script, drive, fleet_app, seed, settle, status
+from tests.test_ui_shell import PRIVATE_SOCKET, Script, drive, fleet_app, seed, settle, status
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 
@@ -186,6 +187,48 @@ def test_an_installed_cli_whose_home_holds_no_row_is_a_first_run_that_resets_not
     assert accounts_after == accounts_before
 
 
+def test_the_picks_set_up_resets_nothing_the_first_run_home_held(
+    runner: CliRunner, plain: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review's addition 1, through the pick: Welcome sets a picked folder up as ``+``
+    does (``onboarding.onboard``: ``init --no-explainability <repo>``, then ``doctor``), and
+    that writes no config.toml or account the first-run home held, byte for byte. It
+    registers the repo and leaves the mark pending: the manager's start is what ends it."""
+    _init(runner, "--first-run-if-new", "--no-project")
+    assert runner.invoke(app, ["config", "set", "fleet.min_free_mb", "1024"]).exit_code == 0
+    # The doctor the pick runs asks the fleet's tmux server: this test's own, never "asq".
+    socket = ["config", "set", "fleet.tmux_socket", PRIVATE_SOCKET]
+    assert runner.invoke(app, socket).exit_code == 0
+    account = paths.aisquare_home() / "accounts" / "claude" / "2" / ".claude.json"
+    account.parent.mkdir(parents=True, exist_ok=True)
+    account.write_text('{"oauthAccount": {"emailAddress": "someone@example.com"}}')
+    accounts = paths.aisquare_home() / "accounts"
+    config_before = paths.config_path().read_bytes()
+    accounts_before = {p: p.read_bytes() for p in accounts.rglob("*") if p.is_file()}
+    shop = tmp_path / "shop"
+    (shop / ".git").mkdir(parents=True)
+
+    def in_process(args: Any, *, cwd: Path | None = None) -> CliResult:
+        # The CLI the pick runs, in this process (its own subprocess is the same commands).
+        if cwd is not None:
+            monkeypatch.chdir(cwd)
+        result = runner.invoke(app, list(args))
+        return CliResult(
+            argv=["aisquare", *args],
+            returncode=result.exit_code,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+
+    outcome = onboarding.onboard(shop, run=in_process)
+
+    assert outcome.project_id is not None, outcome.log
+    assert [p.root for p in _listed()] == [shop.resolve()]
+    assert paths.config_path().read_bytes() == config_before
+    assert {p: p.read_bytes() for p in accounts.rglob("*") if p.is_file()} == accounts_before
+    assert _mark() == first_run_mark.PENDING
+
+
 # --- init --no-project (G2) ---------------------------------------------------------------
 
 
@@ -250,6 +293,41 @@ def test_a_pending_home_an_agent_has_run_in_opens_home_and_ends_the_mark(tmp_pat
 
         assert first_run_mark.opens_on_the_pick(store) is False
         assert store.ui_state(first_run_mark.KEY) == first_run_mark.DONE
+
+
+def test_welcomes_start_ends_the_first_run_once_its_manager_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Welcome's start (its default ``start`` seam) ends the home's first run as soon as the
+    manager it asked for started, or was running already; a refused start (short of memory)
+    leaves it pending, so the next open is the pick again."""
+    from aisquare.cli.ui.views import welcome
+    from aisquare.services import first_run
+
+    (project,) = seed(tmp_path, ("prj_a", "alpha", None))
+    agent = status(project.id, "manager", "manager", "working").agent
+    refused = first_run.FleetStart(
+        (first_run.FleetStep("manager", "manager", "refused", "short", code="capacity_memory"),)
+    )
+    started = first_run.FleetStart(
+        (first_run.FleetStep("manager", "manager", "started", agent.id, agent),)
+    )
+    asked: list[tuple[str, bool, int]] = []
+    answers = iter([refused, started])
+
+    def start_on_agent(p: ProjectInfo, *, manager: bool, coders: int) -> first_run.FleetStart:
+        asked.append((p.id, manager, coders))
+        return next(answers)
+
+    monkeypatch.setattr(first_run, "start_on_agent", start_on_agent)
+    with store_session() as store:
+        store.set_ui_state(first_run_mark.KEY, first_run_mark.PENDING)
+
+    assert welcome._start(project, True, 0) is refused
+    assert _mark() == first_run_mark.PENDING
+    assert welcome._start(project, True, 0) is started
+    assert _mark() == first_run_mark.DONE
+    assert asked == [(project.id, True, 0)] * 2
 
 
 def test_no_mark_never_opens_the_pick(tmp_path: Path) -> None:
