@@ -139,6 +139,19 @@ LIVE_SPINNER = re.compile(r"^\s*[·✢✳✶✻✽*]\s*\S[^…]*…")
 """A turn in progress just above the box: a spinner glyph, a verb, the ellipsis
 ('✻ Cogitating…'). A finished turn's line ('✻ Cooked for 5s · done') has none."""
 
+BACKGROUND_WORK = re.compile(
+    r"(?<![\w-])\d+ (?:shells?|monitors?|background agents?|MCP tasks?"
+    r"|(?:background|cloud) dynamic workflows?|Artifact comment monitors?)(?![\w-])"
+)
+"""What Claude Code's footer counts of the work its session runs in the background, which a
+stop would kill (AS1): ``1 shell`` (a Bash run in the background, a ``fleet gate`` pytest under
+it), ``2 monitors``, ``1 background agent``, ``1 MCP task``, a dynamic workflow. The words are
+the installed 2.1.340's own (its strings: ``1 shell``, ``1 monitor``, ``1 background agent``,
+``1 MCP task``, ``1 background dynamic workflow``, ``1 cloud dynamic workflow``, ``1 Artifact
+comment monitor``, each with its plural), and a shell's was seen on a live footer by the owner.
+Read under the input box alone (:func:`background_tasks`): the transcript above it says ``Ran 1
+shell command`` of work that ended."""
+
 TAIL_LINES = 14
 """How many non-blank lines at the bottom are read: the box takes about five, a dialog about
 the same, and the transcript above them is never searched."""
@@ -226,29 +239,17 @@ def _box_bounds(rows: Sequence[str]) -> tuple[int, int] | None:
     return None
 
 
-BACKGROUND_PILL = re.compile(
-    r"(?<![\w-])(\d+) ((?:background |cloud )?(?:dynamic )?workflows?|"
-    r"(?:Artifact comment )?monitors?|shells?|background agents?|MCP tasks?)\b"
-)
-"""A pill Claude Code draws in the footer under its input box while work of the session's runs
-in the background: ``1 shell``, ``2 shells`` (a ``run_in_background`` Bash), ``1 monitor``,
-``1 background agent``, ``1 MCP task``, a workflow's (2.1.340; the shell's seen live)."""
-
-
 def background_tasks(lines: Sequence[str]) -> list[str] | None:
-    """The background-work pills in the footer under Claude Code's input box (``1 shell``,
-    :data:`BACKGROUND_PILL`), ``[]`` when it shows none, or ``None`` when no input box is
-    drawn: the footer cannot be read then, which a reader that must not kill running work
-    counts as work running."""
+    """What Claude Code's footer counts of its background work (:data:`BACKGROUND_WORK`), as it
+    says it (``["1 shell"]``); ``[]`` for none; ``None`` when no input box is drawn, under
+    which the footer would be: then it cannot be told, and a caller that stops the agent on
+    "none" keeps it (AS1's fail-closed rule)."""
     rows = tail(lines)
     bounds = _box_bounds(rows)
     if bounds is None:
         return None
-    return [
-        f"{match.group(1)} {match.group(2)}"
-        for row in rows[bounds[1] + 1 :]
-        for match in BACKGROUND_PILL.finditer(row)
-    ]
+    _top, bottom = bounds
+    return [found.group(0) for row in rows[bottom + 1 :] for found in BACKGROUND_WORK.finditer(row)]
 
 
 def composer_text(lines: Sequence[str]) -> str | None:

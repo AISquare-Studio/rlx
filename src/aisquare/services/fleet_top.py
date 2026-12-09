@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import claude_screen, pricing, process_table
+from aisquare.core import pricing, process_table
 from aisquare.core import usage as usage_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import ContextStore, store_session
@@ -396,6 +396,64 @@ def _pane_pids(rows: list[FleetAgent], locate: ServerOf) -> tuple[dict[str, _Pan
     return by_row, unanswered
 
 
+def own_work_running(
+    agent: FleetAgent,
+    *,
+    root: int | None,
+    table: process_table.Table | None,
+    lines: Sequence[str] | None,
+) -> str | None:
+    """Why ``agent`` has work of its own running, which a stop or a pause would kill, or
+    ``None`` when nothing runs: the one predicate auto-stop (AS1) and power saver (PS1) ask.
+
+    - **Its screen.** Where its agent's screen counts its background work
+      (``AgentScreen.background_on_screen``: Claude Code's footer, ``1 shell``, ``1 monitor``,
+      ``1 background agent``), asked of ``lines``, the pane as captured. An agent whose screen
+      shows no such count is read by its tree alone.
+    - **Its tree.** A process its tools started, under the pane's process ``root``, in the one
+      ``ps`` read ``table`` (``process_table.Table.own_work``): a shell directly under the agent
+      and whatever runs below it (a ``pytest``, ``fleet gate``, a build). The agent's binary, its
+      MCP servers and its own helpers are not work.
+
+    Fail closed: a screen that could not be captured (``lines`` ``None``) or shows no footer,
+    no ``ps`` read (``table`` ``None``), no root, or a tree that cannot be told apart each
+    answer a reason, so the caller keeps the agent."""
+    from aisquare.services.captain import screen  # lazy: the captain's package reads the fleet
+
+    if screen.reads_background(agent):
+        if lines is None:
+            return "its screen could not be read"
+        shown = screen.background_showing(agent, lines)
+        if shown is None:
+            return "its footer could not be read (no input box drawn)"
+        if shown:
+            return f"its screen shows {', '.join(shown)} running"
+    if table is None:
+        return "the process table could not be read"
+    if root is None:
+        return "its pane's process could not be found"
+    names = {Path(agent.binary).name} if agent.binary else set()
+    work = table.own_work(root, agent_names=names)
+    if work is None:
+        return "its pane's processes could not be told apart"
+    if work:
+        busiest = next(
+            (proc for proc in reversed(work) if proc.name not in process_table.SHELLS), work[-1]
+        )
+        more = f" and {len(work) - 1} more" if len(work) > 1 else ""
+        return f"{busiest.name or 'a process'} (pid {busiest.pid}){more} runs in its pane"
+    return None
+
+
+def _account(slot: int | None, labels: dict[int, str]) -> str | None:
+    """The slot's alias, else its built-in name, as ``fleet ls`` names it
+    (``core.claude_accounts.slot_name``: every agent's plain home by its own name, ``plain
+    claude``, ``plain codex``, else ``account N``); ``None`` for a row that chose none."""
+    if slot is None:
+        return None
+    return labels.get(slot) or accounts_core.slot_name(slot)
+
+
 def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> dict[str, int]:
     """Row id → the pid its tmux pane started, for each of ``rows`` its launch record places
     (``fleet.placed_row``: its server, socket and pane the record's, never the store's, as
@@ -429,84 +487,18 @@ def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> di
     return roots
 
 
-# --- an agent's own work: what a pause or a stop would kill ------------------------------------
-
-OWN_WORK_CPU = 5.0
-"""The least CPU (``ps``'s ``pcpu``) at which a process of an agent's own work counts as
-running: a test run, a build, a command it started."""
-LAUNCH_WINDOW_SECONDS = 30
-"""Processes in an agent's tree that started within this of its pane's are the agent's own:
-its binary (and any wrapper), and the MCP servers it starts with. Later ones are its work."""
-
-
-def agents_own(table: process_table.Table, root: int) -> frozenset[int]:
-    """The processes of the agent whose pane started ``root``: ``root`` and what in its tree
-    started within :data:`LAUNCH_WINDOW_SECONDS` of it (the agent's binary and its MCP
-    servers). A process whose start ``ps`` did not give is not the agent's own. Empty when
-    ``root`` is not in the table."""
-    head = table.procs.get(root)
-    if head is None:
-        return frozenset()
-    own = {root}
-    if head.elapsed is None:
-        return frozenset(own)
-    for pid in table.members(root):
-        age = table.procs[pid].elapsed
-        if age is not None and head.elapsed - age <= LAUNCH_WINDOW_SECONDS:
-            own.add(pid)
-    return frozenset(own)
-
-
-def agent_rss_kb(table: process_table.Table, root: int) -> int:
-    """The resident memory of the agent itself (:func:`agents_own`), never its work's: what a
-    pause of it frees for good, by which power saver ranks the agents it may pause (PS1)."""
-    return sum(table.procs[pid].rss_kb for pid in agents_own(table, root))
-
-
-def own_work_running(
-    lines: Sequence[str] | None, table: process_table.Table | None, root: int | None
-) -> str | None:
-    """Why the agent whose pane started ``root`` has work of its own running, which a pause
-    or a stop would kill; ``None`` when it has none. THE one check of it (power saver's
-    pause, PS1; the auto-stop of done agents, AS1), from its screen and this tick's ``ps``:
-
-    - its screen (``lines``, its pane's capture) shows Claude Code's background-work pill in
-      the footer under its input box: ``1 shell`` (a ``run_in_background`` Bash), a monitor,
-      a background agent (``claude_screen.background_tasks``);
-    - its pane's tree holds a process at :data:`OWN_WORK_CPU` or more in ``table`` besides
-      the agent's own (:func:`agents_own`: its binary and its MCP servers): a gated test run
-      at the idle prompt, a build.
-
-    Fails closed: a screen not captured or with no input box drawn, no ``ps``, or a pane
-    process ``ps`` does not list, is work running."""
-    if lines is None:
-        return "its screen could not be read"
-    pills = claude_screen.background_tasks(lines)
-    if pills is None:
-        return "its screen shows no input box, so its footer cannot be read"
-    if pills:
-        return f"its screen shows {', '.join(pills)} running in the background"
-    if table is None:
-        return "ps could not be read"
-    if root is None or root not in table.procs:
-        return "its pane's process is not in ps"
-    own = agents_own(table, root)
-    busy = sorted(pid for pid in table.members(root) - own if table.procs[pid].cpu >= OWN_WORK_CPU)
-    if busy:
-        return (
-            f"{len(busy)} process(es) of its own work at {OWN_WORK_CPU:g}% CPU or more "
-            f"(pid {busy[0]})"
-        )
-    return None
-
-
-def _account(slot: int | None, labels: dict[int, str]) -> str | None:
-    """The slot's alias, else its built-in name, as ``fleet ls`` names it
-    (``core.claude_accounts.slot_name``: every agent's plain home by its own name, ``plain
-    claude``, ``plain codex``, else ``account N``); ``None`` for a row that chose none."""
-    if slot is None:
-        return None
-    return labels.get(slot) or accounts_core.slot_name(slot)
+def agent_rss_kb(agent: FleetAgent, table: process_table.Table, root: int) -> int:
+    """The resident memory of the agent itself: its pane's tree (:meth:`process_table.Table.tree`)
+    less its own work's (:meth:`process_table.Table.own_work`, what :func:`own_work_running`
+    reads), which a pause would not free for good. Power saver (PS1) ranks the agents it may
+    pause by it. The whole tree's when the work cannot be told apart; ``0`` for a root ``ps``
+    does not list."""
+    use = table.tree(root)
+    if use is None:
+        return 0
+    names = {Path(agent.binary).name} if agent.binary else set()
+    work = table.own_work(root, agent_names=names) or []
+    return max(0, use.rss_kb - sum(proc.rss_kb for proc in work))
 
 
 def _agent_use(

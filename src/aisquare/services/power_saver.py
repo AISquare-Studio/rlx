@@ -40,10 +40,12 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    a time, :data:`PAUSE_EVERY` apart, is paused (``fleet.pause_agent``) until memory is under.
    Only an agent with nothing of its own running: at its idle, empty prompt
    (``fleet.quiet_prompt_refusal``, as the home's move asks it), and no work of its own going
-   (``fleet_top.own_work_running``: Claude Code's background pill on its screen, ``1 shell``,
-   or a CPU-active process of its work in its tree; unreadable counts as running), since a
-   pause would kill it. The largest agent first, by its own memory, never its work's
-   (``fleet_top.agent_rss_kb``). Never a manager or the captain, never an agent mid-turn.
+   (``fleet_top.own_work_running``, the one check auto-stop asks too: Claude Code's count of
+   its background work on its screen, ``1 shell``, or a shell its tools started under it in
+   its tree, at any CPU, a gated test run waiting its turn included; unreadable counts as
+   running), since a pause would kill it. The largest agent first, by its own memory, never
+   its work's (``fleet_top.agent_rss_kb``). Never a manager or the captain, never an agent
+   mid-turn.
    Off, exactly the agents rlx paused are resumed. Nothing is frozen (no ``SIGSTOP`` duty
    cycle): tests stopped and started would fail on timing, and agents would chase failures
    that are not real.
@@ -738,9 +740,9 @@ def note_due(state: State, now: datetime, verdict: Verdict) -> bool:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A live agent, as step 4 weighs it: its row, its own resident memory (the agent and its
-    MCP servers, never its work's: ``fleet_top.agent_rss_kb``), and whether it may be paused
-    now (``None``: not asked)."""
+    """A live agent, as step 4 weighs it: its row, its own resident memory (its tree less what
+    its tools started: ``fleet_top.agent_rss_kb``), and whether it may be paused now
+    (``None``: not asked)."""
 
     row: FleetAgent
     rss_kb: int
@@ -936,20 +938,23 @@ class Reading:
         return frozenset(pids)
 
     def agents_own_rss(self, row: FleetAgent) -> int:
-        """The agent's own memory, never its work's (``fleet_top.agent_rss_kb``)."""
+        """The agent's own memory, never its work's (``fleet_top.agent_rss_kb``): its tree's
+        less what its tools started."""
         from aisquare.services import fleet_top
 
         root = self.roots.get(row.id)
         if root is None or self.table is None:
             return 0
-        return fleet_top.agent_rss_kb(self.table, root)
+        return fleet_top.agent_rss_kb(row, self.table, root)
 
     def work_running_in(self, row: FleetAgent, lines: list[str] | None) -> str | None:
         """Why ``row``'s agent has work of its own running (``fleet_top.own_work_running``),
         from its screen ``lines`` and this tick's ``ps``."""
         from aisquare.services import fleet_top
 
-        return fleet_top.own_work_running(lines, self.table, self.roots.get(row.id))
+        return fleet_top.own_work_running(
+            row, root=self.roots.get(row.id), table=self.table, lines=lines
+        )
 
 
 def read_fleet(seams: Seams) -> Reading:

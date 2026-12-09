@@ -101,13 +101,14 @@ narrowing their environment would be change without a reason:
     A listing, no model.
   * ``core/instance_scan.py::_environment`` — ``ps -E -p <pid>`` on macOS and the BSDs: one
     such asq's ``AISQUARE_HOME``/``HOME``, whether it runs on this home (#21). No model.
-  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``: every
-    process at once, for ``fleet top`` and asq's Agent resources page. A listing, no model.
-  * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
-    agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
+  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=``:
+    every process at once, for ``fleet top``, asq's Agent resources page and auto-stop's look
+    for an agent's own running work (AS1). A listing, no model.
   * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
     the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
     (#92). A listing, no model.
+  * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
+    agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
   * ``cli/ui/terminal.py::wsl_path`` — ``wslpath -u`` on a Windows path pasted into a
     pane under WSL (#288). A path converter, no model.
@@ -556,16 +557,17 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/core/process_table.py::ps_text": Seam(
         EXCLUDED,
-        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=`: every process at once, for `fleet top` and "
-        "asq's Agent resources page. A listing, no model",
+        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`: every process at once, for `fleet top`, "
+        "asq's Agent resources page and auto-stop's look for an agent's own running work "
+        "(AS1). A listing, no model",
+    ),
+    "aisquare/cli/watch.py::action_open_transcript": Seam(
+        EXCLUDED, "a pager/viewer on a transcript file"
     ),
     "aisquare/services/power_saver.py::_run_quietly": Seam(
         EXCLUDED,
         "`ionice -c3 -p <pids>` and `-c0`: power saver's idle I/O class for the agents' "
         "processes on Linux, and back (PS1). The OS's own tool, never a model process",
-    ),
-    "aisquare/cli/watch.py::action_open_transcript": Seam(
-        EXCLUDED, "a pager/viewer on a transcript file"
     ),
     "aisquare/cli/ui/terminal.py::wsl_path": Seam(
         EXCLUDED, "`wslpath -u` on a Windows path pasted into a pane under WSL; no model"

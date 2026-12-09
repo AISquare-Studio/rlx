@@ -53,21 +53,22 @@ T0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 #: Ten CPUs and 10,000,000 KiB: every share below is a round sum over ten.
 TEN = ps.Machine(cpus=10, total_kb=10_000_000)
 
-#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=`` at :data:`T0`: a tmux server (100) with three
-#: panes, coder-1 (200, its claude 201: 2.3 GB), coder-2 (210, 211: 1.0 GB) and the manager
-#: (300, 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999) that is never
-#: rlx's. Read later, every ``etime`` is that much older (:func:`_aged`).
+#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`` at :data:`T0`: a tmux server (100) with
+#: three panes, coder-1 (200, its MCP server 201: 2.3 GB), coder-2 (210, 211: 1.0 GB) and the
+#: manager (300, 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999) that is
+#: never rlx's. No agent runs a shell of its tools: nothing of its own runs. Read later, every
+#: ``etime`` is that much older (:func:`_aged`).
 PS = """\
-    1     0   0.0     1000 10-00:00:00
-  100     1   2.0     2000    01:00:00
-  200   100  10.0   300000       01:00
-  201   200 100.0  2000000       01:00
-  210   100   5.0   200000       01:00
-  211   210  40.0   800000       01:00
-  300   100   3.0   500000       01:00
-  301   300  20.0  3000000       01:00
-  400     1   5.0   400000       01:00
-  999     1 300.0  5000000       01:00
+    1     0   0.0     1000 10-00:00:00 /sbin/launchd
+  100     1   2.0     2000    01:00:00 tmux
+  200   100  10.0   300000       01:00 claude
+  201   200 100.0  2000000       01:00 node
+  210   100   5.0   200000       01:00 claude
+  211   210  40.0   800000       01:00 node
+  300   100   3.0   500000       01:00 claude
+  301   300  20.0  3000000       01:00 node
+  400     1   5.0   400000       01:00 python3
+  999     1 300.0  5000000       01:00 browser
 """
 AGENT_PIDS = [200, 201, 210, 211, 300, 301]
 
@@ -109,9 +110,9 @@ def _aged(text: str, by: timedelta) -> str:
     real machine's are, so each process's start (``power_saver.starts``) stays where it was."""
     lines = []
     for line in text.splitlines():
-        pid, ppid, cpu, rss, etime = line.split()
+        pid, ppid, cpu, rss, etime, *command = line.split(None, 5)
         age = _etime(_seconds(etime) + int(by.total_seconds()))
-        lines.append(f"{pid:>5} {ppid:>5} {cpu:>5} {rss:>8} {age:>12}")
+        lines.append(f"{pid:>5} {ppid:>5} {cpu:>5} {rss:>8} {age:>12} {''.join(command)}".rstrip())
     return "\n".join(lines) + "\n"
 
 
@@ -347,7 +348,7 @@ def test_an_ended_process_is_forgotten_and_one_started_under_a_lowered_one_is_re
 ) -> None:
     fleet.tick(_on())
     assert fleet.ps is not None
-    fleet.ps = fleet.ps.replace("  211   210  40.0   800000       01:00\n", "")
+    fleet.ps = fleet.ps.replace("  211   210  40.0   800000       01:00 node\n", "")
     fleet.tick(_on(), after=timedelta(seconds=5))
     assert 211 not in fleet.state().lowered, "ended: forgotten, never restored as someone else"
     # One more under coder-1 that no tick saw lowered: it took its parent's priority.
@@ -409,7 +410,7 @@ def test_a_pid_reused_since_is_another_process_and_never_touched(fleet: Fleet) -
     assert fleet.ps is not None
     # coder-2's claude ended; 55 s after T0 a process of the person's took its pid.
     fleet.ps = fleet.ps.replace(
-        "  211   210  40.0   800000       01:00\n", "  211     1   9.0   100000      -00:55\n"
+        "  211   210  40.0   800000       01:00 node\n", "  211     1   9.0   100000      -00:55\n"
     )
     report = fleet.tick(OFF, after=timedelta(minutes=1))
     assert fleet.priority.restored == [[200, 201, 210, 300, 301]]
@@ -599,28 +600,32 @@ def test_an_agent_mid_turn_is_never_paused_the_next_largest_idle_one_is(fleet: F
 
 
 GATED = """\
-    1     0   0.0     1000 10-00:00:00
-  100     1   2.0     2000    03:00:00
-  200   100   1.0   900000    02:00:00
-  202   200   0.5   150000    01:59:58
-  220   200   0.0     3000       04:00
-  221   220  95.0  4000000       04:00
-  210   100   1.0   600000    02:00:00
-  212   210  30.0   150000    01:59:57
-  300   100   1.0   500000    02:00:00
-  400     1   5.0   400000       01:00
+    1     0   0.0     1000 10-00:00:00 /sbin/launchd
+  100     1   2.0     2000    03:00:00 tmux
+  200   100   1.0   900000    02:00:00 claude
+  202   200   0.5   150000    01:59:58 node
+  203   200   0.0     1000    01:00:00 caffeinate
+  220   200   0.0     3000       04:00 /bin/zsh
+  221   220   0.0    20000       04:00 rlx
+  222   221   0.0  4000000       04:00 pytest
+  210   100   1.0   600000    02:00:00 claude
+  212   210  30.0   150000    01:59:57 node
+  300   100   1.0   500000    02:00:00 claude
+  400     1   5.0   400000       01:00 python3
 """
-"""coder-1 (200) idle at its prompt with a gated pytest it started in the background four
-minutes ago (220 its shell, 221 the run at 95% CPU) and its MCP server (202, started with it);
-coder-2 (210) with its MCP server busy at 30% (212, started with it). coder-1 is the largest
-by its own memory (1.05 GB to 750 MB) and by its tree."""
+"""coder-1 (200) idle at its prompt, with a gated pytest it started in the background four
+minutes ago, waiting its turn at 0% CPU (220 the Bash tool's shell, 221 ``rlx fleet gate``,
+222 the pytest), its MCP server (202) and its ``caffeinate`` (203); coder-2 (210) with its MCP
+server busy at 30% (212). coder-1 is the largest by its tree (5.07 GB) and by its own memory
+(1.05 GB to 750 MB)."""
 
 
 def test_an_agent_with_a_gated_test_run_going_is_never_paused_the_next_one_is(
     fleet: Fleet,
 ) -> None:
-    """A pause would kill the run: idle means idle AND nothing of its own running. An MCP
-    server started with its agent is the agent's own, busy or not."""
+    """A pause would kill the run, waiting its turn at 0% CPU as much as running: idle means
+    idle AND nothing of its own running. Its MCP servers and helpers are the agent's own,
+    busy or not."""
     fleet.ps = GATED
     over = _on(memory_percent=35)
     for minutes in (0, 2, 3, 4, 5):
@@ -645,24 +650,20 @@ def test_an_agent_whose_screen_shows_background_work_or_cannot_be_read_is_never_
     assert fleet.paused == ["coder-2"]
 
 
-def test_the_largest_is_the_agents_own_memory_never_its_works(fleet: Fleet) -> None:
-    """coder-1's tree is the largest by what it started later (a language server, idle);
-    coder-2's own process is the larger: a pause of coder-2 frees more for good."""
-    fleet.ps = """\
-    1     0   0.0     1000 10-00:00:00
-  100     1   2.0     2000    03:00:00
-  200   100   1.0   300000    02:00:00
-  230   200   0.1  3000000       30:00
-  210   100   1.0   900000    02:00:00
-  300   100   1.0   500000    02:00:00
-  400     1   5.0   400000       01:00
-"""
-    over = _on(memory_percent=35)
-    fleet.tick(over)
-    fleet.tick(over, after=timedelta(minutes=2))
-    assert fleet.paused == ["coder-2"], "900 MB of its own over coder-1's 300 MB"
-    fleet.tick(over, after=timedelta(minutes=3))
-    assert fleet.paused == ["coder-2", "coder-1"]
+def test_an_agents_own_memory_is_its_tree_less_what_its_tools_started() -> None:
+    """What a pause frees for good, by which the agents are ranked: a run's memory goes when
+    the run ends, not with the agent."""
+    from aisquare.services import fleet_top
+
+    table = process_table.parse(GATED)
+    coder_1, coder_2 = _row("coder-1"), _row("coder-2")
+    assert fleet_top.agent_rss_kb(coder_1, table, 200) == 1_051_000, "not the run's 4 GB"
+    assert fleet_top.agent_rss_kb(coder_2, table, 210) == 750_000
+    assert fleet_top.agent_rss_kb(coder_2, table, 999) == 0, "a root ps does not list"
+    reading = ps.Reading(
+        rows=[coder_1, coder_2], roots={coder_1.id: 200, coder_2.id: 210}, table=table, usage=None
+    )
+    assert reading.agents_own_rss(coder_1) == 1_051_000
 
 
 def test_the_roots_are_the_panes_the_launch_records_place_never_the_stores(
@@ -694,21 +695,28 @@ def test_the_roots_are_the_panes_the_launch_records_place_never_the_stores(
 
 
 def test_own_work_running_says_why_and_fails_closed() -> None:
+    """The one predicate PS1 and AS1 share (``fleet_top.own_work_running``), as power saver
+    asks it."""
     from aisquare.services import fleet_top
 
     table = process_table.parse(GATED)
-    assert fleet_top.agents_own(table, 200) == frozenset({200, 202})
-    assert fleet_top.agent_rss_kb(table, 200) == 1_050_000
-    said = fleet_top.own_work_running(IDLE_SCREEN, table, 200)
-    assert said is not None and "pid 221" in said
-    assert fleet_top.own_work_running(IDLE_SCREEN, table, 210) is None, "its MCP is its own"
-    assert fleet_top.own_work_running(SHELL_SCREEN, table, 210) == (
-        "its screen shows 1 shell running in the background"
-    )
-    assert fleet_top.own_work_running(None, table, 210) == "its screen could not be read"
-    assert fleet_top.own_work_running(IDLE_SCREEN, None, 210) == "ps could not be read"
-    assert fleet_top.own_work_running(IDLE_SCREEN, table, 999) is not None
-    assert fleet_top.own_work_running(IDLE_SCREEN, table, None) is not None
+    coder = _row("coder-1")
+
+    def asked(lines: list[str] | None, table: Any, root: int | None) -> str | None:
+        return fleet_top.own_work_running(coder, root=root, table=table, lines=lines)
+
+    said = asked(IDLE_SCREEN, table, 200)
+    assert said is not None and "pytest (pid 222)" in said, said
+    assert asked(IDLE_SCREEN, table, 210) is None, "its busy MCP server is its own"
+    shown = asked(SHELL_SCREEN, table, 210)
+    assert shown is not None and "1 shell" in shown
+    assert asked(None, table, 210) is not None, "no capture: fails closed"
+    assert asked(["no box"], table, 210) is not None, "no footer: fails closed"
+    assert asked(IDLE_SCREEN, None, 210) is not None, "no ps: fails closed"
+    assert asked(IDLE_SCREEN, table, None) is not None, "no root: fails closed"
+    nameless = GATED.replace("01:59:57 node", "01:59:57")  # its MCP server, read with no name
+    unnamed = process_table.parse(nameless)
+    assert asked(IDLE_SCREEN, unnamed, 210) is not None, "a child with no name: fails closed"
 
 
 @pytest.mark.parametrize(

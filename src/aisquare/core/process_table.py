@@ -9,11 +9,23 @@ summed, and no process is picked out by its name. Read with ONE ``ps -A`` per re
 the number of agents — never one per agent — and walked here in memory: about a thousand
 processes cost some 30 ms on macOS.
 
-``ps -A -o pid=,ppid=,pcpu=,rss=,etime=`` reads the same on macOS, the BSDs and Linux's
+``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`` reads the same on macOS, the BSDs and Linux's
 procps, with the locale pinned so ``pcpu`` is written with a point. Its ``pcpu`` is the
 kernel's figure at the moment of the read: on macOS and the BSDs a decaying average over
 about the last minute, on Linux the process's CPU time over its lifetime. ``rss`` is in KiB;
-``etime`` is ``[[dd-]hh:]mm:ss``. Windows has no fleet (no tmux) and reads as no table.
+``etime`` is ``[[dd-]hh:]mm:ss``; ``comm``, last because it may hold spaces, is the
+executable: its path on macOS (``/bin/zsh``), its name on Linux (``zsh``). Windows has no
+fleet (no tmux) and reads as no table.
+
+**What an agent has running of its own** (:meth:`Table.own_work`, AS1): the commands its tools
+run, which a stop would kill. Claude Code runs each Bash and Monitor command in a shell of its
+own, directly under its process (measured on 2.1.340: ``/bin/zsh -c source …/shell-snapshots/…``
+under ``claude``, a background one included), and Codex's exec commands are read the same way
+(not measured here); so a shell directly under the agent's process, and everything below that
+shell, is work it started. The
+agent's other children are its own: its MCP servers (a ``node``, a ``uvx``, an ``npm exec``
+with whatever they start), and helpers such as the ``caffeinate`` Claude Code keeps while it
+works. An MCP server started as a shell script reads as work: the stricter answer.
 
 A snapshot is one instant: a process that exits after it is not in the next one, and a child
 whose parent exited before it was taken hangs under ``launchd``/``init`` there, not under the
@@ -73,7 +85,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -83,7 +95,13 @@ from typing import NamedTuple
 #: Where macOS and the BSDs keep ``ps`` (as ``core.procs`` reads it); Linux's is found on PATH.
 _BSD_PS = "/bin/ps"
 
-_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime="
+_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,comm="
+
+SHELLS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "nu", "pwsh", "elvish"}
+)
+"""The shells a tool command runs in, by executable name: a process of one directly under
+an agent's own is work the agent started (:meth:`Table.own_work`)."""
 
 
 class Proc(NamedTuple):
@@ -97,6 +115,15 @@ class Proc(NamedTuple):
     """Resident memory, KiB."""
     elapsed: int | None
     """Seconds since it started; ``None`` where ``etime`` did not parse."""
+    command: str = ""
+    """Its executable as ``ps``'s ``comm`` says it (``/bin/zsh`` on macOS, ``zsh`` on Linux);
+    ``""`` where the read had none."""
+
+    @property
+    def name(self) -> str:
+        """The executable's own name: ``zsh`` for ``/bin/zsh`` and for a login shell's
+        ``-zsh``."""
+        return self.command.rsplit("/", 1)[-1].lstrip("-")
 
 
 class TreeUse(NamedTuple):
@@ -124,6 +151,22 @@ class Table:
             if proc.ppid != proc.pid:  # pid 0 on macOS is its own parent
                 children.setdefault(proc.ppid, []).append(proc.pid)
         return cls(by_pid, children)
+
+    def members(self, root: int) -> frozenset[int]:
+        """``root`` and every process under it, as pids: the processes :meth:`tree` sums, for a
+        reader that acts on each (power saver's priority, PS1). Empty when ``root`` is not in
+        the table. Walked with a seen set, as :meth:`tree` is."""
+        if root not in self.procs:
+            return frozenset()
+        seen: set[int] = set()
+        stack = [root]
+        while stack:
+            pid = stack.pop()
+            if pid in seen or pid not in self.procs:
+                continue
+            seen.add(pid)
+            stack.extend(self.children.get(pid, ()))
+        return frozenset(seen)
 
     def tree(self, root: int, *, skip: int | None = None) -> TreeUse | None:
         """What ``root`` and every process under it consume, or ``None`` when ``root`` is not
@@ -153,21 +196,49 @@ class Table:
             stack.extend(self.children.get(pid, ()))
         return TreeUse(round(cpu, 1), rss, count, top.elapsed)
 
-    def members(self, root: int) -> frozenset[int]:
-        """``root`` and every process under it, as pids: the processes :meth:`tree` sums, for a
-        reader that acts on each (power saver's priority, PS1). Empty when ``root`` is not in
-        the table. Walked with a seen set, as :meth:`tree` is."""
+    def own_work(self, root: int, *, agent_names: Collection[str] = ()) -> list[Proc] | None:
+        """What the agent whose process is ``root`` has running of its own (see the module):
+        each shell directly under the agent's own process and every process below it, by pid;
+        ``[]`` when there is none; ``None`` when ``root`` is not in the table, or when a process
+        directly under the agent was read with no name, so what it runs cannot be told.
+
+        The agent's own process is ``root``, and below it any process named one of
+        ``agent_names``: Codex's npm ``codex`` is a ``node`` that runs the native ``codex``
+        (measured on 0.164.0), whose children its exec shells are taken to be."""
         if root not in self.procs:
-            return frozenset()
-        seen: set[int] = set()
-        stack = [root]
+            return None
+        found: dict[int, Proc] = {}
+        owners, own = [root], {root}
+        while owners:
+            for child in self.children.get(owners.pop(), ()):
+                proc = self.procs.get(child)
+                if proc is None or child in own:
+                    continue
+                if not proc.command:
+                    return None
+                if proc.name in agent_names:
+                    own.add(child)
+                    owners.append(child)
+                    continue
+                if proc.name not in SHELLS:
+                    continue  # its MCP servers, its helpers: the agent's own
+                found.update(self._below(child, own))
+        return sorted(found.values(), key=lambda proc: proc.pid)
+
+    def _below(self, top: int, skip: Collection[int]) -> dict[int, Proc]:
+        """``top`` and every process under it, by pid, walked with a seen set."""
+        found: dict[int, Proc] = {}
+        stack = [top]
         while stack:
             pid = stack.pop()
-            if pid in seen or pid not in self.procs:
+            if pid in found or pid in skip:
                 continue
-            seen.add(pid)
+            below = self.procs.get(pid)
+            if below is None:
+                continue
+            found[pid] = below
             stack.extend(self.children.get(pid, ()))
-        return frozenset(seen)
+        return found
 
 
 def parse_etime(text: str) -> int | None:
@@ -185,21 +256,24 @@ def parse_etime(text: str) -> int | None:
 
 
 def parse(text: str) -> Table:
-    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``'s output. A line that is not
-    five fields of those shapes is skipped: one odd line costs that process, not the read."""
+    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=``'s output. A line that is
+    not five fields of those shapes, and then the command (all the rest of the line, spaces and
+    all), is skipped: one odd line costs that process, not the read. A line of the five alone
+    reads with no command."""
     procs: list[Proc] = []
     for line in text.splitlines():
-        fields = line.split()
-        if len(fields) != 5:
+        fields = line.split(None, 5)
+        if len(fields) < 5:
             continue
-        pid, ppid, cpu, rss, etime = fields
+        pid, ppid, cpu, rss, etime = fields[:5]
+        command = fields[5].strip() if len(fields) == 6 else ""
         if not (pid.isdigit() and ppid.isdigit() and rss.isdigit()):
             continue
         try:
             percent = float(cpu.replace(",", "."))
         except ValueError:
             continue
-        procs.append(Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime)))
+        procs.append(Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime), command))
     return Table.of(procs)
 
 
