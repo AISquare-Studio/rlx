@@ -72,6 +72,14 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    They count toward the limit, but the project's manager is asked about agents' work only
    where rlx's own folders alone are over it (:func:`_after`). Where tidy deletes nothing
    (native Windows, :data:`DELETES`) they are neither counted nor freed (:func:`_roots`).
+7. **Persona copies left behind** (SL-1): a staging folder a persona copy makes beside the
+   persona it becomes (``services.personas._publish``), ``.<name>.new-<12 hex>``
+   (:data:`STAGING_NAME`), directly in the personas folder, its drafts or their retries
+   (:func:`_staging_folders`), this user's, and with nothing in it or of it moved for
+   :data:`STAGING_AGE`: a copy is capped, and takes seconds. It goes whole, but one that holds
+   a repository, or a part tidy cannot see into, is kept and named (:data:`STAGING_KEPT`): a
+   failed import of a folder that held rlx's home left one of 91 GB, nested five levels deep,
+   with the home's clones copied in it.
 
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, and those lock names in the system temp
@@ -120,6 +128,7 @@ SESSION_CACHE = "session cache"
 SESSION_DIR = "session dir"
 IDLE_BUILD_CACHE = "idle build cache"
 MIGRATION_LOCK = "migration lock"
+PERSONA_STAGING = "persona staging"
 AGENT_TMPDIR = "agent tmpdir"
 PYTEST_RUN = "pytest run"
 RULES = (
@@ -130,6 +139,7 @@ RULES = (
     SESSION_DIR,
     IDLE_BUILD_CACHE,
     MIGRATION_LOCK,
+    PERSONA_STAGING,
     AGENT_TMPDIR,
     PYTEST_RUN,
 )
@@ -146,6 +156,19 @@ EVIDENCE_TTL = timedelta(days=7)
 LOCK_AGE = timedelta(hours=24)
 """How old a home-migration lock must be before it is taken for left behind."""
 LOCK_NAME = re.compile(r"rlx-home-migration-[0-9a-f]{16}\.lock")
+STAGING_NAME = re.compile(r"\..+\.new-[0-9a-f]{12}")
+"""A persona copy's staging folder, as ``services.personas._staging_dir`` names it beside the
+persona it becomes (rule 7): ``.<name>.new-`` and twelve hex digits."""
+STAGING_AGE = timedelta(hours=1)
+"""How long nothing in a persona's staging folder, or of it, may have moved before rule 7 takes
+it for left behind. A copy is capped (``personas.COPY_MAX_FILES``, ``COPY_MAX_BYTES``) and is
+renamed into place, or removed, within seconds."""
+STAGING_KEPT = (
+    "a persona copy left behind that holds a git repository, or a part tidy cannot see into: "
+    "rlx won't delete a repository, so remove it by hand if you don't need it"
+)
+"""Why rule 7 keeps a staging folder (manager #3585: tidy never deletes a repository): a copy
+of a folder that held clones holds copies of them."""
 WORKTREES_DIR = ".aisquare-worktrees"
 """The folder under each project's root where the fleet makes its agents' trees."""
 _DARWIN_USER_TEMP_DIR = 65537
@@ -254,6 +277,9 @@ class Roots:
     """The accounts' temp root and the agents' temp root."""
     locks: frozenset[Path] = frozenset()
     """The system temp directories the migration locks are looked for in, for those alone."""
+    personas: frozenset[Path] = frozenset()
+    """The folders a persona copy is staged in (rule 7, :func:`_staging_folders`): a staging
+    folder's name directly in one, that name alone, as :attr:`locks` admits a lock's."""
     checkouts: frozenset[Path] = frozenset()
     """Every project's own root, forgotten ones included: never deleted, nor anything that
     holds one, nor anything inside one but its ``.aisquare-worktrees``."""
@@ -274,6 +300,12 @@ class Roots:
         here = parent / path.name
         if here in self.trees or here in self.temp or here in self.runs:
             return False
+        if parent in self.personas and STAGING_NAME.fullmatch(path.name):
+            # Rule 7's name alone, and never one in a project's own checkout.
+            return not any(
+                here.is_relative_to(checkout) or checkout.is_relative_to(here)
+                for checkout in self.checkouts
+            )
         if parent in self.locks and LOCK_NAME.fullmatch(path.name):
             return True
         run = parent in self.runs and PYTEST_RUN_NAME.fullmatch(path.name) is not None
@@ -446,6 +478,7 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
                 _idle_build_output(store, project, rows, config, at, result)
         _session_trees(store, every, commands, at, result)
     _stale_locks(at, result)
+    _left_staging(at, result)
     _agent_tmpdirs(at, result)
     return result
 
@@ -510,6 +543,7 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
         trees=real(project.root / WORKTREES_DIR for project in projects),
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
+        personas=real(_staging_folders()),
         checkouts=real(project.root for project in every),
         # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
         # are not counted either, so no limit is read against a size rlx cannot free there.
@@ -1385,6 +1419,70 @@ def _free_lock(path: Path, roots: Roots) -> Callable[[], str | None]:
     return run
 
 
+# --- persona copies left behind (rule 7, SL-1) -----------------------------------------------
+
+
+def _staging_folders() -> list[Path]:
+    """Where a persona copy is staged: the personas folder (an import, the move of a project's
+    personas), its ``.drafts`` (an engine's draft) and their ``retry`` (a draft drafted again):
+    ``services.personas.DRAFTS_DIR`` and ``_RETRY_DIR``. An export's staging folder is in the
+    folder it was pointed at, which is the person's, never tidy's."""
+    user = paths.personas_dir()
+    return [user, user / ".drafts", user / ".drafts" / "retry"]
+
+
+def _left_staging(at: datetime, result: Plan) -> None:
+    """Rule 7: each staging folder left in :attr:`Roots.personas` (:func:`_left_behind`), freed
+    whole through :func:`_remove`, or kept when it holds a repository (:data:`STAGING_KEPT`). It
+    counts to no board, as a lock does."""
+    for folder in sorted(result.roots.personas):
+        try:
+            with os.scandir(folder) as listing:
+                names = [entry.name for entry in listing if STAGING_NAME.fullmatch(entry.name)]
+        except OSError:
+            continue
+        for name in sorted(names):
+            path = folder / name
+            if not _left_behind(path, at):
+                continue
+            if cachedir.holds_repository(path):
+                size = cachedir.allocated_bytes(path) if result.size_kept else None
+                result.kept.append(Kept(PERSONA_STAGING, path, STAGING_KEPT, size))
+                continue
+            item = Item(PERSONA_STAGING, path, cachedir.allocated_bytes(path))
+            result.add([item], _free_staging(path, result.roots))
+
+
+def _left_behind(path: Path, at: datetime) -> bool:
+    """Whether the staging folder ``path`` was left: a folder, no link, this user's, with nothing
+    in it or of it moved for :data:`STAGING_AGE` (its own time and its entries')."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return False  # another user's: never ours to judge
+    moved = _last_moved(path)
+    return moved is not None and at - moved >= STAGING_AGE
+
+
+def _free_staging(path: Path, roots: Roots) -> Callable[[], str | None]:
+    """Asked again just before: still left behind (:func:`_left_behind`), and still no
+    repository in it."""
+
+    def run() -> str | None:
+        if not _left_behind(path, _now()):
+            return "skipped: the copy moved"
+        if cachedir.holds_repository(path):
+            return "skipped: a repository is there now"
+        _remove(path, roots)
+        return None
+
+    return run
+
+
 # --- 5. ended agents' own temp directories (#57) -----------------------------------------
 
 
@@ -1962,6 +2060,7 @@ _RECEIPT_PARTS = (
     ((SESSION_DIR, SESSION_CACHE), "session temp path", "session temp paths"),
     ((ENDED_WORKTREE_CACHE, IDLE_BUILD_CACHE), "build cache", "build caches"),
     ((MIGRATION_LOCK,), "lock", "locks"),
+    ((PERSONA_STAGING,), "persona copy left behind", "persona copies left behind"),
     ((AGENT_TMPDIR,), "agent temp path", "agent temp paths"),
     ((PYTEST_RUN,), "pytest run", "pytest runs"),
 )
