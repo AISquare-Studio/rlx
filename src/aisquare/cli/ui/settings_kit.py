@@ -385,7 +385,7 @@ class ExplainsSettings:
     hears the mouse reach it from the ``Leave`` of what it crossed first in the page (a label,
     the page's edge), and ``App.mouse_over`` names it then."""
 
-    def on_show(self) -> None:
+    async def on_show(self) -> None:
         self.explain_now()  # a page kept while another showed: what it says may be stale
 
     def on_enter(self, event: events.Enter) -> None:
