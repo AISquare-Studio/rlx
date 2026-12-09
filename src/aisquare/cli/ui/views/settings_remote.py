@@ -43,6 +43,7 @@ from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.remote_workers import CHECK_WORKER as CHECK_WORKER
 from aisquare.cli.ui.remote_workers import TOKEN_WORKER as TOKEN_WORKER
 from aisquare.cli.ui.save_model import CommitInput
+from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section
 from aisquare.cli.ui.ticks import while_running
 from aisquare.services import ngrok_sdk
 from aisquare.services.ngrok_sdk import BAD_TOKEN
@@ -54,7 +55,7 @@ CHIP_TICK_S = 2.0
 and how many devices are in."""
 
 TITLE = ("Remote control", "the fleet on your phone")
-"""The tab's heading: its name, and what it is, dim (``app_settings.section_title``)."""
+"""The tab's heading: its name, and what it is, dim (``settings_kit.Section``)."""
 LINK_ABOUT = "a link, its QR code and a password, on one page: R opens it from anywhere"
 OPEN_LABEL = "Open Remote control"
 TOKEN_TITLE = "Paste your ngrok token"
@@ -131,8 +132,7 @@ class RemoteLink(Vertical):
 
     DEFAULT_CSS = """
     RemoteLink { height: auto; }
-    RemoteLink #settings-remote-state { height: auto; margin-bottom: 1; }
-    RemoteLink Horizontal { height: auto; }
+    RemoteLink #settings-remote-state { height: auto; margin: 1 0; }
     """
 
     def __init__(self, controller: RemoteController | None = None, *, id: str | None = None):
@@ -147,14 +147,10 @@ class RemoteLink(Vertical):
         return self._controller
 
     def compose(self) -> ComposeResult:
-        # Here, not at the top: App settings, which holds the form's format, mounts this.
-        from aisquare.cli.ui.views.app_settings import section_title
-
-        yield Static(section_title(*TITLE), id="settings-remote-title", classes="section")
-        yield Static(Text(LINK_ABOUT), id="settings-remote-about", classes="about")
+        yield Section(*TITLE, id="settings-remote-title")
+        yield Note(LINK_ABOUT, id="settings-remote-about")
         yield Static("", id="settings-remote-state")
-        with Horizontal():
-            yield Button(OPEN_LABEL, id="settings-remote-open", variant="primary", compact=True)
+        yield ButtonRow(Button(OPEN_LABEL, id="settings-remote-open", variant="primary"))
 
     def on_mount(self) -> None:
         self.remote_link_paint()
