@@ -24,8 +24,8 @@ set, the box shows the state it forces, greyed, and one line says why: a tick wo
 a setting the variable overrides.
 
 It ends App settings' *Agent settings* tab, under its *Advanced* (Q18: it topped the tab,
-#41), in that form's format: a section heading, the box as a row, a dim help line, styled by
-the form's own ``.section``/``.row``/``.about`` rules. It saves at once, as it did, not with
+#41), built of the settings kit as the form is (``cli.ui.settings_kit``, SU1): a section, the box
+as a row with its dim line under its words. It saves at once, as it did, not with
 the form's *Save*; the form's Reload and Reset all re-read the file under it
 (:meth:`CaptainToggle.reread`), so the box and the shell follow what the file holds.
 
@@ -39,11 +39,12 @@ from __future__ import annotations
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Checkbox, Label, Select, Static
 
 from aisquare.cli.ui.save_model import page_of
+from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
 from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save_config
 
@@ -53,7 +54,7 @@ ABOUT = (
 )
 """The line under the box while the config decides."""
 TITLE = ("Experimental", "features still being tried: each is off until you turn it on")
-"""The section heading: its name, and what it is, dim (``app_settings.section_title``)."""
+"""The section heading: its name, and what it is, dim (``settings_kit.Section``)."""
 REMOTE_ABOUT = (
     "the fleet on your phone: a link, its QR code and a password. Off frees its memory at "
     "rlx's next start"
@@ -94,16 +95,14 @@ class RemoteSwitched(Message):
 
 class ExperimentalSection(Vertical):
     """*Experimental*: one heading, then the captain's box with its agent under it, then
-    Remote's box, each with its dim line, in the form's own format (no border of its own)."""
+    Remote's box, each with its dim line, as the settings kit draws them (no border of its own)."""
 
     DEFAULT_CSS = """
     ExperimentalSection { height: auto; }
     """
 
     def compose(self) -> ComposeResult:
-        from aisquare.cli.ui.views.app_settings import section_title
-
-        yield Static(section_title(*TITLE), id="experimental-title", classes="section")
+        yield Section(*TITLE, id="experimental-title")
         yield CaptainToggle(id="settings-captain")
         yield RemoteToggle(id="settings-remote-switch")
 
@@ -113,7 +112,7 @@ class ExperimentalSection(Vertical):
         self.query_one(RemoteToggle).reread(config)
 
 
-class CaptainToggle(Vertical):
+class CaptainToggle(RowGroup):
     """*Captain (experimental)*: a box that saves the setting and posts :class:`CaptainSwitched`,
     and the select of the agent it runs on. Each is kept as it changes, and its page's ctrl+z
     takes it back (M5, ``cli.ui.save_model``)."""
@@ -121,25 +120,21 @@ class CaptainToggle(Vertical):
     _agent = ""
     """The captain's agent as the file holds it: what ctrl+z puts back after a pick."""
 
-    DEFAULT_CSS = """
-    CaptainToggle { height: auto; }
-    CaptainToggle #captain-agent-label { padding-top: 0; }
-    """
-
     def compose(self) -> ComposeResult:
         forced = experimental.captain_forced()
         # What the shell shows now, which a config set from a shell meanwhile has not moved.
         shown = bool(getattr(self.app, "captain_on", experimental.captain_enabled()))
-        with Horizontal(classes="row preference"):
-            yield Checkbox(
+        about = ABOUT if forced is None else forced_text(forced)
+        yield SettingRow(
+            None,
+            Checkbox(
                 "Captain",
                 value=shown if forced is None else forced,
                 disabled=forced is not None,
                 id="captain-toggle",
-                compact=True,
-            )
-        about = ABOUT if forced is None else forced_text(forced)
-        yield Static(Text(about), id="captain-toggle-about", classes="about")
+            ),
+            help=Static(Text(about), id="captain-toggle-about"),
+        )
         yield from self._compose_agent()
 
     def _compose_agent(self) -> ComposeResult:
@@ -152,15 +147,11 @@ class CaptainToggle(Vertical):
         self._agent = current
         # One line, a compact select under the box: App settings opens on the box and the first
         # of how launches pick, whole, at 80x24 (#41).
-        with Horizontal(classes="row preference"):
-            yield Label("captain's agent", id="captain-agent-label")
-            yield Select(
-                agent_options(current),
-                value=current,
-                allow_blank=False,
-                id="captain-agent",
-                compact=True,
-            )
+        yield SettingRow(
+            Label("captain's agent", id="captain-agent-label"),
+            Select(agent_options(current), value=current, allow_blank=False, id="captain-agent"),
+            nested=True,
+        )
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file (Reload, Save, Reset all): the box shows what it holds,
@@ -298,20 +289,21 @@ class RemoteToggle(Vertical):
     def compose(self) -> ComposeResult:
         forced = experimental.remote_forced()
         shown = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
-        with Horizontal(classes="row preference"):
-            yield Checkbox(
-                "Remote",
-                value=shown if forced is None else forced,
-                disabled=forced is not None,
-                id="remote-toggle",
-                compact=True,
-            )
         about = (
             REMOTE_ABOUT
             if forced is None
             else forced_text(forced, experimental.REMOTE_ENV, "Remote")
         )
-        yield Static(Text(about), id="remote-toggle-about", classes="about")
+        yield SettingRow(
+            None,
+            Checkbox(
+                "Remote",
+                value=shown if forced is None else forced,
+                disabled=forced is not None,
+                id="remote-toggle",
+            ),
+            help=Static(Text(about), id="remote-toggle-about"),
+        )
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file (Reset all among them): the box shows Remote as it now

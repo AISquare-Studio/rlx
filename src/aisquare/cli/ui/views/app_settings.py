@@ -32,6 +32,12 @@ after every save so the form shows what the file holds. Precedence: a per-spawn
 flag beats this file beats the system default; no value here is read from the
 environment.
 
+Every tab is built of the settings kit (``cli.ui.settings_kit``, SU1): sections, and rows of a
+label column and a control column, every control at one x and one line tall. *Search settings*
+sits on the page's title line: it lists the rows whose label or help holds what is typed, as
+``Tab / Section / Setting``, and Enter or a click goes to one (its *Advanced* opened, its control
+focused). It searches the rows themselves, so a new row is found with no other change.
+
 Reset all settings to default asks first, in place (``ui.confirm_button``): its first
 press arms it and puts the backup it will keep in the note line under the buttons; a
 second press moves the file aside (``services.settings.reset_settings``) and names the
@@ -115,6 +121,7 @@ from textual.widgets import (
     Switch,
     TabbedContent,
     TabPane,
+    Tabs,
 )
 from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
@@ -125,6 +132,14 @@ from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
+from aisquare.cli.ui.settings_kit import (
+    ButtonRow,
+    Note,
+    RowGroup,
+    Section,
+    SettingRow,
+    SettingsSearch,
+)
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
@@ -889,11 +904,6 @@ def reset_note() -> Text:
     )
 
 
-def section_title(title: str, about: str) -> Text:
-    """A section's header: its name in bold, then what it holds, dim."""
-    return Text.assemble((title, "bold"), ("  " + about, "dim"))
-
-
 class AppSettingsView(SavesAsYouGo, Vertical):
     """The machine-wide settings in four tabs — *Agent settings* (accounts, roles, fleet, and
     the captain last), *User preferences* (``[ui]``, ``[updates]``), *Display* and *Remote* —
@@ -910,37 +920,13 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #app-settings-tabs { height: 1fr; }
     AppSettingsView #app-settings-tabs > ContentSwitcher { height: 1fr; }
     AppSettingsView #app-settings-tabs TabPane { height: 1fr; padding: 0; }
-    AppSettingsView .tab-body { height: 1fr; }
-    AppSettingsView .row { height: auto; margin-bottom: 1; }
-    AppSettingsView .row Label { width: 1fr; max-width: 24; padding-top: 1; }
-    AppSettingsView .row Select { width: 26; }
-    AppSettingsView #ui-icons { width: 1fr; min-width: 26; max-width: 36; }
-    AppSettingsView #ui-icons #label { text-wrap: nowrap; text-overflow: ellipsis; }
-    AppSettingsView .row Input { width: 26; }
-    AppSettingsView .row Switch { margin-left: 1; }
-    AppSettingsView .role { height: auto; margin-bottom: 1; }
-    AppSettingsView .role .row { margin-bottom: 0; }
-    AppSettingsView .role .row .role-field { padding-left: 2; }
-    AppSettingsView .row .account-select { width: 1fr; min-width: 26; max-width: 40; }
+    AppSettingsView .tab-body { height: 1fr; scrollbar-gutter: stable; }
     AppSettingsView #settings-personas-unavailable { display: none; color: $warning; height: auto; }
     AppSettingsView #settings-personas-unavailable.shown { display: block; }
-    AppSettingsView .section {
-        margin-top: 1; height: 1; text-wrap: nowrap; text-overflow: ellipsis;
-    }
-    AppSettingsView .launch-line { height: auto; margin-bottom: 1; }
+    AppSettingsView .launch-line { height: auto; }
     AppSettingsView #settings-config-error { color: $error; height: auto; }
-    AppSettingsView .row.preference { margin-bottom: 0; }
-    AppSettingsView .display-choice { border: none; height: 1; padding: 0 1; }
-    AppSettingsView .display-choice:focus { text-style: bold reverse; }
-    AppSettingsView #ui-not-asking {
-        height: 1; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis;
-    }
-    AppSettingsView #ui-ask-again { min-width: 0; margin: 0 0 1 1; }
-    AppSettingsView .row .preference-label { width: 32; max-width: 32; }
-    AppSettingsView .limit-words { width: 1fr; height: auto; }
-    AppSettingsView .about { color: $text-muted; height: auto; margin-bottom: 1; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
-    AppSettingsView .advanced > Contents { padding: 0 0 0 1; }
+    AppSettingsView .advanced > Contents { padding: 0; }
     AppSettingsView #settings-buttons { height: 1; }
     AppSettingsView #settings-buttons Button { min-width: 0; margin-right: 1; }
     AppSettingsView #settings-note {
@@ -949,9 +935,6 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #role-bindings { height: auto; }
     AppSettingsView .binding { height: auto; margin-bottom: 1; }
     AppSettingsView .binding Static { height: auto; }
-    AppSettingsView .binding Horizontal { height: auto; }
-    AppSettingsView .binding Button { margin-right: 1; min-width: 8; }
-    AppSettingsView #bindings-empty { color: $text-muted; height: auto; }
     """
     # Under the tabs, only what both tabs need, one line each: compact buttons and the
     # note. They sat there three and eleven lines tall, and at 80x24 left the tabs two
@@ -1165,10 +1148,22 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         except NoMatches:
             return None
 
+    @property
+    def first_stop(self) -> Widget:
+        """Where the keyboard lands as the page opens on its own (one side at a time,
+        ``Panes._focus_content``): the tab strip, not *Search settings* above it, which would
+        take the footer's one-key shortcuts as typing."""
+        return self.query_one("#app-settings-tabs", TabbedContent).query_one(Tabs)
+
     # --- layout ----------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Static(Text("App settings", style="bold"), id="settings-title")
+        # The search on the title's line: it costs the tabs no row at 80x24 (SU1).
+        yield SettingsSearch(
+            "#app-settings-tabs",
+            title=Static(Text("App settings", style="bold"), id="settings-title"),
+            id="settings-search-box",
+        )
         with TabbedContent(id="app-settings-tabs", initial=AGENT_TAB):
             with (
                 TabPane("Agent settings", id=AGENT_TAB),
@@ -1227,20 +1222,21 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         account is usable (#113). Otherwise the agent of the best account in the Accounts
         page's one order runs (``claude_accounts.agent_pick``)."""
         config = self._config
-        with Horizontal(classes="row"):
-            label = Label("fallback coding agent")
-            label.tooltip = FALLBACK_AGENT_TIP
-            yield label
-            yield Select(
+        label = Label("fallback coding agent")
+        label.tooltip = FALLBACK_AGENT_TIP
+        yield SettingRow(
+            label,
+            Select(
                 agent_options(config.agents.default or ""),
                 value=config.agents.default or "",
                 allow_blank=False,
                 id="default-agent",
-            )
+            ),
+        )
 
     def _compose_roles(self) -> ComposeResult:
         config = self._config
-        yield Static(section_title(*self.ROLE_SECTION), classes="section")
+        yield Section(*self.ROLE_SECTION)
         yield Static(
             Text(self._personas_unavailable or ""),
             id="settings-personas-unavailable",
@@ -1249,205 +1245,224 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         for role in self._roles:
             settings = self.fleet.roles.get(role, FleetRoleSettings())
             binding = config.team.profiles.get(role, RoleLaunchProfile())
+            bound = self._account_bindings.get(role)
             # One label and one field a line, as every other row: on one line the role's
             # four fields were 146 columns, cut at the tab's edge at any usual width, and
             # at 80x24 the permission select's arrow went with them (#302; #44, m4).
-            with Vertical(classes="role"):
-                with Horizontal(classes="row"):
-                    # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
-                    # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
-                    yield Label(role, markup=False)
-                    yield Select(
+            with RowGroup(classes="role"):
+                # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
+                # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
+                yield SettingRow(
+                    role,
+                    Select(
                         agent_options(binding.agent or ""),
                         value=binding.agent or "",
                         allow_blank=False,
                         id=role_widget_id("family", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("permission", classes="role-field")
-                    yield Select(
-                        _options(settings.permission or "", list(INTENT_OPTIONS)),
-                        value=settings.permission or "",
-                        allow_blank=False,
-                        id=role_widget_id("intent", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("worktree", classes="role-field")
-                    yield Switch(settings.worktree, id=role_widget_id("worktree", role))
-                with Horizontal(classes="row"):
-                    yield Label("persona", classes="role-field")
-                    yield Select(
-                        persona_options(settings.persona, self._persona_names),
-                        value=settings.persona or NO_PERSONA,
-                        allow_blank=False,
-                        id=role_widget_id("persona", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("account", classes="role-field")
-                    bound = self._account_bindings.get(role)
-                    yield Select(
-                        account_options(self._accounts, bound, self._config_agent(role)),
-                        value=bound or NO_ACCOUNT,
-                        allow_blank=False,
-                        id=role_widget_id("acct", role),
-                        classes="account-select",
-                    )
-                # Each agent's own words, which `permission` replaces when it is set.
-                with Horizontal(classes="row"):
-                    yield Label("permission mode", classes="role-field")
-                    yield Select(
-                        permission_options(settings.permission_mode),
-                        value=settings.permission_mode,
-                        allow_blank=False,
-                        id=role_widget_id("perm", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("sandbox", classes="role-field")
-                    yield Select(
-                        _options(settings.sandbox or "", SANDBOX_OPTIONS),
-                        value=settings.sandbox or "",
-                        allow_blank=False,
-                        id=role_widget_id("sandbox", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("approval", classes="role-field")
-                    yield Select(
-                        _options(settings.approval_policy or "", APPROVAL_OPTIONS),
-                        value=settings.approval_policy or "",
-                        allow_blank=False,
-                        id=role_widget_id("approval", role),
-                    )
-                with Horizontal(classes="row"):
-                    yield Label("approve for me", classes="role-field")
-                    yield Select(
-                        _options(approve_value(settings.approve_for_me), APPROVE_FOR_ME_OPTIONS),
-                        value=approve_value(settings.approve_for_me),
-                        allow_blank=False,
-                        id=role_widget_id("afm", role),
+                    ),
+                )
+                for field, control, wide in (
+                    (
+                        "permission",
+                        Select(
+                            _options(settings.permission or "", list(INTENT_OPTIONS)),
+                            value=settings.permission or "",
+                            allow_blank=False,
+                            id=role_widget_id("intent", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "worktree",
+                        Switch(settings.worktree, id=role_widget_id("worktree", role)),
+                        False,
+                    ),
+                    (
+                        "persona",
+                        Select(
+                            persona_options(settings.persona, self._persona_names),
+                            value=settings.persona or NO_PERSONA,
+                            allow_blank=False,
+                            id=role_widget_id("persona", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "account",
+                        Select(
+                            account_options(self._accounts, bound, self._config_agent(role)),
+                            value=bound or NO_ACCOUNT,
+                            allow_blank=False,
+                            id=role_widget_id("acct", role),
+                            classes="account-select",
+                        ),
+                        True,
+                    ),
+                    # Each agent's own words, which `permission` replaces when it is set.
+                    (
+                        "permission mode",
+                        Select(
+                            permission_options(settings.permission_mode),
+                            value=settings.permission_mode,
+                            allow_blank=False,
+                            id=role_widget_id("perm", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "sandbox",
+                        Select(
+                            _options(settings.sandbox or "", SANDBOX_OPTIONS),
+                            value=settings.sandbox or "",
+                            allow_blank=False,
+                            id=role_widget_id("sandbox", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "approval",
+                        Select(
+                            _options(settings.approval_policy or "", APPROVAL_OPTIONS),
+                            value=settings.approval_policy or "",
+                            allow_blank=False,
+                            id=role_widget_id("approval", role),
+                        ),
+                        False,
+                    ),
+                    (
+                        "approve for me",
+                        Select(
+                            _options(
+                                approve_value(settings.approve_for_me), APPROVE_FOR_ME_OPTIONS
+                            ),
+                            value=approve_value(settings.approve_for_me),
+                            allow_blank=False,
+                            id=role_widget_id("afm", role),
+                        ),
+                        False,
+                    ),
+                ):
+                    yield SettingRow(
+                        Label(field, classes="role-field"), control, wide=wide, nested=True
                     )
                 yield Static(id=role_widget_id("launch", role), classes="launch-line")
 
     def _compose_fleet(self) -> ComposeResult:
-        yield Static(section_title(*self.FLEET_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            yield Label("escape key")
-            yield CommitInput(
-                value=self.fleet.escape_key,
-                placeholder=DEFAULT_ESCAPE_KEY,
-                id="escape-key",
-            )
-        with Horizontal(classes="row"):
-            yield Label("max agents per project")
-            yield CommitInput(
+        yield Section(*self.FLEET_SECTION)
+        yield SettingRow(
+            "escape key",
+            CommitInput(
+                value=self.fleet.escape_key, placeholder=DEFAULT_ESCAPE_KEY, id="escape-key"
+            ),
+        )
+        yield SettingRow(
+            "max agents per project",
+            CommitInput(
                 value=str(self.fleet.max_agents_per_project),
                 placeholder=f"{DEFAULT_MAX_AGENTS} (default) or a number",
                 id="max-agents",
-            )
-        with Horizontal(classes="row"):
-            yield Label("worktree root")
-            yield CommitInput(
-                value=self.fleet.worktree_dir,
-                placeholder=DEFAULT_WORKTREE_DIR,
-                id="worktree-dir",
-            )
-        with Horizontal(classes="row"):
-            yield Label("native agent teams off")
-            yield Switch(self.fleet.disable_native_agent_teams, id="native-teams")
+            ),
+        )
+        yield SettingRow(
+            "worktree root",
+            CommitInput(
+                value=self.fleet.worktree_dir, placeholder=DEFAULT_WORKTREE_DIR, id="worktree-dir"
+            ),
+            wide=True,
+        )
+        yield SettingRow(
+            "native agent teams off",
+            Switch(self.fleet.disable_native_agent_teams, id="native-teams"),
+        )
 
     def _compose_accounts(self) -> ComposeResult:
-        yield Static(section_title(*self.ACCOUNTS_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            yield Label("launches pick")
-            yield Select(
-                PICK_MODES, value=self.accounts.pick, allow_blank=False, id="accounts-pick"
-            )
-        with Horizontal(classes="row"):
-            yield Label("on a usage limit")
-            yield Select(
+        yield Section(*self.ACCOUNTS_SECTION)
+        yield SettingRow(
+            "launches pick",
+            Select(PICK_MODES, value=self.accounts.pick, allow_blank=False, id="accounts-pick"),
+            wide=True,
+        )
+        yield SettingRow(
+            "on a usage limit",
+            Select(
                 ON_LIMIT_MODES,
                 value=self.accounts.on_limit,
                 allow_blank=False,
                 id="accounts-on-limit",
-            )
+            ),
+            wide=True,
+        )
 
     def _compose_more_accounts(self) -> ComposeResult:
-        yield Static(section_title(*self.MORE_ACCOUNTS_SECTION), classes="section")
-        with Horizontal(classes="row"):
-            line = Label("new agents pick under (% used)")
-            line.tooltip = PICK_LINE_TIP
-            yield line
-            threshold = CommitInput(
-                value=str(self.accounts.switch_at),
-                type="integer",
-                id="accounts-switch-at",
-            )
-            threshold.tooltip = PICK_LINE_TIP
-            yield threshold
-        with Horizontal(classes="row"):
-            before = Label("before a usage limit")
-            before.tooltip = BEFORE_LIMIT_TIP
-            yield before
-            choice = Select(
-                BEFORE_LIMIT_MODES,
-                value=self.accounts.before_limit,
-                allow_blank=False,
-                id="accounts-before-limit",
-            )
-            choice.tooltip = BEFORE_LIMIT_TIP
-            yield choice
-        with Horizontal(classes="row"):
-            yield Label("under the line, prefer")
-            yield Select(
+        yield Section(*self.MORE_ACCOUNTS_SECTION)
+        line = Label("new agents pick under (% used)")
+        line.tooltip = PICK_LINE_TIP
+        threshold = CommitInput(
+            value=str(self.accounts.switch_at), type="integer", id="accounts-switch-at"
+        )
+        threshold.tooltip = PICK_LINE_TIP
+        yield SettingRow(line, threshold)
+        before = Label("before a usage limit")
+        before.tooltip = BEFORE_LIMIT_TIP
+        choice = Select(
+            BEFORE_LIMIT_MODES,
+            value=self.accounts.before_limit,
+            allow_blank=False,
+            id="accounts-before-limit",
+        )
+        choice.tooltip = BEFORE_LIMIT_TIP
+        yield SettingRow(before, choice, wide=True)
+        yield SettingRow(
+            "under the line, prefer",
+            Select(
                 PREFER_MODES, value=self.accounts.prefer, allow_blank=False, id="accounts-prefer"
-            )
-        with Horizontal(classes="row"):
-            yield Label("wait if reset within (min)")
-            yield CommitInput(
+            ),
+            wide=True,
+        )
+        yield SettingRow(
+            "wait if reset within (min)",
+            CommitInput(
                 value=str(self.accounts.wait_if_reset_within_minutes),
                 type="integer",
                 id="accounts-wait-minutes",
-            )
-        with Horizontal(classes="row"):
-            cross = Label("hand off across agents")
-            cross.tooltip = CROSS_AGENT_TIP
-            yield cross
-            switch = Switch(self.accounts.cross_agent_handover, id="accounts-cross-agent")
-            switch.tooltip = CROSS_AGENT_TIP
-            yield switch
-        with Horizontal(classes="row"):
-            yield Label("share folder trust")
-            yield Switch(self.accounts.share_trust, id="accounts-share-trust")
-        with Horizontal(classes="row"):
-            yield Label("share settings.json")
-            yield Switch(self.accounts.share_settings, id="accounts-share-settings")
-        # Where each thing is set in rlx: the page's own rows, never a command (R13).
-        yield Static(
-            Text(
-                "Each role's preset (binary, environment, args) is under Presets below, "
-                "and its account in the select beside it. The machine and project account "
-                "defaults are on the Accounts page. No value on this tab is read from the "
-                "environment."
             ),
+        )
+        cross = Label("hand off across agents")
+        cross.tooltip = CROSS_AGENT_TIP
+        switch = Switch(self.accounts.cross_agent_handover, id="accounts-cross-agent")
+        switch.tooltip = CROSS_AGENT_TIP
+        yield SettingRow(cross, switch)
+        yield SettingRow(
+            "share folder trust", Switch(self.accounts.share_trust, id="accounts-share-trust")
+        )
+        yield SettingRow(
+            "share settings.json",
+            Switch(self.accounts.share_settings, id="accounts-share-settings"),
+        )
+        # Where each thing is set in rlx: the page's own rows, never a command (R13).
+        yield Note(
+            "Each role's preset (binary, environment, args) is under Presets below, "
+            "and its account in the select beside it. The machine and project account "
+            "defaults are on the Accounts page. No value on this tab is read from the "
+            "environment.",
             id="agent-settings-note",
-            classes="about",
         )
 
     def _compose_bindings(self) -> ComposeResult:
-        yield Static(section_title(*self.bindings_section()), classes="section")
+        yield Section(*self.bindings_section())
         with Vertical(id="role-bindings"):
             yield from self._binding_rows()
-        with Horizontal(classes="row"):
-            yield Button("+ New preset", id="bindings-new")
+        yield ButtonRow(Button("+ New preset", id="bindings-new"))
 
     def _binding_rows(self) -> Iterable[Vertical | Static]:
         """One block per bound role — its binding, then Edit, Unset key… and Clear."""
         if not self._role_bindings:
-            yield Static(Text("no presets — + New preset makes one"), id="bindings-empty")
+            yield Note("no presets — + New preset makes one", id="bindings-empty")
             return
         for role, profile in sorted(self._role_bindings.items()):
             yield Vertical(
                 Static(binding_text(role, profile)),
-                Horizontal(
+                ButtonRow(
                     Button("Edit", id=binding_widget_id("edit", role)),
                     Button(
                         "Unset key…",
@@ -1503,30 +1518,22 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         )
 
     def _compose_preferences(self) -> ComposeResult:
-        yield Static(section_title(*self.UPDATES_SECTION), classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label("Check for a new release daily", classes="preference-label")
-            yield Switch(self.updates.check, id=UPDATES_CHECK)
-        yield Static(Text(self.UPDATES_CHECK_ABOUT), id="updates-check-about", classes="about")
+        yield Section(*self.UPDATES_SECTION)
+        yield SettingRow(
+            "Check for a new release daily",
+            Switch(self.updates.check, id=UPDATES_CHECK),
+            help=Static(Text(self.UPDATES_CHECK_ABOUT), id="updates-check-about"),
+        )
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"
         ):
             # Folded: a box's toast names the way here when Don't ask again is saved.
-            yield Static(section_title(*self.CONFIRMATIONS_SECTION), classes="section")
+            yield Section(*self.CONFIRMATIONS_SECTION)
             # The line on its own row, the button under it: beside each other in a narrow pane
             # the line gave its every cell to the button and read "…".
-            yield Static(Text(said_not_asking(self.ui.dont_ask)), id=NOT_ASKING_LINE)
-            yield Button(
-                ASK_AGAIN,
-                id=ASK_AGAIN_BUTTON,
-                compact=True,
-                disabled=not self.ui.dont_ask,
-            )
-            yield Static(
-                Text(self.PREFERENCES_FROM_OUTSIDE),
-                id="preferences-from-a-shell",
-                classes="about",
-            )
+            yield Note(said_not_asking(self.ui.dont_ask), id=NOT_ASKING_LINE)
+            yield ButtonRow(Button(ASK_AGAIN, id=ASK_AGAIN_BUTTON, disabled=not self.ui.dont_ask))
+            yield Note(self.PREFERENCES_FROM_OUTSIDE, id="preferences-from-a-shell")
         # Under Advanced, which three more lines above pushed a scroll down at 80x24: the rlx
         # service's login item (S2, #33), the OS's, not the file's, so a widget of its own.
         yield StartAtLogin(id="settings-start-at-login")
@@ -1534,24 +1541,23 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
         yield TrayToggle(id="settings-tray")
         # The size limit on rlx's folders (OA6), under them for the same reason: above
-        # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
-        # over its control: beside it, a pick ran past the tab's 45 columns there.
+        # Advanced, its lines pushed the fold off an 80x24 screen.
         label, about = self.disk_words()
-        yield Static(section_title(*self.DISK_SECTION), classes="section")
-        yield Label(label, classes="limit-words")
-        with Horizontal(classes="row preference"):
-            yield Select(
+        yield Section(*self.DISK_SECTION)
+        yield SettingRow(
+            Label(label, classes="limit-words"),
+            Select(
                 limit_options(self.tidy.limit_gb, None),
                 value=limit_value(self.tidy.limit_gb),
                 allow_blank=False,
                 id=TIDY_LIMIT,
-            )
-        yield Label(self.LIMIT_TYPED_LABEL, classes="limit-words")
-        with Horizontal(classes="row preference"):
-            yield CommitInput(
-                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
-            )
-        yield Static(Text(about), id="tidy-limit-about", classes="about")
+            ),
+        )
+        yield SettingRow(
+            Label(self.LIMIT_TYPED_LABEL, classes="limit-words"),
+            CommitInput(value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB),
+        )
+        yield Note(about, id="tidy-limit-about")
 
     @classmethod
     def disk_words(cls) -> tuple[str, str]:
@@ -1565,24 +1571,30 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         return cls.LIMIT_LABEL_REPORTS, cls.LIMIT_ABOUT_REPORTS
 
     def _compose_display(self) -> ComposeResult:
-        yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
-        with Horizontal(classes="row", id="ui-icons-row"):
-            label = Label(ICONS_LABEL)
-            label.tooltip = ICONS_TIP
-            yield label
-            yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
+        yield Section(*self.DISPLAY_SECTION)
+        label = Label(ICONS_LABEL)
+        label.tooltip = ICONS_TIP
+        yield SettingRow(
+            label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
+        )
+        # One line each, the box carrying its words, packed as one list: all of them fit an
+        # 80x24 tab.
+        yield RowGroup(*self._display_choices(), id="display-choices")
+
+    def _display_choices(self) -> list[SettingRow]:
+        rows: list[SettingRow] = []
         for wid, key in DISPLAY_CHOICES.items():
             box = Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
             box.tooltip = DISPLAY_TIPS.get(wid)
-            yield box
-            if wid == "ui-always-show-path":  # its words under it, never under a later row
-                yield Static(
-                    Text(self.ALWAYS_SHOW_PATH_ABOUT),
-                    id="ui-always-show-path-about",
-                    classes="about",
-                )
+            hint = (
+                Static(Text(self.ALWAYS_SHOW_PATH_ABOUT), id="ui-always-show-path-about")
+                if wid == "ui-always-show-path"
+                else None
+            )
+            rows.append(SettingRow(None, box, help=hint))
+        return rows
 
     def on_mount(self) -> None:
         # Each text field's writer as the page goes (M5): set here, not where the fields are
