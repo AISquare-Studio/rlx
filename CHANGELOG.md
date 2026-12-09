@@ -68,6 +68,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   values only from JSON text, so it was not exposed; the floor makes every program
   built on rlxd-client take a fixed serde_json too.
 
+### For contributors
+
+- **rlxd's `Cargo.lock` takes serde 1.0.230,** since 1.0.229 was yanked.
+
 ## [0.10.3] - 2026-12-08
 
 **After upgrading, restart your running agents.** An agent an earlier rlx started cannot
