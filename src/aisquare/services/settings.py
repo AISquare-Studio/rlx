@@ -17,8 +17,10 @@ from aisquare.core.config import (
     Key,
     RoleLaunchProfile,
     UiSettings,
+    key_path,
     load_config,
     save_config,
+    written_whole_for_old_builds,
 )
 from aisquare.models import RedactionLevel
 
@@ -235,10 +237,17 @@ def unset_value(key: str) -> str:
     would say Stop's choice again and the value read back would not be the default.
 
     ``KeyError`` for a key that is not a setting with a system default (a role binding's
-    field has ``team bind --unset`` and ``--clear``); raises, having written nothing, on an
-    unreadable file."""
+    field has ``team bind --unset`` and ``--clear``). ``ValueError`` for a key of a role's
+    table (``fleet.roles.coder.worktree``): every save writes those tables whole for older
+    builds, so the key would stay in the file at today's value, not follow the default
+    (review of CF1). Raises, having written nothing, on an unreadable file."""
     defaults = AppConfig().model_dump(mode="json")
     _navigate(defaults, key)
+    if written_whole_for_old_builds(key_path(key)):
+        raise ValueError(
+            f"{key} is in a role's table, which every save writes whole: it cannot be unset; "
+            f"`config set {key} <value>` sets it"
+        )
     data = load_config().model_dump(mode="json")
     _navigate(data, key)
     keys = _STOP_PAIR if key in _STOP_PAIR else (key,)
@@ -254,6 +263,14 @@ def unset_value(key: str) -> str:
 
 _STOP_PAIR = ("ui.confirm_stop", "ui.dont_ask")
 """Stop's choice, said in two keys for the releases before ``dont_ask`` (R17): unset together."""
+
+
+def reads_the_default(key: str) -> bool:
+    """Whether ``key`` reads as its system default now, as loaded (``experimental.remote``
+    undecided, before ``list_values`` resolves it): what ``config unset`` checks before it
+    says the key follows the default. ``KeyError`` for a key that is not a setting."""
+    defaults = AppConfig().model_dump(mode="json")
+    return bool(_navigate(load_config().model_dump(mode="json"), key) == _navigate(defaults, key))
 
 
 def what_it_changes(key: str, stored: str) -> str | None:

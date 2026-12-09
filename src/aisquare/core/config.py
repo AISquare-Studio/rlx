@@ -712,11 +712,6 @@ _MIGRATIONS: tuple[Callable[[dict[str, Any]], None], ...] = (
 )
 
 
-#: The top-level keys every release up to 0.8.0 wrote into the file whatever their value,
-#: and that this build writes only when changed: a file written whole holds all three.
-_WRITTEN_WHOLE_BY = ("profile", "api_url", "default_pool")
-
-
 def _written_whole(data: dict[str, Any]) -> bool:
     """Whether ``data`` is a file a release before the layers saved, every setting written out.
 
@@ -725,21 +720,24 @@ def _written_whole(data: dict[str, Any]) -> bool:
     — an older install sharing ``~/.rlx``, or a move back and forth — says 2 while
     holding every value that release's defaults gave it. A version cannot record that, nor
     can a marker this build writes: those releases keep a key they do not know. The
-    file's values can. Those releases always wrote ``profile``, ``api_url`` and
-    ``default_pool``, and every setting the user left alone at version 1's default. This
-    build writes a value at its own default only where the person set it (CF1) or in the
-    role tables it writes whole (:func:`_with_whole_role_tables`); a person who set all three
-    keys and also one of version 1's defaults reads as whole too, and that default goes back
-    to following the system's, as a version-1 file's does.
+    file's keys can. Those releases wrote every setting version 1 had, whatever its value
+    (``model_dump(exclude_none=True)``: :data:`_V1_DEFAULTS`, a key for each), and this
+    build writes a key only where the person set it (CF1) or in the role tables it writes
+    whole (:func:`_with_whole_role_tables`).
 
-    Both, then: the three keys, and a value at a default version 1 had and this build
-    keeps. The three keys alone were not enough: a user who set all three away from their
-    defaults had every save of theirs read as whole, and an ``accounts.pick = "default"``
-    or ``on_limit = "wait"`` they chose dropped on every load (review of #259, round 13).
-    Compared with version 1's defaults as well as this build's, a later build that moves a
-    default does not read this build's choice of the new one as a sign of a whole file.
+    Both, then: every setting of version 1 outside the role tables, and a value at a default
+    version 1 had and this build keeps. ``profile``, ``api_url`` and ``default_pool``, the
+    three keys a whole file always held, were the first test, and not enough. A user who
+    set all three away from their defaults had every save of theirs read as whole, and an
+    ``accounts.pick = "default"`` or ``on_limit = "wait"`` they chose dropped on every load
+    (review of #259, round 13). With CF1 a save keeps a key the person set at its default,
+    so the three plus one such key (``accounts.switch_at = 85``) misread the same way
+    (review of CF1). A sparse file holding every one of version 1's settings is a person
+    who set each of them. Compared with version 1's defaults as well as this build's, a
+    later build that moves a default does not read this build's choice of the new one as a
+    sign of a whole file.
     """
-    if not all(key in data for key in _WRITTEN_WHOLE_BY):
+    if not all(_holds_path(data, key) for key in _settings_v1_wrote_outside_role_tables()):
         return False
     then, today = _flat(_V1_DEFAULTS), _flat(system_defaults())
     return any(
@@ -747,6 +745,24 @@ def _written_whole(data: dict[str, Any]) -> bool:
         for key, value in _flat(data).items()
         if not key.startswith("fleet.roles.")
     )
+
+
+def _settings_v1_wrote_outside_role_tables() -> list[str]:
+    """Every dotted setting of :data:`_V1_DEFAULTS` but the role tables' (a mapping, whose
+    entries a whole file holds as the person had them): an empty table and a list count as
+    one setting each, as ``[team.profiles]`` and ``snapshot.ignore`` were written."""
+    return [key for key in _flat(_V1_DEFAULTS) if not key.startswith("fleet.roles.")]
+
+
+def _holds_path(data: dict[str, Any], dotted: str) -> bool:
+    """Whether ``data`` holds the key at ``dotted``, whatever its value: a table with entries
+    in it holds the table's own key too."""
+    node: Any = data
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
 
 
 def _migrate(data: dict[str, Any]) -> None:
@@ -1544,11 +1560,11 @@ def yours(path: Path | None = None) -> dict[str, Any]:
     one (a choice, CF1). Not the role tables a save writes whole for older releases, but what
     of them differs. What ``config list --overrides`` prints."""
     config = load_config(path)
-    chosen = frozenset(key for key in held_keys(path) if not _written_whole_for_old_builds(key))
+    chosen = frozenset(key for key in held_keys(path) if not written_whole_for_old_builds(key))
     return _overrides(_dumped(config), system_defaults(), config, keep=chosen)
 
 
-def _written_whole_for_old_builds(key: Key) -> bool:
+def written_whole_for_old_builds(key: Key) -> bool:
     """Whether ``key`` is in a role table, which every save writes whole whatever the person
     set (:func:`_with_whole_role_tables`): its being in the file says no one chose it."""
     return key[:2] == ("fleet", "roles")
@@ -1686,7 +1702,7 @@ def holds_a_setting(path: Path | None = None) -> bool:
     if isinstance(experimental, dict) and isinstance(experimental.get("remote"), bool):
         del experimental["remote"]
     return bool(_overrides(data, system_defaults())) or any(
-        not _written_whole_for_old_builds(key) for key in _held(data)
+        not written_whole_for_old_builds(key) for key in _held(data)
     )
 
 

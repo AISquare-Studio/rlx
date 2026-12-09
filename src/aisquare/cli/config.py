@@ -84,8 +84,12 @@ def config_unset(
             stored = settings_service.unset_value(key)
     except KeyError:
         fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    except ValueError as exc:
+        fail(str(exc), error="written_whole", ref=key)
     emit_config_value(key, stored)
-    if not get_state().json_output:
+    # Said only when it is so: a key the file still says another way (one of a pair the
+    # model ties) would read back unchanged under a line saying it follows the default.
+    if not get_state().json_output and settings_service.reads_the_default(key):
         stdout_console().print(f"{key} is the system default's now, and follows it", style="dim")
 
 

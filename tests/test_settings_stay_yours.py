@@ -36,6 +36,7 @@ from aisquare.core.config import (
 from aisquare.core.harness import PLAIN_ROLE
 from aisquare.core.paths import config_path
 from aisquare.models import RedactionLevel
+from aisquare.services import explainability as explainability_service
 from aisquare.services import settings as settings_service
 
 #: The role tables every save writes whole, for builds before the layers.
@@ -203,11 +204,42 @@ def test_config_unset_of_either_half_of_stop_s_choice_takes_both_out(
     assert _file()["ui"] == {"confirm_stop": False, "dont_ask": ["stop"]}
     result = runner.invoke(app, ["config", "unset", key])
     assert result.exit_code == 0, result.output
+    assert "follows it" in result.output
     assert "ui" not in _file()
     ui = load_config().ui
     assert (ui.confirm_stop, ui.dont_ask) == (True, [])
     settings_service.set_value("accounts.switch_at", "70")  # an unrelated save after it
     assert "ui" not in _file()
+
+
+def test_config_unset_says_the_key_follows_the_default_only_when_it_reads_so(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line is a claim about the value read back: with the pair not taken out together,
+    ``dont_ask`` still reads ``stop``, and the line said it followed the default."""
+    monkeypatch.setattr(settings_service, "_STOP_PAIR", ())
+    settings_service.set_value("ui.dont_ask", "stop")
+    result = runner.invoke(app, ["config", "unset", "ui.dont_ask"])
+    assert result.exit_code == 0, result.output
+    assert "ui.dont_ask = stop" in result.output, "the premise: it did not take"
+    assert "follows" not in result.output
+
+
+def test_config_unset_of_a_role_table_key_is_refused_and_writes_nothing(
+    runner: CliRunner,
+) -> None:
+    """Every save writes the role tables whole for older builds, so such a key stays in the
+    file at today's value: unset could not make it follow the default (review of CF1)."""
+    settings_service.set_value("fleet.roles.coder.worktree", "false")
+    before = config_path().read_bytes()
+    for key in ("fleet.roles.coder.worktree", "fleet.roles.manager.permission_mode"):
+        result = runner.invoke(app, ["config", "unset", key])
+        said = " ".join(result.output.split())
+        assert result.exit_code == 1, (key, result.output)
+        assert "in a role's table, which every save writes whole" in said, said
+        assert "follows" not in said
+    assert config_path().read_bytes() == before
+    assert load_config().fleet.roles["coder"].worktree is False
 
 
 def test_init_reinit_leaves_no_setting_held_but_what_it_carries(runner: CliRunner) -> None:
@@ -233,6 +265,45 @@ def test_init_reinit_leaves_no_setting_held_but_what_it_carries(runner: CliRunne
     assert settings_service.overrides() == {"experimental": {"remote": False}}
     with _default_moved(UiSettings, "icons", "bar"):
         assert load_config().ui.icons == "bar", "follows the default again"
+
+
+def test_an_explicit_off_of_tracing_or_shipping_is_written_at_the_default(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off is the default for both, and the person said it: kept, so a release that turns
+    either on by default does not turn it on for them (review of CF1)."""
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    result = runner.invoke(app, ["explainability", "disable"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert _file()["explainability"] == {"enabled": False}
+    explainability_service.disable_shipping()
+    assert _file()["explainability"] == {"enabled": False, "ship": False}
+
+
+def test_a_self_hosted_home_holding_a_v1_default_is_not_read_as_written_whole(
+    runner: CliRunner,
+) -> None:
+    """``profile``, ``api_url`` and ``default_pool`` set (a self-hosted home), and a key that
+    version 1 and today share kept at its default: the file read as one an old release saved
+    whole, every load dropped the person's ``pick = "default"`` and ``on_limit = "wait"``, and
+    the next save lost them for good (review of CF1; #259's round-13 case)."""
+    for key, value in (
+        ("profile", "work"),
+        ("api_url", "https://aisquare.example.com"),
+        ("default_pool", "user"),
+        ("accounts.pick", "default"),
+        ("accounts.on_limit", "wait"),
+        ("accounts.switch_at", "85"),
+    ):
+        set_it = runner.invoke(app, ["config", "set", key, value])
+        assert set_it.exit_code == 0, (key, set_it.output)
+    mine = {"pick": "default", "on_limit": "wait", "switch_at": 85}
+    assert _file()["accounts"] == mine, "the premise: switch_at is held at its default"
+    assert load_config().accounts == AccountsSettings(**mine)
+    save_config(load_config())  # an unrelated save
+    assert _file()["accounts"] == mine
+    assert load_config().accounts == AccountsSettings(**mine)
+    assert (load_config().profile, load_config().default_pool) == ("work", "user")
 
 
 def test_a_save_that_sets_nothing_still_holds_no_setting() -> None:
