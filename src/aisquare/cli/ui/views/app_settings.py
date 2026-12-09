@@ -1149,11 +1149,15 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             return None
 
     @property
-    def first_stop(self) -> Widget:
+    def first_stop(self) -> Widget | None:
         """Where the keyboard lands as the page opens on its own (one side at a time,
         ``Panes._focus_content``): the tab strip, not *Search settings* above it, which would
-        take the footer's one-key shortcuts as typing."""
-        return self.query_one("#app-settings-tabs", TabbedContent).query_one(Tabs)
+        take the footer's one-key shortcuts as typing. ``None`` before the page is composed:
+        the caller's ``getattr`` default catches no ``NoMatches``."""
+        try:
+            return self.query_one("#app-settings-tabs", TabbedContent).query_one(Tabs)
+        except NoMatches:
+            return None
 
     # --- layout ----------------------------------------------------------------------
 
