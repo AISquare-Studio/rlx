@@ -183,9 +183,17 @@ def _notifyutil(key: str) -> str | None:
     )
     if binary is None:
         return None
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [binary, "-g", key]
     try:
         completed = subprocess.run(
-            [binary, "-g", key], capture_output=True, text=True, timeout=5, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            close_fds=spawn_close_fds(argv),  # asked while asq draws: no fork on macOS
         )
     except (OSError, subprocess.SubprocessError):
         return None

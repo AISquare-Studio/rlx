@@ -203,6 +203,8 @@ def ps_argv() -> list[str] | None:
 def ps_text() -> str | None:
     """``ps``'s output for every process, or ``None`` when it could not be read (no ``ps``,
     a failure, a timeout). Never raises."""
+    from aisquare.core.spawn import spawn_close_fds
+
     argv = ps_argv()
     if argv is None:
         return None
@@ -214,6 +216,7 @@ def ps_text() -> str | None:
             text=True,
             timeout=5,
             env={**os.environ, "LC_ALL": "C", "LANG": "C"},
+            close_fds=spawn_close_fds(argv),  # asked each tick of a page: no fork on macOS
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -281,9 +284,22 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
     outcome: list[subprocess.CompletedProcess[str] | BaseException] = []
 
     def work() -> None:
+        from aisquare.core.spawn import spawn_close_fds
+
         try:
+            # Found here, on the thread a stuck tool may keep: a PATH entry on a gone mount
+            # holds the look as it would the exec. A path is what posix_spawn needs.
+            found = shutil.which(argv[0])
             outcome.append(
-                subprocess.run(argv, capture_output=True, text=True, timeout=_TIMEOUT, check=False)
+                subprocess.run(
+                    argv,
+                    executable=found,
+                    capture_output=True,
+                    text=True,
+                    timeout=_TIMEOUT,
+                    check=False,
+                    close_fds=spawn_close_fds([found or argv[0]]),  # no fork on macOS
+                )
             )
         except BaseException as error:  # handed to the listing, which decides
             outcome.append(error)
