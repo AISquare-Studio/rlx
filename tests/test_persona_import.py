@@ -1220,13 +1220,20 @@ def _started(pids: Path) -> list[int]:
         return []
 
 
-def _gone(pid: int, *, within: float = 1.0) -> bool:
+ENDED_WITHIN_S = 10.0
+"""How long a process the import ended is given to read as ended (:func:`_gone`). Not a measure
+of speed: the look returns as the process ends, and only one left running waits all of it."""
+
+
+def _gone(pid: int, *, within: float = ENDED_WITHIN_S) -> bool:
     """Whether ``pid`` has ended within ``within`` seconds: there is no such process, or it is
     a zombie, which has ended and only waits for what adopted it to collect its status. The
     stand-in's ``sleep`` outlives its shell by an instant and is adopted by the init or the
     subreaper above the test, which reaps on its own time: on a loaded Linux runner that took
     more than the second this waited, and the import that ended it read as one that left it
-    running (CI 41840707223, attempt 1, py3.12 shard 1/4)."""
+    running (CI 41840707223, attempt 1, py3.12 shard 1/4). A second was still too short for a
+    process the kill had not yet ended (CI 48240894471, attempt 1, py3.13-ambient-proxy-up
+    shard 1/4): the look now waits :data:`ENDED_WITHIN_S`, polled, for the end itself."""
     deadline = time.monotonic() + within
     while True:
         try:
@@ -1254,6 +1261,23 @@ def _zombie(pid: int) -> bool:
         ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
     )
     return shown.stdout.strip().startswith("Z")
+
+
+def _ran_on(pids: list[int]) -> list[str]:
+    """Of ``pids``, each that has not ended within :data:`ENDED_WITHIN_S`, all looked at
+    against one deadline, with what ``ps`` says of it: a failure says which ran on, and how."""
+    deadline = time.monotonic() + ENDED_WITHIN_S
+    left = [pid for pid in pids if not _gone(pid, within=max(0.0, deadline - time.monotonic()))]
+    return [
+        f"{pid}: "
+        + subprocess.run(
+            ["ps", "-o", "stat=,command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        for pid in left
+    ]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a zombie is POSIX's")
@@ -1307,7 +1331,7 @@ def test_a_cancel_ends_the_manager_engines_claude_and_its_children_within_two_se
     started = _started(pids)
     assert len(started) == 2, "the stand-in and its sleep were both running"
     assert ended_at - set_at[0] <= 2.0, f"cancel to return: {ended_at - set_at[0]:.2f} s"
-    assert all(_gone(pid) for pid in started), f"left running: {started}"
+    assert _ran_on(started) == [], "left running"
 
 
 def test_a_cancel_already_set_starts_no_engine_and_an_api_answer_after_it_is_dropped(
@@ -1384,7 +1408,7 @@ def test_ctrl_c_ends_the_import_and_its_claude_and_exits_130(tmp_path: Path) -> 
             cli.kill()
 
     assert cli.returncode == 130, err
-    assert all(_gone(pid) for pid in _started(pids)), "the stand-in or its child ran on"
+    assert _ran_on(_started(pids)) == [], "the stand-in or its child ran on"
     assert took <= 2.0, f"Ctrl-C to exit: {took:.2f} s"
     assert "Import cancelled. Nothing was written." in err
     assert not (_user_layer() / "kind-reviewer").exists()
