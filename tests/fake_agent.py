@@ -650,6 +650,8 @@ class FakeAgentAdapter:
     exit_command = "/quit"
     dismiss_key = "C-g"
     key_spellings: Mapping[str, str] = {"M-Enter": "C-o"}
+    #: Its own, unlike Claude Code's: the pane sends what the adapter says (CZ1).
+    undo_key: str | None = "M-u"
     accounts = FakeAccounts()
     plugin = None
     mcp_registration = None

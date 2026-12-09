@@ -656,6 +656,13 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
+    continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
+    that signals itself ``SIGTSTP`` is not stopped (the kernel discards the signal: its group
+    has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
+    ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
+    the screen is not read for it, and only a process ``ps`` shows stopped is."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1663,6 +1670,12 @@ class AgentAdapter(Protocol):
     Remote's key pad send instead (``core.keys.translate``, ``services.remote_server.
     remote_keys_spelled``): Codex submits on ``S-Enter`` and takes ``C-j`` as its newline.
     Empty where every key means what tmux names it."""
+    undo_key: str | None
+    """The tmux key that undoes the last edit in the agent's prompt, which the fleet UI's
+    pane sends for ctrl+z (CZ1): Claude Code's ``C-_`` (its ``chat:undo``, measured on
+    2.1.340). ``None`` where no such key was measured, and ctrl+z then sends nothing. Never
+    a key that carries ``0x1a`` (``core.keys.carries_suspend``): that byte suspends the
+    agent, and a pane in rlx has no shell to bring it back from."""
     screen: AgentScreen | None
     """How its screen is read (:class:`AgentScreen`); ``None`` for an agent whose screen is
     not read, which the shared code reads as :data:`NO_SCREEN` (:func:`screen_of`)."""

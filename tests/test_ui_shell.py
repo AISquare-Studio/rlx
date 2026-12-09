@@ -2806,7 +2806,7 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
     """Q10 (the UX audit): the help says what each mark on an agent means, a line per mark the
     sidebar draws (its own table, read, so a mark changed there is the one explained); and the
     agent's ⋯ menu has its line (0.10.1's exploratory test)."""
-    from aisquare.cli.ui.app import AGENT_STATE_WORDS
+    from aisquare.cli.ui.app import AGENT_STATE_WORDS, SUSPENDED_SAID
     from aisquare.cli.ui.sidebar import STATE_CHIP
 
     seed(tmp_path, ("prj_a", "alpha", None))
@@ -2822,6 +2822,9 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
         words = AGENT_STATE_WORDS.get(state, state)
         assert [line for line in lines if line.split() == [mark, *words.split()]], (state, mark)
     assert set(AGENT_STATE_WORDS) == set(STATE_CHIP), "a mark with no words, or words for none"
+    # And the mark of an agent stopped, which is no state (CZ1, tester's NIT on #914).
+    moon = [icons.SUSPENDED_ICON, *SUSPENDED_SAID.split()]
+    assert [line for line in lines if line.split() == moon], "the suspended mark unexplained"
     menu = [line for line in lines if "on an agent's row, its menu" in line]
     assert len(menu) == 1, menu
     for part in (". ⋯ r-click", "Pause", "Resume", "Stop", "Restart", "Rename"):

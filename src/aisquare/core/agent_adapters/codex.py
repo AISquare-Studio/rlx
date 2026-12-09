@@ -850,6 +850,10 @@ class CodexAdapter:
     #: as that measured newline too, never as ``ESC CR``, which was not. Its word moves
     #: take ctrl and alt on an arrow as they are.
     key_spellings: Mapping[str, str] = MappingProxyType({"S-Enter": "C-j", "M-Enter": "C-j"})
+    #: None measured: its source binds an undo to alt+z and F7 off Windows, a binding no
+    #: release measured here has, and it keeps ctrl+z for suspending itself. So the fleet
+    #: UI's pane sends nothing for ctrl+z (CZ1), never the byte that would suspend it.
+    undo_key: str | None = None
     accounts = CodexAccounts(SHARE_PARTS)
     plugin = CodexPlugin()
     hook_trust = CodexHookTrust()

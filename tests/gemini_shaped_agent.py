@@ -788,6 +788,7 @@ class GeminiShapedAdapter:
     exit_command = "/quit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = {}
+    undo_key: str | None = None
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()

@@ -283,6 +283,7 @@ _WINDOW_FIELDS = (
     "pane_current_command",
     "window_activity_flag",
     "start_time",
+    "pane_pid",
 )
 _WINDOW_FORMAT = _SEP.join(f"#{{{name}}}" for name in _WINDOW_FIELDS)
 #: :meth:`TmuxServer.every_window`'s line: the session (its name, then tmux's own id for it), a
@@ -863,6 +864,10 @@ class WindowInfo:
     one answer a tick reads the whole server from): tmux's own id for the session the
     window was made in (``$3``), which it keeps whatever the session is renamed to; the
     one handle on it no name another session could take reaches."""
+    pid: int | None = None
+    """The pid tmux started in the pane (``#{pane_pid}``), asked in the same ``list-panes``:
+    what a listing reads a stopped agent's tree from (``services.suspended``, CZ1) at no
+    tmux call of its own. ``None`` when tmux did not say, and on a spawned window."""
 
 
 @dataclass(frozen=True)
@@ -1724,6 +1729,7 @@ class TmuxServer:
                     activity=values["window_activity_flag"] == "1",
                     server_started=_epoch(values["start_time"]),
                     session_id=session_id,
+                    pid=_optional_int(values["pane_pid"]),
                 )
             )
         return windows

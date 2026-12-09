@@ -199,6 +199,17 @@ apply only while the theme is ``rlx`` (Textual puts ``-theme-rlx`` on the app), 
 every theme; those read our own variables, so an app that adds this CSS merges
 :func:`theme_variable_defaults` into its ``get_theme_variable_defaults``, as both do."""
 
+ACTION_BUTTON = "action-button"
+"""The class of a view's one large action: a primary :class:`Button` at Textual's own height
+(:data:`ACTION_BUTTON_CSS`). The Manager tab's *Start manager* and *Resume agents…*, and the
+*Resume* under a suspended agent's pane (CZ1: the owner asked for the one look of all three)."""
+
+ACTION_BUTTON_CSS = f"""
+.{ACTION_BUTTON} {{ margin: 1 1; }}
+"""
+""":data:`ACTION_BUTTON`'s rule. Each widget that holds such a button adds it to its own
+``DEFAULT_CSS``, where Textual scopes it to that widget: the one rule, never a copy of it."""
+
 FADE_RELABELLED = frozenset({"primary", "error"})
 """The button variants whose label :data:`RLX_CSS` changes on the faded side. The shell's fade
 matches the CSS again for these, and for nothing else below a side (``Panes._fade``)."""
