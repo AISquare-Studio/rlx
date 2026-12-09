@@ -1923,15 +1923,16 @@ def test_reap_server_down_reaches_the_service_as_a_keyword(
     runner: CliRunner, resolved: Seen, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The flag doctor prescribes for a silent server must arrive at ``reap`` as
-    ``server_down=True`` — and its absence as ``False``, never as a positional."""
+    ``server_down=True`` — and its absence as ``False``, never as a positional. The
+    command is the person's reap, which ends auto-stop's parks (``end_parks``, AS1)."""
     reap = _install(monkeypatch, "reap", ReapReport())
 
     assert runner.invoke(app, ["fleet", "reap", "--server-down"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (PROJECT,) and kwargs == {"server_down": True}
+    assert args == (PROJECT,) and kwargs == {"server_down": True, "end_parks": True}
     assert runner.invoke(app, ["fleet", "reap", "--all"]).exit_code == 0
     args, kwargs = reap.calls[-1]
-    assert args == (None,) and kwargs == {"server_down": False}
+    assert args == (None,) and kwargs == {"server_down": False, "end_parks": True}
 
 
 def test_reap_json(runner: CliRunner, resolved: Seen, monkeypatch: pytest.MonkeyPatch) -> None:

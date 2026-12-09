@@ -19,9 +19,10 @@ in-memory ``FakeTmux``, a process table written by hand, the idle window crossed
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,17 +34,19 @@ from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.app import app
 from aisquare.cli.ui import sidebar
 from aisquare.cli.ui.views import agent as agent_view
-from aisquare.core import claude_screen, process_table
-from aisquare.core.config import load_config, save_config
+from aisquare.core import claude_screen, paths, process_table
+from aisquare.core.config import WatchSettings, load_config, save_config
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamTask
+from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamTask
 from aisquare.services import autostop, delivery, fleet_top
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services import watch as watch_service
 from tests import test_fleet_autostop as autostop_suite
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import MARK, REAL_RULE, REAL_TOP_RULE
 from tests.test_first_prompt_delivery import _box, _first_file
+from tests.test_fleet_auto_admission import _no_needs
 from tests.test_fleet_service import FakeTmux, _command, _flag, _hooked
 
 tmux = fleet_suite.tmux
@@ -130,6 +133,20 @@ def _park(project: ProjectInfo, agent: FleetAgent) -> FleetAgent:
 def _parked(row: FleetAgent) -> bool:
     with store_session() as store:
         return fleet_service.auto_parked(store, row) is not None
+
+
+def _written_before(event: TeamEvent, agent: FleetAgent) -> None:
+    """``event`` written before ``agent``'s row started, as a verdict its session wrote under
+    an earlier row is: changed in the store itself, as nothing rewrites a line's time."""
+    when = agent.created_at - timedelta(seconds=5)
+    connection = sqlite3.connect(str(paths.db_path()))
+    try:
+        connection.execute(
+            "UPDATE team_event SET created_at = ? WHERE id = ?", (when.isoformat(), event.id)
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def _with_footer(footer: str) -> list[str]:
@@ -263,6 +280,40 @@ def test_a_tester_whose_newest_post_is_its_verdict_is_stopped(
 
     assert _verdict(tester).reason == f"it posted its verdict on #{task.number}"
     assert _park(project, tester).paused_at is not None
+
+
+@pytest.mark.parametrize("post", ["note", "before"])
+def test_a_tester_whose_newest_post_is_no_verdict_of_this_row_is_kept(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, post: str
+) -> None:
+    """A plain note on its task is no verdict, and nor is one its session wrote before this
+    row started (a woken tester's old PASS): the task it was spawned for is still open."""
+    _, task = _coder_in_review(project, tmux)
+    tester = _worker(project, tmux, role="tester", task_id=task.id)
+    kind = "note" if post == "note" else "result"
+    words = "looking at the gate log" if post == "note" else "TESTER #1: PASS"
+    line = team_service.add_note(words, kind=kind, task_ref=task.id, session_ref=tester.session_id)
+    if post == "before":
+        _written_before(line, tester)
+    _read_up(tester)
+
+    assert _verdict(tester).blocked == "the task it was spawned for is still open"
+
+
+def test_a_coder_holding_its_task_in_review_is_done_whatever_is_queued(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """Spawned for no task, it claimed one and sent it to review: that is its hand-off, and
+    a task queued for its role is the manager's to hand out, not a reason to keep it."""
+    task, _ = team_service.add_task("wire the auth flow", role="coder", cwd=project.root)
+    coder = _worker(project, tmux, role="coder")
+    team_service.claim_task(task.id, session_ref=coder.session_id)
+    team_service.review_task(task.id, note="PR #1 is up", session_ref=coder.session_id)
+    team_service.add_task("and the settings page", role="coder", cwd=project.root)
+    _read_up(coder)
+
+    verdict = _verdict(coder)
+    assert verdict.reason == f"its task #{_task(task).number} is in review, handed off by it"
 
 
 def test_a_note_addressed_to_a_tester_after_its_verdict_keeps_it(
@@ -641,6 +692,116 @@ def test_a_wake_whose_message_may_not_have_arrived_files_it_too(
     assert [(n.text, n.to_role) for n in notes] == [(TOLD, coder.label)]
 
 
+def test_a_fleet_pause_that_cannot_be_read_holds_the_wake(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: a fleet pause signal that cannot be read holds every wake as a pause
+    does, and the tell's text is filed."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    team_service.add_note("rebase on rc", to_role=coder.label, project_id=project.id)
+
+    def unreadable(*_args: object, **_kwargs: object) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(team_service, "fleet_paused", unreadable)
+    spawned = len(tmux.spawned)
+
+    with store_session() as store:
+        assert fleet_service.wake_held(store, coder) == fleet_service.FLEET_PAUSED_WAIT
+    assert autostop.wake_waiting() == []
+    told = fleet_service.tell(project, coder.label, TOLD)
+    assert told.typed == "no" and fleet_service.FLEET_PAUSED_WAIT in told.how, told.how
+    assert len(tmux.spawned) == spawned and _parked(_head(project, coder.label))
+
+
+def test_the_watchers_tick_wakes_it_and_wakes_nothing_with_auto_stop_off(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The watcher's own tick, not ``wake_waiting`` called by hand: with ``[watch] auto_stop``
+    off it wakes nothing (said in ``WatchSettings``), and on it wakes the agent a note waits
+    for."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    team_service.add_note("rebase on rc", to_role=coder.label, project_id=project.id)
+    spawned = len(tmux.spawned)
+
+    def watcher(auto_stop: bool) -> watch_service.Watcher:
+        settings = WatchSettings(auto_stop=auto_stop)
+        return watch_service.Watcher(settings, needs_sources=_no_needs, stale=False, tidy=False)
+
+    off = watcher(False).tick()
+    assert off.woken == [] and len(tmux.spawned) == spawned and _parked(_head(project, coder.label))
+
+    on = watcher(True).tick()
+
+    assert len(on.woken) == 1 and on.woken[0].startswith(coder.label), on.woken
+    assert len(tmux.spawned) == spawned + 1 and not _parked(_row(coder))
+
+
+@pytest.mark.parametrize("command", ["note", "reopen"])
+def test_the_note_and_reopen_commands_wake_it_at_once(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    """``aisquare note --to <label>`` and ``aisquare task reopen`` wake the agent themselves,
+    before any watcher's tick, and say so on stderr."""
+    coder, task = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    spawned = len(tmux.spawned)
+    monkeypatch.chdir(project.root)
+    argv = (
+        ["note", "rebase on rc, please", "--to", coder.label]
+        if command == "note"
+        else ["task", "reopen", task.id, "--reason", "FAIL: the flaky wait"]
+    )
+
+    ran = CliRunner().invoke(app, argv)
+
+    assert ran.exit_code == 0, ran.output
+    assert len(tmux.spawned) == spawned + 1, "woken by the command itself"
+    assert not _parked(_row(coder)) and _head(project, coder.label).id != coder.id
+    assert f"{coder.label}" in ran.stderr and "restarted with its session" in ran.stderr
+
+
+def test_a_park_mark_a_crash_left_is_dropped_by_the_owners_pause(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """An auto-stop that died between its mark and its stop left the mark on a live row
+    (tester-b's E2). The owner's later pause is theirs: not done, and a tell refuses it."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    with store_session() as store:
+        park = {"at": datetime.now(tz=UTC).isoformat(), "reason": "x", "tasks": []}
+        store.set_meta(fleet_service.auto_parked_key(coder.id), json.dumps(park))
+    assert _row(coder).ended_at is None, "the stop never ran"
+
+    fleet_service.pause_agent(project, coder.label, agent_id=coder.id)
+
+    assert not _parked(_row(coder)) and _row(coder).paused_at is not None
+    [status] = [s for s in fleet_service.list_agents(project) if s.agent.label == coder.label]
+    assert not status.done, status
+    spawned = len(tmux.spawned)
+    with pytest.raises(fleet_service.NoSuchAgent):
+        fleet_service.tell(project, coder.label, TOLD)
+    assert len(tmux.spawned) == spawned
+
+
 def test_one_whose_task_closed_is_never_woken(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
 ) -> None:
@@ -779,5 +940,14 @@ def test_the_one_predicate_power_saver_shares(tmux: FakeTmux, project: ProjectIn
     codex = agent.model_copy(update={"agent": "codex", "binary": "codex"})
     assert fleet_top.own_work_running(codex, root=500, table=table, lines=None) is None, (
         "another agent's screen is not read here"
+    )
+    blind = process_table.parse("  500 1 0.0 100 00:10 S claude\n  501 500 0.0 100 00:10 S\n")
+    apart = "its pane's processes could not be told apart"
+    assert fleet_top.own_work_running(agent, root=500, table=blind, lines=quiet) == apart
+    assert fleet_top.own_work_running(agent, root=777, table=table, lines=quiet) == apart, (
+        "a root the read does not hold"
+    )
+    assert fleet_top.own_work_running(agent, root=None, table=table, lines=quiet) == (
+        "its pane's process could not be found"
     )
     assert delivery  # the module the first message goes through, imported for its flag

@@ -19107,7 +19107,8 @@ def pause_agent(
     the owner asked for is not: a ``fleet tell``, a board note to it or its task reopened wakes
     it (:func:`wake_parked`), and an agent's stop of it is no owner's pause to refuse. Its
     board line is the ``agent_exited`` auto-stop has always written (actor ``auto-stop``,
-    waking nobody), saying it wakes when told, not ``agent_paused``.
+    waking nobody), saying it wakes when told, not ``agent_paused``. A pause without
+    ``finished`` drops any such mark the row has: it is the owner's pause, never a park.
     """
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
@@ -19117,6 +19118,11 @@ def pause_agent(
             # between the two must not read a pause the owner asked for.
             park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks)}
             store.set_meta(auto_parked_key(agent.id), json.dumps(park))
+        else:
+            # Any other pause is no park: a mark an auto-stop that died between its mark and
+            # its stop left on the live row made this pause read done, woken by a tell
+            # (tester-b's E2 on #916).
+            _forget_park(store, agent.id)
     if session is not None:
         # Refused when a hand-over holds it already (the mark is a compare-and-set).
         try:

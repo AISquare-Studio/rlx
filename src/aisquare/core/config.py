@@ -875,7 +875,9 @@ class FleetSettings(BaseModel):
     addressed to it unread, nothing queued for it, an empty input box, nothing of its own
     running — and has sat idle ``auto_stop_idle_minutes`` is stopped, ``actor=auto-stop``,
     and parked: its claims, worktree and session kept, and woken when something is
-    addressed to it. The default covers every worker role, coders included (a coder in
+    addressed to it (by a ``fleet tell``, or a ``note`` or ``task reopen`` command, at once;
+    else by the watcher's tick, which wakes nothing with ``[watch] auto_stop`` off). The
+    default covers every worker role, coders included (a coder in
     review that is reopened wakes); a manager or the captain is never stopped. Narrow the
     list to keep a role running.
 
@@ -982,7 +984,10 @@ class WatchSettings(BaseModel):
     ``interval_seconds`` is one tick. ``github`` (off by default: it leaves the machine)
     asks GitHub for each project's open pull requests every ``github_every_seconds``,
     with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs P2-W1b's
-    ``reap --finished`` each tick. ``sources`` are the operator's own commands.
+    ``reap --finished`` each tick, then wakes each agent it parked that something is now
+    addressed to (AS1); off, the tick does neither, and a parked agent wakes only when told
+    (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command line.
+    ``sources`` are the operator's own commands.
     """
 
     interval_seconds: int = Field(default=60, ge=1)
