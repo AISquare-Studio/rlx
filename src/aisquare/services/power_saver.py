@@ -251,6 +251,23 @@ def _whole(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _tree_pids(table: process_table.Table, root: int) -> frozenset[int]:
+    """``root`` and every process under it, as pids: the processes ``Table.tree`` sums, for
+    priority, which acts on each. Empty when ``root`` is not in the table. Walked with a seen
+    set, as ``Table.tree`` is."""
+    if root not in table.procs:
+        return frozenset()
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        pid = stack.pop()
+        if pid in seen or pid not in table.procs:
+            continue
+        seen.add(pid)
+        stack.extend(table.children.get(pid, ()))
+    return frozenset(seen)
+
+
 def share_of_rlx(
     table: process_table.Table,
     agent_roots: Iterable[int],
@@ -266,7 +283,7 @@ def share_of_rlx(
     agents = [root for root in agent_roots if root in table.procs]
     pids: set[int] = set()
     for root in [*agents, *own_roots]:
-        pids |= table.members(root)
+        pids |= _tree_pids(table, root)
     pids |= {pid for pid in singles if pid in table.procs}
     cpu = sum(table.procs[pid].cpu for pid in pids)
     rss = sum(table.procs[pid].rss_kb for pid in pids)
@@ -934,7 +951,7 @@ class Reading:
             return frozenset()
         pids: set[int] = set()
         for root in self.roots.values():
-            pids |= self.table.members(root)
+            pids |= _tree_pids(self.table, root)
         return frozenset(pids)
 
     def agents_own_rss(self, row: FleetAgent) -> int:
