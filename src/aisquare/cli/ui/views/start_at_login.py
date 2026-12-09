@@ -15,11 +15,12 @@ from typing import NamedTuple
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Label, Static, Switch
+from textual.containers import Vertical
+from textual.widgets import Static, Switch
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
+from aisquare.cli.ui.settings_kit import Note, Section, SettingRow
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import service_login
 
@@ -69,14 +70,10 @@ class StartAtLogin(Vertical):
         self._state: service_login.AtLogin | None = None
 
     def compose(self) -> ComposeResult:
-        # Here, not at the top: App settings, which holds the form's format, mounts this.
-        from aisquare.cli.ui.views.app_settings import section_title
-
-        yield Static(section_title(*TITLE), classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label(LABEL, classes="preference-label")
-            yield Switch(False, id=SWITCH, disabled=True)
-        yield Static(Text(READING), id=ABOUT, classes="about")
+        yield Section(*TITLE)
+        yield SettingRow(
+            LABEL, Switch(False, id=SWITCH, disabled=True), help=Note(READING, id=ABOUT)
+        )
 
     # --- reading -----------------------------------------------------------------------------
 
