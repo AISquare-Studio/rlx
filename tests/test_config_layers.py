@@ -259,6 +259,7 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "share_trust": True,
             "share_settings": False,
             "prefer": "priority",  # added by P0-W3 (#277)
+            "auto_usage": False,  # automatic usage management, added by OA10 (0.10.3 #35)
             "share": [],  # what every account has in common (P2-W7, #198)
             "before_limit": "off",  # added by F2 of #400
         },

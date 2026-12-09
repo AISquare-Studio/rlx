@@ -85,7 +85,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Checkbox, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
@@ -96,7 +96,7 @@ from aisquare.cli.ui.ticks import while_running
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import get_adapter, mark_of, stage_mark_of
-from aisquare.core.config import FleetSettings
+from aisquare.core.config import AccountsSettings, FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
@@ -120,6 +120,7 @@ from aisquare.services import credits as credits_service
 from aisquare.services import destinations, device_flow, iam
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
+from aisquare.services import settings as settings_service
 from aisquare.services.claude_accounts import AccountKey, account_key
 from aisquare.services.credits import WorkspaceCredits
 
@@ -154,6 +155,16 @@ REMOVE_WORKER = "claude-remove"
 ARRANGE_WORKER = "claude-arrange"
 RENAME_WORKER = "claude-rename"
 SESSIONS_WORKER = "machine-sessions"
+AUTO_USAGE_WORKER = "accounts-auto-usage"
+"""Reads ``[accounts]`` and, while automatic usage management is on, the live fleet: the tick
+as the file holds it and the line under it (``read_auto_usage``), off the UI thread."""
+AUTO_USAGE_LABEL = "Automatic usage management"
+AUTO_USAGE_TIP = (
+    "Spends first the allowance that resets soonest, so it is used rather than lost: the "
+    "account whose week resets next, unless its five hours are nearly used. Best with several "
+    "accounts whose weeks reset on different days."
+)
+"""The tick's tip (OA10)."""
 ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
 """Reads the conversations *Adopt a conversation…* offers: ``adopt_picker.AdoptFlow``'s."""
 ADOPT_WORKER = adopt_picker.ADOPT_WORKER
@@ -1832,6 +1843,8 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #usage-bar Button { margin: 0 2 0 0; }
     AccountsView #usage-bar #claude-add { margin: 0 1 0 0; }
     AccountsView #usage-age { width: auto; height: 1; color: $text-muted; }
+    AccountsView #auto-usage { margin-top: 1; }
+    AccountsView #auto-usage-line { height: auto; color: $text-muted; padding-left: 4; }
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
     AccountsView #accounts-next { width: auto; height: auto; padding-top: 1; }
@@ -1901,6 +1914,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._completing = core.AGENT
         """The agent of the slot whose hooks the last sign-in is wiring (``_complete_finished``)."""
         self._on_screen = False
+        self._auto_usage: bool | None = None
+        """Automatic usage management as the file held it at the last read or save; ``None``
+        before the first read, the tick disabled meanwhile."""
 
     # --- layout ------------------------------------------------------------------------
 
@@ -1935,6 +1951,15 @@ class AccountsView(SavesAsYouGo, Vertical):
                 yield refresh
                 yield Static(Text("last refreshed never", style="dim"), id="usage-age")
             yield Static("", id="fleet-summary")
+            yield Checkbox(
+                AUTO_USAGE_LABEL,
+                False,
+                id="auto-usage",
+                tooltip=AUTO_USAGE_TIP,
+                compact=True,
+                disabled=True,
+            )
+            yield Static("", id="auto-usage-line")
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
@@ -1968,6 +1993,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._on_screen = True
         core.forget_keychain_reads()
         self.refresh_readings()
+        self.read_auto_usage()  # the file may have changed meanwhile (App settings)
 
     def on_hide(self) -> None:
         self._on_screen = False
@@ -2176,6 +2202,68 @@ class AccountsView(SavesAsYouGo, Vertical):
             readings=self.usage,
         )
         self.query_one("#fleet-summary", Static).update(Text(sentence or "", style="bold"))
+
+    # --- automatic usage management (OA10) -----------------------------------------------------
+
+    def read_auto_usage(self) -> None:
+        """Read the tick as the file holds it, and its line on the readings this page shows
+        (``read_auto_usage``), off the UI thread; a read under way gives way to this one."""
+        if not self.is_mounted:
+            return
+        statuses = list(self.overview.accounts) if self.overview is not None else []
+        readings = dict(self.usage)
+        self.run_worker(
+            lambda: accounts_service.read_auto_usage(statuses, readings),
+            name=AUTO_USAGE_WORKER,
+            group=AUTO_USAGE_WORKER,
+            exclusive=True,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _show_auto_usage(self, settings: AccountsSettings, line: str) -> None:
+        """The tick as ``settings`` hold it, and ``line`` under it. Set here, the tick's change
+        saves nothing."""
+        self._auto_usage = settings.auto_usage
+        box = self.query_one("#auto-usage", Checkbox)
+        if box.value != settings.auto_usage:
+            with box.prevent(Checkbox.Changed):
+                box.value = settings.auto_usage
+        box.disabled = False
+        self.query_one("#auto-usage-line", Static).update(Text(line))
+
+    @on(Checkbox.Changed, "#auto-usage")
+    def _auto_usage_ticked(self, event: Checkbox.Changed) -> None:
+        """The tick, saved alone at once, with Undo; its line read again. One set to what the
+        file already holds writes nothing."""
+        event.stop()
+        if self._auto_usage is None or event.value == self._auto_usage:
+            return
+        if not self._save_auto_usage(event.value):
+            return
+        back = not event.value
+        self.kept(
+            f"{AUTO_USAGE_LABEL.lower()}: {'on' if event.value else 'off'}",
+            lambda: self._save_auto_usage(back),
+        )
+
+    def _save_auto_usage(self, on: bool) -> bool:
+        """Save the tick as ``on``, shown, and read its line again; whether the file took it. One
+        the file would not take goes back, and a toast says why."""
+        box = self.query_one("#auto-usage", Checkbox)
+        try:
+            settings = settings_service.set_auto_usage(on)
+        except Exception as exc:  # an unreadable file is not written over
+            with box.prevent(Checkbox.Changed):
+                box.value = bool(self._auto_usage)
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        self._auto_usage = settings.auto_usage
+        if box.value != on:
+            with box.prevent(Checkbox.Changed):
+                box.value = on
+        self.read_auto_usage()
+        return True
 
     def _ref_of(self, account: ClaudeAccount) -> str:
         """How a command names ``account``: its row's ref, else as the last frame lists it."""
@@ -2431,6 +2519,7 @@ class AccountsView(SavesAsYouGo, Vertical):
                 usage, trend = fetched[key]
                 row.show(row.status, usage, trend=trend)
         self._paint_fleet_summary()
+        self.read_auto_usage()
 
     # --- AISquare: the device flow as a card ------------------------------------------------------
 
@@ -3217,6 +3306,9 @@ class AccountsView(SavesAsYouGo, Vertical):
                 self._show_credits(*worker.result)
         elif self._adopt.adoption_answered(worker, state):
             pass  # the list read, or the adoption: said on the notice line
+        elif worker.name == AUTO_USAGE_WORKER:
+            if state is WorkerState.SUCCESS and isinstance(worker.result, tuple):
+                self._show_auto_usage(*worker.result)
         elif worker.name == SESSIONS_WORKER:
             if state is WorkerState.SUCCESS and isinstance(worker.result, list):
                 self.query_one("#machine-sessions", Static).update(

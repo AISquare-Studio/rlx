@@ -206,8 +206,16 @@ it."""
 PREFER_MODES: tuple[tuple[str, str], ...] = (
     ("the first in priority order", "priority"),
     ("the week that resets soonest", "reset-soonest"),
+    ("automatic usage management", "auto"),
 )
-"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes."""
+"""``[accounts] prefer`` (#277): which account under ``switch_at`` a pick takes. The third,
+always listed, is the Accounts page's tick (OA10, ``[accounts] auto_usage``): the select shows
+it chosen while the tick is on; choosing it turns the tick on, and another choice turns it off
+(``_form_accounts``)."""
+_ORDER_SELECTS = ("accounts-pick", "accounts-prefer")
+"""The selects automatic usage management shows through: while it is on, launches pick by
+room and the order is its own (``AccountsSettings.by_room``, ``AccountsSettings.order``), so
+each can turn it off, and Undo puts back all three settings (``_put_order_back``)."""
 _ID_KEPT = re.compile(r"[A-Za-z0-9-]")
 """The characters of a role name its widget ids keep as they are (:func:`widget_suffix`)."""
 SANDBOX_OPTIONS = [
@@ -422,6 +430,12 @@ CRITICAL_WHILE_SILENCED_TIP = (
 said as its tooltip. No square bracket: a tooltip is markup to Textual."""
 DISPLAY_TIPS = {"ui-critical-while-silenced": CRITICAL_WHILE_SILENCED_TIP}
 """The *Display* switches whose label needs a word more, by id: said as their tooltip."""
+
+
+def _shown_pick(accounts: AccountsSettings) -> str:
+    """How launches pick, as the select shows it: by room while automatic usage management is
+    on (``AccountsSettings.by_room``), whatever ``pick`` holds."""
+    return "headroom" if accounts.by_room else accounts.pick
 
 
 def display_label(wid: str) -> str:
@@ -1359,7 +1373,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         with Horizontal(classes="row"):
             yield Label("launches pick")
             yield Select(
-                PICK_MODES, value=self.accounts.pick, allow_blank=False, id="accounts-pick"
+                PICK_MODES, value=_shown_pick(self.accounts), allow_blank=False, id="accounts-pick"
             )
         with Horizontal(classes="row"):
             yield Label("on a usage limit")
@@ -1398,7 +1412,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         with Horizontal(classes="row"):
             yield Label("under the line, prefer")
             yield Select(
-                PREFER_MODES, value=self.accounts.prefer, allow_blank=False, id="accounts-prefer"
+                PREFER_MODES, value=self.accounts.order, allow_blank=False, id="accounts-prefer"
             )
         with Horizontal(classes="row"):
             yield Label("wait if reset within (min)")
@@ -1787,10 +1801,10 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.query_one("#worktree-dir", Input).value = self.fleet.worktree_dir
         self.query_one("#native-teams", Switch).value = self.fleet.disable_native_agent_teams
         self.accounts = config.accounts
-        self.query_one("#accounts-pick", Select).value = self.accounts.pick
+        self.query_one("#accounts-pick", Select).value = _shown_pick(self.accounts)
         self.query_one("#accounts-switch-at", Input).value = str(self.accounts.switch_at)
         self.query_one("#accounts-on-limit", Select).value = self.accounts.on_limit
-        self.query_one("#accounts-prefer", Select).value = self.accounts.prefer
+        self.query_one("#accounts-prefer", Select).value = self.accounts.order
         self.query_one("#accounts-wait-minutes", Input).value = str(
             self.accounts.wait_if_reset_within_minutes
         )
@@ -2088,6 +2102,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             value = self.query_one(f"#{wid}", Select).value
             if wid in changed and isinstance(value, str):
                 update[key] = value
+        # Automatic usage management (OA10) shows as the third prefer and as picking by room:
+        # chosen there it is ticked on, the stored prefer kept for when it goes off; another
+        # prefer, or the default account, ticks it off.
+        if update.get("prefer") == "auto":
+            update["prefer"] = current.prefer
+            update["auto_usage"] = True
+        elif "prefer" in update or update.get("pick") == "default":
+            update["auto_usage"] = False
         for wid, key in _ACCOUNT_SWITCHES.items():
             if wid in changed:
                 update[key] = self.query_one(f"#{wid}", Switch).value
@@ -2255,7 +2277,11 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             if self._save_fields({wid}):
                 self.kept(self._said(wid, now), lambda: self._put_limit_back(limit))
             return
+        was = self.accounts
         if not self._save_fields({wid}):
+            return
+        if wid in _ORDER_SELECTS:
+            self.kept(self._said(wid, now), lambda: self._put_order_back(wid, before, was))
             return
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before))
 
@@ -2287,6 +2313,26 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             with control.prevent(Switch.Changed):
                 control.value = bool(value)
         return self._save_fields({wid})
+
+    def _put_order_back(self, wid: str, value: object, was: AccountsSettings) -> bool:
+        """Undo of how launches pick, or of which account goes first: ``wid`` shows ``value``
+        again, and pick, prefer and automatic usage management are on disk as they were
+        (``was``), since either select can tick it off; whether they are."""
+        control = self.query_one(f"#{wid}", Select)
+        with control.prevent(Select.Changed):
+            control.value = value
+        try:
+            config = load_config()
+            config.accounts = config.accounts.model_copy(
+                update={"pick": was.pick, "prefer": was.prefer, "auto_usage": was.auto_usage}
+            )
+            save_config(config)
+        except Exception as exc:  # an unreadable file, or one the filesystem would not take
+            self.notify(f"not undone: {exc}", severity="error", timeout=8, markup=False)
+            self._show_file_value({wid})
+            return False
+        self.reload_form(saved={wid})
+        return True
 
     def _app_settings_keep_left_field(self, field: CommitInput) -> None:
         """rlx quitting with ``field`` typed and not left: written now, alone, showing nothing
