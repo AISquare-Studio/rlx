@@ -60,7 +60,7 @@ from aisquare.core.workspace import project_id_for
 from aisquare.models import ProjectInfo, SetupReport
 from aisquare.services import agents as agents_service
 from aisquare.services import explainability as explainability_service
-from aisquare.services import install_route, onboarding
+from aisquare.services import first_run_mark, install_route, onboarding
 from aisquare.services import project as project_service
 
 
@@ -125,6 +125,8 @@ def initialize(
     reinit: bool,
     assume_yes: bool,
     explainability: bool | None = None,
+    register: bool = True,
+    first_run_if_new: bool = False,
 ) -> SetupReport:
     """Set up ``~/.rlx``, register the project, and connect agents.
 
@@ -136,8 +138,16 @@ def initialize(
     ``path`` is refused unless it is a folder (``project.NotAFolder``), before anything is
     written: a file or a mistyped folder was registered as a project of its own (review of
     #259, round 43, 3/7).
+
+    ``register`` False (``--no-project``, the installer's run outside a git repository)
+    registers nothing and onboards nothing: with no ``path`` the working directory was
+    registered, and an install from ``~`` listed ``~`` as a project (ON1, G2).
+    ``first_run_if_new`` (``--first-run-if-new``, the installer's alone) marks a home that
+    holds nothing to resume, BEFORE anything is registered, so its first open asks for a repo
+    (``services.first_run_mark``); the report's ``first_run`` says whether it does, after
+    this run.
     """
-    root = project_service.typed_root(path)
+    root = project_service.typed_root(path) if register else None
     home = paths.aisquare_home()
     already_initialized = paths.config_path().exists() or paths.db_path().exists()
     paths.ensure_home()
@@ -177,9 +187,18 @@ def initialize(
         fresh.experimental.remote = remote
         save_config(fresh, discard_unreadable=unreadable is not None)
 
-    project = ProjectInfo(id=project_id_for(root), root=root, linked_repos=[])
+    project: ProjectInfo | None = None
+    warning: str | None = None
     with store_session() as store:
-        _, warning = project_service.onboard_on_purpose(store, project)  # deliberate (#139)
+        # The mark first: a run stopped after it and before the registration still opens on
+        # the pick, where a registration first would read as a home holding something.
+        if first_run_if_new:
+            first_run = first_run_mark.mark_if_new(store)
+        else:
+            first_run = first_run_mark.is_pending(store)
+        if root is not None:
+            project = ProjectInfo(id=project_id_for(root), root=root, linked_repos=[])
+            _, warning = project_service.onboard_on_purpose(store, project)  # deliberate (#139)
 
     notes: list[str] = []
     if warning is not None:
@@ -217,7 +236,7 @@ def initialize(
     notes.extend(_explainability_step(explainability))
 
     onboarded = 0
-    if onboard:
+    if onboard and register:
         report = project_service.onboard(path, refresh=False)
         onboarded = len(report.seeded)
         if report.code_index is not None:
@@ -254,6 +273,7 @@ def initialize(
         project=project,
         onboarded=onboarded,
         notes=notes,
+        first_run=first_run,
     )
 
 
