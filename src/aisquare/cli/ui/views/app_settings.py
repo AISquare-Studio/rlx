@@ -389,6 +389,7 @@ DISPLAY_CHOICES = {
     "ui-show-live-count": "show_live_count",
     "ui-fade-unfocused": "fade_unfocused",
     "ui-bell": "bell",
+    "ui-critical-while-silenced": "critical_while_silenced",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
     "ui-ask-for-star": "ask_for_star",
@@ -400,6 +401,7 @@ DISPLAY_LABELS = {
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
     "ui-bell": "Bell and needs-you dots",
+    "ui-critical-while-silenced": "Critical needs still show while silenced",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
     "ui-ask-for-star": "Ask for a GitHub star now and then",
@@ -407,7 +409,19 @@ DISPLAY_LABELS = {
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
 mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
-switch."""
+switch. The one under it is silence's critical-only choice (SM1), off by default: silence as it
+was."""
+
+CRITICAL_WHILE_SILENCED_TIP = (
+    "While silenced, rlx still shows the dot when it failed and you must act (a failed turn, "
+    "an agent lost, crashed or not restarted, a failed hand-over, a manager down, tmux not "
+    "answering), and rings once for all but a failed hand-over. Agents waiting on you stay "
+    "silent."
+)
+"""What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
+said as its tooltip. No square bracket: a tooltip is markup to Textual."""
+DISPLAY_TIPS = {"ui-critical-while-silenced": CRITICAL_WHILE_SILENCED_TIP}
+"""The *Display* switches whose label needs a word more, by id: said as their tooltip."""
 
 
 def display_label(wid: str) -> str:
@@ -1558,9 +1572,11 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             yield label
             yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
         for wid, key in DISPLAY_CHOICES.items():
-            yield Checkbox(
+            box = Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
+            box.tooltip = DISPLAY_TIPS.get(wid)
+            yield box
             if wid == "ui-always-show-path":  # its words under it, never under a later row
                 yield Static(
                     Text(self.ALWAYS_SHOW_PATH_ABOUT),

@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 import tomli_w
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
@@ -1238,6 +1238,28 @@ class TraySettings(BaseModel):
         return data
 
 
+SILENCE_OFF: Final = "off"
+"""Silence mode off (``[ui] bell`` on): every need rings and draws its needs-you dot."""
+SILENCE_CRITICAL: Final = "critical"
+"""Silence mode on with *Critical needs still show while silenced* ticked (SM1, ``[ui]
+critical_while_silenced``): only a critical need (``services.needs.CRITICAL``) rings and draws
+the project's dot; an agent waiting on the person stays silent."""
+SILENCE_ALL: Final = "all"
+"""Silence mode on, as 0.10.3 had it (OA2): no bell, and no needs-you dot anywhere."""
+Silence = Literal["off", "critical", "all"]
+"""How silent rlx is (:attr:`UiSettings.silence`): :data:`SILENCE_OFF`,
+:data:`SILENCE_CRITICAL` or :data:`SILENCE_ALL`."""
+
+
+def silence_of(bell: bool, critical_while_silenced: bool) -> Silence:
+    """How silent ``[ui] bell`` and ``[ui] critical_while_silenced`` make rlx: off while the
+    bell is on, whatever the other says; silenced, critical-only with it ticked (SM1), else
+    silence (OA2, the default)."""
+    if bell:
+        return SILENCE_OFF
+    return SILENCE_CRITICAL if critical_while_silenced else SILENCE_ALL
+
+
 ICON_STYLES: tuple[str, ...] = ("outline", "solid", "symbols", "bar")
 """``[ui] icons``' values: the app's four sets of marks (IC1, ``cli.ui.icons.STYLES``), in App
 settings ▸ Display's order."""
@@ -1282,7 +1304,9 @@ class UiSettings(BaseModel):
     ``fade_unfocused`` (the side without the keyboard drawn faded), ``bell`` (the terminal
     bell when an agent needs its person, and the needs-you mark wherever rlx draws one; off is
     silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
-    :attr:`silenced`), ``board_autoscroll`` (the board follows its live feed when it opens;
+    :attr:`silenced`), ``critical_while_silenced`` (off by default: while silenced, what rlx
+    failed at and a person must act on still rings and draws the project's dot, SM1;
+    :attr:`silence`), ``board_autoscroll`` (the board follows its live feed when it opens;
     ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
     about it).
@@ -1295,9 +1319,10 @@ class UiSettings(BaseModel):
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
     action asks is read from the file at each press (``settings.asks_first``), so two asqs
-    on one home agree at once. ``bell`` alone is read again with each fleet frame
-    (``settings.bell_setting``): silence turned on in one asq is the other's, and ``board
-    -w``'s, within a tick, before that frame can ring.
+    on one home agree at once. ``bell`` and ``critical_while_silenced`` alone are read again
+    with each fleet frame (``settings.silence_setting``): silence, or its critical-only
+    choice, turned on in one asq is the other's, and ``board -w``'s, within a tick, before
+    that frame can ring.
     """
 
     always_show_project_path: bool = False
@@ -1308,14 +1333,24 @@ class UiSettings(BaseModel):
     show_live_count: bool = True
     fade_unfocused: bool = True
     bell: bool = True
+    critical_while_silenced: bool = False
     board_autoscroll: bool = True
     ask_for_star: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
     @property
     def silenced(self) -> bool:
-        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark."""
+        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark on
+        an agent waiting on the person; with ``critical_while_silenced`` (SM1), a critical need
+        still rings and draws the project's dot (:attr:`silence`)."""
         return not self.bell
+
+    @property
+    def silence(self) -> Silence:
+        """How silent rlx is: :data:`SILENCE_OFF` while ``bell`` is on, whatever
+        ``critical_while_silenced`` says; silenced, :data:`SILENCE_CRITICAL` with it ticked,
+        else :data:`SILENCE_ALL` (0.10.3's silence, the default)."""
+        return silence_of(self.bell, self.critical_while_silenced)
 
     @model_validator(mode="after")
     def _stop_kept_in_step(self) -> UiSettings:

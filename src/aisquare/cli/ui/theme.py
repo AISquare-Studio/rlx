@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from rich.color import Color as RichColor
 from rich.style import Style as RichStyle
@@ -36,6 +36,7 @@ from textual.widgets.option_list import Option
 
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.watch import _THEME_KEY, _load_saved_theme
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, SILENCE_OFF, Silence
 
 RLX_BLUE = "#2F74F0"
 """The rlx brand colour: the wordmark's on aisquare.studio/rlx, and the mark's under ``rlx``."""
@@ -802,6 +803,24 @@ def silenced(node: App[Any] | Widget) -> bool:
         except RuntimeError:  # Textual's NoActiveAppError: no app runs it yet
             return False
     return getattr(app, "silenced", False) is True
+
+
+def silence_level(node: App[Any] | Widget) -> Silence:
+    """How silent ``node``'s app is (``core.config.UiSettings.silence``): what the project's
+    needs-you dot and the bell still hear (``services.needs.heard_kinds``). asq and ``board -w``
+    each say so (their ``silence``); any other host, and a widget built before an app runs it,
+    is not silent, as :func:`silenced` says."""
+    if isinstance(node, App):
+        app: object = node
+    else:
+        try:
+            app = node.app
+        except RuntimeError:  # Textual's NoActiveAppError: no app runs it yet
+            return SILENCE_OFF
+    level = getattr(app, "silence", None)
+    if level in (SILENCE_OFF, SILENCE_CRITICAL, SILENCE_ALL):
+        return cast(Silence, level)
+    return SILENCE_ALL if silenced(node) else SILENCE_OFF
 
 
 GUIDE_PREFIX = "rlx-guide-"

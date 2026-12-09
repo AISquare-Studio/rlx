@@ -1433,8 +1433,9 @@ def test_the_keyboard_reaches_new_bind_opens_the_form_and_escape_closes_it() -> 
 def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote() -> None:
     """The roles, fleet and accounts are *Agent settings*, shown first; *Display* (R17) holds
     *Always show project directory*, off by default, with its one line of why, beside the other
-    switches of what asq shows, every one on. Save, Reload and Reset all sit under the tabs on
-    the two forms', and hide on *Display*, whose switches save as they are ticked."""
+    switches of what asq shows, every one on but silence's critical-only choice (SM1), off so
+    silence is as it was. Save, Reload and Reset all sit under the tabs on the two forms', and
+    hide on *Display*, whose switches save as they are ticked."""
 
     async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, object]:
         tabs = host.query_one("#app-settings-tabs", TabbedContent)
@@ -1450,10 +1451,11 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
                 for wid in ("#role-perm-coder", "#max-agents", "#accounts-pick")
             ),
             "switch": host.query_one("#ui-always-show-path", Checkbox).value,
+            "critical": host.query_one("#ui-critical-while-silenced", Checkbox).value,
             "others": {
                 wid: host.query_one(f"#{wid}", Checkbox).value
                 for wid in DISPLAY_CHOICES
-                if wid != "ui-always-show-path"
+                if wid not in ("ui-always-show-path", "ui-critical-while-silenced")
             },
             "about": str(host.query_one("#ui-always-show-path-about", Static).render()),
             "from a shell": str(host.query_one("#preferences-from-a-shell", Static).render()),
@@ -1476,6 +1478,7 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
     assert seen["agent fields"] is True
     assert seen["in display"] is True
     assert seen["switch"] is False, "off by default: the sidebar keeps today's rule"
+    assert seen["critical"] is False, "off by default: silence hears nothing, as it did (SM1)"
     others = cast(dict[str, bool], seen["others"])
     assert set(others.values()) == {True}, others
     assert seen["about"] == (
@@ -1520,8 +1523,10 @@ def test_always_show_project_directory_saves_itself_alone_as_it_is_ticked() -> N
 
 
 def test_each_display_switch_saves_its_own_key_and_tells_the_app() -> None:
-    """R17: every Display switch is one ``[ui]`` key, saved alone at its tick (off, as each is
-    on by default) and back on by leaving the key out; the app hears each."""
+    """R17: every Display switch is one ``[ui]`` key, saved alone at its tick (the other way from
+    its default: off for each one on by default, on for silence's critical-only choice, SM1)
+    and back by leaving the key out; the app hears each."""
+    defaults = UiSettings()
 
     async def scenario(
         pilot: Pilot[None], host: AppHost
@@ -1531,19 +1536,22 @@ def test_each_display_switch_saves_its_own_key_and_tells_the_app() -> None:
         for wid, key in DISPLAY_CHOICES.items():
             if key == "always_show_project_path":
                 continue
+            ticked = not getattr(defaults, key)
             host.uis.clear()
-            host.query_one(f"#{wid}", Checkbox).value = False
+            host.query_one(f"#{wid}", Checkbox).value = ticked
             await settle(pilot)
             seen[key] = (_config_toml().get("ui"), [getattr(ui, key) for ui in host.uis])
-            host.query_one(f"#{wid}", Checkbox).value = True
+            host.query_one(f"#{wid}", Checkbox).value = not ticked
             await settle(pilot)
         return seen
 
     seen = drive(scenario)
     assert len(seen) == len(DISPLAY_CHOICES) - 1
+    assert defaults.critical_while_silenced is False, "silence as it was, by default (SM1)"
     for key, (written, heard) in seen.items():
-        assert written == {key: False}, (key, written)
-        assert heard == [False], (key, heard)
+        ticked = not getattr(defaults, key)
+        assert written == {key: ticked}, (key, written)
+        assert heard == [ticked], (key, heard)
     assert not paths.config_path().exists() or "ui" not in _config_toml()
 
 

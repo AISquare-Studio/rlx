@@ -73,16 +73,22 @@ def ui_settings() -> UiSettings:
         return UiSettings()
 
 
-def bell_setting() -> bool | None:
-    """``[ui] bell`` as the file holds it now, for a running app that follows a switch turned
-    elsewhere: silence mode (OA2) toggled in another asq, or in ``board -w``'s asq, reaches it
-    with its next fleet read. ``None`` when the file cannot be read: the app keeps what it shows,
-    rather than fall back to the default halfway through a run (a file being edited is no click
-    on the toggle)."""
+SilenceSetting = tuple[bool, bool]
+"""``[ui] bell`` and ``[ui] critical_while_silenced``, as :func:`silence_setting` read them."""
+
+
+def silence_setting() -> SilenceSetting | None:
+    """``[ui] bell`` and ``[ui] critical_while_silenced`` as the file holds them now, for a
+    running app that follows a switch turned elsewhere: silence mode (OA2), or its critical-only
+    choice (SM1), turned in another asq, or in ``board -w``'s asq, reaches it with its next fleet
+    read. ``None`` when the file cannot be read: the app keeps what it shows, rather than fall
+    back to the defaults halfway through a run (a file being edited is no click on the
+    toggle)."""
     try:
-        return load_config().ui.bell
+        ui = load_config().ui
     except Exception:
         return None
+    return ui.bell, ui.critical_while_silenced
 
 
 def asks_first(kind: str) -> bool:
@@ -129,6 +135,7 @@ DISPLAY_KEYS = (
     "show_live_count",
     "fade_unfocused",
     "bell",
+    "critical_while_silenced",
     "board_autoscroll",
     "always_show_project_path",
     "ask_for_star",

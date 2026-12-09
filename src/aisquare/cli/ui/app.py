@@ -111,6 +111,7 @@ from aisquare.cli.ui.sidebar import (
     HEADROOM_DOT,
     RED,
     SETTINGS_KEY,
+    SILENCE_CRITICAL_SAID,
     SILENCE_OFF_SAID,
     SILENCE_ON_SAID,
     STATE_CHIP,
@@ -228,7 +229,7 @@ from aisquare.core import clipboard, experimental, feature_use, instances, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
 from aisquare.core.agent_adapters import get_adapter
-from aisquare.core.config import UiSettings
+from aisquare.core.config import SILENCE_ALL, Silence, UiSettings
 from aisquare.core.console import stderr_console
 from aisquare.core.feature_use import view_feature
 from aisquare.core.store import ContextStore, store_session
@@ -632,14 +633,15 @@ class _FleetRead:
     service: service_host.Hosting | None = None
     """The rlx service of this release among :attr:`asqs`, which hosts what this TUI then
     leaves to it (#32, ``cli.ui.service_client``)."""
-    bell: bool | None = None
-    """``[ui] bell`` as the read found the file (``settings.bell_setting``): silence mode (OA2)
-    turned on or off in another asq on this home reaches this one with the frame
+    silence: settings_service.SilenceSetting | None = None
+    """``[ui] bell`` and ``[ui] critical_while_silenced`` as the read found the file
+    (``settings.silence_setting``): silence mode (OA2), or its critical-only choice (SM1),
+    turned in another asq on this home reaches this one with the frame
     (``FleetApp._follow_bell``). ``None`` when the file could not be read, or the read did not
     ask (a read a test builds): the shown state stands."""
     ui_saves: int | None = None
     """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
-    the read began: a save after it is newer than :attr:`bell`, which the frame then leaves
+    the read began: a save after it is newer than :attr:`silence`, which the frame then leaves
     alone. ``None`` for a read on the UI thread, which no save can land inside."""
     board_seq: int | None = None
     """The newest board event on any board, read in the fleet's session when the star engine
@@ -673,7 +675,7 @@ def _read_frame(
         done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    return replace(read, asqs=asqs, service=service, bell=settings_service.bell_setting())
+    return replace(read, asqs=asqs, service=service, silence=settings_service.silence_setting())
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -1057,6 +1059,7 @@ class HelpScreen(ModalScreen[None]):
         text.append(icons.SOUND_OFF_ICON, style="strike dim")
         text.append(" struck\n")
         text.append("              through: no bell and no needs-you dots; another click, off\n")
+        text.append("              (App settings ▸ Display can keep critical needs showing)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -1806,6 +1809,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """``[ui]`` as the shell last applied it: Display's switches (R17) are applied again only
         where a re-read changed them, so a board's ``a`` held is not undone by an unrelated
         save."""
+        self._ringing_for_a_need = False
+        """Set while :meth:`need_bell` rings, so :meth:`bell` lets it through silence's
+        critical-only choice (SM1)."""
         self.always_show_project_path = ui.always_show_project_path
         """``[ui] always_show_project_path``, read once at the start and again when App
         settings saves, reloads or resets (``UiSettingsChanged``) — never on the refresh tick,
@@ -2594,7 +2600,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         sidebar = self.sidebar
         self.capturing = read.capturing
-        self._follow_bell(read.bell, read.ui_saves)  # before the frame's rows can ring (OA2)
+        self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -5310,6 +5316,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             marks=ui.show_agent_marks,
             live_count=ui.show_live_count,
             silence=ui.silenced,
+            critical=ui.critical_while_silenced,
         )
 
     def _show_display(self, ui: UiSettings) -> None:
@@ -5337,12 +5344,32 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         drawn anywhere: each surface asks ``theme.silenced``, which reads this."""
         return self.ui_shown.silenced
 
+    @property
+    def silence(self) -> Silence:
+        """How silent rlx is (``UiSettings.silence``): off, silence's critical-only choice
+        (SM1), or silence (OA2). What the project's needs-you dot and :meth:`need_bell` still
+        hear (``needs.heard_kinds``): each surface asks ``theme.silence_level``, which reads
+        this."""
+        return self.ui_shown.silence
+
     def bell(self) -> None:
         """The terminal bell, unless silence mode is on (:attr:`silenced`). Every bell asq
-        sounds comes through here: the sidebar's for an agent that needs the person, and
-        Textual's own."""
-        if not self.silenced:
+        sounds comes through here: the sidebar's for an agent that needs the person
+        (:meth:`need_bell`), and Textual's own (a disabled key, an error). Silence's
+        critical-only choice (SM1) lets a need's through, which the sidebar's bell rang for a
+        kind it hears (``needs.heard_kinds``); Textual's own stay silent in it."""
+        if not self.silenced or (self._ringing_for_a_need and self.silence != SILENCE_ALL):
             super().bell()
+
+    def need_bell(self) -> None:
+        """The bell for a need the sidebar's bell heard (``needs.Bell``, given the kinds
+        :attr:`silence` hears): :meth:`bell`, told it is a need's, so a critical need rings
+        through silence's critical-only choice (SM1), and nothing rings through silence."""
+        self._ringing_for_a_need = True
+        try:
+            self.bell()
+        finally:
+            self._ringing_for_a_need = False
 
     def _show_silence(self) -> None:
         """Silence mode turned on or off (OA2): every open view's needs-you marks again, from
@@ -5354,12 +5381,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         for project_view in self.content.query_children(ProjectView):
             project_view.show_silence()
 
-    def _follow_bell(self, bell: bool | None, saves: int | None = None) -> None:
-        """``[ui] bell`` as a frame's read found the file (:attr:`_FleetRead.bell`): silence mode
-        turned on or off in another asq on this home (or in the file) is applied here, as this
-        asq's own toggle applies it, before the frame's rows can ring; an open App settings ▸
-        Display shows it too. Only the bell follows: asq's other Display switches change at its
-        own saves, as before. ``None`` (an unreadable file) keeps what is shown.
+    def _follow_bell(
+        self, silence: settings_service.SilenceSetting | None, saves: int | None = None
+    ) -> None:
+        """``[ui] bell`` and ``[ui] critical_while_silenced`` as a frame's read found the file
+        (:attr:`_FleetRead.silence`): silence mode, or its critical-only choice (SM1), turned in
+        another asq on this home (or in the file) is applied here, as this asq's own toggle
+        applies it, before the frame's rows can ring; an open App settings ▸ Display shows it
+        too. Only these two follow: asq's other Display switches change at its own saves, as
+        before. ``None`` (an unreadable file) keeps what is shown.
 
         Nor a read this asq saved ``[ui]`` after the start of (``saves``, its
         :attr:`_ui_saves` then): a toggle click or a Display save landing between the read and
@@ -5367,11 +5397,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         (clicked on, one bell and the dots; clicked off, that frame's need never rang: tester
         #7687). The next read, begun after the save, is followed as any is, so another asq's
         change after it is not missed."""
-        if bell is None or bell == self.ui_shown.bell:
+        if silence is None:
+            return
+        bell, critical = silence
+        if (bell, critical) == (self.ui_shown.bell, self.ui_shown.critical_while_silenced):
             return
         if saves is not None and saves != self._ui_saves:
             return
-        ui = self.ui_shown.model_copy(update={"bell": bell})
+        ui = self.ui_shown.model_copy(update={"bell": bell, "critical_while_silenced": critical})
         for settings in self.query(AppSettingsView):
             settings.follow_ui(ui)
         self._show_display(ui)
@@ -5389,7 +5422,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
             return
         self.post_message(UiSettingsChanged(ui))
-        self.notify(SILENCE_ON_SAID if quiet else SILENCE_OFF_SAID, timeout=4, markup=False)
+        if not quiet:
+            said = SILENCE_OFF_SAID
+        else:
+            said = SILENCE_CRITICAL_SAID if ui.critical_while_silenced else SILENCE_ON_SAID
+        self.notify(said, timeout=4, markup=False)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the
