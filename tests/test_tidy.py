@@ -2522,8 +2522,9 @@ def test_tidy_keeps_a_done_agents_worktree_and_branch_and_an_explicit_reap_remov
 ) -> None:
     """AS1 (manager, after a tidy freed three stopped agents' trees): an agent auto-stop parked
     once it finished wakes in its own worktree, so tidy, which the watcher runs by itself,
-    keeps its tree and its branch while it is wakeable. Beside it a coder stopped by hand
-    loses both, as before. An explicit ``fleet reap`` then ends the park and removes them."""
+    keeps its tree and its branch while it is wakeable, and so does a reap that runs by
+    itself. Beside it a coder stopped by hand loses both, as before. An explicit ``fleet reap``
+    then ends the park and removes them."""
     done = fleet_service.spawn(project, "coder", label="coder-done").agent
     fleet_service.pause_agent(
         project, "coder-done", grace=0, actor="auto-stop", finished="its task is in review"
@@ -2544,7 +2545,11 @@ def test_tidy_keeps_a_done_agents_worktree_and_branch_and_an_explicit_reap_remov
     branches = _branches(project)
     assert parked.branch in branches and ended.branch not in branches
 
-    report = fleet_service.reap(project)
+    by_itself = fleet_service.reap(project)  # as the captain's recovery reaps its home
+    assert by_itself.worktrees_removed == [] and done.cwd.is_dir()
+    assert parked.branch in _branches(project)
+
+    report = fleet_service.reap(project, end_parks=True)  # `fleet reap`, the person's word
 
     assert report.worktrees_removed == [done.cwd] and not done.cwd.exists()
     assert parked.branch in [branch for _repo, branch in report.branches_deleted]

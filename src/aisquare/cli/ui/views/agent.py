@@ -791,10 +791,12 @@ DONE_WORDS = (
 """What the view of an agent auto-stop parked shows where its pane was (AS1,
 ``FleetAgentStatus.done``): why it stopped, what is kept, and what wakes it."""
 DONE_CLOSED_WORDS = (
-    "Done: it had finished, so rlx stopped it, and its task is closed: nothing wakes it. Stop "
-    "ends it, and a reap removes it with its worktree."
+    "Done: it had finished, so rlx stopped it, and its task is closed: nothing wakes it by "
+    "itself. Resume brings it back with its session; Stop ends it, and a reap removes it with "
+    "its worktree."
 )
-"""The same, once its task has closed (``fleet.DONE_CLOSED_DETAIL``): it is not woken again."""
+"""The same, once its task has closed (``fleet.DONE_CLOSED_DETAIL``): nothing wakes it again,
+and the owner's own Resume still brings it back (``fleet.restart``)."""
 
 
 def pane_words(status: FleetAgentStatus) -> str:

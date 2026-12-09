@@ -19,13 +19,18 @@ in-memory ``FakeTmux``, a process table written by hand, the idle window crossed
 
 from __future__ import annotations
 
+import re
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from rich.text import Text
+from typer.testing import CliRunner
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.app import app
 from aisquare.cli.ui import sidebar
 from aisquare.cli.ui.views import agent as agent_view
 from aisquare.core import claude_screen, process_table
@@ -519,6 +524,123 @@ def test_a_paused_fleet_holds_the_wake_and_keeps_the_message(
     assert woken.agent.id == coder.id and woken.started is not None, woken
 
 
+def test_the_owners_fleet_pause_holds_a_restart_an_agent_asks_for(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """``fleet restart <label>`` from an agent's session is a wake too (review of #916, blocker
+    2): held while the owner's ``fleet pause`` holds the project. The owner's own restart is
+    their word over their pause, and goes."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    manager = _worker(project, tmux, role="manager")
+    paused = fleet_service.bulk("pause", projects=[project])
+    assert [p.id for p in paused.signals] == [project.id], paused.summary()
+    spawned = len(tmux.spawned)
+
+    with pytest.raises(fleet_service.FleetError, match=re.escape(fleet_service.FLEET_PAUSED_WAIT)):
+        fleet_service.restart(project, coder.label, spawned_by=manager.session_id or "")
+
+    assert len(tmux.spawned) == spawned and _parked(_head(project, coder.label))
+    receipt = fleet_service.restart(project, coder.label)
+    assert receipt.started.label == coder.label and len(tmux.spawned) == spawned + 1
+
+
+def test_the_owners_resume_brings_back_one_whose_task_closed(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """Nothing wakes a done agent whose task has closed by itself, and no agent's restart
+    does; the owner's own Resume (the agent view's, ``fleet.restart`` as the owner) does
+    (manager, review of #916, nit 2)."""
+    coder, task = _coder_in_review(project, tmux)
+    transcript = _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    manager = _worker(project, tmux, role="manager")
+    with store_session() as store:
+        store.set_task_status(task.id, "done")
+    spawned = len(tmux.spawned)
+
+    with pytest.raises(fleet_service.FleetError, match=f"its task #{task.number} is done"):
+        fleet_service.restart(project, coder.label, spawned_by=manager.session_id or "")
+    assert autostop.wake_waiting() == [] and len(tmux.spawned) == spawned
+
+    receipt = fleet_service.restart(project, coder.label, agent_id=coder.id)
+
+    assert receipt.resumed and _flag(_command(tmux), "--resume") == str(transcript)
+    assert receipt.started.label == coder.label and not _parked(_row(coder))
+    assert receipt.started.task_id is None, "back with its session, its closed task no assignment"
+
+
+def test_a_wake_is_found_however_many_lines_land_after_the_park(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A parked agent's cursor never moves, so the board past it only grows (review of #916,
+    blocker 1): 520 lines to no one, then lines for it that wake nothing (a task added for its
+    role) across several pages, and the note to its label behind them all still wakes it."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    monkeypatch.setattr(autostop, "_WAKE_PAGE", 2, raising=False)  # one page at a time
+    for n in range(520):
+        team_service.add_note(f"progress {n}", project_id=project.id)
+    for n in range(5):
+        team_service.add_task(f"pool work {n}", role="coder", cwd=project.root)
+    assert autostop.wake_waiting() == [], "nothing for it yet"
+
+    note = team_service.add_note("rebase on rc", to_role=coder.label, project_id=project.id)
+    [woken] = autostop.wake_waiting()
+
+    assert woken.agent.id == coder.id and woken.started is not None, woken
+    assert woken.why == f"a note addressed to it (#{note.seq})"
+
+
+@pytest.mark.parametrize("ends", ["maybe", "unsent", "error"])
+def test_a_wake_whose_message_may_not_have_arrived_files_it_too(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ends: str,
+) -> None:
+    """The told text is never lost (review of #916, nit 1): a wake whose first message may not
+    have arrived, or waits unsent, files it as a note to the agent as a plain tell does, and so
+    does a wake that failed with any error, not only a refusal (a store locked past its busy
+    timeout)."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+
+    def wake(*_args: object, **_kwargs: object) -> object:
+        if ends == "error":
+            raise sqlite3.OperationalError("database is locked")
+        return SimpleNamespace(resumed=True, prompt_typed=ends, started=_row(coder))
+
+    monkeypatch.setattr(fleet_service, "wake_parked", wake)
+
+    told = fleet_service.tell(project, coder.label, TOLD)
+
+    said = {
+        "maybe": "restarted, but tmux did not answer as the message was typed",
+        "unsent": "restarted, and the message waits at its prompt, unsent",
+        "error": "restarting it was refused (database is locked)",
+    }
+    assert told.typed == ("no" if ends == "error" else ends), told
+    assert told.how.startswith(f"{coder.label} had finished and was stopped; {said[ends]}")
+    assert "board note" in told.how, told.how
+    with store_session() as store:
+        notes = [e for e in store.recent_events(project.id, limit=20) if e.kind == "note"]
+    assert [(n.text, n.to_role) for n in notes] == [(TOLD, coder.label)]
+
+
 def test_one_whose_task_closed_is_never_woken(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
 ) -> None:
@@ -540,10 +662,12 @@ def test_one_whose_task_closed_is_never_woken(
     assert agent_view.pane_words(status) == agent_view.DONE_CLOSED_WORDS
 
 
-def test_fleet_resume_leaves_a_done_agent_and_reap_removes_it(
+def test_fleet_resume_and_a_reap_by_itself_leave_a_done_agent_and_fleet_reap_removes_it(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
 ) -> None:
-    coder, _ = _coder_in_review(project, tmux)
+    """Only the person's ``fleet reap`` ends a park: a reap that runs by itself (the captain's
+    recovery of its own row reaps its home, review of #916, nit 3) leaves it wakeable."""
+    coder, task = _coder_in_review(project, tmux)
     _resumable(coder, tmp_path)
     _read_up(coder)
     _park(project, coder)
@@ -552,10 +676,15 @@ def test_fleet_resume_leaves_a_done_agent_and_reap_removes_it(
     [left] = [r for r in report.receipts if r.agent.id == coder.id]
     assert (left.outcome, left.why) == ("skipped", fleet_service.DONE_LEFT)
     assert report.kept == (), "no pause of the owner's is left behind"
+    by_itself = fleet_service.reap(project)
+    assert by_itself.release_failures == [] and by_itself.claims_released == []
+    assert _parked(_row(coder)) and _row(coder).paused_at is not None, "still done"
+    assert (_task(task).status, _task(task).claimed_by) == ("review", coder.session_id)
 
-    reaped = fleet_service.reap(project)
+    reaped = CliRunner().invoke(app, ["fleet", "reap", "--project", project.id])
 
-    assert reaped.release_failures == [] and _row(coder).ended_by == "stopped"
+    assert reaped.exit_code == 0, reaped.output
+    assert _row(coder).ended_by == "stopped"
     assert not _parked(_row(coder)) and _row(coder).paused_at is None, "a stopped row now"
     assert [s.agent.label for s in fleet_service.list_agents(project)] == [], "gone"
 

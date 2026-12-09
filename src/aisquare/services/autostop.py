@@ -66,7 +66,7 @@ from datetime import UTC, datetime, timedelta
 
 from aisquare.core import claude_screen, process_table, selfcli
 from aisquare.core.config import FleetSettings, load_config
-from aisquare.core.store import ContextStore, store_session
+from aisquare.core.store import ContextStore, Relevance, store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import (
     CLOSED_STATUSES,
@@ -87,6 +87,8 @@ _SETTLE = 5.0
 _VERDICT_KINDS = frozenset({"result", "task_reopened"})
 """A checking agent's last word on a task (AS1): its ``result`` (PASS or FAIL), or the ``task
 reopen`` its FAIL sends the task back with."""
+_WAKE_PAGE = 200
+"""Lines :func:`waiting_for` reads at a time, paging to the board's end."""
 
 _sleep: Callable[[float], None] = time.sleep
 _read_ps: process_table.Reader | None = None
@@ -458,9 +460,12 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     """What waits on the board for the agent auto-stop parked (``fleet.auto_parked``), or
     ``None``: a line addressed to its label past its session's cursor (a note, a ``fleet
     tell`` whose wake was refused), a note addressed to its role, or a reopen of a task it held
-    when it was parked
-    (its coder's, a FAIL sending it back), written since the park. ``None`` for a row that is
-    not parked."""
+    when it was parked (its coder's, a FAIL sending it back), written since the park. ``None``
+    for a row that is not parked.
+
+    A parked agent's cursor does not move, so the board past it only grows: the query asks
+    for those lines alone (addressed to its label or role, or on a task it kept), and pages
+    to the end, so no number of other lines ever hides one."""
     from aisquare.services import fleet
 
     park = fleet.auto_parked(store, agent)
@@ -477,15 +482,27 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     role = _role(agent)
     roles = {n.strip().lower() for n in (agent.role, role) if n and n.strip()}
     label = agent.label.strip().lower()
-    for event in store.events_since(session.project_id, session.cursor, limit=500):
-        to = (event.to_role or "").strip().lower()
-        # Anything to its label; to its role, a note only: a task added for the role is the
-        # manager's to hand out, and woke every parked agent of the role.
-        if to == label or (to in roles and event.kind == "note"):
-            return f"a {event.kind} addressed to it (#{event.seq})"
-        if event.kind == "task_reopened" and event.task_id in kept and event.created_at >= since:
-            return f"its task was reopened (#{event.seq})"
-    return None
+    relevant = Relevance(
+        task_ids=tuple(sorted(kept)), names=tuple(sorted(roles | {label})), decisions=False
+    )
+    cursor = session.cursor
+    while True:
+        page = store.events_since(session.project_id, cursor, relevant=relevant, limit=_WAKE_PAGE)
+        for event in page:
+            to = (event.to_role or "").strip().lower()
+            # Anything to its label; to its role, a note only: a task added for the role is
+            # the manager's to hand out, and woke every parked agent of the role.
+            if to == label or (to in roles and event.kind == "note"):
+                return f"a {event.kind} addressed to it (#{event.seq})"
+            if (
+                event.kind == "task_reopened"
+                and event.task_id in kept
+                and event.created_at >= since
+            ):
+                return f"its task was reopened (#{event.seq})"
+        if len(page) < _WAKE_PAGE:
+            return None
+        cursor = page[-1].seq
 
 
 def wake_waiting(

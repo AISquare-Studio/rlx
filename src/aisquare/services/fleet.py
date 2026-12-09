@@ -11027,6 +11027,21 @@ def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
     return None
 
 
+def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str | None:
+    """The task a restart of ``agent`` is for: its row's, except that an agent auto-stop parked
+    (AS1) whose own task has closed since comes back with none. It is woken for what is
+    addressed to it, or for a task it still holds (its session keeps those claims), or brought
+    back by the owner's own Resume; a closed task given as its assignment refused every such
+    wake (``spawn for a task that still needs work``)."""
+    if not parked or agent.task_id is None:
+        return agent.task_id
+    try:
+        own = store.get_task(agent.task_id)
+    except AmbiguousIdError:
+        return agent.task_id
+    return None if own is not None and own.status in CLOSED_STATUSES else agent.task_id
+
+
 FLEET_PAUSED_WAIT = "its fleet is paused (fleet pause), so it wakes when the fleet resumes"
 """Why a wake of an agent auto-stop parked waits (:func:`wake_held`)."""
 
@@ -17557,6 +17572,11 @@ def restart(
     resumes it (:func:`_the_owners`): an agent's restart is refused, from its own window with
     no ``--as`` and with any ``--as`` alike, its ``fleet resume`` included
     (:func:`_paused_by_the_owner`).
+
+    A row auto-stop PARKED once it finished (AS1, :func:`auto_parked`) is woken this way by
+    anyone who addresses it (:func:`wake_parked`), except while the owner's ``fleet pause``
+    holds its project (:func:`wake_held`) or once its task has closed (:func:`wake_refusal`):
+    then only the owner's own restart or Resume brings it back.
     """
     for flag, value in ((harness.MODEL_FLAG, model), (harness.EFFORT_FLAG, effort)):
         if value is not None and not value.strip():
@@ -17584,15 +17604,19 @@ def restart(
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
         parked = auto_parked(store, agent) is not None
-        if _paused_row(agent) and not parked and not _the_owners(spawned_by, store):
+        owners = _the_owners(spawned_by, store)
+        if _paused_row(agent) and not parked and not owners:
             # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
             # park is rlx's own (AS1): anyone who addresses the agent may wake it.
             raise _paused_by_the_owner(project, label)
-        if parked:
+        if parked and not owners:
+            # The owner's own Resume brings back even one whose task has closed, and wakes one
+            # while their `fleet pause` holds the project; no one else's wake does (AS1).
             closed = wake_refusal(store, agent)
-            if closed is not None:
+            why = closed if closed is not None else wake_held(store, agent)
+            if why is not None:
                 raise FleetError(
-                    f"cannot {verb} {label!r}: it had finished and was stopped, and {closed} "
+                    f"cannot {verb} {label!r}: it had finished and was stopped, and {why} "
                     "— nothing was restarted"
                 )
         # First: every refusal after this one reads the role, the agent and the account,
@@ -17611,7 +17635,7 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], agent.task_id)
+            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -17842,10 +17866,17 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
+    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
+    # a closed task as an assignment.
+    returning = (
+        agent.model_copy(update={"task_id": None})
+        if parked and task is None and agent.task_id is not None
+        else agent
+    )
     try:
         receipt, resumed, more = _respawn(
             project,
-            agent,
+            returning,
             session,
             task,
             recent,
@@ -17981,9 +18012,10 @@ def wake_parked(
     ``first_line`` its first message (a tell's text, delivered once), else :func:`wake_prompt`.
 
     Refused as a restart is (:class:`FleetError`): the machine's capacity, its memory, a load
-    hold or power saver's, a spent account; and when its task has closed since
-    (:func:`wake_refusal`). Whatever addressed it stays on the board, and a later wake (the
-    watcher's tick) tries again."""
+    hold or power saver's, a spent account; when its task has closed since
+    (:func:`wake_refusal`); and while the owner's ``fleet pause`` holds its project
+    (:func:`wake_held`), unless the owner is the one asking. Whatever addressed it stays on
+    the board, and a later wake (the watcher's tick) tries again."""
     with store_session() as store:
         row = parked_head(store, project, label, agent_id=agent_id)
         if row is None:
@@ -18011,10 +18043,12 @@ def _tell_a_parked_agent(
     first message, and the receipt says so; ``None`` when ``label`` names no such agent, which
     is told as before (a stopped one refused, as a stop on purpose stays stopped).
 
-    A wake that is refused (capacity, power saver, a spent account), or held while the owner's
-    ``fleet pause`` holds its project (:func:`wake_held`), files ``text`` on the board,
-    addressed to the agent, unless ``note`` is off, and says why: nothing is lost, and the
-    watcher's tick wakes it for that note once it may (``autostop.wake_waiting``)."""
+    A wake that is refused (capacity, power saver, a spent account) or fails for any other
+    reason, or is held while the owner's ``fleet pause`` holds its project (:func:`wake_held`),
+    files ``text`` on the board, addressed to the agent, unless ``note`` is off, and says why:
+    nothing is lost, and the watcher's tick wakes it for that note once it may
+    (``autostop.wake_waiting``). So does a wake whose first message was not typed, may not
+    have arrived (``maybe``) or waits unsent at its prompt: the note is its copy."""
     with store_session() as store:
         row = parked_head(store, project, label, agent_id=agent_id)
         if row is None:
@@ -18024,34 +18058,50 @@ def _tell_a_parked_agent(
     said = f"{row.label} had finished and was stopped"
     if closed is not None:
         raise NoSuchAgent(f"{said}, and {closed}: nothing wakes it, and nothing was told")
-    if held is not None:
+
+    def filed(why: str, to: FleetAgent, typed: Typed = "no") -> TellResult:
+        """``why``, and the board note filed with ``text`` in the wake's place, addressed to
+        the agent, which its next prompt or the watcher's next wake brings it. Whatever the
+        note raised is said: a store locked past its busy timeout is no ``FleetError``."""
         if not note:
-            return TellResult("no", f"{said}; {held}")
-        return TellResult(
-            "no", f"{said}; {held} — {_file_note(project, label, text, sender, agent=row)}"
-        )
+            return TellResult(typed, why)
+        try:
+            how = _file_note(project, label, text, sender, agent=to)
+        except Exception as exc:
+            return TellResult(typed, f"{why}. It was not filed as a board note: {exc}")
+        return TellResult(typed, f"{why} — {how}")
+
+    if held is not None:
+        return filed(f"{said}; {held}", row)
     try:
         receipt = wake_parked(
             project, row.label, first_line=text, spawned_by=sender or "user", agent_id=row.id
         )
-    except FleetError as exc:
-        refused = f"{said}; restarting it was refused ({exc})"
-        if not note:
-            return TellResult("no", refused)
-        return TellResult(
-            "no", f"{refused} — {_file_note(project, label, text, sender, agent=row)}"
-        )
+    except Exception as exc:
+        # Any error, not only a refusal: a busy store or a tmux that failed mid-start left the
+        # text neither delivered nor filed (review of #916, nit 1).
+        return filed(f"{said}; restarting it was refused ({exc})", row)
     how = (
         "restarted with its session and told"
         if receipt.resumed
         else "restarted fresh (no transcript to resume) and told"
     )
     if receipt.prompt_typed == "no":
-        why = f"{said}; restarted, but the message was not typed"
-        if not note:
-            return TellResult("no", why)
-        filed = _file_note(project, label, text, sender, agent=receipt.started)
-        return TellResult("no", f"{why} — {filed}")
+        return filed(f"{said}; restarted, but the message was not typed", receipt.started)
+    if receipt.prompt_typed == "maybe":
+        return filed(
+            f"{said}; restarted, but tmux did not answer as the message was typed, so it may "
+            "not have arrived",
+            receipt.started,
+            "maybe",
+        )
+    if receipt.prompt_typed == "unsent":
+        return filed(
+            f"{said}; restarted, and the message waits at its prompt, unsent (its Enter did "
+            "not go through)",
+            receipt.started,
+            "unsent",
+        )
     return TellResult(receipt.prompt_typed, f"{said}; {how}")
 
 
@@ -20171,8 +20221,15 @@ def restart_leaves(project: ProjectInfo, status: FleetAgentStatus) -> str | None
     return None
 
 
-def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> ReapReport:
+def reap(
+    project: ProjectInfo | None = None, *, server_down: bool = False, end_parks: bool = False
+) -> ReapReport:
     """Record dead panes as ended, mark vanished panes lost, remove finished worktrees.
+
+    ``end_parks`` ends each park auto-stop made (AS1, :func:`_end_parks`): the ``fleet reap``
+    command's alone, the person's explicit word. Off for every reap that runs by itself (the
+    captain's recovery of its own row), so a finished agent waiting to be told keeps its
+    claims, worktree and branch until someone reaps or stops it.
 
     When tmux cannot be asked nothing is marked: absence of evidence is not a
     dead pane, and an unreachable tmux must not end rows whose processes may
@@ -20217,10 +20274,11 @@ def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> Re
         else:
             projects = store.list_projects(all=True)  # a captured directory can hold agents
         for current in projects:
-            # A reap removes a finished agent auto-stop parked (AS1), as it removed one
-            # auto-stop stopped before parks: its pause ended as a stop ends it, its claims
+            # An explicit reap removes a finished agent auto-stop parked (AS1), as it removed
+            # one auto-stop stopped before parks: its pause ended as a stop ends it, its claims
             # released, and its tree and branch then the sweep's to judge as any ended row's.
-            _end_parks(store, current, report)
+            if end_parks:
+                _end_parks(store, current, report)
             # Observed and ended where their launch records place them (`resolve_place`); a
             # row no record places is asked about nowhere, and marked nothing.
             live = _placed_only(

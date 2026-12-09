@@ -1632,7 +1632,8 @@ def reap(
         _reap_finished(target, dry_run=dry_run)
         return
     try:
-        report = fleet_service.reap(target, server_down=server_down)
+        # The person's own reap: it ends auto-stop's parks too (AS1), as nothing automatic does.
+        report = fleet_service.reap(target, server_down=server_down, end_parks=True)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
