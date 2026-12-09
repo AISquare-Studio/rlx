@@ -31,17 +31,18 @@ and a control column, where every control starts at the same x, on its label's l
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Iterable
-from typing import ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.actions import SkipAction
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.timer import Timer
+from textual.dom import DOMNode
 from textual.widget import Widget
 from textual.widgets import (
     Button,
@@ -375,20 +376,32 @@ def section_of(row: Widget, page: Widget) -> Section | None:
     return None
 
 
-GREYED_LOOK_S = 0.3
-"""How often the page looks where the mouse is while it rests on a greyed control, which Textual
-sends no ``Leave``: the most the panel says a greyed control's words after the mouse left it."""
+_SHOWN: weakref.WeakKeyDictionary[App[Any], weakref.WeakSet[Widget]] = weakref.WeakKeyDictionary()
+"""Each app's settings pages that have shown, for :func:`mouse_moved`."""
 
 
-def _greyed(node: Widget, page: Widget) -> bool:
-    """Whether ``node`` or a widget between it and ``page`` is disabled (greyed)."""
-    at: Widget | None = node
-    while at is not None and at is not page:
-        if at.disabled:
-            return True
-        parent = at.parent
-        at = parent if isinstance(parent, Widget) else None
-    return False
+def mouse_moved(app: App[Any], node: DOMNode | None) -> None:
+    """The mouse crossed ``node``'s edge, anywhere in ``app``: each settings page shown on its
+    screen says again what is under the mouse. The app sends it every ``Enter`` and ``Leave``
+    (they bubble to it). A page hears the crossings inside it itself, so those are left to it;
+    this is for the ones outside, as onto a greyed control (Pause with no agent) straight from
+    the sidebar: Textual sends a disabled widget no ``Enter`` nor ``Leave``, so the page hears
+    of it only from the ``Leave`` of what the mouse left, outside it."""
+    pages = _SHOWN.get(app)
+    if not pages:
+        return
+    try:
+        screen = app.screen
+    except Exception:  # no screen yet, or none any more: nothing shown to say anything
+        return
+    for page in tuple(pages):
+        if not isinstance(page, ExplainsSettings) or not page.is_attached:
+            continue
+        if page.screen is not screen or not page.region.area:
+            continue
+        if node is not None and (node is page or page in node.ancestors):
+            continue
+        page.explain_now()
 
 
 class ExplainsSettings:
@@ -400,12 +413,14 @@ class ExplainsSettings:
     while the mouse rests there is said, as with the mouse on no row.
 
     A greyed control (Pause with no agent to pause) is sent no mouse event by Textual, neither
-    ``Enter`` nor ``Leave``: the page hears the mouse reach it from the ``Leave`` of what it
-    crossed first in the page (a label, the page's edge), and ``App.mouse_over`` names it then.
-    Nothing says the mouse left it, so while it rests there the page looks again every
-    :data:`GREYED_LOOK_S` seconds, and stops once it has gone."""
+    ``Enter`` nor ``Leave``: the page hears the mouse reach it, or leave it, from the crossing
+    of the widget on its other side, ``App.mouse_over`` naming where the mouse is then. One in
+    the page bubbles here; one outside it (the sidebar) the app passes on (:func:`mouse_moved`),
+    to the pages that have shown."""
 
     async def on_show(self) -> None:
+        assert isinstance(self, Widget)
+        _SHOWN.setdefault(self.app, weakref.WeakSet()).add(self)
         self.explain_now(keyboard=True)  # a page kept while another showed: maybe stale
 
     def on_enter(self, event: events.Enter) -> None:
@@ -433,30 +448,9 @@ class ExplainsSettings:
                 return
             under = None
         said = explanation(self, under)
-        on_a_row = said is not None
         if said is None:
             said = explanation(self, self.screen.focused)
         panel.explain(said or "")
-        self._look_again_while_greyed(under if on_a_row else None)
-
-    def _look_again_while_greyed(self, under: Widget | None) -> None:
-        """While the mouse rests on a greyed control of the page, look again in
-        :data:`GREYED_LOOK_S`: the one way to hear it has gone. Otherwise no look is waiting."""
-        assert isinstance(self, Widget)
-        waiting = self.__dict__.pop("_settings_greyed_look", None)
-        if isinstance(waiting, Timer):
-            waiting.stop()
-        if under is None or not _greyed(under, self):
-            return
-
-        def look() -> None:
-            self.__dict__.pop("_settings_greyed_look", None)
-            if self.app.mouse_over is under:
-                self._look_again_while_greyed(under)
-            else:
-                self.explain_now()
-
-        self.__dict__["_settings_greyed_look"] = self.set_timer(GREYED_LOOK_S, look)
 
     def _help_panel(self) -> HelpPanel | None:
         """The page's panel, looked up once: each crossing of the mouse asks for it."""

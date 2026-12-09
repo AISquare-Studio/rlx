@@ -25,7 +25,6 @@ from textual.widgets import Collapsible, Input, Static, TabbedContent
 
 from aisquare.cli.ui.settings_kit import (
     ELLIPSIS,
-    GREYED_LOOK_S,
     HINT,
     PANEL_LINES,
     HelpPanel,
@@ -58,7 +57,6 @@ from tests.test_ui_shell import drive as drive_app
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_ui_shell import settle as settle_app
-from tests.ui_workers import settle_until
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -472,12 +470,13 @@ def test_a_project_s_settings_tab_says_its_rows_in_its_panel_at_the_bottom(
     assert any(line.startswith("fleet id: ") for line in seen["drawn"]), "the codename, drawn"
 
 
-def test_the_mouse_jumping_off_a_greyed_control_leaves_the_keyboard_s_row_said(
+def test_the_mouse_jumping_onto_and_off_a_greyed_control_from_outside_the_page_is_said(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Textual sends a greyed control (Pause with no agent) no ``Leave``: the mouse jumping from
-    it straight out of the page (onto the sidebar) is seen by looking again while it rests
-    there. The panel then says the keyboard's row, and no look is left waiting."""
+    """Textual sends a greyed control (Pause with no agent) neither ``Enter`` nor ``Leave``, and
+    the sidebar's crossings never reach the page: the app passes them on. One jump from the
+    sidebar straight onto Pause says Pause's words; one jump straight back says the keyboard's
+    row again. And from inside the page (its title), as a slower mouse comes, the same."""
     tmux_sessions_as(monkeypatch)
     seed(tmp_path, ("prj_a", "alpha", None))
 
@@ -493,27 +492,31 @@ def test_the_mouse_jumping_off_a_greyed_control_leaves_the_keyboard_s_row_said(
         panel = view.query_one("#settings-help", HelpPanel)
         page = panel.parent
         assert isinstance(page, Widget)
+        pause = page.query_one("#pause-agents")
         page.query_one("#nickname").focus()
         await settle_app(app)
-        seen: dict[str, Any] = {"greyed": page.query_one("#pause-agents").disabled}
-        await pilot.hover("#settings-title")
-        await pilot.hover("#pause-agents")
-        await settle_app(app)
-        seen["on pause"] = (app.mouse_over is page.query_one("#pause-agents"), panel.said)
-        await pilot.pause(GREYED_LOOK_S * 3)  # resting there: it looks, and looks again
-        seen["resting"] = (panel.said, "_settings_greyed_look" in page.__dict__)
-        await pilot.hover("#sidebar")
-        await settle_until(app, lambda: panel.said != PAUSE_ABOUT, timeout=5)
-        seen["off"] = panel.said
-        seen["waiting"] = "_settings_greyed_look" in page.__dict__
+        seen: dict[str, Any] = {"greyed": pause.disabled}
+        said: list[tuple[str, bool, str]] = []
+        for start in ("#sidebar", "#settings-title"):
+            await pilot.hover(start)
+            await settle_app(app)
+            await pilot.hover("#pause-agents")
+            await settle_app(app)
+            said.append((start, app.mouse_over is pause, panel.said))
+            await pilot.hover("#sidebar")
+            await settle_app(app)
+            said.append(("#sidebar", app.mouse_over is pause, panel.said))
+        seen["said"] = said
         return seen
 
     seen = drive_app(go, size=(120, 40))
     assert seen["greyed"] is True, "the premise: no agent, so Pause is greyed"
-    assert seen["on pause"] == (True, PAUSE_ABOUT), seen
-    assert seen["resting"] == (PAUSE_ABOUT, True), seen
-    assert seen["off"] == NICKNAME_ABOUT, seen
-    assert seen["waiting"] is False, seen
+    assert seen["said"] == [
+        ("#sidebar", True, PAUSE_ABOUT),
+        ("#sidebar", False, NICKNAME_ABOUT),
+        ("#settings-title", True, PAUSE_ABOUT),
+        ("#sidebar", False, NICKNAME_ABOUT),
+    ], seen
 
 
 def test_every_setting_s_words_fit_the_panel_at_80x24(

@@ -104,14 +104,22 @@ class AppHost(App[None]):
         super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
 
 
+SCENARIO_S = 120
+"""The most one scenario may take. A page that raised under it is no longer answering, and
+Pilot's next key then waits on Textual's animator for good: a row that drew no status (a
+mutant on #918) hung a run for half an hour, where this fails the test at once, with the
+page's own error."""
+
+
 def drive(scenario: Callable[[Pilot[None], AppHost], Coroutine[Any, Any, T]]) -> T:
-    """Run ``scenario`` against a mounted App settings view and return what it observed."""
+    """Run ``scenario`` against a mounted App settings view and return what it observed, in
+    :data:`SCENARIO_S` at most."""
 
     async def run() -> T:
         host = AppHost()
         async with host.run_test(size=(120, 50)) as pilot:
             await pilot.pause()
-            return await scenario(pilot, host)
+            return await asyncio.wait_for(scenario(pilot, host), SCENARIO_S)
 
     return asyncio.run(run())
 
