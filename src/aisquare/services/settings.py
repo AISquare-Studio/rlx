@@ -230,20 +230,30 @@ def unset_value(key: str) -> str:
     from now on, a later release's new one included; returns the value it now reads. A key
     the file does not hold is left as it is.
 
+    Stop's choice is two keys that say one thing (``ui.confirm_stop`` and ``ui.dont_ask``'s
+    ``stop``, :func:`_stop_set_in_step`): either one unset takes both out, or the one left
+    would say Stop's choice again and the value read back would not be the default.
+
     ``KeyError`` for a key that is not a setting with a system default (a role binding's
     field has ``team bind --unset`` and ``--clear``); raises, having written nothing, on an
     unreadable file."""
     defaults = AppConfig().model_dump(mode="json")
-    default = _navigate(defaults, key)
+    _navigate(defaults, key)
     data = load_config().model_dump(mode="json")
     _navigate(data, key)
-    *parents, last = key.split(".")
-    node = data
-    for part in parents:
-        node = node[part]
-    node[last] = default
-    save_config(AppConfig.model_validate(data), unset=[key])
+    keys = _STOP_PAIR if key in _STOP_PAIR else (key,)
+    for each in keys:
+        *parents, last = each.split(".")
+        node, default = data, defaults
+        for part in parents:
+            node, default = node[part], default[part]
+        node[last] = default[last]
+    save_config(AppConfig.model_validate(data), unset=keys)
     return get_value(key)
+
+
+_STOP_PAIR = ("ui.confirm_stop", "ui.dont_ask")
+"""Stop's choice, said in two keys for the releases before ``dont_ask`` (R17): unset together."""
 
 
 def what_it_changes(key: str, stored: str) -> str | None:

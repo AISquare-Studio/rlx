@@ -1941,6 +1941,7 @@ def save_config(
     discard_unreadable: bool = False,
     chosen: Iterable[str | Sequence[str]] = (),
     unset: Iterable[str | Sequence[str]] = (),
+    keep_held: bool = True,
 ) -> Path:
     """Write ``config`` as TOML to ``path`` (default: the standard location).
 
@@ -1965,6 +1966,13 @@ def save_config(
     ``config unset``, and ctrl+z of the first change ever made to it. :func:`reset_config`
     takes every key out. A key of an entry the user added to a mapping (a role binding)
     follows that entry's own rule (:func:`_overrides`).
+
+    ``keep_held`` off: a start over, ``init --reinit`` writing the defaults over the file.
+    The keys the file holds are not kept, so only what differs from the defaults (what the
+    reset carries over: the login item's choice, Remote's switch) and what ``chosen`` names
+    are written, and nothing the person had set reads as theirs afterwards. Kept, each came
+    back at today's default and stayed pinned there (tester of CF1). Keys this build does not
+    know are still kept, as they always were.
 
     **A file already there that cannot be read is not written over** unless
     ``discard_unreadable`` says to: its read error is raised and the file is
@@ -2083,9 +2091,10 @@ def save_config(
                 dumped.pop(name, None)
             # What the person set, as a load reads it: after the steps, so a version-1
             # file's values at version 1's defaults are no one's choice (unchanged).
-            held = _parse_toml(raw)
-            _migrate(held)
-            keep |= _held(held)
+            if keep_held:
+                held = _parse_toml(raw)
+                _migrate(held)
+                keep |= _held(held)
     # Kept in full until here: _keep_unknown follows the model into every section, and
     # a section at its defaults may still hold keys this build does not know.
     sparse = _overrides(dumped, system_defaults(), config, keep=frozenset(keep - gone))

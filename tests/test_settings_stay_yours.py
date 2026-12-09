@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
@@ -190,6 +191,48 @@ def test_reset_all_clears_every_key_one_at_its_default_included() -> None:
     assert tomllib.loads(backup.read_text(encoding="utf-8"))["ui"] == {"bell": True}
     assert not config_path().exists() or not holds_a_setting()
     assert config_mod.held_keys() == frozenset()
+
+
+@pytest.mark.parametrize("key", ["ui.dont_ask", "ui.confirm_stop"])
+def test_config_unset_of_either_half_of_stop_s_choice_takes_both_out(
+    runner: CliRunner, key: str
+) -> None:
+    """Stop's choice is said twice (``confirm_stop = false`` and ``stop`` in ``dont_ask``):
+    one left behind said it again, and the unset key read back as it was (tester of CF1)."""
+    settings_service.set_value("ui.dont_ask", "stop")
+    assert _file()["ui"] == {"confirm_stop": False, "dont_ask": ["stop"]}
+    result = runner.invoke(app, ["config", "unset", key])
+    assert result.exit_code == 0, result.output
+    assert "ui" not in _file()
+    ui = load_config().ui
+    assert (ui.confirm_stop, ui.dont_ask) == (True, [])
+    settings_service.set_value("accounts.switch_at", "70")  # an unrelated save after it
+    assert "ui" not in _file()
+
+
+def test_init_reinit_leaves_no_setting_held_but_what_it_carries(runner: CliRunner) -> None:
+    """``init --reinit`` resets config.toml by writing the defaults over it. A key the file held
+    is not kept there at the default, so after the reset none reads as the person's and each
+    follows the defaults again; Remote's decided switch is carried, as before (tester of CF1)."""
+    assert runner.invoke(app, ["init"], catch_exceptions=False).exit_code == 0
+    for key, value in (
+        ("ui.icons", "solid"),
+        ("accounts.switch_at", "70"),
+        ("ui.bell", "false"),
+        ("fleet.escape_key", "f12"),  # one set at the default's own value
+        ("experimental.remote", "false"),
+    ):
+        settings_service.set_value(key, value)
+    reinit = runner.invoke(app, ["init", "--reinit"], catch_exceptions=False)
+    assert reinit.exit_code == 0, reinit.output
+    written = _file()
+    assert "ui" not in written and "accounts" not in written
+    assert "escape_key" not in written["fleet"]
+    assert written["experimental"] == {"remote": False}, "carried across the reset"
+    assert not holds_a_setting()
+    assert settings_service.overrides() == {"experimental": {"remote": False}}
+    with _default_moved(UiSettings, "icons", "bar"):
+        assert load_config().ui.icons == "bar", "follows the default again"
 
 
 def test_a_save_that_sets_nothing_still_holds_no_setting() -> None:
