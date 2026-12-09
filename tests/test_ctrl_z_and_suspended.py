@@ -24,30 +24,36 @@ import time
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 
 import pytest
 from textual import events
 from textual.app import App, ComposeResult
+from textual.geometry import Spacing
 from textual.notifications import SeverityLevel
 from textual.pilot import Pilot
 from textual.widgets import Button
 
 from aisquare.cli.ui import icons
-from aisquare.cli.ui.sidebar import agent_row_text, row_mark
-from aisquare.cli.ui.suspended_bar import SuspendedBar
+from aisquare.cli.ui.sidebar import STATE_CHIP, agent_row_text, row_mark
+from aisquare.cli.ui.suspended_bar import PROGRAM_STOPPED_WORDS, SuspendedBar
 from aisquare.cli.ui.terminal import (
     NO_SUSPEND_TOLD,
     UNDO_TOLD,
     SelectionHost,
     TerminalPane,
 )
+from aisquare.cli.ui.theme import ACTION_BUTTON
+from aisquare.cli.ui.views import project as project_view
 from aisquare.cli.ui.views.agent import AgentView, info_line
+from aisquare.cli.ui.views.project import ManagerTab, team_strip_text
 from aisquare.core import keys, process_table
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK, suspended_showing
 from aisquare.core.tmux import TmuxServer
-from aisquare.models import FleetAgent, FleetAgentStatus
+from aisquare.models import FleetAgent, FleetAgentState, FleetAgentStatus, ProjectInfo
+from aisquare.services import fleet as fleet_service
 from aisquare.services import suspended
 from tests.pane_harness import FakePane, FakeTmux, post_terminal_input
 
@@ -231,8 +237,13 @@ def test_ctrl_z_in_an_agent_pane_sends_the_agents_undo_key_never_ctrl_z(
     assert app.notices == [(UNDO_TOLD, "information")]
 
 
-def test_ctrl_z_sends_nothing_to_an_agent_with_no_undo_key(fake: FakeTmux, tmp_path: Path) -> None:
-    app = _typed(fake, tmp_path, ["\x1a"], undo_key=get_adapter("codex").undo_key)
+@pytest.mark.parametrize("undo", [get_adapter("codex").undo_key, "C-z", "C-M-z"])
+def test_ctrl_z_sends_nothing_to_an_agent_with_no_undo_key(
+    fake: FakeTmux, tmp_path: Path, undo: str | None
+) -> None:
+    """Codex has none; an undo key that is itself the suspend byte is never sent either
+    (defence in depth: the adapters are pinned above, a tester's mutant on #914)."""
+    app = _typed(fake, tmp_path, ["\x1a"], undo_key=undo)
     assert fake.sent() == []
     assert app.notices == [(NO_SUSPEND_TOLD.format(key="Ctrl+Z"), "information")]
 
@@ -295,12 +306,14 @@ def test_the_process_table_reads_each_processs_state_and_a_five_column_line_stil
         "  101   100   0.0  2048 00:30 T\n"
         "  102   100   1.5  4096 00:30 R+\n"
         "  103     1   0.0   512 00:10\n"
+        "  104     1   0.0   512 00:10 t+\n"
     )
     assert {pid: (p.state, p.stopped) for pid, p in table.procs.items()} == {
         100: ("Ss+", False),
         101: ("T", True),
         102: ("R+", False),
         103: ("", False),
+        104: ("t+", False),  # Linux's stopped by a debugger: its tracer resumes it, never rlx
     }
     assert process_table.ps_argv() is None or process_table.ps_argv()[-1].endswith(",state=")  # type: ignore[index]
 
@@ -418,20 +431,31 @@ def test_a_listing_reads_ps_once_for_every_row_and_not_at_all_with_no_pane() -> 
 
 
 def _status(
-    *, agent: str = "claude-code", stopped: bool = False, agent_stopped: bool = False
+    *,
+    agent: str = "claude-code",
+    stopped: bool = False,
+    program: bool = False,
+    state: FleetAgentState = "waiting",
+    label: str = "coder-1",
 ) -> FleetAgentStatus:
+    """A live row in ``state``: ``stopped``, its agent itself stopped (the listing's
+    ``suspended``); ``program``, a program it runs stopped (``program_stopped``)."""
     row = FleetAgent(
-        id="fa_1",
+        id=f"fa_{label}",
         project_id="prj_1",
-        label="coder-1",
-        role="coder",
+        label=label,
+        role="manager" if label == fleet_service.MANAGER_LABEL else "coder",
         agent=agent,
         pane_id="%1",
         cwd=Path.cwd(),
         created_at=datetime.now(UTC),
     )
     return FleetAgentStatus(
-        agent=row, state="waiting", suspended=stopped, agent_stopped=agent_stopped
+        agent=row,
+        state=state,
+        detail="needs a yes" if state == "attention" else None,
+        suspended=stopped,
+        program_stopped=program,
     )
 
 
@@ -446,13 +470,50 @@ def test_the_sidebar_row_and_the_agents_header_both_say_suspended() -> None:
     assert said in header and "waiting" not in header
     assert row_mark(_status()) != row_mark(status)
     assert said not in info_line(_status()).plain and "waiting" in info_line(_status()).plain
-    assert "suspended" not in status.model_dump()  # out of every dump: fleet ls, Remote
+    dumped = set(_status(stopped=True, program=True).model_dump())
+    assert not {"suspended", "program_stopped"} & dumped  # out of every dump: fleet ls, Remote
     # Neither says it where something else is said first: a failed hand-over, an end.
     for update in ({"handover_failed": True}, {"state": "exited"}, {"state": "paused"}):
         other = status.model_copy(update=update)
         assert said not in agent_row_text(other).plain, update
         assert said not in info_line(other).plain, update
         assert row_mark(other)[0] != icons.SUSPENDED_ICON, update
+
+
+@pytest.mark.parametrize("state", ["attention", "working", "waiting"])
+def test_a_stopped_program_keeps_the_agents_own_state_needs_you_first(
+    state: FleetAgentState,
+) -> None:
+    """Tester's MAJOR on #914: a stopped program under a running agent (a grandchild in
+    state T, as the listing test reads it) is not the agent suspended. The row keeps its own
+    mark (the needs-you mark for attention), its word and its header, and the team strip
+    counts it under its state."""
+    plain, held = _status(state=state), _status(state=state, program=True)
+    assert row_mark(held) == row_mark(plain) == (STATE_CHIP[state][0], state)
+    assert agent_row_text(held).plain == agent_row_text(plain).plain
+    assert info_line(held).plain == info_line(plain).plain
+    assert "suspended" not in agent_row_text(held).plain + info_line(held).plain
+    strip = team_strip_text([held])
+    assert strip is not None and f"1{STATE_CHIP[state][0]}" in strip.plain
+    assert icons.SUSPENDED_ICON not in strip.plain
+
+
+def test_the_manager_tabs_team_strip_counts_a_suspended_member_as_the_sidebar_row_does() -> None:
+    """Tester's NIT on #914: the row said suspended while the Manager tab's team line counted
+    the same coder as waiting."""
+    frame = [
+        _status(label=fleet_service.MANAGER_LABEL),
+        _status(stopped=True, label="coder-1"),
+        _status(state="working", label="coder-2"),
+    ]
+    strip = team_strip_text(frame)
+    assert strip is not None
+    text = strip.plain
+    assert f"1{icons.SUSPENDED_ICON}" in text and f"1{STATE_CHIP['working'][0]}" in text
+    assert STATE_CHIP["waiting"][0] not in text  # the suspended one is not counted twice
+    at = text.index(icons.SUSPENDED_ICON)
+    ink = {str(span.style) for span in strip.spans if span.start <= at < span.end}
+    assert ink == {STATE_CHIP["paused"][1]}  # the row's ink (``row_mark``)
 
 
 class ViewHost(App[None]):
@@ -470,46 +531,15 @@ class ViewHost(App[None]):
 
 
 def _resumable(bar: SuspendedBar) -> bool:
-    """The bar shown, its Resume button mounted (made the first time it shows)."""
-    return bool(bar.display and bar.query("#suspended-resume"))
+    """The bar and its row shown, the Resume button mounted (made the first time it shows)."""
+    return bool(bar.display and bar.row.display and bar.row.query("#suspended-resume"))
 
 
-@pytest.fixture
-def signals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
-    """Every signal a Resume sends, recorded, never sent: the pane's pid is 100 and the
-    process table :data:`PS`."""
-    sent: list[tuple[int, int]] = []
-    monkeypatch.setattr(TmuxServer, "pane_pid", lambda self, pane_id: 100)
-    monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS))
-    monkeypatch.setattr(
-        SuspendedBar, "signaller", staticmethod(lambda pid, sig: sent.append((pid, sig)))
-    )
-    return sent
+def _resume_button(bar: SuspendedBar) -> Button:
+    return bar.row.query_one("#suspended-resume", Button)
 
 
-@posix_only
-def test_a_listed_suspended_agent_gets_the_bar_and_resume_continues_its_tree(
-    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
-) -> None:
-    async def drive() -> tuple[bool, str, bool]:
-        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
-        async with app.run_test(size=(80, 10)) as pilot:
-            view = app.query_one("#view", AgentView)
-            bar = app.query_one("#agent-suspended", SuspendedBar)
-            await wait_until(pilot, lambda: _resumable(bar))
-            words = str(bar.query_one(".suspended-words").render())
-            bar.query_one("#suspended-resume", Button).press()
-            await wait_until(pilot, lambda: bar.resumed is not None)
-            await wait_until(pilot, lambda: not bar.display)
-            return view.pane.suspended, words, bar.display
-
-    still, words, shown = run(drive())
-    assert words == f"{icons.SUSPENDED_ICON} This agent is suspended."
-    assert signals == [(103, SIGCONT), (101, SIGCONT)]  # never 200
-    assert (still, shown) == (False, False)
-
-
-#: The agent itself (the pane's root, 100) stopped, nothing under it.
+#: The agent itself (the pane's root, 100) stopped, nothing under it; 200, outside it, too.
 PS_AGENT_STOPPED = (
     "  100     1   0.0  1024 01:00 T\n"
     "  101   100   0.0  2048 00:30 S\n"
@@ -519,18 +549,61 @@ PS_AGENT_STOPPED = (
 )
 
 
+@pytest.fixture
+def signals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """Every signal a Resume sends, recorded, never sent: the pane's pid is 100 and the
+    process table :data:`PS_AGENT_STOPPED`."""
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(TmuxServer, "pane_pid", lambda self, pane_id: 100)
+    monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS_AGENT_STOPPED))
+    monkeypatch.setattr(
+        SuspendedBar, "signaller", staticmethod(lambda pid, sig: sent.append((pid, sig)))
+    )
+    return sent
+
+
+@posix_only
+def test_a_stopped_agent_gets_the_notice_over_its_pane_and_a_large_resume_under_it(
+    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+) -> None:
+    """The owner's design: the one-line notice at the top, and Resume under the pane, after
+    the agent's own suspended line, as the Manager tab's Start manager is drawn: a primary
+    button at Textual's own height in the one shared rule (``theme.ACTION_BUTTON``)."""
+
+    async def drive() -> tuple[str, tuple[int, int, int], Button, bool, bool]:
+        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
+        async with app.run_test(size=(80, 16)) as pilot:
+            view = app.query_one("#view", AgentView)
+            bar = app.query_one("#agent-suspended", SuspendedBar)
+            await wait_until(pilot, lambda: _resumable(bar))
+            await pilot.pause()
+            words = str(bar.query_one(".suspended-words").render())
+            button = _resume_button(bar)
+            places = (bar.region.y, view.pane.region.y, button.region.y)
+            assert view.pane.region.bottom <= button.region.y - 1  # its margin under the pane
+            assert button.region.height == 3  # Textual's own height, as Start manager's
+            button.press()
+            await wait_until(pilot, lambda: bar.resumed is not None)
+            await wait_until(pilot, lambda: not bar.display)
+            return words, places, button, view.pane.suspended, bar.row.display
+
+    words, (top, pane, under), button, still, row = run(drive())
+    assert words == f"{icons.SUSPENDED_ICON} This agent is suspended."
+    assert top < pane < under
+    assert button.variant == "primary" and not button.compact
+    assert ACTION_BUTTON in button.classes
+    assert button.styles.margin == Spacing(1, 1, 1, 1)  # Start manager's (views/project.py)
+    assert signals == [(100, SIGCONT)]  # the agent alone, never 200
+    assert (still, row) == (False, False)
+
+
 @posix_only
 def test_enter_in_a_pane_whose_agent_is_stopped_resumes_it_and_types_nothing(
-    fake: FakeTmux,
-    tmp_path: Path,
-    signals: list[tuple[int, int]],
-    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
 ) -> None:
-    monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS_AGENT_STOPPED))
-
     async def drive() -> None:
-        app = ViewHost(fake.server(tmp_path), _status(stopped=True, agent_stopped=True))
-        async with app.run_test(size=(80, 10)) as pilot:
+        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
+        async with app.run_test(size=(80, 16)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
             await wait_until(pilot, lambda: bar.display and view.pane.frames >= 1)
@@ -545,40 +618,54 @@ def test_enter_in_a_pane_whose_agent_is_stopped_resumes_it_and_types_nothing(
 
 
 @posix_only
-def test_a_stopped_program_of_a_working_agent_shows_the_bar_but_enter_reaches_the_agent(
-    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+def test_a_stopped_program_of_a_working_agent_gets_its_own_words_and_enter_reaches_the_agent(
+    fake: FakeTmux,
+    tmp_path: Path,
+    signals: list[tuple[int, int]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Review of #914: the agent still reads its keys while a program it runs is stopped, so
-    Enter is the agent's; the bar's button continues the program."""
+    Enter is the agent's, and the bar does not say the agent is suspended; its button
+    continues the program."""
+    monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS))
 
-    async def drive() -> list[tuple[str, ...]]:
-        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
-        async with app.run_test(size=(80, 10)) as pilot:
+    async def drive() -> tuple[str, list[tuple[str, ...]]]:
+        app = ViewHost(fake.server(tmp_path), _status(state="attention", program=True))
+        async with app.run_test(size=(80, 16)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
             await wait_until(pilot, lambda: _resumable(bar) and view.pane.frames >= 1)
+            words = str(bar.query_one(".suspended-words").render())
             view.pane.focus()
             await pilot.pause()
             post_terminal_input(app, "\r")
             await wait_until(pilot, lambda: ("Enter",) in fake.sent())
             typed = fake.sent()
             assert signals == [] and bar.resumed is None
-            bar.query_one("#suspended-resume", Button).press()
+            _resume_button(bar).press()
             await wait_until(pilot, lambda: bar.resumed is not None)
-            return typed
+            return words, typed
 
-    assert ("Enter",) in run(drive())
-    assert signals == [(103, SIGCONT), (101, SIGCONT)]
+    words, typed = run(drive())
+    assert words == f"{icons.SUSPENDED_ICON} {PROGRAM_STOPPED_WORDS}"
+    assert ("Enter",) in typed
+    assert signals == [(103, SIGCONT), (101, SIGCONT)]  # the program's, never the agent's
 
 
-def test_the_line_quoted_above_a_permission_dialog_leaves_enter_to_the_dialog(
-    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+@pytest.mark.parametrize(
+    "screen",
+    [QUOTED + PERMISSION_DIALOG, QUOTED + PICKER, QUOTED[:3]],
+    ids=["above-a-permission-dialog", "above-a-picker", "inside-a-tool-result"],
+)
+def test_the_line_quoted_on_screen_shows_no_bar_and_enter_reaches_the_agent(
+    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]], screen: list[str]
 ) -> None:
-    """Review of #914's blocker: Claude Code's suspended line on screen in a search's result,
-    a permission dialog under it. No bar, and Enter answers the dialog."""
-    fake.panes["%1"] = FakePane(screen=QUOTED + PERMISSION_DIALOG)
+    """The blocker on #914, reproduced live by its tester: Claude Code's suspended line on
+    screen in a search's result, a permission dialog or a picker under it. No bar, Enter
+    answers the dialog, and nothing is signalled."""
+    fake.panes["%1"] = FakePane(screen=list(screen))
 
-    async def drive() -> tuple[bool, bool]:
+    async def drive() -> tuple[bool, bool, bool]:
         app = ViewHost(fake.server(tmp_path), _status())
         async with app.run_test(size=(80, 20)) as pilot:
             view = app.query_one("#view", AgentView)
@@ -588,9 +675,11 @@ def test_the_line_quoted_above_a_permission_dialog_leaves_enter_to_the_dialog(
             await pilot.pause()
             post_terminal_input(app, "\r")
             await wait_until(pilot, lambda: ("Enter",) in fake.sent())
-            return bar.display, view.pane.suspended
+            bar.resume()  # nothing in the pane is suspended: a Resume does nothing
+            await pilot.pause()
+            return bar.display, view.pane.suspended, view.pane.waits_to_continue
 
-    assert run(drive()) == (False, False)
+    assert run(drive()) == (False, False, False)
     assert signals == []
 
 
@@ -602,20 +691,22 @@ def test_claude_codes_own_suspended_screen_gets_the_bar_and_resume_continues_it(
     monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS.replace(" T\n", " S\n")))
     fake.panes["%1"] = FakePane(screen=list(SUSPENDED_SCREEN))
 
-    async def drive() -> tuple[bool, bool]:
+    async def drive() -> tuple[bool, str, bool]:
         app = ViewHost(fake.server(tmp_path), _status())
-        async with app.run_test(size=(80, 10)) as pilot:
+        async with app.run_test(size=(80, 16)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
             await wait_until(pilot, lambda: _resumable(bar))
             waited = view.pane.waits_to_continue
+            words = str(bar.query_one(".suspended-words").render())
             fake.panes["%1"].screen = list(RESUMED_SCREEN)  # as the SIGCONT brings it back
-            bar.query_one("#suspended-resume", Button).press()
+            _resume_button(bar).press()
             await wait_until(pilot, lambda: bar.resumed is not None and not bar.display)
-            return waited, view.pane.suspended
+            return waited, words, view.pane.suspended
 
-    waited, still = run(drive())
+    waited, words, still = run(drive())
     assert waited and not still
+    assert words == f"{icons.SUSPENDED_ICON} This agent is suspended."
     assert signals == [(100, SIGCONT)]
 
 
@@ -632,8 +723,91 @@ def test_an_agent_that_is_not_suspended_shows_no_bar_and_enter_reaches_it(
             post_terminal_input(app, "\r")
             await pilot.pause()
             bar = app.query_one("#agent-suspended", SuspendedBar)
-            return bool(bar.display or bar.query("#suspended-resume"))
+            bar.resume()  # no bar: a Resume asked anyway sends nothing
+            await pilot.pause()
+            return bool(bar.display or bar.row.display or bar.row.query("#suspended-resume"))
 
     assert run(drive()) is False  # no bar, and no button made: nothing restyled for it
     assert signals == []
     assert ("Enter",) in fake.sent()
+
+
+@posix_only
+def test_a_resume_drops_the_kept_read_so_the_next_listing_does_not_flag_it_again() -> None:
+    """Tester's mutant on #914: with the kept ``ps`` read left after a Resume, the listing
+    flagged the row again for up to ten seconds, the bar came back and took Enter."""
+    tables = [PS_AGENT_STOPPED]
+    reads: list[int] = []
+
+    def reader() -> str:
+        reads.append(1)
+        return tables[0]
+
+    assert suspended.stopped_rows({"a": 100}, reader) == {"a": True}
+
+    def continued(pid: int, sig: int) -> None:
+        tables[0] = PS_AGENT_STOPPED.replace("01:00 T", "01:00 S")
+
+    assert suspended.resume(100, reader=reader, signaller=continued) == (100,)
+    before = len(reads)
+    assert suspended.stopped_rows({"a": 100}, reader) == {}
+    assert len(reads) == before + 1  # read again, not the kept table
+
+
+class ManagerHost(App[None]):
+    """The Manager tab as the shell holds it, its manager shown on the fake tmux."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__()
+        self.project = ProjectInfo(id="prj_1", root=tmp_path)
+
+    def compose(self) -> ComposeResult:
+        yield ManagerTab(self.project, escape_key="f12", id="tab")
+
+
+@posix_only
+def test_the_manager_tabs_pane_undoes_on_ctrl_z_and_its_bar_resumes_the_manager(
+    fake: FakeTmux,
+    tmp_path: Path,
+    signals: list[tuple[int, int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tester's mutants on #914: nothing pinned that the manager's pane, the one typed into
+    most, never sends the suspend byte, nor that its bar resumes it."""
+    server = fake.server(tmp_path)
+    monkeypatch.setattr(ManagerTab, "refresh_from_service", lambda self: None)
+    monkeypatch.setattr(
+        project_view, "TmuxServer", lambda *_a, **_k: SimpleNamespace(at=lambda _at: server)
+    )
+    manager = _status(label=fleet_service.MANAGER_LABEL)
+
+    async def drive() -> tuple[list[tuple[str, ...]], str]:
+        app = ManagerHost(tmp_path)
+        async with app.run_test(size=(80, 20)) as pilot:
+            tab = app.query_one("#tab", ManagerTab)
+            tab.show(manager)
+            pane = tab.query_one("#manager-pane", TerminalPane)
+            await wait_until(pilot, lambda: pane.frames >= 1)
+            pane.focus()
+            await pilot.pause()
+            for chunk in ("a", "\x1a", "b"):
+                post_terminal_input(app, chunk)
+                await pilot.pause()
+            typed = fake.sent()
+            tab.show(manager.model_copy(update={"suspended": True}))
+            bar = tab.query_one("#manager-suspended", SuspendedBar)
+            await wait_until(pilot, lambda: _resumable(bar))
+            words = str(bar.query_one(".suspended-words").render())
+            # One rule for both (theme.ACTION_BUTTON): Start manager kept its own look.
+            start = tab.query_one("#start-manager", Button)
+            looks = {(b.variant, b.compact, b.styles.margin) for b in (start, _resume_button(bar))}
+            assert looks == {("primary", False, Spacing(1, 1, 1, 1))}, looks
+            _resume_button(bar).press()
+            await wait_until(pilot, lambda: bar.resumed is not None and not bar.display)
+            return typed, words
+
+    typed, words = run(drive())
+    assert ("C-_",) in typed, typed
+    assert all(not any(keys.carries_suspend(arg) for arg in call) for call in typed), typed
+    assert words == f"{icons.SUSPENDED_ICON} This agent is suspended."
+    assert signals == [(100, SIGCONT)]

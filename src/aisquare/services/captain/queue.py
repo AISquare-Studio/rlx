@@ -702,9 +702,10 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
             seen_at = session.last_seen_at if session is not None else agent_row.created_at
             pane = _PaneSite(project.id, name, label, agent_row.id)
             if status.suspended:
-                # Its process, or one it runs, stopped (CZ1): not quiet, not waiting on anyone,
-                # and nothing a restart is for. Said as what it is, as a lost row is; asq's
-                # pane resumes it.
+                # The agent itself stopped (CZ1): it reads nothing, so not quiet, not waiting
+                # on anyone, and nothing a restart is for. Said as what it is, as a lost row
+                # is; asq's pane resumes it. A program it runs stopped is not this: that agent
+                # still reads its keys, and its own state is said below, needs-you first.
                 seen.observations.append(pane.observed("stale", f"{label} {SUSPENDED}", seen_at))
             elif status.state == "attention":
                 suffix = f": {status.detail}" if status.detail else ""

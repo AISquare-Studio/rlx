@@ -25462,16 +25462,19 @@ def test_a_live_row_whose_panes_tree_holds_a_stopped_process_lists_suspended(
 ) -> None:
     """CZ1: the listing reads each live pane's pid off its one ``list-panes`` (``WindowInfo.pid``)
     and the process table off one ``ps``, and flags a row whose tree holds a process in state
-    ``T``: suspended, its own state kept, and out of every dump; ``agent_stopped`` when that is
-    the pane's root, the agent itself. No ``ps`` runs while no pane has a pid, and the read is
-    kept (``suspended.READ_EVERY``)."""
+    ``T``: ``suspended`` when that is the pane's root, the agent itself, and only
+    ``program_stopped`` for a program under it (review of #914); its own state kept either
+    way, and out of every dump. No ``ps`` runs while no pane has a pid, and the read is kept
+    (``suspended.READ_EVERY``)."""
     from aisquare.core import process_table
     from aisquare.services import suspended
 
     coder = _coder(project)
     reads: list[str] = []
+    # The agent (4242) runs, its test (4243) runs, and that test's child (4244) is stopped.
     table = [
-        "  4242     1 0.0 100 01:00 Ss+\n  4243  4242 0.0 100 00:30 T\n  4300 1 0.0 1 00:01 T\n"
+        "  4242     1 0.0 100 01:00 Ss+\n  4243  4242 0.0 100 00:30 S\n"
+        "  4244  4243 0.0 100 00:20 T\n  4300 1 0.0 1 00:01 T\n"
     ]
 
     def ps() -> str:
@@ -25485,16 +25488,16 @@ def test_a_live_row_whose_panes_tree_holds_a_stopped_process_lists_suspended(
     for windows in tmux.sessions.values():
         windows[:] = [replace(w, pid=4242) if w.pane_id == coder.pane_id else w for w in windows]
     [held] = fleet_service.list_agents(project)
-    assert held.suspended and held.state == plain.state
-    assert not held.agent_stopped  # a program it runs, not the agent: Enter stays the agent's
-    assert not {"suspended", "agent_stopped"} & set(held.model_dump())
-    table[0] = table[0].replace("00:30 T", "00:30 S")  # 4300 is no process of its tree
+    # A program it runs, not the agent: the agent reads its keys, its row is not suspended.
+    assert held.program_stopped and not held.suspended and held.state == plain.state
+    assert not {"suspended", "program_stopped"} & set(held.model_dump())
+    table[0] = table[0].replace("00:20 T", "00:20 S")  # 4300 is no process of its tree
     [kept] = fleet_service.list_agents(project)
-    assert kept.suspended and len(reads) == 1  # the kept read
+    assert kept.program_stopped and len(reads) == 1  # the kept read
     suspended.forget()
     [resumed] = fleet_service.list_agents(project)
-    assert not resumed.suspended and len(reads) == 2
+    assert not resumed.program_stopped and len(reads) == 2
     table[0] = table[0].replace("01:00 Ss+", "01:00 T")  # the agent itself, the pane's root
     suspended.forget()
     [stopped] = fleet_service.list_agents(project)
-    assert stopped.suspended and stopped.agent_stopped
+    assert stopped.suspended and not stopped.program_stopped

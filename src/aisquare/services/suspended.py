@@ -13,9 +13,11 @@ Two shapes, each measured in a scratch tmux:
   read ``core.process_table`` does (its ``state`` column), never a second reader:
   :func:`stopped_rows` for a listing, kept for :data:`READ_EVERY` seconds, so the listing of
   every agent costs one ``ps`` at most that often, and none with no pane to ask about. The
-  listing tells the agent itself stopped (the tree's root) from a program it runs: only for
-  the agent is the pane's Enter a Resume, since a working agent whose child stopped still
-  reads its keys (review of #914).
+  listing tells the agent itself stopped (the tree's root) from a program it runs. Only the
+  agent stopped is a suspended row (``FleetAgentStatus.suspended``: the sidebar's mark, the
+  header, the watcher) and makes the pane's Enter a Resume. A working agent whose child
+  stopped still reads its keys and keeps its own state, needs-you first; its pane says the
+  program is stopped and offers to continue it (``program_stopped``, review of #914).
 - **Waiting to be continued**: Claude Code given ctrl+z (2.1.340) leaves raw mode, prints
   that it is suspended, and signals itself ``SIGTSTP``. As the pane's first process its group
   has no parent in its session, so the kernel discards that signal: ``ps`` shows it sleeping

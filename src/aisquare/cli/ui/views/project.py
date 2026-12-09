@@ -39,10 +39,17 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name
+from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, says_suspended
 from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
+from aisquare.cli.ui.theme import (
+    ACTION_BUTTON,
+    ACTION_BUTTON_CSS,
+    needs_you_style,
+    rich_ink,
+    role_ink,
+    silenced,
+)
 from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, shown_pane, tell_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
@@ -114,6 +121,9 @@ def no_manager_text(
 TEAM_STRIP_TAIL = "  · board for detail"
 """What ends the team strip: where the detail is, a click away."""
 
+SUSPENDED = "suspended"
+"""The team strip's count of suspended members: a key of its own beside the states."""
+
 
 def team_strip_text(
     agents: Sequence[FleetAgentStatus],
@@ -126,7 +136,9 @@ def team_strip_text(
     role's icon, then each state's count and chip in the sidebar's colours, roles in the
     sidebar's order and a role it has no icon for by its name, after them. Rows that ended
     (#138 keeps one while its window stands) are not the team. ``None`` when nobody but the
-    manager runs: the strip is hidden then. Pure: it reads the frame it is handed.
+    manager runs: the strip is hidden then. Pure: it reads the frame it is handed. A suspended
+    member (``sidebar.says_suspended``, CZ1) is counted as suspended, after every state, its
+    mark the sidebar row's in ``paused``'s ink, so the strip and the row never disagree.
     ``styles``, by state, overrides a chip's colour: the needs-you mark's theme ink (OA3).
     ``inks``, by role, the colour of a role's icon (and of its name, for a role with no icon of
     its own): the role's ink under the theme (``theme.role_ink``, BF13); none, the text's.
@@ -137,11 +149,13 @@ def team_strip_text(
         if agent.ended_at is not None or agent.label == fleet_service.MANAGER_LABEL:
             continue
         by_state = counts.setdefault(agent.role, {})
-        by_state[status.state] = by_state.get(status.state, 0) + 1
+        state = SUSPENDED if says_suspended(status) else status.state
+        by_state[state] = by_state.get(state, 0) + 1
     if not counts:
         return None
     role_order = {role: place for place, role in enumerate(icons.ROLE_ICON)}
     state_order = {state: place for place, state in enumerate(STATE_CHIP)}
+    state_order[SUSPENDED] = len(state_order)
     roles = sorted(counts, key=lambda role: (role_order.get(role, len(role_order)), role))
     text = Text(no_wrap=True, overflow="ellipsis")
     for index, role in enumerate(roles):
@@ -154,9 +168,12 @@ def team_strip_text(
         by_state = counts[role]
         shown = sorted(by_state, key=lambda state: state_order.get(state, len(state_order)))
         for place, state in enumerate(shown):
-            chip, style = STATE_CHIP.get(state, STATE_CHIP["unknown"])
+            ink = "paused" if state == SUSPENDED else state
+            chip, style = STATE_CHIP.get(ink, STATE_CHIP["unknown"])
+            if state == SUSPENDED:
+                chip = icons.SUSPENDED_ICON
             text.append(" " if place else "")
-            text.append(f"{by_state[state]}{chip}", style=(styles or {}).get(state, style))
+            text.append(f"{by_state[state]}{chip}", style=(styles or {}).get(ink, style))
     text.append(TEAM_STRIP_TAIL, style="dim")
     return text
 
@@ -207,15 +224,17 @@ class ManagerTab(Vertical):
     # The hint is a widget of its own and wraps: under the one rule, a 57-cell header (a
     # 90-column terminal) cut it before "F12 returns to the sidebar" (review of #267). The
     # prose that says there is no manager wraps, as it always did.
-    DEFAULT_CSS = """
+    DEFAULT_CSS = (
+        """
     ManagerTab { height: 1fr; }
     ManagerTab #manager-header { height: auto; padding: 0 1; }
     ManagerTab #manager-header.-info { text-wrap: nowrap; text-overflow: ellipsis; }
     ManagerTab #manager-hint { height: auto; padding: 0 1; }
     ManagerTab #team-strip { height: 1; padding: 0 1; }
-    ManagerTab #start-manager, ManagerTab #resume-manager { margin: 1 1; }
     ManagerTab #manager-pane { height: 1fr; }
     """
+        + ACTION_BUTTON_CSS
+    )
 
     def __init__(
         self,
@@ -249,15 +268,19 @@ class ManagerTab(Vertical):
         hint = Static(Text(manager_hint(None), style="dim"), id="manager-hint")
         hint.display = False
         yield hint
-        yield Button("Start manager", id="start-manager", variant="primary")
-        resume = Button("▶ Resume agents…", id="resume-manager", variant="primary")
+        yield Button("Start manager", id="start-manager", variant="primary", classes=ACTION_BUTTON)
+        resume = Button(
+            "▶ Resume agents…", id="resume-manager", variant="primary", classes=ACTION_BUTTON
+        )
         resume.display = False
         yield resume
         pane = TerminalPane(
             None, escape_key=self.escape_key, placeholder=PANE_GONE, agent=True, id="manager-pane"
         )
-        yield SuspendedBar(pane, id="manager-suspended")
+        bar = SuspendedBar(pane, id="manager-suspended")
+        yield bar
         yield pane
+        yield bar.row
 
     def on_mount(self) -> None:
         self.refresh_from_service()

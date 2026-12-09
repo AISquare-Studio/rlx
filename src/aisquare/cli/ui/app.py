@@ -887,6 +887,10 @@ AGENT_STATE_WORDS: dict[str, str] = {
 """What each mark in ``sidebar.STATE_CHIP`` means, for the help (Q10). A state with no words
 here is named as itself, so a mark added there is still explained."""
 
+SUSPENDED_SAID = "suspended: it reads nothing until the Resume under its pane continues it"
+"""What the help says of ``icons.SUSPENDED_ICON``, the mark of an agent stopped (CZ1), which is
+no state of ``sidebar.STATE_CHIP``."""
+
 
 class ShellFooter(Footer):
     """The footer, with ``?`` first wherever the focus is (Q9 of the UX audit).
@@ -1080,6 +1084,12 @@ class HelpScreen(ModalScreen[None]):
             # By cells, as the keys above line up: every mark is one (``ui.icons``, IC1).
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
+        # Not a state: an agent stopped beside its state (CZ1), drawn in paused's ink as its
+        # row draws it (``sidebar.row_mark``).
+        text.append("  ")
+        text.append(icons.SUSPENDED_ICON, style=STATE_CHIP["paused"][1])
+        text.append(" " * max(1, 11 - cell_len(icons.SUSPENDED_ICON)))
+        text.append(f" {SUSPENDED_SAID}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
         text.append_text(board_help(mark_style=mark_style))
         text.append(f"\nAccounts ({icons.SETTINGS_NAME} ▸ Accounts)\n", style="bold")

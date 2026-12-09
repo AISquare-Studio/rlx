@@ -169,11 +169,13 @@ SUSPENDED_WORD = "suspended"
 
 
 def says_suspended(status: FleetAgentStatus) -> bool:
-    """Whether ``status`` is shown suspended (CZ1): the listing found a process of its pane's
-    tree stopped (``FleetAgentStatus.suspended``), and neither a failed hand-over nor an end
-    says something else first. The one test the row's mark (:func:`row_mark`), the row's word
-    (:func:`agent_row_text`) and the agent's header (``views.agent.info_line``) all read, so
-    no two of them disagree."""
+    """Whether ``status`` is shown suspended (CZ1): the listing found the agent itself stopped,
+    its pane's first process (``FleetAgentStatus.suspended``), and neither a failed hand-over
+    nor an end says something else first. Never for a program it runs stopped
+    (``program_stopped``): that agent still reads its keys, and its own state, needs-you first,
+    is what its row says (review of #914). The one test the row's mark (:func:`row_mark`), the
+    row's word (:func:`agent_row_text`), the agent's header (``views.agent.info_line``) and the
+    Manager tab's team strip all read, so no two of them disagree."""
     return status.suspended and not status.handover_failed and status.state not in END_WORDS
 
 
@@ -183,9 +185,9 @@ def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
     (``icons.NOT_MOVED_ICON``, ⊘) in ``attention``'s ink, in place of its limited mark (RA11).
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
-    limited count (:func:`project_chips_text`). A suspended agent (``FleetAgentStatus.suspended``,
-    CZ1) draws ``icons.SUSPENDED_ICON`` (☾) in ``paused``'s ink, whatever its board says: not
-    working, and nothing rlx failed at, so no needs-you mark; its pane offers Resume."""
+    limited count (:func:`project_chips_text`). A suspended agent (:func:`says_suspended`, CZ1)
+    draws ``icons.SUSPENDED_ICON`` (☾) in ``paused``'s ink, whatever its board says: stopped,
+    it reads nothing, and nothing rlx failed at; its pane offers Resume."""
     if status.handover_failed:
         return icons.NOT_MOVED_ICON, "attention"
     if says_suspended(status):

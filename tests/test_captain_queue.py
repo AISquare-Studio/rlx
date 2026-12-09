@@ -716,25 +716,31 @@ def test_stale_is_a_quiet_agent_whose_session_went_dark_or_a_lost_pane(fx: Fixtu
 
 
 def test_a_suspended_agent_is_said_suspended_never_quiet_nor_waiting_on_you(fx: Fixture) -> None:
-    """CZ1: a row whose pane's tree holds a stopped process (``FleetAgentStatus.suspended``) is
-    said as what it is, at once, whatever its board says: not "waits on you" for a fresh
+    """CZ1: a row whose agent itself is stopped (``FleetAgentStatus.suspended``) is said as
+    what it is, at once, whatever its board says: not "waits on you" for a fresh
     ``attention``, not :data:`captain_queue.QUIET` for a session gone dark, which the watcher
-    would read as idle by design and drop."""
+    would read as idle by design and drop. A row with only a program it runs stopped
+    (``program_stopped``) still reads its keys: its own state is said, needs-you first
+    (tester's MAJOR on #914)."""
     fresh = _session(fx.alpha, "s-held", "coder", last_seen=fx.clock.now)
+    asking = _session(fx.alpha, "s-asking", "coder", last_seen=fx.clock.now)
     dark = _session(
         fx.alpha, "s-dark", "coder", last_seen=fx.clock.now - STALE_AFTER - timedelta(minutes=1)
     )
     held = _agent(fx.alpha, "held", "attention", session=fresh, detail="needs a yes")
     quiet = _agent(fx.alpha, "quiet", "waiting", session=dark)
+    busy = _agent(fx.alpha, "busy", "attention", session=asking, detail="needs a yes")
     fx.sources._agents[fx.alpha.id] = [
         held.model_copy(update={"suspended": True}),
         quiet.model_copy(update={"suspended": True}),
+        busy.model_copy(update={"program_stopped": True}),
     ]
     queue = fx.queue()
     queue.refresh()
     assert sorted((item.kind, item.agent or "", item.text) for item in queue.items()) == [
         ("stale", "held", "held is suspended"),
         ("stale", "quiet", "quiet is suspended"),
+        ("waiting", "busy", "busy waits on you: needs a yes"),
     ]
     assert all(captain_queue.QUIET not in item.text for item in queue.items())
 

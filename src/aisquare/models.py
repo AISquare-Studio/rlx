@@ -2375,16 +2375,18 @@ class FleetAgentStatus(BaseModel):
     open and no live manager takes it. The live listing keeps it while that holds (an hour at
     most), so Restart has a row (RA6). Left out of every dump, as above."""
     suspended: bool = Field(default=False, exclude=True)
-    """A live row whose pane's tree holds a stopped process (``ps`` state ``T``): the agent, or
-    a program it runs, suspended, and nothing in a pane with no shell continues it
-    (``services.suspended``, CZ1). Its state stays what its board and pane say; the sidebar
-    marks it suspended, asq's pane offers Resume, and the watcher says it is suspended rather
-    than quiet. Never a reason to restart it. Left out of every dump, as above."""
-    agent_stopped: bool = Field(default=False, exclude=True)
-    """Of a :attr:`suspended` row, whether the stopped process is the agent itself, its pane's
-    first process, and not only a program it runs: then it reads no key, and Enter in asq's
-    pane is the Resume; with a child stopped the agent still reads Enter (review of #914).
-    Left out of every dump, as above."""
+    """A live row whose agent itself is stopped: its pane's first process (``aisquare launch``
+    execs it) in ``ps`` state ``T``, and nothing in a pane with no shell continues it
+    (``services.suspended``, CZ1). It reads no key: the sidebar marks it suspended, its header
+    says so, asq's pane offers Resume and takes Enter for it, and the watcher says it is
+    suspended rather than quiet. Its state is kept beside, and it is never a reason to restart
+    it. Left out of every dump, as above."""
+    program_stopped: bool = Field(default=False, exclude=True)
+    """A live row whose agent runs, but a program under it is stopped (``ps`` state ``T``: a job
+    stopped on ``SIGTTIN``, a test that stopped its own child). The agent still reads its keys
+    and its state is its own, needs-you first: no row, header or watcher says suspended for
+    it. asq's pane says it in a bar of its own and offers to continue that program; Enter
+    stays the agent's (review of #914). Left out of every dump, as above."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------

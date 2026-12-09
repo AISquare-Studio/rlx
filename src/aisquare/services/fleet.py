@@ -11278,10 +11278,12 @@ def _with_suspended(
     views: Mapping[_Address, _Observed | None],
 ) -> list[FleetAgentStatus]:
     """``statuses``, each live row whose pane's tree holds a stopped process flagged
-    ``suspended``, and ``agent_stopped`` when that is the agent itself (``services.suspended``,
-    CZ1): its state stays its own, and nothing restarts it for that. The pane's pid is the
-    window listing's (``_PaneView.pid``); with none known for any row no ``ps`` runs at all,
-    and the read is kept for ``suspended.READ_EVERY``."""
+    (``services.suspended``, CZ1): ``suspended`` when that is the agent itself, the pane's
+    root, and ``program_stopped`` when it is only a program the agent runs, which keeps its
+    row's word to its state (review of #914). Its state stays its own either way, and nothing
+    restarts it for that. The pane's pid is the window listing's (``_PaneView.pid``); with
+    none known for any row no ``ps`` runs at all, and the read is kept for
+    ``suspended.READ_EVERY``."""
     roots: dict[str, int] = {}
     for placement in placements:
         if placement.row.ended_at is not None:
@@ -11294,7 +11296,12 @@ def _with_suspended(
     if not stopped:
         return statuses
     return [
-        status.model_copy(update={"suspended": True, "agent_stopped": stopped[status.agent.id]})
+        status.model_copy(
+            update={
+                "suspended": stopped[status.agent.id],
+                "program_stopped": not stopped[status.agent.id],
+            }
+        )
         if status.agent.id in stopped and status.state in PROCESS_STATES
         else status
         for status in statuses

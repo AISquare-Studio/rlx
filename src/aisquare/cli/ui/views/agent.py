@@ -725,13 +725,14 @@ def suspended_screen(status: FleetAgentStatus | None) -> Callable[[Sequence[str]
 def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
     """What an agent's pane takes from the row it shows, at each status: its agent's key
     spellings and undo key, how its screen says it is suspended, and whether the listing
-    found it so (CZ1). The Agent view's pane and the manager's alike."""
+    found it, or a program it runs, stopped (CZ1). The Agent view's pane and the manager's
+    alike."""
     pane.key_spellings = key_spellings(status)
     pane.undo_key = undo_key(status)
     pane.suspended_screen = suspended_screen(status)
-    pane.show_listed_suspended(
-        status is not None and status.suspended,
-        agent_stopped=status is not None and status.agent_stopped,
+    pane.show_listed_stopped(
+        agent=status is not None and status.suspended,
+        program=status is not None and status.program_stopped,
     )
 
 
@@ -1036,8 +1037,10 @@ class AgentView(Vertical):
             id="agent-pane",
         )
         tell_pane(pane, self.status)
-        yield SuspendedBar(pane, id="agent-suspended")
+        bar = SuspendedBar(pane, id="agent-suspended")
+        yield bar
         yield pane
+        yield bar.row  # its Resume, under the pane: after the agent's own suspended line
 
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,
