@@ -38,6 +38,7 @@ from aisquare.cli.ui.views import settings_captain, settings_tray, start_at_logi
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
+    CROSS_AGENT_TIP,
     DISPLAY_TAB,
     FALLBACK_AGENT_TIP,
     HELP_PANEL,
@@ -513,3 +514,52 @@ def test_the_mouse_jumping_off_a_greyed_control_leaves_the_keyboard_s_row_said(
     assert seen["resting"] == (PAUSE_ABOUT, True), seen
     assert seen["off"] == NICKNAME_ABOUT, seen
     assert seen["waiting"] is False, seen
+
+
+def test_every_setting_s_words_fit_the_panel_at_80x24(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 80x24, beside the sidebar, each page's panel is at its narrowest: what every setting
+    and section says fits its two lines there, so the keyboard reads all of it (a tooltip is
+    the mouse's alone). One is cut, whole in its tooltip: *hand off across agents*, whose words
+    on what leaves for another agent's vendor are pinned whole
+    (tests/test_ui_app_settings.py). The disk row's words on native Windows fit too."""
+    tmux_sessions_as(monkeypatch)
+    seed(tmp_path, ("prj_a", "alpha", None))
+
+    def said(page: Widget) -> set[str]:
+        rows = {row.explained for row in page.query(SettingRow) if row.explained}
+        return rows | {section.about for section in page.query(Section) if section.about}
+
+    async def go(pilot: Pilot[None]) -> dict[str, tuple[int, set[str]]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle_app(app)
+        page = app.query_one(AppSettingsView)
+        for fold in page.query(Collapsible):
+            fold.collapsed = False
+        await settle_app(app)
+        seen = {"App settings": (page.query_one(HelpPanel).content_size.width, said(page))}
+        app.post_message(SettingsSelected())
+        await settle_app(app)
+        hub = app.query_one(SettingsHubView)
+        seen["hub"] = (hub.query_one(HelpPanel).content_size.width, said(hub))
+        await pilot.click(card_for(app, "prj_a").query_one(ProjectTitle))
+        await settle_app(app)
+        view = app.current_view()
+        assert isinstance(view, ProjectView)
+        view.active = "tab-settings"
+        await settle_app(app)
+        panel = view.query_one("#settings-help", HelpPanel)
+        assert isinstance(panel.parent, Widget)
+        seen["project"] = (panel.content_size.width, said(panel.parent))
+        return seen
+
+    seen = drive_app(go, size=(80, 24))
+    width, words = seen["App settings"]
+    assert len(words) >= 20 and min(w for w, _ in seen.values()) >= 30, seen
+    cut = {
+        page: sorted(w for w in said if fit(w, width)[1]) for page, (width, said) in seen.items()
+    }
+    assert cut == {"App settings": [CROSS_AGENT_TIP], "hub": [], "project": []}, cut
+    assert fit(AppSettingsView.LIMIT_ABOUT_REPORTS, width)[1] is False

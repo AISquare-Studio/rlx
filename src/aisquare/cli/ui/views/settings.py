@@ -55,19 +55,11 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 
 NICKNAME_ABOUT = (
-    "The nickname is the name every list shows; blank shows the folder name. "
-    "The fleet id follows it. The settings for every project — roles, the fleet, "
-    "accounts — are in App settings ▸ Agent settings."
+    "Shown in every list (blank: the folder's); the fleet id follows. Roles: App settings."
 )
 """The nickname's words, the tab's last line before SU2: the panel's now."""
-PAUSE_ABOUT = (
-    "Pause exits its running agents and keeps each one's claim, worktree and "
-    "session; Resume starts exactly those again. Each asks first."
-)
-FRESH_ABOUT = (
-    "Clear its board and fleet for the next piece of work: a new blank "
-    "manager starts. It shows what goes and asks first."
-)
+PAUSE_ABOUT = "Pause stops its agents, keeping claims and worktrees; Resume restarts exactly those."
+FRESH_ABOUT = "Clear board and fleet for a new blank manager. It shows what goes and asks first."
 NICKNAME_WORKER = "settings-nickname"
 """The worker the nickname and the codename it gives are written in: it writes the store and
 renames the tmux session."""

@@ -47,9 +47,8 @@ _log = logging.getLogger(__name__)
 
 TITLE = ("Tray", f"the {PRODUCT_NAME} service's icon")
 ABOUT = (
-    f"The {PRODUCT_NAME} service shows it while it runs, within half a minute of switching it "
-    f"on: its menu opens {PRODUCT_NAME}, restarts it or quits it. macOS: the menu bar; Linux: "
-    "the tray, where the desktop has one. A new icon or colour shows at once."
+    f"Shown by {PRODUCT_NAME}'s service within half a minute; on Linux, where the desktop has "
+    "a tray."
 )
 ICON_OPTIONS = (
     ("Backslash", "backslash"),

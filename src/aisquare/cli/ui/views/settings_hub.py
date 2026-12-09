@@ -117,10 +117,7 @@ FLEET_ACTIONS: tuple[tuple[fleet_service.BulkAction, str], ...] = (
     ("resume", "Resume all…"),
 )
 """The Fleet section's buttons, ``#fleet-<action>-all``: each action and its label."""
-FLEET_ABOUT = (
-    "each lists every project's agents, all ticked: untick the ones to leave. Pause keeps "
-    "each one's claim, worktree and session; Resume brings back exactly the paused ones"
-)
+FLEET_ABOUT = "each lists every agent, all ticked. Pause keeps their work; Resume brings it back"
 
 
 class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):

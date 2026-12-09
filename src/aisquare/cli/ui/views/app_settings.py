@@ -312,28 +312,18 @@ CROSS_AGENT_TIP = (
 no square bracket is written in one (tests/test_ui_app_settings.py pins what it renders)."""
 
 PICK_LINE_TIP = (
-    "How full an account may be for a new agent to start on it: a launch that picks the "
-    "account with the most room left takes one used less than this much of its fuller "
-    "window (five hours or the week), and a hand-over picks the same way. Before a usage "
-    "limit acts at this line too, and the Accounts page shows an account over it in red."
+    "New agents and hand-overs skip an account used over this much of its fuller window."
 )
 """Said on ``switch_at``'s row (SL-6): the line every pick counts an account full at, which its
 old label, *switch at*, did not say. No square bracket: a tooltip is markup."""
 BEFORE_LIMIT_TIP = (
-    "What rlx does when a working agent's account goes over the line new agents pick under, "
-    "before the agent reaches a usage limit. Switching hands the agent to an account under "
-    "the line at its next turn end, as a usage limit's switch does; saying so only notes it "
-    "on the board, once each time the line is crossed. A window that resets within the wait "
-    "below is waited for instead. The manager stays on its account."
+    "A working agent's account past the line: switch at its turn end, or only note it."
 )
 """Said on ``before_limit``'s row (SL-6): ``core.config.AccountsSettings`` says what each choice
 does, and ``services.hooks.check_before_limit`` does it."""
 
 FALLBACK_AGENT_TIP = (
-    "The agent a launch runs only when no account is usable (no one signed in, an API key, "
-    "or the accounts unreadable). Otherwise it runs the agent of the first account with "
-    "room in the Accounts page's order; a role's own agent, the Spawn dialog's Agent and a "
-    "project's default still win."
+    "Runs only when no account is usable; a role's, project's or Spawn's agent wins."
 )
 """The form's fields beside the per-role rows, by id: what :meth:`AppSettingsView._changed`
 compares with what they showed when the form was read."""
@@ -437,10 +427,7 @@ switch. The one under it is silence's critical-only choice (SM1), off by default
 was."""
 
 CRITICAL_WHILE_SILENCED_TIP = (
-    "While silenced, rlx still shows the dot when it failed and you must act (a failed turn, "
-    "an agent lost, crashed or not restarted, a failed hand-over, a manager down, tmux not "
-    "answering), and rings once for all but a failed hand-over. Agents waiting on you stay "
-    "silent."
+    "Silenced: failures you must act on still show, most ring once; waiting agents don't."
 )
 """What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
 said as its tooltip. No square bracket: a tooltip is markup to Textual."""
@@ -462,10 +449,7 @@ def display_label(wid: str) -> str:
 ICONS_CHOICE = "ui-icons"
 """*Display*'s *Icons* (``[ui] icons``, IC1): the look of the app's own marks, applied at once."""
 ICONS_LABEL = "Icons"
-ICONS_TIP = (
-    "The look of rlx's own marks: each role's, a group's and a project's, and Settings'. "
-    "It applies at once, as a theme does."
-)
+ICONS_TIP = "The look of rlx's own marks (roles, groups, projects, Settings); applies at once."
 ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
 """The roles whose marks each *Icons* choice shows, so its look is seen before it is chosen."""
 
@@ -975,8 +959,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         return ("Presets", "binary, environment and args per role, each written at once")
 
     ALWAYS_SHOW_PATH_ABOUT: ClassVar[str] = (
-        "Show each project's path under its name in the sidebar. "
-        "Off: shown only when two projects share a name."
+        "Each project's path under its name in the sidebar. Off: only when two share a name."
     )
     CONFIRMATIONS_SECTION: ClassVar[tuple[str, str]] = (
         "Confirmations",
@@ -990,8 +973,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
     LIMIT_ABOUT: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it."
+        "Automatic: a tenth of the free space, at most 25 GB. The Doctor says how much rlx takes."
     )
     """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
     against the limit is said. What a pass frees by the limit, and whom it asks about the rest
@@ -1000,8 +982,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
     LIMIT_ABOUT_REPORTS: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Automatic: 1/10 of free space, max 25 GB; rlx frees none of it by itself on native "
         "Windows."
     )
     """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there

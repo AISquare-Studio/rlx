@@ -1485,8 +1485,7 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
     others = cast(dict[str, bool], seen["others"])
     assert set(others.values()) == {True}, others
     assert seen["about"] == (
-        "Show each project's path under its name in the sidebar. "
-        "Off: shown only when two projects share a name."
+        "Each project's path under its name in the sidebar. Off: only when two share a name."
     )
     assert seen["from a shell"] == (
         "A preference changed outside rlx shows when you next open this page, or when rlx "

@@ -49,18 +49,14 @@ from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
 from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save_config
 
-ABOUT = (
-    "the home-level agent that unblocks your agents: Start captain at the top of the sidebar, "
-    "and its row there while it runs"
-)
+ABOUT = "the home-level agent that unblocks your agents: Start captain, atop the sidebar"
 """What the box is: the panel's words (SU2), never drawn under it."""
 FORCED_LINE = "captain-toggle-about"
 """The line under the box while its variable decides (:func:`forced_text`): what is so, drawn."""
 TITLE = ("Experimental", "features still being tried: each is off until you turn it on")
 """The section heading: its name, and what it is, dim (``settings_kit.Section``)."""
 REMOTE_ABOUT = (
-    "the fleet on your phone: a link, its QR code and a password. Off frees its memory at "
-    "rlx's next start"
+    "the fleet on your phone, by link, QR code and password; off frees its memory at restart"
 )
 """What Remote's box is: the panel's words (SU2), never drawn under it."""
 REMOTE_FORCED_LINE = "remote-toggle-about"
