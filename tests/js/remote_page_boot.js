@@ -273,7 +273,7 @@ function deferred() {
 function bootPage(hash, answer, globals, base) {
   const address = base || BASE;
   const doc = {
-    title: "",
+    title: "rlx remote", // index.html's <title>
     visibilityState: "visible",
     listeners: {},
     createElement: (tag) => new FakeElement(doc, tag),
@@ -1424,17 +1424,33 @@ async function limitTimes() {
   }
 }
 
+/* The Fleet tab with GET api/fleet's body as the machine builds it: ASQ_PAUSED_FLEET, made by
+ * the server's own agents_json in tests/test_remote_page.py, a paused coder (its detail the
+ * fleet's PAUSED_DETAIL) and an exited one. Each row's second line; null when none was sent. */
+async function pausedRows() {
+  const sent = process.env.ASQ_PAUSED_FLEET;
+  if (!sent) return null;
+  const fleet = JSON.parse(sent);
+  const page = bootPage("#/p/" + PROJECT + "/fleet", signedIn({ "GET api/fleet": () => ({ status: 200, json: fleet }) }));
+  await settle();
+  return page.main().querySelectorAll("span.muted").map((line) => line.textContent);
+}
+
 /* The Board tab on a phone in UTC-7, from a machine in UTC+5:30 whose board's limited lines
  * say the reset by its own clock: coder-1 parked on a limit that lifts at 13:10 UTC (18:40
  * on the machine, 06:10 on the phone), an older limited line of coder-1's, one of coder-2's
- * (back at work), and a note that quotes such a line. Each line's text, newest first, as
- * GET api/board drew them, then as the board frame that follows does: a frame's sessions
- * are only their id, label and role (remote_server.remote_board_frame). */
+ * (back at work), and a note that quotes such a line. The limited lines are ASQ_BOARD_LIMITED,
+ * as the server sends them (tests/test_remote_page.py: team._limited_text's, in the phone's
+ * words, remote_server.remote_board_text). Each line's text, newest first, as GET api/board
+ * drew them, then as the board frame that follows does: a frame's sessions are only their id,
+ * label and role (remote_server.remote_board_frame). Null when no lines were sent. */
 async function boardLimitTimes() {
+  const sent = process.env.ASQ_BOARD_LIMITED;
+  if (!sent) return null;
+  const [olderLine, coder2Line, newestLine] = JSON.parse(sent);
   const zone = process.env.TZ;
   process.env.TZ = "America/Los_Angeles";
   try {
-    const switchIt = (label) => " — `aisquare fleet switch " + label + "` moves it to the account with the most headroom (or wait for the reset)";
     const limited = (seq, session, text) => ({ kind: "team.limited", ts: "2026-10-07T10:00:00+00:00", payload: { seq, text, session_id: session } });
     const board = {
       project: { id: PROJECT },
@@ -1443,9 +1459,9 @@ async function boardLimitTimes() {
         { id: "ses_2", label: "coder-2", role: "coder", state: "working", limit_resets_at: "2026-10-07T10:12:00+00:00" },
       ],
       events: [
-        limited(1, "ses_1", "coder-1 hit its session limit · resets in 2d 4h (Fri 02:00)" + switchIt("coder-1")),
-        limited(2, "ses_2", "coder-2 hit its session limit · resets in 12m" + switchIt("coder-2")),
-        limited(3, "ses_1", "coder-1 hit its session limit · resets in 3h 10m (18:40)" + switchIt("coder-1")),
+        limited(1, "ses_1", olderLine),
+        limited(2, "ses_2", coder2Line),
+        limited(3, "ses_1", newestLine),
         note(4, "coder-1 said: hit its session limit · resets in 3h 10m (18:40)"),
       ],
     };
@@ -3192,6 +3208,54 @@ async function afterLeaving() {
   return { note: board.toast(), scrolled: transcript.run("UI.main.scrollTop"), back: { landed, left: landed.length < 6 } };
 }
 
+/* Why writes are off, in the machine's own words (0.10.1's final review): the page said
+ * `rlx remote allow-write on` whatever the machine's program is called. A machine whose GET
+ * api/remote says why (here an install whose command is aisquare): the card's note, the
+ * READ-ONLY pill's sheet and the devices' revoke note each say it. An older machine that does
+ * not: the page's own words, no command, until a 403 read_only says the machine's, which
+ * every place says from then on. */
+const THEIR_READ_ONLY = "writes are off — on the machine run `aisquare remote allow-write on`, or switch Allow write actions in the R panel";
+
+async function serverReadOnly() {
+  const notes = (page) => textsOf(page.main().querySelectorAll("p.ro-note"));
+  const devices = { "GET api/devices": () => ({ status: 200, json: TWO_DEVICES }) };
+  const told = bootPage("#/", signedIn(Object.assign({
+    "GET api/remote": () => ({ status: 200, json: { allow_write: false, auto_off_at: null, version: "test", read_only_reason: THEIR_READ_ONLY } }),
+    "GET api/needs": () => ({ status: 200, json: { items: [ITEM] } }),
+  }, devices)));
+  await settle();
+  told.acceptSockets();
+  await settle();
+  const card = notes(told);
+  click(told.run("UI.ro"));
+  await settle();
+  const sheet = told.run("UI.sheet").textContent;
+  told.run("closeSheet()");
+  told.location.hash = "#/devices";
+  await settle();
+  const older = await agentView(Object.assign({
+    "POST api/send-keys": () => ({ status: 403, json: { error: "read_only", message: THEIR_READ_ONLY } }),
+  }, devices));
+  const before = older.run("readOnlyText()");
+  click(buttonNamed(older.main(), "1"));
+  await settle();
+  const refused = { sheet: older.run("UI.sheet").textContent, said: older.run("readOnlyText()") };
+  older.run("closeSheet()");
+  older.location.hash = "#/devices";
+  await settle();
+  return {
+    told: { card, sheet, devices: notes(told) },
+    older: { before, refused, devices: notes(older) },
+  };
+}
+
+/* The strip's top-left, the logo as the app's own top-left has it (0.10.2, the owner's Q3). */
+async function topLeft() {
+  const page = bootPage("#/", signedIn());
+  await settle();
+  return page.run("UI.top.childNodes.map((node) => node.className + ': ' + node.textContent)[1]");
+}
+
 /* What the page says for each refusal and failure (SPEC §6.4), as failText words it; a 413
  * names the most the box takes. */
 async function refusalSentences() {
@@ -3221,17 +3285,11 @@ async function refusalSentences() {
 }
 
 /* The machine's 503 sentence for a revoke it holds on the running Remote but could not save
- * (remote.json would not write), as remote_server.REVOKE_UNSAVED words it for `id`. */
+ * (remote.json would not write), for `id`: ASQ_UNSAVED_REVOKE, remote_server.revoke_unsaved()
+ * as tests/test_remote_page.py sends it, its {device} the id; a stand-in when none is sent. */
 function unsavedRevoke(id) {
-  return {
-    status: 503,
-    json: {
-      error: "remote_state_unwritable",
-      message: "revoked on the running Remote, but the machine's ~/.aisquare/remote.json would not write (a full disk, or a home " +
-        "it may not write): once it can, run  aisquare remote revoke " + id + "  on the machine, as until it is saved a change " +
-        "to that file from a shell, or a Remote turned on again, would take the device back",
-    },
-  };
+  const said = process.env.ASQ_UNSAVED_REVOKE || "revoked on the running Remote, but not saved: {device}";
+  return { status: 503, json: { error: "remote_state_unwritable", message: said.replace("{device}", id) } };
 }
 
 /* 503s whose reason the machine gives: Revoke of another device that held but was not saved,
@@ -3958,6 +4016,7 @@ async function main() {
     fleetUnread: await fleetUnread(),
     transcriptTimes: await transcriptTimes(),
     limitTimes: await limitTimes(),
+    pausedRows: await pausedRows(),
     boardLimitTimes: await boardLimitTimes(),
     readsAfterFrames: await readsAfterFrames(),
     backLeaves: await backLeaves(),
@@ -3995,6 +4054,8 @@ async function main() {
     crewReplies: await crewReplies(),
     afterLeaving: await afterLeaving(),
     refusalSentences: await refusalSentences(),
+    serverReadOnly: await serverReadOnly(),
+    topLeft: await topLeft(),
     reasonsGiven: await reasonsGiven(),
     socketCloses: await socketCloses(),
     offAndBack: await offAndBack(),

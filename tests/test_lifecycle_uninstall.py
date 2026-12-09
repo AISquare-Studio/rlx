@@ -447,7 +447,10 @@ def test_at_a_terminal_it_asks_and_no_means_nothing_is_removed(
     declined = runner.invoke(app, ["uninstall"])
 
     assert declined.exit_code == 0, declined.output
-    assert asked == [("Remove rlx's hooks from 1 directory and remove the package?", False)]
+    hooked, looked = isolated_agent_home / ".claude", lifecycle.hooks_looked_for()
+    assert asked == [
+        (f"Remove rlx's hooks from {hooked}; then remove the package ({looked})?", False)
+    ]
     assert "nothing removed" in declined.stdout
     assert _snapshot(tmp_path) == before and world.events == []
 
@@ -1097,7 +1100,8 @@ def test_the_plans_ask_a_server_its_start_writing_nothing_and_waiting_seconds(
     monkeypatch.setattr(tmux_core, "_tmux", tmux)
     _initialised(runner, tmp_path)
     _live_agent(tmp_path / "repo", socket_path=tmp_path / "asq", server_started_at=then)
-    conf = paths.aisquare_home() / tmux_core.CONF_NAME
+    conf = paths.tmux_conf_path()
+    conf.parent.mkdir(parents=True, exist_ok=True)
     conf.write_text("# an older aisquare's conf\n", encoding="utf-8")
 
     if plan == "uninstall":
@@ -1430,7 +1434,7 @@ def test_a_home_aisquare_home_moved_is_never_purged_whatever_its_names(
     custom = lifecycle.purge_refusal(work, custom=True)
     default = lifecycle.purge_refusal(work, custom=False)
 
-    assert custom is not None and "AISQUARE_HOME moved the home" in custom
+    assert custom is not None and "(or AISQUARE_HOME) moved the home" in custom
     assert default is None, "the default ~/.aisquare is aisquare's by name"
 
 
@@ -2187,7 +2191,7 @@ def test_a_refused_purge_says_why_under_json(
 
     error = _one_object(result.stdout)
     assert error["error"] == "purge_refused"
-    assert "AISQUARE_HOME moved the home" in error["detail"]
+    assert "(or AISQUARE_HOME) moved the home" in error["detail"]
 
 
 def test_off_a_terminal_a_refused_plan_exits_1_without_sending_them_to_yes(
@@ -2393,8 +2397,7 @@ def test_the_plan_neither_migrates_the_store_nor_recreates_the_home(
     import sqlite3
 
     _initialised(runner, tmp_path)
-    home = paths.aisquare_home()
-    for directory in (home / "cache", home / "log"):
+    for directory in (paths.cache_dir(), paths.log_dir()):
         for child in sorted(directory.rglob("*"), reverse=True):
             child.unlink() if child.is_file() else child.rmdir()
         directory.rmdir()
@@ -2410,7 +2413,7 @@ def test_the_plan_neither_migrates_the_store_nor_recreates_the_home(
         after = connection.execute("PRAGMA user_version").fetchone()[0]
     connection.close()
     assert after == version - 1, "the plan migrated the store"
-    assert not (home / "cache").exists() and not (home / "log").exists()
+    assert not paths.cache_dir().exists() and not paths.log_dir().exists()
 
 
 def test_upgrade_and_uninstall_agree_on_which_uv_tools_they_touch(
@@ -2578,8 +2581,9 @@ def test_the_question_never_offers_what_an_unreadable_site_rules_out(
     assert "nothing for rlx to remove here" not in only_unreadable.stdout
     assert with_a_readable_site.exit_code == 0, with_a_readable_site.output
     assert asked == [
-        "Remove rlx's hooks from 1 directory "
-        "(the package stays: the hooks in 1 other directory cannot be taken out)?"
+        f"Remove rlx's hooks from {isolated_agent_home / '.claude-c2'} "
+        "(the package stays: the hooks in 1 other directory cannot be taken out) "
+        f"({lifecycle.hooks_looked_for()})?"
     ]
 
 
@@ -2803,8 +2807,8 @@ def test_a_blocker_outside_the_home_keeps_the_slots_hooks_with_the_home(
     assert "they are deleted with" not in human, human
     assert f"then stop: the package and {home} stay, as {two}" in human, human
     assert asked == [
-        f"Remove rlx's hooks from 1 directory (the package and {home} stay: "
-        "the hooks in 2 other directories cannot be taken out)?"
+        f"Remove rlx's hooks from {clean} (the package and {home} stay: "
+        f"the hooks in 2 other directories cannot be taken out) ({lifecycle.hooks_looked_for()})?"
     ]
     assert {(hook["config_dir"], hook["removed"]) for hook in ran["hooks"]} == {
         (str(clean), True),
@@ -3221,8 +3225,8 @@ def test_a_sibling_linked_where_this_user_cannot_enter_costs_no_other_sibling(
     assert (plan["home"]["action"], plan["package"]["runs"]) == ("keep", False), plan
     assert "DELETE" not in human and f"then stop: {stays}" in human, human
     assert asked == [
-        f"Remove rlx's hooks from 1 directory ({stays}: "
-        "the hooks in 1 other directory cannot be taken out)?"
+        f"Remove rlx's hooks from {clean} ({stays}: "
+        f"the hooks in 1 other directory cannot be taken out) ({lifecycle.hooks_looked_for()})?"
     ]
     assert ran.exit_code == 1, ran.output
     assert {(hook["config_dir"], hook["removed"]) for hook in report["hooks"]} == {
@@ -3687,7 +3691,7 @@ def _codex_hooked(home: Path, program: Path | str, *, config: str | None = None)
 
 
 def _codex_account(slot: str) -> Path:
-    return paths.aisquare_home() / "codex-accounts" / slot
+    return paths.agent_accounts_dir("codex-accounts") / slot
 
 
 def _record_codex(*homes: Path) -> None:

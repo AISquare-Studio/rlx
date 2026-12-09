@@ -1,8 +1,10 @@
 """rlxd and rlxd-hook from the release that matches this rlx (handoff 0.11.0, 1.2).
 
-rlxd's version is rlx's, and it lives in uv's tool bin directory beside ``rlx``. The
-installers put it there and ``rlx upgrade`` replaces it; someone who installed with plain
-``uv tool install`` runs ``rlx daemon install``, which is :func:`install`:
+rlxd's version is rlx's (by its first three parts, as Cargo holds three: rlx 0.10.2.1's
+release ships rlxd 0.10.2; task #78 sets the rule for four-part versions), and it lives in
+uv's tool bin directory beside ``rlx``. The installers put it there and ``rlx upgrade``
+replaces it; someone who installed with plain ``uv tool install`` runs ``rlx daemon
+install``, which is :func:`install`:
 
 1. It names this machine's target (:func:`host_target`) and its archive,
    ``rlxd-<target>.tar.gz`` or ``rlxd-x86_64-pc-windows-msvc.zip``.
@@ -450,7 +452,7 @@ def _place(files: Mapping[str, bytes], bin_dir: Path, *, windows: bool) -> tuple
             del staged[name]
             placed.append(name)
     except OSError as exc:
-        unrestored = _put_back(bin_dir, placed, aside)
+        unrestored = _undo_place(bin_dir, placed, aside)
         raise InstallError(
             "install_failed",
             f"could not install into {bin_dir}: {exc}; "
@@ -494,7 +496,7 @@ def _same_entry(a: Path, b: Path) -> bool:
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
-def _put_back(bin_dir: Path, placed: list[str], aside: Mapping[str, Path]) -> list[str]:
+def _undo_place(bin_dir: Path, placed: list[str], aside: Mapping[str, Path]) -> list[str]:
     """Undo a failed :func:`_place`: each binary set aside goes back to its name, and each
     new one that had no old one is removed. Returns the names it could not restore."""
     unrestored: list[str] = []

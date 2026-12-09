@@ -243,10 +243,10 @@ def test_a_phone_refused_by_a_later_release_s_file_is_told_so_not_of_a_full_disk
         ), name
         said = response.json()["message"]
         assert "upgraded by a later rlx" in said and "full disk" not in said, name
-    assert (
-        f"run  rlx remote revoke {other_id}  on the machine"
-        in (refused["revoke"].json()["message"])
-    )
+    revoked = refused["revoke"].json()["message"]
+    assert revoked == remote_server.revoke_later().format(device=other_id)
+    assert f"in that rlx's Settings > Remote control, on the machine, select {other_id}" in revoked
+    assert "remote revoke" not in revoked, "a phone names no command (reviewer #4442 on #71)"
 
 
 def test_regenerated_password_from_another_process_applies(

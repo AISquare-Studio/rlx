@@ -481,12 +481,23 @@ def rlxd_lags(current: str) -> str | None:
     return rlxd_behind(Census(rlxd_version=version if isinstance(version, str) else None), current)
 
 
+def as_rlxd_version(version: str) -> str:
+    """A version as rlxd's can say it: its first three parts, as Cargo holds three, and its
+    local label if any. So rlx 0.10.2.1, a four-part hotfix, is the release of rlxd 0.10.2,
+    and 0.10.2.1+upgrade of 0.10.2+upgrade. Task #78 sets the rule for four-part versions
+    before 0.11.0 ships (the owner's call)."""
+    public, plus, local = version.partition("+")
+    return ".".join(public.split(".")[:3]) + plus + local
+
+
 def rlxd_behind(found: Census, current: str) -> str | None:
     """What to do when this host's rlxd runs another version than rlx's ``current`` (after
     a swap that failed, say: rlx moved on and rlxd did not), or ``None`` when it doesn't,
-    or doesn't say."""
+    or doesn't say. Compared by :func:`as_rlxd_version` (task #78)."""
     version = found.rlxd_version
-    if version is None or install_route.same_version(version, current):
+    if version is None or install_route.same_version(
+        as_rlxd_version(version), as_rlxd_version(current)
+    ):
         return None
     install = prog.shell_advice(f": install it with {prog.words('daemon', 'install')}")
     return f"rlxd runs {version}, not rlx's {current}{install}"
@@ -1457,10 +1468,13 @@ class Around:
 
     def _expected(self, daemon: daemons_core.Daemon) -> str | None:
         """The version ``daemon`` must report once started again: rlxd's, the new one when
-        swapped, else the one it had; ``None`` for a daemon whose version isn't asked."""
+        swapped, else the one it had; ``None`` for a daemon whose version isn't asked. The
+        new one as rlxd says it (:func:`as_rlxd_version`, task #78)."""
         if daemon.kind != "rlxd":
             return None
-        return self.to_version if self.rlxd_swapped else self.rlxd_before
+        if self.rlxd_swapped:
+            return None if self.to_version is None else as_rlxd_version(self.to_version)
+        return self.rlxd_before
 
     def start_again(self) -> None:
         """``start_daemons``: each daemon asked to stop, rlxd first, from its recorded argv;

@@ -11,7 +11,7 @@ prefilled label follows the same rule: sent only when the user changed it, so
 the service picks the free label under the store it is writing with.
 
 **Two tiers: three fields, then Advanced** (tsk_01m5mm2sz23b). Always on show,
-in this order: Role, *Hand off from* (its *How* row only once a teammate is
+in this order: Role, *Continue from* (its *How* row only once a teammate is
 picked) and Account, then the status line and the buttons. Above them, when the
 caller lists the projects (``projects=``: the sidebar's *Spawn agent* does), the
 **Project** field says where the agent goes; the persona-first flow and the
@@ -87,7 +87,7 @@ select opens the Personas page's import dialog and selects what it imports.
 
 **Changing Project** re-reads everything that hangs on the project, as the dialog does
 when it opens: the header, git (the worktree switch), whether a manager already runs (the
-Role prompt and its label lock), *Hand off from* and Task (reset to ``(none)``), the persona
+Role prompt and its label lock), *Continue from* and Task (reset to ``(none)``), the persona
 catalogue and the role's default persona (unless one was picked) and the prefilled label
 (unless it was edited). Account, Binary, Permission mode, Extra agent args and First prompt
 keep what was entered, but the label of Account's no-account option (what a spawn with no
@@ -196,6 +196,7 @@ from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
 from aisquare.models import (
     AccountsOverview,
+    ClaudeAccount,
     ClaudeAccountStatus,
     FleetAgentStatus,
     ProjectInfo,
@@ -271,7 +272,7 @@ DEFAULT_PENDING = "(default)"
 NO_PERSONA = ""
 """The Persona field's ``(none)`` — and what ``spawn`` reads as "no persona"."""
 NO_SOURCE = ""
-"""The Hand off from field's ``(none)``: the plain spawn, field for field (tsk_01m3ns5a736s)."""
+"""The Continue from field's ``(none)``: the plain spawn, field for field (tsk_01m3ns5a736s)."""
 
 NO_ROLE = fleet_service.PLAIN_ROLE
 """The Role field's ``(none)``: a plain session of the Agent field's agent, no standing cycle
@@ -316,7 +317,7 @@ LABEL_RULE = (
 
 
 class PickTargetRequested(Message):
-    """Choose who runs the new agent — a bind or an account — in the target picker (§4.6)."""
+    """Choose who runs the new agent — a preset or an account — in the target picker (§4.6)."""
 
     def __init__(self, project_id: str) -> None:
         self.project_id = project_id
@@ -395,10 +396,14 @@ def read_launch_default(
 
 
 def default_account_label(
-    default: accounts_service.LaunchDefault, role: str, agent: str | None = None
+    default: accounts_service.LaunchDefault,
+    role: str,
+    agent: str | None = None,
+    statuses: Iterable[ClaudeAccountStatus] = (),
 ) -> str:
-    """``(default: rank 1 · work)`` — what the Account field's no-account option runs on,
-    by the rung that picked it (rank, headroom, the role's binding, the project's default).
+    """``(default: rank 1 · me@example.com)`` — what the Account field's no-account option runs
+    on, by the rung that picked it (rank, headroom, the role's binding, the project's default),
+    the account named as the Accounts page names it (:func:`account_name`, off ``statuses``).
 
     ``(this shell's)`` only when the ladder picks nothing — no account signed in — and the
     launch leaves this shell's environment as it is; a role whose binding sets the agent's
@@ -417,16 +422,36 @@ def default_account_label(
     if source == "preferred":
         why = f"rank {account.position}" if account.position is not None else "preferred"
     elif source == "role binding":
-        why = f"bound to {role}"
+        why = f"{role}'s preset"  # a role binding is a preset in the app's words (Q15)
     else:
         why = source or "picked"
-    return f"(default: {why} · {accounts_core.label(account)})"
+    return f"(default: {why} · {account_name(account, statuses)})"
+
+
+def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]) -> str:
+    """``me@example.com``, or ``work`` for an aliased one: ``account`` as the Accounts page
+    names it (``accounts_service.display_name``, the 0.10.2 UX audit's Q1), its identity read
+    off ``statuses`` (the dialog's one accounts read: no file read here). Its built-in name,
+    ``account 2``, only while it is signed in as no one or not read yet (finding 7 of #4295:
+    the no-account option said ``account 2`` of an account every other page names by email)."""
+    identity = next(
+        (
+            status.identity
+            for status in statuses
+            if (status.account.agent, status.account.slot) == (account.agent, account.slot)
+        ),
+        None,
+    )
+    return accounts_service.display_name(account, identity)
 
 
 def account_choice(status: ClaudeAccountStatus) -> str:
-    """``2 · account 2 · me@example.com`` — who a slot is, as the Accounts page names it."""
+    """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
+    who it is as the Accounts page and the target picker name it (Q1), never its built-in
+    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one."""
     who = status.identity.email if status.identity is not None else "not signed in"
-    return f"{status.account.slot} · {status.label} · {who}"
+    named = [status.account.alias, who] if status.account.alias else [who]
+    return " · ".join([str(status.account.slot), *named])
 
 
 def persona_choice(persona: Persona) -> str:
@@ -464,7 +489,7 @@ def start_captain(kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
 
 
 def source_choice(status: FleetAgentStatus) -> str:
-    """One teammate in *Hand off from*: its label, state, role, task and account."""
+    """One teammate in *Continue from*: its label, state, role, task and account."""
     agent = status.agent
     slot = f"slot {agent.account_slot}" if agent.account_slot is not None else "this shell's"
     return f"{agent.label} · {status.state} · {agent.role} · {agent.task_id or 'no task'} · {slot}"
@@ -487,7 +512,7 @@ def hand_off(
 class PlainFields:
     """Role, Account and Persona as the plain form held them before a teammate filled them.
 
-    What *Hand off from* gives back when it returns to ``(none)`` (review of #240, the
+    What *Continue from* gives back when it returns to ``(none)`` (review of #240, the
     stale slot).
     """
 
@@ -570,6 +595,10 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """What the no-account option was last read with (:meth:`_default_inputs`)."""
         self._default_label = DEFAULT_PENDING
         """The no-account option's label: what the spawn runs on (:func:`default_account_label`)."""
+        self._default_read: tuple[accounts_service.LaunchDefault, str, str | None] | None = None
+        """The default read the label was made from, with its role and agent: named again when
+        the accounts read lands after it, so its account reads by its email
+        (:func:`account_name`)."""
         self._default_noted = False
         """Whether the Account note holds what the last default read said (a refusal), not the
         accounts read's."""
@@ -719,7 +748,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         return found, None
 
     def _read_sources(self) -> tuple[list[FleetAgentStatus], str | None]:
-        """The teammates *Hand off from* offers (:func:`fleet_service.handoff_sources`)."""
+        """The teammates *Continue from* offers (:func:`fleet_service.handoff_sources`)."""
         try:
             return fleet_service.handoff_sources(self.project), None
         except Exception as exc:  # tmux or the store could not be asked: no list, still a dialog
@@ -912,7 +941,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                     # the plain spawn, field for field. Each teammate is its ROW's
                     # id: two rows can carry one label (_source_changed).
                     with Horizontal(classes="spawn-row"):
-                        yield Label("Hand off from")
+                        yield Label("Continue from")
                         yield Select(
                             [
                                 ("(none)", NO_SOURCE),
@@ -945,15 +974,15 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                     title="Advanced", collapsed=not self._advanced_preset, id="spawn-advanced"
                 ):
                     with Horizontal(classes="spawn-row"):
-                        yield Label("Bind")
+                        yield Label("Preset")
                         yield Button(
                             "Pick…",
                             id="spawn-pick",
-                            tooltip="choose a bind or an account",
+                            tooltip="choose a preset or an account",
                             disabled=self._captain,
                         )
                         yield Static(
-                            "a bind or an account: fills Role, Binary and Account",
+                            "a preset or an account: fills Role, Binary and Account",
                             id="spawn-pick-note",
                         )
                     # Who runs it — the agent, by the role's binding unless one is picked …
@@ -1830,7 +1859,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._note("#spawn-task-note", self._tasks_unavailable, style="dim")
 
     def _reset_source(self) -> None:
-        """*Hand off from* offers this project's teammates, on ``(none)``: the plain spawn."""
+        """*Continue from* offers this project's teammates, on ``(none)``: the plain spawn."""
         self._sources, self._sources_unavailable = self._read_sources()
         chosen, self._source = self._source, None
         field = self.query_one("#spawn-from", Select)
@@ -2498,12 +2527,16 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             )
             if current and isinstance(default, accounts_service.LaunchDefault):
                 agent = key[4] if isinstance(key, tuple) else None
-                self._label_default(default_account_label(default, self._role, agent))
+                self._default_read = (default, self._role, agent)
+                self._label_default(
+                    default_account_label(default, self._role, agent, self._account_statuses)
+                )
                 if self._default_noted:
                     self._default_noted = False
                     self._note("#spawn-account-note", None)
         elif state is WorkerState.ERROR:
             error = worker.error
+            self._default_read = None
             self._label_default(DEFAULT_PENDING)
             self._default_noted = True
             if isinstance(error, accounts_service.NoSuchAccount):
@@ -2527,6 +2560,10 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             self._account_statuses = list(worker.result.accounts)
             self._adopt_preset_account_owner()
             self._follow_agent()
+            if self._default_read is not None:  # read first: its account named by email now
+                self._label_default(
+                    default_account_label(*self._default_read, self._account_statuses)
+                )
         elif state is WorkerState.ERROR:
             error = worker.error
             self._default_noted = False
