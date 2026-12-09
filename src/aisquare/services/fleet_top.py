@@ -37,9 +37,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import claude_screen, pricing, process_table
+from aisquare.core import pricing, process_table
 from aisquare.core import usage as usage_core
-from aisquare.core.agent_adapters import DEFAULT_AGENT, recorded_adapter
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.tmux import PanePids, TmuxError, TmuxServer
 from aisquare.models import FleetAgent
@@ -406,9 +406,10 @@ def own_work_running(
     """Why ``agent`` has work of its own running, which a stop or a pause would kill, or
     ``None`` when nothing runs: the one predicate auto-stop (AS1) and power saver (PS1) ask.
 
-    - **Its screen.** A Claude Code agent's footer counts its background work: ``1 shell``,
-      ``1 monitor``, ``1 background agent`` (``core.claude_screen.background_tasks``). Asked of
-      ``lines``, the pane as captured; another agent's screen is not read here.
+    - **Its screen.** Where its agent's screen counts its background work
+      (``AgentScreen.background_on_screen``: Claude Code's footer, ``1 shell``, ``1 monitor``,
+      ``1 background agent``), asked of ``lines``, the pane as captured. An agent whose screen
+      shows no such count is read by its tree alone.
     - **Its tree.** A process its tools started, under the pane's process ``root``, in the one
       ``ps`` read ``table`` (``process_table.Table.own_work``): a shell directly under the agent
       and whatever runs below it (a ``pytest``, ``fleet gate``, a build). The agent's binary, its
@@ -417,10 +418,12 @@ def own_work_running(
     Fail closed: a screen that could not be captured (``lines`` ``None``) or shows no footer,
     no ``ps`` read (``table`` ``None``), no root, or a tree that cannot be told apart each
     answer a reason, so the caller keeps the agent."""
-    if (agent.agent or DEFAULT_AGENT) == DEFAULT_AGENT:
+    from aisquare.services.captain import screen  # lazy: the captain's package reads the fleet
+
+    if screen.reads_background(agent):
         if lines is None:
             return "its screen could not be read"
-        shown = claude_screen.background_tasks(lines)
+        shown = screen.background_showing(agent, lines)
         if shown is None:
             return "its footer could not be read (no input box drawn)"
         if shown:

@@ -27,15 +27,18 @@ wake).
   under ``fleet gate``, a build). When either cannot be read, it is kept.
 
 **Stopped is not lost** (AS1). The stop is a pause (``fleet.pause_agent``, its ``finished``):
-the agent's row, label, worktree, branch, account and transcript stay, its claims are parked
-on a lease so the task stays its own, and the row is marked parked (``fleet.auto_parked``).
-``fleet ls`` and the sidebar show it done, ``✓ done · wakes when told``, and it counts toward
-no limit. Something addressed to it wakes it (``fleet.wake_parked``: ``fleet restart``'s, its
-session resumed): a ``fleet tell`` (``fleet.tell``), a board note to its label or role, or its
-task reopened (:func:`wake_addressed`, from ``note``, ``task reopen`` and the watcher's tick,
-:func:`wake_waiting`). A wake that is refused (capacity, power saver, a spent account) leaves
-the message on the board, and the next tick tries again. One a person or a manager stopped or
-paused on purpose is never woken, nor one whose task has closed.
+the agent's row, label, worktree, branch, account and transcript stay, its claims stay its own
+as a pause keeps them (a task in review stays claimed by its coder), and the row is marked
+parked (``fleet.auto_parked``). ``fleet ls`` and the sidebar show it done, ``✓ done · wakes
+when told``, and it counts toward no limit. Something addressed to it wakes it
+(``fleet.wake_parked``: ``fleet restart``'s, its session resumed): a ``fleet tell``
+(``fleet.tell``), anything addressed to its label, a note to its role, or a task it held
+reopened (:func:`waiting_for`; :func:`wake_waiting`, from ``note``, ``task reopen`` and the
+watcher's tick). A wake that is refused (capacity, power saver, a spent account) leaves the
+message on the board, and the next tick tries again; while the owner's ``fleet pause`` holds
+its project, none is tried until the fleet resumes. One a person or a manager stopped or
+paused on purpose is never woken, nor one whose task has closed. ``fleet reap`` ends it, as it
+ended every stopped agent.
 
 Three triggers stop one, no daemon:
 
@@ -84,8 +87,6 @@ _SETTLE = 5.0
 _VERDICT_KINDS = frozenset({"result", "task_reopened"})
 """A checking agent's last word on a task (AS1): its ``result`` (PASS or FAIL), or the ``task
 reopen`` its FAIL sends the task back with."""
-_LOOK_BACK = 500
-"""How many of the newest board lines on a task are read for an agent's last word there."""
 
 _sleep: Callable[[float], None] = time.sleep
 _read_ps: process_table.Reader | None = None
@@ -455,8 +456,9 @@ class Woken:
 
 def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
     """What waits on the board for the agent auto-stop parked (``fleet.auto_parked``), or
-    ``None``: a line addressed to its label or role past its session's cursor (a note, a
-    ``fleet tell`` whose wake was refused), or a reopen of a task it held when it was parked
+    ``None``: a line addressed to its label past its session's cursor (a note, a ``fleet
+    tell`` whose wake was refused), a note addressed to its role, or a reopen of a task it held
+    when it was parked
     (its coder's, a FAIL sending it back), written since the park. ``None`` for a row that is
     not parked."""
     from aisquare.services import fleet
@@ -473,9 +475,13 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
         since = agent.ended_at or agent.created_at
     kept = {each for each in park.get("tasks") or () if isinstance(each, str)}
     role = _role(agent)
-    names = {n.strip().lower() for n in (agent.label, agent.role, role) if n and n.strip()}
+    roles = {n.strip().lower() for n in (agent.role, role) if n and n.strip()}
+    label = agent.label.strip().lower()
     for event in store.events_since(session.project_id, session.cursor, limit=500):
-        if (event.to_role or "").strip().lower() in names:
+        to = (event.to_role or "").strip().lower()
+        # Anything to its label; to its role, a note only: a task added for the role is the
+        # manager's to hand out, and woke every parked agent of the role.
+        if to == label or (to in roles and event.kind == "note"):
             return f"a {event.kind} addressed to it (#{event.seq})"
         if event.kind == "task_reopened" and event.task_id in kept and event.created_at >= since:
             return f"its task was reopened (#{event.seq})"
@@ -489,7 +495,9 @@ def wake_waiting(
     in ``projects``, or in every project: ``fleet.wake_parked``, its session resumed. What
     ``note`` and ``task reopen`` ask once their line is on the board, and the watcher's tick
     after its ``reap --finished``. A wake that is refused is reported with why; its message
-    stays on the board, and the next call tries again. Never one whose task has closed."""
+    stays on the board, and the next call tries again. Never one whose task has closed; none
+    while the owner's ``fleet pause`` holds its project (``fleet.wake_held``), which waits
+    unreported until the fleet resumes."""
     from aisquare.services import fleet
 
     with store_session() as store:
@@ -501,7 +509,7 @@ def wake_waiting(
         due = [
             (row, why, store.get_project(row.project_id))
             for row in rows
-            if fleet.wake_refusal(store, row) is None
+            if fleet.wake_refusal(store, row) is None and fleet.wake_held(store, row) is None
             for why in [waiting_for(store, row)]
             if why is not None
         ]

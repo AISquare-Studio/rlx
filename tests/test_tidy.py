@@ -2512,6 +2512,44 @@ def test_a_real_pause_ends_its_row_stopped_and_the_pause_alone_holds_the_session
     assert (cache / cachedir.TAG).is_file()
 
 
+def _branches(project: ProjectInfo) -> set[str]:
+    listed = _git("for-each-ref", "--format=%(refname:short)", "refs/heads/", cwd=project.root)
+    return set(listed.split())
+
+
+def test_tidy_keeps_a_done_agents_worktree_and_branch_and_an_explicit_reap_removes_them(
+    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """AS1 (manager, after a tidy freed three stopped agents' trees): an agent auto-stop parked
+    once it finished wakes in its own worktree, so tidy, which the watcher runs by itself,
+    keeps its tree and its branch while it is wakeable. Beside it a coder stopped by hand
+    loses both, as before. An explicit ``fleet reap`` then ends the park and removes them."""
+    done = fleet_service.spawn(project, "coder", label="coder-done").agent
+    fleet_service.pause_agent(
+        project, "coder-done", grace=0, actor="auto-stop", finished="its task is in review"
+    )
+    stopped = _ended_coder(project, "coder-stopped")
+    with store_session() as store:
+        parked = store.get_fleet_agent(done.id)
+        assert parked is not None and fleet_service.auto_parked(store, parked) is not None
+        ended = store.get_fleet_agent(stopped.id)
+    assert parked.branch and ended is not None and ended.branch
+    assert {parked.branch, ended.branch} <= _branches(project)
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {stopped.cwd: tidy.ENDED_WORKTREE}, "the done agent's tree is no item"
+    tidy.apply(made)
+    assert done.cwd.is_dir() and not stopped.cwd.exists()
+    branches = _branches(project)
+    assert parked.branch in branches and ended.branch not in branches
+
+    report = fleet_service.reap(project)
+
+    assert report.worktrees_removed == [done.cwd] and not done.cwd.exists()
+    assert parked.branch in [branch for _repo, branch in report.branches_deleted]
+
+
 def _made_at(agent: FleetAgent, when: datetime) -> None:
     """``agent``'s row made at ``when``: written in the store itself, as an upsert never moves
     ``created_at``."""

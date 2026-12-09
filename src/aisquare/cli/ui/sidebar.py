@@ -1569,7 +1569,7 @@ class AgentRow(Activatable):
         """What the name field said when it opened: leaving it so is no change."""
         self._field: AgentLabelInput | None = None
         self._preview: Static | None = None
-        self._tipped: tuple[FleetAgent, bool] | None = None
+        self._tipped: tuple[FleetAgent, bool, bool] | None = None
         """The row the tooltip was last decided for, and whether it needed the person: a frame
         that changed nothing of it asks nothing again."""
         self._tip()
@@ -1588,16 +1588,21 @@ class AgentRow(Activatable):
         not an ended agent's. ``relabel_refusal``, the one rule a second click and F2 ask too,
         so the tooltip never offers what they refuse — asked again only when the row changed.
         A row whose agent needs the person says so first, in the words its mark has none of
-        (``services.needs.WORDS``, OA3); in silence mode (OA2) it says neither."""
+        (``services.needs.WORDS``, OA3); in silence mode (OA2) it says neither. A done row
+        (AS1) says first what its ``✓ done`` means (:data:`DONE_TIP`), the words a narrow
+        row has no room for."""
         agent = self.status.agent
         needs = self.drawn().state == "attention"
-        if (agent, needs) == self._tipped:
+        done = self.status.done
+        if (agent, needs, done) == self._tipped:
             return
-        self._tipped = (agent, needs)
+        self._tipped = (agent, needs, done)
         renames = fleet_service.relabel_refusal(agent) is None
         tip = f"{RENAME_TIP} · {MENU_TIP}" if renames else MENU_TIP
         if needs:
             tip = f"{needs_model.MARK} {needs_model.WORDS} · {tip}"
+        if done:
+            tip = f"{DONE_TIP} · {tip}"
         if self.tooltip != tip:
             self.tooltip = tip
 
@@ -1790,10 +1795,6 @@ class AgentRow(Activatable):
                 text.truncate(room, pad=True)
                 text.append(MENU_GLYPH, style="bold")
             self.update(text, layout=False)
-            # A done row's words where the row has no room for them (AS1).
-            tip = DONE_TIP if status.done else None
-            if self.tooltip != tip:
-                self.tooltip = tip
 
     @property
     def menu_shown(self) -> bool:

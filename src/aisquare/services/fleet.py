@@ -11019,6 +11019,25 @@ def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
     return None
 
 
+FLEET_PAUSED_WAIT = "its fleet is paused (fleet pause), so it wakes when the fleet resumes"
+"""Why a wake of an agent auto-stop parked waits (:func:`wake_held`)."""
+
+
+def wake_held(store: ContextStore, agent: FleetAgent) -> str | None:
+    """Why a wake of the auto-parked ``agent`` waits for now, or ``None``: the owner's ``fleet
+    pause`` holds its project (``team.fleet_paused``), and rlx restarts nothing the owner
+    paused. What is addressed to it stays on the board; the watcher's tick wakes it once the
+    fleet resumes. A signal that cannot be read holds it too: a wake nobody can check is not
+    made."""
+    if not orchestrator.team_enabled():
+        return None
+    try:
+        paused = _team().fleet_paused(store, agent)
+    except Exception:
+        paused = True
+    return FLEET_PAUSED_WAIT if paused else None
+
+
 #: How long a hand-over's ``team.HANDOVER_STATE`` mark keeps the row it is moving out
 #: of every reconciler's hands (:func:`_handed_over`). The hand-over ends that row
 #: within its stop — the grace (5 s) and a second for the status, then the kill; on a
@@ -17797,7 +17816,7 @@ def restart(
             ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or (wake_prompt(agent) if parked else _restart_prompt(agent)),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
@@ -17900,14 +17919,8 @@ def parked_head(
 
 def wake_prompt(agent: FleetAgent) -> str:
     """The first message of an agent auto-stop parked, woken with nothing to type (AS1): for what
-    waits for it on the board, or a Resume in asq. One line, as :func:`_restart_prompt`'s. Its
-    resumed session's prompt hands it the board's lines addressed to it, the note or the
-    reopen that woke it among them."""
-    return (
-        f"You are {agent.label}, woken with your session: you had finished and were stopped. "
-        "Re-read `aisquare board` and `git status`, act on whatever is addressed to you, then "
-        "carry on."
-    )
+    waits for it on the board, or a Resume in asq. :func:`_restart_prompt`'s, ``woken``."""
+    return _restart_prompt(agent, woken=True)
 
 
 def wake_parked(
@@ -17953,17 +17966,25 @@ def _tell_a_parked_agent(
     first message, and the receipt says so; ``None`` when ``label`` names no such agent, which
     is told as before (a stopped one refused, as a stop on purpose stays stopped).
 
-    A wake that is refused (capacity, power saver, a spent account) files ``text`` on the
-    board, addressed to the agent, unless ``note`` is off, and says why: nothing is lost, and
-    the watcher's tick wakes it for that note once it may (``autostop.wake_waiting``)."""
+    A wake that is refused (capacity, power saver, a spent account), or held while the owner's
+    ``fleet pause`` holds its project (:func:`wake_held`), files ``text`` on the board,
+    addressed to the agent, unless ``note`` is off, and says why: nothing is lost, and the
+    watcher's tick wakes it for that note once it may (``autostop.wake_waiting``)."""
     with store_session() as store:
         row = parked_head(store, project, label, agent_id=agent_id)
         if row is None:
             return None
         closed = wake_refusal(store, row)
+        held = wake_held(store, row) if closed is None else None
     said = f"{row.label} had finished and was stopped"
     if closed is not None:
         raise NoSuchAgent(f"{said}, and {closed}: nothing wakes it, and nothing was told")
+    if held is not None:
+        if not note:
+            return TellResult("no", f"{said}; {held}")
+        return TellResult(
+            "no", f"{said}; {held} — {_file_note(project, label, text, sender, agent=row)}"
+        )
     try:
         receipt = wake_parked(
             project, row.label, first_line=text, spawned_by=sender or "user", agent_id=row.id
@@ -18768,8 +18789,11 @@ def _how_started(resumed: bool, *, typed: Typed, brief: bool = False) -> str:
     return f"{began}, but {line} was NOT typed"
 
 
-def _restart_prompt(agent: FleetAgent) -> str:
+def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
     """The first message of a RESUMED restart — one line, for :func:`_resume_prompt`'s reasons.
+    ``woken``: an agent auto-stop parked once it finished, woken (AS1, :func:`wake_prompt`). Its
+    resumed session's prompt hands it the board's lines addressed to it, the note or the
+    reopen that woke it among them.
 
     Without it the replacement sat at the idle prompt ``claude --resume`` opens
     at: a running agent's holding its task's claim the while, and a manager —
@@ -18781,6 +18805,12 @@ def _restart_prompt(agent: FleetAgent) -> str:
         return (
             "You are the captain, restarted and resumed mid-session: call attention() to see "
             "what needs the owner now, then carry on from where you left off."
+        )
+    if woken:
+        return (
+            f"You are {agent.label}, woken with your session: you had finished and were "
+            "stopped. Re-read `aisquare board` and `git status`, act on whatever is addressed "
+            "to you, then carry on."
         )
     if _paused_row(agent):
         # `fleet resume`: the owner paused it, and nothing of its work went anywhere.

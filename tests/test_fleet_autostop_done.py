@@ -472,12 +472,51 @@ def test_a_note_to_its_label_wakes_it(
     _read_up(coder)
     _park(project, coder)
 
+    team_service.add_task("and the settings page", role="coder", cwd=project.root)
+    assert autostop.wake_waiting() == [], "a task added for its role is no word to it"
     team_service.add_note("rebase on rc, please", to_role=coder.label, cwd=project.root)
     [woken] = autostop.wake_waiting()
 
     assert woken.started is not None and woken.started.label == coder.label
     assert woken.why.startswith("a note addressed to it")
     assert autostop.woken_said(woken).endswith(": restarted with its session")
+
+
+def test_a_note_to_its_role_wakes_it(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+
+    team_service.add_note("coders: rc moved, merge it in", to_role="coder", cwd=project.root)
+
+    assert [w.agent.label for w in autostop.wake_waiting()] == [coder.label]
+
+
+def test_a_paused_fleet_holds_the_wake_and_keeps_the_message(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, tmp_path: Path
+) -> None:
+    """The owner's ``fleet pause`` holds every wake in its project: a tell files its text
+    and says so, a note waits, and once the fleet resumes the watcher's pass wakes it."""
+    coder, _ = _coder_in_review(project, tmux)
+    _resumable(coder, tmp_path)
+    _read_up(coder)
+    _park(project, coder)
+    paused = fleet_service.bulk("pause", projects=[project])
+    assert paused.ok and [p.id for p in paused.signals] == [project.id], paused.summary()
+    spawned = len(tmux.spawned)
+
+    told = fleet_service.tell(project, coder.label, TOLD)
+
+    assert told.typed == "no" and fleet_service.FLEET_PAUSED_WAIT in told.how, told.how
+    assert "board note" in told.how and len(tmux.spawned) == spawned
+    assert autostop.wake_waiting() == [], "nothing restarted while the fleet is paused"
+    resumed = fleet_service.bulk("resume", projects=[project])
+    assert [p.id for p in resumed.signals] == [project.id], resumed.summary()
+    [woken] = autostop.wake_waiting()
+    assert woken.agent.id == coder.id and woken.started is not None, woken
 
 
 def test_one_whose_task_closed_is_never_woken(
