@@ -8,15 +8,17 @@ and an upgraded asq beside an old one ran two codebases against one store and on
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -246,15 +248,85 @@ def test_a_store_schema_that_differs_is_refused_as_a_release_is(
     assert f"(store schema {SCHEMA_VERSION - 1})" in capsys.readouterr().err
 
 
+@dataclass
+class _GateDid:
+    """What a gate did that could hold an asq's start (:func:`_watching_the_gate`)."""
+
+    slept: list[float] = field(default_factory=list)
+    """The seconds each sleep asked for."""
+    waited_for: list[str] = field(default_factory=list)
+    """Each other asq asked to quit, or waited for."""
+    started: list[object] = field(default_factory=list)
+    """Each process started, by its argv."""
+    sockets: list[tuple[object, ...]] = field(default_factory=list)
+    """Each socket made, by its arguments."""
+
+
+@contextlib.contextmanager
+def _watching_the_gate() -> Iterator[_GateDid]:
+    """For the block, on this thread alone, every way a gate could hold an asq's start, written
+    down as it happens: each sleep, each other asq asked to quit or waited for, each process
+    started, each socket made. Each still runs as it would; nothing is timed."""
+    did = _GateDid()
+    this = threading.get_ident()
+    sleep, popen, make_socket = time.sleep, subprocess.Popen.__init__, socket.socket.__init__
+    request_quit, wait_gone = instances.request_quit, instances.wait_gone
+
+    def slept(seconds: float) -> None:
+        if threading.get_ident() == this:
+            did.slept.append(seconds)
+        sleep(seconds)
+
+    def started(self: subprocess.Popen[Any], args: object, *more: Any, **options: Any) -> None:
+        if threading.get_ident() == this:
+            did.started.append(args)
+        popen(self, args, *more, **options)  # type: ignore[arg-type]
+
+    def made(self: socket.socket, *args: Any, **options: Any) -> None:
+        if threading.get_ident() == this:
+            did.sockets.append((*args, *options.items()))
+        make_socket(self, *args, **options)
+
+    def asked_to_quit(instance: Instance, *, by: Instance) -> None:
+        did.waited_for.append(f"asked {instance.id} to quit")
+        request_quit(instance, by=by)
+
+    def waited(instance: Instance, timeout: float, **options: Any) -> bool:
+        did.waited_for.append(f"waited up to {timeout:g} s for {instance.id}")
+        return wait_gone(instance, timeout, **options)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(time, "sleep", slept)
+        patch.setattr(subprocess.Popen, "__init__", started)
+        patch.setattr(socket.socket, "__init__", made)
+        patch.setattr(instances, "request_quit", asked_to_quit)
+        patch.setattr(instances, "wait_gone", waited)
+        yield did
+
+
+AT_ONCE_S = 5.0 if sys.platform == "win32" else 0.5
+"""The clock's backstop on "at once": a gate that hung in a way none of :func:`_watching_the_gate`'s
+records sees. Loose on Windows, whose runner took 0.797 s for a gate that did nothing else."""
+
+
 def test_beside_its_own_release_asq_starts_at_once_and_asks_nothing() -> None:
+    """Starting at once is told by what the gate did: no question, no other asq asked to quit or
+    waited for, no sleep, no process (tmux or other) and no socket. Timed alone, it failed on
+    windows-latest at 0.797 s against 0.5 s (run 48245421072, shard 5/10), so the clock is only
+    a backstop now (:data:`AT_ONCE_S`)."""
     asked: list[str] = []
     with asq_running() as other:
-        began = time.monotonic()
-        registration = instance_gate.admit(ask=_answering(True, asked))
-        took = time.monotonic() - began
+        with _watching_the_gate() as did:
+            began = time.monotonic()
+            registration = instance_gate.admit(ask=_answering(True, asked))
+            took = time.monotonic() - began
 
-        assert registration is not None and asked == []
-        assert took < 0.5, f"the gate took {took:.3f}s"
+        assert registration is not None and asked == [], "no question"
+        assert did.waited_for == [], "no other asq asked to quit or waited for"
+        assert did.slept == [], "no wait at all"
+        assert did.started == [], "no tmux, no process at all"
+        assert did.sockets == [], "no network"
+        assert took < AT_ONCE_S, f"the gate took {took:.3f}s"
         assert instances.other_instances() == [other], "both live, each sees the other"
 
 

@@ -1592,31 +1592,50 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
 
     async def scenario(pilot: Pilot[None], app: RecordingFleetApp) -> list[Any]:
         refreshes: list[int] = []
+        told = asyncio.Event()  # the receipt told, and the frame it opens the agent off asked for
+        painted = asyncio.Event()  # that frame painted, and what waited for it run
         original = app.refresh_data
 
         def counted(**kwargs: Any) -> None:
             refreshes.append(1)
+            then = kwargs.get("then")
+            if then is not None:
+                told.set()
+
+                def after() -> object:
+                    try:
+                        return then()
+                    finally:
+                        painted.set()
+
+                kwargs["then"] = after
             original(**kwargs)
 
         app.refresh_data = counted  # type: ignore[method-assign]
         await _first_frame(app)
         await pilot.click(spawn_button(app))
-        await pilot.pause()
-        assert isinstance(app.screen, SpawnDialog)
-        await pilot.click("#spawn-submit")
-        await settle_workers(app)
-        # The dialog closes, the receipt is told and the new agent opens in messages that come
-        # AFTER the spawn's worker ends. Three pauses were a guess at how many, and on a loaded
-        # runner the SpawnDialog was still on screen: wait for each fact itself, bounded.
+        # One pause was a guess too: with every message held 20 ms, the dialog was not up yet.
         await settle_until_held(
             app,
-            lambda: (
-                not isinstance(app.screen, SpawnDialog)
-                and len(app.notices) >= 3
-                and str(app.content.current).startswith("agent-")
-            ),
-            what="the dialog closed, the receipt's three notices and the new agent shown",
-            timeout=10,
+            lambda: isinstance(app.screen, SpawnDialog),
+            what="the Spawn dialog open",
+            timeout=RECEIPT_STEP_S,
+        )
+        await pilot.click("#spawn-submit")
+        # A receipt's steps, each after the one before it: the dialog closes with the receipt,
+        # which is told, and asks for a frame read (on a thread); that frame painted, the new
+        # agent opens. One 10 s settle over all three ran out on windows-latest (run
+        # 48234831103, shard 6/10), and the step that lags is the read: with every message held
+        # 100 ms, the agent opened 4.8 s after the notices, which came 0.3 s after the close.
+        # Each step is waited for on its own event, so a slow runner costs time, not a
+        # failure, and a step that never comes is named.
+        await _came(told, "the dialog closed and the receipt told")
+        await _came(painted, "the frame read after the spawn painted")
+        await settle_until_held(
+            app,
+            lambda: str(app.content.current).startswith("agent-"),
+            what="the new agent shown, off the frame read after the spawn",
+            timeout=RECEIPT_STEP_S,
         )
         return [type(app.screen).__name__, app.notices, len(refreshes), app.content.current]
 
@@ -1638,6 +1657,20 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
     assert current == f"agent-{agent.id}"  # the new agent's live pane is what shows next
     # The sidebar's default for a project with no manager (OA7); the receipt is scripted.
     assert [call[1] for call in spawns.calls] == ["manager"]
+
+
+RECEIPT_STEP_S = 30.0
+"""How long each step of a receipt is waited for. A guard against a step that never comes, not
+a measure of speed: each wait returns as its step happens."""
+
+
+async def _came(event: asyncio.Event, what: str) -> None:
+    """Wait for ``event``, at most :data:`RECEIPT_STEP_S`; FAIL naming ``what`` if it never came.
+    ``asyncio``'s own wait: no settle's messages queued on the page, and no thread held."""
+    try:
+        await asyncio.wait_for(event.wait(), RECEIPT_STEP_S)
+    except TimeoutError:
+        raise AssertionError(f"waited {RECEIPT_STEP_S:g} s for {what}, and it never came") from None
 
 
 async def _first_frame(app: RecordingFleetApp) -> None:
