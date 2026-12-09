@@ -25,12 +25,13 @@ import io
 import ntpath
 import os
 import posixpath
+import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -73,6 +74,77 @@ def _link(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
     except OSError as exc:  # Windows without the right to make one
         pytest.skip(f"no symlink here: {exc}")
+
+
+JUNCTION_TAG = 0xA0000003
+"""A junction's reparse tag, ``IO_REPARSE_TAG_MOUNT_POINT`` in ``winnt.h``: spelt here, not
+taken from ``core.paths`` or from ``stat`` (which names it on Windows alone)."""
+ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="only Windows makes a junction")
+LINK_KINDS = ("a symbolic link", "a junction")
+
+
+def _junction(link: Path, target: Path) -> None:
+    """A junction at ``link`` to the folder ``target`` (``mklink /J``): what any Windows user
+    makes without Developer Mode, and what the move leaves at ``~/.aisquare`` where Windows
+    makes no symbolic link. A junction's target is absolute, a relative ``target`` read from
+    ``link``'s folder."""
+    import _winapi  # type: ignore[import-not-found,unused-ignore]
+
+    create: Callable[[str, str], None] = getattr(_winapi, "CreateJunction")  # noqa: B009
+    create(os.path.abspath(link.parent / target), os.fspath(link))
+
+
+def _link_as(kind: str, link: Path, target: Path) -> None:
+    """A link at ``link`` to the folder ``target``, of ``kind`` (:data:`LINK_KINDS`)."""
+    if kind == "a junction":
+        _junction(link, target)
+    else:
+        _link(link, target)
+
+
+@contextmanager
+def _told_as_windows_tells_a_junction(
+    monkeypatch: pytest.MonkeyPatch, *links: Path
+) -> Iterator[None]:
+    """Each of ``links``, a symbolic link here, told as Windows tells a junction: its ``lstat``
+    a folder's whose reparse tag is a mount point's (:data:`JUNCTION_TAG`), and the folder it
+    is in lists it as no symbolic link (``DirEntry.is_symlink``), with that ``lstat`` its own.
+    ``os.readlink`` still reads its text, as Windows' reads a junction's. Pins on every OS what
+    only Windows' legs make for real (:func:`_junction`)."""
+    told = {os.path.normpath(os.path.abspath(link)) for link in links}
+    real_lstat, real_scandir = os.lstat, os.scandir
+
+    def disguised(path: Any) -> bool:
+        return not isinstance(path, int) and os.path.normpath(os.path.abspath(path)) in told
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        found = real_lstat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is None and disguised(path):
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG)
+        return found
+
+    class Listed:
+        """A ``DirEntry`` for a junction, as Windows lists one."""
+
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.name, self.path = entry.name, entry.path
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            return lstat(self.path) if not follow_symlinks else os.stat(self.path)
+
+    @contextmanager
+    def scandir(path: Any) -> Iterator[list[Any]]:
+        with real_scandir(path) as entries:
+            yield [Listed(entry) if disguised(entry.path) else entry for entry in entries]
+
+    assert all(os.path.islink(link) for link in links), "the premise: symbolic links here"
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "lstat", lstat)
+        patched.setattr(os, "scandir", scandir)
+        yield
 
 
 @pytest.fixture
@@ -458,7 +530,15 @@ def _reached(asked: list[tuple[str, Path]], *roots: Path) -> list[tuple[str, Pat
     return hits
 
 
-@pytest.mark.parametrize("spelt", ["relative, as a repository commits it", "absolute"])
+@pytest.mark.parametrize(
+    "spelt",
+    [
+        "relative, as a repository commits it",
+        "absolute",
+        pytest.param("a junction", marks=ON_WINDOWS),
+        "a symbolic link told as Windows tells a junction",
+    ],
+)
 def test_a_project_s_aisquare_that_links_to_rlx_s_home_is_told_by_its_text(
     user_home: Path, monkeypatch: pytest.MonkeyPatch, spelt: str
 ) -> None:
@@ -466,13 +546,19 @@ def test_a_project_s_aisquare_that_links_to_rlx_s_home_is_told_by_its_text(
     ``../.aisquare``, rlx's home beside it, walked from inside. ``os.stat`` followed the link
     into the home and ``resolve`` read it again, where a sandbox's refusal of the home
     raises. The link's own text names the home: it is skipped with only the link asked
-    (``lstat``, ``readlink``), and the walk answers as before."""
+    (``lstat``, ``readlink``), and the walk answers as before. A Windows junction is such a
+    link too, which ``S_ISLNK`` says is none (JF1): made for real on Windows, and told so on
+    every OS (:func:`_told_as_windows_tells_a_junction`)."""
     home = _lay_out(user_home / ".aisquare")
     app = user_home / "app"
     (app / "src").mkdir(parents=True)
-    _link(app / ".aisquare", Path("..", ".aisquare") if spelt.startswith("relative") else home)
+    if spelt == "a junction":
+        _junction(app / ".aisquare", home)
+    else:
+        _link(app / ".aisquare", Path("..", ".aisquare") if spelt.startswith("relative") else home)
+    told = (app / ".aisquare",) if spelt.endswith("tells a junction") else ()
 
-    with _asked_how(monkeypatch) as asked:
+    with _told_as_windows_tells_a_junction(monkeypatch, *told), _asked_how(monkeypatch) as asked:
         found = _walks(app / "src")
 
     assert found == {
@@ -904,36 +990,51 @@ def test_the_doctor_s_home_row_never_asks_the_old_home_of_a_home_a_variable_name
         assert paths.home_of()[0] == active
 
 
+SPELLINGS = (
+    "as given",
+    "a trailing slash",
+    "its folder through a link",
+    "a link to it",
+    "another case",
+    "~/.rlx once ~/.aisquare links to it",
+    "~/.rlx with ~/.aisquare a folder",
+)
+LINKED_SPELLINGS = (
+    "its folder through a link",
+    "a link to it",
+    "~/.rlx once ~/.aisquare links to it",
+)
+
+
 @pytest.mark.parametrize(
-    "spelling",
+    ("spelling", "kind"),
     [
-        "as given",
-        "a trailing slash",
-        "its folder through a link",
-        "a link to it",
-        "another case",
-        "~/.rlx once ~/.aisquare links to it",
-        "~/.rlx with ~/.aisquare a folder",
+        *(pytest.param(spelling, LINK_KINDS[0], id=spelling) for spelling in SPELLINGS),
+        *(
+            pytest.param(spelling, LINK_KINDS[1], id=f"{spelling}, a junction", marks=ON_WINDOWS)
+            for spelling in LINKED_SPELLINGS
+        ),
     ],
 )
 def test_a_variable_naming_the_old_home_by_another_spelling_is_it_as_before(
-    user_home: Path, tmp_path: Path, spelling: str
+    user_home: Path, tmp_path: Path, spelling: str, kind: str
 ) -> None:
     """What ``_names_the_old_default`` answered with two ``stat``-s it answers by spellings
     and links' text: ``~/.aisquare`` as given, with a trailing slash, through a link to the
     folder it is in, or through a link to it, is the old home, and so is ``~/.rlx`` once the
     move left ``~/.aisquare`` a link to it (not before); in another case it is where the
-    volume folds case, as one ``stat`` of each found."""
+    volume folds case, as one ``stat`` of each found. Each link once a symbolic link, and on
+    Windows once a junction, which two ``stat``-s followed as they followed a link (JF1)."""
     if spelling.startswith("~/.rlx once"):
         _lay_out(user_home / ".rlx")
-        _link(user_home / ".aisquare", Path(".rlx"))
+        _link_as(kind, user_home / ".aisquare", Path(".rlx"))
         old = user_home / ".aisquare"
     else:
         old = _lay_out(user_home / ".aisquare")
     if spelling == "its folder through a link":
-        _link(tmp_path / "home-link", user_home)
+        _link_as(kind, tmp_path / "home-link", user_home)
     if spelling == "a link to it":
-        _link(tmp_path / "alias", old)
+        _link_as(kind, tmp_path / "alias", old)
     named = {
         "as given": str(old),
         "a trailing slash": f"{old}/",
@@ -949,6 +1050,125 @@ def test_a_variable_naming_the_old_home_by_another_spelling_is_it_as_before(
     }.get(spelling, True)
 
     assert paths._names_the_old_default(Path(named), user_home) is expected
+
+
+# --- JF1: a Windows junction is a link to the home rule ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("info", "a_link"),
+    [
+        pytest.param({"st_mode": stat.S_IFLNK | 0o777}, True, id="a symbolic link, no tag (POSIX)"),
+        pytest.param({"st_mode": stat.S_IFDIR | 0o755}, False, id="a folder, no tag (POSIX)"),
+        pytest.param(
+            {"st_mode": stat.S_IFDIR | 0o777, "st_reparse_tag": JUNCTION_TAG}, True, id="a junction"
+        ),
+        pytest.param(
+            {"st_mode": stat.S_IFLNK | 0o777, "st_reparse_tag": 0xA000000C},
+            True,
+            id="a Windows symbolic link",
+        ),
+        pytest.param(
+            {"st_mode": stat.S_IFDIR | 0o777, "st_reparse_tag": 0}, False, id="a Windows folder"
+        ),
+        pytest.param(
+            {"st_mode": stat.S_IFDIR | 0o777, "st_reparse_tag": 0x9000601A},
+            False,
+            id="a cloud file's folder, another reparse point",
+        ),
+        pytest.param(
+            {"st_mode": stat.S_IFREG | 0o777, "st_reparse_tag": 0x8000001B},
+            False,
+            id="an app execution alias",
+        ),
+    ],
+)
+def test_a_junction_s_lstat_is_a_link_and_no_other_reparse_point_is(
+    info: dict[str, int], a_link: bool
+) -> None:
+    """JF1: :func:`paths.is_link_or_junction`, the one test of a link the home rule's call
+    sites ask (the variable's own ``lstat``, and the listing of the folder a link is in), says
+    a junction is a link by its reparse tag alone, as ``os.path.isjunction`` does on 3.12 and
+    as 3.11's ``lstat`` lets it: ``S_ISLNK`` is ``False`` for one, its mode a folder's. No
+    other reparse point is a link (``os.readlink`` reads none of them), and off Windows, where
+    a ``stat`` has no tag, it is ``S_ISLNK`` alone."""
+    assert paths.is_link_or_junction(cast(os.stat_result, SimpleNamespace(**info))) is a_link
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a variable naming a junction to ~/.aisquare",
+        "~/.rlx once the move left ~/.aisquare a junction to it",
+        "a variable naming a junction to that junction",
+    ],
+)
+def test_a_junction_is_a_link_to_the_home_rule_on_every_os(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """JF1, a 0.10.3 regression: ``RLX_HOME`` naming a Windows junction to ``~/.aisquare`` was
+    a home of its own, as ``~/.rlx`` was where the move left ``~/.aisquare`` a junction to it
+    (Windows makes no symbolic link without Developer Mode): SH5b told a link by ``S_ISLNK``
+    and ``DirEntry.is_symlink``, both ``False`` for a junction, where two ``stat``-s followed
+    it before. Each link here is told as Windows tells a junction
+    (:func:`_told_as_windows_tells_a_junction`), so both call sites are pinned on every OS:
+    the variable's own ``lstat`` (the first and third cases) and the listing of the folder
+    ``~/.aisquare`` is in (the second)."""
+    old = user_home / ".aisquare"
+    if case.startswith("a variable naming a junction to ~/"):
+        _lay_out(old)
+        expected = (old, paths.OLD)
+    else:
+        (user_home / ".rlx").mkdir()
+        (user_home / ".rlx" / "rlx.db").write_text("", encoding="utf-8")
+        _link(old, user_home / ".rlx")
+        expected = (user_home / ".rlx", paths.NEW)
+    named = tmp_path / "alias" if case.startswith("a variable") else user_home / ".rlx"
+    if named.name == "alias":
+        _link(named, old)
+    told = tuple(link for link in (named, old) if link.is_symlink())
+    monkeypatch.setenv(paths.RLX_HOME_ENV, str(named))
+
+    with _told_as_windows_tells_a_junction(monkeypatch, *told), monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", "win32")
+        names_it = paths._names_the_old_default(named, user_home)
+        where = paths.home_of()
+
+    assert names_it is True
+    assert where == expected
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV, paths.HOME_ENV_VAR])
+@pytest.mark.parametrize("move", ["before the move", "after the move"])
+def test_a_variable_naming_a_real_junction_to_the_old_home_is_the_default_home(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, move: str
+) -> None:
+    """JF1 on Windows, with a real junction (``mklink /J``, what a Windows user makes without
+    Developer Mode): a variable naming one to ``~/.aisquare`` is the default home, as it was
+    before 0.10.3: ``~/.aisquare`` before the move, and ``~/.rlx`` once the move left
+    ``~/.aisquare`` a junction to it. ``os.readlink`` reads a junction's target as it reads a
+    link's, so the hop needs nothing more. Since 0.10.3 ``home_of`` gave the junction itself."""
+    old = user_home / ".aisquare"
+    if move == "before the move":
+        _lay_out(old)
+        expected = (old, paths.OLD)
+    else:
+        (user_home / ".rlx").mkdir()
+        _junction(old, user_home / ".rlx")
+        expected = (user_home / ".rlx", paths.NEW)
+    alias = tmp_path / "alias"
+    _junction(alias, old)
+    monkeypatch.setenv(variable, str(alias))
+    assert getattr(os.lstat(alias), "st_reparse_tag", None) == JUNCTION_TAG, "the premise"
+    assert not os.path.islink(alias), "the premise: no symbolic link, as S_ISLNK reads it"
+
+    assert paths.LinkReader().is_a_link(alias)
+    assert paths.LinkReader().leads_to(alias) == Path(os.path.realpath(user_home)) / ".aisquare"
+    assert paths.home_of() == expected
+    assert paths.home_of() == paths.home_of(
+        {name: value for name, value in os.environ.items() if name != variable}
+    )
 
 
 def test_spellings_alike_but_for_case_are_one_entry_only_in_one_folder(tmp_path: Path) -> None:
