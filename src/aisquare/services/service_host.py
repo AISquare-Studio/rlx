@@ -13,6 +13,7 @@ the TUI process and died with it (the inventory, board #1265):
 - The retry of a manager nudge that a draft or a dialog held back (``fleet.
   retry_deferred_nudges``): with no TUI, only the next board write sent it.
 - The usage sweep and the usage shipper.
+- Power saver's tick (PS1, ``services.power_saver``), which a TUI ran only while it was open.
 
 ``rlx service run`` hosts them (:class:`ServiceHost`), one process per home. A TUI that finds
 it live leaves them to it, and takes them back when it dies (``cli.ui.app``).
@@ -437,6 +438,43 @@ class NudgePart:
         return None
 
 
+class PowerSaverPart:
+    """Power saver (PS1), every :data:`~aisquare.services.power_saver.TICK_SECONDS`:
+    ``power_saver.tick_power_saver``, which reads the switch, measures rlx with one ``ps`` and
+    takes its steps while it is on, and does nothing more than read the config while it is
+    off. A TUI leaves it to the service while one runs (``cli.ui.app``); the tick's lock keeps
+    any two from both acting."""
+
+    name = "power-saver"
+    first = 0.0
+
+    def __init__(self, tick: Callable[[], object] | None = None) -> None:
+        from aisquare.services import power_saver
+
+        self.every = power_saver.TICK_SECONDS
+        self._tick = tick
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        from aisquare.services import power_saver
+
+        report = (self._tick or power_saver.tick_power_saver)()
+        if not isinstance(report, power_saver.Report):
+            return PartHealth("ok", "ticked")
+        if report.skipped == "off":
+            return PartHealth("off", "power saver is off")
+        state = report.state
+        extra: dict[str, Any] = {"over": state.over, "paused": len(state.paused)}
+        if state.problem:
+            return PartHealth("error", f"{report.said()}; {state.problem}", extra=extra)
+        return PartHealth("ok", report.said(), extra=extra)
+
+    def stop_part(self) -> None:
+        return None
+
+
 SWEEP_COMMAND = ("service", "sweep")
 """What :class:`SweepPart` runs in a process of its own: a hidden ``rlx service`` verb, which is
 no feature (``cli.app._NOT_FEATURES``). It ran ``metrics stats``, a counted command, whose
@@ -546,7 +584,15 @@ def default_parts() -> list[Part]:
     (#34): its child reads what the others wrote."""
     from aisquare.services.service_tray import TrayPart
 
-    return [RemotePart(), UsagePart(), NudgePart(), SweepPart(), ShipPart(), TrayPart()]
+    return [
+        RemotePart(),
+        UsagePart(),
+        NudgePart(),
+        PowerSaverPart(),
+        SweepPart(),
+        ShipPart(),
+        TrayPart(),
+    ]
 
 
 # --- the host ----------------------------------------------------------------------------------

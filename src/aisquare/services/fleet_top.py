@@ -396,6 +396,31 @@ def _pane_pids(rows: list[FleetAgent], locate: ServerOf) -> tuple[dict[str, _Pan
     return by_row, unanswered
 
 
+def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> dict[str, int]:
+    """Row id → the pid its tmux pane started, for each of ``rows`` whose pane its server
+    holds now: the roots of the trees :func:`sample` charges, read the same way (one
+    ``list-panes`` per server; a row that predates its server holds none of its panes). A row
+    whose server did not answer, or whose pane is gone or dead, is left out. What power saver
+    (PS1) measures and lowers."""
+    if not rows:
+        return {}
+    if server_of is None:
+        config = fleet_service.settings()
+        server_of = functools.partial(fleet_service.server_of, config=config)
+    panes, _unanswered = _pane_pids(rows, server_of)
+    roots: dict[str, int] = {}
+    for row in rows:
+        found = panes.get(row.id)
+        if found is None or row.pane_id not in found.pids:
+            continue
+        if fleet_service._outlived(row, found.server_started):
+            continue
+        pid = found.pids[row.pane_id]
+        if pid is not None:
+            roots[row.id] = pid
+    return roots
+
+
 def _account(slot: int | None, labels: dict[int, str]) -> str | None:
     """The slot's alias, else its built-in name, as ``fleet ls`` names it
     (``core.claude_accounts.slot_name``: every agent's plain home by its own name, ``plain

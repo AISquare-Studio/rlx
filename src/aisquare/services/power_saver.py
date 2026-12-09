@@ -1,0 +1,1127 @@
+"""Power saver (PS1, the owner's ask): while a person needs the machine (a call, a shared
+screen), rlx keeps its agents to a CPU and a memory budget, as best it can.
+
+``[power_saver]`` (``core.config.PowerSaverSettings``) holds the switch and the two limits, each
+a share of the whole machine. "rlx" is every agent's tree (the process its tmux pane started and
+everything under it: the agent, its MCP servers, the tests and builds it runs), the fleet's tmux
+server, and rlx's own processes (every asq and the service, each with what it started).
+
+**Measured** with ONE ``ps`` per tick (``core.process_table``, as ``fleet top`` reads it) and one
+``list-panes`` per tmux server (``fleet_top.agent_roots``): CPU is the summed ``pcpu`` over 100
+times the logical CPUs, memory the summed resident size over the machine's memory
+(:func:`share_of_rlx`). On macOS memory also reads over its limit while the kernel's memory
+pressure is at warn or worse (``core.memory``): what slows the browser is pressure, not rlx's
+share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
+
+**Four steps, mildest first** (:func:`tick_power_saver`, every :data:`TICK_SECONDS`):
+
+1. **Priority.** While it is on, every process in every agent tree runs at background priority,
+   each new one as a tick first sees it (:class:`Priority`): on macOS the call ``taskpolicy -b
+   -p <pid>`` makes, ``setpriority(PRIO_DARWIN_PROCESS, pid, PRIO_DARWIN_BG)``, made here
+   without a process per pid, and undone as ``taskpolicy -B`` undoes it (measured the same on
+   macOS 27: a child's ``pri`` 31 to 4 and back, no root); on Linux nice 19 and the idle I/O
+   class (``ionice -c3``); on Windows, which runs no fleet, nothing. Off, the processes rlx
+   lowered get normal priority back (Linux lets only root raise a nice value again: there
+   those keep nice 19 until they end, said in :attr:`Report.kept_low`). Nothing outside the
+   agents' trees is touched.
+2. **Hold.** While rlx is over either limit, a spawn is held with the reason "power saver":
+   :func:`busy_signal` is a busy signal beside ``core.load``'s (``fleet.busy_reading``), so
+   the hold's words and ``fleet capacity`` name it, and ``fleet gate`` admits one run at a
+   time (``fleet.wait_for_room``).
+3. **Managers.** A board note to every running manager as it turns on, again at most every
+   :data:`NOTE_EVERY` while rlx stays over a limit, and "carry on" as it turns off, through
+   ``team.add_note`` addressed to the manager: the board's own path, which wakes it.
+4. **Pause, memory only.** Over the memory limit for :data:`PAUSE_AFTER` in a row: one agent a
+   tick that sits at its idle, empty prompt (``fleet.quiet_prompt_refusal``, as the home's move
+   asks it) is paused (``fleet.pause_agent``), the largest tree first, until memory is under.
+   Never a manager or the captain, never an agent mid-turn. Off, exactly the agents rlx paused
+   are resumed. Nothing is frozen (no ``SIGSTOP`` duty cycle): tests stopped and started would
+   fail on timing, and agents would chase failures that are not real.
+
+**Where it ticks.** In the long-running rlx that is up: the rlx service
+(``service_host.PowerSaverPart``) when it runs, a TUI's own timer when none does, as the
+manager nudges pick one (``cli.ui.service_client``). A tick holds :data:`LOCK_NAME` and one
+that finds it held does nothing, so two TUIs on a home never both enforce. What a tick found is
+kept in :data:`STATE_NAME` under the run folder (:class:`State`): the hold, the gate, the CLI's
+status and the settings page read it, and the next tick, in this process or another, goes on
+from it (who rlx lowered and paused, when it last told the managers).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+
+from aisquare.core import atomic, locking, paths, process_table
+from aisquare.core.config import PowerSaverSettings
+from aisquare.core.load import Signal
+from aisquare.core.memory import Pressure
+from aisquare.models import FleetAgent
+
+_log = logging.getLogger(__name__)
+
+TICK_SECONDS = 5.0
+"""How often power saver measures and acts."""
+NOTE_EVERY = timedelta(minutes=10)
+"""The least time between two notes to the managers while rlx stays over a limit."""
+PAUSE_AFTER = timedelta(minutes=2)
+"""How long memory stays over its limit before an idle agent is paused."""
+FRESH_SECONDS = 3 * TICK_SECONDS
+"""How old a tick's reading may be for the hold and the gate to take it as now; an older one
+(no rlx ticking) is measured again where it is asked."""
+STATE_NAME = "power-saver.json"
+LOCK_NAME = "power-saver.lock"
+"""Under ``<home>/run`` and ``<home>/run/locks``: what the last tick found, and the lock one tick
+at a time holds."""
+SIGNAL_NAME = "power saver"
+"""The hold's word (``core.load.Signal.name``)."""
+ACTOR = "power-saver"
+"""Who paused an agent, on the board."""
+PRESSURE_OVER: frozenset[Pressure] = frozenset({"warn", "critical"})
+"""Memory pressure that counts as over the memory limit, on macOS."""
+
+BEST_EFFORT = (
+    "rlx keeps its agents under these limits as best it can. It can't promise to: work "
+    "already running finishes its current step, and a running agent's memory can't be taken "
+    "back without pausing it."
+)
+"""The design's note, shown under the sliders and by ``rlx power-saver status``."""
+
+
+# --- the machine -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Machine:
+    """What the shares are of: the logical CPUs and the memory, in KiB (``None``: unread)."""
+
+    cpus: int | None
+    total_kb: int | None
+
+    def cores_said(self, percent: int) -> str:
+        """``25% · about 3.5 of 14 cores``: a CPU limit, with what it comes to here."""
+        if not self.cpus:
+            return f"{percent}%"
+        cores = percent * self.cpus / 100
+        return f"{percent}% · about {_one_place(cores)} of {self.cpus} cores"
+
+    def memory_said(self, percent: int) -> str:
+        """``35% · about 17 of 48 GB``: a memory limit, with what it comes to here."""
+        if not self.total_kb:
+            return f"{percent}%"
+        total = self.total_kb / (1024 * 1024)
+        part = percent * total / 100
+        return f"{percent}% · about {_size(part)} of {_size(total)} GB"
+
+
+def _one_place(number: float) -> str:
+    """``3.5``, ``7``: one decimal place, none when it is a whole number."""
+    rounded = round(number, 1)
+    return f"{rounded:g}" if rounded != int(rounded) else str(int(rounded))
+
+
+def _size(gb: float) -> str:
+    """GB as a person says them: whole from 10 up, one decimal place under it."""
+    return str(round(gb)) if gb >= 10 else _one_place(gb)
+
+
+def this_machine() -> Machine:
+    """This machine's logical CPUs and memory. Never raises."""
+    from aisquare.core import memory
+
+    head = memory.headroom()
+    total = head.total_mb * 1024 if head.total_mb else None
+    return Machine(os.cpu_count(), total)
+
+
+# --- the share -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Usage:
+    """rlx's share of the machine at one reading."""
+
+    cpu_percent: float | None
+    """Summed ``pcpu`` over 100 x the logical CPUs, as a percentage; ``None``: unread."""
+    memory_percent: float | None
+    """Summed resident memory over the machine's, as a percentage; ``None``: unread."""
+    pressure: Pressure = "unknown"
+    agents: int = 0
+    """Agent trees found in the table."""
+    processes: int = 0
+    """Processes counted, every tree's, each once."""
+
+    def said(self) -> str:
+        """``18% CPU · 9% memory``, and ``memory pressure warn`` when it is."""
+        cpu = _percent(self.cpu_percent)
+        memory = _percent(self.memory_percent)
+        line = f"{cpu} CPU · {memory} memory"
+        if self.pressure in PRESSURE_OVER:
+            line += f" · memory pressure {self.pressure}"
+        return line
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "cpu_percent": self.cpu_percent,
+            "memory_percent": self.memory_percent,
+            "pressure": self.pressure,
+            "agents": self.agents,
+            "processes": self.processes,
+        }
+
+    @classmethod
+    def from_saved(cls, data: object) -> Usage | None:
+        if not isinstance(data, Mapping):
+            return None
+        pressure = data.get("pressure")
+        return cls(
+            _number(data.get("cpu_percent")),
+            _number(data.get("memory_percent")),
+            pressure if pressure in ("normal", "warn", "critical") else "unknown",
+            _whole(data.get("agents")) or 0,
+            _whole(data.get("processes")) or 0,
+        )
+
+
+def _percent(value: float | None) -> str:
+    return "?%" if value is None else f"{round(value)}%"
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def share_of_rlx(
+    table: process_table.Table,
+    agent_roots: Iterable[int],
+    own_roots: Iterable[int],
+    machine: Machine,
+    *,
+    pressure: Pressure = "unknown",
+    singles: Iterable[int] = (),
+) -> Usage:
+    """rlx's share of ``machine`` in ``table``: every process under ``agent_roots`` and
+    ``own_roots`` (each tree whole) and each of ``singles`` alone (the tmux server, whose own
+    tree is the panes'), each process counted once however many trees hold it."""
+    agents = [root for root in agent_roots if root in table.procs]
+    pids: set[int] = set()
+    for root in [*agents, *own_roots]:
+        pids |= table.members(root)
+    pids |= {pid for pid in singles if pid in table.procs}
+    cpu = sum(table.procs[pid].cpu for pid in pids)
+    rss = sum(table.procs[pid].rss_kb for pid in pids)
+    cpu_percent = cpu / machine.cpus if machine.cpus else None
+    memory_percent = rss * 100 / machine.total_kb if machine.total_kb else None
+    return Usage(
+        round(cpu_percent, 1) if cpu_percent is not None else None,
+        round(memory_percent, 1) if memory_percent is not None else None,
+        pressure,
+        len(agents),
+        len(pids),
+    )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """A reading against the limits."""
+
+    cpu: bool
+    """Over the CPU limit."""
+    memory: bool
+    """Over the memory limit by rlx's share."""
+    pressure: bool = False
+    """Over the memory limit by the machine's memory pressure (macOS, warn or worse)."""
+
+    @property
+    def memory_over(self) -> bool:
+        return self.memory or self.pressure
+
+    @property
+    def over(self) -> bool:
+        return self.cpu or self.memory_over
+
+    def why(self, usage: Usage, settings: PowerSaverSettings) -> str:
+        """``CPU 41% over 25%; memory pressure warn``: what is over, for a status line."""
+        parts = []
+        if self.cpu:
+            parts.append(f"CPU {_percent(usage.cpu_percent)} over {settings.cpu_percent}%")
+        if self.memory:
+            parts.append(f"memory {_percent(usage.memory_percent)} over {settings.memory_percent}%")
+        if self.pressure:
+            parts.append(f"memory pressure {usage.pressure}")
+        return "; ".join(parts) or "under both limits"
+
+
+def judge(usage: Usage, settings: PowerSaverSettings, platform: str = sys.platform) -> Verdict:
+    """``usage`` against ``settings``' limits: over a limit when above it; on macOS memory is
+    also over while memory pressure reads warn or worse. A figure that could not be read is
+    over nothing."""
+    cpu = usage.cpu_percent is not None and usage.cpu_percent > settings.cpu_percent
+    memory = usage.memory_percent is not None and usage.memory_percent > settings.memory_percent
+    pressure = platform == "darwin" and usage.pressure in PRESSURE_OVER
+    return Verdict(cpu, memory, pressure)
+
+
+# --- what the last tick found ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Paused:
+    """An agent power saver paused: what its resume needs."""
+
+    agent_id: str
+    project_id: str
+    label: str
+    at: datetime
+
+    def as_json(self) -> dict[str, str]:
+        return {
+            "agent_id": self.agent_id,
+            "project_id": self.project_id,
+            "label": self.label,
+            "at": self.at.isoformat(),
+        }
+
+    @classmethod
+    def from_saved(cls, data: object) -> Paused | None:
+        if not isinstance(data, Mapping):
+            return None
+        try:
+            return cls(
+                str(data["agent_id"]),
+                str(data["project_id"]),
+                str(data["label"]),
+                datetime.fromisoformat(str(data["at"])),
+            )
+        except (KeyError, ValueError):
+            return None
+
+
+@dataclass(frozen=True)
+class State:
+    """What power saver last found and did, kept between ticks (:data:`STATE_NAME`)."""
+
+    on: bool = False
+    """Whether it was on at the last tick: a tick that finds the switch otherwise turns it."""
+    since: datetime | None = None
+    measured_at: datetime | None = None
+    usage: Usage | None = None
+    over_cpu: bool = False
+    over_memory: bool = False
+    cpu_limit: int | None = None
+    memory_limit: int | None = None
+    memory_over_since: datetime | None = None
+    last_note_at: datetime | None = None
+    lowered: frozenset[int] = frozenset()
+    """The pids rlx put at background priority, which it puts back as it turns off."""
+    paused: tuple[Paused, ...] = ()
+    """The agents rlx paused, which it resumes as it turns off."""
+    kept_low: int = 0
+    """Processes whose priority could not be put back (Linux's nice: only root raises it)."""
+    problem: str | None = None
+    """What the last tick could not do, said by the status."""
+
+    @property
+    def over(self) -> bool:
+        return self.over_cpu or self.over_memory
+
+    def fresh(self, now: datetime, within: float = FRESH_SECONDS) -> bool:
+        """Whether its reading is recent enough to stand for now."""
+        return self.measured_at is not None and timedelta(0) <= now - self.measured_at <= timedelta(
+            seconds=within
+        )
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "on": self.on,
+            "since": _iso(self.since),
+            "measured_at": _iso(self.measured_at),
+            "usage": self.usage.as_json() if self.usage is not None else None,
+            "over_cpu": self.over_cpu,
+            "over_memory": self.over_memory,
+            "cpu_limit": self.cpu_limit,
+            "memory_limit": self.memory_limit,
+            "memory_over_since": _iso(self.memory_over_since),
+            "last_note_at": _iso(self.last_note_at),
+            "lowered": sorted(self.lowered),
+            "paused": [each.as_json() for each in self.paused],
+            "kept_low": self.kept_low,
+            "problem": self.problem,
+        }
+
+    @classmethod
+    def from_saved(cls, data: object) -> State:
+        """The state ``data`` holds; what does not read is left at its default."""
+        if not isinstance(data, Mapping):
+            return cls()
+        lowered = data.get("lowered")
+        paused = data.get("paused")
+        problem = data.get("problem")
+        return cls(
+            on=data.get("on") is True,
+            since=_when(data.get("since")),
+            measured_at=_when(data.get("measured_at")),
+            usage=Usage.from_saved(data.get("usage")),
+            over_cpu=data.get("over_cpu") is True,
+            over_memory=data.get("over_memory") is True,
+            cpu_limit=_whole(data.get("cpu_limit")),
+            memory_limit=_whole(data.get("memory_limit")),
+            memory_over_since=_when(data.get("memory_over_since")),
+            last_note_at=_when(data.get("last_note_at")),
+            lowered=frozenset(
+                pid for pid in (lowered if isinstance(lowered, list) else []) if _whole(pid)
+            ),
+            paused=tuple(
+                each
+                for each in (Paused.from_saved(item) for item in paused or [])
+                if each is not None
+            )
+            if isinstance(paused, list)
+            else (),
+            kept_low=_whole(data.get("kept_low")) or 0,
+            problem=problem if isinstance(problem, str) else None,
+        )
+
+
+def _iso(when: datetime | None) -> str | None:
+    return when.isoformat() if when is not None else None
+
+
+def _when(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.utcoffset() is not None else None
+
+
+def state_path() -> Path:
+    return paths.run_dir() / STATE_NAME
+
+
+def read_state(path: Path | None = None) -> State:
+    """What the last tick kept; a fresh :class:`State` when there is none or it will not read."""
+    try:
+        data = json.loads((path or state_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return State()
+    return State.from_saved(data)
+
+
+def write_state(state: State, path: Path | None = None) -> None:
+    """Keep ``state`` for the next tick and the readers; a write that fails is logged."""
+    target = path or state_path()
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic.write_replacing(target, json.dumps(state.as_json()), durable=False, owner_only=True)
+    except OSError:
+        _log.warning("power saver could not keep what it found", exc_info=True)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# --- step 1: priority ---------------------------------------------------------------------------
+
+PRIO_DARWIN_PROCESS = 4
+PRIO_DARWIN_BG = 0x1000
+"""``<sys/resource.h>``: what ``taskpolicy -b -p`` passes to ``setpriority`` (``-B``: 0)."""
+LINUX_NICE = 19
+LINUX_IDLE_CLASS = "3"
+LINUX_NO_CLASS = "0"
+"""``ionice``'s idle class, and its "none" (the default: best effort by the nice value)."""
+
+
+class Priority(Protocol):
+    """How processes are put at background priority and back: one per platform, or a test's."""
+
+    def lower_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        """Put ``pids`` at background priority; the ones that are now."""
+        ...
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        """Give ``pids`` normal priority back; the ones that have it now."""
+        ...
+
+
+SetPriority = Callable[[int, int, int], None]
+"""``os.setpriority``, or a test's fake."""
+
+
+def _setpriority(which: int, who: int, priority: int) -> None:
+    if sys.platform == "win32":  # no such call there; and the guard mypy reads
+        raise OSError(errno.ENOSYS, "no setpriority on Windows")
+    os.setpriority(which, who, priority)
+
+
+def _each(pids: Sequence[int], call: Callable[[int], None]) -> frozenset[int]:
+    """The pids ``call`` went through for; one that ended meanwhile, or that this user may not
+    change, is left out."""
+    done: set[int] = set()
+    for pid in pids:
+        try:
+            call(pid)
+        except OSError:  # ESRCH: it ended; EPERM / EACCES: not ours to change
+            continue
+        done.add(pid)
+    return frozenset(done)
+
+
+@dataclass
+class DarwinPriority:
+    """macOS: ``setpriority(PRIO_DARWIN_PROCESS, pid, PRIO_DARWIN_BG)``, what ``taskpolicy -b -p
+    <pid>`` calls (its man page: "-b … setpriority(2) with a priority of PRIO_DARWIN_BG"), and
+    ``0`` as ``-B`` "moves target process out of PRIO_DARWIN_BG". On Apple silicon a background
+    process runs on the efficiency cores, its disk and network throttled. No root for one's
+    own processes."""
+
+    call: SetPriority = _setpriority
+
+    def lower_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        return _each(pids, lambda pid: self.call(PRIO_DARWIN_PROCESS, pid, PRIO_DARWIN_BG))
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        return _each(pids, lambda pid: self.call(PRIO_DARWIN_PROCESS, pid, 0))
+
+
+Runner = Callable[[Sequence[str]], int]
+"""Runs a command and returns its exit status: ``ionice``'s, or a test's fake."""
+
+
+def _run_quietly(argv: Sequence[str]) -> int:
+    from aisquare.core.spawn import spawn_close_fds
+
+    try:
+        done = subprocess.run(
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            check=False,
+            close_fds=spawn_close_fds(list(argv)),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return -1
+    return done.returncode
+
+
+@dataclass
+class LinuxPriority:
+    """Linux: nice 19 (``setpriority(PRIO_PROCESS)``) and the idle I/O class (``ionice -c3``,
+    one ``ionice`` for every pid a tick lowers). Back: nice 0, which an unprivileged user may
+    not set again on most systems (``RLIMIT_NICE``): those processes keep nice 19 until they end,
+    and are not counted as restored; and ``ionice -c0``, the default class."""
+
+    call: SetPriority = _setpriority
+    run: Runner = _run_quietly
+    ionice: str | None = field(default_factory=lambda: shutil.which("ionice"))
+
+    def lower_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        prio = getattr(os, "PRIO_PROCESS", 0)
+        done = _each(pids, lambda pid: self.call(prio, pid, LINUX_NICE))
+        if done and self.ionice:
+            self.run([self.ionice, "-c", LINUX_IDLE_CLASS, "-p", *map(str, sorted(done))])
+        return done
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        prio = getattr(os, "PRIO_PROCESS", 0)
+        if pids and self.ionice:
+            self.run([self.ionice, "-c", LINUX_NO_CLASS, "-p", *map(str, sorted(pids))])
+        return _each(pids, lambda pid: self.call(prio, pid, 0))
+
+
+class NoPriority:
+    """Where rlx runs no fleet (native Windows): nothing to lower."""
+
+    def lower_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        return frozenset()
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        return frozenset()
+
+
+def priority_for(platform: str = sys.platform) -> Priority:
+    """This platform's :class:`Priority`."""
+    if platform == "darwin":
+        return DarwinPriority()
+    if platform.startswith("linux"):
+        return LinuxPriority()
+    return NoPriority()
+
+
+PLATFORM_STEPS: dict[str, str] = {
+    "darwin": "background priority (taskpolicy -b), hold, notes, pause",
+    "linux": "nice 19 and idle I/O, hold, notes, pause",
+    "win32": "nothing: rlx runs no agents here",
+}
+"""Which steps each platform gets, as ``rlx power-saver status`` says it."""
+
+
+def steps_here(platform: str = sys.platform) -> str:
+    return PLATFORM_STEPS.get(
+        "linux" if platform.startswith("linux") else platform, PLATFORM_STEPS["win32"]
+    )
+
+
+# --- step 3: the managers' note -------------------------------------------------------------------
+
+
+def note_on(settings: PowerSaverSettings, usage: Usage | None) -> str:
+    """The note a manager gets as power saver turns on, and again while rlx stays over: the
+    design's words, with the limits and where rlx is."""
+    at = (
+        f"{_percent(usage.cpu_percent)} / {_percent(usage.memory_percent)}"
+        if usage is not None
+        else "not measured yet"
+    )
+    if usage is not None and usage.pressure in PRESSURE_OVER:
+        at += f", memory pressure {usage.pressure}"
+    return (
+        f"Your person needs the machine right now (power saver: {settings.cpu_percent}% CPU / "
+        f"{settings.memory_percent}% memory; rlx is at {at}). Don't start test suites or "
+        "builds, don't spawn, let idle agents go, keep the fewest agents working."
+    )
+
+
+NOTE_OFF = (
+    "Power saver is off: carry on. Agents run at normal priority again, and spawns and test "
+    "runs are no longer held for it."
+)
+
+
+def note_due(state: State, now: datetime, verdict: Verdict) -> bool:
+    """Whether the managers get the note again now: rlx over a limit, and none sent in the
+    last :data:`NOTE_EVERY` (the one sent as it turned on counts)."""
+    if not verdict.over:
+        return False
+    return state.last_note_at is None or now - state.last_note_at >= NOTE_EVERY
+
+
+# --- step 4: pausing idle agents ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A live agent, as step 4 weighs it: its row, its tree's resident memory, and whether it
+    sits at its idle, empty prompt (``None``: not asked)."""
+
+    row: FleetAgent
+    rss_kb: int
+    idle: bool | None = None
+
+
+def never_paused(row: FleetAgent) -> bool:
+    """A manager (it runs the others, and would be gone for the team's whole pause) or the
+    captain: never paused by power saver."""
+    from aisquare.core import experimental
+
+    return row.role == "manager" or experimental.captain_role(row.role)
+
+
+def pick_to_pause(
+    candidates: Iterable[Candidate], idle: Callable[[FleetAgent], bool]
+) -> FleetAgent | None:
+    """The agent to pause now: the largest tree among those that are no manager or captain,
+    asked largest first whether it sits idle at an empty prompt (``idle``), the first that
+    does. ``None`` when none does. Each is asked only until one answers yes."""
+    ranked = sorted(
+        (each for each in candidates if not never_paused(each.row)),
+        key=lambda each: (-each.rss_kb, each.row.label),
+    )
+    for each in ranked:
+        if each.idle if each.idle is not None else idle(each.row):
+            return each.row
+    return None
+
+
+# --- the tick ------------------------------------------------------------------------------------
+
+
+@dataclass
+class Seams:
+    """What a tick reads and does, each replaceable by a test: the fleet's rows and their panes'
+    pids, ``ps``, the machine, the priority calls, the board, and the fleet's pause and resume."""
+
+    rows: Callable[[], list[FleetAgent]]
+    roots: Callable[[list[FleetAgent]], dict[str, int]]
+    read_ps: process_table.Reader | None
+    machine: Callable[[], Machine]
+    pressure: Callable[[], Pressure]
+    own: Callable[[], list[int]]
+    priority: Priority
+    note: Callable[[FleetAgent, str], None]
+    idle: Callable[[FleetAgent], bool]
+    pause: Callable[[FleetAgent], None]
+    resume: Callable[[Paused], bool]
+    clock: Callable[[], datetime] = _now
+    platform: str = sys.platform
+
+
+def default_seams() -> Seams:
+    """The real ones: the store's live rows, tmux, ``ps``, the board, the fleet."""
+    return Seams(
+        rows=_live_rows,
+        roots=_agent_roots,
+        read_ps=None,
+        machine=this_machine,
+        pressure=_pressure,
+        own=_own_pids,
+        priority=priority_for(),
+        note=_note_to_manager,
+        idle=_idle,
+        pause=_pause,
+        resume=_resume,
+    )
+
+
+def _live_rows() -> list[FleetAgent]:
+    from aisquare.core.store import store_session
+
+    with store_session() as store:
+        return list(store.live_fleet_agents())
+
+
+def _agent_roots(rows: list[FleetAgent]) -> dict[str, int]:
+    from aisquare.services import fleet_top
+
+    return fleet_top.agent_roots(rows)
+
+
+def _pressure() -> Pressure:
+    from aisquare.core import memory
+
+    return memory.headroom().pressure
+
+
+def _own_pids() -> list[int]:
+    """rlx's own processes: every asq and the service on this host (the instance registry),
+    the tick's own process among them when it is one. Not a command's (``rlx power-saver
+    status``), whose own start-up would read as rlx's load. None when the registry cannot be
+    read."""
+    from aisquare.core import instances
+
+    with contextlib.suppress(Exception):
+        here = instances.host_name()
+        return sorted({i.pid for i in instances.live_instances(prune=False) if i.host == here})
+    return []
+
+
+def _note_to_manager(row: FleetAgent, text: str) -> None:
+    """One note on the board ``row`` (a manager) reads, addressed to the manager: the board's
+    own write, which wakes it (``team.add_note``)."""
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import team as team_service
+
+    team_service.add_note(text, to_role="manager", board_id=fleet_service._board_of_row(row))
+
+
+def _idle(row: FleetAgent) -> bool:
+    """Whether ``row``'s agent sits at its idle, empty prompt, read from its screen as the
+    fleet reads it before it types (``fleet.quiet_prompt_refusal``)."""
+    from aisquare.services import fleet as fleet_service
+
+    try:
+        return fleet_service.quiet_prompt_refusal(row) is None
+    except Exception:  # a screen that could not be read is no idle prompt
+        return False
+
+
+def _pause(row: FleetAgent) -> None:
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+
+    with store_session() as store:
+        project = store.get_project(row.project_id)
+    if project is None:
+        raise LookupError(f"{row.label}'s project is gone")
+    fleet_service.pause_agent(project, row.label, agent_id=row.id, actor=ACTOR)
+
+
+def _resume(paused: Paused) -> bool:
+    """``paused``'s agent started again, as ``fleet resume`` starts it, if it is still the pause
+    power saver made (its label's newest row, ended by that pause); ``False`` when another hand
+    resumed or stopped it meanwhile, which is left as it is."""
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+
+    with store_session() as store:
+        row = store.get_fleet_agent(paused.agent_id)
+        project = store.get_project(paused.project_id)
+        head = store.fleet_agent_by_label(paused.project_id, paused.label, live_only=False)
+    if row is None or project is None or head is None or head.id != row.id:
+        return False
+    if row.ended_at is None or row.paused_at is None:
+        return False
+    fleet_service.restart(
+        project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
+    )
+    return True
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One look at the fleet: its rows, their roots, the table, and rlx's share."""
+
+    rows: list[FleetAgent]
+    roots: dict[str, int]
+    table: process_table.Table | None
+    usage: Usage | None
+
+    def agent_pids(self) -> frozenset[int]:
+        """Every process in every agent tree: what priority acts on."""
+        if self.table is None:
+            return frozenset()
+        pids: set[int] = set()
+        for root in self.roots.values():
+            pids |= self.table.members(root)
+        return frozenset(pids)
+
+    def tree_rss(self, row: FleetAgent) -> int:
+        root = self.roots.get(row.id)
+        if root is None or self.table is None:
+            return 0
+        use = self.table.tree(root)
+        return use.rss_kb if use is not None else 0
+
+
+def read_fleet(seams: Seams) -> Reading:
+    """The fleet now, with ONE ``ps``: rows, their panes' pids, and rlx's share."""
+    rows = seams.rows()
+    roots = seams.roots(rows) if rows else {}
+    table = process_table.read(seams.read_ps)
+    if table is None:
+        return Reading(rows, roots, None, None)
+    servers = {table.procs[root].ppid for root in roots.values() if root in table.procs}
+    usage = share_of_rlx(
+        table,
+        roots.values(),
+        seams.own(),
+        seams.machine(),
+        pressure=seams.pressure(),
+        singles=servers - {0, 1},
+    )
+    return Reading(rows, roots, table, usage)
+
+
+@dataclass(frozen=True)
+class Report:
+    """What one tick did, for the service's health and the logs."""
+
+    state: State
+    did: tuple[str, ...] = ()
+    skipped: str | None = None
+    """Why the tick did nothing: off, or another rlx enforces."""
+
+    def said(self) -> str:
+        if self.skipped is not None:
+            return self.skipped
+        usage = self.state.usage
+        head = f"rlx at {usage.said()}" if usage is not None else "rlx not measured"
+        return "; ".join([*self.did, head])
+
+
+def tick_power_saver(
+    seams: Seams | None = None,
+    *,
+    settings: PowerSaverSettings | None = None,
+    state_file: Path | None = None,
+    lock_file: Path | None = None,
+) -> Report:
+    """One tick of power saver: turn it on or off as the switch now says, or, while it is on,
+    measure and take each step. One at a time per home (:data:`LOCK_NAME`): a tick that finds
+    the lock held does nothing. Never raises for what a step could not do: that step is said
+    in the report and the state, and the next tick tries again."""
+    if settings is None:
+        from aisquare.services.settings import power_saver_settings
+
+        settings = power_saver_settings()
+    lock = lock_file or (paths.run_dir() / "locks" / LOCK_NAME)
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with locking.holding(lock, wait_s=0):
+            return _tick_held(seams, settings, state_file)
+    except TimeoutError:
+        return Report(read_state(state_file), skipped="another rlx enforces power saver")
+
+
+_tui_ticked: float | None = None
+"""When (``time.monotonic``) :func:`tick_when_due` last looked."""
+
+
+def tick_when_due(
+    settings: PowerSaverSettings,
+    *,
+    every: float = TICK_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Report | None:
+    """A TUI's tick, where no rlx service hosts it (``cli.ui.app``'s frame read, which sends
+    the held-back nudges the same way): at most one look every ``every`` seconds, and no tick
+    while power saver is off with nothing left to undo, so an asq with it off reads one small
+    file now and then and writes nothing. ``None`` when it did not tick."""
+    global _tui_ticked
+    now = clock()
+    if _tui_ticked is not None and 0 <= now - _tui_ticked < every:
+        return None
+    _tui_ticked = now
+    if not settings.enabled and not read_state().on:
+        return None
+    return tick_power_saver(settings=settings)
+
+
+def _tick_held(
+    seams: Seams | None, settings: PowerSaverSettings, state_file: Path | None
+) -> Report:
+    state = read_state(state_file)
+    if not settings.enabled and not state.on:
+        return Report(state, skipped="off")
+    seams = seams or default_seams()
+    now = seams.clock()
+    if not settings.enabled:
+        report = _turn_off(seams, state, now)
+        write_state(report.state, state_file)
+        return report
+    report = _keep_to_it(seams, settings, state, now)
+    write_state(report.state, state_file)
+    return report
+
+
+def _managers(rows: Iterable[FleetAgent]) -> list[FleetAgent]:
+    """One running manager row a board: a note is the board's, read by each manager on it."""
+    seen: set[str] = set()
+    found = []
+    for row in rows:
+        board = row.board or row.project_id
+        if row.role == "manager" and board not in seen:
+            seen.add(board)
+            found.append(row)
+    return found
+
+
+def _tell(seams: Seams, rows: Iterable[FleetAgent], text: str, did: list[str]) -> list[str]:
+    """``text`` to every running manager's board; what went wrong, by manager."""
+    told, failed = 0, []
+    for manager in _managers(rows):
+        try:
+            seams.note(manager, text)
+            told += 1
+        except Exception as exc:  # one board that will not take it never costs the others
+            failed.append(f"{manager.label}: {type(exc).__name__}: {exc}")
+    if told:
+        did.append(f"told {told} manager{'s' if told != 1 else ''}")
+    return failed
+
+
+def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: datetime) -> Report:
+    did: list[str] = []
+    problems: list[str] = []
+    reading = read_fleet(seams)
+    usage = reading.usage
+    verdict = judge(usage, settings, seams.platform) if usage is not None else Verdict(False, False)
+    if usage is None:
+        problems.append("ps could not be read: nothing measured")
+    # Step 3: the managers, as it turns on, and again while over.
+    last_note = state.last_note_at
+    if not state.on:
+        problems += _tell(seams, reading.rows, note_on(settings, usage), did)
+        last_note = now
+        did.insert(0, "turned on")
+    elif note_due(replace(state, last_note_at=last_note), now, verdict):
+        problems += _tell(seams, reading.rows, note_on(settings, usage), did)
+        last_note = now
+    # Step 1: every agent process at background priority, each new one as it is seen.
+    lowered = state.lowered
+    if reading.table is not None:  # unread, what it lowered is kept for its turn-off
+        pids = reading.agent_pids()
+        fresh = sorted(pids - state.lowered)
+        now_low = seams.priority.lower_priority(fresh) if fresh else frozenset()
+        lowered = (state.lowered & pids) | now_low
+        if fresh:
+            did.append(f"lowered {len(lowered - state.lowered)} new process(es)")
+    # Step 4: memory over for PAUSE_AFTER, one idle agent a tick, the largest first.
+    over_since = (state.memory_over_since or now) if verdict.memory_over else None
+    paused = list(state.paused)
+    if over_since is not None and now - over_since >= PAUSE_AFTER and reading.table is not None:
+        candidates = [
+            Candidate(row, reading.tree_rss(row)) for row in reading.rows if row.id in reading.roots
+        ]
+        try:
+            chosen = pick_to_pause(candidates, seams.idle)
+            if chosen is not None:
+                seams.pause(chosen)
+                paused.append(Paused(chosen.id, chosen.project_id, chosen.label, now))
+                did.append(f"paused {chosen.label}, idle at its prompt")
+        except Exception as exc:  # the next tick asks again
+            problems.append(f"pause: {type(exc).__name__}: {exc}")
+    new = State(
+        on=True,
+        since=state.since if state.on else now,
+        measured_at=now,
+        usage=usage,
+        over_cpu=verdict.cpu,
+        over_memory=verdict.memory_over,
+        cpu_limit=settings.cpu_percent,
+        memory_limit=settings.memory_percent,
+        memory_over_since=over_since,
+        last_note_at=last_note,
+        lowered=lowered,
+        paused=tuple(paused),
+        kept_low=state.kept_low,
+        problem="; ".join(problems) or None,
+    )
+    if verdict.over and usage is not None:
+        did.append(verdict.why(usage, settings))
+    return Report(new, tuple(did))
+
+
+def _turn_off(seams: Seams, state: State, now: datetime) -> Report:
+    """Power saver turned off: normal priority back for the processes rlx lowered (and what
+    they started since, which took their priority), exactly the agents it paused resumed, and
+    "carry on" to the managers."""
+    did: list[str] = ["turned off"]
+    problems: list[str] = []
+    reading = read_fleet(seams)
+    kept_low = 0
+    if state.lowered:
+        # Unread, the pids it lowered as the last read found them: normal priority for one
+        # that is no agent's now is what it has anyway, and only root could raise one's nice.
+        back = sorted(
+            _lowered_or_under(reading, state.lowered)
+            if reading.table is not None
+            else state.lowered
+        )
+        restored = seams.priority.restore_priority(back) if back else frozenset()
+        kept_low = len(back) - len(restored)
+        did.append(f"normal priority back for {len(restored)} process(es)")
+        if kept_low:
+            did.append(f"{kept_low} kept their lower priority (only root may raise it here)")
+    resumed = 0
+    for each in state.paused:
+        try:
+            resumed += bool(seams.resume(each))
+        except Exception as exc:  # said; the others are resumed all the same
+            problems.append(f"resume {each.label}: {type(exc).__name__}: {exc}")
+    if resumed:
+        did.append(f"resumed {resumed} agent{'s' if resumed != 1 else ''} it paused")
+    rows = reading.rows if reading.rows else seams.rows()
+    problems += _tell(seams, rows, NOTE_OFF, did)
+    return Report(
+        State(
+            on=False,
+            measured_at=now,
+            usage=reading.usage,
+            kept_low=kept_low,
+            problem="; ".join(problems) or None,
+        ),
+        tuple(did),
+    )
+
+
+def _lowered_or_under(reading: Reading, lowered: Collection[int]) -> frozenset[int]:
+    """The agent processes rlx lowered, and those started under one since (which took its
+    priority), as the table now has them: never a process outside the agents' trees."""
+    table = reading.table
+    if table is None:
+        return frozenset()
+    agents = reading.agent_pids()
+    marked = set(lowered)
+    found: set[int] = set()
+    for pid in agents:
+        node: int | None = pid
+        seen: set[int] = set()
+        while node is not None and node not in seen and node in table.procs:
+            seen.add(node)
+            if node in marked:
+                found.add(pid)
+                break
+            parent = table.procs[node].ppid
+            node = parent if parent != node else None
+    return frozenset(found)
+
+
+# --- what the hold, the gate and the surfaces read ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Now:
+    """Power saver as it stands: its settings, rlx's share, and what is over."""
+
+    settings: PowerSaverSettings
+    usage: Usage | None
+    verdict: Verdict
+    state: State
+    measured: bool
+    """Measured here for want of a fresh tick, rather than read from one."""
+
+    @property
+    def over(self) -> bool:
+        return self.settings.enabled and self.verdict.over
+
+
+def now_reading(
+    seams: Seams | None = None,
+    *,
+    settings: PowerSaverSettings | None = None,
+    state_file: Path | None = None,
+    at: datetime | None = None,
+) -> Now:
+    """Power saver now: the last tick's reading while it is fresh, else measured here with one
+    ``ps`` (no rlx is ticking), acting on nothing. Never raises."""
+    if settings is None:
+        from aisquare.services.settings import power_saver_settings
+
+        settings = power_saver_settings()
+    state = read_state(state_file)
+    when = at or _now()
+    usage: Usage | None = state.usage if state.fresh(when) else None
+    measured = False
+    if usage is None:
+        try:
+            usage = read_fleet(seams or default_seams()).usage
+            measured = True
+        except Exception:  # a store or tmux that will not answer: unread, so over nothing
+            _log.info("power saver could not measure rlx", exc_info=True)
+            usage = None
+    verdict = judge(usage, settings) if usage is not None else Verdict(False, False)
+    return Now(settings, usage, verdict, state, measured)
+
+
+def busy_signal(seams: Seams | None = None) -> Signal | None:
+    """Power saver as one of admission's busy signals (``core.load``): busy while it is on and
+    rlx is over either limit, so a spawn is held with the reason "power saver" and ``fleet
+    capacity`` names it; ``None`` while it is off (no signal at all), and on Windows, where
+    rlx runs no fleet. Never raises."""
+    from aisquare.services.settings import power_saver_settings
+
+    settings = power_saver_settings()
+    if not settings.enabled or sys.platform == "win32":
+        return None
+    threshold = f"{settings.cpu_percent}% CPU or {settings.memory_percent}% memory"
+    if sys.platform == "darwin":
+        threshold += " or memory pressure warn"
+    try:
+        found = now_reading(seams, settings=settings)
+    except Exception:  # a probe is an answer or unknown, never a crash at spawn
+        return Signal(SIGNAL_NAME, "on, rlx not measured", threshold, "unknown")
+    if found.usage is None:
+        return Signal(SIGNAL_NAME, "on, rlx not measured", threshold, "unknown")
+    value = f"on, rlx at {found.usage.said()}"
+    return Signal(SIGNAL_NAME, value, threshold, "busy" if found.verdict.over else "ok")

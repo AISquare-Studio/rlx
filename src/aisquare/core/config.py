@@ -15,6 +15,7 @@ import codecs
 import contextlib
 import contextvars
 import errno
+import math
 import os
 import re
 import shutil
@@ -25,10 +26,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 import tomli_w
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from aisquare.core import paths
 from aisquare.core.atomic import write_replacing
@@ -1407,6 +1416,106 @@ class SharingSettings(BaseModel):
     active_ping: bool = True
 
 
+class PercentRange(NamedTuple):
+    """Where a power saver limit may sit: ``low`` to ``high`` percent, in steps of ``step``."""
+
+    low: int
+    high: int
+    step: int
+
+    def kept(self, value: float) -> int:
+        """``value`` on the nearest step, inside the range."""
+        stepped = self.low + round((value - self.low) / self.step) * self.step
+        return int(min(self.high, max(self.low, stepped)))
+
+
+POWER_SAVER_RANGES: Final[dict[str, PercentRange]] = {
+    "cpu_percent": PercentRange(10, 80, 5),
+    "memory_percent": PercentRange(20, 80, 5),
+}
+"""``[power_saver]``'s two limits and where each may sit (PS1)."""
+
+
+class PowerSaverSettings(BaseModel):
+    """``[power_saver]`` — keep rlx to a CPU and memory budget while a person needs the machine
+    (PS1, the owner's ask): App settings ▸ User preferences ▸ *Power saver*, the tray's *Power
+    saver* item and ``rlx power-saver on|off``.
+
+    ``enabled`` off, the default. On, rlx keeps its agents and itself (``services.power_saver``):
+    every agent process at background priority; new spawns held, and ``fleet gate`` one run at
+    a time, while rlx is over either limit; a board note to every running manager; and, while
+    memory stays over its limit, the agents idle at an empty prompt paused, largest first.
+
+    ``cpu_percent`` (10 to 80, in steps of 5, default 25) and ``memory_percent`` (20 to 80,
+    default 35) are shares of the whole machine: the summed CPU of rlx's processes over every
+    logical CPU, and their resident memory over the machine's. A value off its range or its step
+    (a hand edit, ``config set``) is put on the nearest step inside it, and the change is kept
+    in :attr:`clamped`, which every surface says (never silent)."""
+
+    enabled: bool = False
+    cpu_percent: int = 25
+    memory_percent: int = 35
+    _clamped: dict[str, tuple[object, int]] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _onto_a_step(cls, data: Any, handler: Any) -> Any:
+        """Each limit the file gives put on its range's nearest step, and what it said kept
+        beside what is used (:attr:`clamped`). A value that is no number is left for the field
+        to refuse, as any other field's is."""
+        moved: dict[str, tuple[object, int]] = {}
+        if isinstance(data, dict):
+            data = dict(data)
+            for key, span in POWER_SAVER_RANGES.items():
+                said = data.get(key)
+                if isinstance(said, bool):  # a switch's value, not a share: refused, not 1
+                    raise ValueError(f"{key} is a percentage, not {str(said).lower()}")
+                number = _a_number(said)
+                if number is None:
+                    continue
+                kept = span.kept(number)
+                if kept != number:
+                    moved[key] = (said, kept)
+                data[key] = kept
+        model = handler(data)
+        model._clamped = {**model._clamped, **moved} if moved else model._clamped
+        return model
+
+    @property
+    def clamped(self) -> dict[str, tuple[object, int]]:
+        """Each limit whose value was moved onto its range: what was given, and what is used."""
+        return dict(self._clamped)
+
+    def clamp_lines(self) -> list[str]:
+        """What :attr:`clamped` says, one line a limit: ``cpu_percent was 95: it is 10 to 80 in
+        steps of 5, so 80 is used``."""
+        lines = []
+        for key, (said, kept) in self._clamped.items():
+            span = POWER_SAVER_RANGES[key]
+            lines.append(
+                f"{key} was {said}: it is {span.low} to {span.high} in steps of {span.step}, "
+                f"so {kept} is used"
+            )
+        return lines
+
+
+def _a_number(value: object) -> float | None:
+    """``value`` as a number when it is one (an int, a float, or a string of one), else
+    ``None``; never a bool, and never ``nan`` or an infinity."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
 class AppConfig(BaseModel):
     """Root configuration object persisted at ``~/.rlx/config.toml``."""
 
@@ -1432,6 +1541,7 @@ class AppConfig(BaseModel):
     tray: TraySettings = Field(default_factory=TraySettings)
     sharing: SharingSettings = Field(default_factory=SharingSettings)
     service: ServiceSettings = Field(default_factory=ServiceSettings)
+    power_saver: PowerSaverSettings = Field(default_factory=PowerSaverSettings)
 
 
 #: Sections an older build read and this one does not, each with why. An unknown section

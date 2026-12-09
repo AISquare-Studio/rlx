@@ -279,6 +279,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
         "tray": {"enabled": True, "icon": "backslash", "colour": "default", "terminal": ""},
         # asq's daily release check (services.updates).
         "updates": {"check": True},
+        # Power saver (PS1, 0.10.4): off, and the limits it keeps to once on.
+        "power_saver": {"enabled": False, "cpu_percent": 25, "memory_percent": 35},
         # The symbol index (#285); its ignore list was [snapshot]'s until #399.
         "code": {"enabled": True, "max_file_kb": 1024, "ignore": []},
         # App settings ▸ User preferences, added since; the Stop dialog's Don't ask again

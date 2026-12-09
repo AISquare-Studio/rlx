@@ -153,6 +153,22 @@ class Table:
             stack.extend(self.children.get(pid, ()))
         return TreeUse(round(cpu, 1), rss, count, top.elapsed)
 
+    def members(self, root: int) -> frozenset[int]:
+        """``root`` and every process under it, as pids: the processes :meth:`tree` sums, for a
+        reader that acts on each (power saver's priority, PS1). Empty when ``root`` is not in
+        the table. Walked with a seen set, as :meth:`tree` is."""
+        if root not in self.procs:
+            return frozenset()
+        seen: set[int] = set()
+        stack = [root]
+        while stack:
+            pid = stack.pop()
+            if pid in seen or pid not in self.procs:
+                continue
+            seen.add(pid)
+            stack.extend(self.children.get(pid, ()))
+        return frozenset(seen)
+
 
 def parse_etime(text: str) -> int | None:
     """``ps``'s ``etime`` as seconds: ``05:09``, ``03:05:09``, ``2-03:05:09``; else ``None``."""

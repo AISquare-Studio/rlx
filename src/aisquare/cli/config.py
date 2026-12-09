@@ -66,6 +66,9 @@ def set_(
     note = settings_service.what_it_changes(key, stored)
     if note and not get_state().json_output:
         stdout_console().print(note, style="dim")
+    moved = settings_service.clamped_on_set(key, value, stored)
+    if moved:  # said under --json too, on stderr: stdout's one object holds the stored value
+        typer.echo(f"note: {moved}", err=True)
 
 
 @app.command("redaction")

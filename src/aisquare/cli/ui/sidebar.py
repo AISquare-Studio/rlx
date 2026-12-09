@@ -74,6 +74,7 @@ from aisquare.cli.ui.groups import (
     UndoLayout,
 )
 from aisquare.cli.ui.instances_chip import InstancesChip
+from aisquare.cli.ui.power_saver_mark import PowerSaverMark
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import (
     MARK_STYLE,
@@ -107,6 +108,7 @@ from aisquare.services.project_groups import Arrangement, GroupEntry, arrange
 
 if TYPE_CHECKING:
     from aisquare.cli.ui.attach import ReturnTo
+    from aisquare.core.config import PowerSaverSettings
     from aisquare.core.instances import Instance
 
 
@@ -2738,6 +2740,7 @@ class OthersSection(Vertical):
             yield SilenceToggle(id="silence-toggle")
         yield UpdateRow()
         yield StatusLine(id="status-line")
+        yield PowerSaverMark(id="power-saver-mark")  # PS1: hidden while power saver is off
         yield InstancesChip(id="instances-chip")
 
 
@@ -3678,6 +3681,10 @@ class Sidebar(Vertical):
         notice = self.query_one("#projects-notice", Static)
         notice.update(Text(text or "", style="bold yellow"))
         notice.display = bool(text)
+
+    def show_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver's mark under the status line (PS1): shown while it is on."""
+        self.query_one(PowerSaverMark).show_power_saver(settings)
 
     def show_instances(self, live: Sequence[Instance], this_id: str | None) -> None:
         """The asqs live on this home (#20): the chip under the status line, while there are

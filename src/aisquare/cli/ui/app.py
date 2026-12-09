@@ -229,7 +229,7 @@ from aisquare.core import clipboard, experimental, feature_use, instances, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
 from aisquare.core.agent_adapters import get_adapter
-from aisquare.core.config import SILENCE_ALL, Silence, UiSettings
+from aisquare.core.config import SILENCE_ALL, PowerSaverSettings, Silence, UiSettings
 from aisquare.core.console import stderr_console
 from aisquare.core.feature_use import view_feature
 from aisquare.core.store import ContextStore, store_session
@@ -660,6 +660,10 @@ class _FleetRead:
     """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
     the read began: a save after it is newer than :attr:`silence`, which the frame then leaves
     alone. ``None`` for a read on the UI thread, which no save can land inside."""
+    power_saver: PowerSaverSettings | None = None
+    """``[power_saver]`` as the read found the file (PS1), for the sidebar's mark
+    (:func:`_power_saver_frame`); ``None`` when the file could not be read, or the read did not
+    ask (a read a test builds): the mark stays as it is."""
     board_seq: int | None = None
     """The newest board event on any board, read in the fleet's session when the star engine
     asked (``star_ask.read_done``); ``None`` when it did not, or the read failed."""
@@ -692,7 +696,31 @@ def _read_frame(
         done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    return replace(read, asqs=asqs, service=service, silence=settings_service.silence_setting())
+    return replace(
+        read,
+        asqs=asqs,
+        service=service,
+        silence=settings_service.silence_setting(),
+        power_saver=_power_saver_frame(enforce=service is None),
+    )
+
+
+def _power_saver_frame(*, enforce: bool) -> PowerSaverSettings | None:
+    """``[power_saver]`` for the frame (:attr:`_FleetRead.power_saver`); ``None`` when the file
+    could not be read. With ``enforce``, no rlx service hosting it (the same pick as the
+    held-back nudges, #32), its tick too, on this read's thread: no timer of its own, at most
+    one every ``power_saver.TICK_SECONDS``, and none while it is off with nothing to undo
+    (``power_saver.tick_when_due``). Not on Windows, where rlx runs no agents. Never raises: a
+    tick that fails is the next one's to try."""
+    settings = settings_service.power_saver_setting()
+    if settings is None:
+        return None
+    if enforce and sys.platform != "win32":
+        from aisquare.services import power_saver  # lazy: only a frame with no service ticks
+
+        with contextlib.suppress(Exception):
+            power_saver.tick_when_due(settings)
+    return settings
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -2638,6 +2666,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         sidebar = self.sidebar
         self.capturing = read.capturing
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
+        if read.power_saver is not None:  # PS1: its mark, read beside the store
+            sidebar.show_power_saver(read.power_saver)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -5948,6 +5978,7 @@ def _waited_reads() -> dict[str, str]:
         doctor,
         fleet_bulk,
         resources,
+        settings_power_saver,
         settings_tray,
         start_at_login,
         tmux_page,
@@ -5958,6 +5989,8 @@ def _waited_reads() -> dict[str, str]:
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
         settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
+        settings_power_saver.MACHINE_WORKER: "the machine's size, for power saver's limits",
+        settings_power_saver.NOW_WORKER: "rlx's share of the machine now",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",

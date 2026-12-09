@@ -64,6 +64,7 @@ from aisquare.core import (
     orchestrator,
     paths,
     personas,
+    procs,
     prompt_origin,
     sandbox_roots,
     selfcli,
@@ -8989,6 +8990,22 @@ def busy_thresholds(config: FleetSettings) -> load_core.Thresholds:
     )
 
 
+def power_saver_signals() -> tuple[load_core.Signal, ...]:
+    """Power saver's busy signal while it is on (PS1, ``services.power_saver.busy_signal``):
+    busy while rlx is over the person's CPU or memory limit, so a hold says "power saver";
+    none while it is off. Read before the machine's own signals, which it goes ahead of."""
+    from aisquare.services import power_saver
+
+    signal = power_saver.busy_signal()
+    return (signal,) if signal is not None else ()
+
+
+def busy_reading(config: FleetSettings) -> load_core.Reading:
+    """Every busy signal now: power saver's (:func:`power_saver_signals`), then the
+    machine's against ``[fleet] busy_*`` (``core.load.read``)."""
+    return load_core.read(busy_thresholds(config), first=power_saver_signals())
+
+
 @dataclass(frozen=True)
 class Hold:
     """A project auto admission held (``capacity_busy``): the signal that read busy, and
@@ -9116,7 +9133,7 @@ def _admit_by_load(
     if hold is not None and now < hold.until and not hold.burst:
         busy: str | None = hold.signal
     else:
-        signal = load_core.read(busy_thresholds(config)).busy
+        signal = busy_reading(config).busy
         busy = signal.said() if signal is not None else None
     if busy is None:
         seats = _admit_by_burst(project, live, config, notes, now)
@@ -9446,7 +9463,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
             admits = _burst_admits_of(hold.project_id)
             if _burst_retry(admits, _busy_burst(config), window, now) is not None:
                 continue
-            reading = reading or load_core.read(busy_thresholds(config))
+            reading = reading or busy_reading(config)
             if reading.busy is not None:
                 continue
             why = (
@@ -9456,7 +9473,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
                 else "busy_burst = 0: the burst guard holds nothing now"
             )
         elif now >= hold.until:
-            reading = reading or load_core.read(busy_thresholds(config))
+            reading = reading or busy_reading(config)
             if reading.busy is not None:
                 continue
             why = "the machine is no longer busy"
@@ -9723,6 +9740,7 @@ def capacity() -> CapacityReport:
         load_core.thermal(),
         busy_thresholds(config),
         file_events=load_core.file_events_held(head),  # names fseventsd's GBs (#92)
+        first=power_saver_signals(),  # PS1: the person's limit on rlx, named first
     ).signals
     now = _now()
     auto = config.max_agents_per_project == "auto"
@@ -9822,6 +9840,13 @@ class GateResult:
     """The CPU at the last reading (PL9): the signal that read busy, else the load per CPU."""
     cpu_busy_at_the_bound: bool = False
     """Passed at the bound with the CPU still busy: the run goes ahead anyway, said once."""
+    run: Path | None = None
+    """This gate's mark among the gated runs going on (:func:`gate_runs`), which the caller
+    takes away when its command ends (:func:`end_gate_run`); ``None`` for no command, or a
+    folder that could not be written."""
+    another_run_at_the_bound: load_core.Signal | None = None
+    """Passed at the bound while power saver held it for another gated run still going: its
+    signal, said once (PS1)."""
 
 
 def gate_floor(min_free_mb: int | None = None) -> int:
@@ -9866,7 +9891,13 @@ def wait_for_room(
 
     ``said`` hears what the gate waits for, once each: memory, the CPU, or its turn. With
     memory and the CPU both short at once it hears one line, and memory decides (review of
-    #765, 4). Every pause is one sleep up to the next reading, never past the bound."""
+    #765, 4). Every pause is one sleep up to the next reading, never past the bound.
+
+    **One run at a time under power saver** (PS1): while power saver is on and rlx is over a
+    limit (``services.power_saver.busy_signal``), a gate with room starts only when no other
+    gated run on this home is going: each one that starts keeps a mark among them for as long
+    as its command runs (:func:`gate_runs`, the caller's :func:`end_gate_run`). At the bound it
+    runs anyway, as it does for the CPU, and says so once."""
     thresholds = busy_thresholds(settings())
     started = _monotonic()
     told: set[str] = set()
@@ -9879,15 +9910,28 @@ def wait_for_room(
         memory_ok = enough and head.pressure != "critical"
         waited = _monotonic() - started
         turn = 0.0
+        saver: load_core.Signal | None = None
         if memory_ok and busy is None:
-            turn = _take_the_start_slot(cpu) if starts else 0.0
+            if starts:
+                saver = next((each for each in power_saver_signals() if each.busy), None)
+            if saver is not None and _another_gated_run():
+                turn = GATE_POLL_SECONDS  # power saver's one at a time: no start slot taken
+            else:
+                turn = _take_the_start_slot(cpu) if starts else 0.0
             if turn <= 0:
-                return GateResult(
-                    True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown
-                )
+                run = _join_the_gated_runs(alone=saver is not None) if starts else None
+                if run is not False:
+                    return GateResult(
+                        True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown,
+                        run=run,
+                    )  # fmt: skip
+                turn = GATE_POLL_SECONDS  # one joined the runs since the look above
         if waited >= wait_seconds:
+            run = None
             if memory_ok and starts:
                 _take_the_start_slot(cpu, at_the_bound=True)
+                joined = _join_the_gated_runs(alone=False)
+                run = joined if joined is not False else None
             return GateResult(
                 memory_ok,
                 head.available_mb,
@@ -9896,6 +9940,8 @@ def wait_for_room(
                 head.pressure,
                 cpu=shown,
                 cpu_busy_at_the_bound=memory_ok and busy is not None,
+                run=run,
+                another_run_at_the_bound=saver if memory_ok else None,
             )
         if said is not None:
             if not memory_ok and "memory" not in told:
@@ -9917,7 +9963,13 @@ def wait_for_room(
                 said(
                     f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway"
                 )
-            elif turn > 0 and "turn" not in told:
+            elif saver is not None and "power saver" not in told:
+                told.add("power saver")
+                said(
+                    f"waiting for the gated run already going: {saver.said()}, so the gate"
+                    f" runs one at a time; it waits up to {bound}, then runs anyway"
+                )
+            elif turn > 0 and saver is None and "turn" not in told:
                 told.add("turn")
                 said(
                     f"waiting its turn: another gated run started under {GATE_POLL_SECONDS:g} s"
@@ -9961,6 +10013,69 @@ def _take_the_start_slot(cpu: Sequence[load_core.Signal], *, at_the_bound: bool 
             return 0.0
     except OSError:  # TimeoutError too: the lock another gate kept past its wait
         return 0.0
+
+
+GATE_RUNS = "fleet-gate-runs"
+"""Under ``<home>/run/locks``: one file a gated run going on, named by its gate's pid, there
+for as long as its command runs (PS1: power saver's one run at a time)."""
+
+
+def _gate_runs_folder() -> Path:
+    return paths.run_dir() / "locks" / GATE_RUNS
+
+
+def gate_runs(folder: Path | None = None) -> list[int]:
+    """The pids of the gates whose command runs now on this home; a mark whose gate is gone (a
+    killed gate leaves its file) is taken away as it is found. Never raises: a folder that
+    cannot be read lists none."""
+    folder = folder or _gate_runs_folder()
+    try:
+        names = sorted(path.name for path in folder.iterdir())
+    except OSError:
+        return []
+    running = []
+    for name in names:
+        if not name.isdecimal():
+            continue
+        if procs.alive(int(name)):
+            running.append(int(name))
+        else:
+            with contextlib.suppress(OSError):
+                (folder / name).unlink()
+    return running
+
+
+def _join_the_gated_runs(*, alone: bool) -> Path | Literal[False] | None:
+    """This gate's mark among the gated runs, made now: what :func:`end_gate_run` takes away.
+    ``alone`` (power saver over a limit): ``False``, and no mark, while another runs. Read and
+    made under the start lock, so two gates never both find none; ``None`` when the folder or
+    the lock cannot be had, and the run starts unmarked (the gate never holds a run on
+    itself)."""
+    folder = _gate_runs_folder()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with holding(folder.parent / GATE_START_LOCK, wait_s=_GATE_START_LOCK_WAIT):
+            me = os.getpid()
+            if alone and any(pid != me for pid in gate_runs(folder)):
+                return False
+            mark = folder / str(me)
+            mark.write_text(f"{_wall():.3f}\n", encoding="ascii")
+            return mark
+    except OSError:  # TimeoutError too: a lock another gate keeps past its wait
+        return None
+
+
+def _another_gated_run() -> bool:
+    """Whether a gated run other than this gate's is going (:func:`gate_runs`)."""
+    me = os.getpid()
+    return any(pid != me for pid in gate_runs())
+
+
+def end_gate_run(mark: Path | None) -> None:
+    """A gated run's command ended: its mark taken away. Never raises."""
+    if mark is not None:
+        with contextlib.suppress(OSError):
+            mark.unlink()
 
 
 def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:

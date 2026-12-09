@@ -5,10 +5,10 @@ It runs in a process of its own, ``rlx service tray``, which the service starts 
 session bus would break, and never in the CLI or a hook (``tests/test_tray_imports.py``).
 This module is the platform's half that needs no platform: the menu built from what the
 service last wrote (``status.json``), the question *Quit rlx* asks, the terminal *Open rlx*
-starts, and the two commands *Restart* and *Quit* hand to a detached rlx. Each OS's half
-draws it: ``services.tray_macos`` (an ``NSStatusItem``, pyobjc) and ``services.tray_linux``
-(a StatusNotifierItem and its dbusmenu, jeepney), both in the ``tray`` extra and imported by
-:func:`run_tray` alone.
+starts, and the commands *Restart*, *Quit* and *Power saver* (PS1) hand to a detached rlx.
+Each OS's half draws it: ``services.tray_macos`` (an ``NSStatusItem``, pyobjc) and
+``services.tray_linux`` (a StatusNotifierItem and its dbusmenu, jeepney), both in the ``tray``
+extra and imported by :func:`run_tray` alone.
 
 The menu is built when it opens, from the file: the tray polls nothing while it is idle.
 
@@ -57,6 +57,9 @@ RESTART = "restart"
 QUIT = "quit"
 """Ask first: macOS's alert. On Linux *Quit rlx* is the submenu that holds :data:`QUIT_NOW`."""
 QUIT_NOW = "quit-now"
+POWER_SAVER = "power-saver"
+"""Power saver's check item (PS1): turned the other way by a detached ``rlx power-saver on``
+or ``off``, the one command that saves the switch, as App settings' switch saves it."""
 
 NAMED_AT_MOST = 3
 """Agents the question names before it counts the rest (``coder-1, coder-2, reviewer and 4
@@ -183,10 +186,10 @@ def look_of(icon: object, colour: object) -> Look:
     )
 
 
-def tray_table(config: Path) -> Mapping[str, Any] | None:
-    """``config``'s ``[tray]`` table: empty when the file or the table is not there, ``None``
-    when the file will not read or parse (a hand edit half done), so the tray keeps what it
-    shows. Decoded as ``core.config.decode_by_bom`` does."""
+def tray_table(config: Path, name: str = "tray") -> Mapping[str, Any] | None:
+    """``config``'s ``[tray]`` table (or the ``name`` one): empty when the file or the table is
+    not there, ``None`` when the file will not read or parse (a hand edit half done), so the
+    tray keeps what it shows. Decoded as ``core.config.decode_by_bom`` does."""
     try:
         raw = config.read_bytes()
     except FileNotFoundError:
@@ -198,8 +201,19 @@ def tray_table(config: Path) -> Mapping[str, Any] | None:
         data = tomllib.loads(raw.decode("utf-16" if utf16 else "utf-8-sig"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
-    table = data.get("tray")
+    table = data.get(name)
     return table if isinstance(table, dict) else {}
+
+
+def power_saver_on(config: Path) -> bool | None:
+    """Whether ``config`` has power saver on (``[power_saver] enabled``, PS1), read as the menu
+    opens; off when the file or the table is not there, as the config's default is. ``None``
+    when the file will not read or parse: the menu then shows no power saver item, rather than
+    a tick that may be wrong."""
+    table = tray_table(config, "power_saver")
+    if table is None:
+        return None
+    return table.get("enabled") is True
 
 
 # --- the menu -------------------------------------------------------------------------------------
@@ -215,16 +229,27 @@ class MenuItem:
     default: bool = False
     children: tuple[MenuItem, ...] = ()
     separator: bool = False
+    checked: bool | None = None
+    """A check item's tick (power saver's, PS1); ``None``: not a check item."""
 
 
 SEPARATOR = MenuItem("", separator=True)
 
+POWER_SAVER_LABEL = "Power saver"
 
-def menu_items(summary: Summary, *, error: str | None = None, ask_in_menu: bool) -> list[MenuItem]:
+
+def menu_items(
+    summary: Summary,
+    *,
+    error: str | None = None,
+    ask_in_menu: bool,
+    power_saver: bool | None = None,
+) -> list[MenuItem]:
     """The menu as it opens, in the brief's order: *Open rlx* (first, the default), *Restart
-    rlx*, *Quit rlx…*, then the status lines and what went wrong last, which do nothing when
-    clicked. ``ask_in_menu``: *Quit rlx…* is a submenu that asks (Linux), not an item whose
-    alert asks (macOS)."""
+    rlx*, *Quit rlx…*, then *Power saver*, ticked while it is on (PS1; none when
+    ``power_saver`` is ``None``, a config that would not read), then the status lines and what
+    went wrong last, which do nothing when clicked. ``ask_in_menu``: *Quit rlx…* is a submenu
+    that asks (Linux), not an item whose alert asks (macOS)."""
     rows = [
         MenuItem(f"Open {PRODUCT_NAME}", OPEN, default=True),
         MenuItem(f"Restart {PRODUCT_NAME}", RESTART),
@@ -240,6 +265,8 @@ def menu_items(summary: Summary, *, error: str | None = None, ask_in_menu: bool)
     else:
         rows.append(MenuItem(f"Quit {PRODUCT_NAME}…", QUIT))
     rows.append(SEPARATOR)
+    if power_saver is not None:
+        rows += [MenuItem(POWER_SAVER_LABEL, POWER_SAVER, checked=power_saver), SEPARATOR]
     rows += [MenuItem(line) for line in status_lines(summary)]
     if error:
         rows.append(MenuItem(error))
@@ -351,7 +378,8 @@ def _spawn_terminal(argv: Sequence[str]) -> None:
 def _spawn_rlx(args: Sequence[str]) -> None:
     """The one place the tray hands a command to rlx (``core.spawn.SEAMS``): ``rlx service
     restart`` or ``stop``, detached, since either stops the service and the service stops
-    this tray. The suite replaces this (``tests/conftest.py::no_real_tray``)."""
+    this tray; ``rlx power-saver on`` or ``off`` (PS1), which saves the switch. The suite
+    replaces this (``tests/conftest.py::no_real_tray``)."""
     from aisquare.core import spawn
 
     subprocess.Popen(
@@ -453,7 +481,23 @@ class Tray:
         return service_host.read_status()
 
     def items(self) -> list[MenuItem]:
-        return menu_items(self.summary(), error=self.error, ask_in_menu=self.platform != "darwin")
+        return menu_items(
+            self.summary(),
+            error=self.error,
+            ask_in_menu=self.platform != "darwin",
+            power_saver=self.power_saver(),
+        )
+
+    def power_saver(self) -> bool | None:
+        """Power saver's switch as the config now says (:func:`power_saver_on`); ``None`` with
+        no config passed, or one that will not read: no item for it then."""
+        if self.config is None:
+            return None
+        try:
+            return power_saver_on(self.config)
+        except Exception:  # a menu that opens without the item, never a dead tray
+            _log.warning("the tray could not read power saver's switch", exc_info=True)
+            return None
 
     def question(self) -> tuple[str, str]:
         """What macOS's alert asks before :data:`QUIT_NOW`."""
@@ -470,6 +514,11 @@ class Tray:
                 _spawn_rlx(["service", "restart"])
             elif action == QUIT_NOW:
                 _spawn_rlx(["service", "stop"])
+            elif action == POWER_SAVER:
+                on = self.power_saver()
+                if on is None:
+                    raise TrayError("the config would not read")
+                _spawn_rlx(["power-saver", "off" if on else "on"])
             elif action != QUIT:  # QUIT is the backend's to ask
                 raise TrayError(f"nothing to do for {action!r}")
         except (OSError, TrayError, ValueError) as exc:  # ValueError: a quote left open

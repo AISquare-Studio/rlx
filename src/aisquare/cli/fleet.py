@@ -2045,7 +2045,8 @@ def gate(
     Reads the machine every 5 s, and says once what it waits for. With enough memory and
     the CPU under spawn admission's load threshold, it runs the command after `--` and
     exits with its code (with no command, exits 0). It starts at most one gated run every
-    5 s on this home. At the deadline, memory still short: it runs nothing and exits 75;
+    5 s on this home. While power saver is on and rlx is over a limit, it starts one only when
+    no other gated run is going. At the deadline, memory still short: it runs nothing and exits 75;
     only the CPU still busy: it runs the command anyway and says so. A pytest run gets at
     most \\[fleet] test_gate_workers xdist workers (default 3): an -n in the command or in
     PYTEST_ADDOPTS is lowered to it, and -n auto from a config file is held to it. A number
@@ -2088,25 +2089,35 @@ def gate(
         raise typer.Exit(fleet_service.GATE_EXIT)
     if result.cpu_busy_at_the_bound and result.cpu is not None:
         _gate_says(f"running anyway after {bound}: the CPU is still busy ({result.cpu.said()})")
+    if result.another_run_at_the_bound is not None:
+        _gate_says(
+            f"running anyway after {bound}, beside the gated run already going: "
+            f"{result.another_run_at_the_bound.said()}"
+        )
     capped = fleet_service.cap_test_workers(command, config.test_gate_workers, cpus=os.cpu_count())
     for line in capped.said:
         _gate_says(line)
     command = capped.command
     code = 0
-    if command:
-        import subprocess  # lazy: only a gated run needs it
+    try:
+        if command:
+            import subprocess  # lazy: only a gated run needs it
 
-        try:
-            # Under --json the one object is stdout's: the command's own output goes to
-            # stderr, where a human still sees it (review of #323).
-            code = subprocess.run(
-                command,
-                check=False,
-                stdout=2 if as_json else None,  # fd 2: stderr
-                env={**os.environ, **capped.env} if capped.env else None,
-            ).returncode
-        except OSError as exc:
-            fail(f"could not run {command[0]}: {exc}", error="not_run")
+            try:
+                # Under --json the one object is stdout's: the command's own output goes to
+                # stderr, where a human still sees it (review of #323).
+                code = subprocess.run(
+                    command,
+                    check=False,
+                    stdout=2 if as_json else None,  # fd 2: stderr
+                    env={**os.environ, **capped.env} if capped.env else None,
+                ).returncode
+            except OSError as exc:
+                fail(f"could not run {command[0]}: {exc}", error="not_run")
+    finally:
+        # The run's mark among the gated runs, there while it ran (PS1: power saver's one at a
+        # time), taken away however it ended.
+        fleet_service.end_gate_run(result.run)
     if as_json:
         typer.echo(
             json.dumps(

@@ -13,7 +13,9 @@ from aisquare.core import paths
 from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
+    POWER_SAVER_RANGES,
     AppConfig,
+    PowerSaverSettings,
     RoleLaunchProfile,
     UiSettings,
     load_config,
@@ -167,6 +169,65 @@ def set_icon_style(style: str) -> UiSettings:
     config.ui.icons = style
     save_config(config)
     return config.ui
+
+
+def power_saver_settings() -> PowerSaverSettings:
+    """``[power_saver]`` (PS1); the defaults, power saver off, when the config is unreadable
+    (fail-open, as :func:`ui_settings`): a broken file never holds an agent back."""
+    try:
+        return load_config(copy=False).power_saver.model_copy()
+    except Exception:
+        return PowerSaverSettings()
+
+
+def power_saver_setting() -> PowerSaverSettings | None:
+    """``[power_saver]`` as the file holds it now, for a running app's sidebar mark and its
+    tick (PS1), read with each fleet frame. ``None`` when the file cannot be read: the app keeps
+    what it shows, as :func:`silence_setting`, rather than drop the mark halfway through."""
+    try:
+        return load_config(copy=False).power_saver.model_copy()
+    except Exception:
+        return None
+
+
+def set_power_saver(on: bool) -> PowerSaverSettings:
+    """Power saver's switch (``[power_saver] enabled``), saved alone: what App settings' switch,
+    the tray's item and ``rlx power-saver on|off`` all write. ``[power_saver]`` as the file now
+    holds it; raises, having written nothing, on an unreadable file, as
+    :func:`stop_asking_first` does."""
+    config = load_config()
+    config.power_saver.enabled = on
+    save_config(config)
+    return config.power_saver
+
+
+def set_power_saver_limit(key: str, percent: float) -> PowerSaverSettings:
+    """One of power saver's limits (``cpu_percent`` or ``memory_percent``), saved alone, put on
+    its range's nearest step first (``core.config.POWER_SAVER_RANGES``). ``[power_saver]`` as
+    the file now holds it, whose :attr:`~aisquare.core.config.PowerSaverSettings.clamped` says
+    when the value given was moved. ``KeyError`` for another key; raises, having written
+    nothing, on an unreadable file."""
+    if key not in POWER_SAVER_RANGES:
+        raise KeyError(key)
+    config = load_config()
+    data = config.power_saver.model_dump()
+    data[key] = percent
+    config.power_saver = PowerSaverSettings.model_validate(data)
+    save_config(config)
+    return config.power_saver
+
+
+def clamped_on_set(key: str, given: str, stored: str) -> str | None:
+    """What ``config set`` says when a power saver limit it set was moved onto its range
+    (PS1: a clamp is said, never silent), else ``None``."""
+    section, _, name = key.partition(".")
+    span = POWER_SAVER_RANGES.get(name) if section == "power_saver" else None
+    if span is None or given.strip() == stored:
+        return None
+    return (
+        f"{name} is {span.low} to {span.high} in steps of {span.step}: {given.strip()} "
+        f"was moved to {stored}"
+    )
 
 
 def anything_to_reset() -> bool:

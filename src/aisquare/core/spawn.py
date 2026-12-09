@@ -103,6 +103,8 @@ narrowing their environment would be change without a reason:
     such asq's ``AISQUARE_HOME``/``HOME``, whether it runs on this home (#21). No model.
   * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``: every
     process at once, for ``fleet top`` and asq's Agent resources page. A listing, no model.
+  * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
+    agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
     the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
     (#92). A listing, no model.
@@ -480,7 +482,8 @@ SEAMS: dict[str, Seam] = {
     "aisquare/services/tray.py::_spawn_rlx": Seam(
         EXCLUDED,
         "the tray's Restart rlx and Quit rlx: a detached `rlx service restart` or `stop`, since "
-        "either stops the service and the service stops the tray; aisquare's own command (#34)",
+        "either stops the service and the service stops the tray; and its Power saver item, a "
+        "detached `rlx power-saver on` or `off` (PS1); aisquare's own command (#34)",
         strips_identity=True,
     ),
     "aisquare/services/service_login.py::_service_manager": Seam(
@@ -555,6 +558,11 @@ SEAMS: dict[str, Seam] = {
         EXCLUDED,
         "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=`: every process at once, for `fleet top` and "
         "asq's Agent resources page. A listing, no model",
+    ),
+    "aisquare/services/power_saver.py::_run_quietly": Seam(
+        EXCLUDED,
+        "`ionice -c3 -p <pids>` and `-c0`: power saver's idle I/O class for the agents' "
+        "processes on Linux, and back (PS1). The OS's own tool, never a model process",
     ),
     "aisquare/cli/watch.py::action_open_transcript": Seam(
         EXCLUDED, "a pager/viewer on a transcript file"
