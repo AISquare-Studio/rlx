@@ -7,7 +7,8 @@ and a control column, where every control starts at the same x, on its label's l
   everywhere.
 - :class:`SettingRow`: the base of every setting. Its label wraps in the label column, its control
   sits in the control column, on the label's first line, and its help (dim) goes under the two,
-  the width of the row; one blank line follows each row. Every control is one line tall.
+  the width of the row; one blank line follows each row but the last of its container (what
+  follows the container brings its own). Every control is one line tall.
   Select and Input share one width (and Power saver's ``Slider``, ``cli.ui.widgets.slider``,
   takes it too); a ``wide`` row is the only way to a wider control (an account, a path). A
   Switch keeps its natural size; a Button is compact. A Checkbox carries its own words, so its
@@ -121,6 +122,7 @@ class SettingRow(Vertical):
 
     DEFAULT_CSS = """
     SettingRow { height: auto; width: 1fr; margin-bottom: 1; }
+    SettingRow:last-child { margin-bottom: 0; }
     SettingRow > .setting-line { height: auto; width: 1fr; }
     SettingRow > .setting-line > .setting-label {
         width: 40%; min-width: 14; max-width: 32; height: auto; padding-right: 1;

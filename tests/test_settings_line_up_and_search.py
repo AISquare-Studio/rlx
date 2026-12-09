@@ -32,6 +32,7 @@ from textual.widgets import (
 )
 
 from aisquare.cli.ui.sidebar import AppSettingsSelected, ProjectTitle
+from aisquare.cli.ui.views import start_at_login
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
@@ -369,6 +370,11 @@ def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int
                 (packed if isinstance(row.parent, RowGroup) else gaps).add(gap)
         tabs.active = PREFERENCES_TAB
         await settle_app(app)
+        # A row last in its container (Start at login's) leaves the line after it to what
+        # follows (the Tray section's margin): one blank line, not two.
+        login = app.query_one(f"#{start_at_login.ABOUT}").parent
+        assert isinstance(login, SettingRow)
+        gaps_after = app.query_one("#tray-title").region.y - login.region.bottom
         line = app.query_one("#updates-check").parent
         assert isinstance(line, Widget) and isinstance(line.parent, SettingRow)
         help_ = app.query_one("#updates-check-about")
@@ -378,6 +384,7 @@ def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int
             "packed": packed,
             "help": (help_.region.x - label.region.x, help_.region.width - line.region.width),
             "under": help_.region.y >= line.region.bottom,
+            "login to tray": gaps_after,
         }
 
     seen = drive_app(go, size=size)
@@ -385,6 +392,7 @@ def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int
     assert seen["packed"] == {0}, seen
     assert seen["help"] == (0, 0), "the help starts with the label and is the row's width"
     assert seen["under"] is True, seen
+    assert seen["login to tray"] == 1, seen
 
 
 def _next_shown(widget: Widget) -> Widget | None:
