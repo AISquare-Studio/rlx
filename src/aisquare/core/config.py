@@ -2,10 +2,13 @@
 
 Two layers. The SYSTEM defaults are the field defaults of the models below and
 live nowhere else (:func:`system_defaults` dumps them). The USER's file,
-``config.toml``, holds only what the user changed: :func:`save_config` writes the
-keys that differ from the system defaults, and :func:`load_config` lays the file
-over them, so a key nobody set follows the system default even after it changes,
-and :func:`reset_config` moving the file aside is a reset of every setting.
+``config.toml``, holds only what the user set: :func:`save_config` writes the keys
+that differ from the system defaults, every key the file holds already, and the keys
+a setter names, even at today's default (CF1: what the person set is theirs), and
+:func:`load_config` lays the file over the defaults, so a key nobody set follows the
+system default even after it changes, and one somebody set keeps their value. A key
+leaves the file only when it is unset (``unset`` on :func:`save_config`), and
+:func:`reset_config` moving the file aside is a reset of every setting.
 Unknown keys in the file are ignored so old configs keep loading.
 """
 
@@ -20,7 +23,7 @@ import re
 import shutil
 import stat
 import tomllib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -724,8 +727,10 @@ def _written_whole(data: dict[str, Any]) -> bool:
     can a marker this build writes: those releases keep a key they do not know. The
     file's values can. Those releases always wrote ``profile``, ``api_url`` and
     ``default_pool``, and every setting the user left alone at version 1's default. This
-    build never writes a value at its own default, outside the role tables it writes whole
-    (:func:`_with_whole_role_tables`).
+    build writes a value at its own default only where the person set it (CF1) or in the
+    role tables it writes whole (:func:`_with_whole_role_tables`); a person who set all three
+    keys and also one of version 1's defaults reads as whole too, and that default goes back
+    to following the system's, as a version-1 file's does.
 
     Both, then: the three keys, and a value at a default version 1 had and this build
     keeps. The three keys alone were not enough: a user who set all three away from their
@@ -1263,9 +1268,10 @@ def silence_of(bell: bool, critical_while_silenced: bool) -> Silence:
 ICON_STYLES: tuple[str, ...] = ("outline", "solid", "symbols", "bar")
 """``[ui] icons``' values: the app's four sets of marks (IC1, ``cli.ui.icons.STYLES``), in App
 settings ▸ Display's order."""
-DEFAULT_ICON_STYLE = "outline"
-"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: the
-owner's pick (2026-12-07). The team's poll picks this one word."""
+DEFAULT_ICON_STYLE = "symbols"
+"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: Symbols,
+the owner's pick (2026-12-09; Outline was, from 2026-12-07). A file that sets ``icons`` keeps its
+own set (CF1). The team's poll picks this one word."""
 
 
 def icon_style_of(value: object) -> str:
@@ -1311,8 +1317,8 @@ class UiSettings(BaseModel):
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
     about it).
 
-    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, the
-    default, Solid, Symbols, a colour bar), chosen under Display and drawn at once, as a theme
+    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, Solid,
+    Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
     is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
@@ -1471,23 +1477,105 @@ def system_defaults() -> dict[str, Any]:
 
 
 def overrides(config: AppConfig) -> dict[str, Any]:
-    """What of ``config`` differs from the system defaults: what a save writes of it."""
+    """What of ``config`` differs from the system defaults. A save writes this, and the keys
+    the file holds already or the setter names (:func:`save_config`); :func:`yours` is that."""
     return _overrides(_dumped(config), system_defaults(), config)
 
 
+Key = tuple[str, ...]
+"""A setting by its path through the file's tables: ``("ui", "icons")``. A tuple, not a dotted
+string, so a role or a target whose name holds a dot is still one step."""
+
+
+def key_path(key: str | Sequence[str]) -> Key:
+    """``key`` as a :data:`Key`: a dotted string (``"ui.icons"``, as ``config set`` takes it)
+    split at its dots; a path already, as it is."""
+    return tuple(key.split(".")) if isinstance(key, str) else tuple(key)
+
+
+def _held(data: dict[str, Any], at: Key = ()) -> frozenset[Key]:
+    """Every value ``data`` (a parsed file) holds, by its path. A table is never a setting
+    itself, so an empty one holds none."""
+    found: set[Key] = set()
+    for key, value in data.items():
+        if isinstance(value, dict):
+            found |= _held(value, (*at, key))
+        else:
+            found.add((*at, key))
+    return frozenset(found)
+
+
+def _drop(data: dict[str, Any], key: Key) -> None:
+    """``key`` out of ``data`` (what a save writes), and every table it leaves empty with it:
+    an empty ``[team.profiles.<role>]`` would read as a declared role."""
+    if not key:
+        return
+    head, *rest = key
+    if not rest:
+        data.pop(head, None)
+        return
+    node = data.get(head)
+    if isinstance(node, dict):
+        _drop(node, tuple(rest))
+        if not node:
+            del data[head]
+
+
+def held_keys(path: Path | None = None) -> frozenset[Key]:
+    """The settings the user's file at ``path`` (default: the standard location) holds, by
+    their path: what the person set, which a save keeps even at today's default (CF1).
+
+    Read as :func:`load_config` reads the file, its steps (:data:`_MIGRATIONS`) taken first: a
+    version-1 file holds only what differed from version 1's defaults. Empty for no file;
+    raises what reading or parsing it raises."""
+    target = Path(os.path.realpath(path or paths.config_path()))
+    try:
+        raw = despite_windows_contention(target.read_bytes)
+    except FileNotFoundError:
+        return frozenset()
+    data = _parse_toml(raw)
+    _migrate(data)
+    return _held(data)
+
+
+def yours(path: Path | None = None) -> dict[str, Any]:
+    """What the user's file at ``path`` sets, nested as it holds it, each at the value it
+    loads as: every value that differs from the system default, and a key the file holds at
+    one (a choice, CF1). Not the role tables a save writes whole for older releases, but what
+    of them differs. What ``config list --overrides`` prints."""
+    config = load_config(path)
+    chosen = frozenset(key for key in held_keys(path) if not _written_whole_for_old_builds(key))
+    return _overrides(_dumped(config), system_defaults(), config, keep=chosen)
+
+
+def _written_whole_for_old_builds(key: Key) -> bool:
+    """Whether ``key`` is in a role table, which every save writes whole whatever the person
+    set (:func:`_with_whole_role_tables`): its being in the file says no one chose it."""
+    return key[:2] == ("fleet", "roles")
+
+
 def _overrides(
-    values: dict[str, Any], defaults: dict[str, Any], model: Any = None
+    values: dict[str, Any],
+    defaults: dict[str, Any],
+    model: Any = None,
+    *,
+    keep: frozenset[Key] = frozenset(),
+    at: Key = (),
 ) -> dict[str, Any]:
-    """What of ``values`` differs from ``defaults``, table by table.
+    """What of ``values`` differs from ``defaults``, table by table, and what ``keep`` names.
 
     A key at its default is left out, at any depth, and a table left with nothing is
-    left out with it; a list is one value, compared whole. A key ``defaults`` has no
+    left out with it; a list is one value, compared whole. But a key at its default that
+    ``keep`` names by its path (``at`` is the path to ``values``) stays: one the person set
+    (:func:`save_config`, CF1). A key ``defaults`` has no
     entry for stays: a key this build does not know, or an entry the user added to a
     mapping (``[team.profiles.<role>]``, ``[explainability.targets.<name>]``), whose
     being there is itself a setting. Such an entry is kept even when empty, holding
     only what differs from its model's defaults when ``model`` (what ``values`` was
     dumped from) says which model that is; without one, as for a file's own data
-    (:func:`_keep_only_what_v1_did_not_write_by_default`), it is kept whole.
+    (:func:`_keep_only_what_v1_did_not_write_by_default`), it is kept whole. ``keep``
+    does not reach inside such an entry: it has no system default to follow, and a field
+    at its model's default there binds nothing (a version-1 file's ``env = {}``).
     """
     kept: dict[str, Any] = {}
     for key, value in values.items():
@@ -1495,10 +1583,10 @@ def _overrides(
         if key in defaults:
             default = defaults[key]
             if isinstance(value, dict) and isinstance(default, dict):
-                nested = _overrides(value, default, sub)
+                nested = _overrides(value, default, sub, keep=keep, at=(*at, key))
                 if nested:
                     kept[key] = nested
-            elif value != default:
+            elif value != default or (*at, key) in keep:
                 kept[key] = value
         elif isinstance(value, dict) and isinstance(sub, BaseModel):
             try:
@@ -1573,12 +1661,14 @@ def defaults_a_whole_file_reader_lacks(config: AppConfig) -> list[tuple[str, Any
 
 def holds_a_setting(path: Path | None = None) -> bool:
     """Whether the file at ``path`` (default: the standard location) holds anything a reset
-    would undo: a value that is not the system default, or a key this build does not know.
+    would undo: a value that is not the system default, a key this build does not know, or a
+    key the person set at its default (CF1: theirs, which the reset takes back to not set).
 
     Not whether a file is there: every save leaves one, holding at least its
     ``config_version`` and the whole role tables, and a reset of that kept a backup of
-    nothing and said the user's settings were in it (review of #261, m8). A file that
-    cannot be read holds something, and resetting it is the repair.
+    nothing and said the user's settings were in it (review of #261, m8). So the role tables
+    count only for what of them differs. A file that cannot be read holds something, and
+    resetting it is the repair.
     """
     target = Path(os.path.realpath(path or paths.config_path()))
     try:
@@ -1595,7 +1685,9 @@ def holds_a_setting(path: Path | None = None) -> bool:
     experimental = data.get("experimental")
     if isinstance(experimental, dict) and isinstance(experimental.get("remote"), bool):
         del experimental["remote"]
-    return bool(_overrides(data, system_defaults()))
+    return bool(_overrides(data, system_defaults())) or any(
+        not _written_whole_for_old_builds(key) for key in _held(data)
+    )
 
 
 def _overlay(defaults: Any, layer: Any) -> Any:
@@ -1843,17 +1935,36 @@ def _parsed(target: Path, raw: bytes, *, copy: bool = True) -> AppConfig:
 
 
 def save_config(
-    config: AppConfig, path: Path | None = None, *, discard_unreadable: bool = False
+    config: AppConfig,
+    path: Path | None = None,
+    *,
+    discard_unreadable: bool = False,
+    chosen: Iterable[str | Sequence[str]] = (),
+    unset: Iterable[str | Sequence[str]] = (),
 ) -> Path:
     """Write ``config`` as TOML to ``path`` (default: the standard location).
 
     Parent directories are created on demand. Returns the written path.
 
-    **Only what differs from the system defaults is written** (:func:`overrides`): the
-    file is the user's layer over the defaults, so a value nobody changed is not in it
-    and follows the default when that changes, and a config at every default writes a
-    file with nothing but its ``config_version``. Up to version 1 every setting was
-    written out, and nothing could tell a user's choice from a default afterwards.
+    **Only what the user set is written**: the file is the user's layer over the defaults,
+    so a value nobody set is not in it and follows the default when that changes, and a
+    config at every default writes a file with nothing but its ``config_version``. Up to
+    version 1 every setting was written out, and nothing could tell a user's choice from a
+    default afterwards. What the user set is, each at ``config``'s value for it:
+
+    - a value that differs from the system default (:func:`overrides`);
+    - a key the file holds already (:func:`held_keys`), even at today's default: it was
+      someone's choice, and pruned, it moved the next time a release changed that default
+      (CF1, the owner's rule: what the person set is theirs);
+    - a key ``chosen`` names (a dotted ``"ui.icons"`` or a :data:`Key`), even at today's
+      default: one the person set in this save, ``config set`` of the default's own value
+      among them.
+
+    So a save of one setting writes no untouched default. A key leaves the file only when
+    ``unset`` names it, whatever ``config`` holds for it (it then loads as the default):
+    ``config unset``, and ctrl+z of the first change ever made to it. :func:`reset_config`
+    takes every key out. A key of an entry the user added to a mapping (a role binding)
+    follows that entry's own rule (:func:`_overrides`).
 
     **A file already there that cannot be read is not written over** unless
     ``discard_unreadable`` says to: its read error is raised and the file is
@@ -1937,6 +2048,8 @@ def save_config(
     written.parent.mkdir(parents=True, exist_ok=True)
 
     dumped = _dumped(config)
+    gone = {key_path(key) for key in unset}
+    keep = {key_path(key) for key in chosen}
     if written.exists():
         # Keys this build has never heard of belong to whoever wrote them; see
         # _keep_unknown. A file this read cannot parse or decode is written over
@@ -1957,7 +2070,8 @@ def save_config(
         # fail-open the result is a green-looking machine with no tracing".
         # A file that is busy for 40 microseconds is not one we cannot read.
         try:
-            existing = _parse_toml(despite_windows_contention(written.read_bytes))
+            raw = despite_windows_contention(written.read_bytes)
+            existing = _parse_toml(raw)
         except FileNotFoundError:
             pass  # gone since `exists()`: nothing is left to keep
         except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -1967,9 +2081,17 @@ def save_config(
             dumped = _keep_unknown(existing, dumped, config)
             for name in RETIRED_SECTIONS:
                 dumped.pop(name, None)
+            # What the person set, as a load reads it: after the steps, so a version-1
+            # file's values at version 1's defaults are no one's choice (unchanged).
+            held = _parse_toml(raw)
+            _migrate(held)
+            keep |= _held(held)
     # Kept in full until here: _keep_unknown follows the model into every section, and
     # a section at its defaults may still hold keys this build does not know.
-    dumped = _with_whole_role_tables(_overrides(dumped, system_defaults(), config), dumped)
+    sparse = _overrides(dumped, system_defaults(), config, keep=frozenset(keep - gone))
+    for key in gone:
+        _drop(sparse, key)
+    dumped = _with_whole_role_tables(sparse, dumped)
     # What this writes is this build's, at the version every step has reached (_migrate).
     payload = tomli_w.dumps(_versioned(dumped))
 

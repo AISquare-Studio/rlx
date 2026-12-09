@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
 from aisquare.core import paths, selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.services import service_host, service_tray, tray, tray_linux
+from aisquare.services import settings as settings_service
 from aisquare.services.service_tray import TrayPart, why_no_tray
 from aisquare.services.tray import (
     OPEN,
@@ -962,6 +964,42 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back(
     assert isinstance(toasts, list), toasts
     for what in ("the tray's icon", "the tray's colour"):
         assert any(what in str(t) for t in toasts), (what, toasts)
+
+
+def test_ctrl_z_of_a_tray_choice_unsets_a_first_one_and_keeps_one_the_file_held() -> None:
+    """CF1: the icon was set at its default before (the person's), the colour never was. Each
+    changed and taken back: the icon is put back and stays set, the colour is not set again."""
+    settings_service.set_value("tray.icon", "backslash")
+
+    async def go(pilot: Pilot[None]) -> tuple[dict[str, object], dict[str, object]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        app.query_one("#app-settings-tabs", TabbedContent).active = PREFERENCES_TAB
+        await settle(app)
+        toggle = app.query_one(TrayToggle)
+        icon = toggle.query_one("#tray-icon", Select)
+        icon.focus()
+        icon.value = "mark"
+        await settle(app)
+        toggle.query_one("#tray-colour", Select).value = "white"
+        await settle(app)
+        changed = dict(_tray_table())
+        for _ in range(2):
+            await pilot.press("ctrl+z")
+            await settle(app)
+        return changed, dict(_tray_table())
+
+    changed, undone = drive(go, size=(100, 40))
+    assert changed == {"icon": "mark", "colour": "white"}
+    assert undone == {"icon": "backslash"}
+
+
+def _tray_table() -> dict[str, object]:
+    """``[tray]`` as the file holds it: nothing, when it holds none."""
+    table = tomllib.loads(paths.config_path().read_text(encoding="utf-8")).get("tray", {})
+    assert isinstance(table, dict)
+    return table
 
 
 def test_the_part_follows_the_file(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from aisquare.core.config import (
     DONT_ASK_STOP,
     ICON_STYLES,
     AppConfig,
+    Key,
     RoleLaunchProfile,
     UiSettings,
     load_config,
@@ -35,8 +36,30 @@ def list_values() -> AppConfig:
 
 
 def overrides() -> dict[str, Any]:
-    """The settings the user's file changes from the system defaults, nested as it holds them."""
-    return core_config.overrides(load_config())
+    """The settings the user's file sets, nested as it holds them: yours. Every value that
+    differs from the system default, and a key set at the default's own value (CF1); every
+    other setting follows the system default (``core.config.yours``)."""
+    return core_config.yours()
+
+
+def held_keys() -> frozenset[Key] | None:
+    """The settings the user's file holds, by path (``core.config.held_keys``), read before a
+    change so that its Undo can take a key it added back out (:func:`added_since`). ``None``
+    when the file cannot be read: nothing is then known to be added."""
+    try:
+        return core_config.held_keys()
+    except Exception:
+        return None
+
+
+def added_since(held: frozenset[Key] | None) -> frozenset[Key]:
+    """The keys the user's file holds now and did not hold at ``held`` (:func:`held_keys`): what
+    a change in between set for the first time ever, which its ctrl+z takes back to not set
+    (CF1). Nothing when either read failed: an Undo then puts the old value back, as before."""
+    now = held_keys()
+    if held is None or now is None:
+        return frozenset()
+    return now - held
 
 
 def reset_settings() -> Path | None:
@@ -143,8 +166,10 @@ DISPLAY_KEYS = (
 """The ``[ui]`` switches App settings' Display tab saves as each is toggled."""
 
 
-def set_display_choice(key: str, on: bool) -> UiSettings:
-    """One Display switch, saved alone at its toggle, and ``[ui]`` as the file now holds it.
+def set_display_choice(key: str, on: bool, *, unset: Collection[Key] = ()) -> UiSettings:
+    """One Display switch, saved alone at its toggle, and ``[ui]`` as the file now holds it:
+    written even at the default, the person's choice (CF1). ``unset``: the keys this takes
+    back out of the file, its Undo of a first change (:func:`added_since`).
 
     ``KeyError`` for a key that is not one of :data:`DISPLAY_KEYS`; raises, having written
     nothing, on an unreadable file, as :func:`stop_asking_first` does."""
@@ -152,20 +177,20 @@ def set_display_choice(key: str, on: bool) -> UiSettings:
         raise KeyError(key)
     config = load_config()
     setattr(config.ui, key, on)
-    save_config(config)
+    save_config(config, chosen=[("ui", key)], unset=unset)
     return config.ui
 
 
-def set_icon_style(style: str) -> UiSettings:
+def set_icon_style(style: str, *, unset: Collection[Key] = ()) -> UiSettings:
     """Display's *Icons* (``[ui] icons``, IC1), saved alone as it is chosen, as a Display switch
-    is (:func:`set_display_choice`), and ``[ui]`` as the file now holds it. ``ValueError`` for
-    a style that is not one of ``ICON_STYLES``; raises, having written nothing, on an
-    unreadable file."""
+    is (:func:`set_display_choice`), even the default's own set, and ``[ui]`` as the file now
+    holds it. ``ValueError`` for a style that is not one of ``ICON_STYLES``; raises, having
+    written nothing, on an unreadable file."""
     if style not in ICON_STYLES:
         raise ValueError(f"no such icon style: {style!r}")
     config = load_config()
     config.ui.icons = style
-    save_config(config)
+    save_config(config, chosen=[("ui", "icons")], unset=unset)
     return config.ui
 
 
@@ -183,7 +208,9 @@ def get_value(key: str) -> str:
 
 
 def set_value(key: str, value: str) -> str:
-    """Set one configuration value, save, and return the stored value.
+    """Set one configuration value, save, and return the stored value. The key is written even
+    when the value is the system default's: the person set it, so a later release's new
+    default does not move it (CF1).
 
     Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value.
     """
@@ -194,7 +221,28 @@ def set_value(key: str, value: str) -> str:
         config = AppConfig.model_validate(data)
     except ValidationError as exc:
         raise ValueError(f"invalid value for {key!r}: {value!r}") from exc
-    save_config(config)
+    save_config(config, chosen=[key])
+    return get_value(key)
+
+
+def unset_value(key: str) -> str:
+    """``config unset``: ``key`` taken out of the user's file, so it follows the system default
+    from now on, a later release's new one included; returns the value it now reads. A key
+    the file does not hold is left as it is.
+
+    ``KeyError`` for a key that is not a setting with a system default (a role binding's
+    field has ``team bind --unset`` and ``--clear``); raises, having written nothing, on an
+    unreadable file."""
+    defaults = AppConfig().model_dump(mode="json")
+    default = _navigate(defaults, key)
+    data = load_config().model_dump(mode="json")
+    _navigate(data, key)
+    *parents, last = key.split(".")
+    node = data
+    for part in parents:
+        node = node[part]
+    node[last] = default
+    save_config(AppConfig.model_validate(data), unset=[key])
     return get_value(key)
 
 
@@ -223,7 +271,7 @@ def set_redaction(level: RedactionLevel) -> str:
     """Set the capture redaction level and return it."""
     config = load_config()
     config.redaction.level = level
-    save_config(config)
+    save_config(config, chosen=[("redaction", "level")])
     return level.value
 
 

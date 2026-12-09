@@ -40,8 +40,9 @@ from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
 from aisquare.cli.ui.settings_kit import Note, Section, SettingRow
 from aisquare.core import terminal_app
-from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
+from aisquare.core.config import AppConfig, Key, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
+from aisquare.services import settings as settings_service
 
 _log = logging.getLogger(__name__)
 
@@ -310,18 +311,22 @@ class TrayToggle(Vertical):
 
     def _keep_tray(self, what: str, change: Callable[[TraySettings], TraySettings]) -> None:
         before = self._shown
+        held = settings_service.held_keys()
         problem = self._save_tray(change(before))
         if problem is not None:
             self.notify(problem, severity="error", timeout=8, markup=False)
             self._show_tray(before)
             return
+        added = settings_service.added_since(held)
         page = page_of(self)
         if page is not None:
-            page.kept(what, lambda: self._put_tray_back(before))
+            page.kept(what, lambda: self._put_tray_back(before, added))
 
-    def _put_tray_back(self, settings: TraySettings) -> bool:
-        """ctrl+z: the tray's settings as the file held them before, shown and saved."""
-        problem = self._save_tray(settings)
+    def _put_tray_back(self, settings: TraySettings, unset: frozenset[Key] = frozenset()) -> bool:
+        """ctrl+z: the tray's settings as the file held them before, shown and saved; a key the
+        change set for the first time ever (``unset``) not set again, so it follows the system
+        default (CF1)."""
+        problem = self._save_tray(settings, unset=unset)
         if problem is not None:
             self.notify(problem, severity="error", timeout=8, markup=False)
             return False
@@ -335,15 +340,18 @@ class TrayToggle(Vertical):
             self.query_one("#tray-colour", Select).value = settings.colour
             self.query_one("#tray-terminal", Select).value = settings.terminal
 
-    def _save_tray(self, settings: TraySettings) -> str | None:
-        """Write ``[tray]``; why not, when the config would not take it."""
+    def _save_tray(
+        self, settings: TraySettings, *, unset: frozenset[Key] = frozenset()
+    ) -> str | None:
+        """Write ``[tray]``, taking the keys ``unset`` names out of the file; why not, when the
+        config would not take it."""
         try:
             config = load_config()
         except Exception as exc:  # a broken config.toml: say so, change nothing
             return f"config unreadable — the tray is left as it was: {exc}"
         config.tray = settings
         try:
-            save_config(config)
+            save_config(config, unset=unset)
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — the tray is left as it was: {exc}"
         self._shown = settings

@@ -27,14 +27,20 @@ app = typer.Typer(help="Read and write rlx configuration.", no_args_is_help=True
 def list_(
     overrides: Annotated[
         bool,
-        typer.Option("--overrides", help="Only the settings you changed from the system defaults."),
+        typer.Option(
+            "--overrides", help="Only the settings you set; every other is the system default."
+        ),
     ] = False,
 ) -> None:
-    """Print the fully-resolved configuration: the system defaults with your changes on top."""
+    """Print the fully-resolved configuration: the system defaults with your settings on top.
+
+    The TOML ends with a comment naming the settings that are yours (set in your config
+    file); every other value is the system default's.
+    """
     if overrides:
         emit_config_overrides(settings_service.overrides())
         return
-    emit_config(settings_service.list_values())
+    emit_config(settings_service.list_values(), yours=settings_service.overrides())
 
 
 @app.command("get")
@@ -66,6 +72,21 @@ def set_(
     note = settings_service.what_it_changes(key, stored)
     if note and not get_state().json_output:
         stdout_console().print(note, style="dim")
+
+
+@app.command("unset")
+def config_unset(
+    key: Annotated[str, typer.Argument(help="Dotted key, e.g. 'ui.icons'.")],
+) -> None:
+    """Take a setting out of your config file, so it follows the system default again."""
+    try:
+        with expected_config_write_errors():
+            stored = settings_service.unset_value(key)
+    except KeyError:
+        fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    emit_config_value(key, stored)
+    if not get_state().json_output:
+        stdout_console().print(f"{key} is the system default's now, and follows it", style="dim")
 
 
 @app.command("redaction")
