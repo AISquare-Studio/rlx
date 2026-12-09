@@ -35,13 +35,14 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section
 from aisquare.cli.ui.sidebar import (
     AccountsSelected,
     AppSettingsSelected,
@@ -114,12 +115,9 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     DEFAULT_CSS = """
     SettingsHubView { padding: 1 2; }
-    SettingsHubView #settings-title { height: 1; text-style: bold; margin-bottom: 1; }
-    SettingsHubView .hub-link { width: 18; margin: 0 2 0 0; }
-    SettingsHubView .hub-row { height: auto; margin-bottom: 1; }
-    SettingsHubView .hub-about { width: 1fr; padding: 0 0; color: $text-muted; }
-    SettingsHubView #hub-fleet-title { height: 1; text-style: bold; margin: 1 0 1 0; }
-    SettingsHubView #hub-fleet-buttons { height: auto; }
+    SettingsHubView #settings-title { height: 1; text-style: bold; }
+    SettingsHubView .hub-row { height: auto; margin-top: 1; }
+    SettingsHubView .hub-link { width: 18; }
     """
 
     BINDINGS: ClassVar = [
@@ -135,19 +133,22 @@ class SettingsHubView(VerticalScroll, can_focus=False):
             with Vertical(classes="hub-row", id=f"hub-{stem}-row") as row:
                 row.display = stem != "remote" or remote
                 yield Button(label, id=f"hub-{stem}", classes="hub-link", compact=True)
-                yield Static(Text(about), classes="hub-about", id=f"hub-{stem}-about")
-        yield Static(Text("Fleet"), id="hub-fleet-title")
+                yield Note(about, classes="hub-about", id=f"hub-{stem}-about")
+        yield Section("Fleet", id="hub-fleet-title")
         with Vertical(classes="hub-row"):
-            with Horizontal(id="hub-fleet-buttons"):
-                for action, label in FLEET_ACTIONS:
-                    yield GuardedButton(
+            yield ButtonRow(
+                *(
+                    GuardedButton(
                         label,
                         id=f"fleet-{action}-all",
                         classes="hub-link fleet-action",
-                        compact=True,
                         variant="error" if action == "stop" else "default",
                     )
-            yield Static(Text(FLEET_ABOUT), classes="hub-about", id="hub-fleet-about")
+                    for action, label in FLEET_ACTIONS
+                ),
+                id="hub-fleet-buttons",
+            )
+            yield Note(FLEET_ABOUT, classes="hub-about", id="hub-fleet-about")
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)

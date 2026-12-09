@@ -1,0 +1,321 @@
+"""Settings line up, and a setting can be searched for (SU1, the owner's ask).
+
+The owner: some buttons and dropdowns did not line up with their labels, some were too wide and
+some too small, and nothing sat on a common grid. Every settings row is a
+``settings_kit.SettingRow`` now: one label column for the page, every control starting at one
+x, every Select and Input one width but a ``wide`` row's.
+
+And *Search settings*, on App settings' title line: a setting is found by its label or a word of
+its help, any case, listed as ``Tab / Section / Setting`` (a single right-pointing angle
+quotation mark between each); Enter (or a click) goes there, opening
+the *Advanced* it is folded in, and puts the keyboard on its control; Esc clears. The index is
+the rows themselves, so a row mounted later is found with no other change.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from textual.pilot import Pilot
+from textual.widget import Widget
+from textual.widgets import (
+    Collapsible,
+    Input,
+    Label,
+    OptionList,
+    Select,
+    Static,
+    Switch,
+    TabbedContent,
+)
+
+from aisquare.cli.ui.sidebar import AppSettingsSelected, ProjectTitle
+from aisquare.cli.ui.views.app_settings import (
+    AGENT_ADVANCED,
+    AGENT_TAB,
+    DISPLAY_TAB,
+    PREFERENCES_TAB,
+)
+from aisquare.cli.ui.views.project import ProjectView
+from tests.fleet_fakes import tmux_sessions_as
+from tests.test_ui_app_settings import AppHost, drive, settle
+from tests.test_ui_shell import card_for, fleet_app, seed
+from tests.test_ui_shell import drive as drive_app
+from tests.test_ui_shell import no_real_tmux as _no_real_tmux
+from tests.test_ui_shell import script as _script
+from tests.test_ui_shell import settle as settle_app
+
+#: Re-exported so pytest collects them here (the guard is autouse there, and here).
+no_real_tmux = _no_real_tmux
+script = _script
+
+SIZES = [(120, 40), (80, 24)]
+TABS = {
+    AGENT_TAB: "#agent-settings",
+    PREFERENCES_TAB: "#user-preferences",
+    DISPLAY_TAB: "#display-settings",
+}
+CONTROLS = (Select, Input, Switch)
+"""What a row of a label and a control holds beside its label: the controls the owner saw out
+of line."""
+
+
+def _shown(widget: Widget, body: Widget) -> bool:
+    """Whether ``widget`` is laid out in ``body``: nothing between them is hidden."""
+    node: Widget | None = widget
+    while node is not None and node is not body:
+        if not node.display:
+            return False
+        node = node.parent if isinstance(node.parent, Widget) else None
+    return node is body
+
+
+def _control_xs(body: Widget) -> dict[str, int]:
+    """Where each labelled row's control starts, by the control's id: every ``.row`` with a
+    Label and a control beside it (not under it), shown in ``body``. Read the same way on a tree
+    before the kit, whose rows were ``Horizontal(Label, control)``s."""
+    xs: dict[str, int] = {}
+    for row in body.query(".row"):
+        if not _shown(row, body) or not row.query(Label):
+            continue
+        beside = [child for child in row.children if isinstance(child, (*CONTROLS,))]
+        for control in beside:
+            if control.region.area:
+                xs[control.id or repr(control)] = control.region.x
+    return xs
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+def test_every_settings_control_starts_at_one_x_across_app_settings(
+    size: tuple[int, int],
+) -> None:
+    """Every tab of App settings, its folds open, in the real app beside the sidebar: one x for
+    every row's control. Before the kit, a switch sat nine cells right of a select (the
+    preference rows' 32-cell label against the 24 of the rest)."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, dict[str, int]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle_app(app)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        seen: dict[str, dict[str, int]] = {}
+        for tab, body_id in TABS.items():
+            tabs.active = tab
+            await settle_app(app)
+            body = app.query_one(body_id)
+            for fold in body.query(Collapsible):
+                fold.collapsed = False
+            await settle_app(app)
+            seen[tab] = _control_xs(body)
+        return seen
+
+    seen = drive_app(go, size=size)
+    every = {wid: x for xs in seen.values() for wid, x in xs.items()}
+    assert len(seen[AGENT_TAB]) > 20 and seen[PREFERENCES_TAB], seen  # measured, not vacuous
+    assert {"updates-check", "tray-icon", "tidy-limit", "escape-key"} <= every.keys(), every
+    assert len(set(every.values())) == 1, every
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+def test_the_project_settings_tab_lines_its_rows_up_on_one_x(
+    size: tuple[int, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project's Settings tab: its nickname field and the controls of Pause / Resume and
+    Start fresh start at one x, each action's words in the label column."""
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    tmux_sessions_as(monkeypatch)
+    seed(tmp_path, ("prj_a", "alpha", None))
+
+    async def go(pilot: Pilot[None]) -> dict[str, int]:
+        app = fleet_app(pilot)
+        await settle_app(app)
+        await pilot.click(card_for(app, "prj_a").query_one(ProjectTitle))
+        await settle_app(app)
+        view = app.current_view()
+        assert isinstance(view, ProjectView)
+        view.active = "tab-settings"
+        await settle_app(app)
+        return {
+            row.control.id or "": row.control.region.x
+            for row in view.query(SettingRow)
+            if row.control.region.area
+        }
+
+    xs = drive_app(go, size=size)
+    assert xs.keys() == {"nickname", "pause-buttons", "start-fresh"}, xs
+    assert len(set(xs.values())) == 1, xs
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+def test_select_and_input_share_one_width_unless_their_row_is_wide(
+    size: tuple[int, int],
+) -> None:
+    """One size each: every Select and Input of a row is the kit's width, but a ``wide`` row's,
+    which is at least that; every control is one line tall."""
+    from aisquare.cli.ui.settings_kit import CONTROL_WIDTH, SettingRow
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle_app(app)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        widths: dict[str, int] = {}
+        wide: dict[str, int] = {}
+        heights: set[int] = set()
+        for tab, body_id in TABS.items():
+            tabs.active = tab
+            await settle_app(app)
+            body = app.query_one(body_id)
+            for fold in body.query(Collapsible):
+                fold.collapsed = False
+            await settle_app(app)
+            for row in body.query(SettingRow):
+                control = row.control
+                if not _shown(row, body) or not control.region.area:
+                    continue
+                heights.add(control.region.height)
+                if isinstance(control, (Select, Input)):
+                    shelf = wide if row.has_class("-wide") else widths
+                    shelf[control.id or ""] = control.region.width
+        return {"widths": widths, "wide": wide, "heights": heights}
+
+    seen = drive_app(go, size=size)
+    widths, wide = seen["widths"], seen["wide"]
+    assert isinstance(widths, dict) and isinstance(wide, dict)
+    assert len(widths) > 20 and wide, seen
+    assert set(widths.values()) == {CONTROL_WIDTH}, widths
+    assert min(wide.values()) >= CONTROL_WIDTH, wide
+    assert seen["heights"] == {1}, "every control one line tall"
+
+
+# --- Search settings ------------------------------------------------------------------------
+
+
+async def _search(pilot: Pilot[None], host: AppHost, query: str) -> list[str]:
+    """Type ``query`` into *Search settings*; what its list shows."""
+    field = host.query_one("#settings-search", Input)
+    field.focus()
+    await settle(pilot)
+    field.value = ""
+    await pilot.press(*query)
+    await settle(pilot)
+    listed = host.query_one("#settings-search-results", OptionList)
+    if not listed.display:
+        return []
+    return [str(listed.get_option_at_index(at).prompt) for at in range(listed.option_count)]
+
+
+def test_search_finds_a_setting_by_its_label_and_enter_lands_on_it_inside_advanced() -> None:
+    """*escape key* is folded in Agent settings' Advanced, which is closed as the page opens:
+    Enter on its result opens the fold and puts the keyboard on its field."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, object]:
+        await settle(pilot)
+        tabs = host.query_one("#app-settings-tabs", TabbedContent)
+        tabs.active = PREFERENCES_TAB
+        await settle(pilot)
+        fold = host.query_one(f"#{AGENT_ADVANCED}", Collapsible)
+        seen: dict[str, object] = {"folded": fold.collapsed}
+        seen["listed"] = await _search(pilot, host, "Escape KEY")
+        await pilot.press("enter")
+        await settle(pilot)
+        focused = host.focused
+        seen["tab"] = tabs.active
+        seen["unfolded"] = not fold.collapsed
+        seen["focused"] = focused.id if focused is not None else None
+        body = host.query_one("#agent-settings")
+        seen["in view"] = body.scrollable_content_region.contains_region(
+            host.query_one("#escape-key").region
+        )
+        seen["list shown"] = host.query_one("#settings-search-results").display
+        return seen
+
+    seen = drive(scenario)
+    assert seen["folded"] is True
+    assert seen["listed"] == ["Agent settings \u203a Fleet \u203a escape key"]
+    assert seen["tab"] == AGENT_TAB and seen["unfolded"] is True
+    assert seen["focused"] == "escape-key"
+    assert seen["in view"] is True, "scrolled into view"
+    assert seen["list shown"] is False, "the list closes as it goes"
+
+
+def test_search_finds_a_setting_by_a_word_of_its_help_and_a_click_goes_there() -> None:
+    """*PyPI* is only in the help under *Check for a new release daily*; a click on the result
+    lands on its switch, on User preferences."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, object]:
+        await settle(pilot)
+        seen: dict[str, object] = {"listed": await _search(pilot, host, "pypi")}
+        listed = host.query_one("#settings-search-results", OptionList)
+        await pilot.click(listed, offset=(2, 0))
+        await settle(pilot)
+        focused = host.focused
+        seen["tab"] = host.query_one("#app-settings-tabs", TabbedContent).active
+        seen["focused"] = focused.id if focused is not None else None
+        return seen
+
+    seen = drive(scenario)
+    assert seen["listed"] == [
+        "User preferences \u203a Updates \u203a Check for a new release daily"
+    ]
+    assert seen["tab"] == PREFERENCES_TAB
+    assert seen["focused"] == "updates-check"
+
+
+def test_search_lists_a_role_s_field_under_its_role_and_esc_clears() -> None:
+    """A role's fields are said under the role (``Roles / coder / worktree``), a search
+    matches the role's name with the field's, and Esc empties the field and closes the list.
+    A query nothing matches says so; a button with no row of its own is no setting."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, object]:
+        await settle(pilot)
+        seen: dict[str, object] = {"role": await _search(pilot, host, "coder worktree")}
+        await pilot.press("escape")
+        await settle(pilot)
+        seen["cleared"] = (
+            host.query_one("#settings-search", Input).value,
+            host.query_one("#settings-search-results").display,
+        )
+        seen["none"] = await _search(pilot, host, "no such setting anywhere")
+        listed = host.query_one("#settings-search-results", OptionList)
+        seen["said"] = (
+            listed.display,
+            [str(listed.get_option_at_index(at).prompt) for at in range(listed.option_count)],
+        )
+        seen["ask"] = await _search(pilot, host, "again before")
+        return seen
+
+    seen = drive(scenario)
+    assert seen["role"] == ["Agent settings \u203a Roles \u203a coder \u203a worktree"]
+    assert seen["cleared"] == ("", False)
+    assert seen["said"] == (True, ["no setting matches"])
+    assert seen["ask"] == ["no setting matches"], "a button with no row is no setting"
+
+
+def test_a_row_mounted_later_is_found_with_no_other_change() -> None:
+    """The index is the rows themselves: a SettingRow mounted on Display after the page opened
+    is listed, under the tab and the section above it."""
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> list[str]:
+        await settle(pilot)
+        body = host.query_one("#display-settings")
+        await body.mount(SettingRow("A setting added later", Switch(id="added-later")))
+        await settle(pilot)
+        return await _search(pilot, host, "added later")
+
+    assert drive(scenario) == ["Display \u203a Display \u203a A setting added later"]
+
+
+def test_search_sits_on_the_title_line_and_the_page_keeps_its_title() -> None:
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[str, int, int]:
+        await settle(pilot)
+        title = host.query_one("#settings-title", Static)
+        field = host.query_one("#settings-search", Input)
+        return str(title.render()), title.region.y, field.region.y
+
+    title, title_y, field_y = drive(scenario)
+    assert title == "App settings"
+    assert field_y == title_y, "one line: the field costs the tabs no row"

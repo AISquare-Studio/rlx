@@ -906,7 +906,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #app-settings-tabs { height: 1fr; }
     AppSettingsView #app-settings-tabs > ContentSwitcher { height: 1fr; }
     AppSettingsView #app-settings-tabs TabPane { height: 1fr; padding: 0; }
-    AppSettingsView .tab-body { height: 1fr; }
+    AppSettingsView .tab-body { height: 1fr; scrollbar-gutter: stable; }
     AppSettingsView .role { height: auto; margin-bottom: 1; }
     AppSettingsView #settings-personas-unavailable { display: none; color: $warning; height: auto; }
     AppSettingsView #settings-personas-unavailable.shown { display: block; }

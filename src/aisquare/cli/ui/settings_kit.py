@@ -84,17 +84,22 @@ class Note(Static):
 
 
 class ButtonRow(Horizontal):
-    """Compact buttons side by side, one cell apart, on one line."""
+    """Compact buttons side by side, one cell apart, on one line; ``stacked``, one under the
+    other, for a control column too narrow for them side by side."""
 
     DEFAULT_CSS = """
     ButtonRow { height: auto; width: 1fr; }
+    ButtonRow.-stacked { layout: vertical; }
     ButtonRow > Button { width: auto; min-width: 0; margin-right: 1; }
     """
 
-    def __init__(self, *buttons: Button, id: str | None = None, classes: str = "") -> None:
+    def __init__(
+        self, *buttons: Button, stacked: bool = False, id: str | None = None, classes: str = ""
+    ) -> None:
         for button in buttons:
             button.compact = True
-        super().__init__(*buttons, id=id, classes=classes)
+        names = f"{classes} -stacked" if stacked else classes
+        super().__init__(*buttons, id=id, classes=names.strip())
 
 
 class SettingRow(Horizontal):
