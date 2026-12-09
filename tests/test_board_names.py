@@ -599,7 +599,8 @@ def test_the_board_draws_each_role_and_state_as_the_sidebar_does() -> None:
     """The board's own table gave the manager 🤖 and the reviewer 🤖, the sidebar 🧭 and 👀; the
     team block and the feed take the sidebar's icons (and its marks for a state) now, so an
     agent reads the same in both panes."""
-    from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP
+    from aisquare.cli.ui.icons import CUSTOM_ROLE_ICON, ROLE_ICON
+    from aisquare.cli.ui.sidebar import STATE_CHIP
 
     roles = [*ROLE_ICON, "translator"]
     sessions = [

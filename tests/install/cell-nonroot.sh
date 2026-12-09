@@ -31,7 +31,8 @@ printf '\n=== non-root cell: preparing %s on %s %s ===\n' "$CELL_USER" "$ID" "${
 case "$ID" in
     debian | ubuntu)
         apt-get update -qq
-        apt-get install -y -qq sudo curl ca-certificates >/dev/null
+        # desktop-file-utils: the cell validates rlx's app entry (AE1) with desktop-file-validate.
+        apt-get install -y -qq sudo curl ca-certificates desktop-file-utils >/dev/null
         useradd -m -s /bin/sh "$CELL_USER"
         ;;
     fedora | rhel | centos | rocky | almalinux)

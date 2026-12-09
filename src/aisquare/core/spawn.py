@@ -234,6 +234,21 @@ MARKER_ENV_VARS = (
     "AISQUARE_FLEET_AGENT",
 )
 
+AGENT_TREE_ENV = "AISQUARE_AGENT_TREE"
+"""The tree of the agent a launch starts (its directories, ``os.pathsep``-joined), in that
+agent's environment and so its tools' shells (``services.agent_launch.name_tree``): a board
+command run there reads a file it is named only in it (``services.store_broker.read_named``).
+Not part of the tracing identity, and stripped by :func:`untraced_env` as the broker's scope
+is: a tmux server an agent's shell starts hands its environment to every window, a person's
+shell too, and that shell is no agent's."""
+
+MANAGER_DIR_ENV = "AISQUARE_MANAGER_DIR"
+"""A manager's own state folder, ``<rlx home>/projects/<project id>/manager``, in the
+environment of a manager-role launch (``services.agent_launch.name_tree``): where the manager
+protocol keeps its contracts, outside its checkout, and the one place outside its tree a board
+command it runs reads a file it is named in (``services.store_broker.manager_folder``, #104).
+Stripped by :func:`untraced_env`, as the tree is."""
+
 #: Everything :func:`untraced_env` removes: the whole identity, header and
 #: marker. Separate from :data:`TRACING_ENV_VARS` because that tuple has a
 #: second job — it is the stand-down list the wiring shares, and it is joined
@@ -319,6 +334,12 @@ SEAMS: dict[str, Seam] = {
         EXCLUDED,
         "`gh api` for `aisquare watch` and the captain queue's pull requests (P2-W2, #284). "
         "No model process; run untraced",
+        strips_identity=True,
+    ),
+    "aisquare/services/star.py::_run_star_gh": Seam(
+        EXCLUDED,
+        "`gh api` on github.com for the GitHub star ask (ST1): whether rlx is starred, and "
+        "starring it. No model process; run untraced",
         strips_identity=True,
     ),
     "aisquare/services/github_prs.py::repo_of": Seam(
@@ -438,8 +459,14 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/tray.py::_spawn_terminal": Seam(
         EXCLUDED,
-        "the tray's Open rlx: the person's terminal app running rlx, on its own, so it outlives "
-        "the tray; a window for the person, not an agent session (#34)",
+        "the tray's Open rlx, and the app entry's (AE1): the person's terminal app running rlx, "
+        "on its own, so it outlives the tray; a window for the person, not an agent session (#34)",
+        strips_identity=True,
+    ),
+    "aisquare/services/app_entry.py::_run_tool": Seam(
+        EXCLUDED,
+        "the app entry's OS tools (AE1): `update-desktop-database`, `kbuildsycoca6`/`5` and "
+        "Launch Services' `lsregister`, so the menus and Spotlight list rlx; never a model process",
         strips_identity=True,
     ),
     "aisquare/core/terminal_app.py::_ask": Seam(
@@ -457,8 +484,9 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
-        "`launchctl`, `systemctl --user` and `loginctl`: the rlx service's login item added, "
-        "read and taken away (#33); the OS's own tools, never a model process",
+        "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
+        "added, read and taken away (#33), and the desktop session its tray reads (SV3); the "
+        "OS's own tools, never a model process",
         strips_identity=True,
     ),
     "aisquare/services/active_ping.py::_spawn": Seam(
@@ -717,11 +745,15 @@ def untraced_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     # Nor the scope of a command a sandboxed agent's broker runs (``AISQUARE_BROKERED*``,
     # ``services.store_broker``): its children are aisquare's own work
     # outside the sandbox, run in the board's directory, which the scope's tree need not hold
-    # (review r12 of #113, finding 5).
+    # (review r12 of #113, finding 5). Nor an agent's tree (:data:`AGENT_TREE_ENV`) or a
+    # manager's folder (:data:`MANAGER_DIR_ENV`), which are its own launch's, never a child's:
+    # a window of a tmux server started here is a person's.
     return {
         key: value
         for key, value in source.items()
-        if key not in IDENTITY_ENV_VARS and not key.startswith("AISQUARE_BROKERED")
+        if key not in IDENTITY_ENV_VARS
+        and key not in (AGENT_TREE_ENV, MANAGER_DIR_ENV)
+        and not key.startswith("AISQUARE_BROKERED")
     }
 
 

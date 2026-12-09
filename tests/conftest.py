@@ -245,6 +245,11 @@ AMBIENT_ENV_VARS = (
     "AISQUARE_LAUNCH_AGENT",
     "AISQUARE_LAUNCH_ID",
     "AISQUARE_LAUNCH_PID",
+    # The tree an agent's launch names it (`core.spawn.AGENT_TREE_ENV`, #103): a suite run
+    # from an agent's tool shell would read every `--detail-file` of a test only there.
+    "AISQUARE_AGENT_TREE",
+    # And a manager's own state folder beside it (`core.spawn.MANAGER_DIR_ENV`, #104).
+    "AISQUARE_MANAGER_DIR",
     # Claude Code's override of the directory its macOS Keychain item is keyed on
     # (`core.claude_accounts.keychain_service`), which it hands to the teammates it
     # spawns: a suite run from one of those would name every account's item after it.
@@ -627,6 +632,10 @@ USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
 NATIVE_SUITES = ("test_claude_native", "test_codex_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
+#: The opt-in live tests on another model provider's account, which run the real ``claude``
+#: against that provider beside the native suites, not among them: a native module that skips
+#: fails CI (``tests/run_claude_native.py``), and these skip without their key. Each by name.
+LIVE_PROVIDER_FILES = frozenset({"test_kimi_live_e2e.py", "test_kimi_release_smoke.py"})
 #: The test files whose tests, and their children, may reach the network (#80), each by its
 #: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
 #: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
@@ -636,6 +645,7 @@ NETWORK_FILES = frozenset(
         "test_claude_native.py",
         "test_claude_native_accounts.py",
         "test_claude_native_fleet.py",
+        "test_claude_native_kimi_fleet.py",
         "test_claude_native_transcript.py",
         "test_codex_native.py",
         "test_codex_native_295_296.py",
@@ -643,6 +653,7 @@ NETWORK_FILES = frozenset(
         "test_codex_native_sharing.py",
         "test_codex_native_spawn_args.py",
         *REAL_HOME_FILES,
+        *LIVE_PROVIDER_FILES,
     }
 )
 
@@ -659,7 +670,9 @@ def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> Non
         return
     who = ", ".join(sorted(REAL_HOME_FILES))
     if fixture != "real_home":
-        who = f"the native suites' files (test_claude_native*, test_codex_native*) and {who}"
+        live = ", ".join(sorted(LIVE_PROVIDER_FILES))
+        native = "the native suites' files (test_claude_native*, test_codex_native*)"
+        who = f"{native}, {live} and {who}"
     pytest.fail(
         f"{request.node.nodeid} may not ask for {fixture}: only {who} may (tests/conftest.py)",
         pytrace=False,
@@ -826,7 +839,9 @@ def real_agent_binaries(
     run's own roots (``tests/keychain_guard/rlx_keychain_guard.py``)."""
     name = request.node.path.name
     _may_ask(
-        request, "real_agent_binaries", name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES
+        request,
+        "real_agent_binaries",
+        name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES or name in LIVE_PROVIDER_FILES,
     )
     monkeypatch.setenv(rlx_keychain_guard.AGENTS_VAR, "1")
     before, _ = rlx_keychain_guard.lift(agents=True)
@@ -1402,14 +1417,44 @@ def no_real_mover(monkeypatch: pytest.MonkeyPatch) -> InProcessMover:
 
 
 @pytest.fixture(autouse=True)
-def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_star(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test asks the real ``gh`` about GitHub, stars anything, or opens a browser for the
+    star engine (ST1, ``services.star``): its ``gh`` seam and its page opener refuse, and a test
+    that reached either fails at its end, whatever the engine made of the refusal (it never
+    raises, so a refusal alone would pass unseen). A test of the engine puts its own stand-ins
+    in their place, a recorder for the opener and a scripted ``gh``."""
+    from aisquare.services import star
+
+    reached: list[str] = []
+
+    def refuse_gh(args: Sequence[str]) -> NoReturn:
+        reached.append(f"gh {' '.join(args)}")
+        raise RuntimeError("a test may not run the real gh (tests/conftest.py::no_real_star)")
+
+    def refuse_page(url: str) -> NoReturn:
+        reached.append(f"open {url}")
+        raise RuntimeError("a test may not open a browser (tests/conftest.py::no_real_star)")
+
+    monkeypatch.setattr(star, "_gh", refuse_gh)
+    monkeypatch.setattr(star, "_open_url", refuse_page)
+    yield
+    assert not reached, f"the star engine reached past its stand-ins: {reached}"
+
+
+@pytest.fixture(autouse=True)
+def no_real_tray(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
     finds the ``tray`` extra missing (so a running test service wants no tray), and each of
     the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
     drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
-    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system. Nor
+    does a test read this machine's desktop (SV3): logind's folder and the X servers' sockets
+    are the test's own, empty."""
     from aisquare.core import terminal_app
+    from aisquare.services import service_tray
 
     def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1417,9 +1462,11 @@ def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         )
 
     monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
+    monkeypatch.setattr(service_tray, "LOGIND_USERS", tmp_path / "desktop" / "logind-users")
+    monkeypatch.setattr(service_tray, "X11_SOCKETS", tmp_path / "desktop" / "X11-unix")
     if "tray_seams" in request.fixturenames:
         return
-    from aisquare.services import service_tray, tray
+    from aisquare.services import tray
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(
@@ -1523,9 +1570,10 @@ class LoginOs:
 def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
     """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
     ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
-    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name (the suite
-    runs from a checkout, which a login item refuses), and macOS's way (launchd, uid 501) on
-    every OS, so a test reads the same everywhere; a test of Linux's sets
+    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name and to run
+    as (the suite runs from a checkout, which a login item refuses, and which asq's start and
+    the Doctor take for no install, ``service_login.not_an_install``), and macOS's way (launchd,
+    uid 501) on every OS, so a test reads the same everywhere; a test of Linux's sets
     ``service_login._platform``. Asked for by name, this is the recorder of the calls."""
     from aisquare.services import service_login
 
@@ -1535,9 +1583,39 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
     monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
     monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(service_login, "_platform", lambda: "darwin")
     monkeypatch.setattr(service_login, "_uid", lambda: 501)
     return login_os
+
+
+class AppEntryOs:
+    """The app entry's OS tools as a test sees them (``services.app_entry._run_tool``): each
+    call recorded, none run, each answered ``ok``."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.ok = True
+
+    def run(self, argv: Sequence[str], seconds: float = 0.0) -> bool:
+        self.calls.append(list(argv))
+        return self.ok
+
+
+@pytest.fixture(autouse=True)
+def no_real_app_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppEntryOs:
+    """No test writes the real ``~/.local/share/applications``, ``~/.local/share/icons`` or
+    ``~/Applications`` (AE1), or runs ``update-desktop-database``, ``kbuildsycoca*`` or
+    ``lsregister``: the suite does not scope HOME. Each test has its own folders for them, and
+    asked for by name, this is the recorder of the tools' calls."""
+    from aisquare.services import app_entry
+
+    tools = AppEntryOs()
+    folder = tmp_path / "os-apps"
+    monkeypatch.setattr(app_entry, "_run_tool", tools.run)
+    monkeypatch.setattr(app_entry, "data_home", lambda environ=None: folder / "share")
+    monkeypatch.setattr(app_entry, "applications_dir", lambda: folder / "Applications")
+    return tools
 
 
 @pytest.fixture

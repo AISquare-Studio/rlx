@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from aisquare.cli.ui import icons
 from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter
@@ -348,7 +349,7 @@ def test_the_phone_s_words_for_each_place_name_no_page_and_say_them_once() -> No
     assert on_the_machine(said) == said
     # A tab of App settings the table does not name stays whole, never half said.
     tray = "name one in App settings ▸ User preferences ▸ Tray"
-    deeper = "⚙ Settings ▸ App settings ▸ User preferences ▸ Advanced ▸ Ask again"
+    deeper = f"{icons.SETTINGS_NAME} ▸ App settings ▸ User preferences ▸ Advanced ▸ Ask again"
     assert (on_the_machine(tray), on_the_machine(deeper)) == (tray, deeper)
 
 
@@ -365,6 +366,8 @@ NOT_ON_THE_PHONE: dict[str, str] = {
     "served only while it is on",
     "core/spawn.py::<module>": "a seam's description (test_spawn_seams), not a sentence",
     "services/diagnostics.py::_coders_missed": "the Doctor's claude-code row; the phone shows none",
+    "services/star.py::why_not": "why the GitHub star ask may not show (ST1): said by `star "
+    "status` and read by asq's own ask; the phone shows none",
 }
 """The sentences of ``services`` and ``core`` naming a page of asq's that the phone's words
 would keep, each with why the phone never gets it (PL7, objective 3)."""

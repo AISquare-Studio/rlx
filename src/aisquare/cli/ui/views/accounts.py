@@ -12,26 +12,29 @@ docs/plans/claude-accounts.md. Two halves, one page:
   one priority order a launch that names no agent picks its agent from (owner, PR #113):
   one aligned row per slot that ``services.claude_accounts`` knows, in priority order:
   *↑*/*↓*, the slot, the account behind its agent's two-letter mark (its email, or its alias
-  with the email after it), the five-hour and seven-day windows (a bar and the percent USED,
-  ``no 5h limit`` for a plan with a week alone, or ``!`` and why in words across the two
-  when there is no reading, whose tooltip says the whole of it and what to do) with *Log in*
-  beside them, when each window resets (the distance; the clock time on hover), then the
-  plan. Narrower than the whole line, the table leaves out the slot, the resets and the plan,
-  which the other cells' tooltips say, and fits a 120-column terminal.
-  *Add* makes a fresh slot and opens Claude Code's own login in a tmux window
-  rendered right here (a ``TerminalPane``); the view polls the slot's
+  with the email after it), its session, week and month windows (a bar and the percent USED,
+  ``no 5h limit`` for a plan with a week alone, and on the cell's second line when it resets,
+  the clock time on hover; or ``!`` and why in words across them when there is no reading,
+  :data:`PROBLEM_COLUMN`, whose tooltip says the whole of it and what to do), then the plan
+  and the row's action (*Log in*; a Kimi account's *Replace key*). The month column is there
+  only while a Kimi account is listed (``services.claude_accounts.month_column``). Narrower
+  than the whole line (:data:`NARROW_LAYOUT`), the table leaves out the slot and the action,
+  which the name's tooltip and the row's ⋯ hold, and fits a 120-column terminal.
+  *+ Add account* (#106) makes a fresh Claude Code slot and opens Claude Code's own login in a
+  tmux window rendered right here (a ``TerminalPane``); the view polls the slot's
   directory and, the moment Claude Code has written a login into it, records
   the account, installs aisquare's hooks and closes the window. *Log in* on a row does the same for
   that slot when it has no login or its token is missing, expired or rejected
   (:func:`needs_login`) — then the window waits for a NEW login, not the stale
   one on disk. Nothing is typed for the user and nothing is written into
-  Claude Code's files.
-  Under the table, each agent's install line and its *Add*.
+  Claude Code's files. Its ▾ lists every kind of account, installed or not
+  (:func:`account_kinds`): Claude Code, Codex, and Kimi Code, a Claude Code account on a Kimi
+  Code Console key (``ui.kimi_dialog``: a key, no sign-in window). A kind whose agent is not
+  installed says how to install it, calmly, and makes nothing.
 - **Codex** — rows in the same table for every Codex slot (slot 0 is the plain
-  ``codex``; managed slots share the one ladder); its install line and *Add* are
-  shown once Codex is installed or has a slot. The usage is what the
-  account's own sessions recorded — read offline from its rollouts, never
-  over the network — so a row says how old that reading is. *Add* (and *Log
+  ``codex``; managed slots share the one ladder), added from *+ Add account*'s ▾. The usage
+  is what the account's own sessions recorded — read offline from its rollouts, never
+  over the network — so a row says how old that reading is. Its *Add* (and *Log
   in*) opens ``codex login --device-auth`` in the slot's ``CODEX_HOME`` (``accounts run
   <n> login --device-auth``) in the same watched pane, and the account is recorded, hooks and
   all, the moment ``auth.json`` lands.
@@ -71,8 +74,9 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
@@ -85,7 +89,7 @@ from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.common import format_reset, local_time
-from aisquare.cli.ui import adopt_picker
+from aisquare.cli.ui import adopt_picker, icons
 from aisquare.cli.ui.save_model import UNDO_BINDING, SavesAsYouGo
 from aisquare.cli.ui.terminal import InPlaceField, TerminalPane
 from aisquare.cli.ui.ticks import while_running
@@ -96,10 +100,14 @@ from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
+    MONTH_WINDOW,
+    SESSION_WINDOW,
+    WEEK_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
     ClaudeIdentity,
+    ClaudeInstall,
     ClaudeUsage,
     ProjectInfo,
     StatuslineSession,
@@ -114,6 +122,9 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 from aisquare.services.claude_accounts import AccountKey, account_key
 from aisquare.services.credits import WorkspaceCredits
+
+if TYPE_CHECKING:
+    from aisquare.cli.ui.account_menus import AccountKind
 
 USAGE_SECONDS = accounts_service.USAGE_MAX_AGE_SECONDS
 """How old a usage reading gets before the page asks again: the shared cache's five minutes."""
@@ -286,7 +297,9 @@ def next_step(projects: Sequence[ProjectInfo], managed: Collection[str]) -> Next
     if not any(project.id in managed for project in projects):
         name = project_service.display_name(projects[0])
         return NextStep(f"Next: open {name} and press Start manager", welcome=True)
-    return NextStep("Next: \uff0b Spawn agent")  # the sidebar's own action, as it reads
+    return NextStep(
+        f"Next: {icons.SPAWN_ICON} Spawn agent"
+    )  # the sidebar's own action, as it reads
 
 
 # --- pure helpers (unit-testable without a running app) ----------------------------------
@@ -442,9 +455,8 @@ COLUMNS: tuple[Column, ...] = (
     Column("name", "account", 24),
     Column("session", "session used", 16),
     Column("week", "week used", 10),
-    Column("session-resets", "5h resets", 9),
-    Column("week-resets", "wk resets", 10),
-    Column("plan", "plan", 7),
+    Column("month", "month used", 10),
+    Column("plan", "plan", 10),
 )
 """The table's data columns, left to right; the header and every row are cut from them.
 
@@ -461,39 +473,60 @@ with the name, and only when the table lists the accounts of more than one agent
 mark; with both agents' the mark takes two cells and a space, and a name longer than the
 rest ends in ``…`` with the whole in its tooltip.
 
-Fixed widths, so a column starts at the same x on every row whatever its values:
-a value too long for its cell ends in ``…`` and never wraps (the whole text is the
-cell's tooltip). The resets columns show the distance alone, ``format_reset(clock=False)``:
-a session window resets within five hours, at most ``in 4h 59m`` (9 cells), and a week's
-at most ``in 23h 59m`` (10; ``in 6d 12h`` is 9), a kept reading whose window has reset
-reads ``reset``; the whole reset, ``in 6d 12h (Tue 02:00)`` or ``reset 12m ago``, is the
-cell's tooltip (:func:`reset_tooltip`), and the usage cell's. Their headers say ``5h`` and
-``wk``, as the status line does. The usage columns fit ``▮▮▮▮▮ 100%``, the session's also a
-kept reading's age beside its bar, ``▮▮▮▮▮ 100% · 59m`` (F1 of #400): a session window
-resets within five hours, and a kept reading's reset window reads ``reset``. When there
-is no reading, why stands across the two usage cells in words (:data:`PROBLEM_COLUMN`,
-:func:`problem_words`: ``! login expired``), and its tooltip says the whole reason and what
-to do (:func:`problem_tooltip`); ``—`` read as no usage rather than as an error.
+**Every row is two lines tall** (the owner's pick on #106, 2026-12-04): each window's cell
+says its bar and percent USED on the first line and when it resets on the second, ``↻ 3h 10m``
+(:func:`_window_cells`: the distance alone, the clock time on hover, :func:`reset_tooltip`),
+so the session, the week and the month of every agent's accounts read alike in three narrow
+columns, with no resets columns beside them and no line under a row. A window an account's
+plan does not have reads a dim ``—`` (a Kimi Code plan's week, a Claude or Codex plan's
+month). The month column is there once a Kimi account is listed
+(``accounts_service.month_column``); a machine without one shows the columns it always did.
 
-With the *↑*/*↓*, *Log in* and arranging buttons as wide as their labels, a whole line
-is :data:`FULL_WIDTH` cells, which a 160-column terminal gives the page beside the default
-sidebar with room to spare. Narrower than that, the table drops to :data:`NARROW_LAYOUT`.
+Fixed widths, so a column starts at the same x on every row whatever its values: a value too
+long for its cell ends in ``…`` and never wraps (the whole text is the cell's tooltip). The
+session's 16 fit a kept reading's age beside its bar, ``▮▮▮▮▮ 100% · 59m`` (F1 of #400), and
+``no 5h limit``; the week's and the month's 10 fit ``▮▮▮▮▮ 100%`` and a reset under it at
+most ``↻ 23h 59m`` (``↻ 18d 16h`` for a month's). When there is no reading, why stands across
+the usage cells in words (:data:`PROBLEM_COLUMN`, :func:`problem_words`: ``! login expired``),
+and its tooltip says the whole reason and what to do (:func:`problem_tooltip`); ``—`` reads as
+no usage rather than as an error. The plan's 10 fit ``max 20x`` and ``Kimi Ultra``.
+
+With *↑*/*↓*, the row's action (*Log in*, *Log in again*, *Replace key*) and the arranging
+buttons as wide as their labels, a whole line is :func:`line_width` of :data:`LAYOUT`, which a
+150-column terminal gives the page beside the default sidebar. Narrower than that, the table
+drops to :data:`NARROW_LAYOUT`.
 """
 
 MOVE_COLUMNS: tuple[Column, ...] = (Column("up", "↑", 1), Column("down", "↓", 1))
 """The *↑*/*↓* buttons, the first columns of every line: the order IS the arrangement."""
 
-_SESSION, _WEEK = (column for column in COLUMNS if column.key in ("session", "week"))
+WINDOWS: tuple[str, ...] = (SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW)
+"""The windows the table has a column each for, in its order: the keys of their cells."""
 
-PROBLEM_COLUMN = Column("problem", "", _SESSION.width + 1 + _WEEK.width)
-"""The one cell a row with no usage to show has in place of its two usage cells, exactly as
-wide as the two and the cell between them: ``!`` and why in words (:func:`problem_words`),
-whose tooltip says the whole reason and the fix (``services.claude_accounts.usage_problem``).
-Not in :data:`LAYOUT`: the header keeps both."""
+_SESSION, _WEEK, _MONTH = (column for column in COLUMNS if column.key in WINDOWS)
+
+PROBLEM_COLUMN = Column("problem", "", _SESSION.width + 1 + _WEEK.width + 1 + _MONTH.width)
+"""The one cell a row with no usage to show has in place of its usage cells, exactly as wide
+as them and the cells between them: ``!`` and why in words (:func:`problem_words`), whose
+tooltip says the whole reason and the fix (``services.claude_accounts.usage_problem``). Two
+cells narrower where the table has no month column (:func:`problem_width`). Not in
+:data:`LAYOUT`: the header keeps every usage column. On a narrow table its fix (*Log in*,
+*Replace key*) stands inside it, at its end (:data:`FIX_ACTIONS`): the row's own action column
+is folded into its ⋯ there."""
+
+
+def problem_width(*, months: bool) -> int:
+    """How wide :data:`PROBLEM_COLUMN` is in a table with (or without) a month column."""
+    return PROBLEM_COLUMN.width if months else PROBLEM_COLUMN.width - _MONTH.width - 1
+
 
 PROBLEM_MARK = "!"
 """What a row with no usage to show reads across its usage cells first, then why in words
 (:func:`problem_words`); the whole reason and the fix are its tooltip."""
+
+NO_KEY_WORDS = "no key found"
+"""A key slot's (a Kimi account's) words for a missing or broken key file, where an account
+that signs in says "no login found"."""
 
 PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.not_signed_in: "not signed in",
@@ -513,6 +546,8 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.http_error: "usage server error",
     UsageCause.bad_answer: "unexpected usage answer",
     UsageCause.read_failed: "usage read failed",
+    UsageCause.not_reported: "Kimi: no usage figures",
+    UsageCause.key_refused: "Kimi refused the key",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -543,39 +578,37 @@ def awaits_first_reading(status: ClaudeAccountStatus, usage: ClaudeUsage | None)
 
 
 LOGIN_COLUMN = Column("login", "", 12)
-"""*Log in*'s column, beside the usage (or the ``!`` that says why it is there) — or *Log in
-again*, the same flow as a secondary action on a row that reads fine
-(:func:`offers_login_again`)."""
+"""The row's action, after its plan: *Log in* where the login needs it (:func:`needs_login`),
+*Log in again* — the same flow as a secondary action — on a row that reads fine
+(:func:`offers_login_again`), and on a Kimi-backed slot *Replace key*, the Kimi box opened on
+that account (:func:`row_action`), never a sign-in it does not have."""
+
+MORE_COLUMN = Column("more", "", 1)
+"""The narrow table's ⋯: the row's action and its arranging buttons, in one menu
+(``ui.account_menus.AccountRowMenu``), so the names keep their whole column."""
 
 LAYOUT: tuple[Column, ...] = (
     *MOVE_COLUMNS,
-    *(column for column in COLUMNS if column.key in ("slot", "name", "session", "week")),
+    *(column for column in COLUMNS if column.key != "agent"),
     LOGIN_COLUMN,
-    *(column for column in COLUMNS if column.key.endswith("-resets")),
-    *(column for column in COLUMNS if column.key == "plan"),
 )
-"""Every column of a line as laid out: *↑*/*↓*, then :data:`COLUMNS` with *Log in* after
-the usage that says why it is there — what needs doing reads, and can be done, without
-scrolling sideways — and the plan last; then the arranging buttons (:data:`_ACTIONS`).
-At 160 columns the whole line fits, the arranging buttons too (see :data:`COLUMNS`)."""
+"""Every column of a line as laid out: *↑*/*↓*, then :data:`COLUMNS` (the agent's mark is the
+name's first word) — the account, its session, week and month, its plan — and the row's action
+(:data:`LOGIN_COLUMN`); then the arranging buttons (:data:`_ACTIONS`)."""
 
-NARROW_HIDDEN: tuple[str, ...] = ("slot", "session-resets", "week-resets", "plan")
-"""The columns a narrow table leaves out (:data:`NARROW_LAYOUT`): each says again what the
-row's other cells' tooltips say — the number the name's, the resets the usage cells', the
-plan the name's."""
+NARROW_HIDDEN: tuple[str, ...] = ("slot", LOGIN_COLUMN.key)
+"""The columns a narrow table leaves out (:data:`NARROW_LAYOUT`): the number, which the name's
+tooltip says, and the row's action, which its ⋯ holds with the arranging buttons (the owner's
+pick on #106: names stay whole). A row whose usage cannot be read keeps its fix in view, at the
+end of the words that say why (:data:`PROBLEM_COLUMN`)."""
 
-NARROW_NAME = Column("name", "account", 22)
-"""The name's column in a narrow table: two cells short of the full one's."""
-
-NARROW_LAYOUT: tuple[Column, ...] = tuple(
-    NARROW_NAME if column.key == "name" else column
-    for column in LAYOUT
-    if column.key not in NARROW_HIDDEN
+NARROW_LAYOUT: tuple[Column, ...] = (
+    *(column for column in LAYOUT if column.key not in NARROW_HIDDEN),
+    MORE_COLUMN,
 )
-"""The line where the page is narrower than :data:`FULL_WIDTH` (the 0.10.2 UX audit's Q19:
-"the table fits at 120 columns", whose page beside the default sidebar is 83 cells): *↑*/*↓*,
-the account, its usage or why not, *Log in*, then the arranging buttons, :data:`NARROW_WIDTH`
-cells in all. Below that it scrolls sideways as one, as the full table did."""
+"""The line where the page is narrower than the whole line: *↑*/*↓*, the account (as wide as in
+the whole one), its usage or why not, its plan, then ⋯. :func:`line_width` of it fits the 83
+cells a 120-column terminal gives the page beside the default sidebar."""
 
 
 def agent_marks(dark: bool = True) -> dict[str, Text]:
@@ -663,6 +696,38 @@ def offers_login_again(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -
     return status.signed_in and status.identity is not None and not needs_login(status, usage)
 
 
+REPLACE_KEY = "Replace key"
+"""A Kimi-backed slot's action (#106): the Kimi box, opened on that account
+(``ui.kimi_dialog.KimiAddScreen``'s ``replacing``). It has a key, never a sign-in: *Log in*
+opened Claude Code's own login in a slot that has no Anthropic account."""
+
+
+def row_action(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> str | None:
+    """The row's action, as its button (or its ⋯) says it: :data:`REPLACE_KEY` on a Kimi-backed
+    slot, *Log in* where the login needs it (:func:`needs_login`), *Log in again* on any other
+    signed-in row (:func:`offers_login_again`); ``None`` where none applies."""
+    if status.provider is not None:
+        return REPLACE_KEY
+    if needs_login(status, usage):
+        return "Log in"
+    return "Log in again" if offers_login_again(status, usage) else None
+
+
+KEY_FIXES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.token_missing})
+"""Why a Kimi-backed slot has no reading that a new key cures: Kimi refused its key, or the
+slot has none (or a key file that is no key)."""
+
+
+def fix_needed(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> bool:
+    """Whether the row's action is the fix for what keeps it from a reading: *Log in* where the
+    login needs it, *Replace key* where Kimi refused the slot's key or it has none. Such a row
+    keeps its action in view on a narrow table (:data:`PROBLEM_COLUMN`), and it is primary."""
+    if status.provider is None:
+        return needs_login(status, usage)
+    problem = accounts_service.usage_problem(status, usage)
+    return not status.signed_in or (problem is not None and problem.cause in KEY_FIXES)
+
+
 ORDER_NOTE = (
     "In priority order, every agent's: a launch that names no agent runs the agent of the "
     "first account with room. ↑/↓ move an account past any other."
@@ -694,17 +759,20 @@ says the rest."""
 def _window_cells(
     usage: ClaudeUsage | None, window: str, *, now: datetime | None, clock: bool = True
 ) -> tuple[Text, Text]:
-    """One window's two cells (``session`` or ``week``): its bar and percent USED, and its reset.
+    """One window's two parts (``session``, ``week`` or ``month``): its bar and percent USED,
+    and its reset.
 
-    ``…`` while a reading is owed, ``—`` when there is none to show. ``clock=False`` is the
-    reset's distance alone, ``in 6d 12h``, what the row's resets cell has room for. The
-    session of a plan with a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit``
-    (``NO_SESSION_LIMIT``) with no reset, the marks of a kept or borrowed reading after it.
+    ``…`` while a reading is owed, ``—`` when the reading has no such window (a Kimi Code plan's
+    week, a Claude Code plan's month) or none to show. ``clock=False`` is the reset's distance
+    alone, ``in 6d 12h``, what the cell's second line has room for. The session of a plan with
+    a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit`` (``NO_SESSION_LIMIT``)
+    with no reset, the marks of a kept or borrowed reading after it.
     """
     if usage is None:
         return Text("…", style="dim"), Text()
-    percent: float | None = getattr(usage, f"{window}_percent")
-    resets_at: datetime | None = getattr(usage, f"{window}_resets_at")
+    found = usage.window(window)
+    percent = found.used_percent if found is not None else None
+    resets_at = found.resets_at if found is not None else None
     moment = now or accounts_service._now()
     if usage.available and percent is None and resets_at is not None and resets_at <= moment:
         # A kept reading's window that has reset since: its figure is over (review of #408,
@@ -712,20 +780,31 @@ def _window_cells(
         age = accounts_service.describe_age(resets_at, now=moment)
         # The row's cell has room for "reset"; its age is the tooltip (reset_tooltip).
         return Text("reset", style="dim"), Text(f"reset {age}" if clock else "reset", style="dim")
-    unlimited = window == "session" and usage.weekly_only
+    unlimited = window == SESSION_WINDOW and usage.weekly_only
     if unlimited:
         bar = Text(accounts_service.NO_SESSION_LIMIT, style="dim")
     elif not usage.available or percent is None:
         return Text("—", style="dim"), Text()
     else:
         bar = usage_bar(percent)
-    if window == "session" and (kept := kept_age(usage, now=moment)) is not None:
+    if window == SESSION_WINDOW and (kept := kept_age(usage, now=moment)) is not None:
         bar.append(f" · {kept}", style="yellow")
-    elif window == "session" and usage.recorded_elsewhere:
+    elif window == SESSION_WINDOW and usage.recorded_elsewhere:
         bar.append(f" · {VIA_MARK}", style="dim")  # not read here: the tooltip says whose
     if unlimited:
         return bar, Text()
     return bar, Text(format_reset(resets_at, now=moment, clock=clock), style="dim")
+
+
+RESET_MARK = "↻"
+"""What a window cell's second line starts with: ``↻ 3h 10m``, when the window resets."""
+
+
+def window_cell(usage: ClaudeUsage | None, window: str, *, now: datetime | None = None) -> Text:
+    """A window's cell as the table shows it, two lines: ``▮▮▯▯▯ 40%`` over ``↻ 3h 10m`` (the
+    owner's pick on #106), its reset's distance with no ``in``; the first line alone where the
+    window has no reset to say (``—``, ``…``, ``no 5h limit``, a reset window's ``reset``)."""
+    return _two_lines(*_window_cells(usage, window, now=now, clock=False))
 
 
 def via_tooltip(usage: ClaudeUsage | None, *, now: datetime | None = None) -> str | None:
@@ -782,10 +861,17 @@ def kept_tooltip(
     return said if fix is None else f"{said}\n{fix}"
 
 
+DISABLED_WORD = "disabled"
+"""What a disabled account's name cell says on its second line (:func:`name_text`)."""
+
+
 def name_text(status: ClaudeAccountStatus) -> Text:
     """The name's cell: ``me@example.com``, or ``work`` and the email after it, dim; a slot
     signed in as no one by its built-in name, ``account 3`` (``accounts_service.display_name``).
-    Cyan, dim while the account is disabled."""
+    Cyan, dim while the account is disabled, and :data:`DISABLED_WORD` under it, dim: in words,
+    at every width. At #824's head a disabled row said so by its dimmed name alone wherever the
+    table is narrow (120 columns and less), its *Enable* folded into its ⋯ (K1T, seq 8711;
+    K2b's addendum 3); the row is two lines tall, so the name is never cut for it."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -794,6 +880,8 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     email = status.identity.email if status.identity is not None else None
     if account.alias and email:
         text.append(f" {email}", style="dim")
+    if account.disabled:
+        text.append(f"\n{DISABLED_WORD}", style="dim")
     return text
 
 
@@ -817,6 +905,8 @@ def problem_words(
             if until > moment
             else "rate limit ended"
         )
+    elif cause is UsageCause.token_missing and status.provider is not None:
+        words = NO_KEY_WORDS  # a key slot: a key is what it lacks, never a login (#106)
     elif cause is UsageCause.token_missing and not core.kind(status.account.agent).network_usage:
         words = "login incomplete"
     elif cause is not None:
@@ -835,24 +925,26 @@ def account_cells(
     now: datetime | None = None,
     dark: bool = True,
 ) -> dict[str, Text]:
-    """One slot's cells, keyed like :data:`COLUMNS`: ``2``, ``work me@…``, ``▮▯▯▯▯ 12%``,
-    ``▮▮▯▯▯ 40%``, ``in 3h 10m``, ``in 6d 12h``, ``max 5x`` (each reset's clock time is its
-    cell's tooltip, :func:`reset_tooltip`).
+    """One slot's cells, keyed like :data:`COLUMNS`: ``2``, ``work me@…``, then each window's
+    two lines (:func:`window_cell`: ``▮▯▯▯▯ 12%`` over ``↻ 3h 10m``, ``—`` for a window the
+    plan does not have), and ``max 5x`` (each reset's clock time is its cell's tooltip,
+    :func:`reset_tooltip`).
 
     The name is the account's email (the 0.10.2 UX audit's Q1), or the alias the operator
     gave it with the email after it, dim (:func:`name_text`); one with neither says its
     built-in name. With no reading to show — no login, a missing, expired or rejected
     token, why the usage cannot be read (``usage_problem``) — the session cell says why in
-    words (:func:`problem_words`: ``! login expired``) and the week cell is empty, never
-    ``—``: the row shows the words across both (:data:`PROBLEM_COLUMN`), and
+    words (:func:`problem_words`: ``! login expired``) and the other window cells are empty,
+    never ``—``: the row shows the words across them (:data:`PROBLEM_COLUMN`), and
     :func:`problem_tooltip` says the whole reason and the fix. A signed-in account its agent
     has recorded no reading on yet reads :data:`NO_READING_YET` there instead, dim, with the
     same tooltip (:func:`awaits_first_reading`).
     ``usage`` is ``None`` while a reading is owed (``…``).
 
-    Another agent's row (Codex's) says how old its reading is (:func:`reading_age`): it
-    is what the account's own sessions recorded, as fresh as its last turn, never asked
-    of a server; and a login it lacks is "incomplete", never a token to refresh.
+    Another agent's row (Codex's) says how old its reading is (:func:`reading_age`), on its
+    session's first line: it is what the account's own sessions recorded, as fresh as its last
+    turn, never asked of a server; and a login it lacks is "incomplete", never a token to
+    refresh.
     """
     account = status.account
     # Asked with its token (Claude Code's): a missing token, and no age to its reading.
@@ -861,35 +953,62 @@ def account_cells(
     cells["slot"] = Text(str(account.slot), style="bold", justify="right")
     cells["agent"] = agent_mark(account.agent, dark)  # the theme's darkness picks its colour
     cells["name"] = name_text(status)
-    if status.identity is not None:
-        if status.subscription:
-            cells["plan"] = Text(status.subscription, style="dim")
-        for window in ("session", "week"):
-            cells[window], cells[f"{window}-resets"] = _window_cells(
-                usage, window, now=now, clock=False
-            )
-    if accounts_service.usage_problem(status, usage) is not None:
+    if status.identity is not None and status.subscription:
+        cells["plan"] = plan_cell(status.subscription)
+    problem = accounts_service.usage_problem(status, usage) is not None
+    if status.identity is not None and not problem:
+        age = (
+            reading_age(usage, now=now).removeprefix(" · as of ").removesuffix(" ago")
+            if not tokened and usage is not None and usage.available
+            else ""
+        )
+        for window in WINDOWS:
+            if window == SESSION_WINDOW and age:
+                # A reading a session recorded, as old as its last turn: said beside its bar,
+                # as a kept reading's age is (the full line is the cell's tooltip).
+                bar, reset = _window_cells(usage, window, now=now, clock=False)
+                bar.append(f" · {age}", style="dim")
+                cells[window] = _two_lines(bar, reset)
+            else:
+                cells[window] = window_cell(usage, window, now=now)
+    elif problem:
         # No bars or resets for a login that cannot be read, whatever an older reading said.
-        for key in ("session", "week", "session-resets", "week-resets"):
-            cells[key] = Text()
-        cells["session"] = (
+        cells[SESSION_WINDOW] = (
             Text(NO_READING_YET, style="dim")
             if awaits_first_reading(status, usage)
             else problem_words(status, usage, now=now)
         )
-    elif (
-        not tokened
-        and usage is not None
-        and usage.available
-        and (age := reading_age(usage, now=now).removeprefix(" · as of ").removesuffix(" ago"))
-    ):
-        # A reading a session recorded, as old as its last turn: said beside its bar, as a
-        # kept reading's age is (the full line is the cell's tooltip).
-        cells["session"].append(f" · {age}", style="dim")
     for text in cells.values():
         text.no_wrap = True
         text.overflow = "ellipsis"
     return cells
+
+
+def plan_cell(plan: str) -> Text:
+    """The plan cell: ``max 5x``, and a plan wider than its column on two lines, as many of its
+    words on the first as fit and the rest under them (``Kimi`` / ``Allegretto``): the row is
+    two lines tall, so a Kimi tier past ``Ultra`` reads whole rather than cut (the tester on
+    #106). A word wider than the column is still cut, its whole in the tooltip."""
+    width = next(column.width for column in COLUMNS if column.key == "plan")
+    words = plan.split()
+    if cell_len(plan) <= width or len(words) < 2:
+        return Text(plan, style="dim")
+    first = words[0]
+    rest = words[1:]
+    while rest and cell_len(f"{first} {rest[0]}") <= width:
+        first = f"{first} {rest.pop(0)}"
+    return Text(f"{first}\n{' '.join(rest)}", style="dim") if rest else Text(plan, style="dim")
+
+
+def _two_lines(bar: Text, reset: Text) -> Text:
+    """``bar`` over ``↻`` and ``reset``'s distance, as :func:`window_cell` lays a cell out."""
+    distance = reset.plain
+    if not distance or distance == "reset":
+        return bar
+    cell = bar.copy()
+    cell.append("\n")
+    cell.append(f"{RESET_MARK} {distance.removeprefix('in ')}", style="dim")
+    return cell
 
 
 def windows_text(
@@ -933,9 +1052,9 @@ def reading_age(usage: ClaudeUsage, *, now: datetime | None = None) -> str:
 def reset_tooltip(
     usage: ClaudeUsage | None, window: str, *, now: datetime | None = None
 ) -> str | None:
-    """A resets cell's hover: the whole reset of ``window`` (``session`` or ``week``), the
-    clock time too, ``in 6d 12h (Tue 02:00)``, where the cell has room for the distance
-    alone (:data:`COLUMNS`); ``None`` when there is no reset to show."""
+    """A window cell's hover: the whole reset of ``window`` (``session``, ``week`` or
+    ``month``), the clock time too, ``in 6d 12h (Tue 02:00)``, where the cell's second line has
+    room for the distance alone (:func:`window_cell`); ``None`` when there is no reset to show."""
     return _window_cells(usage, window, now=now)[1].plain or None
 
 
@@ -985,59 +1104,62 @@ def _sign_in_prompt(agent: str) -> str:
     return f" — sign in to {core.agent_label(agent)} in this pane."
 
 
-def agent_title_text(agent: str, overview: AccountsOverview) -> Text:
-    """Another agent's section title: ``Codex 0.162.1 · /path`` (a beta agent's name
-    with its mark, ``types.stage_mark``), or how to install it, in the page's own ink: an
-    agent not installed is a fact to read, not an alarm (#6762's AC5)."""
-    if core.kind(agent).legacy_slots:
-        return claude_title_text(overview)
-    found = overview.installs.get(agent)
-    name = core.agent_label(agent) + stage_mark_of(agent)
-    text = Text()
-    if found is None or not found.installed:
-        text.append(f"{name} is not installed")
-        text.append(f"\n  install it from {get_adapter(agent).install_page}", style="dim")
-        return text
-    text.append(name, style="bold")
-    if found.version:
-        text.append(f" {found.version}")
-    if found.binary:
-        text.append(f" · {found.binary}", style="dim")
-    return text
-
-
 def other_agents() -> tuple[str, ...]:
     """The agents with account slots besides Claude Code (``AgentAccounts.legacy_slots``,
-    whose install line is the first), each an install line and an *Add* of its own."""
+    whose entry is the add menu's first and default)."""
     return tuple(agent for agent in core.account_agents() if not core.kind(agent).legacy_slots)
 
 
-def agent_section_shown(agent: str, overview: AccountsOverview) -> bool:
-    """Another agent's section is on the page once it is installed or has a slot.
+def install_hint(agent: str) -> str:
+    """``install it from https://developers.openai.com/codex/cli``: the agent's own install page
+    (``AgentAdapter.install_page``), never a command to type: asq names none (R13)."""
+    return f"install it from {get_adapter(agent).install_page}"
 
-    So a machine without Codex reads as the page always did.
-    """
-    found = overview.installs.get(agent)
-    return (found is not None and found.installed) or any(
-        status.account.agent == agent for status in overview.accounts
+
+def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
+    """Whether ``agent`` is installed, and what the add menu says of it: ``0.162.1 ·
+    /usr/bin/codex``, or ``not installed · install it from …`` (:func:`install_hint`), in the
+    page's own ink: an agent not installed is a fact to read, not an alarm (#6762's AC5), as
+    its section's title said it before #106."""
+    if found is None or not found.installed:
+        return False, f"not installed · {install_hint(agent)}"
+    return True, " · ".join(part for part in (found.version, found.binary) if part)
+
+
+def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> list[AccountKind]:
+    """Every kind of account *+ Add account*'s ▾ adds (#106), in its order: Claude Code (the
+    default, the button's own), each other agent with account slots (Codex), and Kimi — Claude
+    Code on a Kimi Code Console key, so installed when Claude Code is. Each by its agent's mark
+    and its name with its release stage (``types.stage_mark``), and what is installed or how to
+    install it. Every kind is listed, installed or not: Codex's *Add* hid until Codex was
+    installed, and the owner asked where Codex was. Before the page's first frame (``overview``
+    ``None``) what is installed is not known yet: every kind reads as installed, with nothing
+    said of it, as *+ Add* was enabled until a frame said otherwise."""
+    from aisquare.cli.ui.account_menus import KIMI, AccountKind
+    from aisquare.core.agent_adapters import claude_provider
+
+    unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
+    claude = overview.claude if overview is not None else unread
+    installs = overview.installs if overview is not None else {}
+    marks = agent_marks(dark)
+    kinds: list[AccountKind] = []
+    ready, said = install_words(core.AGENT, claude)
+    claude_mark = marks.get(core.AGENT, Text())
+    default = f"{said} · the default" if ready and said else ("the default" if ready else said)
+    kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), default, ready))
+    for agent in other_agents():
+        found = installs.get(agent) if overview is not None else unread
+        installed, words = install_words(agent, found)
+        name = core.agent_label(agent) + stage_mark_of(agent)
+        mark = marks.get(agent, Text())
+        kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
+    kimi = (
+        "Claude Code on a Kimi Code Console key"
+        if ready
+        else f"needs Claude Code · {install_hint(core.AGENT)}"
     )
-
-
-def claude_title_text(overview: AccountsOverview) -> Text:
-    """Claude Code's section title, or how to install it, in the page's own ink as another
-    agent's is (:func:`agent_title_text`)."""
-    claude = overview.claude
-    text = Text()
-    if not claude.installed:
-        text.append("Claude Code is not installed")
-        text.append(f"\n  install it from {get_adapter(core.AGENT).install_page}", style="dim")
-        return text
-    text.append("Claude Code", style="bold")
-    if claude.version:
-        text.append(f" {claude.version}")
-    if claude.binary:
-        text.append(f" · {claude.binary}", style="dim")
-    return text
+    kinds.append(AccountKind(KIMI, claude_mark, claude_provider.LABEL, kimi, ready))
+    return kinds
 
 
 def _host(url: str) -> str:
@@ -1088,17 +1210,24 @@ def _hooks_did_not_install(error: object, agent: str = core.AGENT) -> str:
 
 
 def _column_css() -> str:
-    """Every column's width, for the header and the rows alike: one rule per column; and the
-    narrow table's (:data:`NARROW_LAYOUT`), the columns it leaves out and its name's width."""
+    """Every column's width, for the header and the rows alike: one rule per column; what the
+    narrow table leaves out (:data:`NARROW_HIDDEN`, the arranging buttons) and the ⋯ it shows;
+    and the month column and the problem cell's width where the table has no month."""
     full = [
         f"AccountsTable .col-{column.key} {{ width: {column.width}; }}"
-        for column in (*LAYOUT, PROBLEM_COLUMN)
+        for column in (*LAYOUT, PROBLEM_COLUMN, MORE_COLUMN)
     ]
-    narrow = [
+    rules = [
+        f"AccountsTable .col-{MORE_COLUMN.key} {{ display: none; }}",
         *(f"AccountsTable.-narrow .col-{key} {{ display: none; }}" for key in NARROW_HIDDEN),
-        f"AccountsTable.-narrow .col-name {{ width: {NARROW_NAME.width}; }}",
+        "AccountsTable.-narrow .account-actions { display: none; }",
+        f"AccountsTable.-narrow .col-{MORE_COLUMN.key} {{ display: block; }}",
+        "AccountsTable.-narrow AccountRow.-fix .problem-fix { display: block; }",
+        f"AccountsTable.-no-month .col-{_MONTH.key} {{ display: none; }}",
+        f"AccountsTable.-no-month .col-{PROBLEM_COLUMN.key} {{ "
+        f"width: {problem_width(months=False)}; }}",
     ]
-    return "\n".join([*full, *narrow])
+    return "\n".join([*full, *rules])
 
 
 _ACTIONS: tuple[tuple[str, str, int], ...] = (
@@ -1108,32 +1237,38 @@ _ACTIONS: tuple[tuple[str, str, int], ...] = (
 """The arranging buttons at the end of a line, left to right: id stem, label and width,
 each as wide as its longest label (*Enable* is one shorter): ``AccountRow.on_mount`` sets
 the row's buttons' ``line_pad`` to 0, as Button's own CSS pads a label by a cell each side.
-*↑*/*↓* and *Log in* are not among them: they have columns of their own (:data:`LAYOUT`)."""
+*↑*/*↓* and the row's action are not among them: they have columns of their own
+(:data:`LAYOUT`). A narrow table folds them into the row's ⋯ (:data:`MORE_COLUMN`)."""
 
 
-def line_width(layout: Sequence[Column]) -> int:
-    """How many cells a line of ``layout`` takes, its arranging buttons included: each column
-    and each button with the one cell after it."""
-    return sum(column.width + 1 for column in layout) + sum(width + 1 for *_, width in _ACTIONS)
+def line_width(layout: Sequence[Column], *, months: bool = True) -> int:
+    """How many cells a line of ``layout`` takes, each column with the one cell after it: the
+    arranging buttons too where the layout has them (:data:`LAYOUT`'s; :data:`NARROW_LAYOUT`
+    folds them into its ⋯), and the month column only where the table has one."""
+    width = sum(column.width + 1 for column in layout if months or column is not _MONTH)
+    if MORE_COLUMN in layout:
+        return width
+    return width + sum(button + 1 for *_, button in _ACTIONS)
 
 
 FULL_WIDTH = line_width(LAYOUT)
-"""A whole line of :data:`LAYOUT`: the page is at least this wide from a 154-column terminal
-with the default sidebar."""
+"""A whole line of :data:`LAYOUT` with a month column (110 cells; 99 without): the page is at
+least this wide from a 147-column terminal with the default sidebar."""
 NARROW_WIDTH = line_width(NARROW_LAYOUT)
-"""A whole line of :data:`NARROW_LAYOUT`: the 83 cells a 120-column terminal gives the page
-beside the default sidebar."""
+"""A whole line of :data:`NARROW_LAYOUT` with a month column (81 cells): within the 83 a
+120-column terminal gives the page beside the default sidebar."""
 
 
 class AccountsTable(Vertical):
     """The accounts table, every agent's in the one priority order: a header line, then
     one :class:`AccountRow` per slot, its agent the first word of its name's column.
 
-    Where the page has :data:`FULL_WIDTH` cells (a 160-column terminal has) the whole table
-    shows. Narrower, it drops to :data:`NARROW_LAYOUT`, which a 120-column terminal shows
-    whole (the 0.10.2 UX audit's Q19). Narrower still it scrolls sideways as one, so the
-    header stays over its columns and the action buttons stay reachable at any width (a
-    focused button is scrolled into view).
+    Where the page has room for a whole line (:func:`line_width` of :data:`LAYOUT`) the whole
+    table shows. Narrower, it drops to :data:`NARROW_LAYOUT`, which a 120-column terminal shows
+    whole (the 0.10.2 UX audit's Q19; #106: the names keep their width, and each row's buttons
+    fold into its ⋯). Narrower still it scrolls sideways as one, so the header stays over its
+    columns and the buttons stay reachable at any width (a focused button is scrolled into
+    view). The month column is there while :attr:`months` (``accounts_service.month_column``).
     """
 
     DEFAULT_CSS = """
@@ -1143,15 +1278,32 @@ class AccountsTable(Vertical):
     AccountsTable .account-actions { width: auto; height: 1; }
     """ + _column_css()
 
+    def __init__(self, *children: Widget, id: str | None = None) -> None:
+        super().__init__(*children, id=id)
+        self.months = True
+        """Whether the table has a month column (:meth:`show_months`)."""
+
     @property
     def narrow(self) -> bool:
         """Whether the table is laid out as :data:`NARROW_LAYOUT`."""
         return self.has_class("-narrow")
 
+    def show_months(self, months: bool) -> None:
+        """Give the table its month column, or take it away, and lay it out for its width."""
+        if months == self.months:
+            return
+        self.months = months
+        self.set_class(not months, "-no-month")
+        if self.size.width:
+            self._lay_out(self.size.width)
+
     def on_resize(self, event: events.Resize) -> None:
         """Lay the table out for the width it has: the whole line where it fits, else the
         narrow one. A horizontal scrollbar changes the table's height alone, never this."""
-        narrow = event.size.width < FULL_WIDTH
+        self._lay_out(event.size.width)
+
+    def _lay_out(self, width: int) -> None:
+        narrow = width < line_width(LAYOUT, months=self.months)
         if narrow == self.narrow:
             return
         self.set_class(narrow, "-narrow")
@@ -1160,7 +1312,7 @@ class AccountsTable(Vertical):
 
 
 class AccountsHeader(Horizontal):
-    """The table's header line, cut from :data:`COLUMNS` like every row."""
+    """The table's header line, cut from :data:`LAYOUT` like every row."""
 
     DEFAULT_CSS = """
     AccountsHeader { width: auto; height: 1; text-style: bold; color: $text-muted; }
@@ -1176,7 +1328,7 @@ class AccountsHeader(Horizontal):
         return Text(title, no_wrap=True)
 
     def compose(self) -> ComposeResult:
-        for column in LAYOUT:
+        for column in (*LAYOUT, MORE_COLUMN):
             yield Static(self._title(column), classes=f"cell col-{column.key}")
 
     def mark(self, marked: bool) -> None:
@@ -1230,19 +1382,21 @@ class NameCell(Static):
 
 
 class AccountRow(Vertical, can_focus=True):
-    """One slot as a table row: its cells (:data:`LAYOUT`), then its arranging buttons, and
-    under them each of its windows when they are called otherwise (:func:`windows_text`).
+    """One slot as a table row, two lines tall: its cells (:data:`LAYOUT`), then its arranging
+    buttons, and under them each of its windows when they are called otherwise
+    (:func:`windows_text`).
 
     *↑*/*↓*, first, move it in the priority order (the end stops are disabled) —
-    the first enabled, signed-in row is the machine default; *Log in*, beside the
-    usage, shows when the slot has no login or its token is missing, expired or
-    rejected (:func:`needs_login`), and reads *Log in again* — the same sign-in, as a
-    secondary action — on any other signed-in row (:func:`offers_login_again`);
-    *Disable*/*Enable* take it out of
+    the first enabled, signed-in row is the machine default; after its plan, the row's action
+    (:func:`row_action`): *Log in* when the slot has no login or its token is missing, expired
+    or rejected (:func:`needs_login`), *Log in again* — the same sign-in, as a secondary
+    action — on any other signed-in row (:func:`offers_login_again`), *Replace key* on a
+    Kimi-backed slot; *Disable*/*Enable* take it out of
     or back into automatic selection; *Remove* shows when the CLI owns the
     directory. A button that does not apply keeps its place, so the buttons stay
-    in columns too. Every
-    button is a command (``aisquare accounts
+    in columns too. On a narrow table they fold into the row's ⋯, and a row whose usage
+    cannot be read keeps its fix in view, after the words that say why (:func:`fix_needed`).
+    Every button is a command (``aisquare accounts
     move|disable|enable|run|remove``), and the row shows what the shell's
     next frame says rather than guessing.
 
@@ -1255,12 +1409,18 @@ class AccountRow(Vertical, can_focus=True):
 
     DEFAULT_CSS = """
     AccountRow { width: auto; height: auto; }
-    AccountRow .account-line { width: auto; height: 1; }
+    AccountRow .account-line { width: auto; height: 2; }
+    AccountRow Static.cell { height: 2; }
+    AccountRow .col-name { height: 2; }
+    AccountRow .col-problem { height: 2; layout: horizontal; }
+    AccountRow .problem-words { width: 1fr; height: 2; text-wrap: nowrap; text-overflow: ellipsis; }
+    AccountRow .problem-fix { display: none; width: auto; margin: 0; }
+    AccountRow .-covered { display: none; }
     AccountRow .account-windows { width: auto; height: auto; }
     AccountRow:focus { background: $boost; }
     AccountRow:focus-within { background: $boost; }
     AccountRow .col-name { layout: horizontal; }
-    AccountRow NameCell { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    AccountRow NameCell { width: 1fr; height: 2; text-wrap: nowrap; text-overflow: ellipsis; }
     AccountRow .account-agent { width: auto; height: 1; margin: 0 1 0 0; text-wrap: nowrap; }
     AccountRow AliasInput { width: 1fr; height: 1; }
     AccountRow Button { height: 1; min-width: 1; margin: 0 1 0 0; }
@@ -1319,6 +1479,14 @@ class AccountRow(Vertical, can_focus=True):
                     button = Button(label, id=f"account-{stem}-{self.key}", compact=True)
                     button.styles.width = width
                     yield button
+            more = Button(
+                "⋯",
+                id=f"account-more-{self.key}",
+                classes=f"cell col-{MORE_COLUMN.key}",
+                compact=True,
+            )
+            more.tooltip = "this account's actions"
+            yield more
         windows = Static(id=f"account-windows-{self.key}", classes="account-windows")
         windows.display = False
         yield windows
@@ -1346,13 +1514,28 @@ class AccountRow(Vertical, can_focus=True):
                 continue
             if column.key != "name":
                 yield Static(classes=classes, id=f"account-cell-{column.key}-{self.key}")
-                if column.key == "week":
-                    problem = Static(
+                if column is _MONTH:
+                    # Why there is no usage, across every usage column, then its fix (shown on
+                    # a narrow table alone, where the row's action column is folded away).
+                    problem = Horizontal(
                         classes=f"cell col-{PROBLEM_COLUMN.key}",
-                        id=f"account-cell-{PROBLEM_COLUMN.key}-{self.key}",
+                        id=f"account-problem-{self.key}",
                     )
                     problem.display = False
-                    yield problem
+                    with problem:
+                        words = Static(
+                            classes="problem-words",
+                            id=f"account-cell-{PROBLEM_COLUMN.key}-{self.key}",
+                        )
+                        words.display = False
+                        yield words
+                        yield Button(
+                            "Log in",
+                            id=f"account-fix-{self.key}",
+                            classes="problem-fix",
+                            variant="primary",
+                            compact=True,
+                        )
                 continue
             with Horizontal(classes=classes):
                 yield Static(classes="account-agent", id=f"account-cell-agent-{self.key}")
@@ -1514,62 +1697,106 @@ class AccountRow(Vertical, can_focus=True):
         for column in COLUMNS:
             cell = self.cell(column.key)
             cell.update(cells[column.key])
-            if column.key in ("name", "session", "week"):
-                # The whole value, for the cell that cut it short with an ellipsis.
+            if column.key == "name" or column.key in WINDOWS:
+                # The whole value, for the cell that cut it short with an ellipsis, and a
+                # window's whole reset.
                 cell.tooltip = self._cell_tooltip(column.key, cells[column.key])
             elif column.key == "agent":
                 cell.tooltip = core.agent_label(account.agent) + stage_mark_of(account.agent)
-            elif column.key.endswith("-resets"):
-                # The distance in the cell; the whole reset, clock time and all, on hover.
-                window = column.key.removesuffix("-resets")
-                shown_reset = cells[column.key].plain
-                cell.tooltip = reset_tooltip(self.usage, window) if shown_reset else None
-        # No usage to show: why in words across both usage cells, the whole and the fix on hover.
+        # No usage to show: why in words across the usage cells, the whole and the fix on hover.
         why = problem_tooltip(self.status, self.usage)
         problem = self.cell(PROBLEM_COLUMN.key)
-        problem.update(cells["session"] if why is not None else Text())
+        problem.update(cells[SESSION_WINDOW] if why is not None else Text())
         problem.tooltip = why
         problem.display = why is not None
-        for key in ("session", "week"):
-            self.cell(key).display = why is None
+        self.query_one(f"#account-problem-{self.key}", Horizontal).display = why is not None
+        for key in WINDOWS:
+            # A class, not ``display``: an inline display would beat the table's rule that
+            # hides the month column where it has none (``AccountsTable.show_months``).
+            self.cell(key).set_class(why is not None, "-covered")
         layout = NARROW_LAYOUT if self.narrow else LAYOUT
         windows = windows_text(self.status, self.usage, layout=layout)
         line = self.query_one(f"#account-windows-{self.key}", Static)
         line.update(windows or "")
         line.display = windows is not None
+        action = row_action(self.status, self.usage)
+        fix = fix_needed(self.status, self.usage)
+        tooltip = self._action_tooltip(action, fix)
         login = self.query_one(f"#account-login-{self.key}", Button)
-        needed = needs_login(self.status, self.usage)
-        login.label = "Log in" if needed else "Log in again"
-        login.variant = "primary" if needed else "default"
-        login.tooltip = f"log in again: {_sign_in_opens(account.agent)}"
-        if not needed and core.kind(account.agent).network_usage:
-            login.tooltip += " — a rate limit is not cleared by it"
-        login.tooltip += accounts_service.shared_login_note(account)  # a named home's (#90)
-        self._offer(login, needed or offers_login_again(self.status, self.usage))
+        login.label = action or "Log in"
+        login.variant = "primary" if fix else "default"
+        login.tooltip = tooltip
+        self._offer(login, action is not None)
+        # On a narrow table the fix stays in view after the words that say why (the row's
+        # action column is folded into its ⋯ there).
+        inline = self.query_one(f"#account-fix-{self.key}", Button)
+        inline.label = action or "Log in"
+        inline.tooltip = tooltip
+        self.set_class(why is not None and fix and action is not None, "-fix")
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
-        toggle.label = "Enable" if account.disabled else "Disable"
-        toggle.variant = "warning" if account.disabled else "default"
+        # A Kimi-backed slot not yet opted in is held out as a disabled one is: Enable lets
+        # the automatic pick take it (`core.auto_selectable`).
+        toggle.label = self.toggle_label
+        toggle.variant = "warning" if self.toggle_label == "Enable" else "default"
         self._offer(self.query_one(f"#account-remove-{self.key}", Button), account.managed)
+
+    @property
+    def toggle_label(self) -> str:
+        """*Enable* for a slot no automatic pick takes (disabled, or a Kimi slot not opted in),
+        else *Disable*: the arranging button's label, and its ⋯ entry's."""
+        account = self.status.account
+        held = account.disabled or not core.auto_selectable(account)
+        return "Enable" if held else "Disable"
+
+    def menu_entries(self) -> list[tuple[str, str]]:
+        """The row's ⋯ (a narrow table's): its action, *Disable*/*Enable*, and *Remove* where
+        the CLI owns the slot's folder, each as ``(what, label)``: ``login``, ``toggle``,
+        ``remove``, as the row's buttons' ids say them."""
+        entries: list[tuple[str, str]] = []
+        if (action := row_action(self.status, self.usage)) is not None:
+            entries.append(("login", action))
+        entries.append(("toggle", self.toggle_label))
+        if self.status.account.managed:
+            entries.append(("remove", "Remove"))
+        return entries
+
+    def _action_tooltip(self, action: str | None, fix: bool) -> str:
+        account = self.status.account
+        if action == REPLACE_KEY:
+            said = "replace this Kimi account's key: the Kimi box opens on it"
+            return said if fix else f"{said} (a rotated key, or another membership's)"
+        said = f"log in again: {_sign_in_opens(account.agent)}"
+        if not fix and core.kind(account.agent).network_usage:
+            said += " — a rate limit is not cleared by it"
+        return said + accounts_service.shared_login_note(account)  # a named home's (#90)
 
     def _cell_tooltip(self, key: str, text: Text) -> str | None:
         """A cell's hover: its whole value, and what the narrow table leaves out of the row
-        (:data:`NARROW_HIDDEN`): the number and the plan on the name's, each window's reset
-        on its usage cell's."""
+        (:data:`NARROW_HIDDEN`): the number and the plan on the name's; and on a window's
+        cell, its whole reset, clock time and all."""
         if key == "name":
+            account = self.status.account
             disabled = (
-                " (disabled: never picked automatically)" if self.status.account.disabled else ""
+                " (disabled: never picked automatically)"
+                if account.disabled
+                else " (Kimi: picked only where a spawn, a preset or a default names it, until "
+                "you press Enable)"
+                if not core.auto_selectable(account)
+                else ""
             )
-            said = f"{text.plain}{disabled} — double-click (or Enter / F2) to rename"
+            name = text.plain.split("\n", 1)[0]  # its first line: the second says disabled
+            said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
-            return f"{said}\nslot {self.ref}{plan}"
-        lines = [text.plain] if text.plain else []
-        window = key if key in ("session", "week") else None
-        reset = reset_tooltip(self.usage, window) if window is not None else None
+            provider = self.status.provider
+            model = f" · {provider.model}" if provider is not None else ""
+            return f"{said}\nslot {self.ref}{plan}{model}"
+        lines = [text.plain.split("\n", 1)[0]] if text.plain else []
+        reset = reset_tooltip(self.usage, key) if key in WINDOWS else None
         if reset is not None:
             lines.append(reset if reset.startswith("reset") else f"resets {reset}")
-        if key == "session":
+        if key == SESSION_WINDOW:
             kept = kept_tooltip(self.usage, slot=self.slot, agent=self.status.account.agent)
             if kept is not None:
                 lines.append(kept)  # why the bar is an older reading (F1 of #400)
@@ -1602,8 +1829,8 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #aisquare-outcome { content-align: left middle; }
     AccountsView #accounts-table { margin-top: 1; }
     AccountsView #accounts-order { height: auto; color: $text-muted; }
-    AccountsView .agent-section { height: auto; }
     AccountsView #usage-bar Button { margin: 0 2 0 0; }
+    AccountsView #usage-bar #claude-add { margin: 0 1 0 0; }
     AccountsView #usage-age { width: auto; height: 1; color: $text-muted; }
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
@@ -1695,6 +1922,14 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
             yield Static(Text(ORDER_NOTE), id="accounts-order")
             with Horizontal(classes="actions", id="usage-bar"):
+                # One *+ Add account* (#106): a Claude Code account, the default; its ▾ lists
+                # every kind there is, an agent not installed with how to install it.
+                add = Button("+ Add account", id="claude-add", variant="primary", compact=True)
+                add.tooltip = "add a Claude Code account · ▾ for Codex or a Kimi Code key"
+                yield add
+                kinds = Button("▾", id="accounts-add-kinds", variant="primary", compact=True)
+                kinds.tooltip = "add an account of any kind: Claude Code, Codex, Kimi"
+                yield kinds
                 refresh = Button("↻ Refresh usage", id="usage-refresh", compact=True)
                 refresh.tooltip = "ask every account now — otherwise at most once every 5 minutes"
                 yield refresh
@@ -1703,28 +1938,6 @@ class AccountsView(SavesAsYouGo, Vertical):
             with AccountsTable(id="accounts-table"):
                 yield AccountsHeader(id="accounts-header")
                 yield Vertical(id="account-rows")
-            yield Static(
-                Text("Claude Code", style="bold"), id="claude-title", classes="section-title"
-            )
-            with Horizontal(classes="actions", id="claude-actions"):
-                yield Button("+ Add Claude account", id="claude-add", variant="primary")
-            for agent in other_agents():
-                # One line per other agent, hidden until it is installed or has a slot
-                # (`agent_section_shown`): its install and its Add; its rows are in the
-                # one table above, in the one order.
-                with Vertical(id=f"{agent}-section", classes="agent-section"):
-                    yield Static(
-                        Text(core.agent_label(agent) + stage_mark_of(agent), style="bold"),
-                        id=f"{agent}-title",
-                        classes="section-title",
-                    )
-                    with Horizontal(classes="actions", id=f"{agent}-actions"):
-                        yield Button(
-                            f"+ Add {core.agent_label(agent)} account",
-                            id=f"{agent}-add",
-                            classes="agent-add",
-                            variant="primary",
-                        )
             yield Static("", id="machine-sessions")
             with Horizontal(classes="actions", id="sessions-actions"):
                 yield Button("Adopt a conversation…", id="sessions-adopt", compact=True)
@@ -1742,8 +1955,6 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.query_one("#aisquare-code", Static).display = False
         self.query_one("#aisquare-cancel", Button).display = False
         self.query_one("#login-box", Vertical).display = False
-        for agent in other_agents():
-            self.query_one(f"#{agent}-section", Vertical).display = False
         self.query_one("#accounts-next-row", Horizontal).display = False
         self._paint_aisquare()
         if self.overview is not None:
@@ -1894,17 +2105,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         return status.model_copy(update={"account": account, "label": core.label(account)})
 
     def _paint_claude(self, overview: AccountsOverview) -> None:
-        self.query_one("#claude-title", Static).update(claude_title_text(overview))
-        self.query_one("#claude-add", Button).disabled = not overview.claude.installed
+        table = self.query_one("#accounts-table", AccountsTable)
+        table.show_months(accounts_service.month_column(overview.accounts))
         self._paint_rows(self.query_one("#account-rows", Vertical), list(overview.accounts))
-        for agent in other_agents():
-            section = self.query_one(f"#{agent}-section", Vertical)
-            section.display = agent_section_shown(agent, overview)
-            self.query_one(f"#{agent}-title", Static).update(agent_title_text(agent, overview))
-            found = overview.installs.get(agent)
-            self.query_one(f"#{agent}-add", Button).disabled = not (
-                found is not None and found.installed
-            )
         self._paint_fleet_summary(overview)
 
     def _paint_rows(self, holder: Vertical, statuses: list[ClaudeAccountStatus]) -> None:
@@ -1953,7 +2156,8 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     def _paint_fleet_summary(self, overview: AccountsOverview | None = None) -> None:
         """The fleet in one line under the usage bar (#287), from the readings this page holds:
-        ``Fleet: 58% left now · week: 1.8 of 3 accounts left · next weekly reset …``. Pure
+        ``All 3 Claude Code accounts: 58% left now · week: 1.8 of 3 accounts left · next
+        weekly reset …``, named for what it counts (#106). Pure
         arithmetic on what was already read (``fleet_headroom_by_account``); empty with no
         reading."""
         frame = overview if overview is not None else self.overview
@@ -1963,7 +2167,14 @@ class AccountsView(SavesAsYouGo, Vertical):
         )
         # Named as the rows name them, each account its own (#106).
         labels = accounts_service.display_labels_by_account(statuses)
-        sentence = accounts_service.summary_sentence(summary, labels)
+        sentence = accounts_service.summary_sentence(
+            summary,
+            labels,
+            # The signed-in accounts, as `accounts usage` counts them: a slot with no login
+            # is no account the line could have read.
+            counted=[status for status in statuses if status.signed_in],
+            readings=self.usage,
+        )
         self.query_one("#fleet-summary", Static).update(Text(sentence or "", style="bold"))
 
     def _ref_of(self, account: ClaudeAccount) -> str:
@@ -2343,40 +2554,120 @@ class AccountsView(SavesAsYouGo, Vertical):
     # --- Claude Code: a sign-in window, watched --------------------------------------------------
 
     @on(Button.Pressed, "#claude-add")
-    def _add_claude_account(self) -> None:
-        self.begin_claude_sign_in(None)
-
-    @on(Button.Pressed, ".agent-add")
-    def _add_agent_account(self, event: Button.Pressed) -> None:
+    def _add_claude_account(self, event: Button.Pressed) -> None:
+        """*+ Add account*: a Claude Code account, the default (#106)."""
         event.stop()
-        button_id = event.button.id or ""
-        self.begin_claude_sign_in(None, agent=button_id.removesuffix("-add"))
+        self.add_account(core.AGENT)
+
+    @on(Button.Pressed, "#accounts-add-kinds")
+    def _add_account_kinds(self, event: Button.Pressed) -> None:
+        """*+ Add account*'s ▾: every kind of account, under the button (#106)."""
+        event.stop()
+        from aisquare.cli.ui.account_menus import AddAccountMenu
+
+        menu = AddAccountMenu(event.button.region, account_kinds(self.overview))
+        self.app.push_screen(menu, lambda kind: self.add_account(kind) if kind else None)
+
+    def add_account(self, kind: str) -> None:
+        """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``): its sign-in
+        below, or the Kimi box. One whose agent is not installed says how to install it, and
+        makes nothing."""
+        from aisquare.cli.ui.account_menus import KIMI
+
+        entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
+        if entry is not None and not entry.installed:
+            # A fact to read, not an alarm: the page's own dim ink (AC5 of #6762; K1R of #824,
+            # MINOR 4), never a warning's yellow.
+            needs = core.AGENT if kind == KIMI else kind
+            self._notice(
+                f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
+                "the account again"
+            )
+            return
+        if kind == KIMI:
+            self.open_kimi()
+        else:
+            self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
+
+    def open_kimi(self, replacing: int | None = None) -> None:
+        """The Kimi box (``ui.kimi_dialog``): a Claude Code account on a Kimi Code subscription,
+        a key and no sign-in window; ``replacing`` opens it on that Kimi account's re-key, a
+        row's *Replace key*."""
+        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
+
+        def answered(added: object) -> None:
+            if added is None:
+                return
+            self._notice(added_words(added), "ok")  # type: ignore[arg-type]
+            self.post_message(AccountsChanged())
+
+        existing = None if self.overview is None else kimi_slots_listed(self.overview.accounts)
+        self.app.push_screen(KimiAddScreen(existing, replacing=replacing), answered)
+
+    _ROW_BUTTONS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("account-login-", "login"),
+        ("account-fix-", "login"),
+        ("account-remove-", "remove"),
+        ("account-up-", "up"),
+        ("account-down-", "down"),
+        ("account-toggle-", "toggle"),
+    )
+    """Each row button's id stem and what it does (:meth:`act_on_row`); a narrow row's fix
+    (``account-fix-``) is its action, beside the words that say why."""
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id or ""
         row = self._row_holding(event.button)
         if row is None or not button_id.startswith("account-"):
             return
+        if button_id.startswith("account-more-"):
+            event.stop()
+            self._open_row_menu(row, event.button)
+            return
+        for stem, what in self._ROW_BUTTONS:
+            if button_id.startswith(stem):
+                event.stop()
+                self.act_on_row(row, what)
+                return
+
+    def _open_row_menu(self, row: AccountRow, button: Button) -> None:
+        """A narrow row's ⋯: its action and its arranging buttons, in one menu."""
+        from aisquare.cli.ui.account_menus import AccountRowMenu
+
+        # A name no other function has: tests/test_config_writes_stay_in_the_cli.py links calls
+        # by bare name, and a `chosen` the hook paths call would reach act_on_row through it.
+        def row_menu_closed(what: str | None) -> None:
+            if what is not None and row.is_mounted:
+                self.act_on_row(row, what)
+
+        self.app.push_screen(AccountRowMenu(button.region, row.menu_entries()), row_menu_closed)
+
+    def act_on_row(self, row: AccountRow, what: str) -> None:
+        """What a row's button (or its ⋯ entry) does: ``login`` (its action: *Log in*, *Log in
+        again*, or a Kimi slot's *Replace key*), ``remove``, ``up``/``down``, ``toggle``."""
         ref = row.ref  # the number, or `codex:5` where two agents' accounts hold 5 (#100)
-        if button_id.startswith("account-login-"):
-            event.stop()
-            self.begin_claude_sign_in(ref)
-        elif button_id.startswith("account-remove-"):
-            event.stop()
+        if what == "login":
+            if row.status.provider is not None:
+                self.open_kimi(replacing=row.slot)
+            else:
+                self.begin_claude_sign_in(ref)
+        elif what == "remove":
             self.remove_claude_account(ref)
-        elif button_id.startswith("account-up-") or button_id.startswith("account-down-"):
-            event.stop()
-            direction: accounts_service.Direction = (
-                "up" if button_id.startswith("account-up-") else "down"
-            )
+        elif what in ("up", "down"):
+            direction: accounts_service.Direction = "up" if what == "up" else "down"
             self.arrange_accounts(
                 lambda: accounts_service.move(ref, direction),
                 done=f"✓ slot {ref} moved {direction} in the priority order",
             )
-        elif button_id.startswith("account-toggle-"):
-            event.stop()
-            disabling = not row.status.account.disabled
+        elif what == "toggle":
+            held = row.status.account.disabled or not core.auto_selectable(row.status.account)
+            disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
+            if not disabling:
+                from aisquare.core.agent_adapters import claude_kimi, claude_provider
+
+                if claude_provider.is_kimi(row.status.account):
+                    outcome += f" — {claude_kimi.ENABLED_NOTE}"  # as `accounts enable` says
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
                 done=f"✓ slot {ref} {outcome}",

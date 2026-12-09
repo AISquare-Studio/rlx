@@ -2,10 +2,10 @@
 what opening it offers.
 
 RA11: a limited agent whose automatic hand-over failed with no reset to resume at (#104) puts
-the needs-you mark (``needs.MARK``) on its project card, but its own row in the sidebar drew ⏳,
-as a merely limited one does. Its row now draws the lane's mark for that need, 🚫
-(``needs.HANDOVER_MARK``; OA3 keeps 🚫 for the lane's failed hand-over and draws only
-``attention``'s as the dot), and the card's ⏳ counts the rows that draw ⏳. Nothing new
+the needs-you mark (``needs.MARK``) on its project card, but its own row in the sidebar drew the
+limited mark, as a merely limited one does. Its row now draws the lane's mark for that need
+(``icons.NOT_MOVED_ICON``; OA3 keeps it for the lane's failed hand-over and draws only
+``attention``'s as the dot), and the card's limited count counts the rows that draw it. Nothing new
 rings: a failed hand-over has never sounded the bell (``needs.RINGS``).
 
 RA16: its lane row said "open it to move it", but asq's agent view offers *Move* only when
@@ -31,6 +31,7 @@ from rich.cells import cell_len
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui import board, icons
 from aisquare.cli.ui.agent_menu import agent_menu_options
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
 from aisquare.cli.ui.sidebar import CardChips
@@ -148,7 +149,7 @@ def usage(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> _Usage:
     """The usage endpoint, scripted: the agent's account (slot 2) full, ``personal`` (slot 3)
     20% used. Its calls are recorded."""
     fetch = _Usage({"tok-work": _payload(100), "tok-personal": _payload(20)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     return fetch
 
 
@@ -264,16 +265,32 @@ def test_a_failed_hand_overs_row_draws_its_mark_the_card_agrees_and_nothing_new_
         return seen
 
     seen = drive(go)
-    assert all("⏳" in row and "🚫" not in row for row in seen["before"].values()), seen["before"]
-    assert seen["chips before"] == ["3", "·", "⏳2"], seen["chips before"]
+    assert all(
+        f"{icons.LIMITED_ICON}" in row and f"{icons.NOT_MOVED_ICON}" not in row
+        for row in seen["before"].values()
+    ), seen["before"]
+    assert seen["chips before"] == ["3", "·", f"{icons.LIMITED_ICON}2"], seen["chips before"]
     after = seen["after"]
-    assert needs_model.HANDOVER_MARK == "🚫"
-    assert "🚫" in after["coder-1"] and "⏳" not in after["coder-1"], after
-    assert "⏳" in after["coder-2"] and "🚫" not in after["coder-2"], "merely limited: ⏳"
-    assert seen["chips"] == ["3", "·", needs_model.MARK, "·", "⏳1"], seen["chips"]
+    assert (
+        dict((kind, glyph) for kind, glyph, _one, _many in board.NEEDS_YOU)[needs_model.HANDOVER]
+        == icons.NOT_MOVED_ICON
+    ), "the row's mark is the lane's"
+    assert (
+        f"{icons.NOT_MOVED_ICON}" in after["coder-1"]
+        and f"{icons.LIMITED_ICON}" not in after["coder-1"]
+    ), after
+    assert (
+        f"{icons.LIMITED_ICON}" in after["coder-2"]
+        and f"{icons.NOT_MOVED_ICON}" not in after["coder-2"]
+    ), f"merely limited: {icons.LIMITED_ICON}"
+    assert seen["chips"] == ["3", "·", needs_model.MARK, "·", f"{icons.LIMITED_ICON}1"], seen[
+        "chips"
+    ]
     drawn = after.values()
-    assert _count(seen["chips"], "⏳") == sum("⏳" in row for row in drawn)
-    marked = any(needs_model.HANDOVER_MARK in row or needs_model.MARK in row for row in drawn)
+    assert _count(seen["chips"], f"{icons.LIMITED_ICON}") == sum(
+        f"{icons.LIMITED_ICON}" in row for row in drawn
+    )
+    marked = any(icons.NOT_MOVED_ICON in row or needs_model.MARK in row for row in drawn)
     assert (needs_model.MARK in seen["chips"]) is marked, (seen["chips"], drawn)
     assert seen["rung"] == [], "a failed hand-over has never sounded the bell"
     assert seen["rung after a prompt"] == ["rung"], seen["rung after a prompt"]
@@ -383,7 +400,7 @@ def test_the_lane_row_says_what_opening_the_agent_offers(
     assert seen["opened"] == CODER_1
     assert (seen["state"] == "limited") is not stale, seen["state"]
     (row,) = seen["lane"]
-    words = row.removeprefix("1  🚫 ")
+    words = row.removeprefix(f"1  {icons.NOT_MOVED_ICON} ")
     if case == ROOM:
         assert words == "coder-1 couldn't be moved: open it to move it", row
         assert seen["move"] == ["Move to personal@example.com (80% left)", "Wait"], seen
@@ -403,7 +420,10 @@ def test_the_lane_row_says_what_opening_the_agent_offers(
         from aisquare.cli.ui.views.agent import NO_ROOM  # here, so rc's words fail first
 
         assert seen["line"] == NO_ROOM, seen
-    assert "🚫" in seen["rows"]["coder-1"] and "⏳" in seen["rows"]["coder-2"], seen["rows"]
+    assert (
+        f"{icons.NOT_MOVED_ICON}" in seen["rows"]["coder-1"]
+        and f"{icons.LIMITED_ICON}" in seen["rows"]["coder-2"]
+    ), seen["rows"]
 
 
 def test_the_agent_menu_offers_move_where_the_view_does() -> None:
@@ -471,7 +491,7 @@ def test_a_default_or_binding_the_lane_does_not_count_is_not_what_the_view_offer
 
     seen = drive(go)
     (row,) = seen["lane"]
-    words = row.removeprefix("1  🚫 ")
+    words = row.removeprefix(f"1  {icons.NOT_MOVED_ICON} ")
     if beside:
         assert words == "coder-1 couldn't be moved: open it to move it", row
         assert seen["move"] == ["Move to free@example.com", "Wait"], seen
@@ -529,7 +549,7 @@ def _cut_to(drawn: str, label: str, rests: tuple[str, ...]) -> str:
     """Which of ``rests`` the drawn row says after ``label``, whole or cut in its middle (an
     ellipsis inside it, never under ``LABEL_MIN`` cells): the rest is whole, and nothing follows
     it, the key's words being the lane's heading's to say (BF8). Fails otherwise."""
-    head = "1  🚫 "
+    head = f"1  {icons.NOT_MOVED_ICON} "
     assert drawn.startswith(head), drawn
     body = drawn.removeprefix(head).rstrip()
     for rest in sorted(rests, key=len, reverse=True):
@@ -584,7 +604,7 @@ def test_the_short_form_keeps_the_action_whole(
     rest = _cut_to(drawn, label, (whole, short))
     assert cell_len(drawn.rstrip()) <= width, (drawn, width)
     if size == (100, 30):
-        assert drawn.rstrip() == f"1  🚫 {said}", drawn
+        assert drawn.rstrip() == f"1  {icons.NOT_MOVED_ICON} {said}", drawn
     elif size == (80, 24) and case in WHOLE_AT_80:
         assert rest == whole, drawn
     else:

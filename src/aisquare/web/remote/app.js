@@ -697,8 +697,8 @@ function turnTime(iso) {
 
 const STATES = {
   working: ["working", "s-working"], waiting: ["waiting", "s-waiting"], attention: ["NEEDS YOU", "s-attention"],
-  limited: ["limited", "s-limited"], exited: ["exited 💤", "s-exited"], lost: ["lost", "s-lost"],
-  paused: ["paused ⏸", "s-paused"], unknown: ["unknown", "s-unknown"],
+  limited: ["limited", "s-limited"], exited: ["exited \u25cc", "s-exited"], lost: ["lost", "s-lost"],
+  paused: ["paused \u2016", "s-paused"], unknown: ["unknown", "s-unknown"],
 };
 
 const STATE_SENTENCES = {

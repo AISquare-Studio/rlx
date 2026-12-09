@@ -431,6 +431,14 @@ def theme_tones(theme: Theme) -> dict[str, str]:
     return tones
 
 
+def icon_ink(theme: Theme, *, selected: bool = False) -> str:
+    """The style a group's or a project's icon (``ui.icons``, IC1) is drawn in: the theme's
+    muted ink, as a sidebar row's words beside its mark, Rich's ``dim`` under a theme of the
+    terminal's own colours; on the highlight bar (``selected``) none, the bar's own text colour,
+    as an agent row's whole line takes it there."""
+    return "" if selected else theme_tones(theme).get("muted", "dim")
+
+
 GROUNDS: tuple[str, ...] = ("background", "surface")
 """What the sidebar's rows are drawn on: the screen's ground, and a card's ``$surface``."""
 

@@ -58,6 +58,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui import autosave as autosave_module
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board import COLUMN_WIDTH_KEY, DETAIL_HEIGHT_KEY, EMPTY_ROW, BoardPanel
 from aisquare.cli.ui.divider import Divider
@@ -96,6 +97,11 @@ from aisquare.services import team as team_service
 from tests.budgets import budget
 from tests.ci_support import git
 from tests.ui_workers import pause_until, settle_page
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+REVIEWER_ICON = icons.ROLE_ICON["reviewer"]
+TESTER_ICON = icons.ROLE_ICON["tester"]
 
 T = TypeVar("T")
 
@@ -820,7 +826,7 @@ def test_the_team_strip_counts_each_role_by_state_and_hides_with_only_the_manage
         return (*team, strip.display)
 
     text, displayed, alone = drive(project, scenario)
-    assert text == "🔨 2▶  🧪 1◦  👀 1●  · board for detail"
+    assert text == f"{CODER_ICON} 2▶  {TESTER_ICON} 1◦  {REVIEWER_ICON} 1●  · board for detail"
     assert displayed is True
     assert alone is False
 
@@ -836,7 +842,11 @@ def test_the_team_strip_shows_each_state_of_a_role_and_a_role_it_has_no_icon_for
     ]
     text = project_view_module.team_strip_text(frame)
     assert text is not None
-    assert text.plain == "🔨 1▶ 1◦ 1⏳  🤖 docs-writer 1◦  · board for detail"
+    assert (
+        text.plain
+        == f"{CODER_ICON} 1▶ 1◦ 1{icons.LIMITED_ICON}  {icons.CUSTOM_ROLE_ICON} docs-writer 1◦  "
+        "· board for detail"
+    )
     assert project_view_module.team_strip_text(frame[:0]) is None
 
 
@@ -859,7 +869,7 @@ def test_a_narrow_team_strip_is_cut_at_its_end_with_an_ellipsis(project: Project
         return ["".join(segment.text for segment in row).rstrip() for row in rows]
 
     [row] = drive(project, scenario, size=(50, 30))
-    assert row.lstrip().startswith("🔨 1▶  🧪 1▶"), row
+    assert row.lstrip().startswith(f"{CODER_ICON} 1▶  {TESTER_ICON} 1▶"), row
     assert row.endswith("…"), row
 
 
@@ -909,10 +919,14 @@ def test_a_resize_after_the_manager_leaves_keeps_the_no_manager_text(
         return shown_manager, left, shown(header)
 
     shown_manager, left, resized = drive(project, scenario)
-    assert "🧭 manager" in shown_manager and "▶ working" in shown_manager  # not vacuous
+    assert (
+        f"{MANAGER_ICON} manager" in shown_manager and "▶ working" in shown_manager
+    )  # not vacuous
     for text in (left, resized):
         assert "has no manager yet" in text, text
-        assert "🧭 manager" not in text and "%11" not in text, text  # no stale info line
+        assert f"{MANAGER_ICON} manager" not in text and "%11" not in text, (
+            text
+        )  # no stale info line
 
 
 def test_with_no_frame_yet_a_paused_managers_tab_says_paused_and_offers_resume(

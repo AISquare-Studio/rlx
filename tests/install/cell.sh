@@ -270,6 +270,35 @@ for tool in tmux gh git node; do
     fi
 done
 
+# rlx in the installed apps (AE1): run 1 wrote the menu entry and its icons, and the entry
+# opens rlx through this install. Validated where desktop-file-validate is (the non-root cell
+# installs it); said, not failed, where the image has none.
+apps="${XDG_DATA_HOME:-$HOME/.local/share}"
+entry="$apps/applications/rlx.desktop"
+[ -f "$entry" ] || fail "run 1 wrote no app entry: $entry is missing"
+grep -q '^Icon=rlx$' "$entry" || fail "the app entry names no rlx icon"
+# The program the entry runs (TryExec) is this install's, and has the verb it runs.
+program=$(sed -n 's/^TryExec=//p' "$entry")
+"$program" app-entry open --help >/dev/null 2>&1 ||
+    fail "the app entry's program $program cannot run app-entry open"
+grep '^Exec=' "$entry" | grep -qF "$program app-entry open" ||
+    fail "the app entry's Exec does not run $program app-entry open: $(grep '^Exec=' "$entry")"
+icons="$apps/icons/hicolor"
+[ -s "$icons/scalable/apps/rlx.svg" ] || fail "the app entry's icon $icons/scalable/apps/rlx.svg is missing"
+for size in 16 22 24 32 48 64 128 256; do
+    [ -s "$icons/${size}x${size}/apps/rlx.png" ] ||
+        fail "the app entry's icon $icons/${size}x${size}/apps/rlx.png is missing"
+done
+if ! command -v desktop-file-validate >/dev/null 2>&1 && [ "$ID" = fedora ] && [ "$(id -u)" = 0 ]; then
+    dnf install -y -q desktop-file-utils >/dev/null 2>&1 || true
+fi
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$entry" || fail "desktop-file-validate refused $entry"
+    head1 "app entry: $entry and its icons, valid"
+else
+    head1 "app entry: $entry and its icons (desktop-file-validate ABSENT: not validated)"
+fi
+
 # ---------------------------------------------------------------------------
 # RUN 2 — with a project. The acceptance criterion.
 # ---------------------------------------------------------------------------
