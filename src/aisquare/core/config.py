@@ -1505,7 +1505,7 @@ def _held(data: dict[str, Any], at: Key = ()) -> frozenset[Key]:
     return frozenset(found)
 
 
-def _drop(data: dict[str, Any], key: Key) -> None:
+def _unset_key(data: dict[str, Any], key: Key) -> None:
     """``key`` out of ``data`` (what a save writes), and every table it leaves empty with it:
     an empty ``[team.profiles.<role>]`` would read as a declared role."""
     if not key:
@@ -1516,7 +1516,7 @@ def _drop(data: dict[str, Any], key: Key) -> None:
         return
     node = data.get(head)
     if isinstance(node, dict):
-        _drop(node, tuple(rest))
+        _unset_key(node, tuple(rest))
         if not node:
             del data[head]
 
@@ -2090,7 +2090,7 @@ def save_config(
     # a section at its defaults may still hold keys this build does not know.
     sparse = _overrides(dumped, system_defaults(), config, keep=frozenset(keep - gone))
     for key in gone:
-        _drop(sparse, key)
+        _unset_key(sparse, key)
     dumped = _with_whole_role_tables(sparse, dumped)
     # What this writes is this build's, at the version every step has reached (_migrate).
     payload = tomli_w.dumps(_versioned(dumped))
