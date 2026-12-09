@@ -950,15 +950,19 @@ class HelpScreen(ModalScreen[None]):
 
     PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("ctrl+j", "a new line in an agent's prompt; Enter sends it"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
         ("alt+← alt+→", "back or forward a word in an agent's prompt"),
     )
-    """Before ``wheel``: the keys that put a new line in an agent's prompt and move in it by a
-    word. A terminal without the kitty keyboard protocol sends shift+Enter as a plain Enter,
-    which sends the prompt; ctrl+j is the new line every terminal sends (``core.keys``)."""
+    """Before ``wheel``: the keys that put a new line in an agent's prompt, undo an edit in it
+    and move in it by a word. A terminal without the kitty keyboard protocol sends shift+Enter
+    as a plain Enter, which sends the prompt; ctrl+j is the new line every terminal sends
+    (``core.keys``). ctrl+z sends the agent's own undo key, never the byte that would suspend
+    it (CZ1, ``TerminalPane``); the sidebar's ctrl+z is its own, beside ``u``."""
 
     MAC_PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("ctrl+j ⌥⏎", "a new line in an agent's prompt; Enter sends it"),
         ("⌥⏎", "needs Use Option as Meta key in Terminal.app's Settings"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
         ("⌥← ⌥→", "back or forward a word in an agent's prompt"),
     )
     """:data:`PROMPT_KEYS` on a Mac: Option+Enter is a new line too, once Terminal.app's
@@ -5856,7 +5860,14 @@ def _writing_workers() -> dict[str, str]:
     (``FleetApp._holding_the_quit``), so a writer missing here is still never cut off;
     listed, it is refused with its name, before asq stops starting its reads.
     """
-    from aisquare.cli.ui import kimi_dialog, persona_dialogs, remote_workers, spawn, stop
+    from aisquare.cli.ui import (
+        kimi_dialog,
+        persona_dialogs,
+        remote_workers,
+        spawn,
+        stop,
+        suspended_bar,
+    )
     from aisquare.cli.ui.views import (
         accounts,
         agent,
@@ -5901,6 +5912,7 @@ def _writing_workers() -> dict[str, str]:
         agent.RESTART_WORKER: "an agent's restart",
         agent.PAUSE_WORKER: "an agent's pause",
         agent.MOVE_WORKER: "an agent's move to another account",
+        suspended_bar.RESUME_WORKER: "a suspended agent's resume",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
         accounts.SIGN_OUT_WORKER: "an AISquare sign-out",

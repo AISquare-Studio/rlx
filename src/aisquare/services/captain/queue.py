@@ -101,6 +101,10 @@ STALE_AFTER = timedelta(minutes=30)
 QUIET = "shows no sign of life"
 """What a stale observation of a waiting agent gone quiet says, where a lost or unknown one
 says what it is: ``aisquare watch`` tells the two apart by it (R12)."""
+SUSPENDED = "is suspended"
+"""What a stale observation of a suspended agent says (``FleetAgentStatus.suspended``, CZ1): its
+process stopped, which no restart is for and asq's Resume continues. Not :data:`QUIET`, so
+``aisquare watch`` never reads it as an agent idle by design."""
 #: Roles a question is addressed to that mean "the owner": the human, everyone.
 OWNER_ROLES: frozenset[str] = frozenset({"owner", "user", "all"})
 #: The captain's own board sessions (``captain:<project>``, T1's ``state.CAPTAIN_ROLE``):
@@ -697,7 +701,12 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
             # tick's clock, so a persisting condition is not a new fact every tick.
             seen_at = session.last_seen_at if session is not None else agent_row.created_at
             pane = _PaneSite(project.id, name, label, agent_row.id)
-            if status.state == "attention":
+            if status.suspended:
+                # Its process, or one it runs, stopped (CZ1): not quiet, not waiting on anyone,
+                # and nothing a restart is for. Said as what it is, as a lost row is; asq's
+                # pane resumes it.
+                seen.observations.append(pane.observed("stale", f"{label} {SUSPENDED}", seen_at))
+            elif status.state == "attention":
                 suffix = f": {status.detail}" if status.detail else ""
                 seen.observations.append(
                     pane.observed("waiting", f"{label} waits on you{suffix}", seen_at)

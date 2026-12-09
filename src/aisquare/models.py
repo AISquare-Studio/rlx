@@ -2374,6 +2374,12 @@ class FleetAgentStatus(BaseModel):
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
     open and no live manager takes it. The live listing keeps it while that holds (an hour at
     most), so Restart has a row (RA6). Left out of every dump, as above."""
+    suspended: bool = Field(default=False, exclude=True)
+    """A live row whose pane's tree holds a stopped process (``ps`` state ``T``): the agent, or
+    a program it runs, suspended, and nothing in a pane with no shell continues it
+    (``services.suspended``, CZ1). Its state stays what its board and pane say; the sidebar
+    marks it suspended, asq's pane offers Resume, and the watcher says it is suspended rather
+    than quiet. Never a reason to restart it. Left out of every dump, as above."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------

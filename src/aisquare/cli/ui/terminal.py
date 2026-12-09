@@ -207,7 +207,7 @@ import time
 import weakref
 from bisect import bisect_left
 from collections import OrderedDict
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -239,6 +239,7 @@ from aisquare.core.keys import (
     EXTENDED_MINIMUM,
     Drop,
     Translation,
+    carries_suspend,
     translate,
 )
 from aisquare.core.tmux import (
@@ -274,6 +275,15 @@ TMUX_UNAVAILABLE = "(tmux unavailable)"
 INPUT_UNCONFIRMED = "(input not confirmed)"
 """The notice when tmux never said what ran of input the control client died with
 (:meth:`TerminalPane._give_up_recovery`)."""
+UNDO_TOLD = "Ctrl+Z undoes your typing here. An agent can't be suspended in rlx."
+"""Said the first time in a run that ctrl+z in an agent's pane sends the agent's undo key
+instead of the byte that would suspend it (CZ1, :meth:`TerminalPane._instead_of_suspend`)."""
+NO_SUSPEND_TOLD = "An agent can't be suspended in rlx, so {key} sends nothing here."
+"""Said the first time in a run that such a key sends nothing: an agent with no undo key
+(``AgentAdapter.undo_key``), or ctrl+z with shift or alt held."""
+_TOLD: weakref.WeakKeyDictionary[App[Any], set[str]] = weakref.WeakKeyDictionary()
+"""The once-a-run lines each app has said (:meth:`TerminalPane._tell_once_a_run`): a run is
+one app, and a pane's own ``_warned`` would say it again in every view that composes one."""
 NOTHING_TO_COPY = "nothing to copy — no text under the highlight"
 """What a left drag is told when it left a highlight with no text under it: once for
 the gesture, by :func:`route_selection_gesture`, or by the pane that ran a shift+drag
@@ -1191,6 +1201,12 @@ def _printable_name(key: str) -> str:
     return "".join(char if char.isprintable() else f"U+{ord(char):04X}" for char in key)
 
 
+def _key_words(key: str) -> str:
+    """Textual's ``ctrl+shift+z`` as a person reads it: ``Ctrl+Shift+Z``."""
+    parts = key.split("+")
+    return "+".join(part.upper() if len(part) == 1 else part.capitalize() for part in parts)
+
+
 _WINDOWS_PATH = re.compile(r"""^(["']?)([A-Za-z]:\\[^"'\r\n]*)\1$""")
 """A paste that is one Windows path, ``C:\\…``, bare or in one pair of quotes."""
 WSLPATH_TIMEOUT = 2.0
@@ -1252,6 +1268,10 @@ def log_paste(text: str, focused: Widget | None) -> None:
 
 class TerminalPane(Widget, can_focus=True):
     """One tmux pane, live. ``attach(pane_id)`` switches what it shows.
+
+    An agent's pane (:attr:`agent`) never sends the agent the key that suspends it
+    (:meth:`_instead_of_suspend`), and says when the agent is suspended anyway
+    (:class:`TerminalPane.SuspendedChanged`, CZ1).
 
     **Selection — the rules, decided once** (§4.3). Every earlier version fixed
     one symptom at a time and the next review found the next one (reviews of
@@ -1319,6 +1339,31 @@ class TerminalPane(Widget, can_focus=True):
     DEFAULT_CSS = """
     TerminalPane { height: 1fr; width: 1fr; }
     """
+
+    class SuspendedChanged(Message):
+        """The agent in an :attr:`agent` pane became suspended, or stopped being so (CZ1)."""
+
+        def __init__(self, pane: TerminalPane, suspended: bool) -> None:
+            super().__init__()
+            self.pane = pane
+            self.suspended = suspended
+
+        @property
+        def control(self) -> TerminalPane:
+            """The pane, for ``@on(…, "#its-id")``."""
+            return self.pane
+
+    class ResumeAsked(Message):
+        """Enter in a pane whose agent is suspended: resume it (the view's bar does)."""
+
+        def __init__(self, pane: TerminalPane) -> None:
+            super().__init__()
+            self.pane = pane
+
+        @property
+        def control(self) -> TerminalPane:
+            """The pane, for ``@on(…, "#its-id")``."""
+            return self.pane
 
     #: Drag-select over the rendered rows (§4.3). Textual's default
     #: ``get_selection`` reads ``render()`` output, which a Line API widget does
@@ -1410,6 +1455,8 @@ class TerminalPane(Widget, can_focus=True):
         escape_key: str = "f12",
         placeholder: str = NO_PANE,
         key_spellings: Mapping[str, str] | None = None,
+        undo_key: str | None = None,
+        agent: bool = False,
         label: str | None = None,
         id: str | None = None,
     ) -> None:
@@ -1423,6 +1470,29 @@ class TerminalPane(Widget, can_focus=True):
         self.key_spellings: Mapping[str, str] = key_spellings or {}
         """The shown agent's own key names (``AgentAdapter.key_spellings``), which a view
         sets as it learns whose pane this is: Codex's newline is ``C-j``."""
+        self.agent = agent
+        """The pane shows a fleet agent (the Agent view's, the manager's): a key that would
+        suspend it never reaches it (CZ1, :meth:`_instead_of_suspend`). Every other pane (a
+        sign-in, an editor, a fix's shell, any tmux pane) takes ctrl+z as it always did:
+        a shell there has the job control an agent's pane lacks."""
+        self.undo_key = undo_key
+        """The shown agent's undo key (``AgentAdapter.undo_key``), which ctrl+z sends in an
+        :attr:`agent` pane; ``None`` sends nothing. Set by the view as :attr:`key_spellings`
+        is."""
+        self.suspended_screen: Callable[[Sequence[str]], bool] | None = None
+        """How the shown agent's screen says it waits to be continued
+        (``AgentScreen.suspended_on_screen``), read off each frame this pane already has;
+        ``None`` reads none. Set by the view as :attr:`key_spellings` is (CZ1)."""
+        self._listed_suspended = False
+        """The fleet's listing found a process of this pane's tree stopped
+        (``FleetAgentStatus.suspended``), as the view last said (:meth:`show_listed_suspended`)."""
+        self._screen_suspended = False
+        """The last live frame showed the agent's own suspended screen
+        (:attr:`suspended_screen`)."""
+        self.suspended = False
+        """The agent in this :attr:`agent` pane is suspended, by either word above: the view's
+        bar offers Resume, and Enter here asks for it (:class:`TerminalPane.ResumeAsked`)
+        rather than reaching an agent that reads nothing."""
         self.placeholder = placeholder
         """What the pane says while nothing is attached, word-wrapped to its width. A view
         that shows ONE agent passes why that agent has no pane (``views.agent.pane_words``:
@@ -1658,6 +1728,9 @@ class TerminalPane(Widget, can_focus=True):
         self.scrollback = 0
         self.facts = None
         self.notice = None
+        if pane_id is None or self._screen_suspended:
+            self._screen_suspended = False  # another pane's screen: its next frame says
+            self._say_suspended()
         self._lines = []
         self._wrapped = []
         self._cursor = None
@@ -1943,8 +2016,43 @@ class TerminalPane(Widget, can_focus=True):
         self.notice = notice
         if stale:
             self._clear_own_selection()
+        if self.scrollback == 0 and (changed or self.frames == 1):
+            reads = self.suspended_screen
+            self._screen_suspended = bool(reads is not None and not facts.dead and reads(lines))
+            self._say_suspended()
         self._repaint_rows(dirty)
         return bool(dirty)
+
+    # --- a suspended agent (CZ1) -------------------------------------------------------
+
+    @property
+    def waits_to_continue(self) -> bool:
+        """The last live frame showed the agent's own suspended screen: a process ``ps`` does
+        not show stopped waits for its ``SIGCONT`` (``services.suspended.resume``'s
+        ``waiting``)."""
+        return self._screen_suspended
+
+    def show_listed_suspended(self, suspended: bool) -> None:
+        """What the fleet's listing says of this pane's agent (``FleetAgentStatus.suspended``):
+        a process of its tree stopped. Told by the view at each status."""
+        self._listed_suspended = suspended
+        self._say_suspended()
+
+    def resumed(self) -> None:
+        """The view's bar continued the agent: the listing's word is stale until its next read
+        (``services.suspended``), and the next frame says what the screen shows now."""
+        self._listed_suspended = False
+        self._screen_suspended = False
+        self._say_suspended()
+        if self.attached:
+            self._request_frame(urgent=True)
+
+    def _say_suspended(self) -> None:
+        """:attr:`suspended` from both words, and a :class:`SuspendedChanged` when it moved."""
+        now = self.agent and self.attached and (self._listed_suspended or self._screen_suspended)
+        if now != self.suspended:
+            self.suspended = now
+            self.post_message(self.SuspendedChanged(self, now))
 
     # --- the control client ------------------------------------------------------------
 
@@ -2843,6 +2951,11 @@ class TerminalPane(Widget, can_focus=True):
             return  # nothing to type into; the app's own bindings stay live
         event.stop()
         event.prevent_default()
+        if self.suspended and event.key == "enter":
+            # The agent reads nothing until it is continued: Enter is the bar's Resume, and
+            # no Enter waits in its input to send whatever was typed when it comes back.
+            self.post_message(self.ResumeAsked(self))
+            return
         action = self.SCROLL_KEYS.get(event.key)
         if action is not None:
             self._scroll_by_key(action)
@@ -2871,6 +2984,16 @@ class TerminalPane(Widget, can_focus=True):
             extended_keys=self._extended_keys(),
             spellings=self.key_spellings,
         )
+        if (
+            self.agent
+            and isinstance(translation, Translation)
+            and translation.kind == "key"
+            and carries_suspend(translation.value)
+        ):
+            instead = self._instead_of_suspend(event.key, translation.value)
+            if instead is None:
+                return
+            translation = instead
         if isinstance(translation, Drop):
             # Nothing is typed — mistyping into a running agent is the worse
             # failure. What, if anything, to say comes from translate's REASON
@@ -2893,6 +3016,32 @@ class TerminalPane(Widget, can_focus=True):
             self._frame_now()
         # A key is activity: the echo must not wait for the idle tick.
         self._input_arrived()
+
+    def _instead_of_suspend(self, key: str, name: str) -> Translation | None:
+        """What a key that would suspend the agent (``core.keys.carries_suspend``) sends
+        instead, or ``None`` for nothing: ctrl+z is the agent's undo (:attr:`undo_key`), and
+        any other chord on it is nothing. Never the key itself.
+
+        In a terminal ctrl+z suspends the program and the shell's ``fg`` brings it back. An
+        agent's pane has no shell: the agent is its first process, and Claude Code 2.1.340
+        given ctrl+z there gives up the terminal, prints that it is suspended, and reads
+        nothing more until a ``SIGCONT`` nothing sends (measured in a scratch tmux, CZ1).
+        People press it there to undo, a paste most often, so that is what it does. Said
+        once a run, as a toast."""
+        undo = self.undo_key
+        if name == "C-z" and undo is not None and not carries_suspend(undo):
+            self._tell_once_a_run(UNDO_TOLD)
+            return Translation("key", undo)
+        self._tell_once_a_run(NO_SUSPEND_TOLD.format(key=_printable_name(_key_words(key))))
+        return None
+
+    def _tell_once_a_run(self, message: str) -> None:
+        """``message`` as a toast, once for this app run (:data:`_TOLD`)."""
+        told = _TOLD.setdefault(self.app, set())
+        if message in told:
+            return
+        told.add(message)
+        self.notify(message, severity="information", markup=False)
 
     def _send_translation(self, translation: Translation) -> None:
         # Not ``_send``: the call-graph guards key calls by bare name, and the captain's voice

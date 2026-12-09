@@ -38,7 +38,7 @@ pane to show, and its view says so in words where the pane was (:func:`pane_word
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -66,6 +66,7 @@ from aisquare.cli.ui.sidebar import (
     persona_badge,
     used_percent_text,
 )
+from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
 from aisquare.core import claude_accounts as accounts_core
@@ -697,6 +698,33 @@ def key_spellings(status: FleetAgentStatus | None) -> Mapping[str, str]:
     return adapter.key_spellings if adapter is not None else {}
 
 
+def undo_key(status: FleetAgentStatus | None) -> str | None:
+    """The key that undoes the last edit in the prompt of the agent in ``status``'s pane
+    (``AgentAdapter.undo_key``), which its pane sends for ctrl+z; ``None`` for an agent with
+    none and for a row this install has no adapter for, where ctrl+z sends nothing."""
+    adapter = recorded_adapter(status.agent.agent) if status is not None else None
+    return adapter.undo_key if adapter is not None else None
+
+
+def suspended_screen(status: FleetAgentStatus | None) -> Callable[[Sequence[str]], bool] | None:
+    """How the screen of the agent in ``status``'s pane says it waits to be continued
+    (``AgentScreen.suspended_on_screen``, CZ1); ``None`` for an agent whose screen says none,
+    and for a row this install has no adapter for."""
+    adapter = recorded_adapter(status.agent.agent) if status is not None else None
+    screen = adapter.screen if adapter is not None else None
+    return screen.suspended_on_screen if screen is not None else None
+
+
+def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
+    """What an agent's pane takes from the row it shows, at each status: its agent's key
+    spellings and undo key, how its screen says it is suspended, and whether the listing
+    found it so (CZ1). The Agent view's pane and the manager's alike."""
+    pane.key_spellings = key_spellings(status)
+    pane.undo_key = undo_key(status)
+    pane.suspended_screen = suspended_screen(status)
+    pane.show_listed_suspended(status is not None and status.suspended)
+
+
 def shown_pane(status: FleetAgentStatus) -> str | None:
     """The pane a view of ``status`` shows and types into — ``None`` for a ``lost`` row, a
     ``paused`` one (its window was killed, and its id is the next agent's to be given), and
@@ -988,15 +1016,18 @@ class AgentView(Vertical):
         room.display = False  # until no account can take a failed hand-over (``_paint_offer``)
         yield room
         yield from self.compose_bars()
-        yield TerminalPane(
+        pane = TerminalPane(
             shown_pane(self.status),
             server=self.server,
             escape_key=self.escape_key,
             placeholder=pane_words(self.status),
-            key_spellings=key_spellings(self.status),
+            agent=True,
             label=self.status.agent.label,
             id="agent-pane",
         )
+        tell_pane(pane, self.status)
+        yield SuspendedBar(pane, id="agent-suspended")
+        yield pane
 
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,
@@ -1117,7 +1148,6 @@ class AgentView(Vertical):
         self._paint_info()
         self._paint_actions()
         self._paint_offer()
-        self.pane.key_spellings = key_spellings(status)
         self.labels.ask(self)
         self.current_task.ask(self, status)
         self._ask_offer()
@@ -1127,6 +1157,19 @@ class AgentView(Vertical):
             self.pane.refresh()
         if (wanted := shown_pane(status)) != self.pane.pane_id:
             self.pane.attach(wanted)
+        tell_pane(self.pane, status)
+
+    @on(TerminalPane.SuspendedChanged, "#agent-pane")
+    def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
+        """The pane's agent became suspended, or stopped being so: the bar over it (CZ1)."""
+        event.stop()
+        self.query_one("#agent-suspended", SuspendedBar).show(event.suspended)
+
+    @on(TerminalPane.ResumeAsked, "#agent-pane")
+    def _resume_asked(self, event: TerminalPane.ResumeAsked) -> None:
+        """Enter in the pane while its agent is suspended: the bar's Resume."""
+        event.stop()
+        self.query_one("#agent-suspended", SuspendedBar).resume()
 
     def _paint_actions(self) -> None:
         """Pause while there is a process (not on the captain's row), Resume in its place on a

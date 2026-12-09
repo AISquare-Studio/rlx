@@ -715,6 +715,30 @@ def test_stale_is_a_quiet_agent_whose_session_went_dark_or_a_lost_pane(fx: Fixtu
     ]
 
 
+def test_a_suspended_agent_is_said_suspended_never_quiet_nor_waiting_on_you(fx: Fixture) -> None:
+    """CZ1: a row whose pane's tree holds a stopped process (``FleetAgentStatus.suspended``) is
+    said as what it is, at once, whatever its board says: not "waits on you" for a fresh
+    ``attention``, not :data:`captain_queue.QUIET` for a session gone dark, which the watcher
+    would read as idle by design and drop."""
+    fresh = _session(fx.alpha, "s-held", "coder", last_seen=fx.clock.now)
+    dark = _session(
+        fx.alpha, "s-dark", "coder", last_seen=fx.clock.now - STALE_AFTER - timedelta(minutes=1)
+    )
+    held = _agent(fx.alpha, "held", "attention", session=fresh, detail="needs a yes")
+    quiet = _agent(fx.alpha, "quiet", "waiting", session=dark)
+    fx.sources._agents[fx.alpha.id] = [
+        held.model_copy(update={"suspended": True}),
+        quiet.model_copy(update={"suspended": True}),
+    ]
+    queue = fx.queue()
+    queue.refresh()
+    assert sorted((item.kind, item.agent or "", item.text) for item in queue.items()) == [
+        ("stale", "held", "held is suspended"),
+        ("stale", "quiet", "quiet is suspended"),
+    ]
+    assert all(captain_queue.QUIET not in item.text for item in queue.items())
+
+
 def test_a_review_card_with_no_gate_is_queued_and_a_gated_one_is_not(fx: Fixture) -> None:
     ungated = _task(fx.alpha, "Gate the fold", "review", at=fx.clock.now - timedelta(hours=1))
     gated = _task(fx.alpha, "Gate the docs", "review", at=fx.clock.now - timedelta(hours=1))

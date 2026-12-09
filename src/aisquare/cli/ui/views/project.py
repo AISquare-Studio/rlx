@@ -40,9 +40,10 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name
+from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
-from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, key_spellings, shown_pane
+from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, shown_pane, tell_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
 from aisquare.core import claude_accounts as accounts_core
@@ -252,9 +253,11 @@ class ManagerTab(Vertical):
         resume = Button("▶ Resume agents…", id="resume-manager", variant="primary")
         resume.display = False
         yield resume
-        yield TerminalPane(
-            None, escape_key=self.escape_key, placeholder=PANE_GONE, id="manager-pane"
+        pane = TerminalPane(
+            None, escape_key=self.escape_key, placeholder=PANE_GONE, agent=True, id="manager-pane"
         )
+        yield SuspendedBar(pane, id="manager-suspended")
+        yield pane
 
     def on_mount(self) -> None:
         self.refresh_from_service()
@@ -368,7 +371,6 @@ class ManagerTab(Vertical):
         self.labels.ask(self)
         button.display = False
         pane.display = True
-        pane.key_spellings = key_spellings(status)
         pane.label = status.agent.label
         if (wanted := shown_pane(status)) != pane.pane_id:
             if wanted is not None:
@@ -376,6 +378,19 @@ class ManagerTab(Vertical):
                 # alone, from another TMUX_TMPDIR, shows and types into another's %N.
                 pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
             pane.attach(wanted)
+        tell_pane(pane, status)
+
+    @on(TerminalPane.SuspendedChanged, "#manager-pane")
+    def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
+        """The manager became suspended, or stopped being so: the bar over its pane (CZ1)."""
+        event.stop()
+        self.query_one("#manager-suspended", SuspendedBar).show(event.suspended)
+
+    @on(TerminalPane.ResumeAsked, "#manager-pane")
+    def _resume_asked(self, event: TerminalPane.ResumeAsked) -> None:
+        """Enter in the manager's pane while it is suspended: the bar's Resume."""
+        event.stop()
+        self.query_one("#manager-suspended", SuspendedBar).resume()
 
     @on(Button.Pressed, "#resume-manager")
     def _resume_manager(self, event: Button.Pressed) -> None:

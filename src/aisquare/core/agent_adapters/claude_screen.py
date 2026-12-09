@@ -155,6 +155,26 @@ Prompt = ScreenPrompt
 Code's numbered menu), ``yn`` (a ``[y/N]`` line) or ``trust``, never ``dialog``."""
 
 
+SUSPENDED = re.compile(r"Claude Code is suspended\. Run `?fg`? to bring it back")
+"""The line Claude Code prints as it gives up the terminal for ctrl+z (2.1.340: ``Claude Code
+is suspended. Run `fg` to bring it back · ctrl+_ to undo typing``)."""
+
+
+def suspended_showing(lines: Sequence[str]) -> bool:
+    """Whether Claude Code's screen says it is suspended and waits to be continued
+    (``AgentScreen.suspended_on_screen``, CZ1): its :data:`SUSPENDED` line, with no input box
+    drawn below it. A box below is Claude Code back from it (inline, the line stays above).
+
+    Measured on 2.1.340 in a scratch tmux, as a fleet pane runs it (the pane's first
+    process): given ctrl+z it leaves its alternate screen and raw mode, prints the line, and
+    signals itself ``SIGTSTP``, which the kernel discards for a process whose group has no
+    parent in its session, as a pane's first process has none. So ``ps`` shows it sleeping,
+    not stopped, and it reads no prompt until a ``SIGCONT``; the screen is how it is told."""
+    rows = strip_escapes(lines)
+    at = next((i for i in range(len(rows) - 1, -1, -1) if SUSPENDED.search(rows[i])), None)
+    return at is not None and not box_drawn(rows[at + 1 :])
+
+
 def strip_escapes(lines: Sequence[str]) -> list[str]:
     """The rows as the owner sees them: escapes gone, blank tail dropped."""
     rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines]

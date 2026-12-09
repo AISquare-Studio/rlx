@@ -166,9 +166,13 @@ def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
     (``icons.NOT_MOVED_ICON``, ⊘) in ``attention``'s ink, in place of its limited mark (RA11).
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
-    limited count (:func:`project_chips_text`)."""
+    limited count (:func:`project_chips_text`). A suspended agent (``FleetAgentStatus.suspended``,
+    CZ1) draws ``icons.SUSPENDED_ICON`` (☾) in ``paused``'s ink, whatever its board says: not
+    working, and nothing rlx failed at, so no needs-you mark; its pane offers Resume."""
     if status.handover_failed:
         return icons.NOT_MOVED_ICON, "attention"
+    if status.suspended:
+        return icons.SUSPENDED_ICON, "paused"
     state = status.state if status.state in STATE_CHIP else "unknown"
     return STATE_CHIP[state][0], state
 
@@ -591,6 +595,9 @@ def agent_row_text(
     elif status.state == "paused":
         # Not exited: `fleet pause` stopped it, and `fleet resume` brings it back.
         tail.append(" paused", style=words)
+    elif status.suspended and not status.handover_failed:
+        # Its process stopped (CZ1): the word says so, as paused's does, and its pane resumes it.
+        tail.append(" suspended", style=words)
     elif agent.account_slot is not None and usage:
         tail.append(f" #{agent.account_slot}" + ("·" if percent is not None else ""), style=words)
         if percent is not None:
