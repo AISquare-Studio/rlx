@@ -31,8 +31,31 @@ def _table() -> dict[str, Any]:
     return loaded
 
 
+#: The one case rlx resolves otherwise on Windows since 0.10.3, whose ``core/paths.py`` (SH5b)
+#: tells a link only by ``os.lstat``'s ``S_ISLNK`` and ``DirEntry.is_symlink``: a junction,
+#: which :func:`_link` makes there, is neither, so the alias is a home of its own. rlxd's rule
+#: (``std::fs::metadata``) still follows it. Strict: main's fix, once synced, fails this mark.
+WINDOWS_JUNCTION_CASE = "a link to ~/.aisquare is ~/.aisquare"
+WINDOWS_JUNCTION_XFAIL = pytest.mark.xfail(
+    sys.platform == "win32",
+    reason=(
+        "0.10.3 regression: core/paths.py does not count a Windows junction as a link "
+        "(is_symlink/S_ISLNK are False for one); reported to the 0.10.3 manager 2026-12-09; "
+        "remove when main's fix syncs"
+    ),
+    strict=True,
+)
+
+
 def _cases() -> list[Any]:
-    return [pytest.param(case, id=case["name"]) for case in _table()["cases"]]
+    return [
+        pytest.param(
+            case,
+            id=case["name"],
+            marks=WINDOWS_JUNCTION_XFAIL if case["name"] == WINDOWS_JUNCTION_CASE else (),
+        )
+        for case in _table()["cases"]
+    ]
 
 
 def _user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -108,6 +131,16 @@ def test_the_table_has_every_kind_of_case() -> None:
     assert any("user/.aisquare" in case.get("links", {}).values() for case in cases), "a link"
     # A relative variable, read from ~ and from another folder (a hook's, say).
     assert {case.get("cwd") for case in cases} >= {"user", "elsewhere"}
+
+
+def test_the_windows_junction_mark_holds_one_case_of_the_table() -> None:
+    """:data:`WINDOWS_JUNCTION_XFAIL` marks one case of the table, by its name, and it is a case
+    with a link (an alias of ~/.aisquare): a renamed case would leave the mark on none, and
+    its strict check with it."""
+    marked = [param.id for param in _cases() if WINDOWS_JUNCTION_XFAIL in param.marks]
+    assert marked == [WINDOWS_JUNCTION_CASE]
+    linked = [case["name"] for case in _table()["cases"] if case.get("links")]
+    assert WINDOWS_JUNCTION_CASE in linked
 
 
 def test_each_pipe_row_hashes_its_home_as_rlxd_does() -> None:
