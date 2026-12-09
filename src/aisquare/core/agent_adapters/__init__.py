@@ -275,7 +275,12 @@ leaves its screen unread for one after its start),
 nothing of them: before its first hook the fleet reads every other dialog `modal_on_screen`
 names as a need, one it does not know included, RA9b. Claude Code's
 `claude_screen.picker_opened`, a panel under its edge or one of the two it draws with none;
-`None`, Codex's, has no picker, so each such dialog is a need).
+`None`, Codex's, has no picker, so each such dialog is a need),
+`suspended_on_screen` (whether its screen says it waits to be continued, suspended: what the
+fleet UI's pane shows its Resume bar for, CZ1. Claude Code's `claude_screen.suspended_showing`,
+its line after a ctrl+z with no input box drawn below it, since as its pane's first process the
+kernel discards its own SIGTSTP and `ps` never shows it stopped; `None`, Codex's, leaves that
+to a process `ps` shows stopped).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

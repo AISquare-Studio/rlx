@@ -24,7 +24,6 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.core import process_table
-from aisquare.core.tmux import TmuxError
 from aisquare.services import suspended
 
 RESUME_WORKER = "agent-suspended-resume"
@@ -62,12 +61,18 @@ class SuspendedBar(Horizontal):
 
     def compose(self) -> ComposeResult:
         yield Static(bar_words(), classes="suspended-words", markup=False)
-        yield GuardedButton("Resume", id="suspended-resume", compact=True, variant="primary")
 
     def show(self, shown: bool) -> None:
-        """Shown while the pane's agent is suspended, its mark the set drawn now."""
+        """Shown while the pane's agent is suspended, its mark the set drawn now. The Resume
+        button is made the first time: a primary button is restyled at every focus change of
+        the side it is on, hidden or not (``test_ui_shell``'s count), and the bar is in every
+        agent view and the Manager tab, for an agent that is almost never suspended."""
         if shown:
             self.query_one(".suspended-words", Static).update(bar_words())
+            if not self.query("#suspended-resume"):
+                self.mount(
+                    GuardedButton("Resume", id="suspended-resume", compact=True, variant="primary")
+                )
         self.display = shown
 
     @on(Button.Pressed, "#suspended-resume")
@@ -79,8 +84,8 @@ class SuspendedBar(Horizontal):
         """Continue the pane's agent, on a thread: its pane's pid from tmux, then
         ``suspended.resume`` over that tree alone. One at a time."""
         pane = self.pane
-        server, pane_id = pane.server, pane.pane_id
-        if server is None or pane_id is None or not pane.suspended:
+        pid_of_pane = pane.pid_reader()
+        if pid_of_pane is None or not pane.suspended:
             return
         if any(w.group == RESUME_WORKER and not w.is_finished for w in self.workers):
             return
@@ -88,10 +93,7 @@ class SuspendedBar(Horizontal):
         reader, signaller = self.reader, self.signaller
 
         def work() -> tuple[int, ...]:
-            try:
-                root = server.pane_pid(pane_id)
-            except TmuxError:
-                return ()
+            root = pid_of_pane()
             if root is None:
                 return ()
             return suspended.resume(root, waiting=waiting, reader=reader, signaller=signaller)
@@ -106,7 +108,7 @@ class SuspendedBar(Horizontal):
         )
 
     @on(Worker.StateChanged)
-    def _answered(self, event: Worker.StateChanged) -> None:
+    def _resume_answered(self, event: Worker.StateChanged) -> None:
         if event.worker.group != RESUME_WORKER or event.state is not WorkerState.SUCCESS:
             return
         result = event.worker.result

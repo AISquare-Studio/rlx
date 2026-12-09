@@ -2032,6 +2032,24 @@ class TerminalPane(Widget, can_focus=True):
         ``waiting``)."""
         return self._screen_suspended
 
+    def pid_reader(self) -> Callable[[], int | None] | None:
+        """How to ask, off the UI thread, for the pid of the process tmux started in the pane
+        this pane shows NOW (the agent: ``aisquare launch`` execs it), or ``None`` with no pane.
+        The server and the pane id are read here, on the UI thread, so a re-attach while the
+        thread runs cannot turn the answer into another pane's. The reader answers ``None``
+        for a pane gone or a server that did not answer. A Resume's (``SuspendedBar``)."""
+        server, pane_id = self.server, self.pane_id
+        if server is None or pane_id is None:
+            return None
+
+        def read() -> int | None:
+            try:
+                return server.pane_pid(pane_id)
+            except TmuxError:
+                return None
+
+        return read
+
     def show_listed_suspended(self, suspended: bool) -> None:
         """What the fleet's listing says of this pane's agent (``FleetAgentStatus.suspended``):
         a process of its tree stopped. Told by the view at each status."""

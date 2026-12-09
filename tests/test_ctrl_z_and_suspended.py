@@ -391,6 +391,11 @@ class ViewHost(App[None]):
         self.notices.append(message)
 
 
+def _resumable(bar: SuspendedBar) -> bool:
+    """The bar shown, its Resume button mounted (made the first time it shows)."""
+    return bool(bar.display and bar.query("#suspended-resume"))
+
+
 @pytest.fixture
 def signals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     """Every signal a Resume sends, recorded, never sent: the pane's pid is 100 and the
@@ -413,7 +418,7 @@ def test_a_listed_suspended_agent_gets_the_bar_and_resume_continues_its_tree(
         async with app.run_test(size=(80, 10)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
-            await wait_until(pilot, lambda: bar.display)
+            await wait_until(pilot, lambda: _resumable(bar))
             words = str(bar.query_one(".suspended-words").render())
             bar.query_one("#suspended-resume", Button).press()
             await wait_until(pilot, lambda: bar.resumed is not None)
@@ -459,7 +464,7 @@ def test_claude_codes_own_suspended_screen_gets_the_bar_and_resume_continues_it(
         async with app.run_test(size=(80, 10)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
-            await wait_until(pilot, lambda: bar.display)
+            await wait_until(pilot, lambda: _resumable(bar))
             waited = view.pane.waits_to_continue
             fake.panes["%1"].screen = list(RESUMED_SCREEN)  # as the SIGCONT brings it back
             bar.query_one("#suspended-resume", Button).press()
@@ -483,8 +488,9 @@ def test_an_agent_that_is_not_suspended_shows_no_bar_and_enter_reaches_it(
             await pilot.pause()
             post_terminal_input(app, "\r")
             await pilot.pause()
-            return app.query_one("#agent-suspended", SuspendedBar).display
+            bar = app.query_one("#agent-suspended", SuspendedBar)
+            return bool(bar.display or bar.query("#suspended-resume"))
 
-    assert run(drive()) is False
+    assert run(drive()) is False  # no bar, and no button made: nothing restyled for it
     assert signals == []
     assert ("Enter",) in fake.sent()
