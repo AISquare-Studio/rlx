@@ -1385,9 +1385,12 @@ def test_a_ctrl_c_the_instant_the_engines_claude_starts_leaves_nothing_of_it_run
         left = _ran_on(started)
     finally:
         signal.signal(signal.SIGINT, handler)
-        for group in _started(pids)[:1]:  # what a failure left: the stand-in's whole group
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(group, signal.SIGKILL)
+        # What a failure left: the stand-in's whole group. sys.platform, not os.name: it is
+        # the check mypy's Windows leg reads past killpg on.
+        if sys.platform != "win32":
+            for group in _started(pids)[:1]:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(group, signal.SIGKILL)
 
     assert interrupted == [2], "the Ctrl-C came once the stand-in and its child ran"
     assert len(started) == 2
