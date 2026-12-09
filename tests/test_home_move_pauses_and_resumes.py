@@ -1926,3 +1926,91 @@ def test_a_named_home_is_paused_laid_out_anew_in_place_and_resumed(
     assert running and calls == ["start", "stop", "start"]
     assert not home_migration.pause_record_path(named).exists()
     assert moved.resumed == ["resumed 1 agent: manager on delta"]
+
+
+# --- SV1: a service that starts at login runs after the move, though it did not run before ------
+
+
+def _a_service_that_did_not_run(
+    home: Home, monkeypatch: pytest.MonkeyPatch, *, at_login: bool
+) -> None:
+    """The service quit before the move (the owner's Mac after 0.10.2.1: its item on, launchd
+    with no job), set to start at login or turned off; each refresh of its item noted among the
+    service's calls, in order."""
+    from aisquare.services import service_login
+
+    home.service.stop()
+    home.service.calls.clear()
+
+    def refreshed() -> bool:
+        home.service.calls.append("refresh")
+        return True
+
+    monkeypatch.setattr(service_login, "starts_at_login", lambda: at_login)
+    # Turned off is a choice on record, so not on by default either (SV2), whatever home this is.
+    monkeypatch.setattr(service_login, "on_by_default", lambda: False)
+    monkeypatch.setattr(service_login, "refresh_the_item", refreshed)
+
+
+@pytest.mark.parametrize(
+    "path", [_moved, _resumed_by_the_next_run], ids=["moved", "resume-left-by-a-killed-run"]
+)
+def test_a_service_that_starts_at_login_runs_after_the_move_though_it_did_not_run(
+    home: Home, path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1: the move started again only a service it stopped, so one that starts at login but
+    did not run stayed down until the next login, with no tray. Now it runs after the move and
+    after a finished move's resume, as that login would start it; from its item rewritten
+    first by this install for the home where it now is, as an upgrade's move runs before the
+    upgrade rewrites it."""
+    _a_service_that_did_not_run(home, monkeypatch, at_login=True)
+
+    root, said = path(home, monkeypatch)
+
+    assert f"the {service_host.SERVICE} runs now (pid 4321), as it starts at login" in said, said
+    assert home.service.running
+    calls = home.service.calls
+    starts = [at for at, call in enumerate(calls) if call == "start"]
+    assert starts and all(calls[at - 1] == "refresh" for at in starts), calls
+    assert paths.home_of()[0] == root == home.new
+
+
+@pytest.mark.parametrize(
+    "path", [_moved, _resumed_by_the_next_run], ids=["moved", "resume-left-by-a-killed-run"]
+)
+def test_a_service_on_by_default_with_no_item_yet_runs_after_the_move_though_it_did_not_run(
+    home: Home, path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV2: nothing chosen on the default home and no item yet (installed with no installer, as
+    on the dev team's): it is on by default, so it runs after the move too, as asq's start would
+    start it, said as on by default, not as starting at login."""
+    from aisquare.services import service_login
+
+    _a_service_that_did_not_run(home, monkeypatch, at_login=False)
+    monkeypatch.setattr(service_login, "on_by_default", lambda: True)
+
+    root, said = path(home, monkeypatch)
+
+    assert f"the {service_host.SERVICE} runs now (pid 4321), as it is on by default" in said, said
+    assert home.service.running
+    assert paths.home_of()[0] == root == home.new
+
+
+@pytest.mark.parametrize(
+    "path",
+    [_moved, _resumed_by_the_next_run, _refused_after_the_pause],
+    ids=["moved", "resume-left-by-a-killed-run", "refused-after-the-pause"],
+)
+def test_the_move_never_starts_a_service_turned_off_nor_one_a_refused_move_did_not_stop(
+    home: Home, path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1: a service the person turned off stays off after the move, its item untouched; and a
+    move refused starts only what it stopped, whatever the item says."""
+    refused = path is _refused_after_the_pause
+    _a_service_that_did_not_run(home, monkeypatch, at_login=refused)
+
+    _root, said = path(home, monkeypatch)
+
+    assert "start" not in home.service.calls and "refresh" not in home.service.calls
+    assert not home.service.running
+    assert not any(service_host.SERVICE in line for line in said), said

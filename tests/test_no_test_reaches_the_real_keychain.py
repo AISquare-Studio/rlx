@@ -20,6 +20,7 @@ run's log, where any line fails the test, stays clean.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -569,12 +570,21 @@ def test_a_child_started_in_a_checkout_inside_a_guarded_dir_is_let_through(
     if kept:
         assert entries == []
     else:
-        # The guard's directory is copied inside the guarded home here, so the network guard's
-        # bootstrap, which sitecustomize runs after this guard is in (#80), is refused there
-        # too: its reads alone, by their exact path, beside the one listing this pin is about.
+        # The guard's directory is copied inside the guarded home here, so the bootstraps that
+        # sitecustomize runs after this guard is in are refused there too: the network guard's
+        # (#80) and the suite's machine (TP2, with its bytecode cache). Their reads
+        # alone, by their exact paths, beside the one listing this pin is about.
         paths = [guard._norm(entry["path"]) for entry in listed]
-        boot = guard._norm(str(copy / "network_guard_boot.py"))
-        assert [path for path in paths if path != boot] == [guard._norm(str(checkout))], paths
+        events = str(copy / "rlx_machine_readings.py")
+        boots = {
+            guard._norm(path)
+            for path in (
+                str(copy / "network_guard_boot.py"),
+                events,
+                importlib.util.cache_from_source(events),
+            )
+        }
+        assert [path for path in paths if path not in boots] == [guard._norm(str(checkout))], paths
 
 
 def test_the_native_suites_are_the_files_their_runners_run() -> None:

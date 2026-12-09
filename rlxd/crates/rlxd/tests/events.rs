@@ -368,9 +368,7 @@ fn after_a_kill_the_next_rlxd_numbers_past_what_the_last_reserved() {
     // Past the first reservation, so the killed rlxd had to reserve again.
     let (_, last) = home.emit(rlxd::bus::RESERVE + 500);
     kill_hard(pid);
-    eventually("the killed rlxd's lock is free", || {
-        home.rlxd(&["status", "--json"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start();
     let seq = home.status()["seq"].as_u64().unwrap();
     assert!(seq > last, "{seq} repeats a seq the killed rlxd gave out");

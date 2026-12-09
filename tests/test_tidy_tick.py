@@ -49,9 +49,19 @@ GB = 10**9
 BOARD_A = "prj_tidytickaaaa01"
 BOARD_B = "prj_tidytickbbbb01"
 
-posix_only = pytest.mark.skipif(
+# Native Windows runs the pass too, to read the size (OA6, the manager's ruling on the Windows
+# fix), so the cadence, the lock, the stamp, the home-move guard, a pass that raises or cannot
+# start, and the off switch are pinned there as here (tester #8386, MINOR 2). Two marks skip what
+# is not so there, each for its own reason.
+frees_here = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="tidy deletes nothing on native Windows in 0.10.2 (manager #3647): no pass runs there",
+    reason="tidy deletes nothing on native Windows (manager #3647): this pins what a pass frees, "
+    "and a pass there frees nothing (test_on_native_windows_a_pass_runs_and_frees_nothing)",
+)
+stops_by_signal = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="watch --stop ends the watcher by a SIGTERM its handler catches, which is POSIX's: on "
+    "native Windows the stop ends the process outright, and no handler runs",
 )
 
 
@@ -203,7 +213,6 @@ def test_a_config_that_cannot_be_read_turns_the_job_off(monkeypatch: pytest.Monk
 # --- the cadence ---------------------------------------------------------------------------
 
 
-@posix_only
 def test_a_pass_runs_at_most_every_every_minutes(plans: Plans) -> None:
     """None yet: the first look runs one (an upgrade frees the backlog at once). Then none
     until the interval is up, measured from when the last one began."""
@@ -215,7 +224,6 @@ def test_a_pass_runs_at_most_every_every_minutes(plans: Plans) -> None:
     assert plans.sized == [False, False], "no pass walks the repositories tidy keeps"
 
 
-@posix_only
 def test_the_cadence_is_the_homes_so_a_new_watcher_does_not_run_it_again(plans: Plans) -> None:
     """The stamp is on disk: a watcher started again (or ``--once`` beside the loop) reads it."""
     first = _pass_of(_watcher(), T0)
@@ -228,7 +236,6 @@ def test_the_cadence_is_the_homes_so_a_new_watcher_does_not_run_it_again(plans: 
     assert len(plans.calls) == 2
 
 
-@posix_only
 def test_zero_turns_the_job_off(plans: Plans) -> None:
     config = load_config()
     config.tidy.every_minutes = 0
@@ -240,19 +247,29 @@ def test_zero_turns_the_job_off(plans: Plans) -> None:
     assert plans.calls == [] and not tidy.stamp_path().exists()
 
 
-def test_on_native_windows_no_pass_runs(plans: Plans, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tidy deletes nothing there in 0.10.2 (``DELETES``): an hourly walk that frees nothing
-    would be all cost. No stamp either."""
+def test_on_native_windows_a_pass_runs_and_frees_nothing(
+    plans: Plans, boards: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tidy deletes nothing there (``DELETES``), but its pass runs on its interval, to read the
+    size of rlx's folders (OA6, the manager's ruling on the Windows fix): it plans as anywhere
+    else, frees nothing, and so says nothing on any board."""
     monkeypatch.setattr(tidy, "DELETES", False)
+    plans.items = [("ended-worktree", 2 * GB, BOARD_A)]
 
-    assert tidy.periodic_pass(T0) is None and not tidy.pass_due(T0)
-    assert plans.calls == [] and not tidy.stamp_path().exists()
+    assert tidy.pass_due(T0)
+    report = tidy.periodic_pass(T0)
+
+    assert report is not None and report.freed_bytes == 0 and report.not_freed == 1
+    assert report.receipt is None and _notes(BOARD_A) == [] and _notes(BOARD_B) == []
+    assert plans.calls == [T0] and (tmp_path / "freed" / "pass-1-0").exists(), "nothing deleted"
+    assert tidy.read_stamp()["last_pass_at"] == T0.isoformat()
+    assert not tidy.pass_due(T0 + timedelta(minutes=59))
+    assert tidy.pass_due(T0 + timedelta(minutes=60))
 
 
 # --- one at a time -------------------------------------------------------------------------
 
 
-@posix_only
 def test_a_pass_that_finds_the_lock_held_skips_and_stays_due(plans: Plans) -> None:
     lock = tidy.pass_lock()
     assert lock is not None and lock.parent.name == "system-temp"  # the sandbox's, never TMPDIR
@@ -265,7 +282,6 @@ def test_a_pass_that_finds_the_lock_held_skips_and_stays_due(plans: Plans) -> No
     assert tidy.periodic_pass(T0) is not None
 
 
-@posix_only
 def test_two_watchers_at_once_run_one_pass(plans: Plans, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first holds the lock through its pass; the second, meanwhile, waits for nothing and
     runs none. Afterwards the stamp says it ran: not due again."""
@@ -291,7 +307,6 @@ def test_two_watchers_at_once_run_one_pass(plans: Plans, monkeypatch: pytest.Mon
     assert tidy.periodic_pass(T0 + timedelta(minutes=1)) is None
 
 
-@posix_only
 def test_a_pass_that_looked_before_another_finished_asks_again_under_the_lock(
     plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,7 +331,6 @@ def test_a_pass_that_looked_before_another_finished_asks_again_under_the_lock(
 # --- never during a move of the home (manager #3815) -----------------------------------------
 
 
-@posix_only
 def test_no_pass_runs_while_a_move_of_the_home_is_unfinished(plans: Plans) -> None:
     """The first tick after an upgrade cannot race the cutover: an unfinished journal (one
     whose steps do not say done, or that cannot be read) holds every pass, and it stays due."""
@@ -334,7 +348,6 @@ def test_no_pass_runs_while_a_move_of_the_home_is_unfinished(plans: Plans) -> No
     assert tidy.periodic_pass(T0) is not None
 
 
-@posix_only
 def test_no_pass_runs_while_a_move_holds_its_lock_and_a_lock_a_crash_left_holds_none(
     tmp_path: Path, plans: Plans
 ) -> None:
@@ -354,7 +367,6 @@ def test_no_pass_runs_while_a_move_holds_its_lock_and_a_lock_a_crash_left_holds_
 # --- its own lock, never tidied ------------------------------------------------------------
 
 
-@posix_only
 def test_tidys_lock_rule_never_takes_the_passs_own_lock(the_real_job: Path) -> None:
     """Rule 4 frees stale ``rlx-home-migration-<16 hex>.lock`` files alone: the pass's lock,
     however old, is never in a plan, and a pass leaves it where it is."""
@@ -372,7 +384,6 @@ def test_tidys_lock_rule_never_takes_the_passs_own_lock(the_real_job: Path) -> N
 # --- the stamp (manager #3815) -------------------------------------------------------------
 
 
-@posix_only
 @pytest.mark.parametrize("torn", ["{", "", "[1, 2]", '{"last_pass_at": "yesterday"}'])
 def test_a_torn_stamp_is_due_and_written_again(plans: Plans, torn: str) -> None:
     stamp = tidy.stamp_path()
@@ -384,7 +395,6 @@ def test_a_torn_stamp_is_due_and_written_again(plans: Plans, torn: str) -> None:
     assert tidy.periodic_pass(T0 + timedelta(minutes=1)) is None
 
 
-@posix_only
 def test_a_stamp_that_is_no_file_is_set_aside_never_deleted_and_written_anew(
     plans: Plans,
 ) -> None:
@@ -445,7 +455,7 @@ def test_a_fifo_at_the_stamp_is_never_waited_on_and_is_due(plans: Plans) -> None
 # --- quiet, and its one line ---------------------------------------------------------------
 
 
-@posix_only
+@frees_here
 def test_a_pass_under_1_gb_says_nothing_on_any_board(
     plans: Plans, boards: list[str], nudges: list[str]
 ) -> None:
@@ -457,7 +467,7 @@ def test_a_pass_under_1_gb_says_nothing_on_any_board(
     assert _notes(BOARD_A) == [] and _notes(BOARD_B) == [] and nudges == []
 
 
-@posix_only
+@frees_here
 def test_a_pass_of_1_gb_or_more_says_so_once_on_the_board_most_of_it_counts_to(
     plans: Plans, boards: list[str], nudges: list[str]
 ) -> None:
@@ -488,7 +498,7 @@ def test_a_pass_of_1_gb_or_more_says_so_once_on_the_board_most_of_it_counts_to(
     assert team_service.wake_class(note, manager) == "info"
 
 
-@posix_only
+@frees_here
 def test_exactly_1_gb_is_said_and_a_pass_no_board_counts_to_says_it_nowhere(
     plans: Plans, boards: list[str]
 ) -> None:
@@ -502,7 +512,7 @@ def test_exactly_1_gb_is_said_and_a_pass_no_board_counts_to_says_it_nowhere(
     assert len(_notes(BOARD_A)) == 0 and len(_notes(BOARD_B)) == 1
 
 
-@posix_only
+@frees_here
 def test_a_board_that_will_not_take_the_line_costs_the_pass_nothing(
     plans: Plans, boards: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -522,7 +532,6 @@ def test_a_board_that_will_not_take_the_line_costs_the_pass_nothing(
 # --- a pass never costs the tick ------------------------------------------------------------
 
 
-@posix_only
 def test_a_pass_that_raises_is_one_note_and_is_tried_again_an_interval_on(
     plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -541,7 +550,6 @@ def test_a_pass_that_raises_is_one_note_and_is_tried_again_an_interval_on(
     assert tidy.read_stamp() == {"last_pass_at": T0.isoformat(), "failed": True}
 
 
-@posix_only
 @pytest.mark.parametrize("where", ["the move's probe", "the second look"])
 def test_a_raise_before_the_plan_is_tried_again_an_interval_on(
     plans: Plans, monkeypatch: pytest.MonkeyPatch, where: str
@@ -577,7 +585,6 @@ def test_a_raise_before_the_plan_is_tried_again_an_interval_on(
     assert tidy.read_stamp() == {"last_pass_at": T0.isoformat(), "failed": True}
 
 
-@posix_only
 def test_no_lock_to_be_had_is_said_once_per_interval(the_real_job: Path, plans: Plans) -> None:
     the_real_job.rmdir()  # no system temp dir: the lock cannot be made
 
@@ -614,7 +621,7 @@ def _entered(entered: list[datetime | None], count: int) -> None:
     assert len(entered) == count
 
 
-@posix_only
+@frees_here
 def test_a_slow_pass_holds_no_tick_and_the_news_flows_meanwhile(
     plans: Plans, boards: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -673,7 +680,7 @@ def test_a_slow_pass_holds_no_tick_and_the_news_flows_meanwhile(
     assert plans.calls == [T0]
 
 
-@posix_only
+@stops_by_signal
 def test_a_stop_ends_the_watcher_at_once_while_a_pass_runs(
     plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -709,14 +716,18 @@ def test_a_stop_ends_the_watcher_at_once_while_a_pass_runs(
         release.set()
 
 
-@posix_only
 def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
     plans: Plans, boards: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reviewer #3926's MINOR 1: the thread was kept before it started, so one that could not
     start ("can't start new thread") could never be joined, and every later tick raised there,
     its news with it. It is kept only once it runs: a start that fails is one note, the ticks
-    after it deliver their news, and the pass is tried again once due."""
+    after it deliver their news, and the pass is tried again once due.
+
+    Only the pass's own thread is refused. On native Windows the news' detail file is written
+    owner-only by an ``icacls`` subprocess, whose ``communicate`` reads its pipes on threads
+    (on POSIX it is a ``chmod``): a refusal of every thread failed the delivery there too
+    (integration-7's Windows run), which is no part of what this pins."""
     plans.items = [(tidy.ENDED_WORKTREE, 10, BOARD_A)]
     delivered: list[list[str]] = []
 
@@ -735,8 +746,12 @@ def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
             )
         ]
 
+    start = threading.Thread.start
+
     def cannot(self: threading.Thread) -> None:
-        raise RuntimeError("can't start new thread")
+        if self.name == watch_service.TIDY_THREAD:
+            raise RuntimeError("can't start new thread")
+        start(self)
 
     monkeypatch.setattr(watch_service, "_deliver", deliver)
     monkeypatch.setattr(watch_service.Watcher, "look_all", look_all)
@@ -757,7 +772,7 @@ def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
     assert read.tidied is not None and plans.calls == [T0 + timedelta(minutes=60)]
 
 
-@posix_only
+@frees_here
 def test_a_stamp_that_cannot_be_written_is_said_and_the_watcher_waits_an_interval(
     plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -787,7 +802,6 @@ def test_a_stamp_that_cannot_be_written_is_said_and_the_watcher_waits_an_interva
     assert plans.calls == [T0, T0 + timedelta(minutes=60)]
 
 
-@posix_only
 def test_a_failed_pass_whose_stamp_cannot_be_written_says_what_failed_once(
     plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -807,7 +821,6 @@ def test_a_failed_pass_whose_stamp_cannot_be_written_says_what_failed_once(
     assert plans.calls == [T0]
 
 
-@posix_only
 def test_what_cannot_tell_whether_a_move_runs_is_taken_for_one(
     tmp_path: Path, plans: Plans, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -849,7 +862,6 @@ def test_what_cannot_tell_whether_a_move_runs_is_taken_for_one(
     assert tidy.pass_due(T0), "it stays due"
 
 
-@posix_only
 def test_watch_once_looks_and_runs_no_pass(plans: Plans, monkeypatch: pytest.MonkeyPatch) -> None:
     """A look and its news alone: tidy's job is the loop's. One look never waits on a pass,
     nor leaves one cut short as it exits."""
@@ -873,7 +885,7 @@ def test_watch_once_looks_and_runs_no_pass(plans: Plans, monkeypatch: pytest.Mon
 # --- the real rules, once ------------------------------------------------------------------
 
 
-@posix_only
+@frees_here
 def test_a_real_pass_frees_what_rlx_tidy_would_and_watch_json_says_so(
     the_real_job: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1457,13 +1457,18 @@ class Around:
                 ended += 1
         return ended
 
-    def installed(self, version: str | None, problem: str | None) -> None:
+    def installed(self, version: str | None, problem: str | None, *, start: bool = True) -> None:
         """The install's end: on a problem, what was stopped starts again from what is in
         place; else ``rlxd``, the new install's own ``daemon install``, which swaps rlxd and
-        rlxd-hook, both or neither, after checking them against the release's sums."""
+        rlxd-hook, both or neither, after checking them against the release's sums.
+
+        ``start`` false is a tray-only run whose add failed while its home still moves
+        (``lifecycle._moves_the_home_anyway``, 0.10.3): they start again after the move, in
+        :meth:`finish` or the caller's :func:`guard_daemons`, not on the home it leaves."""
         if problem is not None:
             self.events.step("install", "failed", problem)
-            self.start_again()
+            if start:
+                self.start_again()
             return
         self.to_version = version
         self.events.step("install", "done", version)

@@ -73,7 +73,7 @@ def test_a_codex_row_names_its_agent_before_its_first_reading(
     codex = _codex_slot("same@example.com")  # slot 3, no session yet
     plain_home = core.kind("codex").plain_home(core._home(), {})  # CODEX_HOME unset
     plain_home.mkdir(parents=True, exist_ok=True)  # the rig's ~/.codex: no auth.json in it
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-two": _payload(3)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-two": _payload(3)}))
 
     rows = _usage_rows(runner, monkeypatch)
 
@@ -112,7 +112,7 @@ def test_a_codex_row_with_a_reading_reads_as_it_did_and_says_its_agent_once(
             )
         ],
     )
-    monkeypatch.setattr(service, "_http_get", _Usage({}))
+    monkeypatch.setattr(service, "http_get", _Usage({}))
 
     row = _usage_rows(runner, monkeypatch)[str(codex.slot)]
 
@@ -131,7 +131,7 @@ def test_a_claude_only_machine_prints_no_agent_words_and_json_gains_no_key(
     three = _slot("three@example.com", "tok-three")
     service.set_alias(str(three.slot), "work")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-two": _payload(3), "tok-three": _payload(40)})
+        service, "http_get", _Usage({"tok-two": _payload(3), "tok-three": _payload(40)})
     )
 
     monkeypatch.setenv("COLUMNS", "200")

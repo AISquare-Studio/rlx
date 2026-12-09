@@ -7,7 +7,7 @@ members = ["crates/*"]
 # they differ. A release bumps three files together: pyproject.toml, this file,
 # and Cargo.lock (`cargo update --workspace` from rlxd/ rewrites it).
 [workspace.package]
-version = "0.10.2"
+version = "0.10.3"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -19,7 +19,7 @@ rlxd-client = { path = "crates/rlxd-client" }
 rlxd-proto = { path = "crates/rlxd-proto" }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 windows-sys = "0.61"
 
 [workspace.lints.rust]

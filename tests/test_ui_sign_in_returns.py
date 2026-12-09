@@ -25,6 +25,7 @@ from textual.pilot import Pilot
 from textual.widgets import Button, Input, Select
 
 from aisquare.cli.ui import app as app_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import AttachTargetScreen
 from aisquare.cli.ui.sidebar import AccountsSelected, SpawnAgent, action_text
@@ -262,6 +263,9 @@ def test_the_spawn_dialogs_new_account_comes_back_as_it_was_typed(
         await settle_page(app)
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
+        # A coder's label is typed; the manager it opens on here (no manager yet, OA7) locks it.
+        dialog.query_one("#spawn-role", Select).value = "coder"
+        await settle_page(app)
         dialog.query_one("#spawn-label", Input).value = "coder-auth"
         dialog.query_one("#spawn-persona", Select).value = "skeptic"
         await settle_page(app)
@@ -303,6 +307,9 @@ def test_the_spawn_dialogs_project_field_comes_back_on_the_project_it_was_on(
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
         dialog.query_one("#spawn-project", Select).value = beta.id
+        await settle_page(app)
+        # A coder's label is typed; the manager it opens on here (no manager yet, OA7) locks it.
+        dialog.query_one("#spawn-role", Select).value = "coder"
         await settle_page(app)
         dialog.query_one("#spawn-label", Input).value = "coder-auth"
         dialog.query_one("#spawn-pick", Button).press()
@@ -390,7 +397,7 @@ def test_the_step_after_a_sign_in_names_the_sidebars_one_spawn_action(tmp_path: 
     assert next_step([alpha], set()).welcome, "no manager yet: Welcome walks through it"
     fleet_up = next_step([alpha], {alpha.id})
     assert not fleet_up.welcome
-    label = action_text("\uff0b", "Spawn agent").plain.split()
+    label = action_text(icons.SPAWN_ICON, "Spawn agent").plain.split()
     assert fleet_up.text.split()[1:] == label, (fleet_up.text, label)
 
 

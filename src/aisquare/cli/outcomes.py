@@ -170,6 +170,10 @@ def _effort_lines(result: WeeklyOutcomes) -> list[str]:
         + (fmt.money(e.cost_per_merged_pr) if e.cost_per_merged_pr is not None else "—"),
         "  cost per done task   "
         + (fmt.money(e.cost_per_done_task) if e.cost_per_done_task is not None else "—"),
+        *(
+            f"  not priced           {fmt.tokens(count)} tokens {note}"
+            for note, count in sorted(e.included.items())
+        ),
     ]
 
 

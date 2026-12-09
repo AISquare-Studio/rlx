@@ -85,6 +85,7 @@ UNINVOKED = {
     ),
     "logout": "clears credentials on the developer's own machine",
     "open": "launches a browser",
+    "app-entry open": "opens the person's terminal app running rlx, as the tray's Open rlx does",
     "uninstall": (
         "removes the hooks, the package running the test and, with --purge, the home; "
         "its read-only plan (`--json` without `--yes`) is invoked by "

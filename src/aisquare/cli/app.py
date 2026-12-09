@@ -16,6 +16,7 @@ import typer
 from aisquare.cli import (
     accounts,
     agents,
+    app_entry,
     auth,
     brain,
     brief,
@@ -47,12 +48,13 @@ from aisquare.cli import daemon as daemon_cli
 from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
+from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
 from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
 from aisquare.core import feature_use, sharing
 from aisquare.core.state import RuntimeState, get_state, set_state
-from aisquare.core.version import __version__
+from aisquare.core.version import release_name
 
 app = typer.Typer(
     cls=GlobalFlagsGroup,
@@ -65,7 +67,7 @@ app = typer.Typer(
 def _print_version(value: bool) -> None:
     """Eager callback for ``--version``."""
     if value:
-        typer.echo(f"rlx {__version__}")
+        typer.echo(release_name())
         raise typer.Exit()
 
 
@@ -116,12 +118,35 @@ def main_callback(
     )
     set_state(state)
     ctx.obj = state
+    if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
+        _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
         _refuse_a_half_moved_home(ctx.invoked_subcommand)
     if ctx.invoked_subcommand is None:
         _no_arguments(ctx)
     else:
         _count_command(ctx)
+        _scope_to_its_launch(ctx)
+
+
+LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief"})
+"""rlx's commands whose ``--as`` and task references an agent's launch scopes
+(``team.scope_to_launch``): the board's, every one an agent's rules may let run unasked
+(``claude_provider.BOARD_COMMANDS``) among them. Not ``fleet``, a manager's, whose ``--as``
+is its own already and which no agent runs unasked, nor the hooks and the MCP servers, which
+act for sessions of their own (the captain's span every board)."""
+
+
+def _scope_to_its_launch(ctx: typer.Context) -> None:
+    """A board command an agent rlx launched runs acts only as itself, on its own board's
+    tasks (``team.scope_to_launch``; #113), until the command is done."""
+    if ctx.invoked_subcommand not in LAUNCH_SCOPED_COMMANDS:
+        return
+    from aisquare.services import team as team_service
+
+    ended = team_service.scope_to_launch()
+    if ended is not None:
+        ctx.call_on_close(ended)
 
 
 #: The commands that run while the home's move is unfinished: the move itself, and the upgrade,
@@ -136,6 +161,24 @@ def _only_asks(ctx: typer.Context) -> bool:
     if _asks_for_help(words):
         return True
     return ctx.invoked_subcommand == "uninstall" and "--dry-run" in words
+
+
+def _refuse_a_home_naming_no_user(command: str | None) -> None:
+    """Start no command on a home naming a user this machine does not have
+    (``RLX_HOME=~nosuchuser/x``, PH1). Kept as written, it is a relative path, and a command
+    that writes under it (``config set``'s save, the store) would make it in the working
+    directory. ``paths.NoSuchUsersHome`` is said in one line by the dispatch's
+    ``expected_home_creation_errors``, under ``--json`` too. Only a help page is read
+    through it. A hook does nothing and says nothing, as on a home part-way through its
+    move, so no agent is held up by it."""
+    from aisquare.core import paths
+
+    named = paths.named_home()
+    if named is None or not paths.names_no_home(named):
+        return
+    if command == "hook":
+        raise typer.Exit(0)
+    raise paths.NoSuchUsersHome(named)
 
 
 def _refuse_a_half_moved_home(command: str | None) -> None:
@@ -343,6 +386,7 @@ command_reports.register(app)  # `exec` forwards everything after -- to the comm
 app.command("serve")(serve.serve)
 app.add_typer(remote.app, name="remote")
 app.add_typer(service.app, name="service")
+app.add_typer(app_entry.app, name="app-entry")
 app.add_typer(fleet.app, name="fleet")
 app.add_typer(watcher.app, name="watch")
 app.add_typer(code.app, name="code")
@@ -357,6 +401,9 @@ app.add_typer(hook.app, name="hook", hidden=True)
 # `rlx upgrade` moves a home from before 0.10.2, in the new install, by this (#31). Not a
 # `home` group: "the rlx home" in prose would then read as a command (test_program_name).
 app.command("move-home", hidden=True)(home.migrate_home)
+# The GitHub star ask's state (ST1), for testers and the owner's sandbox: hidden, as `service
+# install --if-undecided` is, since nobody needs it to use rlx.
+app.add_typer(star_cli.app, name="star", hidden=True)
 # Visible: unlike the roadmap groups above, every leaf here does something on a
 # stock machine — `enable` is the one command that turns tracing on, and the
 # rest report or wire it. A surface an operator has to be told exists is not an

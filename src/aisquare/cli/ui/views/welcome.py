@@ -1704,7 +1704,7 @@ class WelcomeView(VerticalScroll):
         refusal about that very row (a lost coder's restart) goes beneath it. A refusal
         about a row that stood after the start and has left the frame since is over, and
         goes (:attr:`_standing`). An agent a start of this page reported that the frame
-        shows ended since (💤) says so.
+        shows ended since (◌) says so.
         """
         lines: list[Text] = []
         shown: set[str] = set()
@@ -1779,7 +1779,7 @@ class WelcomeView(VerticalScroll):
         return step if step.agent.id == row.agent.id else None
 
     def _ended_rows(self) -> dict[str, tuple[str, str | None]]:
-        """The chosen project's ended rows the shell's frame still lists (💤: the window is
+        """The chosen project's ended rows the shell's frame still lists (◌: the window is
         kept for its last screen), as ``(state, detail)`` by agent id."""
         frame = getattr(getattr(self.app, "snapshot", None), "agents", None)
         if self.project is None or not isinstance(frame, dict):

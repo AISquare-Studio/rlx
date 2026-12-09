@@ -135,7 +135,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls.append(url)
         raise AssertionError(f"a Codex doctor row reached the network: {url}")
 
-    monkeypatch.setattr(service, "_http_get", refuse)
+    monkeypatch.setattr(service, "http_get", refuse)
     return calls
 
 

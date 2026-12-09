@@ -884,10 +884,7 @@ impl Scheduler {
                         .then(|| AbsentPolicy::new(job.def.allowed_tools.iter().cloned())),
                 };
                 let started = match (test_refusal(), params) {
-                    (Some(code), _) => Err(refusal(
-                        &code,
-                        "refused by RLXD_TEST_REFUSE_FIRES".to_owned(),
-                    )),
+                    (Some(refused), _) => Err(refused),
                     (None, watch_job::Start::Run(params)) => {
                         // Routed as run.start routes (#15), by the usage read before this
                         // pass: a refusal is this fire's skip.
@@ -1184,14 +1181,15 @@ fn limit_hit(status: Option<&str>) -> bool {
 /// Test builds only: `RLXD_TEST_REFUSE_FIRES=<code>` refuses each fire's start with
 /// `code`, as the runner would.
 #[cfg(feature = "debug-methods")]
-fn test_refusal() -> Option<String> {
+fn test_refusal() -> Option<ErrorBody> {
     std::env::var("RLXD_TEST_REFUSE_FIRES")
         .ok()
         .filter(|code| !code.is_empty())
+        .map(|code| refusal(&code, "refused by RLXD_TEST_REFUSE_FIRES".to_owned()))
 }
 
 #[cfg(not(feature = "debug-methods"))]
-fn test_refusal() -> Option<String> {
+fn test_refusal() -> Option<ErrorBody> {
     None
 }
 
