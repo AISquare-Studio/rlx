@@ -349,6 +349,8 @@ def test_what_a_failed_copy_could_not_remove_is_named(
 def test_a_failed_copy_nested_past_the_path_limit_is_removed_whole(tmp_path: Path) -> None:
     """The 91 GB copy nested past the system's path limit: such a path cannot be spelled whole,
     so it is removed by each entry's name in its folder. A read-only folder at the bottom too."""
+    if sys.platform == "win32":  # mypy narrows on this, not on the skipif that keeps it off
+        pytest.skip("no descriptor-relative removal on Windows")
     limit = max(os.pathconf(tmp_path, "PC_PATH_MAX"), 1024)
     segment = "nested-" + "n" * 24
     depth = limit // (len(segment) + 1) + 8

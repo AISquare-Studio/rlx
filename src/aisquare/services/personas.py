@@ -1640,7 +1640,7 @@ def _clear_away(top: Path) -> list[Path]:
     spelled with the ``\\\\?\\`` prefix, which lifts its 260-character limit."""
     if not _occupied(top):
         return []
-    if _BY_DESCRIPTOR:
+    if sys.platform != "win32" and _BY_DESCRIPTOR:
         for _folder, folders, files, fd in os.fwalk(top, topdown=False, follow_symlinks=False):
             with contextlib.suppress(OSError):
                 os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
