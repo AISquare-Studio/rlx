@@ -155,6 +155,47 @@ Prompt = ScreenPrompt
 Code's numbered menu), ``yn`` (a ``[y/N]`` line) or ``trust``, never ``dialog``."""
 
 
+SUSPENDED_WHOLE = re.compile(r"ClaudeCodeissuspended\.Run`?fg`?tobringitback(?:·[a-z+_]{1,40})?")
+"""The line Claude Code prints as it gives up the terminal for ctrl+z (2.1.340), its whitespace
+taken out: its words, and at most its one lower-case hint after a ``·`` (2.1.340's names its
+undo key). Matched whole, so nothing printed after it on its row or the rows it wraps into (a
+dialog's footer, a tool's output) is part of it."""
+SUSPENDED_ROWS = 6
+"""The rows that line may wrap into, as tmux shows a pane: about 76 cells, so six at a pane
+13 wide. Each frame's rows are as tmux drew them (``capture-pane -N``, not joined)."""
+
+
+def suspended_showing(lines: Sequence[str]) -> bool:
+    """Whether Claude Code's screen says it is suspended and waits to be continued
+    (``AgentScreen.suspended_on_screen``, CZ1): its line (:data:`SUSPENDED_WHOLE`) starting
+    its row and ending the screen, the last thing on it. Claude Code back from it draws its box
+    below (inline, the line stays above).
+
+    Only there, never anywhere on screen: the line merely QUOTED (a grep's hit, a file read,
+    this repository's own tests on screen) sits in a transcript, indented under a tool's
+    result, with a permission dialog, a picker or the input box drawn below it, and the pane
+    must not then take that dialog's Enter for a Resume (review of #914). Wrapped on a narrow
+    pane it is its rows from one starting at the row's start to the last, whitespace aside,
+    since a wrap can fall on a space the row's own trailing blanks lose.
+
+    Measured on 2.1.340 in a scratch tmux, as a fleet pane runs it (the pane's first
+    process): given ctrl+z it leaves its alternate screen and raw mode, prints the line, and
+    signals itself ``SIGTSTP``, which the kernel discards for a process whose group has no
+    parent in its session, as a pane's first process has none. So ``ps`` shows it sleeping,
+    not stopped, and it reads no prompt until a ``SIGCONT``; the screen is how it is told."""
+    rows = strip_escapes(lines)
+    last = len(rows) - 1
+    for start in range(last, max(last - SUSPENDED_ROWS, -1), -1):
+        row = rows[start]
+        if not row.strip():
+            return False  # a blank row: the line, wrapped, has none
+        if row[0].isspace():
+            continue  # a wrapped row's tail can start anywhere; the line's own start cannot
+        if SUSPENDED_WHOLE.fullmatch(re.sub(r"\s", "", "".join(rows[start:]))):
+            return True
+    return False
+
+
 def strip_escapes(lines: Sequence[str]) -> list[str]:
     """The rows as the owner sees them: escapes gone, blank tail dropped."""
     rows = [PANE_ESCAPES.sub("", line).rstrip() for line in lines]

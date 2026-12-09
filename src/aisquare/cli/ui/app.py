@@ -887,6 +887,10 @@ AGENT_STATE_WORDS: dict[str, str] = {
 """What each mark in ``sidebar.STATE_CHIP`` means, for the help (Q10). A state with no words
 here is named as itself, so a mark added there is still explained."""
 
+SUSPENDED_SAID = "suspended: it reads nothing until the Resume under its pane continues it"
+"""What the help says of ``icons.SUSPENDED_ICON``, the mark of an agent stopped (CZ1), which is
+no state of ``sidebar.STATE_CHIP``."""
+
 
 class ShellFooter(Footer):
     """The footer, with ``?`` first wherever the focus is (Q9 of the UX audit).
@@ -950,15 +954,19 @@ class HelpScreen(ModalScreen[None]):
 
     PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("ctrl+j", "a new line in an agent's prompt; Enter sends it"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
         ("alt+← alt+→", "back or forward a word in an agent's prompt"),
     )
-    """Before ``wheel``: the keys that put a new line in an agent's prompt and move in it by a
-    word. A terminal without the kitty keyboard protocol sends shift+Enter as a plain Enter,
-    which sends the prompt; ctrl+j is the new line every terminal sends (``core.keys``)."""
+    """Before ``wheel``: the keys that put a new line in an agent's prompt, undo an edit in it
+    and move in it by a word. A terminal without the kitty keyboard protocol sends shift+Enter
+    as a plain Enter, which sends the prompt; ctrl+j is the new line every terminal sends
+    (``core.keys``). ctrl+z sends the agent's own undo key, never the byte that would suspend
+    it (CZ1, ``TerminalPane``); the sidebar's ctrl+z is its own, beside ``u``."""
 
     MAC_PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("ctrl+j ⌥⏎", "a new line in an agent's prompt; Enter sends it"),
         ("⌥⏎", "needs Use Option as Meta key in Terminal.app's Settings"),
+        ("ctrl+z", "undo your last edit in an agent's prompt"),
         ("⌥← ⌥→", "back or forward a word in an agent's prompt"),
     )
     """:data:`PROMPT_KEYS` on a Mac: Option+Enter is a new line too, once Terminal.app's
@@ -1076,6 +1084,12 @@ class HelpScreen(ModalScreen[None]):
             # By cells, as the keys above line up: every mark is one (``ui.icons``, IC1).
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
+        # Not a state: an agent stopped beside its state (CZ1), drawn in paused's ink as its
+        # row draws it (``sidebar.row_mark``).
+        text.append("  ")
+        text.append(icons.SUSPENDED_ICON, style=STATE_CHIP["paused"][1])
+        text.append(" " * max(1, 11 - cell_len(icons.SUSPENDED_ICON)))
+        text.append(f" {SUSPENDED_SAID}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
         text.append_text(board_help(mark_style=mark_style))
         text.append(f"\nAccounts ({icons.SETTINGS_NAME} ▸ Accounts)\n", style="bold")
@@ -5863,7 +5877,14 @@ def _writing_workers() -> dict[str, str]:
     (``FleetApp._holding_the_quit``), so a writer missing here is still never cut off;
     listed, it is refused with its name, before asq stops starting its reads.
     """
-    from aisquare.cli.ui import kimi_dialog, persona_dialogs, remote_workers, spawn, stop
+    from aisquare.cli.ui import (
+        kimi_dialog,
+        persona_dialogs,
+        remote_workers,
+        spawn,
+        stop,
+        suspended_bar,
+    )
     from aisquare.cli.ui.views import (
         accounts,
         agent,
@@ -5908,6 +5929,7 @@ def _writing_workers() -> dict[str, str]:
         agent.RESTART_WORKER: "an agent's restart",
         agent.PAUSE_WORKER: "an agent's pause",
         agent.MOVE_WORKER: "an agent's move to another account",
+        suspended_bar.RESUME_WORKER: "a suspended agent's resume",
         fleet_bulk.BULK_WORKER: "a restart, stop, pause or resume of many agents",
         tmux_page.ACT_WORKER: "Settings ▸ tmux's close or adopt of a window",
         accounts.SIGN_OUT_WORKER: "an AISquare sign-out",

@@ -327,6 +327,7 @@ EXPORTS: dict[str, str] = {
     "EXITED_ICON": "exited",
     "LIMITED_ICON": "limited",
     "PAUSED_ICON": "paused",
+    "SUSPENDED_ICON": "suspended",
     "NOT_MOVED_ICON": "not_moved",
     "SETTINGS_ICON": "settings",
     "SOUND_ON_ICON": "sound_on",

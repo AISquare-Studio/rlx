@@ -9,11 +9,13 @@ summed, and no process is picked out by its name. Read with ONE ``ps -A`` per re
 the number of agents — never one per agent — and walked here in memory: about a thousand
 processes cost some 30 ms on macOS.
 
-``ps -A -o pid=,ppid=,pcpu=,rss=,etime=`` reads the same on macOS, the BSDs and Linux's
+``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=`` reads the same on macOS, the BSDs and Linux's
 procps, with the locale pinned so ``pcpu`` is written with a point. Its ``pcpu`` is the
 kernel's figure at the moment of the read: on macOS and the BSDs a decaying average over
 about the last minute, on Linux the process's CPU time over its lifetime. ``rss`` is in KiB;
-``etime`` is ``[[dd-]hh:]mm:ss``. Windows has no fleet (no tmux) and reads as no table.
+``etime`` is ``[[dd-]hh:]mm:ss``; ``state`` starts with the run state, ``T`` for a stopped
+process (``Ss+`` on macOS, ``S`` on Linux), which is how a stopped agent is told
+(``services.suspended``, CZ1). Windows has no fleet (no tmux) and reads as no table.
 
 A snapshot is one instant: a process that exits after it is not in the next one, and a child
 whose parent exited before it was taken hangs under ``launchd``/``init`` there, not under the
@@ -83,7 +85,7 @@ from typing import NamedTuple
 #: Where macOS and the BSDs keep ``ps`` (as ``core.procs`` reads it); Linux's is found on PATH.
 _BSD_PS = "/bin/ps"
 
-_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime="
+_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,state="
 
 
 class Proc(NamedTuple):
@@ -97,6 +99,15 @@ class Proc(NamedTuple):
     """Resident memory, KiB."""
     elapsed: int | None
     """Seconds since it started; ``None`` where ``etime`` did not parse."""
+    state: str = ""
+    """``ps``'s ``state``: the run state first (``T`` stopped, ``S`` sleeping, ``R``
+    running), then macOS's and the BSDs' flags (``Ss+``). ``""`` where it was not read."""
+
+    @property
+    def stopped(self) -> bool:
+        """Stopped by a signal (``SIGSTOP``, ``SIGTSTP``, ``SIGTTIN``, ``SIGTTOU``): ``T``.
+        Linux's ``t``, stopped by a debugger, is not: its tracer resumes it."""
+        return self.state.startswith("T")
 
 
 class TreeUse(NamedTuple):
@@ -169,21 +180,24 @@ def parse_etime(text: str) -> int | None:
 
 
 def parse(text: str) -> Table:
-    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``'s output. A line that is not
-    five fields of those shapes is skipped: one odd line costs that process, not the read."""
+    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=``'s output. A line that
+    is not six fields of those shapes is skipped: one odd line costs that process, not the
+    read. Five, without the state, are read too, with none (:attr:`Proc.state`)."""
     procs: list[Proc] = []
     for line in text.splitlines():
         fields = line.split()
-        if len(fields) != 5:
+        if len(fields) == 5:
+            fields.append("")
+        if len(fields) != 6:
             continue
-        pid, ppid, cpu, rss, etime = fields
+        pid, ppid, cpu, rss, etime, state = fields
         if not (pid.isdigit() and ppid.isdigit() and rss.isdigit()):
             continue
         try:
             percent = float(cpu.replace(",", "."))
         except ValueError:
             continue
-        procs.append(Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime)))
+        procs.append(Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime), state))
     return Table.of(procs)
 
 

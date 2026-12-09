@@ -583,6 +583,26 @@ def translate(
     return translation
 
 
+def carries_suspend(name: str) -> bool:
+    """Whether tmux types the key ``name`` into a pane as ``0x1a``, ctrl+z: the byte a
+    terminal agent reads as "suspend yourself" (CZ1).
+
+    Measured on tmux 3.8 with a raw reader in the pane, which asked for no extended keys,
+    as Claude Code does not: ``C-z`` and ``C-S-z`` arrive as ``1a``, ``C-M-z`` as
+    ``ESC 1a``, and ``C-_`` as ``1f``. So any chord with ctrl on a z carries the byte,
+    whatever shift or alt is held with it. Claude Code 2.1.340 reads it as its suspend key:
+    it gives up the terminal, prints that it is suspended, and waits for a ``SIGCONT``,
+    which in a pane with no shell nothing sends. The fleet UI's pane never sends such a
+    key to an agent (``TerminalPane``, ``AgentAdapter.undo_key``).
+    """
+    mods: set[str] = set()
+    rest = name
+    while len(rest) > 2 and rest[:2] in _MODIFIER_TOKENS:
+        mods.add(rest[:2])
+        rest = rest[2:]
+    return "C-" in mods and rest in ("z", "Z")
+
+
 #: What an extended-only chord becomes on a tmux below :data:`EXTENDED_MINIMUM`
 #: when the same meaning has a name every version carries (#147). ``S-Enter``
 #: is Claude Code's newline; so is ``C-j``, in every terminal (and Codex's, which

@@ -160,15 +160,38 @@ STATE_TONE: dict[str, str] = {
 at 4.5:1 or more (M8: Rich's named colours fell to 1.96:1 on textual-light)."""
 
 
+END_WORDS = frozenset({"exited", "paused"})
+"""The states a row says in a word of their own (:func:`agent_row_text`): never suspended."""
+
+
+SUSPENDED_WORD = "suspended"
+"""What a suspended agent's row says beside its mark, and its header in its state's place."""
+
+
+def says_suspended(status: FleetAgentStatus) -> bool:
+    """Whether ``status`` is shown suspended (CZ1): the listing found the agent itself stopped,
+    its pane's first process (``FleetAgentStatus.suspended``), and neither a failed hand-over
+    nor an end says something else first. Never for a program it runs stopped
+    (``program_stopped``): that agent still reads its keys, and its own state, needs-you first,
+    is what its row says (review of #914). The one test the row's mark (:func:`row_mark`), the
+    row's word (:func:`agent_row_text`), the agent's header (``views.agent.info_line``) and the
+    Manager tab's team strip all read, so no two of them disagree."""
+    return status.suspended and not status.handover_failed and status.state not in END_WORDS
+
+
 def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     """The mark ``status``'s row draws, and the state whose ink it is drawn in
     (:func:`state_styles`): its state's (:data:`STATE_CHIP`), but an agent whose hand-over
     failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
     (``icons.NOT_MOVED_ICON``, ⊘) in ``attention``'s ink, in place of its limited mark (RA11).
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
-    limited count (:func:`project_chips_text`)."""
+    limited count (:func:`project_chips_text`). A suspended agent (:func:`says_suspended`, CZ1)
+    draws ``icons.SUSPENDED_ICON`` (☾) in ``paused``'s ink, whatever its board says: stopped,
+    it reads nothing, and nothing rlx failed at; its pane offers Resume."""
     if status.handover_failed:
         return icons.NOT_MOVED_ICON, "attention"
+    if says_suspended(status):
+        return icons.SUSPENDED_ICON, "paused"
     state = status.state if status.state in STATE_CHIP else "unknown"
     return STATE_CHIP[state][0], state
 
@@ -591,6 +614,9 @@ def agent_row_text(
     elif status.state == "paused":
         # Not exited: `fleet pause` stopped it, and `fleet resume` brings it back.
         tail.append(" paused", style=words)
+    elif says_suspended(status):
+        # Its process stopped (CZ1): the word says so, as paused's does, and its pane resumes it.
+        tail.append(f" {SUSPENDED_WORD}", style=words)
     elif agent.account_slot is not None and usage:
         tail.append(f" #{agent.account_slot}" + ("·" if percent is not None else ""), style=words)
         if percent is not None:
