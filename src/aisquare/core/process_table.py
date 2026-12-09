@@ -9,11 +9,13 @@ summed, and no process is picked out by its name. Read with ONE ``ps -A`` per re
 the number of agents — never one per agent — and walked here in memory: about a thousand
 processes cost some 30 ms on macOS.
 
-``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`` reads the same on macOS, the BSDs and Linux's
-procps, with the locale pinned so ``pcpu`` is written with a point. Its ``pcpu`` is the
+``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=`` reads the same on macOS, the BSDs and
+Linux's procps, with the locale pinned so ``pcpu`` is written with a point. Its ``pcpu`` is the
 kernel's figure at the moment of the read: on macOS and the BSDs a decaying average over
 about the last minute, on Linux the process's CPU time over its lifetime. ``rss`` is in KiB;
-``etime`` is ``[[dd-]hh:]mm:ss``; ``comm``, last because it may hold spaces, is the
+``etime`` is ``[[dd-]hh:]mm:ss``; ``state`` starts with the run state, ``T`` for a stopped
+process (``Ss+`` on macOS, ``S`` on Linux), which is how a stopped agent is told
+(``services.suspended``, CZ1); ``comm``, last because it may hold spaces, is the
 executable: its path on macOS (``/bin/zsh``), its name on Linux (``zsh``). Windows has no
 fleet (no tmux) and reads as no table.
 
@@ -95,13 +97,19 @@ from typing import NamedTuple
 #: Where macOS and the BSDs keep ``ps`` (as ``core.procs`` reads it); Linux's is found on PATH.
 _BSD_PS = "/bin/ps"
 
-_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,comm="
+_COLUMNS = "pid=,ppid=,pcpu=,rss=,etime=,state=,comm="
 
 SHELLS = frozenset(
     {"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "nu", "pwsh", "elvish"}
 )
 """The shells a tool command runs in, by executable name: a process of one directly under
 an agent's own is work the agent started (:meth:`Table.own_work`)."""
+
+_STATE = re.compile(r"[DIKLPRSTUWXZt][-+<>ACDEJKLNSTUVWXacdgklpsx]*")
+"""What ``ps``'s ``state`` looks like: a run-state letter (macOS's, the BSDs' and Linux's), then
+its flags (``Ss+``, ``R+``, ``T``, Linux's ``t+``). A read always has it, ahead of the command;
+a line without one (five fields and a command, or five alone) reads with none
+(:func:`parse`)."""
 
 
 class Proc(NamedTuple):
@@ -115,9 +123,18 @@ class Proc(NamedTuple):
     """Resident memory, KiB."""
     elapsed: int | None
     """Seconds since it started; ``None`` where ``etime`` did not parse."""
+    state: str = ""
+    """``ps``'s ``state``: the run state first (``T`` stopped, ``S`` sleeping, ``R``
+    running), then macOS's and the BSDs' flags (``Ss+``). ``""`` where it was not read."""
     command: str = ""
     """Its executable as ``ps``'s ``comm`` says it (``/bin/zsh`` on macOS, ``zsh`` on Linux);
     ``""`` where the read had none."""
+
+    @property
+    def stopped(self) -> bool:
+        """Stopped by a signal (``SIGSTOP``, ``SIGTSTP``, ``SIGTTIN``, ``SIGTTOU``): ``T``.
+        Linux's ``t``, stopped by a debugger, is not: its tracer resumes it."""
+        return self.state.startswith("T")
 
     @property
     def name(self) -> str:
@@ -256,25 +273,46 @@ def parse_etime(text: str) -> int | None:
 
 
 def parse(text: str) -> Table:
-    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=``'s output. A line that is
-    not five fields of those shapes, and then the command (all the rest of the line, spaces and
-    all), is skipped: one odd line costs that process, not the read. A line of the five alone
-    reads with no command."""
+    """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=``'s output. A line
+    that is not five fields of those shapes, then the state, then the command (all the rest of
+    the line, spaces and all), is skipped: one odd line costs that process, not the read. A
+    line with no state (the next field not a state's shape, :data:`_STATE`) reads with none
+    (:attr:`Proc.state`), the rest its command; a line of the five alone reads with neither."""
     procs: list[Proc] = []
     for line in text.splitlines():
         fields = line.split(None, 5)
         if len(fields) < 5:
             continue
         pid, ppid, cpu, rss, etime = fields[:5]
-        command = fields[5].strip() if len(fields) == 6 else ""
+        state, command = _state_and_command(fields[5] if len(fields) == 6 else "")
         if not (pid.isdigit() and ppid.isdigit() and rss.isdigit()):
             continue
         try:
             percent = float(cpu.replace(",", "."))
         except ValueError:
             continue
-        procs.append(Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime), command))
+        procs.append(
+            Proc(
+                int(pid),
+                int(ppid),
+                percent,
+                int(rss),
+                parse_etime(etime),
+                state=state,
+                command=command,
+            )
+        )
     return Table.of(procs)
+
+
+def _state_and_command(rest: str) -> tuple[str, str]:
+    """``rest`` of a ``ps`` line past its five numbers, as its state and its command: the
+    first field is the state where it has a state's shape (:data:`_STATE`), the rest of the
+    line the command."""
+    parts = rest.split(None, 1)
+    if parts and _STATE.fullmatch(parts[0]):
+        return parts[0], parts[1].strip() if len(parts) == 2 else ""
+    return "", rest.strip()
 
 
 def ps_argv() -> list[str] | None:

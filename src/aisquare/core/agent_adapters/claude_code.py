@@ -18,6 +18,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     picker_opened,
     prompt_showing,
     raised_dialog,
+    suspended_showing,
 )
 from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
@@ -231,6 +232,11 @@ class ClaudeCodeAdapter:
     key_spellings: Mapping[str, str] = MappingProxyType(
         {"C-Left": "M-b", "C-Right": "M-f", "M-Left": "M-b", "M-Right": "M-f"}
     )
+    #: Its ``chat:undo`` (Ctrl+_; its keybindings docs list Ctrl+Shift+- too), which the
+    #: fleet UI's pane sends for ctrl+z (CZ1). Measured on 2.1.340 in a scratch tmux:
+    #: ``C-_`` took back the text just typed, and ``C-z`` printed "Claude Code is
+    #: suspended" and stopped reading its prompt until a ``SIGCONT``.
+    undo_key: str | None = "C-_"
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
@@ -243,6 +249,7 @@ class ClaudeCodeAdapter:
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
         background_on_screen=background_tasks,
+        suspended_on_screen=suspended_showing,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)

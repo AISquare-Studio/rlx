@@ -101,9 +101,10 @@ narrowing their environment would be change without a reason:
     A listing, no model.
   * ``core/instance_scan.py::_environment`` — ``ps -E -p <pid>`` on macOS and the BSDs: one
     such asq's ``AISQUARE_HOME``/``HOME``, whether it runs on this home (#21). No model.
-  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=``:
-    every process at once, for ``fleet top``, asq's Agent resources page and auto-stop's look
-    for an agent's own running work (AS1). A listing, no model.
+  * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=``:
+    every process at once, for ``fleet top``, asq's Agent resources page, a stopped agent's
+    tree (``services.suspended``) and auto-stop's look for an agent's own running work (AS1).
+    A listing, no model.
   * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
     the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
     (#92). A listing, no model.
@@ -557,9 +558,9 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/core/process_table.py::ps_text": Seam(
         EXCLUDED,
-        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`: every process at once, for `fleet top`, "
-        "asq's Agent resources page and auto-stop's look for an agent's own running work "
-        "(AS1). A listing, no model",
+        "`ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=`: every process at once, for "
+        "`fleet top`, asq's Agent resources page, a stopped agent's tree and auto-stop's look "
+        "for an agent's own running work (AS1). A listing, no model",
     ),
     "aisquare/cli/watch.py::action_open_transcript": Seam(
         EXCLUDED, "a pager/viewer on a transcript file"

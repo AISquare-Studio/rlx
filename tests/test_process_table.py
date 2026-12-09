@@ -109,7 +109,11 @@ def test_a_reader_that_reads_nothing_is_no_table() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="no ps on Windows: the fleet has no tmux")
 def test_the_real_ps_lists_this_process_under_its_parent() -> None:
     argv = process_table.ps_argv()
-    assert argv is not None and argv[1:] == ["-A", "-o", "pid=,ppid=,pcpu=,rss=,etime=,comm="]
+    assert argv is not None and argv[1:] == [
+        "-A",
+        "-o",
+        "pid=,ppid=,pcpu=,rss=,etime=,state=,comm=",
+    ]
 
     table = process_table.read()
 
@@ -117,6 +121,10 @@ def test_the_real_ps_lists_this_process_under_its_parent() -> None:
     me = table.procs.get(os.getpid())
     assert me is not None and me.ppid == os.getppid() and me.rss_kb > 0
     assert me.elapsed is not None and me.elapsed >= 0
+    assert me.state[:1] in {"R", "S", "D", "U", "I"} and not me.stopped  # CZ1: running, so not T
+    assert me.command, "comm, after the state"
+    # Every real line has a state of _STATE's shape, so none's state is read as its command.
+    assert all(proc.state and proc.command for proc in table.procs.values())
 
 
 def test_windows_has_no_ps_to_run(monkeypatch: pytest.MonkeyPatch) -> None:
