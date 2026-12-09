@@ -183,6 +183,50 @@ def test_welcomes_sign_in_comes_back_to_the_pick(
     assert seen["opened"] is not None and seen["presses"] <= 3, seen
 
 
+@pytest.mark.parametrize("hand_off", ["applied, not yet heard by the row", "the page's own"])
+def test_a_listing_landing_inside_the_hand_off_leaves_the_keyboard_on_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hand_off: str
+) -> None:
+    """Back from a sign-in, Welcome's look hands the keyboard to step 1's row, and the return's
+    own listing replaces the rows. The two land in either order, so the listing can land inside
+    the hand-off, which is what windows-py3.12 hit on two rc runs (15aadfa1, 12c3a0b7):
+
+    - after the screen focused the row and before the row handled its Focus event. The row's
+      ``has_focus`` still read False, the page did not know the row held the keyboard, and
+      Textual gave it to the widget before the row: the sidebar;
+    - before the page's ``focus()``, which only queues it, was applied. The focus then landed
+      on a removed row, and no key reached anything.
+
+    Both landings are made here in one turn, the order a slow runner gives them."""
+    machine, _project = _ready_machine(tmp_path)
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        assert app.content.current == "welcome" and page.candidates is not None
+        app.screen.set_focus(app.sidebar)  # the keyboard comes back from Accounts
+        await settle_page(app)
+        if hand_off == "the page's own":
+            page._hand_to_next = True  # the look back from the sign-in landed: it hands on
+            page.paint()
+        else:
+            app.screen.set_focus(page.query(".use-candidate").first(Button))
+        page._found(page.candidates, None)  # ...and the return's listing lands in the same turn
+        await settle_page(app)
+        focused = app.focused
+        seen: dict[str, Any] = {
+            "focused": str(getattr(focused, "label", None)),
+            "a row on the page": focused in list(page.query(".use-candidate").results(Button)),
+        }
+        await pilot.press("enter")
+        await settle_page(app)
+        seen["picked"] = page.project is not None
+        return seen
+
+    seen = drive(go)
+    assert seen == {"focused": "Use demo-app", "a row on the page": True, "picked": True}, seen
+
+
 def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

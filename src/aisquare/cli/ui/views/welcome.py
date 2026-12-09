@@ -1029,8 +1029,12 @@ class WelcomeView(VerticalScroll):
 
     def _show_candidates(self) -> None:
         holder = self.query_one("#project-candidates", Vertical)
+        # The screen's focus, not the row's ``has_focus``: that is set only once the row has
+        # handled its Focus event, and a listing that lands between the two read it False. Its
+        # row then went with the old ones and Textual handed the keyboard to the sidebar.
+        focused = self.screen.focused
         keyed = next(
-            (b.name for b in holder.query(".use-candidate").results(Button) if b.has_focus), None
+            (b.name for b in holder.query(".use-candidate").results(Button) if b is focused), None
         )
         holder.remove_children()
         items = self.candidates.items if self.candidates is not None else ()
@@ -1063,7 +1067,13 @@ class WelcomeView(VerticalScroll):
         rows = [b for b in self.query(".use-candidate").results(Button) if b in chain]
         target = next((b for b in rows if b.name == name), None) or self.next_button()
         if target is not None:
-            target.focus()
+            self._give_keyboard(target)
+
+    def _give_keyboard(self, target: Widget) -> None:
+        """Focus ``target`` now. ``Widget.focus`` only queues the focus on the app, and step 1's
+        listing can land before it is applied: the rows are replaced, and the queued focus then
+        lands on a row that is gone, where no key reaches anything."""
+        self.screen.set_focus(target)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "welcome-path":
@@ -1506,7 +1516,7 @@ class WelcomeView(VerticalScroll):
             self._hand_to_next = False
             target = self.next_button()
             if target is not None:
-                target.focus()
+                self._give_keyboard(target)
                 self._keyboard = True
         elif self._keyboard:
             self._hand_on()
@@ -1523,7 +1533,7 @@ class WelcomeView(VerticalScroll):
             return
         target = self.next_button()
         if target is not None:
-            target.focus()
+            self._give_keyboard(target)
 
     def next_button(self) -> Widget | None:
         """The first widget Tab reaches on this page: the next thing to do.
