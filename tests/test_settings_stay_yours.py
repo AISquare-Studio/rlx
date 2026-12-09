@@ -10,6 +10,7 @@ change, Reset all). Untouched defaults are still never written.
 
 from __future__ import annotations
 
+import copy
 import json
 import tomllib
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import tomli_w
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
@@ -212,6 +214,21 @@ def test_config_unset_of_either_half_of_stop_s_choice_takes_both_out(
     assert "ui" not in _file()
 
 
+def test_config_unset_of_confirm_stop_keeps_the_other_kinds_the_person_chose(
+    runner: CliRunner,
+) -> None:
+    """``confirm_stop`` is Stop's box alone: its unset takes ``stop`` out of ``dont_ask`` and
+    keeps another action's "don't ask", which had gone with it (tester of CF1)."""
+    settings_service.set_value("ui.dont_ask", "stop,remove")
+    assert _file()["ui"] == {"confirm_stop": False, "dont_ask": ["stop", "remove"]}
+    result = runner.invoke(app, ["config", "unset", "ui.confirm_stop"])
+    assert result.exit_code == 0, result.output
+    assert "follows it" in result.output
+    assert _file()["ui"] == {"dont_ask": ["remove"]}
+    ui = load_config().ui
+    assert (ui.confirm_stop, ui.dont_ask) == (True, ["remove"])
+
+
 def test_config_unset_says_the_key_follows_the_default_only_when_it_reads_so(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,6 +321,58 @@ def test_a_self_hosted_home_holding_a_v1_default_is_not_read_as_written_whole(
     assert _file()["accounts"] == mine
     assert load_config().accounts == AccountsSettings(**mine)
     assert (load_config().profile, load_config().default_pool) == ("work", "user")
+
+
+def _a_release_s_defaults(release: str) -> dict[str, Any]:
+    """Version 1's settings at its defaults, as far as ``release`` had them: neither 0.5.0 nor
+    0.6.0 had ``[accounts]``, ``[snapshot]`` or ``[experiment]``, and 0.5.0 had no
+    ``[fleet]`` (read off each tag's models)."""
+    had = copy.deepcopy(config_mod._V1_DEFAULTS)
+    for section in ("accounts", "snapshot", "experiment"):
+        del had[section]
+    if release == "0.5.0":
+        del had["fleet"]
+    return had
+
+
+def _saved_whole_over(defaults: dict[str, Any], file: dict[str, Any]) -> dict[str, Any]:
+    """``file`` as a release that writes every setting it has saves it: its own defaults for
+    what the file does not set, and every key it does not know kept (``config_version``)."""
+    whole = copy.deepcopy(defaults)
+    for key, value in file.items():
+        if isinstance(value, dict) and isinstance(whole.get(key), dict):
+            whole[key] = _saved_whole_over(whole[key], value)
+        else:
+            whole[key] = copy.deepcopy(value)
+    return whole
+
+
+@pytest.mark.parametrize("release", ["0.5.0", "0.6.0"])
+def test_a_whole_save_by_a_release_that_kept_the_version_still_reads_as_whole(
+    release: str,
+) -> None:
+    """0.5.0 and 0.6.0 keep a key they do not know, ``config_version = 3`` too, through a save
+    of every setting they had: 14 and 20 of version 1's 29. Read as this build's own file,
+    each of their defaults was the person's from then on, and the next save wrote them all
+    in (tester of CF1; rc read it as whole)."""
+    settings_service.set_value("ui.icons", "bar")
+    settings_service.set_value("explainability.roles", "coder,tester")
+    whole = _saved_whole_over(_a_release_s_defaults(release), _file())
+    assert whole["config_version"] == CONFIG_VERSION, "the premise: the version kept"
+    assert set(config_mod._WRITTEN_BY_EVERY_WHOLE_SAVE) <= set(config_mod._flat(whole))
+    config_path().write_text(tomli_w.dumps(whole), encoding="utf-8")
+
+    loaded = load_config()
+    assert loaded.fleet.max_agents_per_project == AppConfig().fleet.max_agents_per_project
+    assert settings_service.overrides() == {
+        "ui": {"icons": "bar"},
+        "explainability": {"roles": ["coder", "tester"]},
+    }
+    save_config(loaded)  # the next save writes only what is the person's
+    again = _file()
+    assert not {"profile", "api_url", "default_pool", "capture", "redaction", "team"} & set(again)
+    assert again["explainability"] == {"roles": ["coder", "tester"]}
+    assert again["ui"] == {"icons": "bar"}
 
 
 def test_a_save_that_sets_nothing_still_holds_no_setting() -> None:

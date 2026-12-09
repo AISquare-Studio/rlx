@@ -232,9 +232,12 @@ def unset_value(key: str) -> str:
     from now on, a later release's new one included; returns the value it now reads. A key
     the file does not hold is left as it is.
 
-    Stop's choice is two keys that say one thing (``ui.confirm_stop`` and ``ui.dont_ask``'s
-    ``stop``, :func:`_stop_set_in_step`): either one unset takes both out, or the one left
-    would say Stop's choice again and the value read back would not be the default.
+    Stop's choice is said in two keys (``ui.confirm_stop`` and ``ui.dont_ask``'s ``stop``,
+    :func:`_stop_set_in_step`), and the one left would say it again, so the unset key would
+    not read back as the default. ``ui.dont_ask`` unset takes both out. ``ui.confirm_stop``
+    unset takes ``stop`` out of ``dont_ask`` and keeps the other kinds there, each another
+    action's "don't ask" the person chose; ``dont_ask`` goes too when nothing else is left
+    in it (tester of CF1).
 
     ``KeyError`` for a key that is not a setting with a system default (a role binding's
     field has ``team bind --unset`` and ``--clear``). ``ValueError`` for a key of a role's
@@ -250,7 +253,14 @@ def unset_value(key: str) -> str:
         )
     data = load_config().model_dump(mode="json")
     _navigate(data, key)
-    keys = _STOP_PAIR if key in _STOP_PAIR else (key,)
+    keys: tuple[str, ...] = (key,)
+    if key == "ui.dont_ask":
+        keys = _STOP_PAIR
+    elif key == "ui.confirm_stop":
+        others = [kind for kind in data["ui"]["dont_ask"] if kind != DONT_ASK_STOP]
+        data["ui"]["dont_ask"] = others
+        if others == defaults["ui"]["dont_ask"]:
+            keys = _STOP_PAIR
     for each in keys:
         *parents, last = each.split(".")
         node, default = data, defaults

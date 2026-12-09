@@ -720,24 +720,28 @@ def _written_whole(data: dict[str, Any]) -> bool:
     — an older install sharing ``~/.rlx``, or a move back and forth — says 2 while
     holding every value that release's defaults gave it. A version cannot record that, nor
     can a marker this build writes: those releases keep a key they do not know. The
-    file's keys can. Those releases wrote every setting version 1 had, whatever its value
-    (``model_dump(exclude_none=True)``: :data:`_V1_DEFAULTS`, a key for each), and this
-    build writes a key only where the person set it (CF1) or in the role tables it writes
-    whole (:func:`_with_whole_role_tables`).
+    file's keys can. Each of those releases (0.5.0 to 0.8.0: the first to keep a key it does
+    not know, and so a version, through its save) wrote every setting it had, whatever its
+    value (``model_dump(exclude_none=True)``), and this build writes a key only where the
+    person set it (CF1) or in the role tables it writes whole
+    (:func:`_with_whole_role_tables`).
 
-    Both, then: every setting of version 1 outside the role tables, and a value at a default
-    version 1 had and this build keeps. ``profile``, ``api_url`` and ``default_pool``, the
-    three keys a whole file always held, were the first test, and not enough. A user who
-    set all three away from their defaults had every save of theirs read as whole, and an
-    ``accounts.pick = "default"`` or ``on_limit = "wait"`` they chose dropped on every load
-    (review of #259, round 13). With CF1 a save keeps a key the person set at its default,
-    so the three plus one such key (``accounts.switch_at = 85``) misread the same way
-    (review of CF1). A sparse file holding every one of version 1's settings is a person
-    who set each of them. Compared with version 1's defaults as well as this build's, a
-    later build that moves a default does not read this build's choice of the new one as a
-    sign of a whole file.
+    Both, then: every setting all of those releases wrote (:data:`_WRITTEN_BY_EVERY_WHOLE_SAVE`),
+    and a value at a default version 1 had and this build keeps. ``profile``, ``api_url``
+    and ``default_pool``, the first test, were not enough. A user who set all three away
+    from their defaults had every save of theirs read as whole, and an ``accounts.pick =
+    "default"`` or ``on_limit = "wait"`` they chose dropped on every load (review of #259,
+    round 13). With CF1 a save keeps a key the person set at its default, so the three plus
+    one such key (``accounts.switch_at = 85``) misread the same way (review of CF1). Every
+    setting version 1 had was too many: 0.5.0 and 0.6.0 wrote 14 and 20 of its 29 (no
+    ``[accounts]``, ``[snapshot]`` or ``[experiment]``), and their whole save of a version-3
+    file read as this build's own, each of its values the person's from then on (tester of
+    CF1). No setup flow writes all of those 14: ``explainability``'s ``agent_name_template``,
+    ``roles`` and ``proxy_url`` are set by hand, a target's own going in its table. Compared
+    with version 1's defaults as well as this build's, a later build that moves a default
+    does not read this build's choice of the new one as a sign of a whole file.
     """
-    if not all(_holds_path(data, key) for key in _settings_v1_wrote_outside_role_tables()):
+    if not all(_holds_path(data, key) for key in _WRITTEN_BY_EVERY_WHOLE_SAVE):
         return False
     then, today = _flat(_V1_DEFAULTS), _flat(system_defaults())
     return any(
@@ -747,11 +751,26 @@ def _written_whole(data: dict[str, Any]) -> bool:
     )
 
 
-def _settings_v1_wrote_outside_role_tables() -> list[str]:
-    """Every dotted setting of :data:`_V1_DEFAULTS` but the role tables' (a mapping, whose
-    entries a whole file holds as the person had them): an empty table and a list count as
-    one setting each, as ``[team.profiles]`` and ``snapshot.ignore`` were written."""
-    return [key for key in _flat(_V1_DEFAULTS) if not key.startswith("fleet.roles.")]
+#: The settings every release that saved a file whole and kept its ``config_version`` wrote:
+#: 0.5.0's, each in 0.6.0's 20 and in 0.7.0's and 0.8.0's 29 (:data:`_V1_DEFAULTS` outside
+#: the role tables), read off each tag's models. Frozen, as :data:`_V1_DEFAULTS` is. An
+#: empty table counts as one setting, as ``[team.profiles]`` was written.
+_WRITTEN_BY_EVERY_WHOLE_SAVE = (
+    "profile",
+    "api_url",
+    "default_pool",
+    "capture.enabled",
+    "redaction.level",
+    "explainability.enabled",
+    "explainability.proxy_url",
+    "explainability.agent_name_template",
+    "explainability.target",
+    "explainability.roles",
+    "explainability.targets",
+    "explainability.ship",
+    "explainability.gateway_url",
+    "team.profiles",
+)
 
 
 def _holds_path(data: dict[str, Any], dotted: str) -> bool:
