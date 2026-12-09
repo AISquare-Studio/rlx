@@ -28,7 +28,6 @@ from aisquare.cli.ui.sidebar import (
     GroupHeader,
     ProjectCard,
     ProjectTitle,
-    SectionLabel,
     has_live_agent,
 )
 from aisquare.core.store import store_session
@@ -85,8 +84,6 @@ def visible(app: FleetApp) -> list[str]:
             out.append(child.project.id)
         elif isinstance(child, GroupHeader):
             out.append(f"group:{child.group.name}")
-        elif isinstance(child, SectionLabel):
-            out.append("pinned")
         elif isinstance(child, Static) and child.id == "projects-empty":
             out.append(shown(child))
     return out
@@ -356,10 +353,10 @@ def test_a_group_header_and_the_pinned_label_hide_with_their_members(
         return frames
 
     every, idle, grouped, pinned, off = drive(go)
-    assert every == ["pinned", "prj_d", "group:tools", "prj_b", "prj_c", "prj_a"]
+    assert every == ["prj_d", "group:tools", "prj_b", "prj_c", "prj_a"]
     assert idle == ["prj_a"], "no member passes: no header, no Pinned label"
     assert grouped == ["group:tools", "prj_c", "prj_a"], "the header comes back with prj_c"
-    assert pinned == ["pinned", "prj_d", "group:tools", "prj_c", "prj_a"]
+    assert pinned == ["prj_d", "group:tools", "prj_c", "prj_a"]
     assert off == every
 
 

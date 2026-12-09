@@ -47,10 +47,10 @@ from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
     Script,
     card_for,
-    composited,
     composited_text,
     drive,
     fleet_app,
+    on_screen,
     refreshed,
     row_for,
     seed,
@@ -346,7 +346,7 @@ def test_a_hand_over_whose_replacement_did_not_start_takes_one_lane_row_and_ring
         _abandoned(ended)
         await _again(pilot, panel)
         seen["abandoned"] = (_lane(panel), _chips(pilot), list(bells))
-        seen["row"] = composited(row_for(app, CODER))
+        seen["row"] = on_screen(row_for(app, CODER))  # its padding is the row's own (SB1)
         await _again(pilot, panel)
         await _again(pilot, panel)
         seen["later"] = (_lane(panel), _chips(pilot), list(bells))

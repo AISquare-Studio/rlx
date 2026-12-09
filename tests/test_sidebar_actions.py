@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from rich.cells import cell_len
+from textual.geometry import Region
 from textual.pilot import Pilot
 from textual.widgets import Select, Static
 
@@ -38,7 +39,6 @@ from tests.test_captain_view import _captain
 from tests.test_ui_shell import (
     Script,
     card_for,
-    composited,
     drive,
     fleet_app,
     refreshed,
@@ -78,10 +78,16 @@ def top(app: FleetApp) -> list[str]:
 
 
 def actions_lines(app: FleetApp) -> list[str]:
-    """What the eye gets of the actions block, one string per row, at the sidebar's width."""
+    """What the eye gets of the actions block, one string per row, at the sidebar's width: each
+    row from its first cell of content, its padding its own (SB1: a highlighted row's band is
+    its ground, edge to edge)."""
     block = app.query_one(ActionsSection)
     rows = [row for row in block.query("Activatable, #captain-notice") if row.display]
-    return [composited(row).rstrip() for row in rows]  # type: ignore[arg-type]
+    lines = []
+    for row in rows:
+        (strip,) = row.render_lines(Region(0, 0, row.outer_size.width, 1))
+        lines.append(strip.text[row.gutter.left :].rstrip())
+    return lines
 
 
 # --- no spawn row under any project ---------------------------------------------------------

@@ -109,6 +109,7 @@ from aisquare.cli.ui.sidebar import (
     ALIVE_STATES,
     CAPTAIN_READING,
     HEADROOM_DOT,
+    KEYBOARD_STYLED,
     RED,
     SETTINGS_KEY,
     SILENCE_CRITICAL_SAID,
@@ -1420,7 +1421,8 @@ class Panes(Horizontal):
         page's count too: it may be shown on the faded side. A side holds a handful
         of them, not the sidebar's hundreds of rows.
 
-        And the side's highlighted row (``Activatable.selected``, one at most), when the
+        And the side's highlighted row and its line (``sidebar.KEYBOARD_STYLED``: one row at
+        most, and a card's header or the Settings bar it is drawn across, SB1), when the
         keyboard comes or goes: it is a coloured bar while its side holds the keyboard
         (R16, #149), and the restyle of ``side`` alone never reached it either.
         """
@@ -1434,7 +1436,7 @@ class Panes(Horizontal):
         if fades:
             nodes += [b for b in side.query(Button) if b.variant in FADE_RELABELLED]
         if moves:
-            nodes += list(side.query("Activatable.selected"))
+            nodes += list(side.query(KEYBOARD_STYLED))
         self.app.stylesheet.update_nodes(nodes)
         if fades:
             for widget in side.walk_children(Widget):

@@ -67,9 +67,20 @@ RLX_GROUND = "#08090B"
 
 HIGHLIGHT_VARIABLE = "rlx-highlight"
 """The sidebar's highlighted row while the sidebar holds the keyboard (R16, #149): a coloured
-bar, the theme's ``primary`` (:func:`highlight_colours`), where the row is the neutral
-``$primary 35%`` otherwise. The contrast between the two is the cue for which pane has the
-keyboard."""
+bar, the theme's ``primary`` (:func:`highlight_colours`), where the row is the neutral band
+(:data:`BAND_VARIABLE`) otherwise. The contrast between the two is the cue for which pane has
+the keyboard. Edge to edge, as the band is (SB1)."""
+
+BAND_VARIABLE = "rlx-band"
+"""The sidebar's highlighted row while the keyboard is elsewhere (SB1): a band across the
+sidebar's whole width, under a one-cell accent at its left edge (:data:`BAND_ACCENT_VARIABLE`),
+its text bold (:func:`band_colour`). The owner's pick: the band a group's header drew, a solid
+line across the sidebar, in the lift's colour that band took (the theme's ``boost``)."""
+
+BAND_ACCENT_VARIABLE = "rlx-band-accent"
+"""The band's accent (SB1): ``▎`` over the highlighted row's first cell, in the theme's
+``primary`` made to read on the band (:func:`band_accent_colour`), so the band reads as the
+highlight and not as one more header. The keyboard's bar draws none: the bar is the signal."""
 
 HIGHLIGHT_TEXT_VARIABLE = "rlx-highlight-text"
 """The text on :data:`HIGHLIGHT_VARIABLE`'s bar, which reads at 4.5:1 or more on it."""
@@ -265,6 +276,48 @@ def highlight_colours(theme: Theme) -> tuple[str, str]:
     return colours["primary"], text_on(primary).hex
 
 
+BAND_SHARE = 0.10
+"""How much of its lift's colour the band lays over the card stripe nearer that colour
+(:func:`band_colour`). A group header's 4% boost over one stripe lands on the other (a card's
+``panel`` is about a boost above its ``surface``): the band would read as one more stripe. At
+10% it stands clear of both stripes and the list's ground in every built-in theme, 1.13:1 or
+more from the nearer stripe (solarized); rlx's is ``#303136`` on stripes of ``#121317`` and
+``#1A1B20``."""
+
+
+def band_colour(theme: Theme) -> str:
+    """:data:`BAND_VARIABLE` under ``theme``: solid, the same on every ground its row is on (the
+    list's, a card's either stripe). Its colour is the lift a group's header drew, the theme's
+    ``boost`` (a light theme whose boost is transparent: its text colour), laid at
+    :data:`BAND_SHARE` over the stripe nearer that colour: a step past both stripes, lighter in
+    a dark theme, darker in a light one. A theme of the terminal's own ANSI colours, which has
+    no alpha, takes its ``primary``, the neutral row's colour before (``_terminal_bar`` keeps
+    its bar off it)."""
+    colours = theme.to_color_system().generate()
+    primary = Color.parse(colours["primary"])
+    if theme.ansi or primary.ansi is not None:
+        return colours["primary"]
+    boost = Color.parse(colours["boost"])
+    lift = (boost if boost.a > 0 else Color.parse(colours["foreground"])).with_alpha(1.0)
+    ground = Color.parse(colours["background"])
+    stripes = [ground + Color.parse(colours[stripe]) for stripe in ("surface", "panel")]
+    nearer = min(stripes, key=lambda stripe: abs(stripe.brightness - lift.brightness))
+    return (nearer + lift.with_alpha(BAND_SHARE)).hex
+
+
+def band_accent_colour(theme: Theme) -> str:
+    """:data:`BAND_ACCENT_VARIABLE` under ``theme``: its ``primary``, moved as little as it must
+    to read as a mark on the band (:func:`readable`, 3:1, on the faded side too): ``primary``
+    itself measured 1.69:1 on flexoki's band and 2.23:1 on textual-dark's. A theme of the
+    terminal's own ANSI colours, whose band is its ``primary``, takes its text colour."""
+    colours = theme.to_color_system().generate()
+    primary = Color.parse(colours["primary"])
+    if theme.ansi or primary.ansi is not None:
+        return colours["foreground"]
+    band = Color.parse(band_colour(theme))
+    return readable(primary, band, floor=MARK_CONTRAST, faded_floor=MARK_CONTRAST).hex
+
+
 def text_on(ground: Color) -> Color:
     """Black or white, whichever reads better on ``ground``: one of the two always reads at
     4.58:1 or more, on any colour. The text of a keyboard's bar (:func:`highlight_colours`, the
@@ -276,7 +329,7 @@ def text_on(ground: Color) -> Color:
 def _terminal_bar(colours: dict[str, str]) -> tuple[str, str]:
     """An ANSI theme's bar: reverse video of the terminal's own text, its ``ansi-foreground``
     as the bar and its ``ansi-background`` as the text, the pair the terminal draws its text
-    in. The neutral row is the theme's ``primary`` (``$primary 35%``: ANSI has no alpha), and
+    in. The neutral row is the theme's ``primary`` (:func:`band_colour`: ANSI has no alpha), and
     ansi-light's focused cursor is that same blue, so its pair left the two rows one colour,
     only the text changing (#518's tester, seq 12727). ansi-dark's cursor pair IS that reverse
     video, unchanged. A theme without the two takes its cursor's pair, reversed should its
@@ -513,23 +566,21 @@ def action_colour(theme: Theme) -> str:
 
 
 SELECTED_TEXT_VARIABLE = "rlx-selected-text"
-"""The text on the sidebar's neutral highlight (``$primary 35%``), the bar its highlighted row
-takes while the keyboard is elsewhere: the theme's text colour, made :func:`readable` there and
+"""The text on the sidebar's neutral highlight (the band, :data:`BAND_VARIABLE`), the row's
+while the keyboard is elsewhere: the theme's text colour, made :func:`readable` there and
 faded (the selected row read 2.48:1 on solarized-dark's faded bar). Its marks take it too
 (``sidebar.agent_row_text``)."""
 
-NEUTRAL_BAR = 0.35
-"""How much of the theme's ``primary`` the neutral bar lays over the row's ground."""
-
 
 def selected_text_colour(theme: Theme) -> str:
-    """:data:`SELECTED_TEXT_VARIABLE` under ``theme``."""
+    """:data:`SELECTED_TEXT_VARIABLE` under ``theme``: readable on the band, one solid colour on
+    every ground a row is drawn on (:func:`band_colour`)."""
     colours = theme.to_color_system().generate()
     primary = Color.parse(colours["primary"])
     if theme.ansi or primary.ansi is not None:
         return colours["foreground"]
-    bars = [Color.parse(colours[ground]).blend(primary, NEUTRAL_BAR) for ground in GROUNDS]
-    return readable(Color.parse(colours["foreground"]), *bars).hex
+    band = Color.parse(band_colour(theme))
+    return readable(Color.parse(colours["foreground"]), band).hex
 
 
 # --- each role's ink: the Board's team block and its Stream, one colour (BF13) ------------------
@@ -858,6 +909,8 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
+    the band it is while the keyboard is elsewhere and its accent (:data:`BAND_VARIABLE`,
+    :data:`BAND_ACCENT_VARIABLE`),
     each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
     ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`), the needs-you
     mark's ink (:data:`NEEDS_YOU_VARIABLE`) and the sidebar groups' guide line
@@ -879,6 +932,8 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         ACTION_VARIABLE: action_colour(theme),
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
+        BAND_VARIABLE: band_colour(theme),
+        BAND_ACCENT_VARIABLE: band_accent_colour(theme),
         **{f"{ROLE_INK_PREFIX}{role}": ink for role, ink in role_inks(theme).items()},
         **chip_colours(theme),
         NEEDS_YOU_VARIABLE: needs_you_colour(theme) or theme.to_color_system().generate()["error"],

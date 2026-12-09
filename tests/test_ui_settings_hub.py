@@ -77,7 +77,7 @@ from tests import toast_log
 from tests.fleet_fakes import list_agents_as
 from tests.test_claude_accounts import _sign_in
 from tests.test_ui_accounts import _overview, _status
-from tests.test_ui_shell import composited, to_the_sidebar
+from tests.test_ui_shell import composited, composited_text, to_the_sidebar
 from tests.ui_workers import settle_page, settle_until
 
 T = TypeVar("T")
@@ -851,7 +851,8 @@ def test_a_login_due_keeps_its_warning_in_the_cells_the_line_has() -> None:
         ):
             app.sidebar.show_headroom(headroom)
             await pilot.pause()
-            painted.append(composited(line).rstrip())
+            # From its first cell of content: its padding is its own (SB1).
+            painted.append(composited_text(app, line)[line.gutter.left :].rstrip())
         return painted
 
     # The sidebar's 28 cells: " left" gives way, the figure and the ⚠ stay (Q8's words).

@@ -67,6 +67,10 @@ class IconSet(NamedTuple):
     sound_off: str
     """The toggle while silence is on, struck through in the muted ink (``sidebar.SilenceToggle``):
     where it is :attr:`sound_on`'s glyph, the stroke says silence is on."""
+    pinned: str
+    """A pinned group's or project's mark (PN1): after its name on its sidebar row, in the muted
+    ink, and on the Pin / Unpin entries of its menu. It took the place of a "Pinned" heading
+    line, whose colour emoji no theme followed."""
 
 
 def _roles(
@@ -98,6 +102,9 @@ _GEAR = "\u2699\ufe0e"
 """⚙ in its text presentation (VS15): a monotone gear, never the coloured emoji."""
 _SOUND = {"sound_on": "♪", "sound_off": "♪"}
 """Silence's toggle in every set: one glyph, muted while silence is on."""
+_PIN = {"pinned": "\u2605"}
+"""★, the pinned mark in every set (the owner's pick, PN1): read as "kept at the top". Its
+East-Asian width is ambiguous, as the sets' ◇, □ and ♪ are."""
 
 SETS: dict[str, IconSet] = {
     "A": IconSet(
@@ -109,6 +116,7 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_PIN,
     ),
     "B": IconSet(
         name="Outline",
@@ -119,6 +127,7 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_PIN,
     ),
     "C": IconSet(
         name="Symbols",
@@ -129,6 +138,7 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_PIN,
     ),
     "D": IconSet(
         name="Bar",
@@ -139,6 +149,7 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_PIN,
     ),
 }
 """The owner's four candidate sets (IC1), as the contract gives them."""
@@ -175,6 +186,7 @@ NOT_MOVED_ICON = ACTIVE.not_moved
 SETTINGS_ICON = ACTIVE.settings
 SOUND_ON_ICON = ACTIVE.sound_on
 SOUND_OFF_ICON = ACTIVE.sound_off
+PINNED_ICON = ACTIVE.pinned
 SETTINGS_NAME = f"{SETTINGS_ICON} Settings"
 """*Settings* as the sidebar draws it, for the words that name it ("Restart all… under
 Settings"): one mark, the drawn one."""
@@ -188,7 +200,7 @@ def draw_style(style: object) -> bool:
     repaints, as for a theme change."""
     global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
     global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, SETTINGS_ICON, SOUND_ON_ICON
-    global SOUND_OFF_ICON, SETTINGS_NAME, _applied
+    global SOUND_OFF_ICON, PINNED_ICON, SETTINGS_NAME, _applied
     _applied = True
     chosen = SETS[STYLES[icon_style_of(style)]]
     if chosen is ACTIVE:
@@ -205,6 +217,7 @@ def draw_style(style: object) -> bool:
     SETTINGS_ICON = chosen.settings
     SOUND_ON_ICON = chosen.sound_on
     SOUND_OFF_ICON = chosen.sound_off
+    PINNED_ICON = chosen.pinned
     SETTINGS_NAME = f"{chosen.settings} Settings"
     return True
 
