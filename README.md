@@ -37,9 +37,12 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
 
 On macOS, Linux and WSL2, the line above installs only what your machine is
 missing: uv, a Python of its own, rlx, tmux, gh, git and Claude Code, and Node for
-browser tools if you want them. It registers the git repo you run it from, wires
-your agent's hooks so every session gets its memory, and offers to open rlx.
-Running it again is a no-op. For Codex too, end the line with `| sh -s -- --agent both` instead of
+browser tools if you want them. It registers the git repo you run it from and
+wires your agent's hooks so every session gets its memory. On a new install it
+ends in rlx, which asks for the first repo to work on. Running it again is a
+no-op when everything is current; over an older install it upgrades rlx in place
+and keeps your projects, accounts and agents as they are, with nothing to remove
+first. For Codex too, end the line with `| sh -s -- --agent both` instead of
 `| sh` (`| sh -s -- --agent codex` for Codex alone). To read it first, it is
 `install.sh` at the root of this repository.
 

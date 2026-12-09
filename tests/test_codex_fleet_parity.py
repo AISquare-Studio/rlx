@@ -4217,6 +4217,10 @@ def test_key_chords_are_sent_in_the_shown_agents_own_spelling() -> None:
     assert sent("shift+enter", codex) == Translation("key", "C-j")
     assert sent("shift+enter", claude) == Translation("key", "S-Enter")
     assert sent("shift+enter", claude, extended=False) == Translation("key", "C-j")
+    # Option+Enter (alt+enter): Claude Code's newline as it is, Codex's measured C-j.
+    assert sent("alt+enter", codex) == Translation("key", "C-j")
+    assert sent("alt+enter", claude) == Translation("key", "M-Enter")
+    assert sent("alt+enter", claude, extended=False) == Translation("key", "M-Enter")
     for adapter in (codex, claude):
         # Esc interrupts a turn, shift+tab cycles the mode, alt+p is forwarded as is.
         assert sent("escape", adapter) == Translation("key", "Escape")
@@ -4237,7 +4241,7 @@ def test_key_chords_are_sent_in_the_shown_agents_own_spelling() -> None:
         created_at=datetime.now(UTC),
     )
     status = FleetAgentStatus(agent=row)
-    assert key_spellings(status) == {"S-Enter": "C-j"}
+    assert key_spellings(status) == {"S-Enter": "C-j", "M-Enter": "C-j"}
     assert key_spellings(None) == {}
 
 

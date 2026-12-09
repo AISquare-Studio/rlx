@@ -35,7 +35,7 @@ from textual.message import Message
 from textual.notifications import SeverityLevel
 from textual.widgets._toast import ToastRack
 
-from aisquare.cli.ui import paste_guard, timers, toasts
+from aisquare.cli.ui import alt_enter, paste_guard, timers, toasts
 from aisquare.core import clipboard, program
 
 ReturnType = TypeVar("ReturnType")
@@ -138,6 +138,8 @@ class ClipboardApp(App[ReturnType]):
         timers.install()
         # Before the driver builds its parser, which binds the parse in place at that moment.
         paste_guard.install()
+        # Option+Enter's ESC CR as alt+enter, not the Enter that sends a prompt.
+        alt_enter.install()
         super().__init__(*args, **kwargs)
 
     def _on_load(self) -> None:
