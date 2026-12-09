@@ -1483,6 +1483,9 @@ class TerminalPane(Widget, can_focus=True):
         """How the shown agent's screen says it waits to be continued
         (``AgentScreen.suspended_on_screen``), read off each frame this pane already has;
         ``None`` reads none. Set by the view as :attr:`key_spellings` is (CZ1)."""
+        self._listed_agent_stopped = False
+        """Of :attr:`_listed_suspended`, the stopped process is the agent itself, the pane's
+        first process (:attr:`resumes_on_enter`)."""
         self._listed_suspended = False
         """The fleet's listing found a process of this pane's tree stopped
         (``FleetAgentStatus.suspended``), as the view last said (:meth:`show_listed_suspended`)."""
@@ -2050,16 +2053,28 @@ class TerminalPane(Widget, can_focus=True):
 
         return read
 
-    def show_listed_suspended(self, suspended: bool) -> None:
+    def show_listed_suspended(self, suspended: bool, *, agent_stopped: bool = False) -> None:
         """What the fleet's listing says of this pane's agent (``FleetAgentStatus.suspended``):
-        a process of its tree stopped. Told by the view at each status."""
+        a process of its tree stopped, and whether that is the agent itself
+        (``FleetAgentStatus.agent_stopped``). Told by the view at each status."""
         self._listed_suspended = suspended
+        self._listed_agent_stopped = suspended and agent_stopped
         self._say_suspended()
+
+    @property
+    def resumes_on_enter(self) -> bool:
+        """Enter here is the bar's Resume, and reaches no agent: the agent itself reads
+        nothing, stopped (:meth:`show_listed_suspended`'s ``agent_stopped``) or waiting to be
+        continued (:attr:`waits_to_continue`). A stopped program it runs leaves the agent
+        reading its keys, so Enter is still the agent's then, and the bar's button resumes
+        (review of #914)."""
+        return self.suspended and (self._listed_agent_stopped or self._screen_suspended)
 
     def resumed(self) -> None:
         """The view's bar continued the agent: the listing's word is stale until its next read
         (``services.suspended``), and the next frame says what the screen shows now."""
         self._listed_suspended = False
+        self._listed_agent_stopped = False
         self._screen_suspended = False
         self._say_suspended()
         if self.attached:
@@ -2969,7 +2984,7 @@ class TerminalPane(Widget, can_focus=True):
             return  # nothing to type into; the app's own bindings stay live
         event.stop()
         event.prevent_default()
-        if self.suspended and event.key == "enter":
+        if event.key == "enter" and self.resumes_on_enter:
             # The agent reads nothing until it is continued: Enter is the bar's Resume, and
             # no Enter waits in its input to send whatever was typed when it comes back.
             self.post_message(self.ResumeAsked(self))

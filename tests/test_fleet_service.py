@@ -25462,8 +25462,9 @@ def test_a_live_row_whose_panes_tree_holds_a_stopped_process_lists_suspended(
 ) -> None:
     """CZ1: the listing reads each live pane's pid off its one ``list-panes`` (``WindowInfo.pid``)
     and the process table off one ``ps``, and flags a row whose tree holds a process in state
-    ``T``: suspended, its own state kept, and out of every dump. No ``ps`` runs while no pane
-    has a pid, and the read is kept (``suspended.READ_EVERY``)."""
+    ``T``: suspended, its own state kept, and out of every dump; ``agent_stopped`` when that is
+    the pane's root, the agent itself. No ``ps`` runs while no pane has a pid, and the read is
+    kept (``suspended.READ_EVERY``)."""
     from aisquare.core import process_table
     from aisquare.services import suspended
 
@@ -25485,10 +25486,15 @@ def test_a_live_row_whose_panes_tree_holds_a_stopped_process_lists_suspended(
         windows[:] = [replace(w, pid=4242) if w.pane_id == coder.pane_id else w for w in windows]
     [held] = fleet_service.list_agents(project)
     assert held.suspended and held.state == plain.state
-    assert "suspended" not in held.model_dump()
+    assert not held.agent_stopped  # a program it runs, not the agent: Enter stays the agent's
+    assert not {"suspended", "agent_stopped"} & set(held.model_dump())
     table[0] = table[0].replace("00:30 T", "00:30 S")  # 4300 is no process of its tree
     [kept] = fleet_service.list_agents(project)
     assert kept.suspended and len(reads) == 1  # the kept read
     suspended.forget()
     [resumed] = fleet_service.list_agents(project)
     assert not resumed.suspended and len(reads) == 2
+    table[0] = table[0].replace("01:00 Ss+", "01:00 T")  # the agent itself, the pane's root
+    suspended.forget()
+    [stopped] = fleet_service.list_agents(project)
+    assert stopped.suspended and stopped.agent_stopped

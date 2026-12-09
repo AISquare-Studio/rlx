@@ -72,6 +72,34 @@ RESUMED_SCREEN = [
     "─" * 60,
     "  ⏵⏵ auto mode on (shift+tab to cycle)",
 ]
+#: The line merely QUOTED (review of #914): a search's hits, as Claude Code shows a tool's
+#: result in its transcript, indented under it; the agent is not suspended.
+QUOTED = [
+    '● Search(pattern: "is suspended", path: "tests")',
+    "  ⎿  tests/test_ctrl_z_and_suspended.py:64:",
+    "     Claude Code is suspended. Run `fg` to bring it back · ctrl+_ to undo typing",
+    "Claude Code is suspended. Run `fg` to bring it back · ctrl+_ to undo typing",
+]
+#: A permission dialog under it, as Claude Code draws one: no input box while it is up.
+PERMISSION_DIALOG = [
+    "─" * 60,
+    " Bash command",
+    "",
+    "   grep -rn suspended tests",
+    "   Search the tests",
+    "",
+    " Do you want to proceed?",
+    f" {PROMPT_MARK} 1. Yes",
+    "   2. No, and tell Claude what to do differently (esc)",
+]
+#: A picker the person opened under it, its footer last.
+PICKER = [
+    " Select model",
+    f" {PROMPT_MARK} 1. Default (recommended)",
+    "   2. Opus",
+    " Enter to confirm · Esc to exit",
+]
+LINE = SUSPENDED_SCREEN[0]
 
 
 def run(coro: Coroutine[Any, Any, T]) -> T:
@@ -277,11 +305,38 @@ def test_the_process_table_reads_each_processs_state_and_a_five_column_line_stil
     assert process_table.ps_argv() is None or process_table.ps_argv()[-1].endswith(",state=")  # type: ignore[index]
 
 
-def test_claude_codes_suspended_screen_is_read_until_its_box_is_back() -> None:
-    assert suspended_showing(SUSPENDED_SCREEN)
-    assert suspended_showing(["\x1b[1mClaude Code is suspended. Run `fg` to bring it back\x1b[0m"])
-    assert not suspended_showing(RESUMED_SCREEN)
-    assert not suspended_showing([f"{PROMPT_MARK} hello", "  ⏵⏵ auto mode on"])
+def _wrapped(line: str, width: int) -> list[str]:
+    """``line`` as tmux shows it soft-wrapped at ``width``, each row's trailing blanks gone."""
+    return [line[at : at + width].rstrip() for at in range(0, len(line), width)]
+
+
+@pytest.mark.parametrize(
+    ("rows", "shown"),
+    [
+        (SUSPENDED_SCREEN, True),
+        (["\x1b[1mClaude Code is suspended. Run `fg` to bring it back\x1b[0m"], True),
+        (["older rows", LINE, "", LINE, "", ""], True),  # resized while suspended: said twice
+        (_wrapped(LINE, 30), True),  # a narrow pane: wrapped, one row's wrap on a space
+        (_wrapped(LINE, 13), True),
+        (RESUMED_SCREEN, False),
+        ([f"{PROMPT_MARK} hello", "  ⏵⏵ auto mode on"], False),
+        # Quoted (review of #914): never suspended, so the dialog's Enter is the dialog's.
+        (QUOTED + PERMISSION_DIALOG, False),
+        (QUOTED + PICKER, False),
+        (QUOTED[:3], False),  # indented under a tool's result, even as the last row
+        ([LINE, *PERMISSION_DIALOG], False),  # starting its row, but not the last
+        ([LINE + "  Esc to cancel"], False),  # more on its row
+        ([f"{LINE} · Enter to confirm"], False),
+        (["note:", *_wrapped(LINE, 30)[1:]], False),  # a wrap's tail alone
+    ],
+)
+def test_claude_codes_suspended_screen_is_its_line_ending_the_screen(
+    rows: list[str], shown: bool
+) -> None:
+    assert suspended_showing(rows) is shown
+
+
+def test_claude_code_reads_its_own_screen_and_codex_none() -> None:
     screen = get_adapter("claude-code").screen
     assert screen is not None and screen.suspended_on_screen is suspended_showing
     codex = get_adapter("codex").screen
@@ -329,6 +384,24 @@ def test_resume_skips_a_process_gone_since_the_read() -> None:
     assert suspended.resume(100, reader=lambda: PS, signaller=gone) == (101,)
 
 
+@posix_only
+def test_resume_checks_each_pid_again_just_before_its_signal() -> None:
+    """Review of #914: a stopped pid that exited after the first read may name another
+    process by the signal. Each is read again: still under the pane's root by its parents,
+    and still stopped, or it is not continued."""
+    reads = [
+        PS,
+        PS.replace("  103   101", "  103     1"),  # 103: another process now, not the tree's
+        PS.replace("  101   100   0.0  2048 00:30 T", "  101   100   0.0  2048 00:30 S"),
+    ]
+    sent: list[int] = []
+    pids = suspended.resume(
+        100, reader=lambda: reads.pop(0), signaller=lambda pid, sig: sent.append(pid)
+    )
+    assert pids == () and sent == []  # 103 left the tree, 101 runs again: neither continued
+    assert reads == []  # one read for the targets, then one just before each signal
+
+
 def test_a_listing_reads_ps_once_for_every_row_and_not_at_all_with_no_pane() -> None:
     reads: list[int] = []
 
@@ -336,14 +409,17 @@ def test_a_listing_reads_ps_once_for_every_row_and_not_at_all_with_no_pane() -> 
         reads.append(1)
         return PS
 
-    assert suspended.stopped_rows({}, reader) == frozenset()
+    assert suspended.stopped_rows({}, reader) == {}
     assert reads == []
-    assert suspended.stopped_rows({"a": 100, "b": 102, "c": 300}, reader) == {"a"}
-    assert suspended.stopped_rows({"b": 101}, reader) == {"b"}  # the kept read
+    # Each row with its tree stopped, and whether the stopped one is its root, the agent.
+    assert suspended.stopped_rows({"a": 100, "b": 102, "c": 300}, reader) == {"a": False}
+    assert suspended.stopped_rows({"b": 101}, reader) == {"b": True}  # the kept read
     assert reads == [1]
 
 
-def _status(*, agent: str = "claude-code", stopped: bool = False) -> FleetAgentStatus:
+def _status(
+    *, agent: str = "claude-code", stopped: bool = False, agent_stopped: bool = False
+) -> FleetAgentStatus:
     row = FleetAgent(
         id="fa_1",
         project_id="prj_1",
@@ -354,7 +430,9 @@ def _status(*, agent: str = "claude-code", stopped: bool = False) -> FleetAgentS
         cwd=Path.cwd(),
         created_at=datetime.now(UTC),
     )
-    return FleetAgentStatus(agent=row, state="waiting", suspended=stopped)
+    return FleetAgentStatus(
+        agent=row, state="waiting", suspended=stopped, agent_stopped=agent_stopped
+    )
 
 
 def test_the_sidebar_row_and_the_agents_header_both_say_suspended() -> None:
@@ -431,12 +509,27 @@ def test_a_listed_suspended_agent_gets_the_bar_and_resume_continues_its_tree(
     assert (still, shown) == (False, False)
 
 
+#: The agent itself (the pane's root, 100) stopped, nothing under it.
+PS_AGENT_STOPPED = (
+    "  100     1   0.0  1024 01:00 T\n"
+    "  101   100   0.0  2048 00:30 S\n"
+    "  102   100   0.0  2048 00:30 S\n"
+    "  103   101   0.0   512 00:10 S\n"
+    "  200     1   0.0   512 00:10 T\n"
+)
+
+
 @posix_only
-def test_enter_in_a_suspended_pane_resumes_it_and_types_nothing(
-    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+def test_enter_in_a_pane_whose_agent_is_stopped_resumes_it_and_types_nothing(
+    fake: FakeTmux,
+    tmp_path: Path,
+    signals: list[tuple[int, int]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(SuspendedBar, "reader", staticmethod(lambda: PS_AGENT_STOPPED))
+
     async def drive() -> None:
-        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
+        app = ViewHost(fake.server(tmp_path), _status(stopped=True, agent_stopped=True))
         async with app.run_test(size=(80, 10)) as pilot:
             view = app.query_one("#view", AgentView)
             bar = app.query_one("#agent-suspended", SuspendedBar)
@@ -447,8 +540,58 @@ def test_enter_in_a_suspended_pane_resumes_it_and_types_nothing(
             await wait_until(pilot, lambda: bar.resumed is not None)
 
     run(drive())
-    assert signals == [(103, SIGCONT), (101, SIGCONT)]
+    assert signals == [(100, SIGCONT)]
     assert not any("Enter" in call for call in fake.sent()), fake.sent()
+
+
+@posix_only
+def test_a_stopped_program_of_a_working_agent_shows_the_bar_but_enter_reaches_the_agent(
+    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+) -> None:
+    """Review of #914: the agent still reads its keys while a program it runs is stopped, so
+    Enter is the agent's; the bar's button continues the program."""
+
+    async def drive() -> list[tuple[str, ...]]:
+        app = ViewHost(fake.server(tmp_path), _status(stopped=True))
+        async with app.run_test(size=(80, 10)) as pilot:
+            view = app.query_one("#view", AgentView)
+            bar = app.query_one("#agent-suspended", SuspendedBar)
+            await wait_until(pilot, lambda: _resumable(bar) and view.pane.frames >= 1)
+            view.pane.focus()
+            await pilot.pause()
+            post_terminal_input(app, "\r")
+            await wait_until(pilot, lambda: ("Enter",) in fake.sent())
+            typed = fake.sent()
+            assert signals == [] and bar.resumed is None
+            bar.query_one("#suspended-resume", Button).press()
+            await wait_until(pilot, lambda: bar.resumed is not None)
+            return typed
+
+    assert ("Enter",) in run(drive())
+    assert signals == [(103, SIGCONT), (101, SIGCONT)]
+
+
+def test_the_line_quoted_above_a_permission_dialog_leaves_enter_to_the_dialog(
+    fake: FakeTmux, tmp_path: Path, signals: list[tuple[int, int]]
+) -> None:
+    """Review of #914's blocker: Claude Code's suspended line on screen in a search's result,
+    a permission dialog under it. No bar, and Enter answers the dialog."""
+    fake.panes["%1"] = FakePane(screen=QUOTED + PERMISSION_DIALOG)
+
+    async def drive() -> tuple[bool, bool]:
+        app = ViewHost(fake.server(tmp_path), _status())
+        async with app.run_test(size=(80, 20)) as pilot:
+            view = app.query_one("#view", AgentView)
+            bar = app.query_one("#agent-suspended", SuspendedBar)
+            await wait_until(pilot, lambda: view.pane.frames >= 1)
+            view.pane.focus()
+            await pilot.pause()
+            post_terminal_input(app, "\r")
+            await wait_until(pilot, lambda: ("Enter",) in fake.sent())
+            return bar.display, view.pane.suspended
+
+    assert run(drive()) == (False, False)
+    assert signals == []
 
 
 @posix_only

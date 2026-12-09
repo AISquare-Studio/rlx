@@ -2380,6 +2380,11 @@ class FleetAgentStatus(BaseModel):
     (``services.suspended``, CZ1). Its state stays what its board and pane say; the sidebar
     marks it suspended, asq's pane offers Resume, and the watcher says it is suspended rather
     than quiet. Never a reason to restart it. Left out of every dump, as above."""
+    agent_stopped: bool = Field(default=False, exclude=True)
+    """Of a :attr:`suspended` row, whether the stopped process is the agent itself, its pane's
+    first process, and not only a program it runs: then it reads no key, and Enter in asq's
+    pane is the Resume; with a child stopped the agent still reads Enter (review of #914).
+    Left out of every dump, as above."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------

@@ -729,7 +729,10 @@ def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
     pane.key_spellings = key_spellings(status)
     pane.undo_key = undo_key(status)
     pane.suspended_screen = suspended_screen(status)
-    pane.show_listed_suspended(status is not None and status.suspended)
+    pane.show_listed_suspended(
+        status is not None and status.suspended,
+        agent_stopped=status is not None and status.agent_stopped,
+    )
 
 
 def shown_pane(status: FleetAgentStatus) -> str | None:

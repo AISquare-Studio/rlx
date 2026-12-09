@@ -12,7 +12,10 @@ Two shapes, each measured in a scratch tmux:
 - **Stopped**: a process of the pane's tree in ``ps``'s state ``T``. Told from the one ``ps``
   read ``core.process_table`` does (its ``state`` column), never a second reader:
   :func:`stopped_rows` for a listing, kept for :data:`READ_EVERY` seconds, so the listing of
-  every agent costs one ``ps`` at most that often, and none with no pane to ask about.
+  every agent costs one ``ps`` at most that often, and none with no pane to ask about. The
+  listing tells the agent itself stopped (the tree's root) from a program it runs: only for
+  the agent is the pane's Enter a Resume, since a working agent whose child stopped still
+  reads its keys (review of #914).
 - **Waiting to be continued**: Claude Code given ctrl+z (2.1.340) leaves raw mode, prints
   that it is suspended, and signals itself ``SIGTSTP``. As the pane's first process its group
   has no parent in its session, so the kernel discards that signal: ``ps`` shows it sleeping
@@ -22,8 +25,10 @@ Two shapes, each measured in a scratch tmux:
 **Resume** (:func:`resume`) sends ``SIGCONT`` to the stopped processes of ONE pane's tree, read
 afresh at the press, and, where its screen says the agent waits and none of them is stopped,
 to the agent itself, the tree's root. Never to any other process: the tree is the pane's pid
-and what runs below it in the same read. Claude Code 2.1.340 continued so takes its terminal
-back and redraws its prompt, which then takes typing again, as after ``fg``: no resize nudge.
+and what runs below it in the same read, and each pid is checked to be still under it, and
+still stopped, on a read of its own just before its signal. Claude Code 2.1.340 continued so
+takes its terminal back and redraws its prompt, which then takes typing again, as after
+``fg``: no resize nudge.
 """
 
 from __future__ import annotations
@@ -91,16 +96,23 @@ def forget() -> None:
 
 def stopped_rows(
     roots: Mapping[str, int], reader: process_table.Reader | None = None
-) -> frozenset[str]:
+) -> dict[str, bool]:
     """The keys of ``roots`` (a row id → its pane's pid) whose pane's tree holds a stopped
-    process, from one kept ``ps`` read; none, and no ``ps`` run at all, when ``roots`` is
-    empty or there is no ``ps`` (Windows has no fleet)."""
+    process, each with whether the stopped one is the agent itself, the tree's root (the
+    pane's first process: ``aisquare launch`` execs it), and not only a program it runs. From
+    one kept ``ps`` read; none, and no ``ps`` run at all, when ``roots`` is empty or there is
+    no ``ps`` (Windows has no fleet)."""
     if not roots:
-        return frozenset()
+        return {}
     table = _kept_table(reader)
     if table is None:
-        return frozenset()
-    return frozenset(key for key, root in roots.items() if stopped_in(table, root))
+        return {}
+    rows: dict[str, bool] = {}
+    for key, root in roots.items():
+        stopped = stopped_in(table, root)
+        if stopped:
+            rows[key] = root in stopped
+    return rows
 
 
 def resume(
@@ -116,6 +128,11 @@ def resume(
     it was sent to, deepest first; ``()`` when ``root`` is not running or there is no ``ps``.
 
     A process that exited, or is not this user's, between the read and the signal is skipped.
+
+    Each pid is checked again just before its signal, on a read of its own: still under
+    ``root`` by its parents (:func:`_under`), and a stopped one still stopped. A pid that
+    exited after the first read may already name another process, which is not continued.
+    What is left is the moment between that read and the signal, as with any ``kill`` by pid.
     """
     if sys.platform == "win32":
         return ()
@@ -127,6 +144,12 @@ def resume(
     send = signaller if signaller is not None else os.kill
     sent: list[int] = []
     for pid in targets:
+        now = process_table.read(reader)
+        proc = now.procs.get(pid) if now is not None else None
+        if now is None or proc is None or not _under(now, pid, root):
+            continue
+        if stopped and not proc.stopped:
+            continue  # continued from elsewhere since, or another process by now
         try:
             send(pid, signal.SIGCONT)
         except (ProcessLookupError, PermissionError):
@@ -134,6 +157,21 @@ def resume(
         sent.append(pid)
     forget()
     return tuple(sent)
+
+
+def _under(table: Table, pid: int, root: int) -> bool:
+    """Whether ``pid`` is ``root`` or below it in ``table``, by its parents: a walk up with a
+    seen set, so a pid recycled between two lines of one read cannot loop it."""
+    seen: set[int] = set()
+    while pid not in seen:
+        if pid == root:
+            return True
+        seen.add(pid)
+        proc = table.procs.get(pid)
+        if proc is None:
+            return False
+        pid = proc.ppid
+    return False
 
 
 def _deepest_first(table: Table, root: int, wanted: frozenset[int]) -> list[int]:
