@@ -121,6 +121,7 @@ from textual.widgets import (
     Switch,
     TabbedContent,
     TabPane,
+    Tabs,
 )
 from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
@@ -1146,6 +1147,13 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             return self.query_one(f"#{role_widget_id(kind, role)}", Select)
         except NoMatches:
             return None
+
+    @property
+    def first_stop(self) -> Widget:
+        """Where the keyboard lands as the page opens on its own (one side at a time,
+        ``Panes._focus_content``): the tab strip, not *Search settings* above it, which would
+        take the footer's one-key shortcuts as typing."""
+        return self.query_one("#app-settings-tabs", TabbedContent).query_one(Tabs)
 
     # --- layout ----------------------------------------------------------------------
 

@@ -134,7 +134,7 @@ class SettingRow(Vertical):
         text-wrap: nowrap; text-overflow: ellipsis;
     }
     SettingRow.-wide > .setting-line > Select, SettingRow.-wide > .setting-line > Input {
-        width: 1fr; max-width: 60;
+        width: 1fr; max-width: 60; margin-right: 1;
     }
     SettingRow > .setting-line > Select.-textual-compact:focus > SelectCurrent,
     SettingRow > .setting-line > Input.-textual-compact:focus { background-tint: $foreground 15%; }
@@ -426,8 +426,9 @@ class SettingsSearch(Vertical):
         self._show("")
 
     def action_step(self, delta: int) -> None:
+        """↑/↓ move the highlight; with no list showing they are the page's."""
         listed = self.query_one(f"#{SEARCH_RESULTS_ID}", OptionList)
         if not listed.display or not self._results:
-            return
+            raise SkipAction()
         at = listed.highlighted if listed.highlighted is not None else -1
         listed.highlighted = max(0, min(len(self._results) - 1, at + delta))

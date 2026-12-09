@@ -1,9 +1,8 @@
-"""Settings line up, and a setting can be searched for (SU1, the owner's ask).
+"""Settings line up, and a setting can be searched for (SU1).
 
-The owner: some buttons and dropdowns did not line up with their labels, some were too wide and
-some too small, and nothing sat on a common grid. Every settings row is a
-``settings_kit.SettingRow`` now: one label column for the page, every control starting at one
-x, every Select and Input one width but a ``wide`` row's.
+Every settings row is a ``settings_kit.SettingRow``: one label column for the page, every
+control starting at one x and one line tall, every Select and Input one width but a ``wide``
+row's, one blank line after each row and its help under it, the row's width.
 
 And *Search settings*, on App settings' title line: a setting is found by its label or a word of
 its help, any case, listed as ``Tab / Section / Setting`` (a single right-pointing angle
@@ -124,9 +123,8 @@ def test_the_project_settings_tab_puts_each_action_s_words_under_its_buttons(
     size: tuple[int, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The project's Settings tab: its nickname field in the control column, and each action as
-    the Settings hub's links are (the manager's pick on #911): its buttons where labels start,
-    and what they do under them, the page's width. In the label column, Pause's words were nine
-    lines at 80x24."""
+    the Settings hub's links are: its buttons where labels start, and what they do under them,
+    the page's width (in the label column, Pause's words would take nine lines at 80x24)."""
     from aisquare.cli.ui.settings_kit import SettingRow
 
     tmux_sessions_as(monkeypatch)
@@ -171,7 +169,9 @@ def test_select_and_input_share_one_width_unless_their_row_is_wide(
     size: tuple[int, int],
 ) -> None:
     """One size each: every Select and Input of a row is the kit's width, but a ``wide`` row's,
-    which is at least that; every control is one line tall."""
+    which is at least that; every control is one line tall, and leaves a cell clear of its row's
+    right edge, so at 80x24, where a wide row has no more room than the kit's width, every
+    select's arrow is in one column."""
     from aisquare.cli.ui.settings_kit import CONTROL_WIDTH, SettingRow
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
@@ -182,6 +182,8 @@ def test_select_and_input_share_one_width_unless_their_row_is_wide(
         widths: dict[str, int] = {}
         wide: dict[str, int] = {}
         heights: set[int] = set()
+        clear: set[int] = set()
+        ends: set[int] = set()
         for tab, body_id in TABS.items():
             tabs.active = tab
             await settle_app(app)
@@ -197,7 +199,11 @@ def test_select_and_input_share_one_width_unless_their_row_is_wide(
                 if isinstance(control, (Select, Input)):
                     shelf = wide if row.has_class("-wide") else widths
                     shelf[control.id or ""] = control.region.width
-        return {"widths": widths, "wide": wide, "heights": heights}
+                    line = control.parent
+                    assert isinstance(line, Widget)
+                    clear.add(line.region.right - control.region.right)
+                    ends.add(control.region.right)
+        return {"widths": widths, "wide": wide, "heights": heights, "clear": clear, "ends": ends}
 
     seen = drive_app(go, size=size)
     widths, wide = seen["widths"], seen["wide"]
@@ -206,6 +212,11 @@ def test_select_and_input_share_one_width_unless_their_row_is_wide(
     assert set(widths.values()) == {CONTROL_WIDTH}, widths
     assert min(wide.values()) >= CONTROL_WIDTH, wide
     assert seen["heights"] == {1}, "every control one line tall"
+    clear, ends = seen["clear"], seen["ends"]
+    assert isinstance(clear, set) and isinstance(ends, set)
+    assert min(clear) >= 1, seen
+    if size == (80, 24):
+        assert len(ends) == 1, seen
 
 
 # --- Search settings ------------------------------------------------------------------------
@@ -359,9 +370,9 @@ def test_an_action_s_row_is_no_setting_to_search() -> None:
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
 def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int]) -> None:
-    """The manager's review of the first images: one blank line after each row (a group's rows,
-    one list, packed, the line after the group), and a row's help under its label and control
-    both, the row's width, not squeezed into the label column."""
+    """One blank line after each row (a group's rows, one list, packed, the line after the
+    group), and a row's help under its label and control both, the row's width, not squeezed
+    into the label column."""
     from aisquare.cli.ui.settings_kit import RowGroup, SettingRow
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
@@ -425,8 +436,8 @@ def _next_shown(widget: Widget) -> Widget | None:
 
 def test_an_on_switch_in_a_row_is_drawn_on() -> None:
     """The kit greys an off switch's knob; an on one keeps Switch's own colour (green), as a
-    switch outside a row has it. A rule of the kit's that outranked Switch's own drew every
-    knob grey, so the release check's switch, on, read as off in the review's images."""
+    switch outside a row has it: a kit rule that outranked Switch's own ``.-on`` drew every knob
+    grey, on and off alike."""
     from aisquare.cli.ui.settings_kit import SettingRow
 
     async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[object, object, object]:
@@ -445,3 +456,46 @@ def test_an_on_switch_in_a_row_is_drawn_on() -> None:
     on, off, bare = drive(scenario)
     assert on == bare, (on, bare)
     assert on != off, (on, off)
+
+
+def test_app_settings_opens_one_side_at_a_time_with_the_keyboard_on_its_tabs() -> None:
+    """Below 70 columns one side shows at a time, and the page takes the keyboard as it opens:
+    on its tab strip, as before Search settings sat above it. In the field, the footer's one-key
+    shortcuts (q, w, t, R, r) would be typed instead of done."""
+    from textual.widgets import Tabs
+
+    async def go(pilot: Pilot[None]) -> tuple[str, bool]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle_app(app)
+        focused = app.focused
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        return type(focused).__name__, isinstance(focused, Tabs) and tabs in focused.ancestors
+
+    kind, on_the_tabs = drive_app(go, size=(60, 24))
+    assert on_the_tabs, kind
+
+
+def test_arrows_in_the_search_field_are_the_page_s_while_no_list_shows() -> None:
+    """With nothing listed, up and down pass on (``SkipAction``); with a list, they move its
+    highlight."""
+    from textual.actions import SkipAction
+
+    from aisquare.cli.ui.settings_kit import SettingsSearch
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[bool, int | None]:
+        await settle(pilot)
+        search = host.query_one(SettingsSearch)
+        try:
+            search.action_step(1)
+        except SkipAction:
+            skipped = True
+        else:
+            skipped = False
+        await _search(pilot, host, "icon")
+        search.action_step(1)
+        return skipped, host.query_one("#settings-search-results", OptionList).highlighted
+
+    skipped, highlighted = drive(scenario)
+    assert skipped is True
+    assert highlighted == 1

@@ -1333,7 +1333,14 @@ class Panes(Horizontal):
         elif isinstance(pane, TerminalPane):
             target = pane
         else:
-            target = next((w for w in screen.focus_chain if view in w.ancestors_with_self), None)
+            # A view may name its first stop (App settings: its tabs, under Search settings);
+            # else the first that takes the keyboard, top to bottom.
+            first = getattr(view, "first_stop", None)
+            target = (
+                first
+                if isinstance(first, Widget) and first.focusable
+                else next((w for w in screen.focus_chain if view in w.ancestors_with_self), None)
+            )
         screen.set_focus(target)
 
     def _side_of(self, focused: Widget | None) -> DOMNode | None:
