@@ -71,8 +71,9 @@ class StartAtLogin(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Section(*TITLE)
-        yield SettingRow(LABEL, Switch(False, id=SWITCH, disabled=True))
-        yield Note(READING, id=ABOUT)
+        yield SettingRow(
+            LABEL, Switch(False, id=SWITCH, disabled=True), help=Note(READING, id=ABOUT)
+        )
 
     # --- reading -----------------------------------------------------------------------------
 

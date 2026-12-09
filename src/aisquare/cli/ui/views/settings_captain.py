@@ -24,8 +24,8 @@ set, the box shows the state it forces, greyed, and one line says why: a tick wo
 a setting the variable overrides.
 
 It ends App settings' *Agent settings* tab, under its *Advanced* (Q18: it topped the tab,
-#41), in that form's format: a section heading, the box as a row, a dim help line, styled by
-the form's own ``.section``/``.row``/``.about`` rules. It saves at once, as it did, not with
+#41), built of the settings kit as the form is (``cli.ui.settings_kit``, SU1): a section, the box
+as a row with its dim line under its words. It saves at once, as it did, not with
 the form's *Save*; the form's Reload and Reset all re-read the file under it
 (:meth:`CaptainToggle.reread`), so the box and the shell follow what the file holds.
 
@@ -44,7 +44,7 @@ from textual.message import Message
 from textual.widgets import Checkbox, Label, Select, Static
 
 from aisquare.cli.ui.save_model import page_of
-from aisquare.cli.ui.settings_kit import Section, SettingRow
+from aisquare.cli.ui.settings_kit import RowGroup, Section, SettingRow
 from aisquare.core import experimental
 from aisquare.core.config import AppConfig, RoleLaunchProfile, load_config, save_config
 
@@ -95,7 +95,7 @@ class RemoteSwitched(Message):
 
 class ExperimentalSection(Vertical):
     """*Experimental*: one heading, then the captain's box with its agent under it, then
-    Remote's box, each with its dim line, in the form's own format (no border of its own)."""
+    Remote's box, each with its dim line, as the settings kit draws them (no border of its own)."""
 
     DEFAULT_CSS = """
     ExperimentalSection { height: auto; }
@@ -112,17 +112,13 @@ class ExperimentalSection(Vertical):
         self.query_one(RemoteToggle).reread(config)
 
 
-class CaptainToggle(Vertical):
+class CaptainToggle(RowGroup):
     """*Captain (experimental)*: a box that saves the setting and posts :class:`CaptainSwitched`,
     and the select of the agent it runs on. Each is kept as it changes, and its page's ctrl+z
     takes it back (M5, ``cli.ui.save_model``)."""
 
     _agent = ""
     """The captain's agent as the file holds it: what ctrl+z puts back after a pick."""
-
-    DEFAULT_CSS = """
-    CaptainToggle { height: auto; }
-    """
 
     def compose(self) -> ComposeResult:
         forced = experimental.captain_forced()

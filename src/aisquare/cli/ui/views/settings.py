@@ -84,7 +84,6 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
     DEFAULT_CSS = """
     SettingsView { padding: 1 2; }
     SettingsView #settings-title { margin-bottom: 1; }
-    SettingsView #pause-row, SettingsView #fresh-row, SettingsView #settings-note { margin-top: 1; }
     """
     BINDINGS: ClassVar = [UNDO_BINDING]
 
@@ -159,8 +158,8 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
                 id="nickname",
             ),
             wide=True,
+            help=Note(fleet_id_line(self.project), id="fleet-id"),
         )
-        yield Note(fleet_id_line(self.project), id="fleet-id")
         can = applicable(self.agents, fleet_paused=self.fleet_paused)
         # Each action on the page's grid: what it does in the label column, its buttons in the
         # control column, where the nickname's field starts.

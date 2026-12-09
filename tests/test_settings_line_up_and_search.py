@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from textual.containers import Horizontal
 from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import (
@@ -56,9 +57,6 @@ TABS = {
     PREFERENCES_TAB: "#user-preferences",
     DISPLAY_TAB: "#display-settings",
 }
-CONTROLS = (Select, Input, Switch)
-"""What a row of a label and a control holds beside its label: the controls the owner saw out
-of line."""
 
 
 def _shown(widget: Widget, body: Widget) -> bool:
@@ -72,16 +70,19 @@ def _shown(widget: Widget, body: Widget) -> bool:
 
 
 def _control_xs(body: Widget) -> dict[str, int]:
-    """Where each labelled row's control starts, by the control's id: every ``.row`` with a
-    Label and a control beside it (not under it), shown in ``body``. Read the same way on a tree
-    before the kit, whose rows were ``Horizontal(Label, control)``s."""
+    """Where each labelled row's control starts, by the control's id: every control of a
+    ``.row`` shown in ``body`` that sits beside a Label (in one ``Horizontal`` with it). Read
+    the same way on a tree before the kit, whose rows were ``Horizontal(Label, control)``s."""
     xs: dict[str, int] = {}
     for row in body.query(".row"):
-        if not _shown(row, body) or not row.query(Label):
+        if not _shown(row, body):
             continue
-        beside = [child for child in row.children if isinstance(child, (*CONTROLS,))]
-        for control in beside:
-            if control.region.area:
+        for control in row.query("Select, Input, Switch").results():
+            line = control.parent
+            beside = isinstance(line, Horizontal) and any(
+                isinstance(child, Label) for child in line.children
+            )
+            if beside and control.region.area:
                 xs[control.id or repr(control)] = control.region.x
     return xs
 
@@ -113,7 +114,7 @@ def test_every_settings_control_starts_at_one_x_across_app_settings(
     seen = drive_app(go, size=size)
     every = {wid: x for xs in seen.values() for wid, x in xs.items()}
     assert len(seen[AGENT_TAB]) > 20 and seen[PREFERENCES_TAB], seen  # measured, not vacuous
-    assert {"updates-check", "tray-icon", "tidy-limit", "escape-key"} <= every.keys(), every
+    assert {"updates-check", "tray-icon", "accounts-pick", "ui-icons"} <= every.keys(), every
     assert len(set(every.values())) == 1, every
 
 
@@ -306,7 +307,7 @@ def test_a_row_mounted_later_is_found_with_no_other_change() -> None:
         await settle(pilot)
         return await _search(pilot, host, "added later")
 
-    assert drive(scenario) == ["Display \u203a Display \u203a A setting added later"]
+    assert drive(scenario) == ["Display \u203a A setting added later"], "Display said once"
 
 
 def test_search_sits_on_the_title_line_and_the_page_keeps_its_title() -> None:
@@ -319,3 +320,80 @@ def test_search_sits_on_the_title_line_and_the_page_keeps_its_title() -> None:
     title, title_y, field_y = drive(scenario)
     assert title == "App settings"
     assert field_y == title_y, "one line: the field costs the tabs no row"
+
+
+def test_an_action_s_row_is_no_setting_to_search() -> None:
+    """A row of a line that says what is so and a button beside it (the tray's *Start* under
+    a service that is not running) sits on the grid, and is not listed: only settings are."""
+    from textual.widgets import Button
+
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> list[str]:
+        await settle(pilot)
+        body = host.query_one("#display-settings")
+        await body.mount(SettingRow(Label("Something is not running"), Button("Start it")))
+        await body.mount(SettingRow("Something to set", Switch()))
+        await settle(pilot)
+        return await _search(pilot, host, "something")
+
+    assert drive(scenario) == ["Display \u203a Something to set"]
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int]) -> None:
+    """The manager's review of the first images: one blank line after each row (a group's rows,
+    one list, packed, the line after the group), and a row's help under its label and control
+    both, the row's width, not squeezed into the label column."""
+    from aisquare.cli.ui.settings_kit import RowGroup, SettingRow
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle_app(app)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        gaps: set[int] = set()
+        packed: set[int] = set()
+        for tab, body_id in TABS.items():
+            tabs.active = tab
+            await settle_app(app)
+            body = app.query_one(body_id)
+            for fold in body.query(Collapsible):
+                fold.collapsed = False
+            await settle_app(app)
+            for row in body.query(SettingRow):
+                after = _next_shown(row)
+                if not _shown(row, body) or after is None:
+                    continue
+                gap = after.region.y - row.region.bottom
+                (packed if isinstance(row.parent, RowGroup) else gaps).add(gap)
+        tabs.active = PREFERENCES_TAB
+        await settle_app(app)
+        line = app.query_one("#updates-check").parent
+        assert isinstance(line, Widget) and isinstance(line.parent, SettingRow)
+        help_ = app.query_one("#updates-check-about")
+        label = line.parent.query_one(Label)
+        return {
+            "gaps": gaps,
+            "packed": packed,
+            "help": (help_.region.x - label.region.x, help_.region.width - line.region.width),
+            "under": help_.region.y >= line.region.bottom,
+        }
+
+    seen = drive_app(go, size=size)
+    assert seen["gaps"] == {1}, seen
+    assert seen["packed"] == {0}, seen
+    assert seen["help"] == (0, 0), "the help starts with the label and is the row's width"
+    assert seen["under"] is True, seen
+
+
+def _next_shown(widget: Widget) -> Widget | None:
+    """The next shown sibling of ``widget``, if any: what a gap after it is measured to."""
+    parent = widget.parent
+    if not isinstance(parent, Widget):
+        return None
+    siblings = list(parent.children)
+    for after in siblings[siblings.index(widget) + 1 :]:
+        if after.display and after.region.area:
+            return after
+    return None

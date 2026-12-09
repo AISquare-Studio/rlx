@@ -5,14 +5,18 @@ and a control column, where every control starts at the same x, on its label's l
 
 - :class:`Section`: a bold title, and an optional dim line under it; the same top margin
   everywhere.
-- :class:`SettingRow`: the base of every setting. Its label wraps in the label column, its help
-  (dim) goes under the label, and its control sits in the control column, on the label's first
-  line. Every control is one line tall. Select and Input share one width; a ``wide`` row is the
-  only way to a wider control (an account, a path). A Switch keeps its natural size; a Button is
-  compact. A Checkbox carries its own words, so its row has no label column (``label=None``):
-  the box starts where labels start, its help under its words.
+- :class:`SettingRow`: the base of every setting. Its label wraps in the label column, its control
+  sits in the control column, on the label's first line, and its help (dim) goes under the two,
+  the width of the row; one blank line follows each row. Every control is one line tall.
+  Select and Input share one width (and Power saver's ``Slider``, ``cli.ui.widgets.slider``,
+  takes it too); a ``wide`` row is the only way to a wider control (an account, a path). A
+  Switch keeps its natural size; a Button is compact. A Checkbox carries its own words, so its
+  row has no label column (``label=None``): the box starts where labels start, its help under
+  its words.
+- :class:`RowGroup`: rows that go together, packed, one blank line after the group: a role's
+  fields under its name, a list of boxes.
 - :class:`Note`: a dim paragraph under a row or a section, the width of the page.
-- :class:`ButtonRow`: compact buttons side by side, one cell apart.
+- :class:`ButtonRow`: compact buttons side by side, one cell apart (or one under the other).
 - :class:`SettingsSearch`: *Search settings*, over every :class:`SettingRow` of a page: its
   index is the rows themselves, read as it is typed in, so a new setting is found with no work.
 """
@@ -24,6 +28,7 @@ from typing import ClassVar, NamedTuple
 
 from rich.text import Text
 from textual import events, on
+from textual.actions import SkipAction
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -102,36 +107,45 @@ class ButtonRow(Horizontal):
         super().__init__(*buttons, id=id, classes=names.strip())
 
 
-class SettingRow(Horizontal):
-    """One setting: its label (wrapping in the page's label column) with its help under it, and
-    its control in the control column, on the label's line.
+class SettingRow(Vertical):
+    """One setting: a line of its label (wrapping in the page's label column) and its control
+    (in the control column, on the label's first line), and its help under the line, the width
+    of the row. One blank line follows it, but in a :class:`RowGroup`.
 
     ``label`` is the words, or a :class:`Label` made elsewhere (one with an id or a tooltip);
-    ``None`` for a control that carries its own (a Checkbox). ``help`` is a dim line under the
-    label: words, or a :class:`Static` with an id of its own. ``wide`` gives the control the rest
-    of the row (an account, a path); ``nested`` indents the label under the row above it (a
-    role's fields under its name). Every control is made one line tall here (``compact``)."""
+    ``None`` for a control that carries its own (a Checkbox): the control, then its help under
+    its words. ``help`` is a dim line: words, or a :class:`Static` with an id of its own.
+    ``wide`` gives the control the rest of the row (an account, a path); ``nested`` indents the
+    label under the row above it (a role's fields under its name). Every control is made one
+    line tall here (``compact``)."""
 
     DEFAULT_CSS = """
-    SettingRow { height: auto; width: 1fr; }
-    SettingRow.-inline { layout: vertical; }
-    SettingRow > .setting-label {
+    SettingRow { height: auto; width: 1fr; margin-bottom: 1; }
+    SettingRow > .setting-line { height: auto; width: 1fr; }
+    SettingRow > .setting-line > .setting-label {
         width: 40%; min-width: 14; max-width: 32; height: auto; padding-right: 1;
     }
-    SettingRow > .setting-label > Label { width: 1fr; height: auto; }
-    SettingRow.-nested > .setting-label > Label { padding-left: 2; }
-    SettingRow .setting-help { width: 1fr; height: auto; color: $text-muted; }
+    SettingRow.-nested > .setting-line > .setting-label { padding-left: 2; }
+    SettingRow > .setting-help { width: 1fr; height: auto; color: $text-muted; }
+    SettingRow.-nested > .setting-help { padding-left: 2; }
     SettingRow.-inline > .setting-help { padding-left: 4; }
-    SettingRow > Select, SettingRow > Input { width: 26; }
-    SettingRow > Select SelectCurrent Static#label { text-wrap: nowrap; text-overflow: ellipsis; }
-    SettingRow.-wide > Select, SettingRow.-wide > Input { width: 1fr; max-width: 60; }
-    SettingRow > Select.-textual-compact:focus > SelectCurrent,
-    SettingRow > Input.-textual-compact:focus { background-tint: $foreground 15%; }
-    SettingRow > Switch { border: none; height: 1; padding: 0 1; background: $panel; }
-    SettingRow > Switch > .switch--slider { color: $foreground 35%; }
-    SettingRow > Switch:focus { border: none; background-tint: $foreground 25%; }
-    SettingRow > Button { width: auto; min-width: 0; }
-    SettingRow > ButtonRow { width: auto; }
+    SettingRow > .setting-line > Select, SettingRow > .setting-line > Input { width: 26; }
+    SettingRow > .setting-line > Select SelectCurrent Static#label {
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
+    SettingRow.-wide > .setting-line > Select, SettingRow.-wide > .setting-line > Input {
+        width: 1fr; max-width: 60;
+    }
+    SettingRow > .setting-line > Select.-textual-compact:focus > SelectCurrent,
+    SettingRow > .setting-line > Input.-textual-compact:focus { background-tint: $foreground 15%; }
+    SettingRow > .setting-line > Switch {
+        border: none; height: 1; padding: 0 1; background: $panel;
+    }
+    SettingRow > .setting-line > Switch > .switch--slider { color: $foreground 35%; }
+    SettingRow > .setting-line > Switch:focus { border: none; background-tint: $foreground 25%; }
+    SettingRow > .setting-line > Button { width: auto; min-width: 0; }
+    SettingRow > .setting-line > Slider { width: 26; height: 1; }
+    SettingRow > .setting-line > ButtonRow { width: auto; }
     SettingRow > Checkbox { width: auto; }
     """
 
@@ -157,14 +171,14 @@ class SettingRow(Horizontal):
         if helper is not None:
             helper.add_class("setting-help")
         self.label: Label | None = None
-        children: list[Widget]
-        if label is None:
-            children = [control, *([helper] if helper is not None else [])]
-        else:
+        line: Widget = control
+        if label is not None:
+            # The line is the control's parent, a Horizontal: a refusal goes under it, above
+            # the help (``save_model._under_its_row``).
             self.label = label if isinstance(label, Label) else Label(label, markup=False)
-            column = Vertical(self.label, *([helper] if helper is not None else []))
-            column.add_class("setting-label")
-            children = [column, control]
+            line = Horizontal(self.label.add_class("setting-label"), control)
+            line.add_class("setting-line")
+        children = [line, *([helper] if helper is not None else [])]
         self.help = helper
         names = " ".join(
             name
@@ -185,6 +199,22 @@ class SettingRow(Horizontal):
     def help_text(self) -> str:
         return str(self.help.render()) if self.help is not None else ""
 
+    @property
+    def is_setting(self) -> bool:
+        """Whether the row holds a setting, as a search lists them: not an action (a button,
+        beside a line that says what it does or what is so)."""
+        return not isinstance(self.control, (Button, ButtonRow))
+
+
+class RowGroup(Vertical):
+    """Rows that go together, packed: a role's fields under its name, a list of boxes. One blank
+    line follows the group, as it follows a row."""
+
+    DEFAULT_CSS = """
+    RowGroup { height: auto; width: 1fr; margin-bottom: 1; }
+    RowGroup > SettingRow { margin-bottom: 0; }
+    """
+
 
 # --- Search settings -----------------------------------------------------------------------
 
@@ -201,8 +231,10 @@ class Found(NamedTuple):
     @property
     def said(self) -> str:
         """``Tab / Section / Setting``, the result's one line; a nested row's setting is said
-        with the row it is under, ``coder / permission``."""
-        parts = (self.tab, self.section, self.above, self.row.label_text)
+        with the row it is under, ``coder / permission``. A section named as its tab is said
+        once."""
+        section = "" if self.section.lower() == self.tab.lower() else self.section
+        parts = (self.tab, section, self.above, self.row.label_text)
         return CRUMB.join(part for part in parts if part)
 
     @property
@@ -213,8 +245,8 @@ class Found(NamedTuple):
 
 
 def index(root: Widget) -> list[Found]:
-    """Every :class:`SettingRow` under ``root``, in page order, with its tab and section: the
-    nearest :class:`Section` above it in its tab."""
+    """Every setting's :class:`SettingRow` under ``root`` (not an action's), in page order, with
+    its tab and section: the nearest :class:`Section` above it in its tab."""
     found: list[Found] = []
     tabs = [root] if isinstance(root, TabbedContent) else list(root.query(TabbedContent))
     for tabbed in tabs:
@@ -226,7 +258,7 @@ def index(root: Widget) -> list[Found]:
             for node in pane.walk_children(method="depth"):
                 if isinstance(node, Section):
                     section, above = node.title, ""
-                elif isinstance(node, SettingRow) and node.display:
+                elif isinstance(node, SettingRow) and node.display and node.is_setting:
                     if node.has_class("-nested"):
                         found.append(Found(title, section, node, above))
                     else:
@@ -380,7 +412,11 @@ class SettingsSearch(Vertical):
             self._show(field.value)
 
     def action_clear(self) -> None:
-        self.query_one(f"#{SEARCH_ID}", Input).value = ""
+        """Esc: the field emptied and the list closed; with nothing typed, Esc is the page's."""
+        field = self.query_one(f"#{SEARCH_ID}", Input)
+        if not field.value:
+            raise SkipAction()
+        field.value = ""
         self._show("")
 
     def action_step(self, delta: int) -> None:

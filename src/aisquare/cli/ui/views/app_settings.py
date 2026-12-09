@@ -32,6 +32,12 @@ after every save so the form shows what the file holds. Precedence: a per-spawn
 flag beats this file beats the system default; no value here is read from the
 environment.
 
+Every tab is built of the settings kit (``cli.ui.settings_kit``, SU1): sections, and rows of a
+label column and a control column, every control at one x and one line tall. *Search settings*
+sits on the page's title line: it lists the rows whose label or help holds what is typed, as
+``Tab / Section / Setting``, and Enter or a click goes to one (its *Advanced* opened, its control
+focused). It searches the rows themselves, so a new row is found with no other change.
+
 Reset all settings to default asks first, in place (``ui.confirm_button``): its first
 press arms it and puts the backup it will keep in the note line under the buttons; a
 second press moves the file aside (``services.settings.reset_settings``) and names the
@@ -125,7 +131,14 @@ from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
-from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section, SettingRow, SettingsSearch
+from aisquare.cli.ui.settings_kit import (
+    ButtonRow,
+    Note,
+    RowGroup,
+    Section,
+    SettingRow,
+    SettingsSearch,
+)
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
@@ -907,7 +920,6 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView #app-settings-tabs > ContentSwitcher { height: 1fr; }
     AppSettingsView #app-settings-tabs TabPane { height: 1fr; padding: 0; }
     AppSettingsView .tab-body { height: 1fr; scrollbar-gutter: stable; }
-    AppSettingsView .role { height: auto; margin-bottom: 1; }
     AppSettingsView #settings-personas-unavailable { display: none; color: $warning; height: auto; }
     AppSettingsView #settings-personas-unavailable.shown { display: block; }
     AppSettingsView .launch-line { height: auto; }
@@ -1229,7 +1241,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             # One label and one field a line, as every other row: on one line the role's
             # four fields were 146 columns, cut at the tab's edge at any usual width, and
             # at 80x24 the permission select's arrow went with them (#302; #44, m4).
-            with Vertical(classes="role"):
+            with RowGroup(classes="role"):
                 # Not markup: role names are free TOML keys, `qa[x]` showed as `qa` and
                 # `a[/b]c` raised MarkupError out of the render (review of #259, round 23).
                 yield SettingRow(
@@ -1557,7 +1569,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         yield SettingRow(
             label, IconStyleSelect(self.ui.icons, id=ICONS_CHOICE), wide=True, id="ui-icons-row"
         )
-        # One line each, the box carrying its words: all of them fit an 80x24 tab.
+        # One line each, the box carrying its words, packed as one list: all of them fit an
+        # 80x24 tab.
+        yield RowGroup(*self._display_choices(), id="display-choices")
+
+    def _display_choices(self) -> list[SettingRow]:
+        rows: list[SettingRow] = []
         for wid, key in DISPLAY_CHOICES.items():
             box = Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
@@ -1568,7 +1585,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 if wid == "ui-always-show-path"
                 else None
             )
-            yield SettingRow(None, box, help=hint)
+            rows.append(SettingRow(None, box, help=hint))
+        return rows
 
     def on_mount(self) -> None:
         # Each text field's writer as the page goes (M5): set here, not where the fields are
