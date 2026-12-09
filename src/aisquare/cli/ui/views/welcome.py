@@ -1139,7 +1139,11 @@ class WelcomeView(VerticalScroll):
 
     def _settle_owed(self) -> None:
         """Give the owed hand-off, once, unless the keyboard has moved since it was owed: the
-        person's move, or a pick's, is never taken back."""
+        person's move, or a pick's, is never taken back.
+
+        "Moved" is by identity. A move that leaves the keyboard where the prune had already put
+        it, a click on the sidebar or Escape to it while the row mounts, is not seen, and the
+        row takes the keyboard. The window is one mount."""
         owed, self._owed = self._owed, None
         if owed is not None and self.screen.focused is owed.since:
             self._hand_off(owed.row)
@@ -1613,12 +1617,18 @@ class WelcomeView(VerticalScroll):
         while step 3 waits (its look at the chosen folder in flight), it was the only
         widget left and took the keyboard, and Enter opened Accounts (#349's walk). With
         nothing else, there is no next button yet, and the next paint hands on.
+
+        Nor is step 1's row that a listing replaced. Textual's focus chain still holds it while it
+        is pruned, and a keyboard given to it is left on a widget that is gone (review of #910).
         """
         claude = self.claude
         aside = claude is not None and claude.ready
         for widget in self.screen.focus_chain:
-            if self in widget.ancestors and not (aside and widget.id == "claude-sign-in"):
-                return widget
+            if self not in widget.ancestors or (aside and widget.id == "claude-sign-in"):
+                continue
+            if isinstance(widget, CandidateRow) and widget not in self._rows:
+                continue  # being removed
+            return widget
         return None
 
     def _card(self, card_id: str, *, done: bool, waiting: bool, keep_keys: bool = False) -> None:

@@ -46,9 +46,10 @@ from aisquare.models import (
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import iam
+from aisquare.services.first_run import Candidate, Candidates
 from tests.test_ui_accounts import _script_claude_sign_in
 from tests.test_ui_spawn import register
-from tests.test_ui_welcome import READY, _ready_machine
+from tests.test_ui_welcome import READY, _ready_machine, here
 from tests.ui_workers import settle_page, settle_until
 
 T = TypeVar("T")
@@ -284,6 +285,76 @@ def test_a_hand_off_owed_to_a_mounting_row_never_takes_back_a_keyboard_moved_sin
         assert seen["focused"] is seen["row"], "where it was when owed: the row takes it"
     else:
         assert getattr(seen["focused"], "id", None) == "welcome-path", seen["focused"]
+
+
+@pytest.mark.parametrize("listing", ["no repository is left", "the listing failed"])
+def test_a_listing_that_keeps_no_repository_hands_the_keyboard_on_to_the_path_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str
+) -> None:
+    """The keyboard is on step 1's row, and a re-listing (``w`` back, the tick, a sign-in's
+    return) keeps no repository: none is left, or the listing failed, which ``_found`` turns into
+    an empty list with its reason. The row goes, and the keyboard goes on to the next thing to do,
+    the path box, attached, with nothing left owed.
+
+    It never goes to the row being removed. Textual's focus chain still holds that row while it
+    is pruned, and a keyboard given to it is left on a widget that is gone, where no key reaches
+    anything (review of #910)."""
+    machine, _project = _ready_machine(tmp_path)
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        app.screen.set_focus(page.query(".use-candidate").first(Button))
+        await settle_page(app)  # the person is on the row
+        failed = listing == "the listing failed"
+        machine.found = RuntimeError("the store is locked") if failed else Candidates(items=())
+        page.find_candidates()
+        await settle_page(app)
+        focused = app.focused
+        return {
+            "focused": getattr(focused, "id", None),
+            "attached": focused is not None and focused.is_attached,
+            "owed": page._owed,
+            "rows": [str(b.label) for b in page.query(".use-candidate").results(Button)],
+        }
+
+    seen = drive(go)
+    assert seen == {"focused": "welcome-path", "attached": True, "owed": None, "rows": []}, seen
+
+
+def test_a_re_listing_gives_the_keyboard_back_to_the_row_it_was_on_not_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each listing replaces step 1's rows. With the keyboard on the second row, its new second
+    row takes it back, not the first (the next thing to do), so Enter picks the repository the
+    person was on."""
+    machine, project = _ready_machine(tmp_path)
+    blog = tmp_path / "blog"
+    blog.mkdir()
+    machine.found = Candidates(
+        items=(here(project.root, project), Candidate(root=blog, is_git=True))
+    )
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        app.screen.set_focus(list(page.query(".use-candidate").results(Button))[1])
+        await settle_page(app)  # the person is on the second row
+        page.find_candidates()  # a re-listing with the same repositories
+        await settle_page(app)
+        focused = app.focused
+        rows = list(page.query(".use-candidate").results(Button))
+        seen: dict[str, Any] = {
+            "focused": str(getattr(focused, "label", None)),
+            "a row on the page": focused in rows,
+        }
+        await pilot.press("enter")
+        await settle_page(app)
+        seen["picked"] = page.project.root.name if page.project is not None else None
+        return seen
+
+    seen = drive(go)
+    assert seen == {"focused": "Use blog", "a row on the page": True, "picked": "blog"}, seen
 
 
 def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
