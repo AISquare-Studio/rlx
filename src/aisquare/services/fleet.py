@@ -1044,12 +1044,14 @@ class PlacedPane:
         last_wait: float = delivery.LAST_WAIT,
         origin: str | None = None,
         gap: float = _KEY_GAP,
+        ours: tuple[str, ...] = (),
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
-        recorded by (``core.prompt_origin``), whichever agent runs here."""
+        recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
+        words the same delivery was typed as, sent and not typed again when left in the box."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1067,6 +1069,7 @@ class PlacedPane:
             last_wait=last_wait,
             gap=gap,
             origin=origin,
+            ours=tuple(_typeable(one) for one in ours),
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -21081,6 +21084,9 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 last_wait=_NUDGE_LAST_WAIT,
                 origin=prompt_origin.WAKE,
                 gap=_enter_gap(recorded_adapter(manager.agent)),
+                # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
+                # sent with an Enter, as today's is, never read as a person's draft (WK1).
+                ours=prompt_origin.WAKE_TEXTS,
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):
