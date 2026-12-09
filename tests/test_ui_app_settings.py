@@ -35,6 +35,7 @@ from textual.widgets._tooltip import Tooltip
 
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.remote_control import RemoteController
+from aisquare.cli.ui.settings_kit import SettingRow
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
@@ -43,6 +44,7 @@ from aisquare.cli.ui.views.app_settings import (
     DISPLAY_CHOICES,
     DISPLAY_TAB,
     FALLBACK_AGENT_TIP,
+    HELP_PANEL,
     NOT_ASKING_LINE,
     ON_LIMIT_MODES,
     PICK_MODES,
@@ -1457,7 +1459,8 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
                 for wid in DISPLAY_CHOICES
                 if wid not in ("ui-always-show-path", "ui-critical-while-silenced")
             },
-            "about": str(host.query_one("#ui-always-show-path-about", Static).render()),
+            # Its words are the panel's (SU2): the row keeps them, and draws none.
+            "about": host.query_one("#ui-always-show-path-row", SettingRow).help,
             "from a shell": str(host.query_one("#preferences-from-a-shell", Static).render()),
             "in display": bool(host.query_one(f"#{DISPLAY_TAB}").query("#ui-always-show-path")),
         }
@@ -1727,11 +1730,17 @@ def test_a_save_made_elsewhere_moves_what_it_changed_and_no_other() -> None:
 #: Per tab, what shows as it opens (the owner's bare minimum, #41) and what its *Advanced*
 #: folds — the list posted to the board before the fold was built.
 IN_VIEW = {
-    AGENT_TAB: ("#accounts-pick", "#accounts-on-limit", f"#{AGENT_ADVANCED}"),
-    PREFERENCES_TAB: ("#updates-check", "#updates-check-about"),
-    DISPLAY_TAB: (*(f"#{wid}" for wid in DISPLAY_CHOICES), "#ui-always-show-path-about"),
-    REMOTE_TAB: ("#settings-remote-title", "#settings-remote-state", "#settings-remote-open"),
+    AGENT_TAB: ("#accounts-pick", "#accounts-on-limit", f"#{AGENT_ADVANCED}", f"#{HELP_PANEL}"),
+    PREFERENCES_TAB: ("#updates-check", f"#{HELP_PANEL}"),
+    DISPLAY_TAB: (*(f"#{wid}" for wid in DISPLAY_CHOICES), f"#{HELP_PANEL}"),
+    REMOTE_TAB: (
+        "#settings-remote-title",
+        "#settings-remote-state",
+        "#settings-remote-open",
+        f"#{HELP_PANEL}",
+    ),
 }
+"""The panel that says what a setting does (SU2) is on every tab, under them."""
 FOLDED = {
     AGENT_TAB: (
         "#role-perm-coder",

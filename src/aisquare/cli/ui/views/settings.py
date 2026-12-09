@@ -47,13 +47,27 @@ from aisquare.cli.ui.save_model import (
     CommitInput,
     SavesAsYouGo,
 )
-from aisquare.cli.ui.settings_kit import ButtonRow, Note, SettingRow
+from aisquare.cli.ui.settings_kit import ButtonRow, ExplainsSettings, HelpPanel, Note, SettingRow
 from aisquare.cli.ui.sidebar import ProjectRenamed
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked, applicable
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 
+NICKNAME_ABOUT = (
+    "The nickname is the name every list shows; blank shows the folder name. "
+    "The fleet id follows it. The settings for every project — roles, the fleet, "
+    "accounts — are in App settings ▸ Agent settings."
+)
+"""The nickname's words, the tab's last line before SU2: the panel's now."""
+PAUSE_ABOUT = (
+    "Pause exits its running agents and keeps each one's claim, worktree and "
+    "session; Resume starts exactly those again. Each asks first."
+)
+FRESH_ABOUT = (
+    "Clear its board and fleet for the next piece of work: a new blank "
+    "manager starts. It shows what goes and asks first."
+)
 NICKNAME_WORKER = "settings-nickname"
 """The worker the nickname and the codename it gives are written in: it writes the store and
 renames the tmux session."""
@@ -74,7 +88,7 @@ def fleet_id_line(project: ProjectInfo) -> Text:
     )
 
 
-class SettingsView(SavesAsYouGo, VerticalScroll):
+class SettingsView(SavesAsYouGo, ExplainsSettings, VerticalScroll):
     """One project's own settings: its nickname and its codename shown. How to attach to its
     tmux session from a terminal is the shell's (``fleet attach``): asq names no command (R13).
 
@@ -84,6 +98,7 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
     DEFAULT_CSS = """
     SettingsView { padding: 1 2; }
     SettingsView #settings-title { margin-bottom: 1; }
+    SettingsView #settings-help { dock: bottom; }
     """
     BINDINGS: ClassVar = [UNDO_BINDING]
 
@@ -158,7 +173,10 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
                 id="nickname",
             ),
             wide=True,
-            help=Note(fleet_id_line(self.project), id="fleet-id"),
+            help=NICKNAME_ABOUT,
+            # The codename it gives, so now: drawn under the field, not the panel's (SU2).
+            status=Note(fleet_id_line(self.project), id="fleet-id"),
+            id="nickname-row",
         )
         can = applicable(self.agents, fleet_paused=self.fleet_paused)
         # Each action as the Settings hub's links: its buttons, and what they do under them,
@@ -174,29 +192,17 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
                 Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"]),
                 id="pause-buttons",
             ),
-            help=Note(
-                "Pause exits its running agents and keeps each one's claim, worktree and "
-                "session; Resume starts exactly those again. Each asks first.",
-                id="pause-about",
-            ),
+            help=PAUSE_ABOUT,
             id="pause-row",
         )
         yield SettingRow(
             None,
             Button("↺ Start fresh…", id="start-fresh", variant="warning"),
-            help=Note(
-                "Clear its board and fleet for the next piece of work: a new blank "
-                "manager starts. It shows what goes and asks first.",
-                id="fresh-about",
-            ),
+            help=FRESH_ABOUT,
             id="fresh-row",
         )
-        yield Note(
-            "The nickname is the name every list shows; blank shows the folder name. "
-            "The fleet id follows it. The settings for every project — roles, the fleet, "
-            "accounts — are in App settings ▸ Agent settings.",
-            id="settings-note",
-        )
+        # What the row under the mouse, or the keyboard, does (SU2): fixed at the bottom.
+        yield HelpPanel(id="settings-help")
 
     def _paint_pause(self) -> None:
         """Pause and Resume greyed where they would act on nothing (``applicable``)."""

@@ -25,7 +25,8 @@ a setting the variable overrides.
 
 It ends App settings' *Agent settings* tab, under its *Advanced* (Q18: it topped the tab,
 #41), built of the settings kit as the form is (``cli.ui.settings_kit``, SU1): a section, the box
-as a row with its dim line under its words. It saves at once, as it did, not with
+as a row, what it is said in the page's panel (SU2), and only the variable's line under its words.
+It saves at once, as it did, not with
 the form's *Save*; the form's Reload and Reset all re-read the file under it
 (:meth:`CaptainToggle.reread`), so the box and the shell follow what the file holds.
 
@@ -52,14 +53,18 @@ ABOUT = (
     "the home-level agent that unblocks your agents: Start captain at the top of the sidebar, "
     "and its row there while it runs"
 )
-"""The line under the box while the config decides."""
+"""What the box is: the panel's words (SU2), never drawn under it."""
+FORCED_LINE = "captain-toggle-about"
+"""The line under the box while its variable decides (:func:`forced_text`): what is so, drawn."""
 TITLE = ("Experimental", "features still being tried: each is off until you turn it on")
 """The section heading: its name, and what it is, dim (``settings_kit.Section``)."""
 REMOTE_ABOUT = (
     "the fleet on your phone: a link, its QR code and a password. Off frees its memory at "
     "rlx's next start"
 )
-"""The line under Remote's box while the config (or the home, undecided) decides."""
+"""What Remote's box is: the panel's words (SU2), never drawn under it."""
+REMOTE_FORCED_LINE = "remote-toggle-about"
+"""The line under Remote's box while its variable decides: what is so, drawn."""
 CAPTAIN = "captain"
 """The captain's role, whose binding names its agent (``services.fleet.CAPTAIN_ROLE``)."""
 
@@ -95,7 +100,8 @@ class RemoteSwitched(Message):
 
 class ExperimentalSection(Vertical):
     """*Experimental*: one heading, then the captain's box with its agent under it, then
-    Remote's box, each with its dim line, as the settings kit draws them (no border of its own)."""
+    Remote's box, as the settings kit draws them (no border of its own); what each is, the page's
+    panel says (SU2)."""
 
     DEFAULT_CSS = """
     ExperimentalSection { height: auto; }
@@ -124,7 +130,8 @@ class CaptainToggle(RowGroup):
         forced = experimental.captain_forced()
         # What the shell shows now, which a config set from a shell meanwhile has not moved.
         shown = bool(getattr(self.app, "captain_on", experimental.captain_enabled()))
-        about = ABOUT if forced is None else forced_text(forced)
+        # What it is, the panel's (SU2); the variable that decides, so now, under the box.
+        decides = None if forced is None else Static(Text(forced_text(forced)), id=FORCED_LINE)
         yield SettingRow(
             None,
             Checkbox(
@@ -133,7 +140,9 @@ class CaptainToggle(RowGroup):
                 disabled=forced is not None,
                 id="captain-toggle",
             ),
-            help=Static(Text(about), id="captain-toggle-about"),
+            help=ABOUT,
+            status=decides,
+            id="captain-toggle-row",
         )
         yield from self._compose_agent()
 
@@ -289,10 +298,13 @@ class RemoteToggle(Vertical):
     def compose(self) -> ComposeResult:
         forced = experimental.remote_forced()
         shown = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
-        about = (
-            REMOTE_ABOUT
+        decides = (
+            None
             if forced is None
-            else forced_text(forced, experimental.REMOTE_ENV, "Remote")
+            else Static(
+                Text(forced_text(forced, experimental.REMOTE_ENV, "Remote")),
+                id=REMOTE_FORCED_LINE,
+            )
         )
         yield SettingRow(
             None,
@@ -302,7 +314,9 @@ class RemoteToggle(Vertical):
                 disabled=forced is not None,
                 id="remote-toggle",
             ),
-            help=Static(Text(about), id="remote-toggle-about"),
+            help=REMOTE_ABOUT,
+            status=decides,
+            id="remote-toggle-row",
         )
 
     def reread(self, config: AppConfig) -> None:

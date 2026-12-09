@@ -3,22 +3,28 @@
 A settings page is an invisible two-column table: a label column, one width for the whole page,
 and a control column, where every control starts at the same x, on its label's line.
 
-- :class:`Section`: a bold title, and an optional dim line under it; the same top margin
-  everywhere.
+- :class:`Section`: a bold title; the same top margin everywhere. What it holds (its ``about``)
+  is said in the page's :class:`HelpPanel` (SU2), not under it.
 - :class:`SettingRow`: the base of every setting. Its label wraps in the label column, its control
-  sits in the control column, on the label's first line, and its help (dim) goes under the two,
-  the width of the row; one blank line follows each row but the last of its container (what
-  follows the container brings its own). Every control is one line tall.
+  sits in the control column, on the label's first line; one blank line follows each row but the
+  last of its container (what follows the container brings its own). Every control is one line
+  tall. Its ``help`` is not drawn: it is what the page's :class:`HelpPanel` says while the mouse
+  is on the row, or the keyboard (SU2), and what *Search settings* matches. Only what is so
+  now, a ``status`` (*Detected: iTerm2*, a service that is not running), and a refusal
+  (``save_model``) are drawn under the row, the row's width.
   Select and Input share one width (and Power saver's ``Slider``, ``cli.ui.widgets.slider``,
   takes it too); a ``wide`` row is the only way to a wider control (an account, a path). A
   Switch keeps its natural size; a Button is compact. A Checkbox carries its own words, so its
-  row has no label column (``label=None``): the box starts where labels start, its help under
-  its words. An action's row is the same: its buttons, and what they do under them, the row's
-  width (as the Settings hub's links).
+  row has no label column (``label=None``): the box starts where labels start. An action's row
+  is the same: its buttons where labels start (as the Settings hub's links).
 - :class:`RowGroup`: rows that go together, packed, one blank line after the group: a role's
   fields under its name, a list of boxes.
-- :class:`Note`: a dim paragraph under a row or a section, the width of the page.
+- :class:`Note`: a dim paragraph under a row or a section, the width of the page: what is so,
+  or a page's own word.
 - :class:`ButtonRow`: compact buttons side by side, one cell apart.
+- :class:`HelpPanel` and :class:`ExplainsSettings`: the one fixed place at the bottom of a page
+  that says what a setting does (SU2): the one the mouse is on, else the one the keyboard is on,
+  as a game's description panel does. A keyboard never hovers: a tooltip would leave it out.
 - :class:`SettingsSearch`: *Search settings*, over every :class:`SettingRow` of a page: its
   index is the rows themselves, read as it is typed in, so a new setting is found with no work.
 """
@@ -28,6 +34,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import ClassVar, NamedTuple
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.actions import SkipAction
@@ -63,7 +70,9 @@ quotation mark), as ``Tab / Section / Setting`` is written here."""
 
 
 class Section(Static):
-    """A section's heading: its title in bold and, under it, what it holds, dim."""
+    """A section's heading: its title in bold. What it holds (``about``) is not drawn: the
+    page's :class:`HelpPanel` says it for a row of the section with no help of its own, and
+    while the mouse is on the title (SU2)."""
 
     DEFAULT_CSS = """
     Section { height: auto; margin-top: 1; }
@@ -74,10 +83,7 @@ class Section(Static):
     ) -> None:
         self.title = title
         self.about = about
-        text = Text.assemble((title, "bold"))
-        if about:
-            text.append("\n" + about, style="dim")
-        super().__init__(text, id=id, classes=classes)
+        super().__init__(Text(title, style="bold"), id=id, classes=classes)
 
 
 class Note(Static):
@@ -107,13 +113,16 @@ class ButtonRow(Horizontal):
 
 class SettingRow(Vertical):
     """One setting: a line of its label (wrapping in the page's label column) and its control
-    (in the control column, on the label's first line), and its help under the line, the width
-    of the row. One blank line follows it, but in a :class:`RowGroup`.
+    (in the control column, on the label's first line). One blank line follows it, but in a
+    :class:`RowGroup`.
 
     ``label`` is the words, or a :class:`Label` made elsewhere (one with an id or a tooltip);
-    ``None`` for a control that carries its own (a Checkbox), or an action's buttons: the
-    control, then its help under it (under a box's words). ``help`` is a dim line: words, or a
-    :class:`Static` with an id of its own.
+    ``None`` for a control that carries its own (a Checkbox), or an action's buttons.
+    ``help`` is what the setting does, in words: never drawn on the row (SU2), it is what the
+    page's :class:`HelpPanel` says while the mouse or the keyboard is on the row, and what
+    *Search settings* matches. ``status`` is what is so now (*Detected: iTerm2*, a service that
+    is not running, a variable that decides): a :class:`Static`, often with an id its page
+    updates, drawn under the line, the width of the row (under a box's words).
     ``wide`` gives the control the rest of the row (an account, a path); ``nested`` indents the
     label under the row above it (a role's fields under its name). Every control is made one
     line tall here (``compact``)."""
@@ -126,9 +135,9 @@ class SettingRow(Vertical):
         width: 40%; min-width: 14; max-width: 32; height: auto; padding-right: 1;
     }
     SettingRow.-nested > .setting-line > .setting-label { padding-left: 2; }
-    SettingRow > .setting-help { width: 1fr; height: auto; color: $text-muted; }
-    SettingRow.-nested > .setting-help { padding-left: 2; }
-    SettingRow.-box > .setting-help { padding-left: 4; }
+    SettingRow > .setting-status { width: 1fr; height: auto; color: $text-muted; }
+    SettingRow.-nested > .setting-status { padding-left: 2; }
+    SettingRow.-box > .setting-status { padding-left: 4; }
     SettingRow > .setting-line > Select, SettingRow > .setting-line > Input { width: 26; }
     SettingRow > .setting-line > Select SelectCurrent Static#label {
         text-wrap: nowrap; text-overflow: ellipsis;
@@ -161,7 +170,8 @@ class SettingRow(Vertical):
         label: str | Label | None,
         control: Widget,
         *,
-        help: str | Text | Static | None = None,
+        help: str | Text | None = None,
+        status: Static | None = None,
         wide: bool = False,
         nested: bool = False,
         id: str | None = None,
@@ -170,23 +180,20 @@ class SettingRow(Vertical):
         self.control = control
         if hasattr(control, "compact"):
             control.compact = True  # one line tall: Select, Input, Button, Checkbox
-        helper: Static | None
-        if help is None or isinstance(help, Static):
-            helper = help
-        else:
-            helper = Static(Text(help) if isinstance(help, str) else help)
-        if helper is not None:
-            helper.add_class("setting-help")
+        self.help = help.plain if isinstance(help, Text) else (help or "")
+        """What the setting does: the panel's words and the search's, never drawn here."""
+        self.status = status
+        if status is not None:
+            status.add_class("setting-status")
         self.label: Label | None = None
         line: Widget = control
         if label is not None:
             # The line is the control's parent, a Horizontal: a refusal goes under it, above
-            # the help (``save_model._under_its_row``).
+            # the status (``save_model._under_its_row``).
             self.label = label if isinstance(label, Label) else Label(label, markup=False)
             line = Horizontal(self.label.add_class("setting-label"), control)
             line.add_class("setting-line")
-        children = [line, *([helper] if helper is not None else [])]
-        self.help = helper
+        children = [line, *([status] if status is not None else [])]
         names = " ".join(
             name
             for name, on in (
@@ -209,7 +216,20 @@ class SettingRow(Vertical):
 
     @property
     def help_text(self) -> str:
-        return str(self.help.render()) if self.help is not None else ""
+        return self.help
+
+    @property
+    def explained(self) -> str:
+        """What the panel says of the row: its help, else what its label's or control's tooltip
+        says (a word more on a few rows, which a keyboard never sees as a tooltip); ``""`` for
+        neither, when its section's ``about`` is said."""
+        if self.help:
+            return self.help
+        for part in (self.label, self.control):
+            tip = part.tooltip if part is not None else None
+            if tip:
+                return tip if isinstance(tip, str) else getattr(tip, "plain", "")
+        return ""
 
     @property
     def is_setting(self) -> bool:
@@ -226,6 +246,183 @@ class RowGroup(Vertical):
     RowGroup { height: auto; width: 1fr; margin-bottom: 1; }
     RowGroup > SettingRow { margin-bottom: 0; }
     """
+
+
+# --- What a setting does: one panel per page (SU2) -----------------------------------------
+
+PANEL_LINES = 2
+"""The panel's height, whatever it says: it never moves the page."""
+HINT = "Point at a setting, or move to one, to see what it does."
+"""What the panel says with neither the mouse nor the keyboard on a setting."""
+ELLIPSIS = "\u2026"
+
+
+def fit(words: str, width: int, lines: int = PANEL_LINES) -> tuple[Text, bool]:
+    """``words`` wrapped at ``width`` cells, at most ``lines`` lines, the last cut with an
+    ellipsis when there is more; and whether it was cut. Unmeasured (a width under one), the
+    words as they are."""
+    if width < 1:
+        return Text(words), False
+    wrapped = wrap(words, width)
+    if len(wrapped) <= lines:
+        return Text("\n".join(wrapped)), False
+    shown = wrapped[:lines]
+    last = shown[-1].rstrip()
+    while last and cell_len(last) + cell_len(ELLIPSIS) > width:
+        last = last[:-1]
+    shown[-1] = last.rstrip() + ELLIPSIS
+    return Text("\n".join(shown)), True
+
+
+def wrap(words: str, width: int) -> list[str]:
+    """``words`` in lines of at most ``width`` cells, broken between words; a word wider than
+    that is broken where it reaches the edge."""
+    lines: list[str] = []
+    for paragraph in words.split("\n"):
+        line = ""
+        for word in paragraph.split():
+            while cell_len(word) > width:
+                if line:
+                    lines.append(line)
+                    line = ""
+                head = _cells(word, width)
+                lines.append(head)
+                word = word[len(head) :]
+            joined = f"{line} {word}" if line else word
+            if cell_len(joined) <= width:
+                line = joined
+            else:
+                lines.append(line)
+                line = word
+        lines.append(line)
+    return lines
+
+
+def _cells(word: str, width: int) -> str:
+    """The longest start of ``word`` at most ``width`` cells wide (one character at least)."""
+    end = 1
+    while end < len(word) and cell_len(word[: end + 1]) <= width:
+        end += 1
+    return word[:end]
+
+
+class HelpPanel(Static):
+    """The page's one place that says what a setting does (SU2): two lines, fixed, dim, at the
+    bottom of the page. Its page (an :class:`ExplainsSettings`) tells it what to say; longer
+    words are cut at the second line with an ellipsis, and the whole of them is its tooltip."""
+
+    # Its own ground, a step off the page's: under a page's last row, its words would read as
+    # that row's line.
+    DEFAULT_CSS = """
+    HelpPanel { height: 2; width: 1fr; padding: 0 1; color: $text-muted; background: $boost; }
+    """
+
+    def __init__(self, *, id: str | None = None, classes: str = "") -> None:
+        super().__init__(Text(HINT), id=id, classes=classes)
+        self.said = HINT
+        """The words it says now, whole, however many lines they take."""
+        self._fitted: tuple[str, int] | None = None
+
+    def explain(self, words: str) -> None:
+        """Say ``words`` (:data:`HINT` for none)."""
+        self.said = words or HINT
+        self._fit()
+
+    def on_resize(self) -> None:
+        self._fit()
+
+    def _fit(self) -> None:
+        width = self.content_size.width
+        if self._fitted == (self.said, width):
+            return
+        self._fitted = (self.said, width)
+        shown, cut = fit(self.said, width)
+        self.update(shown)
+        self.tooltip = self.said if cut else None
+
+
+def explanation(page: Widget, node: Widget | None) -> str | None:
+    """What ``page``'s panel says of ``node`` (the widget under the mouse, or the one with the
+    keyboard): the help of the :class:`SettingRow` it is in, else that row's section's
+    ``about``; a :class:`Section`'s own ``about``. ``None`` when it is on neither, or not on
+    ``page``."""
+    if node is None:
+        return None
+    for at in (node, *node.ancestors):
+        if at is page:
+            return None
+        if isinstance(at, SettingRow):
+            if at.explained:
+                return at.explained
+            section = section_of(at, page)
+            return (section.about or "") if section is not None else ""
+        if isinstance(at, Section):
+            return at.about or ""
+    return None
+
+
+def section_of(row: Widget, page: Widget) -> Section | None:
+    """The :class:`Section` ``row`` is under: the nearest one above it in its tab (or its page,
+    with no tabs), as *Search settings* names it."""
+    top = next((at for at in row.ancestors if isinstance(at, TabPane)), page)
+    found: Section | None = None
+    for node in top.walk_children(method="depth"):
+        if node is row:
+            return found
+        if isinstance(node, Section):
+            found = node
+    return None
+
+
+class ExplainsSettings:
+    """What a settings page (a widget) mixes in to keep its :class:`HelpPanel` saying what the
+    setting under the mouse does, else the one the keyboard is on (SU2): a mouse over a row
+    wins. It reads both as they are each time either moves (``App.mouse_over``,
+    ``Screen.focused``), never the order their events arrive in. The mouse on the panel itself
+    leaves it as it is, to be read (and its tooltip shown).
+
+    A greyed control (Pause with no agent to pause) is sent no mouse event by Textual: the page
+    hears the mouse reach it from the ``Leave`` of what it crossed first in the page (a label,
+    the page's edge), and ``App.mouse_over`` names it then."""
+
+    def on_show(self) -> None:
+        self.explain_now()  # a page kept while another showed: what it says may be stale
+
+    def on_enter(self, event: events.Enter) -> None:
+        self.explain_now()
+
+    def on_leave(self, event: events.Leave) -> None:
+        self.explain_now()
+
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        self.explain_now()
+
+    def on_descendant_blur(self, event: events.DescendantBlur) -> None:
+        self.explain_now()
+
+    def explain_now(self) -> None:
+        assert isinstance(self, Widget), "ExplainsSettings is mixed into a widget"
+        panel = self._help_panel()
+        if panel is None:
+            return
+        under = self.app.mouse_over
+        if under is not None and (under is panel or panel in under.ancestors):
+            return
+        said = explanation(self, under)
+        if said is None:
+            said = explanation(self, self.screen.focused)
+        panel.explain(said or "")
+
+    def _help_panel(self) -> HelpPanel | None:
+        """The page's panel, looked up once: each crossing of the mouse asks for it."""
+        assert isinstance(self, Widget)
+        panel = self.__dict__.get("_settings_help_panel")
+        if isinstance(panel, HelpPanel) and panel.is_attached:
+            return panel
+        found = self.query(HelpPanel)
+        panel = found.first() if found else None
+        self.__dict__["_settings_help_panel"] = panel
+        return panel
 
 
 # --- Search settings -----------------------------------------------------------------------

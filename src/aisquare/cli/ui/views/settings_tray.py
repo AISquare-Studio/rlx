@@ -38,7 +38,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
-from aisquare.cli.ui.settings_kit import Note, Section, SettingRow
+from aisquare.cli.ui.settings_kit import Section, SettingRow
 from aisquare.core import terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
@@ -76,6 +76,8 @@ DETECTED_LINE = "tray-terminal-detected"
 DETECT_WORKER = "settings-tray-detect"
 """The read of the person's terminal app: one Update and Uninstall wait out
 (``ui.app._waited_reads``)."""
+SHOW_ROW = "tray-enabled-row"
+"""*Show rlx's icon*'s row: its help is :data:`ABOUT`, what the icon is and does."""
 SERVICE_ROW = "tray-service"
 SERVICE_LINE = "tray-service-line"
 START_BUTTON = "tray-service-start"
@@ -170,7 +172,10 @@ class TrayToggle(Vertical):
             settings = TraySettings()
         self._shown = settings
         yield Section(*TITLE, id="tray-title")
-        yield SettingRow(SHOW_LABEL, Switch(settings.enabled, id="tray-enabled"))
+        # What the icon is and does, the section's note before SU2: the panel's, on its switch.
+        yield SettingRow(
+            SHOW_LABEL, Switch(settings.enabled, id="tray-enabled"), help=ABOUT, id=SHOW_ROW
+        )
         service = SettingRow(
             Label(NOT_RUNNING, id=SERVICE_LINE, markup=False),
             GuardedButton(START_LABEL, id=START_BUTTON),
@@ -201,9 +206,8 @@ class TrayToggle(Vertical):
                 allow_blank=False,
                 id="tray-terminal",
             ),
-            help=detected,
+            status=detected,
         )
-        yield Note(ABOUT, id="tray-about")
 
     def on_show(self) -> None:
         self.run_worker(
