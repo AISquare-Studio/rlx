@@ -48,8 +48,11 @@ login Keychain item Claude Code keeps them in, :func:`read_keychain`) are read t
 describe an account; nothing here writes either. Claude Code refreshes its own
 tokens — a token found expired is reported as such, never refreshed, because a
 second writer racing the agent for that file is how a login gets corrupted. The
-one write into ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
-copied from another account under Claude Code's own lock, and nothing else.
+one write into an existing ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
+copied from another account under Claude Code's own lock, and nothing else. A Kimi-backed
+slot's (``services.kimi_slots``) is the one ``.claude.json`` rlx creates: in the new slot,
+before Claude Code ever ran there, saying onboarding is done; its key is a file of the slot's
+own (``agent_adapters.claude_provider``), never a login of Claude Code's.
 
 **Codex logins are slots too.** Every agent whose adapter has an accounts
 slot (``core.agent_adapters.types.AgentAccounts``) keeps its managed homes the
@@ -102,6 +105,7 @@ from aisquare.models import (
 )
 
 if TYPE_CHECKING:
+    from aisquare.core.agent_adapters.claude_provider import SlotProvider
     from aisquare.core.agent_adapters.types import (
         AgentAccounts,
         SharedMemory,
@@ -648,6 +652,7 @@ def create_account(agent: str = AGENT) -> ClaudeAccount:
         marker["agent"] = agent  # Claude Code's slots' markers have always gone without
     (account.config_dir / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     reserve_number(account)
+    forget_keychain_reads(account)  # a read kept for a slot on this number before it
     return account
 
 
@@ -715,9 +720,14 @@ def remove_account(account: ClaudeAccount) -> Path:
     costs nothing if it was a mistake; ``aisquare accounts`` never lists it and
     the number is free for the next add. The scratch directory is cache and
     goes. Refuses the default slot, which was never ours to move.
+
+    A Kimi Code-backed slot's key is deleted before this, by its one caller
+    (``services.claude_accounts.remove``, ``claude_provider.forget_key``), so it never
+    stays in the kept directory: retire a slot through that, never through this alone.
     """
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to remove")
+    forget_keychain_reads(account)  # the next slot on its number has the same item
     stamp = _now().strftime(_REMOVED_STAMP)
     target = account.config_dir.with_name(f"{account.slot}.removed-{stamp}")
     counter = 1
@@ -735,6 +745,7 @@ def discard_account(account: ClaudeAccount) -> None:
     """Delete a managed slot that never signed in — an abandoned add leaves no trace."""
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to discard")
+    forget_keychain_reads(account)  # the next slot on its number has the same item
     shutil.rmtree(account.config_dir, ignore_errors=True)
     if account.tmp_dir is not None:
         shutil.rmtree(account.tmp_dir, ignore_errors=True)
@@ -860,8 +871,7 @@ def credentials(account: ClaudeAccount, *, fresh: bool = False) -> ClaudeCredent
     """The stored OAuth credentials, or ``None`` when none are stored or they cannot be read.
 
     :func:`stored_login`'s credentials, for a reader that needs no reason when there are
-    none. ``fresh`` reads the Keychain again rather than take a read from the last
-    :data:`KEYCHAIN_MEMO_SECONDS`.
+    none. ``fresh`` reads the Keychain again rather than take the read this process kept.
     """
     return stored_login(account, fresh=fresh).credentials
 
@@ -926,6 +936,25 @@ class LoginUnreadable(Exception):
         self.problem = problem
 
 
+def auto_selectable(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
+    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
+    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
+    a role binding and a default take any slot."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.auto_selectable(account)
+
+
+def provider_fingerprint(account: ClaudeAccount) -> str | None:
+    """The login fingerprint of a slot whose model provider is not Anthropic's: the digest of a
+    Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage
+    readings are cached under as an Anthropic slot's are under its token's. ``None`` for
+    every other slot, which :func:`login_digest` and its Keychain item answer as before."""
+    provider = _provider(account)
+    return _provider_key_digest(provider) if provider is not None else None
+
+
 def login_digest(creds: ClaudeCredentials) -> str:
     """A digest of a Claude Code login (its token and expiry), never the token: the accounts
     slot's ``login_fingerprint``, and the usage cache's key."""
@@ -933,7 +962,9 @@ def login_digest(creds: ClaudeCredentials) -> str:
     return hashlib.sha256(f"{creds.access_token}\0{stamp}".encode()).hexdigest()
 
 
-def stored_login(account: ClaudeAccount, *, fresh: bool = False) -> StoredLogin:
+def stored_login(
+    account: ClaudeAccount, *, fresh: bool = False, again: str | None = None
+) -> StoredLogin:
     """The ONE credential source: the account's login where Claude Code keeps it.
 
     On macOS that is the login Keychain, in the item :func:`keychain_service` names for
@@ -943,13 +974,23 @@ def stored_login(account: ClaudeAccount, *, fresh: bool = False) -> StoredLogin:
     (:func:`plaintext_credentials_path`), as on Linux, where Claude Code writes it (0600)
     into the config dir and nothing else. ``fresh`` is :func:`credentials`'.
 
+    The item's read is the one this process kept until something could have changed it
+    (:func:`forget_keychain_reads`). A token it holds that has expired since is read once
+    more: Claude Code renews it in the item, and the token renewed is the one to use.
+    ``again`` is a login that could not be used otherwise, by its :func:`login_digest` (the
+    endpoint refused it): read once more too. A read of a login that failed (none, expired,
+    refused) is asked again once it is :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`).
+
     Another agent's account keeps no Claude Code login: none is read for it, from the
     Keychain or a file (its adapter's accounts slot reads its own).
     """
     if not _claude_codes(account):
         return StoredLogin(None)
     if keychain_platform():
-        read = read_keychain(keychain_service(account), keychain_account(), fresh=fresh)
+        service, user = keychain_service(account), keychain_account()
+        read = read_keychain(service, user, fresh=fresh, again=again)
+        if not fresh and read.credentials is not None and read.credentials.expired():
+            read = read_keychain(service, user, again=login_digest(read.credentials))
         if read.found or read.unreadable is not None:
             return StoredLogin(read.credentials, read.unreadable, read.problem)
         return StoredLogin(credentials_in(_read_json(plaintext_credentials_path(account))))
@@ -998,11 +1039,12 @@ def item_login(account: ClaudeAccount, *, fresh: bool = False) -> ItemLogin:
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``), a
     ``LoginUnreadable`` it raises being the store that would not say. That fingerprint goes
     through the same memo, by the item its slot names (:func:`keychain_item`), for this
-    store: asked once per :data:`KEYCHAIN_MEMO_SECONDS`, a refusal until
-    :func:`forget_keychain_reads`, unless ``fresh``. Before, it was asked on every two-second
-    tick of every slot, a Keychain read each (r37 finding 7 of #113). It carries no expiry:
-    the slot says none, so the row a locked process serves by holds none either. Asked only
-    of a slot that names an item."""
+    store: asked once, and again only once something can have changed the item
+    (:func:`forget_keychain_reads`), or ``fresh``, or once a read of no login is
+    :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`). Before, it was asked on every
+    two-second tick of every slot, a Keychain read each (r37 finding 7 of #113). It carries
+    no expiry: the slot says none, so the row a locked process serves by holds none either.
+    Asked only of a slot that names an item."""
     if _claude_codes(account):
         login = stored_login(account, fresh=fresh)
         if login.unreadable is not None:
@@ -1099,13 +1141,6 @@ KEYCHAIN_TOOL = "/usr/bin/security"
 """The program that reads the item: never a shell, always this path, never one on PATH."""
 KEYCHAIN_TIMEOUT_SECONDS = 5.0
 """How long a read may take: a locked Keychain in a desktop session asks to be unlocked."""
-KEYCHAIN_MEMO_SECONDS = 10.0
-"""How long a read that answered (the item, or none) stands for the next readers in this
-process: the Accounts page reads each slot every two seconds, and one usage round read each
-token three times over (the cache's key, the request, the reading's record). A read the
-Keychain refused (locked, an unlock cancelled, no answer) stands until someone asks again
-(:func:`forget_keychain_reads`): asked by itself, a locked Keychain in a desktop session
-puts its unlock dialog up for every read, which every tick of asq's would repeat."""
 SECURE_STORAGE_VAR = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 """Claude Code's override of the directory its secure storage is keyed on: it wins."""
 KEYCHAIN_ACCOUNT_FALLBACK = "claude-code-user"
@@ -1214,18 +1249,46 @@ class KeychainRead:
     """The kind of :attr:`unreadable`, when it is set."""
 
 
-_KEYCHAIN_READS: dict[tuple[str, ...], tuple[float, KeychainRead]] = {}
-"""The last read of each (service, account), with when it was taken (``time.monotonic``)."""
+USAGE_MAX_AGE_SECONDS = 300.0
+"""Five minutes: how old a recorded usage reading may be and still be served (the
+service's cache, ``services.claude_accounts.USAGE_MAX_AGE_SECONDS``), and how long a kept
+Keychain read of a login that failed stands (:func:`_remembered`). A sign-in done outside rlx
+shows within it in a process no focus event reaches: the service, the tray, an asq nobody
+looks at."""
+
+_Kept = TypeVar("_Kept")
+_Memo = dict[tuple[str, ...], tuple[_Kept, str | None, float]]
+"""A Keychain memo: each item's last read, by its key, with the login it was asked again for
+(``again``, or ``None``) and when it was kept (:func:`_monotonic`)."""
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+_KEYCHAIN_READS: _Memo[KeychainRead] = {}
+"""The last read of each (service, account), kept until something can have changed the item
+(:func:`forget_keychain_reads`), with the login it was asked again for, if it was
+(``again``: :func:`_remembered`), and when it was kept: a login that failed lapses."""
 _KEYCHAIN_READS_LOCK = threading.Lock()
 _KEYCHAIN_GENERATION = [0]
-"""Bumped by each :func:`forget_keychain_reads`: a read that began before one is not kept,
-or a refusal from before an unlock would stand after the refresh that asked again."""
+"""Bumped by each :func:`forget_keychain_reads`: a read that began before one that covers its
+item is not kept, or a refusal from before an unlock would stand after the refresh that asked
+again."""
+_FORGOTTEN_ALL = [0]
+"""The :data:`_KEYCHAIN_GENERATION` of the last forget of every item."""
+_FORGOTTEN: dict[tuple[str, ...], int] = {}
+"""The :data:`_KEYCHAIN_GENERATION` of the last forget of each item alone, by its key."""
+_FORGOTTEN_LOGINS = [0]
+"""The :data:`_KEYCHAIN_GENERATION` of the last :func:`forget_keychain_logins` (the app's
+focus-in): a login read that began before it is not kept; an answer the store would not give
+still is."""
 _KEYCHAIN_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """One lock per (service, account), held from the look at the memo to the keeping of the
 answer (:func:`read_keychain`); made under ``_KEYCHAIN_READS_LOCK``."""
-_ITEM_LOGINS: dict[tuple[str, ...], tuple[float, ItemLogin]] = {}
-"""The last :func:`item_login` of another agent's Keychain item, by (store, item, account),
-with when it was taken: its slot's ``login_fingerprint``, kept as Claude Code's read is."""
+_ITEM_LOGINS: _Memo[ItemLogin] = {}
+"""The last :func:`item_login` of another agent's Keychain item, by (store, item, account): its
+slot's ``login_fingerprint``, kept as Claude Code's read is."""
 _ITEM_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """:data:`_KEYCHAIN_ASKING` for :data:`_ITEM_LOGINS`, apart from it: a slot that reads its
 item through :func:`read_keychain` takes that item's lock inside this one."""
@@ -1233,58 +1296,170 @@ item through :func:`read_keychain` takes that item's lock inside this one."""
 _Read = TypeVar("_Read", KeychainRead, ItemLogin)
 
 
-def _monotonic() -> float:
-    return time.monotonic()
+def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
+    """Drop the remembered Keychain reads, so the next reader asks the Keychain: every item's,
+    or ``account``'s alone. A read stands until something can have changed its item, and
+    these are those things (AC4):
 
+    - the Accounts page opens: the person may have signed in or out elsewhere meanwhile,
+      unlocked the Keychain, or allowed rlx in at the row's word;
+    - the app gains focus, through :func:`forget_keychain_logins`, which keeps a locked or
+      refused answer;
+    - *↻ Refresh usage* (``cached_usage(force=True)``), and the home's move;
+    - rlx adding or removing a slot (``account``'s alone): the next slot on its number has
+      the same item. rlx's own sign-in reads its slot afresh (``fresh``) as its window waits.
 
-def forget_keychain_reads() -> None:
-    """Drop every remembered Keychain read, so the next asks the Keychain: a forced refresh,
-    after someone unlocked the Keychain or allowed aisquare in at the row's word. Another
-    agent's item logins (:func:`item_login`) are dropped with them."""
+    A process starts with nothing kept, and a token that cannot be used is read once more
+    (``again``, :func:`stored_login`). The one timer is for a login that failed: a read of
+    no login, an expired one, or one the endpoint refused that the item still held is asked
+    again once it is :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`), so the service
+    and the tray, which get no focus event, see a sign-in done elsewhere. Another agent's
+    item logins (:func:`item_login`) are dropped with them."""
+    keys = None if account is None else _memo_keys(account)
     with _KEYCHAIN_READS_LOCK:
-        _KEYCHAIN_READS.clear()
-        _ITEM_LOGINS.clear()
         _KEYCHAIN_GENERATION[0] += 1
+        if keys is None:
+            _KEYCHAIN_READS.clear()
+            _ITEM_LOGINS.clear()
+            _FORGOTTEN_ALL[0] = _KEYCHAIN_GENERATION[0]
+            return
+        for key in keys:
+            _KEYCHAIN_READS.pop(key, None)
+            _ITEM_LOGINS.pop(key, None)
+            _FORGOTTEN[key] = _KEYCHAIN_GENERATION[0]
+
+
+def forget_keychain_logins() -> None:
+    """:func:`forget_keychain_reads` of every item for the app's focus-in, keeping each answer
+    the store would not give (``unreadable``: locked, refused, timed out): the person may have
+    signed in or out elsewhere meanwhile, so each login is read again, but asking a locked
+    Keychain again puts its unlock dialog up again. That dialog takes the focus, and Cancel
+    gives it back: dropped on focus-in, a locked answer was asked again at once, once per slot,
+    a loop for anyone whose login Keychain stays locked (RR1, MAJOR 3). Such an answer is asked
+    again on the person's own word: *↻ Refresh usage*, which its row says, the Accounts page
+    opened, a sign-in. A read in flight across this is kept if the store would not give it,
+    so the answer of the dialog the focus came back from stands too."""
+    with _KEYCHAIN_READS_LOCK:
+        _KEYCHAIN_GENERATION[0] += 1
+        for key in [key for key, kept in _KEYCHAIN_READS.items() if kept[0].unreadable is None]:
+            del _KEYCHAIN_READS[key]
+        for key in [key for key, kept in _ITEM_LOGINS.items() if kept[0].unreadable is None]:
+            del _ITEM_LOGINS[key]
+        _FORGOTTEN_LOGINS[0] = _KEYCHAIN_GENERATION[0]
+
+
+def _memo_keys(account: ClaudeAccount) -> list[tuple[str, ...]]:
+    """The keys ``account``'s item is remembered by: Claude Code's (service, account), another
+    agent's (store, item, account), as :func:`read_keychain` and :func:`item_login` keep it."""
+    user = keychain_account()
+    if _claude_codes(account):
+        return [(keychain_service(account), user)]
+    item = keychain_item(account)
+    return [] if item is None else [(str(paths.db_path()), item, user)]
 
 
 def _remembered(
-    reads: dict[tuple[str, ...], tuple[float, _Read]],
+    reads: _Memo[_Read],
     asking: dict[tuple[str, ...], threading.Lock],
     key: tuple[str, ...],
     ask: Callable[[], _Read],
     *,
     fresh: bool,
+    again: str | None = None,
 ) -> _Read:
-    """``ask()``'s answer for ``key``, through ``reads``: the last one while it is under
-    :data:`KEYCHAIN_MEMO_SECONDS` old, a refusal (``unreadable``) until
-    :func:`forget_keychain_reads`, unless ``fresh``; else asked, under ``key``'s own lock in
-    ``asking``, and kept unless a forget came meanwhile (:func:`read_keychain`)."""
+    """``ask()``'s answer for ``key``, through ``reads``: the last one until
+    :func:`forget_keychain_reads` drops it, unless ``fresh``; else asked, under ``key``'s own
+    lock in ``asking``, and kept unless a forget of its item came meanwhile.
+
+    ``again`` is a login the last answer gave that could not be used (expired, refused), by
+    its :func:`login_digest`: the item is asked once more, unless the last answer is already
+    what asking again for that login answered. One re-read per login that failed, not a
+    loop: a renewed login that fails in its turn is asked again once.
+
+    A kept answer of a login that failed (:func:`_failed`: none, or the one asked again for,
+    expired or refused, still held) lapses once it is :data:`USAGE_MAX_AGE_SECONDS` old: the
+    next reader asks once, so a sign-in done outside rlx shows in a process no focus event
+    reaches. Asked again, the same failed login is kept as it was asked again for, and lapses
+    in its turn: one read per lapse, never one per tick. An answer the store would not give
+    (locked, refused, timed out) stands until a forget, but the focus-in's, which keeps it
+    (:func:`forget_keychain_logins`): asked again, a locked Keychain puts its unlock dialog
+    up again."""
     with _KEYCHAIN_READS_LOCK:
         lock = asking.setdefault(key, threading.Lock())
     with lock:
         with _KEYCHAIN_READS_LOCK:
             remembered = None if fresh else reads.get(key)
             generation = _KEYCHAIN_GENERATION[0]
+        lapsed = False
         if remembered is not None:
-            taken, read = remembered
-            if read.unreadable is not None or 0 <= _monotonic() - taken < KEYCHAIN_MEMO_SECONDS:
+            read, asked_again_for, kept_at = remembered
+            lapsed = (
+                _failed(read, asked_again_for) and _monotonic() - kept_at >= USAGE_MAX_AGE_SECONDS
+            )
+            if not lapsed and (again is None or asked_again_for == again):
                 return read
         read = ask()
+        if remembered is None:
+            asked_for = None
+        elif again is not None:
+            asked_for = again
+        else:  # lapsed: the same failed login is still the one asked again for
+            asked_for = remembered[1] if _login_of(read) == remembered[1] else None
         with _KEYCHAIN_READS_LOCK:
-            if _KEYCHAIN_GENERATION[0] == generation:
-                reads[key] = (_monotonic(), read)
+            forgotten = max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0))
+            if read.unreadable is None:
+                forgotten = max(forgotten, _FORGOTTEN_LOGINS[0])
+            if forgotten <= generation:
+                reads[key] = (read, asked_for, _monotonic())
         return read
 
 
-def read_keychain(service: str, account: str, *, fresh: bool = False) -> KeychainRead:
+def _worked(account: ClaudeAccount, creds: ClaudeCredentials) -> None:
+    """The endpoint took ``creds`` (:func:`endpoint_usage`): a kept read of that login, asked
+    again for after a refusal, is no longer one that failed (:func:`_failed`), and stands as
+    a good one does. Without this, a token refused once that then worked was read again
+    every :data:`USAGE_MAX_AGE_SECONDS` until an event (review of be7a2d2a, n1)."""
+    if not (_claude_codes(account) and keychain_platform()):
+        return
+    key, login = (keychain_service(account), keychain_account()), login_digest(creds)
+    with _KEYCHAIN_READS_LOCK:
+        kept = _KEYCHAIN_READS.get(key)
+        if kept is not None and kept[1] == login and _login_of(kept[0]) == login:
+            _KEYCHAIN_READS[key] = (kept[0], None, kept[2])
+
+
+def _login_of(read: KeychainRead | ItemLogin) -> str | None:
+    """The login ``read`` holds, by its digest (:func:`login_digest`, or an item login's
+    fingerprint); ``None`` when it holds none."""
+    if isinstance(read, ItemLogin):
+        return read.token
+    return None if read.credentials is None else login_digest(read.credentials)
+
+
+def _failed(read: KeychainRead | ItemLogin, asked_again_for: str | None) -> bool:
+    """Whether ``read`` is of a login that failed, which :func:`_remembered` lets lapse: none
+    (signed out, never signed in), or the one it was asked again for, which the item still
+    held: expired (:func:`stored_login`) or refused by the endpoint (:func:`endpoint_usage`).
+    Not an answer the store would not give (``unreadable``)."""
+    if read.unreadable is not None:
+        return False
+    login = _login_of(read)
+    return login is None or login == asked_again_for
+
+
+def read_keychain(
+    service: str, account: str, *, fresh: bool = False, again: str | None = None
+) -> KeychainRead:
     """The item ``service``/``account`` of the login Keychain, read through ``security``.
 
     ``security find-generic-password -a <account> -w -s <service>``, run as an argument
     list (never a shell) under :data:`KEYCHAIN_TIMEOUT_SECONDS`, prints the item's text,
     the same JSON as ``.credentials.json``. Nothing it prints is logged, kept or put into
     a reason or an exception; the credentials lifted out of it are kept in this process
-    for :data:`KEYCHAIN_MEMO_SECONDS` (a refusal: until :func:`forget_keychain_reads`)
-    unless ``fresh``. A read is a subprocess, which callers run off the UI thread.
+    until something can have changed the item (:func:`forget_keychain_reads`), unless
+    ``fresh``; ``again`` asks once more for a login that could not be used, and a login that
+    failed is asked again once its read is :data:`USAGE_MAX_AGE_SECONDS` old
+    (:func:`_remembered`). A read is a subprocess, which callers run off the UI thread.
 
     No item (exit 44), or no login Keychain at all (37, 50), is ``found=False``; a locked
     Keychain, one that refused, a timeout and anything else is ``unreadable``, in words.
@@ -1302,6 +1477,7 @@ def read_keychain(service: str, account: str, *, fresh: bool = False) -> Keychai
         (service, account),
         lambda: _ask_keychain(service, account),
         fresh=fresh,
+        again=again,
     )
 
 
@@ -1682,7 +1858,13 @@ class FailedTurn:
     at: datetime | None = field(default=None, compare=False)
 
 
-def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> LimitNotice | None:
+def parse_limit_notice(
+    text: str | None,
+    *,
+    now: datetime | None = None,
+    reading: ClaudeUsage | None = None,
+    account: ClaudeAccount | None = None,
+) -> LimitNotice | None:
     """Read ``You've hit your session limit · resets 12:30am (America/Toronto)``, or ``None``.
 
     That is the rendered text Claude Code shows — and hands a ``StopFailure``
@@ -1699,12 +1881,24 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
     that day, in the year it names or the nearest. A ``rate_limit`` that is not a usage limit —
     ``Request rejected (429)`` from an API key, the server's own throttle —
     does not match, and the caller treats it as a limit with no reset time.
+
+    A Kimi-backed slot's quota message (``You've reached your 5-hour usage limit. …``, which
+    Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
+    :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
+    such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
+    record, whose window says the reset the message does not. Any other account's message, or
+    one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
+    caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
+    hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
+    notice they hand in; this fallback is for a caller that holds the slot itself.
     """
     if not text:
         return None
     match = _LIMIT_MESSAGE.search(text)
     if match is None:
-        return None
+        if account is None or provider_fingerprint(account) is None:
+            return None
+        return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
     when = (match.group("when") or "").strip()
@@ -1712,6 +1906,23 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
         return LimitNotice(window, None)
     resets_at = _resolve_reset(when, match.group("zone"), now or _now())
     return LimitNotice(window, resets_at)
+
+
+def kimi_limit_notice(
+    text: str | None, *, now: datetime | None = None, reading: ClaudeUsage | None = None
+) -> LimitNotice | None:
+    """A Kimi quota message as a :class:`LimitNotice` (``agent_adapters.claude_kimi``): its
+    window (``session``, ``weekly``, ``monthly``) and the reset of that window in ``reading``
+    when one is on record, else the most the window can still run
+    (``claude_kimi.WINDOW_BOUNDS``: five hours, seven days, and 31 days for a monthly limit,
+    whose billing cycle Kimi does not name), so every Kimi limit leaves a mark. ``None`` for
+    any other text."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    window = claude_kimi.limit_window(text)
+    if window is None:
+        return None
+    return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
 
 
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
@@ -1995,6 +2206,9 @@ def apply_launch_env(
     if account.managed:
         env.update(launch_env(account))
         wanted = {kept: plain.get(var) for var, kept in plain_vars.items()}
+        # A Kimi-backed slot signs in by its key helper alone: a key or token the shell
+        # carries would win over it in Claude Code, and send Kimi's requests elsewhere.
+        wanted.update(dict.fromkeys(_launch_drops(account)))
     else:
         wanted = {var: plain.get(var) for var in launch_vars}
         wanted.update(dict.fromkeys(plain_vars.values()))  # restored in place: no copy to go stale
@@ -2004,6 +2218,12 @@ def apply_launch_env(
         else:
             env[var] = value
     return env
+
+
+def _launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
+    from aisquare.core.agent_adapters import claude_provider
+
+    return claude_provider.launch_drops(account)
 
 
 # --- Claude Code's accounts slot (core.agent_adapters.types.AgentAccounts) ---------------
@@ -2198,9 +2418,16 @@ def endpoint_usage(
     ``read_usage`` has it do so. A Keychain that would not show the token says why
     (locked, refused; locked in an SSH login, :func:`keychain_cause`), and asks for
     no log-in. No reason ever carries the token. ``fresh`` reads the login again
-    rather than take a Keychain read from the last :data:`KEYCHAIN_MEMO_SECONDS`:
-    after a refresh, the token it left. ``fetched_at`` is left for the caller to
-    stamp.
+    rather than take the read this process kept: after a refresh, the token it left.
+    ``fetched_at`` is left for the caller to stamp.
+
+    A token the endpoint refused (a 401) may be one Claude Code has renewed since this
+    process read the item: the item is read once more (``again``, :func:`stored_login`),
+    and a token it holds now, another, is sent once. One the item still holds is refused
+    as it stands, and not read again for it until something can have changed the item, or
+    its read is :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`). A token the
+    endpoint takes is a login that works, whatever it answered before: its kept read no
+    longer lapses (:func:`_worked`).
 
     Every window the endpoint sends is read (#277): the per-family weeks
     (``seven_day_opus``, ``seven_day_sonnet``: :attr:`ClaudeUsage.family_week_percent`),
@@ -2212,6 +2439,20 @@ def endpoint_usage(
     window is no reading.
     """
     login = stored_login(account, fresh=fresh)
+    reading = _usage_of(login, now=now, fetch=fetch)
+    creds = login.credentials
+    if not fresh and creds is not None and reading.cause is UsageCause.token_rejected:
+        renewed = stored_login(account, again=login_digest(creds))
+        if renewed.credentials is not None and renewed.credentials != creds:
+            reading = _usage_of(renewed, now=now, fetch=fetch)
+    elif creds is not None and reading.available:
+        _worked(account, creds)
+    return reading
+
+
+def _usage_of(login: StoredLogin, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
+    """:func:`endpoint_usage` of the login ``login`` holds: the endpoint's answer to its
+    token, or why it was not asked."""
     creds = login.credentials
     if creds is None:
         if login.unreadable is None:
@@ -2298,6 +2539,43 @@ class ClaudeFolderTrust:
         return claude_sharing.grant_trust(claude_json_path(account), *keys)
 
 
+# --- a slot whose model provider is not Anthropic (agent_adapters.claude_provider) ----------
+#
+# A Kimi Code-backed slot is a Claude Code slot signed in by a key file of its own, not an
+# OAuth login: no `.claude.json` identity, no credentials file, no Keychain item. Its
+# provider says who it is and whether it is signed in; every other answer is as for any slot.
+
+
+def _provider(account: ClaudeAccount) -> SlotProvider | None:
+    from aisquare.core.agent_adapters import claude_provider  # it imports this module
+
+    return claude_provider.provider_of(account)
+
+
+def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
+    """What a provider-backed slot reads as where an email would be: ``Kimi Code key``, its
+    region as the organisation, and a digest of its key as the account id (two slots with
+    one key are one login), never the key."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    return ClaudeIdentity(
+        email=claude_provider.IDENTITY,
+        organization=claude_provider.region_label(provider.region),
+        account_uuid=_provider_key_digest(provider),
+    )
+
+
+def _provider_key_digest(provider: SlotProvider) -> str | None:
+    """A digest of the slot's key (its login's fingerprint), never the key; ``None`` with no
+    key in its file."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    key = claude_provider.read_key(provider)
+    if key is None:
+        return None
+    return f"{provider.name}:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+
 # --- a stale token, refreshed quietly ----------------------------------------------------------
 #
 # Claude Code's, never ours: exchanging the refresh token here would rotate it under every
@@ -2348,6 +2626,8 @@ class ClaudeCodeAccounts:
         self.memory = memory
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            return None  # a key file in the slot, no Keychain item (`_provider`)
         return keychain_service(account)  # hashed from the dir its launch is given
 
     def sign_in_args(self) -> tuple[str, ...]:
@@ -2390,15 +2670,30 @@ class ClaudeCodeAccounts:
     def identity(
         self, account: ClaudeAccount, *, env: Mapping[str, str] | None = None
     ) -> ClaudeIdentity | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_identity(provider)
         return read_identity(claude_json_path(account, env=env))
 
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider) is not None
         return _claude_signed_in(account, fresh=fresh)
 
     def subscription(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            # No Anthropic plan: the Kimi membership's tier, as its last /usages read found it
+            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), with no request.
+            from aisquare.core.agent_adapters import claude_kimi
+
+            return claude_kimi.plan_label(account)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:
+        provider = _provider(account)
+        if provider is not None:
+            return "ok" if _provider_key_digest(provider) is not None else "missing"
         login = stored_login(account)
         return "unreadable" if login.unreadable is not None else token_state(login.credentials)
 
@@ -2410,6 +2705,13 @@ class ClaudeCodeAccounts:
         fetch: UsageFetch,
         fresh: bool = False,
     ) -> ClaudeUsage:
+        # A Kimi-backed slot reads Kimi's windows, never Anthropic's endpoint, which it has no
+        # login for (``agent_adapters.claude_kimi``).
+        from aisquare.core.agent_adapters import claude_kimi
+
+        kimi = claude_kimi.account_usage(account, now=now, fetch=fetch)
+        if kimi is not None:
+            return kimi
         return endpoint_usage(account, now=now, fetch=fetch, fresh=fresh)
 
     def limit_from_transcript(
@@ -2423,6 +2725,9 @@ class ClaudeCodeAccounts:
         return None
 
     def login_fingerprint(self, account: ClaudeAccount) -> str | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider)
         login = stored_login(account, fresh=True)
         if login.unreadable is not None:
             raise LoginUnreadable(login.unreadable, problem=login.problem)

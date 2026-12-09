@@ -42,6 +42,7 @@ from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_
 from aisquare.core.selfcli import CliResult
 from aisquare.core.shell_line import command_line
 from aisquare.core.store import store_session
+from aisquare.core.version import PRODUCT_NAME
 from aisquare.core.workspace import find_project_root, git_common_root, project_id_for
 from aisquare.models import CheckStatus, DoctorCheck, ProjectInfo, SetupReport
 from aisquare.services import install_route
@@ -564,6 +565,9 @@ KNOWN_FIXES: tuple[_KnownFix, ...] = (
     # in the fleet's own tmux, where it outlives asq.
     _KnownFix("watch --stop", ("watch", "--stop"), "machine"),
     _KnownFix("watch --detach", ("watch", "--detach"), "machine"),
+    # rlx's service (the service row, SV1): started in the background, through the OS where it
+    # starts at login, so the tray shows.
+    _KnownFix("service start", ("service", "start"), "machine"),
 )
 
 _MENTION = re.compile(
@@ -644,6 +648,8 @@ class FixCommand:
             return "Stop the watcher"
         if self.argv == ("watch", "--detach"):
             return "Start the watcher"
+        if self.argv == ("service", "start"):
+            return f"Start {PRODUCT_NAME}'s service"
         if self.pane:
             for known in PANE_FIXES:
                 if known.command == self.argv:
@@ -743,9 +749,13 @@ def fix_commands(checks: Iterable[DoctorCheck]) -> list[FixCommand]:
     fixes: list[FixCommand] = []
     seen: set[tuple[str, ...]] = set()
     for check in checks:
-        if check.status is CheckStatus.ok or not check.fix:
+        # A problem's fix; or an ok row's offer, a quiet button (the service row turned off by
+        # the person, SV1), as a pane fix's is below.
+        ok = check.status is CheckStatus.ok
+        hint = check.offer if ok else check.fix
+        if not hint:
             continue
-        for match in _MENTION.finditer(check.fix):
+        for match in _MENTION.finditer(hint):
             known = _BY_MENTION[match.group("mention")]
             argv = _argv_for(known, match.group("rest"))
             if argv is None or argv in seen or _another_homes(known, argv):
@@ -756,8 +766,9 @@ def fix_commands(checks: Iterable[DoctorCheck]) -> list[FixCommand]:
                     check=check.name,
                     argv=argv,
                     scope=known.scope,
-                    source=check.fix,
+                    source=hint,
                     interactive=known.interactive,
+                    quiet=ok,
                 )
             )
     panes = pane_available()

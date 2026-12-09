@@ -52,6 +52,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
     _overview,
     _script_claude_sign_in,
     _status,
+    add_account_of,
     drive,
     fleet_app,
     no_real_tmux,
@@ -80,8 +81,11 @@ _REAL_INSTALL = service.install
 #: flag, hidden from ``codex login --help``, prints a URL and a one-time code, and has the
 #: strings of the device-code flow ("Follow these steps to sign in with ChatGPT using device
 #: code authorization", "device auth timed out after 15 minutes"). 0.164.0 is the beta's
-#: floor, so no release it holds signs in with plain ``login``.
-DEVICE_AUTH_MEASURED = frozenset({"0.164.0", "0.166.0", "0.167.0"})
+#: floor, so no release it holds signs in with plain ``login``. 0.174.0, the current pin since
+#: CX1, was read off its source, not run (CX1 installs nothing): its ``codex login`` command is
+#: 0.167.0's to the letter (``cli/src/main.rs``, ``#[arg(long = "device-auth")]``) and its
+#: ``login/src/device_code_auth.rs`` holds both strings.
+DEVICE_AUTH_MEASURED = frozenset({"0.164.0", "0.166.0", "0.167.0", "0.174.0"})
 
 STEPS = "open the URL it prints, on any device, and enter the code it shows"
 HINT = (
@@ -572,7 +576,8 @@ def test_asq_add_codex_runs_login_device_auth_and_says_what_to_do_with_the_code(
     runner: CliRunner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """*+ Add* in the Codex section opens ``accounts run <slot> login --device-auth``, and
+    """Codex in *+ Add account*'s ▾ (#106: *+ Add* in the Codex section before) opens
+    ``accounts run <slot> login --device-auth``, and
     its pane says to open the URL Codex prints on any device and enter the code. Run as the
     pane would, the command reaches codex as ``login --device-auth``."""
     monkeypatch.setattr(TmuxServer, "pane_facts", lambda self, pane: _Alive())
@@ -580,10 +585,8 @@ def test_asq_add_codex_runs_login_device_auth_and_says_what_to_do_with_the_code(
     monkeypatch.setattr(service, "abandon_sign_in", lambda account: False)
 
     async def go(pilot: Pilot[None]) -> tuple[ClaudeAccount, str]:
-        app_ = fleet_app(pilot)
         view = await open_accounts(pilot)
-        await pilot.click("#codex-add")
-        await settle(app_)
+        await add_account_of(pilot, CODEX)
         assert view.login is not None and view.login.fresh
         return view.login.account, shown(view.query_one("#login-header", Static))
 

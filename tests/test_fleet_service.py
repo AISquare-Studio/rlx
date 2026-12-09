@@ -8069,6 +8069,7 @@ def test_the_boards_limited_chip_names_the_agents_own_project_under_a_hub(
     board under ``AISQUARE_TEAM_HUB``, and the ``limited`` chip's ``fleet switch`` named
     that board's project, where the agent's row is not: it refused with "no live agent".
     It names the agent's own row's project and label. A session with no row has none."""
+    from aisquare.cli.ui import icons
     from aisquare.cli.watch import board_frame
 
     hub = tmp_path / "hub"
@@ -8089,7 +8090,7 @@ def test_the_boards_limited_chip_names_the_agents_own_project_under_a_hub(
     frame = board_frame(height=40, width=200).plain
 
     switch = f"rlx fleet switch --project {stored.codename} {agent.label}"
-    assert f"⏳ limited — `{switch}`" in frame
+    assert f"{icons.LIMITED_ICON} limited — `{switch}`" in frame
     assert frame.count("rlx fleet switch") == 1, "the session with no row: the chip alone"
     assert team_project(hub).id not in frame
 
@@ -18479,7 +18480,7 @@ def _two_slots_with_usage(monkeypatch: pytest.MonkeyPatch, work: float, personal
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(work), "tok-personal": _payload(personal)}),
     )
 
@@ -18664,7 +18665,7 @@ def test_a_move_before_the_limit_says_so_and_picks_from_the_cache_the_hook_just_
         return payload
 
     endpoint = _Usage({"tok-work": live(92), "tok-personal": live(10)})
-    monkeypatch.setattr(accounts_service, "_http_get", endpoint)
+    monkeypatch.setattr(accounts_service, "http_get", endpoint)
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     assert agent.account_slot == 3  # headroom: account 2 is over the line
     assert agent.launch_spec is not None
@@ -18801,7 +18802,7 @@ def _third_slot_with_usage(
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage(
             {
                 "tok-work": _payload(work),
@@ -18840,7 +18841,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
 
     monkeypatch.setattr(  # the same three slots, the endpoint re-scripted
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(95), "tok-personal": _payload(99), "tok-third": _payload(90)}),
     )
     manual = fleet_service.switch(project, agent.label, to=None)
@@ -18865,7 +18866,7 @@ def test_a_manual_switch_falls_back_to_the_ladder_when_no_usage_can_be_read(
     accounts_service.set_default("3")
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     receipt = fleet_service.switch(project, agent.label)
 
@@ -18890,7 +18891,7 @@ def test_a_switch_that_finds_nothing_says_the_default_was_the_account_being_left
     accounts_service.set_disabled("3", True)  # so nothing after it can take the place
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     with pytest.raises(FleetError, match="no other account with headroom") as refused:
         fleet_service.switch(project, agent.label)
@@ -18964,7 +18965,7 @@ def test_an_automatic_hand_over_from_a_managed_slot_reads_and_launches_the_plain
     credentials.write_text(json.dumps(signed_in))
     work = _slot("work@example.com", "tok-work", expires_in=timedelta(days=3650))
     fetch = _Usage({"tok-plain": _payload(5), "tok-work": _payload(left_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
     # The worker's environment: what `launch --account 2` gave the agent, from a shell
@@ -19562,7 +19563,7 @@ def _a_plain_agent_with_no_slot(
     second = _slot("two@example.com", "tok-two", expires_in=timedelta(days=3650))
     assert second.slot == 2
     usage = _Usage({"tok-plain": _payload(5), "tok-two": _payload(slot_2_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", usage)
+    monkeypatch.setattr(accounts_service, "http_get", usage)
     # Its hook's report: the config dir it runs under, read off its transcript's path.
     _with_transcript(agent, None)
     assert agent.session_id is not None
@@ -19781,7 +19782,7 @@ def test_one_burst_after_the_notice_is_not_an_answer(
 ) -> None:
     """#153: output after the notification reads as ``working`` only while the pane is
     still producing it. Once it is quiet again the prompt may well still be there, and
-    the row must read 🔔 — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
+    the row must read ● — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _stale_board_session(agent, "attention", seen_ago=seen_ago)  # still fresh, hooks quiet since
     tmux.printed(agent.pane_id, ago=printed_ago)  # after the notice, then nothing
@@ -19797,7 +19798,7 @@ def test_the_bell_clears_when_the_pane_prints_after_the_notice(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """#153: a granted permission (or a classifier verdict) shows as output AFTER the
-    notification; the row must not stay 🔔 until a human types."""
+    notification; the row must not stay ● until a human types."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _board_session(agent, "attention")
     [parked] = fleet_service.list_agents(project)
@@ -21405,11 +21406,23 @@ def test_a_stop_whose_death_a_listing_recorded_asks_again_for_the_release_it_cou
     that worked, and the stop returned that row with nothing released, without asking.
     A listing has no report to carry a release the store refused, so a claim the dead
     session still held stayed with it until the lease lapsed, and nothing said so. The
-    stop asks again (a release is idempotent) and its receipt carries what that did."""
+    stop asks again (a release is idempotent) and its receipt carries what that did.
+
+    A stop marks the session before its ``/exit`` (review of #769), and a listing leaves a
+    marked row to the stop, so a listing records that death only when the mark was not set:
+    here the store refused it, which never fails a stop (``fleet._mark_stopping``)."""
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
     team_service.claim_task(mine.id, session_ref=first)
+    real_mark = SqliteStore.mark_handover
+
+    def mark_refused(self: SqliteStore, session_id: str, *, held_after: datetime) -> bool:
+        if session_id == first:
+            raise sqlite3.OperationalError("database is locked (fake)")
+        return real_mark(self, session_id, held_after=held_after)
+
+    monkeypatch.setattr(SqliteStore, "mark_handover", mark_refused)
     real_release = team_service.release_agent_claims
     refusals = 1
 

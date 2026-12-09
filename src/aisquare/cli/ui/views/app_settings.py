@@ -102,6 +102,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import (
     Button,
@@ -115,14 +116,17 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
+from textual.widgets._select import SelectCurrent, SelectOverlay
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.attach import NewBindScreen
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_asking
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.sidebar import short_path
+from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
@@ -140,11 +144,14 @@ from aisquare.core.agent_adapters.types import (
 )
 from aisquare.core.config import (
     CLAUDE_PERMISSION_MODES,
+    DEFAULT_ICON_STYLE,
+    ICON_STYLES,
     AccountsSettings,
     AppConfig,
     FleetRoleSettings,
     FleetSettings,
     RoleLaunchProfile,
+    TidySettings,
     UiSettings,
     UpdatesSettings,
     load_config,
@@ -228,8 +235,9 @@ _INPUTS = (
     "worktree-dir",
     "accounts-switch-at",
     "accounts-wait-minutes",
+    "tidy-limit-gb",
 )
-_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer")
+_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer", "tidy-limit")
 _SAID = {
     "default-agent": "the fallback coding agent",
     "escape-key": "the escape key",
@@ -245,6 +253,8 @@ _SAID = {
     "accounts-share-trust": "share folder trust",
     "accounts-share-settings": "share settings.json",
     "updates-check": "the daily release check",
+    "tidy-limit": "the size rlx's folders may take",
+    "tidy-limit-gb": "the size rlx's folders may take",
 }
 """How "Saved <what> · Undo" names each of the form's fields beside the per-role rows (M5)."""
 _ROLE_SAID = {
@@ -264,8 +274,9 @@ CROSS_AGENT_TIP = (
     "When every account of an agent is full, hand its work to another agent's account "
     "instead of waiting. A conversation cannot move between agents, so the other agent "
     "starts fresh with a brief of the work: the task, the board, the tree and the newest of "
-    "the conversation, which goes to that agent's vendor, with credentials scrubbed out "
-    "first (redaction.level). Off: a hand-over stays on its agent."
+    "the conversation, which goes to that agent's vendor with credentials scrubbed out "
+    "first, unless redaction is off: then as typed, with any password, key or token in it. "
+    "With this switch off, a hand-over stays on its agent."
 )
 """Said on the switch and its label. A tooltip is markup to Textual, which eats a ``[section]``:
 no square bracket is written in one (tests/test_ui_app_settings.py pins what it renders)."""
@@ -288,6 +299,59 @@ own agent's accounts are all full (``services.handoff``), and what the accounts 
 (``core.claude_sharing``)."""
 UPDATES_CHECK = "updates-check"
 """``[updates] check``'s switch: asq's daily release check (``services.updates``)."""
+TIDY_LIMIT = "tidy-limit"
+"""``[tidy] limit_gb``'s pick (OA6): Automatic, one of :data:`LIMIT_SIZES`, the file's own size,
+or Never."""
+TIDY_LIMIT_GB = "tidy-limit-gb"
+"""``[tidy] limit_gb``'s field for a size the pick does not offer, in GB."""
+LIMIT_SIZES = (10, 25, 50, 100)
+"""The sizes the pick offers, in GB."""
+PICK_LABEL_CELLS = 18
+"""How many cells of its label a closed pick (``Select``, 26 wide) draws on its one row: past
+them the label wraps, or is cut."""
+SIZE_WORKER = "app-settings-size"
+"""The worker that reads the free space the automatic limit is a tenth of (``tidy.size_reading``:
+the store and a ``statvfs``), off the UI thread."""
+
+
+def limit_value(setting: float | str) -> str:
+    """``[tidy] limit_gb`` as the pick's value: ``auto``, or the size in GB as a person writes it
+    (``40``, ``2.5``); ``0`` is Never."""
+    return "auto" if setting == "auto" else f"{float(setting):g}"
+
+
+def limit_options(setting: float | str, automatic: int | None) -> list[tuple[str, str]]:
+    """What the size pick offers: Automatic (with what it comes to now, once the worker has read
+    the free space), :data:`LIMIT_SIZES`, the file's own size where it is another, and Never. In
+    words, never the key (R13).
+
+    Automatic's row is ``Automatic: 25.0 GB`` and never longer than :data:`PICK_LABEL_CELLS`,
+    what the closed pick draws of a label on one row (``Select { width: 26; }``): a last
+    ``now`` was cut there (tester #8282), and ``Automatic: 999.9 MB`` would wrap onto a second
+    row, so a figure of 100 MB or more under 1 GB is said in whole MB. That Automatic moves
+    with the free space is said under the pick (:attr:`AppSettingsView.LIMIT_ABOUT`)."""
+    from aisquare.services.tidy import size_text
+
+    said = "Automatic"
+    if automatic is not None:
+        said = f"Automatic: {size_text(automatic)}"
+        if len(said) > PICK_LABEL_CELLS:
+            said = f"Automatic: {automatic // 10**6} MB"
+    options = [(said, "auto"), *[(f"{gb} GB", str(gb)) for gb in LIMIT_SIZES]]
+    value = limit_value(setting)
+    if value not in {"0", *(offered for _, offered in options)}:
+        options.append((f"{value} GB", value))
+    return [*options, ("Never", "0")]
+
+
+def limit_typed(setting: float | str) -> str:
+    """What the size field shows: the file's size where the pick has no row of its own for it,
+    else nothing."""
+    value = limit_value(setting)
+    offered = {"auto", "0", *(str(gb) for gb in LIMIT_SIZES)}
+    return "" if value in offered else value
+
+
 _UI_SWITCHES: dict[str, str] = {}
 """*User preferences*' ``[ui]`` switches saved by Save, by id → field: none since R17, whose
 *Display* tab saves each of its own as it is ticked (:data:`DISPLAY_CHOICES`)."""
@@ -299,6 +363,7 @@ DISPLAY_CHOICES = {
     "ui-bell": "bell",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
+    "ui-ask-for-star": "ask_for_star",
 }
 """*Display*'s switches, by id → ``[ui]`` field, in the tab's order."""
 DISPLAY_LABELS = {
@@ -306,12 +371,15 @@ DISPLAY_LABELS = {
     "ui-show-agent-marks": "Agent marks in a mixed fleet",
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
-    "ui-bell": "Bell when an agent needs you",
+    "ui-bell": "Bell and needs-you dots",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
+    "ui-ask-for-star": "Ask for a GitHub star now and then",
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
-themselves, the adapters' own (:func:`display_label`), never spelled here."""
+themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
+mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
+switch."""
 
 
 def _shown_pick(accounts: AccountsSettings) -> str:
@@ -329,6 +397,66 @@ def display_label(wid: str) -> str:
         return words
     glyphs = " ".join(adapter.mark.glyph for adapter in adapters() if adapter.mark is not None)
     return f"Agent marks ({glyphs}) in a mixed fleet" if glyphs else words
+
+
+ICONS_CHOICE = "ui-icons"
+"""*Display*'s *Icons* (``[ui] icons``, IC1): the look of the app's own marks, applied at once."""
+ICONS_LABEL = "Icons"
+ICONS_TIP = (
+    "The look of rlx's own marks: each role's, a group's and a project's, and Settings'. "
+    "It applies at once, as a theme does."
+)
+ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
+"""The roles whose marks each *Icons* choice shows, so its look is seen before it is chosen."""
+
+
+def icon_style_prompt(style: str, theme: Theme | None = None) -> Text:
+    """*Icons*' choice for ``style``: its name (the default's says so) and a few of its own marks,
+    each in its role's ink under ``theme``, as the sidebar draws them; with no ``theme``, in the
+    text's own colour (the highlight bar's, :class:`IconStyleSelect`)."""
+    chosen = icons.SETS[icons.STYLES[style]]
+    name = icons.STYLE_NAMES[style]
+    text = Text(f"{name} (default)" if style == DEFAULT_ICON_STYLE else name)
+    text.append(" ")
+    for role in ICON_SAMPLE:
+        ink = rich_ink(role_ink(theme, role)) if theme is not None else ""
+        text.append(" ")
+        text.append(chosen.roles[role], style=ink)
+    return text
+
+
+class IconStyleSelect(Select[str]):
+    """*Icons*' select: each choice its name and a few of its own marks (:func:`icon_style_prompt`),
+    the marks in their role inks, as the sidebar draws them; on the open list's highlight bar
+    in the bar's own text colour, as every mark on a bar is (the role inks read 1.0 to 3.9:1 on
+    it: tester of IC1, #9022/#9023; the group picker's rule, review of IC1). Painted again as
+    the highlight moves and on a theme change; the closed select's value in the theme's inks."""
+
+    def __init__(self, value: str, *, id: str | None = None) -> None:
+        super().__init__(
+            [(icon_style_prompt(style), style) for style in ICON_STYLES],
+            value=value,
+            allow_blank=False,
+            id=id,
+        )
+
+    def on_mount(self) -> None:
+        self.watch(self.query_one(SelectOverlay), "highlighted", self._paint_choices)
+        self.watch(self, "value", self._paint_choices)
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint_choices())
+
+    def _paint_choices(self, _changed: object = None) -> None:
+        overlay = self.query_one(SelectOverlay)
+        if overlay.option_count != len(ICON_STYLES):  # before Select lists its options
+            return
+        theme = self.app.current_theme
+        for index, style in enumerate(ICON_STYLES):
+            on_bar = index == overlay.highlighted
+            overlay.replace_option_prompt_at_index(
+                index, icon_style_prompt(style, None if on_bar else theme)
+            )
+        if isinstance(self.value, str):
+            self.query_one(SelectCurrent).update(icon_style_prompt(self.value, theme))
 
 
 ASK_AGAIN_BUTTON = "ui-ask-again"
@@ -750,6 +878,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     AppSettingsView .row { height: auto; margin-bottom: 1; }
     AppSettingsView .row Label { width: 1fr; max-width: 24; padding-top: 1; }
     AppSettingsView .row Select { width: 26; }
+    AppSettingsView #ui-icons { width: 1fr; min-width: 26; max-width: 36; }
+    AppSettingsView #ui-icons #label { text-wrap: nowrap; text-overflow: ellipsis; }
     AppSettingsView .row Input { width: 26; }
     AppSettingsView .row Switch { margin-left: 1; }
     AppSettingsView .role { height: auto; margin-bottom: 1; }
@@ -771,6 +901,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     }
     AppSettingsView #ui-ask-again { min-width: 0; margin: 0 0 1 1; }
     AppSettingsView .row .preference-label { width: 32; max-width: 32; }
+    AppSettingsView .limit-words { width: 1fr; height: auto; }
     AppSettingsView .about { color: $text-muted; height: auto; margin-bottom: 1; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
     AppSettingsView .advanced > Contents { padding: 0 0 0 1; }
@@ -826,6 +957,26 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     UPDATES_SECTION: ClassVar[tuple[str, str]] = ("Updates", "whether rlx looks for a new release")
     # One line: at 80x24, beside the sidebar, three pushed the tab's Advanced one scroll down.
     UPDATES_CHECK_ABOUT: ClassVar[str] = "Off: no PyPI lookup, no ⬆ row in the sidebar."
+    DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
+    LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
+    LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
+    LIMIT_ABOUT: ClassVar[str] = (
+        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
+        "says how much rlx's folders take against it."
+    )
+    """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
+    against the limit is said. What a pass frees by the limit, and whom it asks about the rest
+    (OA6 PR 2), the label over the pick promises and the Doctor's row and ``rlx tidy`` say."""
+    LIMIT_LABEL_REPORTS: ClassVar[str] = "Say the size of rlx's folders against a limit of"
+    """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
+    rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
+    LIMIT_ABOUT_REPORTS: ClassVar[str] = (
+        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
+        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Windows."
+    )
+    """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
+    (``tidy.FREES_NOTHING_HERE``)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
@@ -844,6 +995,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.fleet = config.fleet
         self.accounts = config.accounts
         self.updates = config.updates
+        self.tidy: TidySettings = config.tidy
+        self._automatic_limit: int | None = None
+        """What Automatic comes to now, in bytes, once :meth:`_load_size`'s worker has read it."""
         self.ui = config.ui
         self._roles: list[str] = role_order(self.fleet)
         self._account_bindings: dict[str, str] = settings_service.role_account_bindings(config)
@@ -1327,16 +1481,54 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         from aisquare.cli.ui.views.settings_tray import TrayToggle  # its own module (#34)
 
         yield TrayToggle(id="settings-tray")
+        # The size limit on rlx's folders (OA6), under them for the same reason: above
+        # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
+        # over its control: beside it, a pick ran past the tab's 45 columns there.
+        label, about = self.disk_words()
+        yield Static(section_title(*self.DISK_SECTION), classes="section")
+        yield Label(label, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield Select(
+                limit_options(self.tidy.limit_gb, None),
+                value=limit_value(self.tidy.limit_gb),
+                allow_blank=False,
+                id=TIDY_LIMIT,
+            )
+        yield Label(self.LIMIT_TYPED_LABEL, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield CommitInput(
+                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
+            )
+        yield Static(Text(about), id="tidy-limit-about", classes="about")
+
+    @classmethod
+    def disk_words(cls) -> tuple[str, str]:
+        """The Disk section's label over the size pick and its words under the field. Where tidy
+        deletes nothing (native Windows, ``tidy.DELETES``), neither promises freeing: rlx reads
+        the size there and frees none of it by itself (tester #8386, MINOR 3)."""
+        from aisquare.services import tidy
+
+        if tidy.DELETES:
+            return cls.LIMIT_LABEL, cls.LIMIT_ABOUT
+        return cls.LIMIT_LABEL_REPORTS, cls.LIMIT_ABOUT_REPORTS
 
     def _compose_display(self) -> ComposeResult:
         yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
+        with Horizontal(classes="row", id="ui-icons-row"):
+            label = Label(ICONS_LABEL)
+            label.tooltip = ICONS_TIP
+            yield label
+            yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
         for wid, key in DISPLAY_CHOICES.items():
             yield Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
-        yield Static(
-            Text(self.ALWAYS_SHOW_PATH_ABOUT), id="ui-always-show-path-about", classes="about"
-        )
+            if wid == "ui-always-show-path":  # its words under it, never under a later row
+                yield Static(
+                    Text(self.ALWAYS_SHOW_PATH_ABOUT),
+                    id="ui-always-show-path-about",
+                    classes="about",
+                )
 
     def on_mount(self) -> None:
         # Each text field's writer as the page goes (M5): set here, not where the fields are
@@ -1345,6 +1537,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             text_field.leaving = self._app_settings_keep_left_field
         self._shown = self._field_values()
         self._load_accounts()
+        self._load_size()
         self._paint_launch_lines()
 
     # --- what a spawn would pass -------------------------------------------------------
@@ -1409,7 +1602,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     def _form_changed(self, event: Select.Changed) -> None:
         """A pick is kept at once (M5); it changes what a spawn passes, and an agent pick
         changes whose accounts fit."""
-        if not self.is_mounted:
+        if not self.is_mounted or event.select.id == ICONS_CHOICE:  # Display's: saved alone
             return
         self._keep_control(event.select)
         self._paint_launch_lines()
@@ -1551,6 +1744,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             self.query_one(f"#{wid}", Switch).value = getattr(self.accounts, key)
         self.updates = config.updates
         self.query_one(f"#{UPDATES_CHECK}", Switch).value = self.updates.check
+        self.tidy = config.tidy
+        self._show_limit()
+        self.query_one(f"#{TIDY_LIMIT_GB}", Input).value = limit_typed(self.tidy.limit_gb)
         self.ui = config.ui
         for wid, key in _UI_SWITCHES.items():
             self.query_one(f"#{wid}", Switch).value = getattr(self.ui, key)
@@ -1595,6 +1791,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 self._put_shown(widget, held)
         self._paint_launch_lines()
         self._load_accounts()  # the slots as they are now, off the UI thread
+        self._load_size()  # what Automatic comes to now, off it too
         self.call_later(self.reload_bindings)
         self.post_message(UiSettingsChanged(self.ui, self.updates))
 
@@ -1622,6 +1819,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             box = self.query_one(f"#{wid}", Checkbox)
             if box.value != getattr(ui, key):
                 box.value = getattr(ui, key)
+        icons_select = self.query_one(f"#{ICONS_CHOICE}", Select)
+        if icons_select.value != ui.icons:
+            icons_select.value = ui.icons
         self.query_one(f"#{NOT_ASKING_LINE}", Static).update(Text(said_not_asking(ui.dont_ask)))
         self.query_one(f"#{ASK_AGAIN_BUTTON}", Button).disabled = not ui.dont_ask
 
@@ -1640,6 +1840,37 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         box, back = event.checkbox, not event.value
 
         self.kept(said, lambda: self._tick(box, key, back))
+
+    @on(Select.Changed, f"#{ICONS_CHOICE}")
+    def _icons_chosen(self, event: Select.Changed) -> None:
+        """*Icons*, saved alone at once and drawn at once (``UiSettingsChanged``: the shell
+        repaints as for a theme change); one set to what the file already holds (a re-read's)
+        writes nothing. An unreadable file is not written over: the choice goes back, and a
+        toast says why."""
+        event.stop()
+        style = event.value
+        if not isinstance(style, str) or style == self.ui.icons:
+            return
+        before = self.ui.icons
+        if self._choose_icons(style):
+            self.kept(f"Icons: {icons.STYLE_NAMES[style]}", lambda: self._choose_icons(before))
+
+    def _choose_icons(self, style: str) -> bool:
+        """Save *Icons* as ``style``, shown on its select, and apply it; said and put back when
+        the file would not take it."""
+        select = self.query_one(f"#{ICONS_CHOICE}", Select)
+        try:
+            self.ui = settings_service.set_icon_style(style)
+        except Exception as exc:
+            with select.prevent(Select.Changed):
+                select.value = self.ui.icons
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return False
+        if select.value != style:
+            with select.prevent(Select.Changed):
+                select.value = style
+        self.post_message(UiSettingsChanged(self.ui))
+        return True
 
     def _tick(self, box: Checkbox, key: str, on: bool) -> bool:
         """Save a *Display* switch (``key``) as ``on``, shown on ``box``, and apply it; said
@@ -1811,6 +2042,66 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 update[key] = self.query_one(f"#{wid}", Switch).value
         return current.model_copy(update=update)
 
+    def _form_tidy(self, current: TidySettings, changed: set[str]) -> TidySettings | str:
+        """``current`` with the size limit ``changed`` applied (OA6): the pick's, or a size
+        typed in the field, or why it is not one."""
+        limit: object = current.limit_gb
+        if TIDY_LIMIT in changed:
+            picked = self.query_one(f"#{TIDY_LIMIT}", Select).value
+            if isinstance(picked, str):
+                limit = picked
+        if TIDY_LIMIT_GB in changed:
+            limit = self.query_one(f"#{TIDY_LIMIT_GB}", Input).value.strip()
+        try:
+            return TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
+        except ValueError:
+            return "the size is a number of GB (0 for no limit), or pick one in the list"
+
+    def _show_limit(self) -> None:
+        """The size pick showing what the file holds, offering what Automatic comes to now."""
+        pick = self.query_one(f"#{TIDY_LIMIT}", Select)
+        pick.set_options(limit_options(self.tidy.limit_gb, self._automatic_limit))
+        pick.value = limit_value(self.tidy.limit_gb)
+
+    def _load_size(self) -> None:
+        """Read what Automatic comes to now OFF the UI thread: ``tidy.size_reading`` opens the
+        store for the roots and asks each volume's free space."""
+        self.run_worker(
+            self._read_size,
+            name=SIZE_WORKER,
+            group=SIZE_WORKER,
+            exclusive=True,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    @staticmethod
+    def _read_size() -> int | None:
+        from aisquare.services import tidy
+
+        return tidy.limit_bytes("auto", tidy.size_reading().free)
+
+    @on(Worker.StateChanged)
+    def _size_read(self, event: Worker.StateChanged) -> None:
+        """Automatic's row says what it comes to, the pick keeping what it shows: a size picked
+        and not kept yet stays picked.
+
+        The closed pick says it too, not only the open list. ``set_options`` leaves the value
+        as it was (Automatic, the first option), and Textual's Select (8.2.8) relabels only on
+        a change of value, so the pick on screen read "Automatic" with no figure (tester
+        #8243): its value is marked changed, which redraws its label."""
+        if event.worker.group != SIZE_WORKER or event.state is not WorkerState.SUCCESS:
+            return
+        result = event.worker.result
+        self._automatic_limit = result if isinstance(result, int) else None
+        pick = self.query_one(f"#{TIDY_LIMIT}", Select)
+        showing = pick.value
+        with pick.prevent(Select.Changed):
+            pick.set_options(limit_options(self.tidy.limit_gb, self._automatic_limit))
+            offered = {value for _, value in limit_options(self.tidy.limit_gb, None)}
+            pick.value = showing if showing in offered else limit_value(self.tidy.limit_gb)
+            pick.mutate_reactive(type(pick).value)
+
     def _form_ui(self, current: UiSettings, changed: set[str]) -> UiSettings:
         """``current`` with the *User preferences* fields ``changed`` applied."""
         update = {
@@ -1906,6 +2197,13 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         now, before = getattr(control, "value", None), self._shown_value(wid)
         if now == before:
             return
+        if wid in (TIDY_LIMIT, TIDY_LIMIT_GB):
+            # Two controls, one setting: Undo puts the setting back, never the field's own
+            # last text (an empty size field is no size, and the form would refuse it).
+            limit = self.tidy.limit_gb
+            if self._save_fields({wid}):
+                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit))
+            return
         was = self.accounts
         if not self._save_fields({wid}):
             return
@@ -1913,6 +2211,22 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             self.kept(self._said(wid, now), lambda: self._put_order_back(wid, before, was))
             return
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before))
+
+    def _put_limit_back(self, limit: float | str) -> bool:
+        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen."""
+        try:
+            config = load_config()
+            config.tidy = TidySettings.model_validate(
+                {**config.tidy.model_dump(), "limit_gb": limit}
+            )
+            save_config(config)
+        except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
+            self.notify(
+                f"could not put the size back: {exc}", severity="error", timeout=8, markup=False
+            )
+            return False
+        self.reload_form(saved={TIDY_LIMIT, TIDY_LIMIT_GB})
+        return True
 
     def _put_back(self, wid: str, value: object) -> bool:
         """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is."""
@@ -1989,6 +2303,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if UPDATES_CHECK in changed:
             check = self.query_one(f"#{UPDATES_CHECK}", Switch).value
             config.updates = config.updates.model_copy(update={"check": check})
+        tidy = self._form_tidy(config.tidy, changed)
+        if isinstance(tidy, str):
+            if shown:
+                self._refused(tidy, changed)
+            return False
+        config.tidy = tidy
         config.ui = self._form_ui(config.ui, changed)
         try:
             save_config(config)
@@ -2048,8 +2368,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _refused(self, why: str, changed: set[str]) -> None:
         """The form said no: why, in a line under the field (every field a save can refuse is
-        a text field in *Agent settings*' Advanced: the agent cap, switch at, wait-if-reset-
-        within), which keeps what was typed. Nothing was written."""
+        a text field: in *Agent settings*' Advanced the agent cap, switch at and wait-if-reset-
+        within; in *User preferences* the size typed for rlx's folders), which keeps what was
+        typed. Nothing was written."""
         for wid in changed:
             control = self.query_one(f"#{wid}")
             if isinstance(control, CommitInput):

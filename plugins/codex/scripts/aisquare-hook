@@ -39,7 +39,7 @@
 # PyPI serves the release, uvx cannot get it, and the newest it can runs (_served).
 # AISQUARE_PLUGIN_FROM replaces the whole requirement (a wheel, a path) for testing a
 # build that is not on PyPI yet.
-AISQUARE_PLUGIN_VERSION=0.10.2
+AISQUARE_PLUGIN_VERSION=0.10.3
 
 # The event, and the one a session starts with: Claude Code's are the `aisquare hook`
 # subcommands, Codex's the names its payload carries (core.agent_adapters.codex).

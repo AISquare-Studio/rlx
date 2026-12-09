@@ -16,19 +16,20 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 
+from aisquare.cli import home as home_cli
 from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
+from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core import selfcli
 from aisquare.core.agent_adapters import default_adapter, get_adapter
 from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
-from aisquare.core.version import __version__
+from aisquare.core.version import __version__, release_name
 from aisquare.services import install_route
 from aisquare.services import lifecycle as lifecycle_service
 from aisquare.services import updates as updates_service
@@ -114,8 +115,18 @@ def _plan_json(plan: lifecycle_service.UpgradePlan) -> dict[str, Any]:
         "home_move": plan.home_move,
         "home_refusal": plan.home_refusal,
         "home_busy": list(plan.home_busy),
+        # What the move cannot pause, for which it is refused (0.10.2.1).
+        "home_blocked": plan.home_blocked,
         "home_warning": plan.home_warning,
+        # The reinstall adds the tray extra this install lacks; with "update_available" false,
+        # it reinstalls the release that runs for it (PL15).
+        "adds_tray": plan.tray,
     }
+
+
+def _tray_icon(plan: lifecycle_service.UpgradePlan) -> str:
+    """The icon the ``tray`` extra shows on the plan's OS: the menu bar's, or the tray's."""
+    return install_route.tray_icon(plan.route.facts.platform)
 
 
 def _latest_line(plan: lifecycle_service.UpgradePlan) -> str:
@@ -146,14 +157,13 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     if get_state().json_output:
         _echo_json(_plan_json(plan))
         return
-    _say(f"rlx {plan.current} — {plan.route.describe()}")
+    _say(f"{release_name(plan.current)} — {plan.route.describe()}")
     _say(_latest_line(plan))
     if plan.home_move is not None:
         # The move is said with or without a newer release: on the release that runs,
         # `rlx upgrade` makes it (#31; the manager's #1937 (A) and #1985 (1)).
         _say(f"home: laid out before 0.10.2 — `{prog.word()} upgrade` moves it ({plan.home_move})")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _pause_lines(plan)
     elif plan.home_refusal is not None:
         _say(f"home: laid out before 0.10.2, and cannot be moved as it stands: {plan.home_refusal}")
     # A release PyPI does not list may be on an index the command reads and this CLI does
@@ -179,6 +189,12 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
             _say(
                 f"can't tell whether anything is newer: `{prog.word()} upgrade` reinstalls the "
                 "release uv picks for this install, which may be the one you have"
+            )
+            return
+        if plan.tray_only:
+            _say(
+                f"{_tray_icon(plan)}: this install lacks rlx's tray extra — "
+                f"`{prog.word()} upgrade` adds it to {plan.current}"
             )
             return
         pin = f" --version {plan.target}" if plan.target else ""
@@ -219,7 +235,13 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
         else:
             held = "latest on PyPI" if python is None else "the newest"
         where += f" ({held} for Python {python})" if python else f" ({held})"
-    _say(f"rlx {plan.current} → {where}")
+    if plan.tray_only:
+        _say(
+            f"{release_name(plan.current)}: adds the {_tray_icon(plan)} (the tray extra), "
+            "the release kept"
+        )
+    else:
+        _say(f"{release_name(plan.current)} → {where}")
     if plan.target is None and plan.latest is not None and plan.latest.version is None:
         _say(
             f"  {plan.latest.error}; uv will install the release it picks for this "
@@ -248,28 +270,39 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
 def _home_plan_lines(plan: lifecycle_service.UpgradePlan) -> None:
     """The home's move in the plan (#31): made before the hooks, only while nothing runs."""
     if plan.home_move is not None and not plan.backwards:
-        _say(f"  then:    moves the home: {plan.home_move} (once nothing runs on it)")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _say(f"  then:    moves the home: {plan.home_move}, pausing what runs on it")
+        _pause_lines(plan)
     if plan.home_refusal is not None:
         _say(f"  leaves:  the home where it is — {plan.home_refusal}")
 
 
+def _pause_lines(plan: lifecycle_service.UpgradePlan) -> None:
+    """What the home's move pauses and resumes after it (0.10.2.1), and what it cannot."""
+    for line in plan.home_busy:
+        _say(f"  pauses:  {line}")
+    if plan.home_blocked is not None:
+        _say(f"  but it cannot pause this, and is refused: {plan.home_blocked}")
+
+
 def _home_lines(home: lifecycle_service.HomeMove) -> None:
-    """What the home's move did (#31), after the install's own line."""
+    """What the home's move did (#31), after the install's own line: what it paused and
+    brought back among it (0.10.2.1)."""
     if home.moved:
         first, *rest = home.lines
         _say(f"✓ {first}")
         for line in rest:
             _say(f"· {line}")
     elif home.problem is not None:
+        for line in home.resumed:
+            _say(f"· {line}")
         again = f"{prog.word()} upgrade"
-        then = (
-            f"it is as it was: stop what runs, then run {again} again"
-            if home.rolled_back
-            else f"run {again} again to finish it"
-        )
+        then = "it is as it was" if home.rolled_back else f"run {again} again to finish it"
         _say(f"✗ the home was not moved: {home.problem} — {then}")
+
+
+def _moving(line: str) -> None:
+    """A step of the move, said as the detached mover makes it (0.10.2.1)."""
+    _say(f"  … {line}")
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
@@ -345,16 +378,29 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
                 "config_defaults_lost": list(plan.config_defaults_lost),
                 "notes": list(report.notes),
                 "home": _home_json(report.home),
+                # The run was to add the tray extra the install lacked, and why it did not
+                # when it did not, the home moved all the same (PL15; review of #748, NIT 7).
+                "adds_tray": plan.tray,
+                "tray_problem": report.tray_problem,
             }
         )
         return
-    if report.version is not None and install_route.same_version(report.version, plan.current):
+    same = report.version is not None and install_route.same_version(report.version, plan.current)
+    if report.tray_problem is not None:
+        pass  # the add that failed is said once, after the move (_the_tray_not_added)
+    elif same and plan.tray_only:
+        # The one line that says what the run was for: the receipt now records the extra
+        # (lifecycle._verify), and the rlx service, restarted, shows the icon (PL15).
+        _say(
+            f"✓ the {_tray_icon(plan)} was added to {release_name(report.version)} (the tray extra)"
+        )
+    elif same:
         # Only reachable when PyPI was not asked or could not answer, or when the receipt uv
         # wrote records a setting that can hold releases back: otherwise an unchanged
         # version is a failure (lifecycle._verify). Which setting did, it does not guess.
-        _say(f"✓ rlx {report.version} is the release uv picks for this install")
+        _say(f"✓ {release_name(report.version)} is the release uv picks for this install")
     else:
-        _say(f"✓ rlx {report.version} (was {plan.current}) — checked in a new process")
+        _say(f"✓ {release_name(report.version)} (was {plan.current}) — checked in a new process")
     if report.home is not None:
         _home_lines(report.home)
     for hook in report.hooks:
@@ -398,6 +444,34 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
         _say(f"· {note}")
 
 
+def _the_tray_not_added(
+    report: lifecycle_service.UpgradeReport, *, yes: bool, one_click: bool
+) -> NoReturn:
+    """A tray-only run whose add failed, uv's exit or a receipt without the extra, and whose home
+    moved all the same with the release kept (``lifecycle._moves_the_home_anyway``; review of
+    #748, MAJOR 2). The move is said as any move is, and the add once, in plain words, last.
+    Exit 1: what the run was for did not happen, and a one-click run waits for Enter so it is
+    read; where its home moved, it then opens asq as the move alone does (:class:`_ExitOne`). A
+    home still where it was after it is remembered, so the next run moves it without
+    reinstalling first (``lifecycle.record_tray_not_added``)."""
+    plan = report.plan
+    moved = report.home is not None and report.home.moved
+    if not moved:
+        lifecycle_service.record_tray_not_added(plan.current)
+    _emit_report(report)
+    if not get_state().json_output:
+        _say(
+            f"✗ the {_tray_icon(plan)} was not added: {report.tray_problem} (its output is "
+            f"above). {release_name(report.version)} runs as it did. Run it again by hand: "
+            f"{plan.command}"
+        )
+        if moved and not one_click:
+            _offer_the_cache(yes=yes)
+    if _home_not_moved(report.home):
+        raise _HomeNotMoved()
+    raise _TrayNotAdded(moved_home=moved)
+
+
 def _move_the_home(
     plan: lifecycle_service.UpgradePlan,
     *,
@@ -414,7 +488,7 @@ def _move_the_home(
     off one, a dry run unless ``--yes``. After it, at a terminal, the cache is offered."""
     json_output = get_state().json_output
     where = (
-        f"rlx {plan.current} is up to date"
+        f"{release_name(plan.current)} is up to date"
         if plan.runnable
         else f"rlx does not upgrade this install itself ({plan.reason})"
     )
@@ -424,16 +498,28 @@ def _move_the_home(
             _echo_json({"dry_run": True, "upgraded": False, "up_to_date": True, **_plan_json(plan)})
             return
         _say(f"{where}; its home would move: {plan.home_move}")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _pause_lines(plan)
         if not dry_run:
-            _say("dry run: nothing moved — re-run with --yes to move it")
+            _say(
+                "dry run: nothing moved — rlx pauses what runs on the home for the move and "
+                "asks first: run it again at a terminal, or with --yes"
+            )
         return
-    if not yes and not typer.confirm(f"{where}. Move its home, {plan.home_move}?", default=False):
-        _say("nothing changed")
-        _reopen(reopen, one_click=one_click, started=started)
-        return
-    home = lifecycle_service.move_home_here()
+    if not yes:
+        # One question, after the list of what pauses (0.10.2.1): asq's ⬆ dialog asked it
+        # already, and `--one-click` comes with --yes.
+        _say(f"{where}. rlx moves its home: {plan.home_move}")
+        _pause_lines(plan)
+        question = (
+            home_cli.PAUSE_QUESTION if plan.home_busy else f"Move its home, {plan.home_move}?"
+        )
+        if not typer.confirm(question, default=False):
+            _say("nothing changed")
+            _reopen(reopen, one_click=one_click, started=started)
+            return
+    if not json_output:
+        _say(f"moving the home ({plan.home_move}): pausing what runs on it first")
+    home = lifecycle_service.move_home_here(progress=None if json_output else _moving)
     if json_output:
         _echo_json(
             {
@@ -454,7 +540,7 @@ def _move_the_home(
             _say(f"· upgrade this install with: {plan.command}")
     if _home_not_moved(home):
         raise _HomeNotMoved()
-    _reopen(reopen, one_click=one_click, installed=True, started=started)
+    _reopen(reopen, one_click=one_click, installed=True, started=started, moved_home=True)
 
 
 def _offer_the_cache(*, yes: bool) -> None:
@@ -489,12 +575,25 @@ def _by_hand(version: str | None) -> str:
     )
 
 
-class _HooksFailed(typer.Exit):
+class _ExitOne(typer.Exit):
+    """Exit 1, and whether the run moved the home before it ended (``moved_home``): a one-click
+    run that did then reads its lines and drops the press, as the move alone does
+    (:func:`_reopen`; the tester of #748, MAJOR 1)."""
+
+    def __init__(self, *, moved_home: bool = False) -> None:
+        super().__init__(1)
+        self.moved_home = moved_home
+
+
+class _TrayNotAdded(_ExitOne):
+    """Exit 1 after a tray-only run whose add failed, the release kept
+    (:func:`_the_tray_not_added`): nothing was installed, and its home may have moved all the
+    same."""
+
+
+class _HooksFailed(_ExitOne):
     """Exit 1 after an install that worked, whose hooks then failed to re-connect: the update is
     done, which a reopen that cannot start says (review of #301, n5)."""
-
-    def __init__(self) -> None:
-        super().__init__(1)
 
 
 class _HomeNotMoved(_HooksFailed):
@@ -537,8 +636,16 @@ def _reopen(
     failed: bool = False,
     installed: bool = False,
     started: datetime | None = None,
+    moved_home: bool = False,
 ) -> None:
     """Hand the terminal back to asq (``--reopen``: what asq's Update and Uninstall run).
+
+    ``moved_home``: the run moved the home (0.10.2.1): the move alone, or after an upgrade's
+    install, a newer release or the tray's add (PL15), whether what it was for worked or not.
+    The move paused every agent and resumed each under its own name, so the press's record of
+    the agents (``updates``) names rows that are history: it is dropped, and asq opens as
+    itself once its lines are read (the tester of #748, MAJOR 1: a one-click add then move
+    reopened at once over them, and reattached the press).
 
     Only at a terminal, never under ``--json``, and only where the caller says
     nothing failed or was removed. It waits for Enter first: asq opens on the
@@ -556,6 +663,22 @@ def _reopen(
     renews it, as the run that began at ``started`` (:func:`_renew_press`).
     """
     if not reopen or get_state().json_output or not _stdin_is_a_terminal():
+        return
+    if one_click and moved_home:
+        try:
+            input("Press Enter to go back to rlx ")
+        except (EOFError, KeyboardInterrupt):
+            _drop_press()
+            return
+        _drop_press()
+        try:
+            selfcli.exec_self(["ui"])
+        except OSError as exc:
+            stderr_console().print(
+                f"✗ the home moved, but rlx could not be opened again ({exc}). "
+                f"Type `{prog.word()}` to open it.",
+                markup=False,
+            )
         return
     if not one_click or failed:
         try:
@@ -674,6 +797,8 @@ def upgrade(
     only where that record could not be made, which the report says. Any other
     install is told the command that upgrades it, where one can, and exits 1;
     asking for the version that already runs is nothing to do on every install.
+    With nothing newer, an install from PyPI that lacks the tray extra (macOS,
+    and Linux outside WSL) is reinstalled at the version that runs, with it.
     Asks first at a terminal; off a terminal it is a dry run unless --yes.
     """
     if not one_click:
@@ -696,7 +821,15 @@ def upgrade(
     except typer.Exit as exc:
         if exc.exit_code:
             installed = isinstance(exc, _HooksFailed)
-            _reopen(True, one_click=True, failed=True, installed=installed, started=started)
+            moved_home = isinstance(exc, _ExitOne) and exc.moved_home
+            _reopen(
+                True,
+                one_click=True,
+                failed=True,
+                installed=installed,
+                started=started,
+                moved_home=moved_home,
+            )
         raise
     except KeyboardInterrupt:
         stderr_console().print(
@@ -779,23 +912,23 @@ def _upgrade(
                 {"dry_run": planned, "upgraded": False, "up_to_date": True, **_plan_json(plan)}
             )
         elif plan.target is not None:
-            _say(f"rlx {plan.current} is already the version asked for — nothing to do")
+            _say(f"{release_name(plan.current)} is already the version asked for — nothing to do")
         elif plan.latest is not None and plan.latest.cutoff is not None:
             python = plan.latest.for_python
             held = f" for Python {python}" if python else ""
             _say(
-                f"rlx {plan.current} is up to date ({plan.latest_version} is the newest "
+                f"{release_name(plan.current)} is up to date ({plan.latest_version} is the newest "
                 f"release your uv cutoff allows{held}: {plan.latest.cutoff}) — nothing to do"
             )
         elif plan.latest is not None and plan.latest.for_python is not None:
             _say(
-                f"rlx {plan.current} is up to date (PyPI's latest is "
+                f"{release_name(plan.current)} is up to date (PyPI's latest is "
                 f"{plan.latest.passed_over}; {plan.latest_version} is the newest for Python "
                 f"{plan.latest.for_python}) — nothing to do"
             )
         else:
             _say(
-                f"rlx {plan.current} is up to date (PyPI's latest is "
+                f"{release_name(plan.current)} is up to date (PyPI's latest is "
                 f"{plan.latest_version}) — nothing to do"
             )
         _reopen(reopen, one_click=one_click, started=started)
@@ -832,9 +965,11 @@ def _upgrade(
             busy.append("Remote is on")
         during = f" while {' and '.join(busy)}" if busy else ""
         move = (
-            f"Move rlx {plan.current} back to {plan.destination}"
+            f"Move {release_name(plan.current)} back to {plan.destination}"
             if plan.backwards
-            else f"Upgrade rlx {plan.current} → {plan.destination}"
+            else f"Add the {_tray_icon(plan)} to {release_name(plan.current)}"
+            if plan.tray_only
+            else f"Upgrade {release_name(plan.current)} → {plan.destination}"
         )
         if not typer.confirm(f"{move}{during}?", default=False):
             _say("nothing changed")
@@ -843,17 +978,23 @@ def _upgrade(
     elif not json_output:
         _fleet_lines(plan, one_click=one_click)  # --yes skips the plan, not what it costs the fleet
         move = (
-            f"moving rlx {plan.current} back to {plan.destination}"
+            f"moving {release_name(plan.current)} back to {plan.destination}"
             if plan.backwards
-            else f"upgrading rlx {plan.current} → {plan.destination}"
+            else f"adding the {_tray_icon(plan)} to {release_name(plan.current)}"
+            if plan.tray_only
+            else f"upgrading {release_name(plan.current)} → {plan.destination}"
         )
         _say(f"{move}: {plan.command}")
     try:
-        report = lifecycle_service.upgrade(plan, to_stderr=json_output)
+        report = lifecycle_service.upgrade(
+            plan, to_stderr=json_output, progress=None if json_output else _moving
+        )
     except lifecycle_service.UpgradeRefused as refused:
         # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
         _reopen(reopen)
         fail(refused.reason, error="service_running", detail=refused.reason)
+    if report.tray_problem is not None:
+        _the_tray_not_added(report, yes=yes, one_click=one_click)
     if not report.installed:
         # A run uv could not resolve (a cutoff in its settings that excludes even the release
         # that runs) leaves that release in place. The one-liner's own upgrade asks uv for
@@ -862,31 +1003,45 @@ def _upgrade(
             report.version, plan.current
         )
         then = (
-            f"rlx {plan.current} is still installed. Run it again by hand: {plan.command}"
+            f"{release_name(plan.current)} is still installed. Run it again by hand: {plan.command}"
             if kept
             else _fallback(plan)
         )
+        failed = f"the {_tray_icon(plan)} was not added" if plan.tray_only else "the upgrade failed"
         fail(
-            f"the upgrade failed: {report.problem} (its output is above). {then}",
+            f"{failed}: {report.problem} (its output is above). {then}",
             error="upgrade_failed",
             hint=plan.command,
             detail=report.problem,
         )
     if not report.upgraded:
+        unconfirmed = "the upgrade could not be confirmed"
+        then = _fallback(plan)
+        if plan.tray_only and report.version is not None:
+            # The release that runs answered from the install in place: it works as it did, and
+            # needs no reinstall from nothing (PL15).
+            unconfirmed = f"the {_tray_icon(plan)} was not added"
+            then = (
+                f"{release_name(report.version)} is still installed. Run it again by hand: "
+                f"{plan.command}"
+            )
         fail(
-            f"the upgrade could not be confirmed: {report.problem}. {_fallback(plan)}",
+            f"{unconfirmed}: {report.problem}. {then}",
             error="upgrade_not_confirmed",
             hint=plan.command,
             detail=report.problem,
         )
     _emit_report(report)
-    if report.home is not None and report.home.moved and not json_output and not one_click:
+    moved = report.home is not None and report.home.moved
+    if moved and not json_output and not one_click:
         _offer_the_cache(yes=yes)
     if any(not hook.ok for hook in report.hooks) and not plan.backwards:
-        raise _HooksFailed()
+        raise _HooksFailed(moved_home=moved)
     if _home_not_moved(report.home):
         raise _HomeNotMoved()
-    _reopen(reopen, one_click=one_click, installed=True, started=started)
+    # An upgrade that moved the home (a newer release's, or the tray's add on a jump from 0.10.1)
+    # reopens as the move alone does: its lines read first, the press dropped.
+    _reopen(reopen, one_click=one_click, installed=True, started=started, moved_home=moved)
 
 
 # --- uninstall ---------------------------------------------------------------------------
@@ -982,6 +1137,14 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "asqs": list(plan.asqs),
         "launchers": list(plan.launchers),
         "commands_taken": [str(path) for path in plan.commands_taken],
+        "app_entry": [str(path) for path in plan.app_entry],
+        "app_entry_record": None
+        if plan.app_entry_record is None
+        else {
+            "path": str(plan.app_entry_record),
+            "scope": "every home" if plan.machine_wide else "this home",
+            "action": "delete" if plan.takes_the_app_entry_record else "keep",
+        },
         "refusal": None if refusal is None else {"error": refusal.error, "message": str(refusal)},
     }
 
@@ -1052,6 +1215,14 @@ def _plugin_answers_line(answers: Path) -> str:
     return f"{answers} — the Claude Code plugin's answers about uv's Pythons"
 
 
+def _app_entry_record_line(plan: lifecycle_service.UninstallPlan) -> str:
+    """rlx's record of its app entries (AE1): kept by a plain uninstall, as config.toml is."""
+    where = paths.shown(plan.app_entry_record) if plan.app_entry_record is not None else ""
+    if not plan.machine_wide:
+        return f"this home's record in {where} — rlx's record of its app entries"
+    return f"{where} — rlx's record of its app entries (one you removed stays removed)"
+
+
 def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if get_state().json_output:
         _echo_json({"dry_run": True, **_uninstall_plan_json(plan)})
@@ -1072,6 +1243,10 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         )
         for item in plan.login_items:
             _say(f"    {item}")
+    if plan.app_entry:
+        _say("  remove rlx from your installed apps (only the files rlx wrote):")
+        for path in plan.app_entry:
+            _say(f"    {paths.shown(path)}")
     if plan.hooks:
         _say("  remove rlx's hooks from:")
         for site in plan.hooks:
@@ -1098,6 +1273,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         for answers in plan.plugin_answers:
             _say(f"  DELETE {_plugin_answers_line(answers)}")
         _say(f"  · {lifecycle_service.ANSWERS_LOOKED_FOR}")
+    if plan.takes_the_app_entry_record:
+        _say(f"  DELETE {_app_entry_record_line(plan)}")
     if plan.blocked:
         # What the run does: a site it cannot clean fails it, and it keeps both.
         _say(f"  then stop: {_blocked_keeps(plan)}, as {_blocked_reason(plan)}")
@@ -1117,6 +1294,9 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         with_it = " (and this with it)" if plan.home_exists else " (delete it with --purge)"
         for answers in plan.plugin_answers:
             _say(f"  {_plugin_answers_line(answers)}{with_it if offer else ''}")
+    if plan.app_entry_record is not None and not plan.takes_the_app_entry_record:
+        with_it = " (and this with it)" if plan.home_exists else " (delete it with --purge)"
+        _say(f"  {_app_entry_record_line(plan)}{with_it if offer else ''}")
     by_agent: dict[str, list[LastingInstall]] = {}
     for entry in plan.lasting_mcp:
         by_agent.setdefault(entry.agent, []).append(entry)
@@ -1186,6 +1366,21 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
                     }
                     for answers in plan.plugin_answers
                 ],
+                "app_entry_record": None
+                if plan.app_entry_record is None
+                else {
+                    "path": str(plan.app_entry_record),
+                    "scope": "every home" if plan.machine_wide else "this home",
+                    "deleted": report.app_entry_record_taken
+                    and report.app_entry_record_error is None,
+                    "error": report.app_entry_record_error,
+                },
+                "app_entry": {
+                    "removed": [str(path) for path in report.app_entry_removed],
+                    "not_removed": [
+                        {"path": str(path), "error": why} for path, why in report.app_entry_left
+                    ],
+                },
                 "package": {
                     "command": plan.package_command,
                     "runs": report.package_runs,
@@ -1218,6 +1413,12 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             _say(f"⚠ {answers} was not deleted: {answers_errors[answers]}")
         else:
             _say(f"✓ deleted {answers}")
+    if report.app_entry_record_taken and plan.app_entry_record is not None:
+        record = _app_entry_record_line(plan).split(" — ")[0]
+        if report.app_entry_record_error is not None:
+            _say(f"⚠ {record} was not deleted: {report.app_entry_record_error}")
+        else:
+            _say(f"✓ deleted {record}")
     if report.record_error is not None:
         _say(
             f"⚠ agents.json still lists connections: it could not be updated "
@@ -1253,12 +1454,17 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         one = len(plan.login_items) == 1
         named = _listed([str(item) for item in plan.login_items])
         steps.append(f"take away the login item{'' if one else 's'} {named}")
+    if plan.app_entry:
+        steps.append("remove rlx from your installed apps")
     if plan.hooks:
         steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
     if plan.purges:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:
         steps.extend(f"DELETE {answers}" for answers in plan.plugin_answers)
+    if plan.takes_the_app_entry_record and plan.app_entry_record is not None:
+        which = "" if plan.machine_wide else "this home's record in "
+        steps.append(f"DELETE {which}{plan.app_entry_record}")
     if plan.removes_package:
         steps.append("remove the package")
     if not steps:

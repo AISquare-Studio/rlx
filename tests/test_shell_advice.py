@@ -66,6 +66,9 @@ DOCTOR_ROWS = frozenset({"_warn", "_fail", "degrade", "DoctorCheck"})
 
 ALLOWED: dict[str, str] = {
     "core/sandbox_roots.py::forget_argv": "data: returns the argv; its callers wrap it",
+    "services/claude_accounts.py::_stop_or_reap": (
+        "data: returns the refusal's stop and reap commands, which remove wraps in shell_advice"
+    ),
     "services/adopt.py::_held_note": (
         "data: the argv that runs an agent in its account, which server_note wraps"
     ),
@@ -223,6 +226,10 @@ ALLOWED: dict[str, str] = {
     "services/diagnostics.py::_check_other_agents": "doctor-fix: the coding-agent rows' fixes",
     "services/diagnostics.py::_check_remote_control": "doctor-fix: the Remote Control row's fix",
     "services/diagnostics.py::_check_role_bindings.unset": "doctor-fix: returns the fix line",
+    "services/diagnostics.py::_check_service": (
+        "doctor-fix: the start its row's fix names, and its OK row offers, a quiet button in asq "
+        "(SV1); its detail says it as detail_advice"
+    ),
     "services/diagnostics.py::_coders_missed": (
         "doctor-fix: the connects its rows' fixes name; its detail's clause says them in "
         "detail_advice"
@@ -295,6 +302,9 @@ ALLOWED: dict[str, str] = {
         "agent: a stored board event (agent_paused); asq's board drops its tail (watch.shown_text)"
     ),
     "services/handoff.py::HandoffBrief._tail": "agent: the brief the agent taking over reads",
+    "services/home_migration.py::resume_line": (
+        "agent: the first prompt of an agent the home's move paused and resumed (0.10.2.1)"
+    ),
     "services/hooks.py::_warn": (
         "agent: a stored board event agents act on; asq's board drops its tail "
         "(watch.drop_switch_tail)"

@@ -45,6 +45,7 @@ from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import (
     ClaudeAccount,
+    ClaudeAccountStatus,
     ClaudeUsage,
     FleetAgent,
     FleetAgentStatus,
@@ -835,7 +836,7 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
     # made a real HTTPS request to api.anthropic.com since f2d33811 (tester #5112, #80), and the
     # endpoint answered these made-up tokens 401, as this does.
     usage = _Usage({})
-    monkeypatch.setattr(service, "_http_get", usage)
+    monkeypatch.setattr(service, "http_get", usage)
 
     assert service.somewhere_to_hand_over(mine.slot)
     _fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")
@@ -1797,7 +1798,7 @@ def test_accounts_usage_prints_the_pace_and_records_the_reading(
 ) -> None:
     account = _slot("work@example.com", "tok-work")
     fetch = _Usage({"tok-work": _payload(40)})
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
 
     first = runner.invoke(app, ["accounts", "usage", "2"])
     assert first.exit_code == 0, first.output
@@ -1817,7 +1818,7 @@ def test_accounts_usage_and_list_usage_read_every_account_in_one_round_with_labe
     service.set_disabled("3", True)
     service.reorder(["3", "2"])
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(40), "tok-personal": _payload(60)})
+        service, "http_get", _Usage({"tok-work": _payload(40), "tok-personal": _payload(60)})
     )
     rounds: list[list[int]] = []
     real = service.read_usage
@@ -1901,8 +1902,9 @@ def test_the_pages_read_opens_the_store_four_times_however_many_accounts(
     fetched = service.cached_usage_with_trends([a, b], now=NOW, fetch=fetch)
 
     assert opens == [1, 1, 1, 1]
-    assert fetched[a.slot][0].session_percent == 40 and fetched[b.slot][0].session_percent == 60
-    trend = fetched[a.slot][1]
+    first, second = service.account_key(a), service.account_key(b)
+    assert fetched[first][0].session_percent == 40 and fetched[second][0].session_percent == 60
+    trend = fetched[first][1]
     assert trend is not None and trend.per_hour == pytest.approx(40.0)  # 20 → 40 in 30 min
     with store_session() as store:
         assert len(store.usage_samples(a.slot, since=NOW - timedelta(days=1))) == 2
@@ -2140,7 +2142,7 @@ def test_a_limited_agents_move_offer_is_the_account_with_the_most_room(
     fetch = _Usage(
         {"tok-work": _payload(100), "tok-personal": _payload(20), "tok-third": _payload(60)}
     )
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     agent = FleetAgent(
         id="agt_1",
         project_id=work.id,
@@ -2232,7 +2234,7 @@ def test_doctor_live_headroom_warns_only_when_every_account_is_over_the_line(
     _slot("work@example.com", "tok-work")
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(30)})
+        service, "http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(30)})
     )
     assert diagnostics._claude_account_headroom_check() is None  # no store yet: nothing created
     service.list_accounts()  # the registry exists from here on
@@ -2242,13 +2244,13 @@ def test_doctor_live_headroom_warns_only_when_every_account_is_over_the_line(
     assert "percent USED (85% used is the line)" in check.detail
 
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(86)})
+        service, "http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(86)})
     )
     check = diagnostics._claude_account_headroom_check()
     assert check is not None and check.status.value == "warn"
     assert "every account has used 85% or more" in check.detail
 
-    monkeypatch.setattr(service, "_http_get", _Usage({}))
+    monkeypatch.setattr(service, "http_get", _Usage({}))
     check = diagnostics._claude_account_headroom_check()
     assert check is not None and check.status.value == "warn"
     assert "could be read" in check.detail
@@ -2267,7 +2269,7 @@ def test_doctor_live_headroom_counts_a_spent_week_as_over_the_line(
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(90), "tok-personal": _payload(0, week=100)}),
     )
     service.list_accounts()  # the registry exists: doctor may read it
@@ -2287,7 +2289,7 @@ def test_doctor_live_and_the_page_read_every_account_in_one_round(
     _slot("work@example.com", "tok-work")
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(10), "tok-personal": _payload(20)})
+        service, "http_get", _Usage({"tok-work": _payload(10), "tok-personal": _payload(20)})
     )
     rounds: list[list[int]] = []
     real = service.read_usage
@@ -2306,8 +2308,9 @@ def test_doctor_live_and_the_page_read_every_account_in_one_round(
     accounts = [a for a in service.list_accounts() if a.slot != 1]
     fetched = service.cached_usage_with_trends(accounts)  # what the page's usage worker runs
     assert rounds == []  # doctor's round was recorded: the page is served it
-    assert fetched[2][0].session_percent == 10 and fetched[3][0].session_percent == 20
-    assert fetched[2][1] is not None  # the reading was recorded, so a trend object exists
+    two, three = (service.AGENT, 2), (service.AGENT, 3)
+    assert fetched[two][0].session_percent == 10 and fetched[three][0].session_percent == 20
+    assert fetched[two][1] is not None  # the reading was recorded, so a trend object exists
     service.cached_usage_with_trends(accounts, force=True)  # ↻ Refresh usage
     assert rounds == [[2, 3]]
 
@@ -2585,7 +2588,7 @@ def test_the_summary_says_how_much_of_the_week_is_left_across_the_fleet() -> Non
     assert summary.week_left_by_slot == {2: 10.0, 3: 80.0}
     assert summary.week_percent_left == 45.0
     assert summary.weeks_left == pytest.approx(0.9)
-    assert summary.week_resets_soonest == WeekReset(slot=3, resets_at=soon)
+    assert summary.week_resets_soonest == WeekReset(slot=3, resets_at=soon, agent=service.AGENT)
     # The now-figure is unchanged: the fuller window decides it.
     assert summary.percent_left == pytest.approx(((100 - 90) + (100 - 30)) / 2)
 
@@ -2599,15 +2602,31 @@ def test_an_account_without_a_week_reading_is_left_out_of_the_week_figures() -> 
     assert summary.week_resets_soonest is None
 
 
+def _counted(*slots: int) -> list[ClaudeAccountStatus]:
+    """The statuses a fleet line counts (``summary_sentence``'s ``counted``)."""
+    return [
+        ClaudeAccountStatus(
+            account=ClaudeAccount(slot=slot, config_dir=Path(f"/accounts/{slot}"), managed=True),
+            label=f"account {slot}",
+        )
+        for slot in slots
+    ]
+
+
 def test_the_sentence_says_now_the_week_and_the_soonest_reset() -> None:
     soon = NOW + timedelta(days=2, hours=4)
     summary = _two((NOW + timedelta(days=5), soon))
-    sentence = service.summary_sentence(summary, {3: "work"}, now=NOW)
-    reset = core.format_reset(soon, now=NOW)
-    assert sentence == (
-        f"Fleet: 40% left now · week: 0.9 of 2 accounts left · next weekly reset {reset} (work)"
+    sentence = service.summary_sentence(
+        summary, {(service.AGENT, 3): "work"}, counted=_counted(2, 3), readings={}, now=NOW
     )
-    assert service.summary_sentence(HeadroomSummary(level="unknown"), {}) is None
+    reset = core.format_reset(soon, now=NOW)
+    # #106: it names what it counts, where it said "Fleet:" over every agent's accounts.
+    assert sentence == (
+        f"All 2 Claude Code accounts: 40% left now · week: 0.9 of 2 accounts left · "
+        f"next weekly reset {reset} (work)"
+    )
+    unknown = HeadroomSummary(level="unknown")
+    assert service.summary_sentence(unknown, {}, counted=[], readings={}) is None
 
 
 def test_the_sentence_says_one_account_and_two_accounts() -> None:
@@ -2618,8 +2637,10 @@ def test_the_sentence_says_one_account_and_two_accounts() -> None:
         {2: ClaudeUsage(available=True, session_percent=30.0, week_percent=20.0,
                         week_resets_at=soon, fetched_at=NOW)},
     )  # fmt: skip
-    assert "week: 0.8 of 1 account left · " in (service.summary_sentence(one, {}, now=NOW) or "")
-    two = service.summary_sentence(_two((soon, soon)), {}, now=NOW) or ""
+    said = service.summary_sentence(one, {}, counted=_counted(2), readings={}, now=NOW) or ""
+    assert said.startswith("1 Claude Code account: ") and "week: 0.8 of 1 account left · " in said
+    pair = _two((soon, soon))
+    two = service.summary_sentence(pair, {}, counted=_counted(2, 3), readings={}, now=NOW) or ""
     assert "week: 0.9 of 2 accounts left · " in two
 
 
@@ -2642,9 +2663,8 @@ def test_accounts_usage_ends_with_the_fleets_row_and_line(
     assert result.exit_code == 0, result.output
     [all_row] = [line for line in result.stdout.splitlines() if line.startswith("all")]
     assert "2 usable" in all_row and "20%" in all_row and "55%" in all_row  # mean used
-    assert "Fleet: 40% left now · week: 0.9 of 2 accounts left · next weekly reset" in (
-        result.stdout
-    )
+    said = "All 2 Claude Code accounts: 40% left now · week: 0.9 of 2 accounts left · next weekly"
+    assert said in result.stdout  # named for what it counts (#106), where it said "Fleet:"
     assert "(account 3)" in result.stdout
 
 

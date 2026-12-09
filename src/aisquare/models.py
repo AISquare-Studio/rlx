@@ -13,7 +13,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    computed_field,
+    field_serializer,
+    model_validator,
+)
 
 _SIGNAL_TEXT = re.compile(r"^([a-z0-9][a-z0-9._-]*): (\S+)(?: \(was (\S+)\))?$")
 """The anchored serialization of a signal event's text: ``name: value`` with
@@ -307,6 +315,24 @@ class ClaudeAccountRecord(BaseModel):
     created_at: datetime
 
 
+class AccountProvider(BaseModel):
+    """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
+    slot's (``core.agent_adapters.claude_provider``). Never the key, nor where it is kept."""
+
+    name: str
+    """``kimi``."""
+    region: str
+    """``global`` (kimi.ai) or ``china`` (kimi.com)."""
+    base_url: str
+    """The Anthropic-compatible base URL its sessions use (``ANTHROPIC_BASE_URL``)."""
+    model: str
+    """The model every request asks for (``k3.1-pro``, ``k3.1-pro[1m]``)."""
+    automatic: bool = False
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take the
+    slot: false until the owner opts it in (``accounts enable``; ``core.auto_selectable``). A
+    flag, a role binding and a default take it either way (R1 S10)."""
+
+
 class ClaudeIdentity(BaseModel):
     """Who a Claude Code config directory is signed in as, read from its ``.claude.json``.
 
@@ -328,6 +354,8 @@ SESSION_WINDOW = "session"
 primary rate limit: what the Accounts page's ``session`` columns show."""
 WEEK_WINDOW = "week"
 """The longer (seven days), and Codex's secondary: the Accounts page's ``week`` columns."""
+MONTH_WINDOW = "month"
+"""A monthly quota (a Kimi Code plan's): about thirty days, shown where a plan has no week."""
 SESSION_MINUTES = 5 * 60
 WEEK_MINUTES = 7 * 24 * 60
 
@@ -411,6 +439,14 @@ class UsageCause(StrEnum):
     http_error = "http_error"
     bad_answer = "bad_answer"
     read_failed = "read_failed"
+
+    # the account's provider keeps its figures to its own client (a Kimi-backed slot whose
+    # /usages has none for its key: ``agent_adapters.claude_kimi.NOT_REPORTED``)
+    not_reported = "not_reported"
+    # the provider refused the slot's key itself (a Kimi-backed slot's 401, or a 403 that is
+    # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
+    # automatic choice until the key is re-added
+    key_refused = "key_refused"
 
 
 class ClaudeUsage(BaseModel):
@@ -530,10 +566,12 @@ class ClaudeUsage(BaseModel):
 
     @property
     def own_windows(self) -> tuple[UsageWindow, ...]:
-        """Every window, when one is called other than ``session`` and ``week`` (an agent of
-        daily per-model quotas), for the listings to show each by its name; ``()`` for a
-        reading their session and week columns show whole (Claude Code's, Codex's)."""
-        named = {SESSION_WINDOW, WEEK_WINDOW}
+        """Every window, when one is called other than ``session``, ``week`` and ``month`` (an
+        agent of daily per-model quotas), for the listings to show each by its name; ``()`` for
+        a reading their session, week and month columns show whole (Claude Code's, Codex's, a
+        Kimi Code plan's). A month was such a window until #106: a Kimi row repeated its
+        session and month on lines of their own under the row."""
+        named = {SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW}
         return self.windows if any(w.name not in named for w in self.windows) else ()
 
     @property
@@ -659,6 +697,9 @@ class WeekReset(BaseModel):
 
     slot: int
     resets_at: datetime
+    agent: str | None = Field(default=None, exclude=True)
+    """Whose account ``slot`` is (``None``: Claude Code's), so the fleet line names it and not
+    another agent's account in its number (#106). Not in ``--json``: 0.9.2's shape."""
 
 
 class HeadroomSummary(BaseModel):
@@ -696,6 +737,12 @@ class HeadroomSummary(BaseModel):
     """The sum of ``(100 - week used) / 100``: account-weeks left, read as "1.8 of 3"."""
     week_resets_soonest: WeekReset | None = None
     """The usable account whose weekly window resets first, and when."""
+    limit_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`limit_by_slot` by agent and number: in a number two agents share (a 0.9.2
+    rollback's), each account's own (#106), where :attr:`limit_by_slot` has one. Not in
+    ``--json``, whose keys are numbers."""
+    week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
 
 
 class StatuslineSession(BaseModel):
@@ -793,6 +840,10 @@ class ClaudeAccountStatus(BaseModel):
     hooks_installed: bool = False
     detail: str = ""
     usage: ClaudeUsage | None = None
+    provider: AccountProvider | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
+    ``None`` for every other slot, which a dump leaves out: an account's JSON on a machine with
+    no Kimi slot is 0.10.3's, byte for byte (``tests/test_shown_usage_is_each_accounts_own.py``)."""
 
 
 class ClaudeInstall(BaseModel):
@@ -1102,6 +1153,14 @@ class TokenSummary(BaseModel):
     """List price over the priced models only."""
     unpriced_models: list[str] = Field(default_factory=list)
     unpriced_tokens: int = 0
+    included_models: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+    """Models a plan includes rather than prices (a Kimi-backed slot's), by name: what their
+    cost reads (``included in the Kimi plan``). Not priced, and not in ``unpriced_models``.
+    Left out of a dump when there is none, with :attr:`included_tokens`: a machine with no
+    Kimi slot prints 0.10.3's ``--json metrics tokens``."""
+    included_tokens: int = Field(default=0, exclude_if=lambda value: not value)
     models: dict[str, dict[str, Any]] = Field(default_factory=dict)
     tool_calls: int = 0
     tools: dict[str, int] = Field(default_factory=dict)
@@ -1351,6 +1410,14 @@ class UsageStats(BaseModel):
     features: list[UsageFeatureRow] = Field(default_factory=list)
     """The features used most, by command path or TUI view; never arguments."""
     prices_as_of: str = ""
+    """The date of the price list that priced the most of :attr:`cost_usd` (the first of
+    :attr:`price_lists` on a tie): the one agent's whose table priced everything, else Claude
+    Code's (``core.pricing``) when none priced a thing. Each list's own is in
+    :attr:`price_lists`."""
+    price_lists: list[dict[str, str]] = Field(default_factory=list)
+    """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
+    label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
+    per agent."""
 
 
 class DayRepo(BaseModel):
@@ -1430,6 +1497,11 @@ class OutcomeEffort(BaseModel):
     cost_usd: float = 0.0
     cost_per_merged_pr: float | None = None
     cost_per_done_task: float | None = None
+    included: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Tokens a plan includes rather than prices (a Kimi-backed slot's models), by what their
+    cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``. Left out
+    of a dump when there are none: a machine with no Kimi slot prints 0.10.3's ``--json
+    outcomes``."""
 
 
 class OutcomeDirection(BaseModel):
@@ -2073,6 +2145,12 @@ class PendingRevocation(BaseModel):
     """Why the last attempt did not revoke it; ``None`` until one was made."""
 
 
+OWN_PROVIDER = "anthropic"
+"""What :attr:`LaunchSpec.provider` records for a session on its agent's own provider
+(``services.account_provider.OWN_KEY``): the default, which an agent's JSON leaves out
+(:meth:`FleetAgent._spec_as_shown`)."""
+
+
 class LaunchSpec(BaseModel):
     """What an agent was launched WITH, recorded at spawn and replayed by a restart (#144).
 
@@ -2099,6 +2177,13 @@ class LaunchSpec(BaseModel):
     """The account was NAMED for the agent — ``--account``, or the Spawn dialog's choice — not
     picked: ``[accounts] before_limit`` leaves it there (F2 of #400). A replay keeps it, a
     switch included; ``False`` on a spec recorded before it."""
+    provider: str | None = None
+    """The model provider its session runs on, as the spawn found it
+    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot,
+    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers is judged
+    from it (``account_provider.crosses``), so a session whose slot was removed since still
+    reads as what wrote it. ``None`` for an agent no provider backs, and on a spec recorded
+    before it, whose slot answers."""
     worktree: bool = False
     command: list[str] = Field(default_factory=list)
     recorded_by: str | None = None
@@ -2167,6 +2252,21 @@ class FleetAgent(BaseModel):
     ``None`` when nothing chose one and the window ran on whatever its shell had."""
     launch_spec: LaunchSpec | None = None
     """How it was launched (#144); ``None`` on rows spawned before the spec existed."""
+
+    @field_serializer("launch_spec", mode="wrap", when_used="json")
+    def _spec_as_shown(
+        self, spec: LaunchSpec | None, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        """The spec in an agent's JSON (``fleet ls --json``, which Remote gets as it is, and
+        every receipt): its ``provider`` only when it is another provider's (``kimi``), so a
+        machine with no Kimi slot prints 0.10.3's JSON byte for byte. The store writes the
+        spec on its own (``core.store``), with its provider: a hand-over still reads what the
+        session ran on (``account_provider.ran_on``)."""
+        shown = handler(spec)
+        if isinstance(shown, dict) and shown.get("provider") in (None, OWN_PROVIDER):
+            shown.pop("provider", None)
+        return shown
+
     socket_path: Path | None = None
     """The socket its server listened on at spawn, as tmux said (``#{socket_path}``):
     where uninstall and upgrade ask whether it may still run, whatever shell asks.
@@ -2243,8 +2343,23 @@ class FleetAgentStatus(BaseModel):
     again."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
-    to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
-    every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
+    out of every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    handover_no_room: bool = Field(default=False, exclude=True)
+    """With :attr:`handover_failed`: no other account of its agent can take it by hand now
+    (``claude_accounts.move_room``), so asq's agent view offers no *Move*, and the needs-you
+    lane does not promise one (RA16). Left out of every dump, as above."""
+    handover_room_at: datetime | None = Field(default=None, exclude=True)
+    """With :attr:`handover_no_room`: when the first of those accounts' limits lifts, and
+    *Move* is offered; ``None`` when no limit shuts them (it has no other account enabled and
+    signed in). Left out of every dump, as above."""
+    unheard: bool = Field(default=False, exclude=True)
+    """A live row whose tmux server could not be asked at all on this read (``services.fleet``'s
+    view of its address is ``None``): its state is the board's word while that is fresh, else
+    ``unknown``. Every live row of a project unheard is tmux not answering for it
+    (``services.needs.FLEET_DOWN``, RA5), said the read it happens, not once the board goes
+    stale. Never on a host that runs no tmux of the fleet's (Windows outside WSL, no tmux on
+    PATH: ``fleet._runs_the_fleet_s_tmux``). Out of every dump, as ``handover_failed`` is."""
     turn_failed: str | None = Field(default=None, exclude=True)
     """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API

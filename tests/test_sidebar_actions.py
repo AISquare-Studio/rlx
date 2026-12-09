@@ -17,6 +17,7 @@ from rich.cells import cell_len
 from textual.pilot import Pilot
 from textual.widgets import Select, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import sidebar as sidebar_module
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import (
@@ -54,8 +55,9 @@ from tests.ui_workers import settle_until_held
 no_real_tmux = ui_suite.no_real_tmux
 script = ui_suite.script
 
-SPAWN_AGENT = "\uff0b Spawn agent"
-"""The button's label: the fullwidth plus of the plan's mockup, visibly not the header's +."""
+SPAWN_AGENT = f"{icons.SPAWN_ICON} Spawn agent"
+"""The button's label: a heavy cross, one cell (IC1; the fullwidth plus of the plan's mockup was
+two), visibly not the header's +."""
 
 THREE = (
     ("prj_a", "alpha", "amber-otter"),
@@ -150,7 +152,7 @@ def test_captain_on_and_none_live_the_block_is_start_captain_over_spawn_agent(
     ids, keys, lines = drive(body)
     assert ids == ["captain-section", "spawn-agent"]
     assert keys == ["add", "start-captain", "spawn-agent"]
-    assert lines == ["▶  Start captain", SPAWN_AGENT]
+    assert lines == ["▶ Start captain", SPAWN_AGENT]
 
 
 @pytest.mark.needs_captain
@@ -170,7 +172,9 @@ def test_captain_live_its_own_row_takes_the_place_of_start_captain(
     keys, lines = drive(body)
     assert keys == ["add", f"agent:{captain.agent.id}", "spawn-agent"]
     assert len(lines) == 2
-    assert lines[0].startswith("🤖 captain ") and "▶" in lines[0]  # the captain, plainly
+    assert (
+        lines[0].startswith(f"{icons.CUSTOM_ROLE_ICON} captain ") and "▶" in lines[0]
+    )  # the captain, plainly
     assert lines[1] == SPAWN_AGENT
 
 
@@ -190,8 +194,8 @@ def test_an_exited_captains_row_stays_with_its_exit_status_and_a_start_under_it(
 
     keys, lines = drive(body)
     assert keys == ["add", f"agent:{captain.agent.id}", "start-captain", "spawn-agent"]
-    assert lines[0].startswith("🤖 captain") and "exited" in lines[0]
-    assert lines[1:] == ["▶  Start captain", SPAWN_AGENT]
+    assert lines[0].startswith(f"{icons.CUSTOM_ROLE_ICON} captain") and "exited" in lines[0]
+    assert lines[1:] == ["▶ Start captain", SPAWN_AGENT]
 
 
 @pytest.mark.needs_captain
@@ -228,7 +232,7 @@ def test_the_actions_fit_the_sidebar_at_its_default_and_minimum_widths(
         await pilot.pause()
         return actions_lines(app)
 
-    assert drive(body) == ["▶  Start captain", SPAWN_AGENT]
+    assert drive(body) == ["▶ Start captain", SPAWN_AGENT]
 
 
 @pytest.mark.parametrize("width", [30, 24])
@@ -248,8 +252,9 @@ def test_every_label_in_the_block_starts_in_one_column_by_measured_cell_width(
     state: str,
     width: int,
 ) -> None:
-    """``▶`` is one cell, the fullwidth plus and the captain row's emoji two (rich ``cell_len``);
-    ``▶`` is East-Asian-ambiguous, so it is padded by its measured width, not assumed to be one.
+    """``▶``, *Spawn agent*'s cross and the captain row's role icon are one cell each (rich
+    ``cell_len``; IC1, where the fullwidth plus and the emoji were two); ``▶`` is
+    East-Asian-ambiguous, so it is padded by its measured width, not assumed to be one.
     Whatever the state and the width, *Start captain*, *Spawn agent* and the captain's own row
     put their label at the same cell, and show it whole."""
     seed(tmp_path, *THREE)
@@ -282,7 +287,7 @@ def test_every_label_in_the_block_starts_in_one_column_by_measured_cell_width(
     got_width, columns = drive(body)
     assert got_width == width
     assert [label for label, _ in columns] == expected  # each row shows its label whole
-    assert {column for _, column in columns} == {3}, columns  # icon (2 cells) + a space
+    assert {column for _, column in columns} == {2}, columns  # icon (1 cell, IC1) + a space
 
 
 @pytest.mark.needs_captain

@@ -42,7 +42,9 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
+from aisquare.services import settings as settings_service
 
 app = typer.Typer(
     help="The fleet: this project's manager and the agents it spawns, each a tmux pane.",
@@ -80,13 +82,17 @@ _STATE_CHIP = {
     "working": "▶ working",
     # One meaning per mark, as the sidebar's (Q4): ⏸ is paused, and waiting a muted ◦.
     "waiting": "◦ waiting",
-    "attention": "🔔 NEEDS YOU",
+    "attention": f"{needs_model.MARK} NEEDS YOU",  # one calm dot, as the sidebar's (OA3)
     "limited": "⏳ limited",
     "exited": "💤 exited",
     "lost": "✗ lost",
     "paused": "⏸ paused",
     "unknown": "· unknown",
 }
+QUIET_ATTENTION_CHIP = "NEEDS YOU"
+"""``attention``'s chip in silence mode (OA2): its words, with no needs-you dot, as the Stream
+and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a row held at a
+prompt never reads as waiting."""
 
 
 def _fail_fleet(exc: Exception) -> NoReturn:
@@ -160,12 +166,19 @@ def agent_words(agents: Sequence[FleetAgentStatus]) -> dict[str, str]:
 
 
 def _agent_line(
-    status: FleetAgentStatus, labels: Mapping[int, str] | None = None, words: str = ""
+    status: FleetAgentStatus,
+    labels: Mapping[int, str] | None = None,
+    words: str = "",
+    *,
+    quiet: bool = False,
 ) -> str:
     """One ``fleet ls`` row; ``words`` is its agent's (:func:`agent_words`), after its role,
-    in a fleet of more than one agent's."""
+    in a fleet of more than one agent's. ``quiet``: silence mode (OA2), where a row that needs
+    the person says so in words alone (:data:`QUIET_ATTENTION_CHIP`)."""
     agent = status.agent
     chip = _STATE_CHIP.get(status.state, status.state)
+    if quiet and status.state == "attention":
+        chip = QUIET_ATTENTION_CHIP
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
     extra = f"  {status.detail}" if status.detail else ""
@@ -213,9 +226,13 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
 
 
 def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
+    """The rows as ``fleet ls`` and ``fleet status`` print them: in silence mode (OA2, ``[ui]
+    bell`` off) with no needs-you dot, a row that needs the person still saying so in words
+    (:func:`_agent_line`). ``--json`` is the data, and says each row's derived state as it is."""
     if get_state().json_output:
         typer.echo(json.dumps(agents_json(project, agents)))
         return
+    quiet = settings_service.ui_settings().silenced
     console = stdout_console()
     title = _display_name(project)
     if project.codename:
@@ -228,7 +245,7 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     labels = accounts_service.slot_labels() if any(s.agent.account_slot for s in agents) else {}
     words = agent_words(agents)
     for status in agents:
-        console.print(_agent_line(status, labels, words.get(status.agent.id, "")))
+        console.print(_agent_line(status, labels, words.get(status.agent.id, ""), quiet=quiet))
 
 
 @app.command(
@@ -1943,7 +1960,7 @@ def top(
     process tree, uptime, and its session's tokens and cost so far — with a totals row.
 
     One `ps` and one tmux listing for every agent at once; reads only, stops nothing. In rlx:
-    ⚙ Settings ▸ Agent resources, which refreshes every few seconds while it is open.
+    Settings ▸ Agent resources, which refreshes every few seconds while it is open.
     """
     from aisquare.cli import fleet_top_render as render  # lazy: only `top` draws the table
     from aisquare.services import fleet_top

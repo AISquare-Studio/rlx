@@ -10,6 +10,11 @@ in a run-owned venv in a ``python -E`` or ``-I`` child through the suite's ``.pt
 test that tried, naming it and the host, and the session for a refusal outside every test's
 window. The files that may reach the network are listed by name (``NETWORK_FILES``).
 
+On this machine it closes one port, the explainability proxy's (CI9): the proxy's health reads
+read a developer's REAL proxy there in every run, so their tests passed or failed by what ran on
+the machine. They are stubbed at one seam now (conftest's ``no_real_proxy``), and anything else
+that reaches the port fails, naming it.
+
 Every probe aims at a stand-in no packet can reach: TEST-NET-1 (``192.0.2.1``, RFC 5737) and the
 ``.invalid`` top-level domain (RFC 2606). A broken guard would try those, and nothing real. Each
 probe writes its refusal to a log of its own (:func:`own_log`), so the run's log, where any line
@@ -29,18 +34,25 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
+from aisquare.core import tls
+from aisquare.core.config import ExplainabilitySettings
+from aisquare.services import destinations
+from aisquare.services import explainability as explainability_service
 from tests import conftest
 from tests.conftest import (
     NETWORK_FILES,
     NETWORK_GUARD_BOOT,
+    PROXY_PORT_MARK,
     network_allowed,
     network_guard_pth,
     run_owns_the_venv,
 )
 from tests.keychain_guard import rlx_network_guard as guard
+from tests.proxy_stub import healthy_proxy
 
 ROOT = Path(__file__).resolve().parents[1]
 STAND_IN = ("192.0.2.1", 9)
@@ -66,6 +78,18 @@ GUARDED = (
     "print('guarded' if getattr(sys, '_rlx_tests_network_guard', False) else 'unguarded')\n"
 )
 """Whether a child has the guard, asked without a socket."""
+
+PROXY_CONNECT = (
+    "import sys\n"
+    "try:\n"
+    f"    sys.audit('socket.connect', None, ('127.0.0.1', {guard.PROXY_PORT}))\n"
+    "except PermissionError as exc:\n"
+    "    print(type(exc).__name__)\n"
+    "else:\n"
+    "    print('let through')\n"
+)
+"""A child's connect to the proxy's port, judged and never made: the audit event alone, raised
+by hand (``sys.audit``), starts no socket."""
 
 PTH_ONLY = pytest.mark.skipif(
     not run_owns_the_venv(),
@@ -192,6 +216,7 @@ def test_no_sample_matches_a_pattern_pytest_collects_by_default() -> None:
     assert {path.name for path in samples} >= {
         "sample_swallows_a_refusal.py",
         "sample_reaches_outside_any_window.py",
+        "sample_reads_the_proxy_port.py",
     }
     for path in samples:
         assert not (path.name.startswith("test_") or path.name.endswith("_test.py")), path.name
@@ -252,6 +277,7 @@ def test_a_name_given_to_a_socket_is_refused_before_the_call_resolves_it(
 
 def test_a_tls_socket_given_a_name_is_refused_before_the_call(own_log: Path) -> None:
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2  # SH3 (CodeQL #32): never an older TLS
     wrapped = context.wrap_socket(socket.socket(), server_hostname=STAND_IN_NAME)
     with wrapped, pytest.raises(guard.NetworkRefused):
         wrapped.connect((STAND_IN_NAME, 443))
@@ -268,7 +294,7 @@ def test_a_refusal_the_product_swallows_is_still_logged(own_log: Path) -> None:
     assert [(e["event"], e["host"]) for e in entries] == [("socket.connect", "192.0.2.1")]
     said = guard.failure("tests/x.py::test_y", entries)
     assert said.startswith("tests/x.py::test_y reached for the network: socket.connect 192.0.2.1:9")
-    assert "claude_accounts._http_get" in said, "it says where to stub"
+    assert "claude_accounts.http_get" in said, "it says where to stub"
 
 
 def test_this_machine_is_let_through(own_log: Path) -> None:
@@ -471,6 +497,20 @@ def test_a_refusal_outside_every_tests_window_fails_the_session() -> None:
     assert "test_uses_a_module_fixture_that_reached (setup)" in said, said
 
 
+def test_a_read_of_the_proxy_port_past_its_seam_fails_the_test_and_names_the_seam() -> None:
+    """CI9: a read of the proxy's port the stub does not catch (raw ``urllib``, swallowed as
+    ``probe_proxy`` swallows it) fails the test that made it, naming the port and where to stub
+    it. Refused at the connect's audit event, before the call: a real proxy there is never read."""
+    run = _session("sample_reads_the_proxy_port")
+    said = run.stdout + run.stderr
+    assert run.returncode != 0, said
+    assert (
+        "sample_reads_the_proxy_port.py::test_reads_the_proxy_port reached for the network: "
+        f"socket.connect 127.0.0.1:{guard.PROXY_PORT}"
+    ) in said, said
+    assert "services.explainability.urlopen" in said, said
+
+
 # --- who may reach the network --------------------------------------------------------------------
 
 
@@ -567,6 +607,14 @@ def test_what_the_guard_cannot_see_is_named() -> None:
         ("socket.sendto", (None, ("192.0.2.1", 53)), ("192.0.2.1", 53)),
         ("socket.sendto", (None, ("127.0.0.1", 53)), None),
         ("socket.sendmsg", (None, None), None),
+        ("socket.connect", (None, ("127.0.0.1", 9090)), ("127.0.0.1", 9090)),
+        ("socket.connect", (None, ("127.8.9.10", 9090)), ("127.8.9.10", 9090)),
+        ("socket.connect", (None, ("localhost", 9090)), ("localhost", 9090)),
+        ("socket.connect", (None, ("::1", 9090, 0, 0)), ("::1", 9090)),
+        ("socket.connect", (None, ("::ffff:127.0.0.1", 9090, 0, 0)), ("::ffff:127.0.0.1", 9090)),
+        ("socket.sendto", (None, ("127.0.0.1", 9090)), ("127.0.0.1", 9090)),
+        ("socket.connect", (None, ("127.0.0.1", 9091)), None),
+        ("socket.getaddrinfo", ("localhost", 9090, 0, 0, 0), None),
         ("socket.bind", (None, ("192.0.2.1", 9)), None),
         ("open", ("/etc/hosts", "r", 0), None),
     ],
@@ -574,7 +622,8 @@ def test_what_the_guard_cannot_see_is_named() -> None:
 )
 def test_each_way_out_is_judged(event: str, args: tuple[object, ...], reached: object) -> None:
     """``refusal`` alone: it starts nothing and sends nothing. Only a literal loopback address
-    and the plain name ``localhost`` are this machine (reviewer #5256, minor 1)."""
+    and the plain name ``localhost`` are this machine (reviewer #5256, minor 1), and on it the
+    proxy's port is closed (CI9); looking ``localhost`` up sends nothing, whatever the port."""
     assert guard.refusal(event, args) == reached
 
 
@@ -595,3 +644,181 @@ def test_each_way_out_is_judged(event: str, args: tuple[object, ...], reached: o
 def test_a_name_is_what_a_wrapped_method_refuses(address: object, refused: object) -> None:
     """``named`` alone: an IP literal goes to the C call, whose audit event judges it."""
     assert guard.named(address) == refused
+
+
+# --- the explainability proxy's port on this machine (CI9) ---------------------------------------
+
+
+def test_the_port_the_guard_closes_is_the_proxy_port_rlx_ships() -> None:
+    """``explainability.proxy_url``'s default and the ``local`` destination's: a moved default
+    fails here, not as reads of a developer's real proxy."""
+    shipped = {
+        ExplainabilitySettings().proxy_url,
+        *(env.proxy_url for env in destinations.ENVIRONMENTS if env.name == "local"),
+    }
+    assert len(shipped) == 1, shipped
+    [url] = shipped
+    assert url is not None
+    assert urlsplit(url).port == guard.PROXY_PORT == 9090, url
+    assert guard.local(urlsplit(url).hostname), url
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+def test_the_proxy_port_on_this_machine_is_refused_and_names_its_seam(
+    own_log: Path, host: str
+) -> None:
+    """Judged by the hook, without a socket: nothing is sent either way."""
+    address = (host, guard.PROXY_PORT, 0, 0) if ":" in host else (host, guard.PROXY_PORT)
+    with pytest.raises(guard.NetworkRefused) as refused:
+        guard._hook("socket.connect", (None, address))
+    said = str(refused.value)
+    assert f"refused socket.connect to {host}:{guard.PROXY_PORT} in tests/" in said, said
+    assert "services.explainability.urlopen" in said, "it names the seam"
+    assert "healthy_proxy" in said and "@pytest.mark.proxy_port" in said, said
+    assert "claude_accounts.http_get" not in said, "the advice for a host off this machine"
+    entries, _ = guard.read_log(own_log)
+    assert _tried(own_log) == [("socket.connect", host, guard.PROXY_PORT, "audit")]
+    failed = guard.failure("tests/x.py::test_y", entries)
+    assert failed.startswith(
+        f"tests/x.py::test_y reached for the network: socket.connect {host}:{guard.PROXY_PORT}"
+    ), failed
+    assert "services.explainability.urlopen" in failed, failed
+    assert "claude_accounts.http_get" not in failed, failed
+
+
+def test_a_run_s_failure_gives_each_advice_its_refusals_call_for() -> None:
+    proxy = {"event": "socket.connect", "host": "127.0.0.1", "port": guard.PROXY_PORT}
+    off = {"event": "socket.connect", "host": "192.0.2.1", "port": 9}
+    for say in (lambda e: guard.failure("t.py::t", e), guard.outside):
+        assert guard.ADVICE in say([off]) and guard.PROXY_ADVICE not in say([off])
+        assert guard.PROXY_ADVICE in say([proxy]) and guard.ADVICE not in say([proxy])
+        assert guard.ADVICE in say([off, proxy]) and guard.PROXY_ADVICE in say([off, proxy])
+
+
+def test_a_child_is_refused_the_proxy_port_as_this_process_is(own_log: Path) -> None:
+    """A child inherits no lift: the guard in it (``sitecustomize``) closes the port too."""
+    assert guard.PROXY_PORT_OPEN_VAR not in os.environ
+    assert _child([], PROXY_CONNECT) == "NetworkRefused"
+    assert _tried(own_log) == [("socket.connect", "127.0.0.1", guard.PROXY_PORT, "audit")]
+
+
+def test_a_test_that_may_reach_the_network_is_still_refused_the_proxy_port_and_its_child_too(
+    own_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``NETWORK_FILES`` test opens the network for itself and its children
+    (:data:`~guard.OPEN_VAR`), and the proxy's port stays closed for both: the open network
+    was let through ahead of the port rule (CI9b n1, #7965). The ``proxy_port`` mark alone
+    lifts it. Judged without a socket: nothing is sent either way."""
+    monkeypatch.setenv(guard.OPEN_VAR, "1")
+    assert guard.PROXY_PORT_OPEN_VAR not in os.environ
+    guard._hook("socket.connect", (None, STAND_IN))  # off this machine: the network is open
+    with pytest.raises(guard.NetworkRefused):
+        guard._hook("socket.connect", (None, ("127.0.0.1", guard.PROXY_PORT)))
+    assert _child([], PROXY_CONNECT) == "NetworkRefused"
+    refused = ("socket.connect", "127.0.0.1", guard.PROXY_PORT, "audit")
+    assert _tried(own_log) == [refused, refused]
+
+    monkeypatch.setenv(guard.PROXY_PORT_OPEN_VAR, "1")
+    guard._hook("socket.connect", (None, ("127.0.0.1", guard.PROXY_PORT)))  # lifted
+    assert _child([], PROXY_CONNECT) == "let through"
+    assert _tried(own_log) == [refused, refused]
+
+
+def test_the_proxy_port_rule_is_lifted_by_its_switch_alone() -> None:
+    assert guard.proxy_port_closed(guard.PROXY_PORT, {})
+    assert guard.proxy_port_closed(guard.PROXY_PORT, {guard.PROXY_PORT_OPEN_VAR: "0"})
+    assert not guard.proxy_port_closed(guard.PROXY_PORT, {guard.PROXY_PORT_OPEN_VAR: "1"})
+    assert not guard.proxy_port_closed(guard.PROXY_PORT + 1, {})
+    assert not guard.proxy_port_closed(None, {})
+
+
+@pytest.mark.proxy_port
+def test_a_test_marked_proxy_port_may_reach_the_port_and_so_may_its_children(
+    own_log: Path,
+) -> None:
+    """The opt-in, for a test that serves its own stand-in there: the port is let through, here
+    and in a child, and the health read is the real one. Judged without a socket."""
+    assert os.environ[guard.PROXY_PORT_OPEN_VAR] == "1"
+    assert vars(explainability_service)["urlopen"] is tls.urlopen, "the read is not stubbed"
+    guard._hook("socket.connect", (None, ("127.0.0.1", guard.PROXY_PORT)))  # lifted: no refusal
+    assert _child([], PROXY_CONNECT) == "let through"
+    assert _tried(own_log) == []
+
+
+PROXY_PORT_FILES = frozenset({"tests/test_no_test_reaches_the_network.py"})
+"""The test files that may mark a test ``proxy_port``, by name, as ``NETWORK_FILES`` are: this
+one, for the opt-in's own test. A file that serves a stand-in on the proxy's port is added here."""
+_MARKING = re.compile(
+    r"mark\.proxy_port\b"
+    r"|PROXY_PORT_MARK"
+    r"|(?:add_marker|Mark)\(\s*[\"']proxy_port[\"']"
+    r"|getattr\(\s*(?:pytest\.)?mark\s*,\s*[\"']proxy_port[\"']"
+)
+"""What marks a test ``proxy_port``: the mark by attribute (``@pytest.mark.proxy_port``, a
+``pytestmark``, a ``marks=``), conftest's name for it, or its name handed to pytest's own marking
+(``add_marker``, ``pytest.Mark``, ``getattr(pytest.mark, …)``). Never the bare word: a string
+``"proxy_port"`` in src is a setting's or a field's name, not a mark (CI9b n2, #7965)."""
+
+
+def test_the_proxy_port_opens_for_the_listed_files_alone() -> None:
+    marking = sorted(
+        path.relative_to(ROOT).as_posix()
+        for base in ("src", "tests")
+        for path in (ROOT / base).rglob("*.py")
+        if _MARKING.search(path.read_text(encoding="utf-8", errors="replace"))
+    )
+    deciding = {"tests/conftest.py", "tests/keychain_guard/rlx_network_guard.py"}  # its advice
+    assert sorted(set(marking) - PROXY_PORT_FILES - deciding) == []
+    assert conftest.PROXY_PORT_MARK == PROXY_PORT_MARK == "proxy_port"
+
+
+@pytest.mark.parametrize(
+    ("line", "marks"),
+    [
+        pytest.param("@pytest.mark.proxy_port", True, id="decorator"),
+        pytest.param("pytestmark = [pytest.mark.proxy_port]", True, id="pytestmark"),
+        pytest.param("pytest.param(1, marks=pytest.mark.proxy_port)", True, id="marks"),
+        pytest.param("request.node.add_marker('proxy_port')", True, id="add_marker"),
+        pytest.param('getattr(pytest.mark, "proxy_port")', True, id="getattr"),
+        pytest.param('pytest.Mark("proxy_port", (), {})', True, id="Mark"),
+        pytest.param("from tests.conftest import PROXY_PORT_MARK", True, id="conftest-s-name"),
+        pytest.param('settings = {"proxy_port": 9090}', False, id="a-setting-s-key"),
+        pytest.param('config.get("proxy_port")', False, id="a-setting-read"),
+        pytest.param("proxy_port = urlsplit(url).port", False, id="a-variable"),
+    ],
+)
+def test_a_mark_is_what_marks_a_test_proxy_port_and_the_bare_word_is_not(
+    line: str, marks: bool
+) -> None:
+    """What :func:`test_the_proxy_port_opens_for_the_listed_files_alone` lists a file for
+    (CI9b n2): a src setting named ``proxy_port`` would have been listed as a mark."""
+    assert bool(_MARKING.search(line)) is marks, line
+
+
+def test_the_proxy_s_health_read_answers_as_a_port_nothing_listens_on(own_log: Path) -> None:
+    """``probe_proxy`` on the shipped default opens no socket in a test (conftest's
+    ``no_real_proxy``) and says, word for word, what a port of this machine nothing listens on
+    says, read for real: as on a CI runner with no proxy, whatever runs on this one."""
+    with socket.socket() as freed:  # an ephemeral port, let go: nothing listens there
+        freed.bind(("127.0.0.1", 0))
+        port = freed.getsockname()[1]
+    real = explainability_service.probe_proxy(f"http://127.0.0.1:{port}", timeout=10)
+    stubbed = explainability_service.probe_proxy(f"http://127.0.0.1:{guard.PROXY_PORT}")
+    assert "refused" in real.reason.lower(), real
+    assert stubbed == explainability_service.ProxyProbe(
+        False, real.reason.replace(f":{port}/", f":{guard.PROXY_PORT}/")
+    )
+    for url in ("http://localhost:9090", "http://[::1]:9090/"):
+        assert not explainability_service.probe_proxy(url).healthy
+    assert _tried(own_log) == []
+
+
+def test_a_stand_in_on_an_ephemeral_port_is_read_for_real(own_log: Path) -> None:
+    """The stub answers for the proxy's port alone: ``tests/proxy_stub.py``'s stand-in is the
+    way to test a healthy proxy, and it is read."""
+    with healthy_proxy() as url:
+        assert urlsplit(url).port != guard.PROXY_PORT
+        assert explainability_service.probe_proxy(url) == explainability_service.ProxyProbe(
+            True, "proxy healthy"
+        )
+    assert _tried(own_log) == []

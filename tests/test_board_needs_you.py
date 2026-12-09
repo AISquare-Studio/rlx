@@ -1,11 +1,11 @@
 """What needs you, over the board (#286): the strip, the empty state, and what they read.
 
 The lane reads the needs model (``services.needs``): an agent's need off its fleet row as the
-fleet derived it, handed in by the shell (``BoardPanel.show_agents``), and a question off what
-the board's own tick read (the captain's ``queue.observe``). These pin both halves: what it
-shows for a board, and that in asq showing it asks nothing of tmux or the store beyond the tick.
-A card in review or blocked is no need (RA1), and a stored ``attention`` the fleet's derived
-state has moved past is none either (RA2).
+fleet derived it, handed in by the shell (``BoardPanel.show_agents``). These pin what it shows
+for a board, and that in asq showing it asks nothing of tmux or the store beyond the tick. A
+card in review or blocked is no need (RA1), a stored ``attention`` the fleet's derived state has
+moved past is none either (RA2), and a question to the owner is its ❓ line on the Stream, not a
+lane row (RA7, ``test_owner_questions_leave_the_lane``).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from textual.widgets import Button, DataTable
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
-from aisquare.cli.ui import board_parts
+from aisquare.cli.ui import board_parts, icons
 from aisquare.cli.ui.board import EMPTY_ROW, NOTHING_NEEDS_YOU, BoardPanel, NeedsYou, needs_you
 from aisquare.core import event_time
 from aisquare.core import tmux as tmux_core
@@ -42,10 +42,12 @@ from aisquare.services.captain import queue
 from tests.fleet_fakes import list_agents_as
 from tests.ui_workers import settle_page
 
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+
 T = TypeVar("T")
-#: The panel asks ``needs_you`` with the real clock, and a question counts for
-#: ``queue.QUESTION_HORIZON`` (a day): a fixed date here stopped counting the panel's
-#: question a day after it was written.
+#: The panel reads its board with the real clock: a fixed date here aged the board's lines past
+#: the captain's horizons (``queue.QUESTION_HORIZON``, a day) a day after it was written.
 NOW = datetime.now(UTC).replace(microsecond=0)
 PROJECT = ProjectInfo(id="prj_board", root=Path("/tmp/board-project"))
 
@@ -121,11 +123,12 @@ BOARD_TASKS = [
 def test_a_board_counts_what_waits_on_you_and_nothing_else() -> None:
     """1 blocked, 1 in review and 1 pane on a permission prompt: the pane alone (RA1). The
     cards wait on another agent (a reviewer, the manager who routes blocks) and Work lists
-    them; a doing or todo card, and a working manager, are no need either."""
-    found = needs_you(PROJECT, [MANAGER, CODER], BOARD_TASKS, [], seq=0, now=NOW, agents=FLEET)
+    them, and the lane reads no card at all: only the fleet's rows. A working manager is no
+    need either."""
+    found = needs_you(FLEET, now=NOW)
 
     assert found.agents == {"waiting": ["coder-auth"]}
-    assert found.line() == "needs you: 🔔 1 waiting — click one to go to it"
+    assert found.line() == "needs you: ● 1 waiting — click one to go to it"
 
 
 def test_a_stored_attention_is_a_need_only_while_the_fleet_derives_it() -> None:
@@ -133,11 +136,9 @@ def test_a_stored_attention_is_a_need_only_while_the_fleet_derives_it() -> None:
     ``attention`` whose pane printed after the notice (a permission granted: Claude Code fires
     no hook until Stop) derives ``working``: no need. Before a frame came, a stored row alone
     is none either; a fresh prompt (derived ``attention``) is one."""
-    granted = needs_you(
-        PROJECT, [MANAGER, CODER], [], [], seq=0, now=NOW, agents=[_row(CODER, "working")]
-    )
-    no_frame = needs_you(PROJECT, [MANAGER, CODER], [], [], seq=0, now=NOW)
-    asking = needs_you(PROJECT, [MANAGER, CODER], [], [], seq=0, now=NOW, agents=FLEET)
+    granted = needs_you([_row(CODER, "working")], now=NOW)
+    no_frame = needs_you(None, now=NOW)
+    asking = needs_you(FLEET, now=NOW)
 
     assert granted == NeedsYou() and granted.line() == NOTHING_NEEDS_YOU
     assert no_frame == NeedsYou()
@@ -149,27 +150,10 @@ def test_a_card_a_reviewer_gated_and_a_quiet_board_need_nothing() -> None:
     tasks = [_task(3, "add the retry", "review").model_copy(update=entered)]
     gated = [_event(1, "ses_reviewer", "result", "PASS", task_id="tsk_0003")]
 
-    found = needs_you(PROJECT, [MANAGER], tasks, gated, seq=1, now=NOW, agents=FLEET[:1])
+    assert tasks and gated, "the board holds them; the lane reads neither"
+    found = needs_you(FLEET[:1], now=NOW)
 
     assert found == NeedsYou() and found.line() == NOTHING_NEEDS_YOU
-
-
-def test_a_question_counts_until_its_asker_speaks_again() -> None:
-    """The queue's question rows are resolved by the owner, which a board cannot see; the
-    strip counts one while it is still the asker's last word and the asker is live."""
-    asked = [_event(1, "ses_manager", "question", "staging or prod first?")]
-    open_q = needs_you(PROJECT, [MANAGER], [], asked, seq=1, now=NOW)
-    moved_on = [*asked, _event(2, "ses_manager", "note", "going with staging")]
-    answered = needs_you(PROJECT, [MANAGER], [], moved_on, seq=2, now=NOW)
-    gone = [MANAGER.model_copy(update={"ended_at": NOW})]
-    ended = needs_you(PROJECT, gone, [], asked, seq=1, now=NOW)
-    to_the_manager = [_event(1, "ses_coder", "question", "which branch?", to_role="manager")]
-    not_mine = needs_you(PROJECT, [MANAGER, CODER], [], to_the_manager, seq=1, now=NOW)
-
-    assert open_q.agents == {"question": ["manager"]} and open_q.count("question") == 1
-    assert answered.count("question") == 0
-    assert ended.count("question") == 0
-    assert not_mine.count("question") == 0, "a coder's question to a live manager is its"
 
 
 # --- the panel ------------------------------------------------------------------------
@@ -302,14 +286,7 @@ def drive_strip(
 
 
 def _needs(frame: dict[str, Any]) -> NeedsYou:
-    return needs_you(
-        PROJECT,
-        frame["sessions"],
-        frame["tasks"],
-        frame["events"],
-        seq=len(frame["events"]),
-        agents=frame["agents"],
-    )
+    return needs_you(frame["agents"])
 
 
 def lane_rows(panel: BoardPanel) -> list[str]:
@@ -330,7 +307,7 @@ def test_the_lane_lists_what_needs_you_and_reads_nothing_beyond_the_tick(
 
     rows, reads = drive(go)
     assert [row.split("   ")[0] for row in rows[1:]] == [
-        "1  🔔 coder-auth waits for you in its pane",
+        "1  ● coder-auth waits for you in its pane",
     ], "the card in review and the blocked one wait on another agent: no row (RA1)"
     assert reads == ["board_read"], "one tick, one read: the lane asked for nothing more"
 
@@ -384,7 +361,7 @@ def test_a_granted_permission_leaves_the_lane_and_rings_no_bell(board: dict[str,
     assert seen["lane"] == [board_mod.NOTHING_NEEDS_YOU_ALONE], seen["lane"]
     assert "coder-auth  ▶ working" in seen["team"] and "NEEDS YOU" not in seen["team"]
     assert [row.split("   ")[0] for row in seen["asked"][1:]] == [
-        "1  🔔 coder-2 waits for you in its pane"
+        "1  ● coder-2 waits for you in its pane"
     ]
     assert seen["bells"] == 1, "the fresh prompt rang once"
 
@@ -420,7 +397,7 @@ def test_board_w_reads_its_fleet_rows_once_a_tick_off_the_ui_thread(
     reads, lane = asyncio.run(run())
     assert reads == ["board_read", "fleet.list_agents"], reads
     assert threads and threading.main_thread().name not in threads, threads
-    assert lane[1].startswith("1  🔔 coder-auth waits for you in its pane"), lane
+    assert lane[1].startswith("1  ● coder-auth waits for you in its pane"), lane
 
 
 CODER_2 = _session("ses_coder_2", "coder", "coder-2")
@@ -430,8 +407,8 @@ joins it, so the needs model reads no need in it."""
 
 
 def _waiting_rows(lane: list[str]) -> list[str]:
-    """The lane's 🔔 rows, each to its words (the key's dim words after them dropped)."""
-    return [row.split("   ")[0] for row in lane[1:] if "🔔" in row]
+    """The lane's ● rows, each to its words (the key's dim words after them dropped)."""
+    return [row.split("   ")[0] for row in lane[1:] if "●" in row]
 
 
 def _team_row(team: str, label: str) -> str:
@@ -445,7 +422,7 @@ def test_the_team_block_shows_no_stored_bell_for_a_session_with_no_fleet_row(
     """Review of #752, finding 2: one model for every reader. ``by-hand`` is stored
     ``attention`` with no fleet row: the lane and ``board -w``'s bell leave it out, and so
     does the team block now (◦ waiting, as stored rows read with no need), where it still
-    showed 🔔 NEEDS YOU. ``coder-auth``, which the fleet derives ``attention``, keeps its 🔔
+    showed ● NEEDS YOU. ``coder-auth``, which the fleet derives ``attention``, keeps its ●
     in both."""
     board["sessions"] = [MANAGER, CODER, BY_HAND]
 
@@ -453,29 +430,29 @@ def test_the_team_block_shows_no_stored_bell_for_a_session_with_no_fleet_row(
         return lane_rows(panel), _team(panel)
 
     lane, team = drive(go, agents=FLEET)
-    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
-    assert "🔔 NEEDS YOU" in _team_row(team, "coder-auth"), team
+    assert _waiting_rows(lane) == ["1  ● coder-auth waits for you in its pane"], lane
+    assert "● NEEDS YOU" in _team_row(team, "coder-auth"), team
     by_hand = _team_row(team, "by-hand")
-    assert "◦ waiting for input" in by_hand and "🔔" not in by_hand, team
+    assert "◦ waiting for input" in by_hand and "●" not in by_hand, team
 
 
 def test_board_w_s_plain_frame_takes_its_bells_from_the_needs_model(
     board: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review of #752, finding 5: ``board -w`` without Textual (``watch.board_frame``) reads
-    its project's fleet rows, as the Textual board does, and its sessions' 🔔 is the model's:
+    its project's fleet rows, as the Textual board does, and its sessions' ● is the model's:
     a granted permission (stored ``attention``, derived ``working``) and a session with no
-    fleet row show none. A fleet read that fails leaves every 🔔 out and says so, dimly."""
+    fleet row show none. A fleet read that fails leaves every ● out and says so, dimly."""
     granted = CODER_2.model_copy(update={"state": "attention"})
     board["sessions"] = [MANAGER, CODER, granted, BY_HAND]
     board["agents"] = [_row(MANAGER, "working"), _row(CODER, "attention"), _row(granted, "working")]
 
     frame = watch.board_frame(40, 160, PROJECT).plain
     assert board["reads"] == ["board_read", "fleet.list_agents"], board["reads"]
-    assert "🔔 NEEDS YOU" in _team_row(frame, "coder-auth"), frame
+    assert "● NEEDS YOU" in _team_row(frame, "coder-auth"), frame
     assert "▶ working" in _team_row(frame, "coder-2"), frame
     assert "◦ waiting for input" in _team_row(frame, "by-hand"), frame
-    assert frame.count("🔔") == 1, frame
+    assert frame.count("●") == 1, frame
     assert watch.FLEET_UNREAD_PLAIN not in frame
 
     def unreadable(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
@@ -484,7 +461,7 @@ def test_board_w_s_plain_frame_takes_its_bells_from_the_needs_model(
     monkeypatch.setattr(fleet_service, "list_agents", unreadable)
     unread = watch.board_frame(40, 160, PROJECT).plain
     assert "◦ waiting for input" in _team_row(unread, "coder-auth"), unread
-    assert "🔔" not in unread.replace(watch.FLEET_UNREAD_PLAIN, ""), unread
+    assert "●" not in unread.replace(watch.FLEET_UNREAD_PLAIN, ""), unread
     assert f"  {watch.FLEET_UNREAD_PLAIN}\n" in unread, unread
 
 
@@ -541,20 +518,20 @@ def test_board_w_says_a_failed_fleet_read_once_and_its_lane_does_not_freeze(
 
     seen = asyncio.run(run())
     lane, team = seen["read"]
-    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
-    assert "🔔" in _team_row(team, "coder-auth"), team
+    assert _waiting_rows(lane) == ["1  ● coder-auth waits for you in its pane"], lane
+    assert "●" in _team_row(team, "coder-auth"), team
 
     lane, team, said, bells = seen["failed"]
     assert seen["reads"] == ["board_read", "fleet.list_agents (failed)"] * 2, seen["reads"]
     assert _waiting_rows(lane) == [], "the last read's rows are not held as current"
-    assert "🔔" not in team, team
+    assert "●" not in team, team
     assert said == [watch.FLEET_UNREAD], "said once over two failed reads, and nothing else"
     assert bells == 0, "a failed read rings nothing"
 
     lane, said, bells = seen["back"]
     assert _waiting_rows(lane) == [
-        "1  🔔 coder-auth waits for you in its pane",
-        "2  🔔 coder-2 waits for you in its pane",
+        "1  ● coder-auth waits for you in its pane",
+        "2  ● coder-2 waits for you in its pane",
     ], lane
     assert bells == 1, "coder-2's need, new since the last read that worked, rang once"
     assert said == [watch.FLEET_UNREAD], "nothing more said while it reads"
@@ -613,13 +590,126 @@ def test_board_w_reads_its_fleet_one_read_at_a_time_and_the_next_tick_reads_agai
     assert _waiting_rows(lane) == [], "no fleet row read yet"
     calls_ended, lane = seen["ended"]
     assert calls_ended == 1
-    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
+    assert _waiting_rows(lane) == ["1  ● coder-auth waits for you in its pane"], lane
     calls_next, lane = seen["next"]
     assert calls_next == 2, "the tick after the read ended read again"
     assert _waiting_rows(lane) == [
-        "1  🔔 coder-auth waits for you in its pane",
-        "2  🔔 coder-2 waits for you in its pane",
+        "1  ● coder-auth waits for you in its pane",
+        "2  ● coder-2 waits for you in its pane",
     ], lane
+
+
+AFTER_QUIT = ("its board removed", "quit begun", "run_test's end")
+"""When BW1's held fleet read lands: on an app whose board is gone from its screen; on one
+that has begun to quit (``q``: ``App.exit``), its board still there; and in ``run_test``'s
+end, which prunes the app's screens while the app still handles what is queued (integration-8's
+Windows run, where the read that landed there raised ``NoMatches``)."""
+
+
+@pytest.mark.parametrize("outcome", ["rows", "failure"])
+@pytest.mark.parametrize("when", AFTER_QUIT)
+def test_board_w_drops_a_fleet_read_that_lands_after_quit_quietly(
+    when: str,
+    outcome: str,
+    board: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """BW1: ``board -w``'s fleet read is a thread, and it can end after the app has begun to
+    quit. Integration-8's Windows run ended a board test, which never named the fleet, with
+    ``NoMatches: No nodes match 'BoardPanel'``: the read landed while ``run_test`` was pruning
+    the screen, and ``on_worker_state_changed`` asked for the board that was gone.
+
+    Here the read is held on an event the test sets, and the app is held too (a callback it
+    awaits), so the read's state change waits in the app's queue while the test brings the app
+    to each moment of :data:`AFTER_QUIT`; then the app goes on. The read, its rows or its
+    failure, is dropped quietly: no traceback, nothing shown or said on the board, no notice,
+    no warning in the log."""
+    import threading
+
+    release = threading.Event()
+    listed = fleet_service.list_agents
+
+    def held(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
+        release.wait(timeout=60)
+        if outcome == "failure":
+            raise sqlite3.OperationalError("database is locked")
+        return listed(project, live_only=live_only)
+
+    monkeypatch.setattr(fleet_service, "list_agents", held)
+    board["sessions"] = [MANAGER, CODER]
+    board["agents"] = [_row(MANAGER, "working"), _row(CODER, "attention")]
+    shown: list[str] = []
+
+    def told(name: str) -> Callable[..., Any]:
+        real = getattr(BoardPanel, name)
+
+        def tell(panel: BoardPanel, *args: Any, **kwargs: Any) -> Any:
+            shown.append(name)
+            return real(panel, *args, **kwargs)
+
+        return tell
+
+    for name in ("show_agents", "show_silence", "fleet_unread"):
+        monkeypatch.setattr(BoardPanel, name, told(name))
+    said: list[str] = []
+
+    async def run() -> None:
+        app = Standalone()
+        app.notify = lambda message, **_kw: said.append(str(message))
+        holding, going_on, handled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold() -> None:  # the app handles nothing else while it waits here
+            holding.set()
+            await going_on.wait()
+
+        async def go_on_once_its_end_begins() -> bool:
+            for _ in range(2000):  # run_test's end: the app stops running, then its screens go
+                if not app.is_running:
+                    break
+                await asyncio.sleep(0.005)
+            going_on.set()
+            return not app.is_running
+
+        ending: asyncio.Task[bool] | None = None
+        try:
+            async with app.run_test(size=(140, 40)) as pilot:
+                await pilot.pause()
+                await settle_page(app, group="a group no worker has")
+                (read,) = [w for w in app.workers if w.group == watch.FLEET_WORKER]
+                assert not read.is_finished and not shown, "the premise: the read is out"
+                if when == "its board removed":
+                    await app.query_one(BoardPanel).remove()
+                app.call_later(hold)
+                await asyncio.wait_for(holding.wait(), 10)
+                release.set()
+                for _ in range(500):  # landed: its state change waits in the app's queue
+                    if read.is_finished:
+                        break
+                    await asyncio.sleep(0.02)
+                assert read.is_finished, "the read landed"
+                if when == "run_test's end":
+                    ending = asyncio.ensure_future(go_on_once_its_end_begins())
+                else:
+                    if when == "quit begun":
+                        app.exit()  # what q does
+                    app.call_later(handled.set)  # queued after the read's state change
+                    going_on.set()
+                    for _ in range(500):  # handled, or the app failed on it (run_test raises it)
+                        if handled.is_set() or app.return_code == 1:
+                            break
+                        await asyncio.sleep(0.02)
+                    assert handled.is_set() or app.return_code == 1, "the read was handled"
+        finally:
+            release.set()
+            going_on.set()
+        if ending is not None:
+            assert ending.done() and ending.result(), "held until run_test's end began"
+
+    asyncio.run(run())
+    assert shown == [], "nothing shown on the board after quit"
+    assert said == [], "nothing said"
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
 
 
 def test_the_lane_draws_each_kind_of_the_needs_model_in_its_order() -> None:
@@ -640,7 +730,7 @@ def test_the_strip_shows_the_counts(board: dict[str, Any]) -> None:
         return strip_line(strip)
 
     line = drive_strip(140, _needs(board), go)
-    assert line == "needs you: 🔔 1 waiting — click one to go to it"
+    assert line == "needs you: ● 1 waiting — click one to go to it"
 
 
 def test_nothing_needs_you_and_no_open_tasks_say_so(board: dict[str, Any]) -> None:
@@ -660,18 +750,18 @@ def test_nothing_needs_you_and_no_open_tasks_say_so(board: dict[str, Any]) -> No
 
 
 def test_a_lane_row_goes_to_what_it_names(board: dict[str, Any]) -> None:
-    board["events"] = [_event(1, "ses_manager", "question", "staging or prod first?")]
+    board["sessions"] = [MANAGER, CODER, LIMITED]
 
     async def go(app: Host, panel: BoardPanel) -> list[tuple[str, str]]:
         panel.query_one("#tasks").focus()
-        panel.action_lane_item(1)  # ❓ the manager's question
+        panel.action_lane_item(1)  # 🚫 the limited coder's failed hand-over
         await settle_page(app)
-        panel.action_lane_item(0)  # 🔔 the waiting agent
+        panel.action_lane_item(0)  # ● the waiting agent
         await settle_page(app)
         return app.wanted
 
-    wanted = drive(go)
-    assert wanted == [(PROJECT.id, "manager"), (PROJECT.id, "coder-auth")], (
+    wanted = drive(go, agents=[*FLEET, _row(LIMITED, "limited", handover_failed=True)])
+    assert wanted == [(PROJECT.id, "coder-limit"), (PROJECT.id, "coder-auth")], (
         "each row's agent, for the shell to select"
     )
 
@@ -685,7 +775,7 @@ def test_a_count_on_the_strip_says_which_kind_it_goes_to(board: dict[str, Any]) 
     assert drive_strip(140, _needs(board), go) == ["waiting"]
 
 
-WORDED = "needs you: 🔔 1 waiting 🚫 1 could not be moved ❓ 1 question"
+WORDED = f"needs you: ● 1 waiting ❗ 1 turn failed {icons.NOT_MOVED_ICON} 1 could not be moved"
 
 
 @pytest.mark.parametrize(
@@ -693,15 +783,16 @@ WORDED = "needs you: 🔔 1 waiting 🚫 1 could not be moved ❓ 1 question"
     [
         (140, f"{WORDED} — click one to go to it"),
         (80, WORDED),
-        (50, "needs you: 🔔 1 🚫 1 ❓ 1"),
+        (50, f"needs you: ● 1 ❗ 1 {icons.NOT_MOVED_ICON} 1"),
     ],
 )
 def test_the_strip_fits_the_width_it_has(board: dict[str, Any], width: int, line: str) -> None:
     """Inside `asq` at 80 columns the board is about 50 wide: the whole line ran off it,
     two counts with it. It drops its tail, then its words, before anything is cut."""
-    board["events"] = [_event(1, "ses_manager", "question", "staging or prod first?")]
-    board["sessions"] = [MANAGER, CODER, LIMITED]
-    board["agents"] = [*FLEET, _row(LIMITED, "limited", handover_failed=True)]
+    failing = _session("ses_failing", "coder", "coder-fail")
+    failed = _row(failing, "waiting").model_copy(update={"turn_failed": "server_error: Overloaded"})
+    board["sessions"] = [MANAGER, CODER, failing, LIMITED]
+    board["agents"] = [*FLEET, failed, _row(LIMITED, "limited", handover_failed=True)]
 
     async def go(app: StripHost, strip: board_mod.NeedsYouStrip) -> tuple[str, list[str]]:
         cut = [
@@ -736,7 +827,7 @@ def test_in_the_shell_every_lane_row_ends_inside_the_board_at_80_columns(
     from tests.test_ui_spawn import register
 
     project = register(tmp_path / "alpha", project_id="prj_alpha")
-    events = [_event(1, "ses_manager", "question", "staging or prod first? " * 4)]
+    events: list[TeamEvent] = []
     sessions = [MANAGER, CODER, LIMITED]
     monkeypatch.setattr(
         team_service,
@@ -772,7 +863,7 @@ def test_in_the_shell_every_lane_row_ends_inside_the_board_at_80_columns(
             return lane.region.right, shown
 
     right, shown = asyncio.run(run())
-    assert [name for name, _ in shown] == ["lane-0", "lane-1", "lane-2"]
+    assert [name for name, _ in shown] == ["lane-0", "lane-1"]
     assert all(end <= right for _, end in shown), f"past the lane's edge {right}: {shown}"
 
 
@@ -845,37 +936,73 @@ class Standalone(watch._build_app_class(3600.0, PROJECT)):  # type: ignore[misc]
         self.wanted.append((event.project_id, event.label))
 
 
-def test_in_board_w_a_question_count_shows_the_question(board: dict[str, Any]) -> None:
-    """B1 #10: in ``board -w`` a ❓ count asked for an agent nobody could select, and nothing
-    happened. It shows the question now, picked in the feed; 🔔 says where the agent waits."""
-    from textual.widgets import OptionList
+def test_in_board_w_the_waiting_row_shows_where_the_agent_waits(board: dict[str, Any]) -> None:
+    """B1 #10: in ``board -w`` a count asked for an agent nobody could select, and nothing
+    happened. ● says where the agent waits now, and asks nothing of a shell. (A question to the
+    owner, B1 #10's other count, is no lane row since RA7: its ❓ line on the Stream says it.)"""
+    board["events"] = [_event(1, "ses_manager", "note", "starting")]
 
-    board["events"] = [
-        _event(1, "ses_manager", "note", "starting"),
-        _event(2, "ses_manager", "question", "staging or prod first?"),
-    ]
-
-    async def run() -> tuple[str, str | None, str, list[tuple[str, str]]]:
+    async def run() -> tuple[str, list[tuple[str, str]]]:
         app = Standalone()
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.pause()
             await settle_page(app)
             panel = app.query_one(BoardPanel)
-            await pilot.click("#lane-1")  # ❓ the manager's question (the lane, B2)
+            await pilot.click("#lane-0")  # ● the waiting agent
             await settle_page(app)
-            feed = panel.query_one("#feed", OptionList)
-            picked = feed.highlighted
-            asked = panel.detail_text
-            await pilot.click("#lane-0")  # 🔔 the waiting agent
-            await settle_page(app)
-            option = feed.get_option_at_index(picked).id if picked is not None else None
-            return asked, option, panel.detail_text, app.wanted
+            return panel.detail_text, app.wanted
 
-    asked, option, waiting, wanted = asyncio.run(run())
-    assert asked.startswith("question by manager") and "staging or prod first?" in asked
-    assert option == "evt_2", "the question's own line is picked in the feed"
+    waiting, wanted = asyncio.run(run())
     assert "coder-auth waits for you in its pane" in waiting
     assert wanted == [], "nothing asked of a shell that is not there"
+
+
+@pytest.mark.parametrize("spawned", [True, False], ids=["spawned-since", "held-all-along"])
+def test_board_w_rings_once_for_an_agent_first_seen_held_and_not_for_its_first_read(
+    board: dict[str, Any], spawned: bool
+) -> None:
+    """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). Its first
+    read finds coder-auth held: its row, and no bell (the person just opened the board). A later
+    read finds coder-2, spawned since the board opened, already held (at its folder trust): one
+    bell, and none for the reads after it while it stays held. A coder-2 held since before the
+    board opened, which its first read missed, rings nothing: nothing new arrived (the tester
+    of #805, MINOR 2)."""
+    board["sessions"] = [MANAGER, CODER, CODER_2]
+    first = [_row(MANAGER, "working"), _row(CODER, "attention")]
+    board["agents"] = first
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        bells: list[int] = []
+        app.bell = lambda: bells.append(1)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            seen: dict[str, Any] = {"first": (lane_rows(panel), len(bells))}
+            later = _row(CODER_2, "attention")
+            if spawned:
+                born = later.agent.model_copy(update={"created_at": datetime.now(UTC)})
+                later = later.model_copy(update={"agent": born})
+            board["agents"] = [*first, later]
+            panel.refresh_data()
+            await settle_page(app)
+            seen["later"] = (lane_rows(panel), len(bells))
+            for _ in range(2):
+                panel.refresh_data()
+                await settle_page(app)
+            seen["still"] = len(bells)
+        return seen
+
+    seen = asyncio.run(run())
+    lane, bells = seen["first"]
+    assert _waiting_rows(lane) == ["1  ● coder-auth waits for you in its pane"], lane
+    assert bells == 0, "its first read rings nothing"
+    lane, bells = seen["later"]
+    assert "2  ● coder-2 waits for you in its pane" in _waiting_rows(lane), lane
+    rung = 1 if spawned else 0
+    assert bells == rung, "coder-2, first seen held: one bell for a spawn, none otherwise"
+    assert seen["still"] == rung, "once, not per read"
 
 
 def test_scrolled_up_the_feed_stays_put_and_counts_what_came_in(board: dict[str, Any]) -> None:
@@ -931,8 +1058,11 @@ def test_the_team_block_is_one_row_per_agent(board: dict[str, Any]) -> None:
 
     height, rows = drive(go)
     assert height == 2 + 1 + 2, "two agents, a row each, the closing newline, the border"
-    assert rows[0].startswith("🧭 manager") and rows[0].endswith("🎯 plan the release")
-    assert rows[1].startswith("🔨 coder-auth") and "🎯 wire the login ⏎ then the tests" in rows[1]
+    assert rows[0].startswith(f"{MANAGER_ICON} manager") and rows[0].endswith("🎯 plan the release")
+    assert (
+        rows[1].startswith(f"{CODER_ICON} coder-auth")
+        and "🎯 wire the login ⏎ then the tests" in rows[1]
+    )
 
 
 def test_in_the_shell_at_90_columns_the_board_tab_answers_at_once_and_its_footer_fits(

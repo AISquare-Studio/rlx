@@ -64,7 +64,7 @@ def _accounts(
             },
             "limits": [{"kind": "session", "percent": session, "severity": "normal"}],
         }
-    monkeypatch.setattr(service, "_http_get", _Usage(answers))
+    monkeypatch.setattr(service, "http_get", _Usage(answers))
 
 
 def _owners_shape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,3 +269,31 @@ def test_the_agent_rung_takes_the_soonest_week_and_names_the_tick(
     assert picked.notes[-1].endswith(
         f"account 3's week resets first of those under the 85%-used line{said}"
     ), picked.notes
+
+
+# --------------------------------------------------------------------------- the page's line
+
+
+def test_the_pages_line_names_the_account_a_launch_takes_and_passes_over_a_held_one(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Accounts page's line (``read_auto_usage``, on the page's readings by account, #106)
+    names the account a launch takes. A slot no automatic pick may take (a Kimi-backed one not
+    opted in: ``core.auto_selectable``) is left out of both, so the line never names an account
+    the launch would not run on."""
+    _owners_shape(monkeypatch)
+    settings_service.set_auto_usage(True)
+    accounts = service.list_accounts()
+    statuses = service.describe_all(accounts)
+
+    def line() -> str:
+        read = service.cached_usage_with_trends(accounts, now=NOW)
+        return service.read_auto_usage(statuses, {key: got[0] for key, got in read.items()})[1]
+
+    assert _launch(work)[:2] == ("headroom", 4)
+    assert line().startswith("Using slot4@example.com first: its week resets in 10h"), line()
+    monkeypatch.setattr(core, "auto_selectable", lambda account: account.slot != 4)
+    assert _launch(work)[:2] == ("headroom", 3)
+    assert line().startswith("Using slot3@example.com first: its week resets "), line()

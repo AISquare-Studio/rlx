@@ -62,6 +62,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import app as app_mod
 from aisquare.cli.ui import app as ui_app
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import (
     SIDEBAR_WIDTH_KEY,
     AccountsReader,
@@ -152,6 +153,10 @@ from tests.pane_harness import (
     socket_of,
 )
 from tests.ui_workers import released, settle_page, settle_until, settle_until_held, watch_until
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+TESTER_ICON = icons.ROLE_ICON["tester"]
 
 T = TypeVar("T")
 SIZE = (140, 40)
@@ -503,7 +508,9 @@ def test_projects_render_as_alternating_cards(tmp_path: Path, script: Script) ->
     assert [c[1] for c in cards] == [True, False, True]
     assert [c[2] for c in cards] == [False, True, False]
     assert all(even != odd for _, even, odd, _ in cards)  # never both, never neither
-    assert [c[3].split()[1] for c in cards] == ["alpha", "beta", "gamma"]
+    assert [c[3].strip() for c in cards] == [
+        icons.with_icon(icons.PROJECT_ICON, name) for name in ("alpha", "beta", "gamma")
+    ]
 
 
 def test_agent_rows_show_role_icon_state_chip_and_exit_status(
@@ -525,14 +532,22 @@ def test_agent_rows_show_role_icon_state_chip_and_exit_status(
     rows, chips = drive(go)
     assert [r.split()[1] for r in rows] == ["manager", "coder-auth", "tester-1", "scout-1"]
     manager, coder, tester, scout = rows
-    assert manager.startswith("🧭") and manager.rstrip().endswith("◦")  # waiting (Q4)
-    assert coder.startswith("🔨") and coder.rstrip().endswith("▶")
-    assert tester.startswith("🧪") and tester.rstrip().endswith("💤 exited(3)")  # #138: the word
-    assert scout.startswith("🤖") and "🔔" in scout  # unknown role: the custom icon
-    assert "(3)" not in coder and "💤" not in coder and "exited" not in coder  # only on that row
-    assert "🔔" not in manager and "▶" not in manager
-    # The card's chips: three alive (the exited one is not), one needing the user.
-    assert chips.rstrip().endswith("3 · 🔔1")
+    assert manager.startswith(f"{MANAGER_ICON}") and manager.rstrip().endswith("◦")  # waiting (Q4)
+    assert coder.startswith(f"{CODER_ICON}") and coder.rstrip().endswith("▶")
+    assert tester.startswith(f"{TESTER_ICON}") and tester.rstrip().endswith(
+        f"{icons.EXITED_ICON} exited(3)"
+    )  # #138: the word
+    assert (
+        scout.startswith(f"{icons.CUSTOM_ROLE_ICON}") and "●" in scout
+    )  # unknown role: the custom icon
+    assert (
+        "(3)" not in coder and f"{icons.EXITED_ICON}" not in coder and "exited" not in coder
+    )  # only on that row
+    assert "●" not in manager and "▶" not in manager
+    # The card's chips: three alive (the exited one is not), and one needs-you mark for its two
+    # needs, with no count (OA3): the scout on its prompt, and the tester, whose exit 3 nobody
+    # asked for is a crash (RA4).
+    assert chips.rstrip().endswith("3 · ●")
 
 
 def on_screen(row: AgentRow) -> str:
@@ -584,13 +599,13 @@ def test_an_agent_row_gives_way_in_its_label_never_in_its_account_and_session_us
     width, rows = drive(go, headroom=session_use((1, 42.0), (3, 87.0)))
     assert width == 30
     manager, long, coder, scout, tester = (row.strip() for row in rows)
-    assert manager.startswith("🧭 manager") and manager.endswith("◦ #1·42%")
+    assert manager.startswith(f"{MANAGER_ICON} manager") and manager.endswith("◦ #1·42%")
     assert long.endswith("▶ #3·87%"), long  # the whole suffix…
     assert "…" in long and "coder-01k8zq7mab" not in long  # …and the label gave way
-    assert long.startswith("🔨 coder-01k8")
+    assert long.startswith(f"{CODER_ICON} coder-01k8")
     assert coder.endswith("▶ #4") and "%" not in coder  # no figure for slot 4: the slot alone
-    assert "#" not in scout and scout.endswith("🔔")  # no slot: nothing
-    assert tester.endswith("💤 exited(3)") and "#" not in tester
+    assert "#" not in scout and scout.endswith("●")  # no slot: nothing
+    assert tester.endswith(f"{icons.EXITED_ICON} exited(3)") and "#" not in tester
 
 
 def as_persona(row: FleetAgentStatus, persona: str) -> FleetAgentStatus:
@@ -624,9 +639,9 @@ def test_a_persona_badge_never_takes_the_session_figure_off_an_agent_row(
     width, rows = drive(go, headroom=session_use((1, 42.0), (3, 87.0)), size=size)
     assert width == 30
     manager, coder = (row.strip() for row in rows)
-    assert manager.startswith("🧭 manager") and "◦ #1·42% · sk" in manager, manager
+    assert manager.startswith(f"{MANAGER_ICON} manager") and "◦ #1·42% · sk" in manager, manager
     assert "#1·42…" not in manager
-    assert coder.startswith("🔨 coder-auth"), coder
+    assert coder.startswith(f"{CODER_ICON} coder-auth"), coder
     assert coder.endswith("▶ #3·87%") or "▶ #3·87% · " in coder, coder
     assert "a-very-long-persona-name" not in coder
 
@@ -783,13 +798,17 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     # About 38 cells as the owner measured, less the 2 R17's Pause takes (each button as wide
     # as its label, side by side): the design gave it 8.
     assert widths == {35}, seen
-    assert seen["agt_a_coder-01k8zq7m"][1] == "🔨 coder-01…  ▶ working  max · 42%…"
+    assert seen["agt_a_coder-01k8zq7m"][1] == f"{CODER_ICON} coder-01k…  ▶ working  max · 42%…"
     # Too narrow even at the label's floor: the floor, then the line cut at its end.
-    assert seen["agt_b_coder-01m5d34v"][1] == "🔨 coder-…  🔔 attention  work · 4…"
-    assert seen["agt_a_tester-01m5d34v"][1] == "🧪 tester…  ◦ waiting  account 4 ·…"
-    assert seen["agt_a_coder-01m5d34v"][1] == "🔨 coder-…  ▶ working  plain claud…"
+    # The needs-you dot is one cell where the bell was two (OA3), and the role icon one where
+    # its emoji was two (IC1): two more of the line show.
+    assert seen["agt_b_coder-01m5d34v"][1] == f"{CODER_ICON} coder-…  ● attention  work · 42%…"
+    assert seen["agt_a_tester-01m5d34v"][1] == f"{TESTER_ICON} tester…  ◦ waiting  account 4 · …"
+    assert seen["agt_a_coder-01m5d34v"][1] == f"{CODER_ICON} coder-…  ▶ working  plain claude…"
     width, wide = seen["wide"]
-    assert width > 60 and wide.startswith("🔨 coder-01k8zq7m  ▶ working  max · 42%  claude"), wide
+    assert width > 60 and wide.startswith(
+        f"{CODER_ICON} coder-01k8zq7m  ▶ working  max · 42%  claude"
+    ), wide
 
 
 def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_whole(
@@ -847,7 +866,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
     )
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
-    assert line[0].startswith("🧭 manager  🔔 attention  work · 42%  claude"), line
+    assert line[0].startswith(f"{MANAGER_ICON} manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
     assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
@@ -926,12 +945,14 @@ def test_the_headers_name_the_agent_only_beside_another_agents_accounts_and_afte
     # 37 cells before R17's Pause took 2: the account and its use whole all the same.
     assert (named, agent_width, manager_width) == (False, 35, 57)
     # 0.9.2's, less the pane id 0.10.2 took out of the headers (Q2): nothing left to cut.
-    assert agent_line == ["🧭 manager  ◦ waiting  work · 42%"], agent_line
-    assert manager_line == ["🧭 manager  ◦ waiting  work · 42%"], manager_line
+    assert agent_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%"], agent_line
+    assert manager_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%"], manager_line
     named, _, agent_line, _, manager_line = mixed
     assert named is True
-    assert agent_line == ["🧭 manager  ◦ waiting  work · 42% …"], agent_line
-    assert manager_line == ["🧭 manager  ◦ waiting  work · 42%  claude-code"], manager_line
+    assert agent_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  …"], agent_line
+    assert manager_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  claude-code"], (
+        manager_line
+    )
     assert alone_again == alone
 
 
@@ -982,9 +1003,9 @@ def test_the_card_names_the_project_not_its_codename_and_a_path_tells_twins_apar
 
     cards = drive(go)
     assert [cards[pid][0] for pid in ("prj_w", "prj_o", "prj_u")] == [
-        "🗂 api",
-        "🗂 api",
-        "🗂 unique",
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "unique"),
     ]
     # The two `api` projects are told apart by their path alone: no codename on a card (Q3);
     # the unique one is not decorated. In the platform's own spelling: on Windows the suite's
@@ -1037,13 +1058,17 @@ def test_a_long_project_name_is_cut_with_an_ellipsis_not_wrapped_out_of_sight(
 
     held, long_row, short_row, selected, manager_row, chips = drive(go)
     assert selected
-    assert held == "🗂 AISquare-Explainability-SDK"  # the data, intact
-    assert long_row.startswith("🗂 AISquare-Explainab")  # the NAME reaches the row
+    assert held == icons.with_icon(
+        icons.PROJECT_ICON, "AISquare-Explainability-SDK"
+    )  # the data, intact
+    assert long_row.startswith(
+        icons.with_icon(icons.PROJECT_ICON, "AISquare-Explainab")
+    )  # the NAME reaches the row
     assert long_row.rstrip().endswith("…")  # and the cut is declared, not silent
     assert chips.strip() == "1", "the name is what is cut, never the chips after it"
     # Controls: a name that fits is shown whole and uncut; the agent row still renders.
-    assert short_row.rstrip() == "🗂 api"
-    assert manager_row.split()[:2] == ["🧭", "manager"]
+    assert short_row.rstrip() == icons.with_icon(icons.PROJECT_ICON, "api")
+    assert manager_row.split()[:2] == [f"{MANAGER_ICON}", "manager"]
 
 
 def test_disclosure_collapses_the_agent_rows_without_selecting(
@@ -3356,7 +3381,7 @@ def test_ticks_while_a_fleet_read_is_in_flight_start_no_second_read_and_cost_one
     assert peak[0] == 1, f"{peak[0]} reads at once"
     assert while_held.rstrip().endswith("◦")  # the frame shown is kept while the read waits
     assert reads == ["working", "attention"], reads  # the held read, then ONE owed read
-    assert "🔔" in after  # …whose frame is the one painted last
+    assert "●" in after  # …whose frame is the one painted last
 
 
 def test_a_frame_painted_late_leaves_the_owed_read_to_the_read_in_flight(
@@ -3665,7 +3690,7 @@ def test_r_refreshes_from_the_sidebar_but_is_forwarded_from_a_pane(
     first, from_sidebar, from_pane, keys = drive(go)
     assert first.rstrip().endswith("◦")
     assert from_sidebar.rstrip().endswith("▶")  # r re-read the fleet
-    assert from_pane.rstrip().endswith("▶") and "🔔" not in from_pane  # …and did not, here
+    assert from_pane.rstrip().endswith("▶") and "●" not in from_pane  # …and did not, here
     assert keys == ["r"]
 
 
@@ -3854,7 +3879,12 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
     """Review of #240, "also confirmed": a refresh whose read of the project failed lists
     none of its agents (``refresh_data`` fails open, the cost on the card), and Stop on
     the agent's still-open view was then refused as "no longer listed" while the agent
-    ran. The dialog opens on the row the view shows; the service decides."""
+    ran. The dialog opens on the row the view shows; the service decides.
+
+    Each click's outcome is waited for, not a pause: the agent's view after the click on its
+    row, and the dialog or the refusal after the click on Stop. One pause after the row's click
+    read the view start opens, the project's, on windows-latest (IC1 CI 47914407418, shard 8):
+    the click had landed on the row and its view came up later."""
     seed(tmp_path, ("prj_a", "alpha", None))
     live = [status("prj_a", "coder-auth", "coder", "working")]
     failing: list[Exception] = []
@@ -3866,16 +3896,19 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
 
     list_agents_as(monkeypatch, fake)
 
+    def refused(app: FleetApp) -> bool:
+        return any("no longer listed" in str(n.message) for n in app._notifications)
+
     async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-auth"))
-        await pilot.pause()
+        await settle_until(app, lambda: _viewing(app, "coder-auth"))
         view = app.current_view()
-        assert isinstance(view, AgentView)
+        assert isinstance(view, AgentView), f"the row opened {type(view).__name__}"
         failing.append(fleet_service.FleetUnavailable("database is locked"))
         await refreshed(app)
         await pilot.click(view.query_one("#agent-stop", Button))
-        await pilot.pause()
+        await settle_until(app, lambda: isinstance(app.screen, StopAgentScreen) or refused(app))
         said = [str(n.message) for n in app._notifications]
         return type(app.screen).__name__, said
 
@@ -6561,7 +6594,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
     assert pinned == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
     assert undone == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert folded == ["group:tools", "prj_a"], "a folded group hides its members"
-    assert rollup.startswith("▸ 📁 tools"), rollup
+    assert rollup.startswith(f"▸ {icons.with_icon(icons.GROUP_ICON, 'tools')}"), rollup
     assert unfolded == ["group:tools", "prj_c", "prj_b", "prj_a"]
 
     async def relaunch(pilot: Pilot[None]) -> list[str]:
@@ -6587,7 +6620,9 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
 
     header, cards = drive(go)
     assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
-    assert "📁 all" in header and header.rstrip().endswith("2 · 🔔1"), header
+    assert icons.with_icon(icons.GROUP_ICON, "all") in header and header.rstrip().endswith(
+        "2 · ●"
+    ), header
 
 
 async def _as_the_terminal_sends(
@@ -6988,7 +7023,7 @@ def test_a_group_named_like_markup_is_listed_as_typed_and_can_be_picked(
         return listed, shown(app.sidebar.query_one(GroupHeader)), _cards(app)
 
     listed, header, grouped = drive(go)
-    assert listed[0] == f"📁 {name}", listed
+    assert listed[0] == icons.with_icon(icons.GROUP_ICON, name), listed
     assert name in header
     assert grouped == [f"group:{name}", "prj_b", "prj_a"]
 
@@ -7029,8 +7064,10 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
 ) -> None:
     """Only a card, a group header and the list's own empty space are places. Read as
     "below the list", a drag abandoned over the main pane ungrouped its project and
-    moved it last; one onto a pinned card took a pinned member out of its group; a
-    group dropped on a card went to the end (review of #171, round 1)."""
+    moved it last; one onto a pinned card took a pinned member out of its group (review
+    of #171, round 1). A group dropped on a pinned card stays where it is: the Pinned
+    section is the pins'. (On any other card a group lands, since OA1:
+    tests/test_sidebar_group_drag.)"""
     seed(
         tmp_path,
         ("prj_a", "api", None),
@@ -7057,7 +7094,7 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
         seen.append(_cards(app))
         await _drag_onto(pilot, title("prj_b"), card_for(app, "prj_c"))  # onto a pinned card
         seen.append(_cards(app))
-        await _drag_onto(pilot, header("tools"), card_for(app, "prj_a"))  # a group onto a card
+        await _drag_onto(pilot, header("tools"), card_for(app, "prj_c"))  # a group, a pinned card
         seen.append(_cards(app))
         abandoned = len(app._undo)
         # The list's own empty space below the last row is still the end of the top level.
@@ -7187,7 +7224,7 @@ def test_a_drag_dims_the_card_it_moves_and_marks_only_a_place(
     assert dimmed, "the card it moves dims"
     assert not own_mark, "a card is no place to drop itself"
     assert header_marked and rows == 1, (header_marked, rows)
-    assert "📁 tools" in name, name
+    assert icons.with_icon(icons.GROUP_ICON, "tools") in name, name
     assert not still_dimmed
     assert group_dimmed and not own_header_mark, "a header is no place to drop its group"
     assert cards == ["group:tools", "prj_b", "prj_c", "prj_a"], "dropped on the header: last"
