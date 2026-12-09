@@ -221,8 +221,15 @@ class ClaudeCodeAdapter:
     #: Esc answers its permission prompt No and closes its selectors.
     dismiss_key = "Escape"
     #: Every key means what tmux names it: shift+tab cycles the permission mode, alt+p
-    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it).
-    key_spellings: Mapping[str, str] = MappingProxyType({})
+    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it), and
+    #: so is alt+enter (``M-Enter``, ``ESC CR``: macOS Option+Enter). Bar the word moves: it
+    #: moves by a word on ``M-b`` / ``M-f`` (its Alt+B / Alt+F), and ctrl or alt on an arrow
+    #: is sent as those. macOS Terminal.app's Option+←/→ are ``ESC b`` / ``ESC f``, which
+    #: Textual reads as ctrl+left / ctrl+right, so they reached it as ``C-Left`` / ``C-Right``
+    #: and the cursor stayed put.
+    key_spellings: Mapping[str, str] = MappingProxyType(
+        {"C-Left": "M-b", "C-Right": "M-f", "M-Left": "M-b", "M-Right": "M-f"}
+    )
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()

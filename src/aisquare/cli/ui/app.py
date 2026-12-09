@@ -948,6 +948,23 @@ class HelpScreen(ModalScreen[None]):
     """On macOS, after ``drag``: the copy and paste keys a Mac has. Terminal.app and iTerm2
     keep ⌘C as their own Copy, so it never reaches asq; ⌘V does, as a bracketed paste."""
 
+    PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("ctrl+j", "a new line in an agent's prompt; Enter sends it"),
+        ("alt+← alt+→", "back or forward a word in an agent's prompt"),
+    )
+    """Before ``wheel``: the keys that put a new line in an agent's prompt and move in it by a
+    word. A terminal without the kitty keyboard protocol sends shift+Enter as a plain Enter,
+    which sends the prompt; ctrl+j is the new line every terminal sends (``core.keys``)."""
+
+    MAC_PROMPT_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("ctrl+j ⌥⏎", "a new line in an agent's prompt; Enter sends it"),
+        ("⌥⏎", "needs Use Option as Meta key in Terminal.app's Settings"),
+        ("⌥← ⌥→", "back or forward a word in an agent's prompt"),
+    )
+    """:data:`PROMPT_KEYS` on a Mac: Option+Enter is a new line too, once Terminal.app's
+    Option sends ``ESC CR`` (``cli.ui.alt_enter``); without its Meta setting the key is a
+    plain Enter. Its Option+←/→ need nothing: its keyboard profile sends ``ESC b``/``ESC f``."""
+
     def __init__(
         self,
         escape_key: str,
@@ -1013,6 +1030,7 @@ class HelpScreen(ModalScreen[None]):
                 f"under {Panes.ONE_PANE_BELOW} columns, one side shows: switch to the other "
                 "(or click the bar on top)",
             ),
+            *(self.MAC_PROMPT_KEYS if mac_keyboard() else self.PROMPT_KEYS),
             ("wheel", "scroll an agent pane; shift/alt+PgUp/PgDn too, shift+Home/End"),
             ("drag", "select text in a pane (double-click: a word) — copied on release"),
             *(self.MAC_COPY_KEYS if mac_keyboard() else ()),
