@@ -62,8 +62,10 @@ from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
     STATE_CHIP,
     STOP_STATES,
+    SUSPENDED_WORD,
     StopAgent,
     persona_badge,
+    says_suspended,
     used_percent_text,
 )
 from aisquare.cli.ui.suspended_bar import SuspendedBar
@@ -243,8 +245,13 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
+    word = status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
+    if says_suspended(status):
+        # As its sidebar row says it (CZ1), from the same test: never "waiting" beside it.
+        chip, chip_style = icons.SUSPENDED_ICON, STATE_CHIP["paused"][1]
+        word = SUSPENDED_WORD
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(icons.role_icon(agent.role), style=role_style or "")
     text.append(" ")
@@ -252,7 +259,7 @@ def _info_line(
     text.append(SEPARATOR)
     exited = status.state == "exited" and agent.exit_status is not None
     code = f"({agent.exit_status})" if exited else ""
-    text.append(f"{chip} {status.state}{code}", style=chip_style)
+    text.append(f"{chip} {word}{code}", style=chip_style)
     account = account_text(status, labels)
     if account:
         text.append(SEPARATOR)

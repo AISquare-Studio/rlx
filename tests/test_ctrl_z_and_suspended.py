@@ -42,7 +42,7 @@ from aisquare.cli.ui.terminal import (
     SelectionHost,
     TerminalPane,
 )
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import AgentView, info_line
 from aisquare.core import keys, process_table
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.claude_screen import PROMPT_MARK, suspended_showing
@@ -357,12 +357,24 @@ def _status(*, agent: str = "claude-code", stopped: bool = False) -> FleetAgentS
     return FleetAgentStatus(agent=row, state="waiting", suspended=stopped)
 
 
-def test_the_sidebar_row_says_suspended_with_its_own_mark() -> None:
+def test_the_sidebar_row_and_the_agents_header_both_say_suspended() -> None:
+    """One test for the row's mark, its word and the header's state, so no two disagree: a
+    header saying "waiting" beside a row saying "suspended" was the manager's catch on cz-01."""
+    said = f"{icons.SUSPENDED_ICON} suspended"
     status = _status(stopped=True)
     assert row_mark(status) == (icons.SUSPENDED_ICON, "paused")
-    assert f"{icons.SUSPENDED_ICON} suspended" in agent_row_text(status).plain
+    assert said in agent_row_text(status).plain
+    header = info_line(status).plain
+    assert said in header and "waiting" not in header
     assert row_mark(_status()) != row_mark(status)
+    assert said not in info_line(_status()).plain and "waiting" in info_line(_status()).plain
     assert "suspended" not in status.model_dump()  # out of every dump: fleet ls, Remote
+    # Neither says it where something else is said first: a failed hand-over, an end.
+    for update in ({"handover_failed": True}, {"state": "exited"}, {"state": "paused"}):
+        other = status.model_copy(update=update)
+        assert said not in agent_row_text(other).plain, update
+        assert said not in info_line(other).plain, update
+        assert row_mark(other)[0] != icons.SUSPENDED_ICON, update
 
 
 class ViewHost(App[None]):
