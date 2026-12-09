@@ -46,7 +46,7 @@ from aisquare.models import (
 from aisquare.services import first_run, usage_share
 from aisquare.services import fleet as fleet_service
 from aisquare.services.active_ping import PingStatus
-from tests import guard_paint
+from tests import guard_paint, toast_log
 from tests.fleet_fakes import list_agents_as
 from tests.projects import add_project
 from tests.test_ui_settings_hub import GOOD
@@ -1083,6 +1083,7 @@ def test_each_switch_is_kept_as_it_is_pressed_and_ctrl_z_flips_it_back() -> None
     fake = FakeSharing(signed_in=True)
 
     async def go(pilot: Pilot[None], box: SharingBox) -> dict[str, Any]:
+        said = toast_log.record(box.app)  # the first switch's toast, kept past three actions
         seen: dict[str, Any] = {}
         await pilot.click("#usage-share-toggle")
         await settle_page(box.app)
@@ -1097,7 +1098,7 @@ def test_each_switch_is_kept_as_it_is_pressed_and_ctrl_z_flips_it_back() -> None
         await pilot.press("ctrl+z")
         await settle_page(box.app)
         seen["ping_back"] = fake.ping_now.switch
-        seen["toasts"] = [n.message for n in box.app._notifications]
+        seen["toasts"] = list(said)
         return seen
 
     seen = _drive_page(fake, go)

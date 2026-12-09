@@ -1189,6 +1189,8 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
     monkeypatch.setattr(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
+    # the copy's toast, counted past the second gesture
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, str, int]:
         app = fleet_app(pilot)
@@ -1197,7 +1199,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, pane, (5, 1), button=1)
         await release(pilot, pane, (5, 1))
         await pilot.pause()
-        crossed, toasts = app.clipboard, len(app._notifications)
+        crossed, toasts = app.clipboard, len(posted)
         # The negative half: a gesture that touches no row of the pane must
         # leave both the clipboard and the toast count exactly as they were.
         app.screen.clear_selection()
@@ -1206,7 +1208,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, header, (6, 0), button=1)
         await release(pilot, header, (6, 0))
         await pilot.pause()
-        return crossed, toasts, app.clipboard, len(app._notifications)
+        return crossed, toasts, app.clipboard, len(posted)
 
     crossed, toasts, after, toasts_after = drive(go, notifications=True)
     assert crossed == "red plain\nsecon", crossed
@@ -1277,6 +1279,9 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
 
     monkeypatch.setattr(Logger, "__call__", record)
 
+    # both crossings' toasts, the first kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[int, str, int, list[str], list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-two"))
@@ -1305,7 +1310,7 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
         monkeypatch.setattr(broken, "selection_gesture_ended", boom)
         logged.clear()
         await cross()
-        return len(panes), app.clipboard, len(app._notifications), quiet, list(logged)
+        return len(panes), app.clipboard, len(posted), quiet, list(logged)
 
     panes, clipboard, toasts, quiet, recorded = drive(go, notifications=True)
     assert panes >= 2
@@ -1392,6 +1397,9 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
 
+    # the release's toast, kept past ctrl+c
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[str, str, int, bool, bool]:
         app = fleet_app(pilot)
         pane, header = await _agent_pane(pilot)
@@ -1409,7 +1417,7 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         return (
             dragged,
             app.clipboard,
-            len(app._notifications),
+            len(posted),
             in_sidebar,
             pane.text_selection is None,
         )
@@ -5206,7 +5214,7 @@ def test_the_fade_is_painted_slight_and_reaches_the_agents_own_colours(
 
 
 def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The width's reader raised `AttributeError` on such a file from `on_mount` — the UI
     did not start — and its writer replaced the file wholesale, theme and pin included."""
@@ -5214,6 +5222,8 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
     body = '["was", "a", "list"]\n'
     path = _write_state(isolated_home, ["was", "a", "list"])
     assert path.read_text() == body
+    # every word of both drags, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)  # the launch itself is the first claim
@@ -5221,9 +5231,10 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
         await _settled(pilot)
         await _drag(pilot, 50, 60)
         await _settled(pilot)
+        await settle(app)
         return {
             "width": app.sidebar.outer_size.width,
-            "toasts": await _toast_list(app),
+            "toasts": list(posted),
             "file": path.read_text(),
             "leftovers": sorted(
                 p.name
@@ -5410,7 +5421,7 @@ def test_a_double_click_with_a_one_row_drift_is_still_a_double_click(
 
 
 def test_a_refused_theme_save_is_said_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The save's refusal was dropped at both call sites: the picker showed the theme applied,
     the file refused it, and nothing said so — while the width, saving to the same file in the
@@ -5418,6 +5429,8 @@ def test_a_refused_theme_save_is_said_once(
     seed(tmp_path, ("prj_a", "alpha", None))
     path = _write_state(isolated_home, ["was", "a", "list"])
     body = path.read_text()
+    # every word of both picks, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[list[str], str]:
         app = fleet_app(pilot)
@@ -5425,7 +5438,8 @@ def test_a_refused_theme_save_is_said_once(
         await _settled(pilot)
         app.theme = "dracula"
         await _settled(pilot)
-        return await _toast_list(app), path.read_text()
+        await settle(app)
+        return list(posted), path.read_text()
 
     toasts, file = drive(go, notifications=True)
     assert len(toasts) == 1, "said once, not once per pick"
@@ -6778,6 +6792,8 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
     script["prj_a"] = [status("prj_a", "coder-auth", "coder", "working")]
     tmux = scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     monkeypatch.setattr(tmux_core, "_tmux", tmux)
+    # a copy toast at the release would count, however long ctrl+c took
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, bool, list[tuple[str, ...]]]:
         app = fleet_app(pilot)
@@ -6792,7 +6808,7 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
         await pilot.pause()
         await pilot.press("ctrl+c")
         await settle(app)  # read once the key has reached the pane, or "no copy" tests nothing
-        return app.clipboard, len(app._notifications), standing, tmux.sent()
+        return app.clipboard, len(posted), standing, tmux.sent()
 
     clipboard, toasts, standing, sent = drive(go, notifications=True)
     assert clipboard == "" and toasts == 0, "a card let go over a pane copies nothing"

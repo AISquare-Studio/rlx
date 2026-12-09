@@ -2399,13 +2399,18 @@ def test_news_that_arrives_once_asq_s_screens_are_gone_is_dropped_not_raised() -
     app.on_remote_news(app_mod.RemoteNews("revoked", False, done=True))
 
 
-def test_the_write_switch_and_auto_off_are_kept_as_they_change_and_ctrl_z_puts_them_back() -> None:
+def test_the_write_switch_and_auto_off_are_kept_as_they_change_and_ctrl_z_puts_them_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """M5: the Remote page's two settings are kept as they change, each said with its Undo
     key; ctrl+z on the page takes the last back, on disk and on screen. (Auto-off reaches
     ``state.json`` through the app's saver, on its own thread, by the time the app is left.)"""
 
     def allow_write() -> bool:
         return bool(json.loads(paths.remote_state_path().read_text())["allow_write"])
+
+    # the first switch's toast, kept past four more actions
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = pilot.app
@@ -2428,7 +2433,7 @@ def test_the_write_switch_and_auto_off_are_kept_as_they_change_and_ctrl_z_puts_t
         await pilot.press("ctrl+z")
         await written(pilot)
         seen["off"] = (allow_write(), writes.value)
-        seen["toasts"] = [n.message for n in app._notifications]
+        seen["toasts"] = list(posted)
         return seen
 
     seen = drive(go, tunnel=missing_ngrok)

@@ -21,6 +21,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Button, Input, Static
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AgentRow, StartCaptain
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views.agent import AgentView
@@ -31,6 +32,7 @@ from aisquare.services.captain import brain
 from aisquare.services.captain import state as captain_state
 from tests import test_captain_say as say_suite
 from tests import test_ui_shell as ui_suite
+from tests import toast_log
 from tests.captain_screens import INPUT_BOX, REAL_IDLE_AFTER_STOP, REAL_TRUST, REAL_WORKING
 from tests.test_captain_say import Captain, Clock
 from tests.test_captain_sidebar import agent_opened, quiet, until
@@ -684,6 +686,8 @@ def test_a_switch_over_an_unreadable_state_writes_nothing_and_says_why(
 
     script[captain_state.home_project().id] = [_captain()]
     written: list[object] = []
+    # the first switch's refusal, kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     def unreadable() -> Any:
         raise OSError("state.json: permission denied")
@@ -697,7 +701,7 @@ def test_a_switch_over_an_unreadable_state_writes_nothing_and_says_why(
         await _ticked(pilot, view)
         await _clicked(pilot, "#captain-mode")
         await _clicked(pilot, "#captain-speaker")
-        return [str(n.message) for n in fleet_app(pilot)._notifications]
+        return list(posted)
 
     said = drive(body)
     assert written == []

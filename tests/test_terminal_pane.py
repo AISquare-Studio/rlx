@@ -2634,6 +2634,7 @@ def test_a_double_click_leaves_other_panes_selections_alone(fake: FakeTmux, tmp_
 
     async def drive() -> tuple[Selection | None, str | None, str, int]:
         host = TwoPanes()
+        said = toast_log.record(host)  # the press's copy toast, counted past the release
         async with host.run_test(size=(40, 8)) as pilot:
             clicked = host.query_one("#pane", TerminalPane)
             neighbour = host.query_one("#other", TerminalPane)
@@ -2644,12 +2645,12 @@ def test_a_double_click_leaves_other_panes_selections_alone(fake: FakeTmux, tmp_
             route_gesture_start(host)
             clicked._select_word(8, 1)
             await pilot.pause()
-            clipboard, toasts = host.clipboard, len(host._notifications)
+            clipboard, toasts = host.clipboard, len(said)
             # Its release: the neighbour's unchanged highlight must not copy,
             # and the word — copied by the click itself — must not copy again.
             route_selection_gesture(host, 1)
             await pilot.pause()
-            assert host.clipboard == clipboard and len(host._notifications) == toasts
+            assert host.clipboard == clipboard and len(said) == toasts
             return neighbour.text_selection, clicked.selected_text(), clipboard, toasts
 
     neighbours, word, clipboard, toasts = run(drive())

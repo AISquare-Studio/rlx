@@ -57,6 +57,7 @@ from aisquare.models import FleetAgent
 from aisquare.services import install_route, lifecycle, service_host, updates
 from aisquare.services.install_route import Facts, InstallRoute, LatestRelease
 from aisquare.services.lifecycle import UpgradePlan
+from tests import toast_log
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.rendered import plain
 from tests.settings_fields import leave_fields
@@ -987,6 +988,7 @@ def test_an_answer_for_a_dialog_closed_since_changes_nothing(
     script: Script,  # noqa: F811
     planned: list[dict[str, Any]],
     fresh: Fresh,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The dialog closed with its ask out, and none opened since: PyPI's answer, that nothing
     is newer, lands with no dialog to answer. The row and the toasts stay as the dialog left
@@ -994,15 +996,18 @@ def test_an_answer_for_a_dialog_closed_since_changes_nothing(
     _two_alive(tmp_path, script)
     fresh.answer = "0.9.0"
     fresh.gate.clear()
+    # What was said, start's "is out" included: on screen it can run out between the reads.
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def body(pilot: Pilot[None], app: FleetApp) -> tuple[list[str], bool, bool, list[str]]:
         await _open(app)
         await pilot.press("escape")
-        before = await _toasts(app, group=PLAN_WORKER)  # the ask still held
+        await settle_page(app, group=PLAN_WORKER)  # the ask still held
+        before = list(posted)
         out = any(w.group == REFRESH_WORKER and not w.is_finished for w in app.workers)
         fresh.gate.set()
         await settle_page(app)
-        return before, out, app.query_one(UpdateRow).display, await _toasts(app)
+        return before, out, app.query_one(UpdateRow).display, list(posted)
 
     before, out, row, after = _drive(body)
 
