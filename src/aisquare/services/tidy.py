@@ -64,8 +64,10 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    persona it becomes (``services.personas._publish``), ``.<name>.new-<12 hex>``
    (:data:`STAGING_NAME`), directly in the personas folder, its drafts or their retries
    (:func:`_staging_folders`), this user's, and with nothing in it or of it moved for
-   :data:`STAGING_AGE`: a copy is capped, and takes seconds. It goes whole. A failed import of
-   a folder that held rlx's home left one of 91 GB, nested five levels deep.
+   :data:`STAGING_AGE`: a copy is capped, and takes seconds. It goes whole, but one that holds
+   a repository, or a part tidy cannot see into, is kept and named (:data:`STAGING_KEPT`): a
+   failed import of a folder that held rlx's home left one of 91 GB, nested five levels deep,
+   with the home's clones copied in it.
 
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, and those lock names in the system temp
@@ -144,6 +146,12 @@ STAGING_AGE = timedelta(hours=1)
 """How long nothing in a persona's staging folder, or of it, may have moved before rule 6 takes
 it for left behind. A copy is capped (``personas.COPY_MAX_FILES``, ``COPY_MAX_BYTES``) and is
 renamed into place, or removed, within seconds."""
+STAGING_KEPT = (
+    "a persona copy left behind that holds a git repository, or a part tidy cannot see into: "
+    "rlx won't delete a repository, so remove it by hand if you don't need it"
+)
+"""Why rule 6 keeps a staging folder (manager #3585: tidy never deletes a repository): a copy
+of a folder that held clones holds copies of them."""
 WORKTREES_DIR = ".aisquare-worktrees"
 """The folder under each project's root where the fleet makes its agents' trees."""
 _DARWIN_USER_TEMP_DIR = 65537
@@ -1377,7 +1385,8 @@ def _staging_folders() -> list[Path]:
 
 def _left_staging(at: datetime, result: Plan) -> None:
     """Rule 6: each staging folder left in :attr:`Roots.personas` (:func:`_left_behind`), freed
-    whole through :func:`_remove`. It counts to no board, as a lock does."""
+    whole through :func:`_remove`, or kept when it holds a repository (:data:`STAGING_KEPT`). It
+    counts to no board, as a lock does."""
     for folder in sorted(result.roots.personas):
         try:
             with os.scandir(folder) as listing:
@@ -1387,6 +1396,10 @@ def _left_staging(at: datetime, result: Plan) -> None:
         for name in sorted(names):
             path = folder / name
             if not _left_behind(path, at):
+                continue
+            if cachedir.holds_repository(path):
+                size = cachedir.allocated_bytes(path) if result.size_kept else None
+                result.kept.append(Kept(PERSONA_STAGING, path, STAGING_KEPT, size))
                 continue
             item = Item(PERSONA_STAGING, path, cachedir.allocated_bytes(path))
             result.add([item], _free_staging(path, result.roots))
@@ -1408,11 +1421,14 @@ def _left_behind(path: Path, at: datetime) -> bool:
 
 
 def _free_staging(path: Path, roots: Roots) -> Callable[[], str | None]:
-    """Asked again just before: still left behind (:func:`_left_behind`)."""
+    """Asked again just before: still left behind (:func:`_left_behind`), and still no
+    repository in it."""
 
     def run() -> str | None:
         if not _left_behind(path, _now()):
             return "skipped: the copy moved"
+        if cachedir.holds_repository(path):
+            return "skipped: a repository is there now"
         _remove(path, roots)
         return None
 

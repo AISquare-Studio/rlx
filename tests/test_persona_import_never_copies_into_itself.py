@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import stat
 import sys
 import time
@@ -345,6 +346,15 @@ def test_what_a_failed_copy_could_not_remove_is_named(
     assert not (where / "refs").exists(), "the read-only folder went"
 
 
+def test_a_copys_error_list_is_said_in_one_line() -> None:
+    """``copytree`` keeps one entry per file it could not copy: a million in a copy of a home."""
+    errors = [(f"/src/{n}", f"/dst/{n}", "[Errno 63] File name too long") for n in range(3)]
+
+    said = service._reason(shutil.Error(errors))
+
+    assert said == "3 files could not be copied (the first: /src/0: [Errno 63] File name too long)"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no descriptor-relative removal on Windows")
 def test_a_failed_copy_nested_past_the_path_limit_is_removed_whole(tmp_path: Path) -> None:
     """The 91 GB copy nested past the system's path limit: such a path cannot be spelled whole,
@@ -410,7 +420,9 @@ def test_tidy_frees_a_staging_folder_left_an_hour_and_keeps_a_live_one() -> None
     other_names = [user / ".helper.old-abcd1234", user / ".helper.new-notahexname"]
     for path in other_names:
         path.mkdir()
-    for path in (*left, persona, *other_names):
+    clones = service._staging_dir(user, ".home.new-")  # a copy of a folder that held clones
+    (clones / "code" / "repo" / ".git").mkdir(parents=True)
+    for path in (*left, persona, *other_names, clones):
         _aged(path, 2 * HOUR)
     _aged(live, HOUR / 2)  # moved half an hour ago: a copy may still be under way
 
@@ -419,9 +431,11 @@ def test_tidy_frees_a_staging_folder_left_an_hour_and_keeps_a_live_one() -> None
     assert {item.path: item.rule for item in made.items} == {
         staged.resolve(): tidy.PERSONA_STAGING for staged in left
     }
+    assert [(k.path, k.why) for k in made.kept] == [(clones.resolve(), tidy.STAGING_KEPT)]
     report = tidy.apply(made)
     assert sorted(item.path for item in report.freed) == sorted(s.resolve() for s in left)
     assert not any(staged.exists() for staged in left)
     assert live.is_dir() and persona.is_dir() and all(path.is_dir() for path in other_names)
+    assert (clones / "code" / "repo" / ".git").is_dir()
     said = tidy.receipt_text(tidy._pass_report(datetime.now(UTC), report))
     assert said.endswith(": 3 persona copies left behind"), said

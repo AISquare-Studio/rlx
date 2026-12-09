@@ -1601,8 +1601,8 @@ def _publish(dest: Path, fill: Callable[[Path], object]) -> bool:
 def _left_behind(exc: Exception, staged: Path, left: list[Path]) -> PersonaError:
     """``exc``, the failure, saying too what of its staging directory is still there: a
     refusal keeps its code; any other failure is ``staging_left``."""
-    more = " and more" if len(left) >= _LEFT_NAMED else ""
-    said = f"{', '.join(str(path) for path in left)}{more}"
+    more = " and more" if len(left) > _LEFT_NAMED else ""
+    said = f"{', '.join(str(path) for path in left[:_LEFT_NAMED])}{more}"
     tail = f"; and the copy it began could not all be removed from {staged}: still there: {said}"
     if isinstance(exc, PersonaError):
         return PersonaError(exc.rule + tail, path=exc.path, line=exc.line, code=exc.code)
@@ -1631,7 +1631,8 @@ on Windows)."""
 
 def _clear_away(top: Path) -> list[Path]:
     """Remove the staging directory ``top`` and all it holds, deepest first, and return what is
-    still there: up to :data:`_LEFT_NAMED` paths in it, or ``top`` alone; ``[]`` when it is gone.
+    still there: up to one more than :data:`_LEFT_NAMED` paths in it (the last says there are
+    more), or ``top`` alone; ``[]`` when it is gone.
 
     Each folder is made writable before its entries go: a copy keeps its source's modes, and a
     read-only folder (a home's module caches are) stopped ``rmtree``. Where the system can, an
@@ -1659,9 +1660,9 @@ def _clear_away(top: Path) -> list[Path]:
     found: list[Path] = []
     for folder, _folders, files in os.walk(top):
         found.extend(Path(folder) / name for name in files)
-        if len(found) >= _LEFT_NAMED:
+        if len(found) > _LEFT_NAMED:
             break
-    return found[:_LEFT_NAMED] or [top]
+    return found[: _LEFT_NAMED + 1] or [top]
 
 
 def _clear_by_path(top: str) -> None:
@@ -1687,7 +1688,7 @@ def _make_writable(path: str) -> None:
 
 def _long_spelling(path: Path) -> str:
     """``path`` whole, and on Windows with the ``\\\\?\\`` prefix (``\\\\?\\UNC\\`` for a share)."""
-    text = os.path.abspath(path)
+    text = str(_spelled(path))  # absolute, ``..`` taken by its words: the prefix takes none
     if sys.platform != "win32" or text.startswith(paths._LONG_PREFIX):
         return text
     if text.startswith("\\\\"):
