@@ -846,8 +846,10 @@ class CodexAdapter:
     dismiss_key = "Escape"
     #: Measured on 0.162.1 under tmux 3.7c: shift+enter submits the prompt (it arrives
     #: as Enter), ctrl+J inserts the newline. Esc interrupts a turn and shift+tab cycles
-    #: Default/Plan mode, as their names are sent.
-    key_spellings: Mapping[str, str] = MappingProxyType({"S-Enter": "C-j"})
+    #: Default/Plan mode, as their names are sent. Alt+enter (macOS Option+Enter) is sent
+    #: as that measured newline too, never as ``ESC CR``, which was not. Its word moves
+    #: take ctrl and alt on an arrow as they are.
+    key_spellings: Mapping[str, str] = MappingProxyType({"S-Enter": "C-j", "M-Enter": "C-j"})
     accounts = CodexAccounts(SHARE_PARTS)
     plugin = CodexPlugin()
     hook_trust = CodexHookTrust()

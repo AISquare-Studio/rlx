@@ -25,6 +25,13 @@ module can emit was sent to that pane and came back as the right bytes.
 Modifier chords beyond ctrl/alt on letters depend on the OUTER terminal
 speaking the kitty keyboard protocol (Textual 8.2.7+ does); where it does not,
 ``shift+enter`` simply arrives as ``enter`` and there is nothing to translate.
+macOS Terminal.app is such a terminal, so its newline and word keys come by the
+legacy bytes instead: Option+Enter, with its "Use Option as Meta key" on, is
+``ESC CR``, which ``cli.ui.alt_enter`` makes the ``alt+enter`` Textual's parser
+would otherwise read as a plain ``enter`` (``M-Enter``, Claude Code's newline);
+Option+←/→ are ``ESC b`` / ``ESC f``, which Textual's own table reads as
+ctrl+left / ctrl+right, and Claude Code moves by a word on ``M-b`` / ``M-f``
+only (``AgentAdapter.key_spellings``). Cmd+←/→ send nothing there at all.
 Textual names chords with the modifiers sorted alphabetically
 (``alt+ctrl+x``, ``ctrl+shift+a``); the order is irrelevant here.
 See docs/plans/fleet-tui.md §6.
@@ -160,6 +167,17 @@ MODIFIERS: MappingProxyType[str, str] = MappingProxyType(
 #: every kitty modifier bit through Textual's parser and pins that what comes
 #: back is these plus :data:`MODIFIERS`.
 UNSPELLABLE_MODIFIERS: frozenset[str] = frozenset({"super", "hyper"})
+
+#: The two Cmd chords that ARE a move in the text being typed, not a command for the
+#: terminal or the OS: on a Mac, Cmd+← and Cmd+→ go to the start and the end of the line.
+#: A kitty-protocol terminal that leaves them to the program reports them as these; they
+#: travel as ``C-a`` / ``C-e``, the line start and end of Claude Code and Codex alike, and
+#: what iTerm2's natural-editing keys and Ghostty send for the same two chords themselves
+#: (which reach this table as ctrl+a / ctrl+e). Terminal.app sends nothing for them.
+#: Checked before the command gate, so every other Cmd chord stays a command.
+COMMAND_MOVES: MappingProxyType[str, str] = MappingProxyType(
+    {"super+left": "C-a", "super+right": "C-e"}
+)
 
 #: The prefixes in the order tmux spells them, deduped (``alt`` and ``meta`` are
 #: both ``M-``). Derived from :data:`MODIFIERS` once, so a token added there
@@ -473,6 +491,7 @@ def translate(
     A modifier tmux cannot spell — ``super``/``hyper``, which is how macOS Cmd
     and the kitty protocol's extras arrive — means a COMMAND was pressed: Cmd+V
     is not a request to type a ``v``, so it is dropped and never falls back.
+    Bar the two :data:`COMMAND_MOVES`, Cmd+← and Cmd+→, which move in the text.
     Anything else with no name is a chord whose text the terminal already
     decided: shift on a digit or on punctuation, alt+shift on a letter whose
     ``ESC`` form is an escape introducer (:data:`ESC_INTRODUCERS`), a chord this
@@ -495,6 +514,9 @@ def translate(
     fallback to reported text (reviews of #161, rounds 3-6).
     """
     *modifiers, base = key.split("+")
+    if key in COMMAND_MOVES:
+        move = COMMAND_MOVES[key]
+        return Translation("key", spellings.get(move, move) if spellings else move)
     if any(modifier in UNSPELLABLE_MODIFIERS for modifier in modifiers):
         return Drop("command")
     if not base or not all(modifiers):
@@ -568,7 +590,9 @@ def translate(
 #: terminal already told us shift was held — only one speaking the kitty
 #: protocol reports the chord at all — so nothing is faked: the meaning travels
 #: by the older spelling instead of being dropped, which typed nothing and
-#: made a shift+enter on a 3.4 server feel like a broken key.
+#: made a shift+enter on a 3.4 server feel like a broken key. Alt+enter needs no
+#: fallback: ``M-Enter`` is ``ESC CR`` on every version, and it is Claude Code's
+#: newline as it is (Codex's spelling sends ``C-j``).
 LEGACY_FALLBACK: dict[str, Translation] = {"S-Enter": Translation("key", "C-j")}
 
 

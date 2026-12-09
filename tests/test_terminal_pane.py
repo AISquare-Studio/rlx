@@ -780,6 +780,39 @@ def test_alt_p_reaches_the_agent_as_meta_p_not_as_the_letter(
     assert fake.sent() == [("M-p",)], fake.sent()
 
 
+@pytest.mark.parametrize(
+    ("agent", "sent"),
+    [
+        ("claude-code", [("M-Enter",), ("Enter",), ("C-j",), ("M-b",), ("M-f",), ("M-b",)]),
+        ("codex", [("C-j",), ("Enter",), ("C-j",), ("C-Left",), ("C-Right",), ("M-Left",)]),
+    ],
+)
+def test_terminal_apps_newline_and_word_keys_reach_the_agent_as_it_reads_them(
+    fake: FakeTmux, tmp_path: Path, agent: str, sent: list[tuple[str, ...]]
+) -> None:
+    """From the bytes macOS Terminal.app sends, through the parser as the driver runs it, to
+    the keys tmux is sent. Option+Enter (``ESC CR``, its Option as Meta) went as the Enter
+    that sends the prompt, after the parser's escape delay (``cli.ui.alt_enter``); it is
+    each agent's newline now, while Enter alone still sends and ctrl+j is a newline as
+    before. Option+←/→ (``ESC b`` / ``ESC f``, which Textual reads as ctrl+left /
+    ctrl+right) and alt+left go as Claude Code's word moves, ``M-b`` / ``M-f``; Codex
+    takes ctrl and alt on an arrow as its own word moves, as sent before."""
+    from aisquare.core.agent_adapters import get_adapter
+
+    async def drive() -> None:
+        host = Host(fake.server(tmp_path), "%1")
+        async with host.run_test(size=(40, 6)) as pilot:
+            host.pane.key_spellings = get_adapter(agent).key_spellings
+            host.pane.focus()
+            await pilot.pause()
+            for raw in ("\x1b\r", "\r", "\n", "\x1bb", "\x1bf", "\x1b[1;3D"):
+                post_terminal_input(host, raw)  # each in a read of its own, never ticked
+                await pilot.pause()
+
+    run(drive())
+    assert fake.sent() == sent, fake.sent()
+
+
 def _literal_argv(text: str) -> tuple[str, ...]:
     """A literal write as it goes on the wire now: hex pairs, no string to parse."""
     return ("-H", *(f"{byte:02x}" for byte in text.encode("utf-8")))
