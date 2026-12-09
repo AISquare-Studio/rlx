@@ -16209,7 +16209,8 @@ def _refuse_a_spent_target(
         return
     name = f"{claude_accounts_core.label(target)} (slot {target.slot})"
     if force:
-        notes.append(f"moved anyway (--force): {name} {spent}")
+        # The flag is the CLI's alone: asq and the phone never force a move.
+        notes.append("moved anyway" + prog.shell_advice(" (--force)") + f": {name} {spent}")
         return
     raise FleetError(
         f"cannot switch {label!r}: {name} {spent}; nothing was changed"
