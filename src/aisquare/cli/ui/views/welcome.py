@@ -582,6 +582,36 @@ class _Live:
         return self.state is None or self.state in first_run.RUNNING
 
 
+class CandidateRow(Button):
+    """Step 1's row button, the pick of one repository. Each listing replaces the rows, and a new
+    row takes the keyboard only once it is mounted, so it says when it is in (:class:`Arrived`):
+    a hand-off owed to it meanwhile is given then (:meth:`WelcomeView._hand_off`, WR1)."""
+
+    class Arrived(Message):
+        """The row is mounted and can take the keyboard."""
+
+        def __init__(self, row: CandidateRow) -> None:
+            self.row = row
+            super().__init__()
+
+    arrived = False
+    """Whether the page has heard :class:`Arrived` from this row."""
+
+    def on_mount(self) -> None:
+        self.post_message(self.Arrived(self))
+
+
+@dataclass(frozen=True)
+class _Owed:
+    """A hand-off waiting for step 1's row to mount: Tab's first stop would be the path box."""
+
+    since: Widget | None
+    """What had the keyboard when it was owed. A move since then is the person's, or a pick's,
+    and the hand-off is dropped rather than take the keyboard back."""
+    row: str | None
+    """The row it goes to (its index), else the first."""
+
+
 # --------------------------------------------------------------------------- the page
 
 
@@ -715,6 +745,10 @@ class WelcomeView(VerticalScroll):
         """A sign-in started from step 2 landed: the next full look hands the keyboard on."""
         self._hand_to_next = False
         """That look landed: the next paint gives the keyboard to the next step."""
+        self._rows: tuple[CandidateRow, ...] = ()
+        """Step 1's current rows, the last listing's, in order (mounted or still mounting)."""
+        self._owed: _Owed | None = None
+        """A hand-off waiting for one of :attr:`_rows` to mount (:meth:`_hand_off`)."""
 
     # ------------------------------------------------------------------ layout
 
@@ -1029,41 +1063,96 @@ class WelcomeView(VerticalScroll):
 
     def _show_candidates(self) -> None:
         holder = self.query_one("#project-candidates", Vertical)
-        keyed = next(
-            (b.name for b in holder.query(".use-candidate").results(Button) if b.has_focus), None
-        )
-        holder.remove_children()
+        # The screen's focus, not the row's ``has_focus``: that is set only once the row has
+        # handled its Focus event, and a listing that lands between the two read it False. Its
+        # row then went with the old ones and Textual handed the keyboard to the sidebar.
+        focused = self.screen.focused
+        keyed = next((b.name for b in self._rows if b is focused), None)
+        holder.remove_children()  # Textual's prune moves a keyboard on a row elsewhere, at once
         items = self.candidates.items if self.candidates is not None else ()
         # Every row is a git repository (`_found`), and the first is the one to press.
-        rows: list[Widget] = []
-        for index, candidate in enumerate(items):
-            button = Button(
+        buttons = tuple(
+            CandidateRow(
                 Content(f"Use {candidate.name}"),
                 name=str(index),
                 classes="use-candidate",
                 variant="primary" if index == 0 else "default",
             )
-            rows.append(
+            for index, candidate in enumerate(items)
+        )
+        self._rows = buttons
+        if buttons:
+            holder.mount_all(
                 Horizontal(button, Static(candidate_detail(candidate)), classes="candidate")
+                for button, candidate in zip(buttons, items, strict=True)
             )
-        if rows:
-            holder.mount_all(rows)
-            if keyed is not None:
-                # The row the keyboard was on went with the old ones, and Textual moved the
-                # keyboard off the page: since ON1 a row is the next thing to do (back from a
-                # sign-in, the return's own listing replaced the row just handed it).
-                self.call_after_refresh(self._focus_row, keyed)
+        if keyed is not None:
+            # The row the keyboard was on went with the old ones: since ON1 a row is the next
+            # thing to do (back from a sign-in, the return's own listing replaced the row just
+            # handed it). Its new row takes it back once mounted, from where the prune put it.
+            self._owed = None
+            self._hand_off(keyed)
+        elif self._owed is not None and not buttons:
+            # Owed to a row this listing no longer has: the next thing to do takes it now.
+            self._settle_owed()
 
-    def _focus_row(self, name: str) -> None:
-        """Give the keyboard back to step 1's row ``name`` (its index) while step 1 is still
-        choosing; once it has chosen, the rows are hidden and :meth:`paint` hands it on."""
-        if self.project is not None:
+    def _row_for(self, name: str | None) -> CandidateRow | None:
+        """Step 1's row ``name`` (its index), else its first; ``None`` once step 1 has chosen,
+        when the rows are hidden, or when it lists none."""
+        if self.project is not None or not self._rows:
+            return None
+        return next((b for b in self._rows if b.name == name), self._rows[0])
+
+    def _hand_off(self, row: str | None = None) -> bool:
+        """Give the keyboard to step 1's row ``row`` (its index) or, without one, to the next
+        thing to do (:meth:`next_button`). Returns whether it was given now.
+
+        While step 1's rows are being replaced the row is not mounted yet, and Tab's first stop
+        on the page is the path box: a hand-off then would leave the keyboard there (the look
+        back from a sign-in landing right after the return's own listing, WR1). It is owed to
+        the row instead, and :meth:`on_candidate_row_arrived` gives it once the row is in.
+        While step 1 is choosing, its first row is the next thing to do: *Change*, the one stop
+        above the rows, shows only once it has chosen.
+        """
+        target = self._row_for(row)
+        if target is not None and not target.arrived:
+            if self._owed is None:
+                self._owed = _Owed(since=self.screen.focused, row=row)
+            return False
+        named = target if row is not None and target in self.screen.focus_chain else None
+        given = named or self.next_button()
+        if given is None:
+            return False
+        self._give_keyboard(given)
+        return True
+
+    def on_candidate_row_arrived(self, event: CandidateRow.Arrived) -> None:
+        event.stop()
+        event.row.arrived = True
+        owed = self._owed
+        if owed is None:
             return
-        chain = self.screen.focus_chain
-        rows = [b for b in self.query(".use-candidate").results(Button) if b in chain]
-        target = next((b for b in rows if b.name == name), None) or self.next_button()
-        if target is not None:
-            target.focus()
+        target = self._row_for(owed.row)
+        if target is not None and not target.arrived:
+            return  # the row it is owed to is still mounting: its own arrival settles it
+        self._settle_owed()
+
+    def _settle_owed(self) -> None:
+        """Give the owed hand-off, once, unless the keyboard has moved since it was owed: the
+        person's move, or a pick's, is never taken back.
+
+        "Moved" is by identity. A move that leaves the keyboard where the prune had already put
+        it, a click on the sidebar or Escape to it while the row mounts, is not seen, and the
+        row takes the keyboard. The window is one mount."""
+        owed, self._owed = self._owed, None
+        if owed is not None and self.screen.focused is owed.since:
+            self._hand_off(owed.row)
+
+    def _give_keyboard(self, target: Widget) -> None:
+        """Focus ``target`` now. ``Widget.focus`` only queues the focus on the app, and step 1's
+        listing can land before it is applied: the rows are replaced, and the queued focus then
+        lands on a row that is gone, where no key reaches anything."""
+        self.screen.set_focus(target)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "welcome-path":
@@ -1504,9 +1593,7 @@ class WelcomeView(VerticalScroll):
         self._paint_fleet(waiting=not (project_done and claude_done))
         if self._hand_to_next:
             self._hand_to_next = False
-            target = self.next_button()
-            if target is not None:
-                target.focus()
+            if self._hand_off():  # or owed to step 1's row still mounting
                 self._keyboard = True
         elif self._keyboard:
             self._hand_on()
@@ -1521,9 +1608,7 @@ class WelcomeView(VerticalScroll):
         chain = self.screen.focus_chain
         if focused is not None and focused in chain:
             return
-        target = self.next_button()
-        if target is not None:
-            target.focus()
+        self._hand_off()
 
     def next_button(self) -> Widget | None:
         """The first widget Tab reaches on this page: the next thing to do.
@@ -1532,12 +1617,18 @@ class WelcomeView(VerticalScroll):
         while step 3 waits (its look at the chosen folder in flight), it was the only
         widget left and took the keyboard, and Enter opened Accounts (#349's walk). With
         nothing else, there is no next button yet, and the next paint hands on.
+
+        Nor is step 1's row that a listing replaced. Textual's focus chain still holds it while it
+        is pruned, and a keyboard given to it is left on a widget that is gone (review of #910).
         """
         claude = self.claude
         aside = claude is not None and claude.ready
         for widget in self.screen.focus_chain:
-            if self in widget.ancestors and not (aside and widget.id == "claude-sign-in"):
-                return widget
+            if self not in widget.ancestors or (aside and widget.id == "claude-sign-in"):
+                continue
+            if isinstance(widget, CandidateRow) and widget not in self._rows:
+                continue  # being removed
+            return widget
         return None
 
     def _card(self, card_id: str, *, done: bool, waiting: bool, keep_keys: bool = False) -> None:
