@@ -1652,6 +1652,80 @@ def test_a_drag_into_the_notice_row_stays_a_drag(fake: FakeTmux, tmp_path: Path)
     assert text is not None and text.startswith("second row") and text.endswith("(exi")
 
 
+@pytest.mark.parametrize("by", ["events", "terminal bytes", "an upward drag"])
+def test_a_selection_over_three_rows_is_highlighted_on_every_row(
+    fake: FakeTmux, tmp_path: Path, by: str
+) -> None:
+    """SL-13: a highlight over several rows is painted on every row it covers, as the copy
+    takes them. A drag between cell 6 of row 0 and cell 7 of row 2 tints row 0 from cell 6
+    to the pane's edge, row 1 whole and row 2 up to and including cell 7, and no row below:
+    while the button is still held, after the release, and after a frame that rewrites
+    another row.
+
+    Driven three ways: Textual's mouse events; the SGR bytes macOS Terminal.app sends for
+    the same drag (the pointer arriving, a press, two button-held motions, a release),
+    through the parser as the driver runs it; and the drag made bottom to top. Each drag
+    crosses the middle row on its way, so the highlight grows a row at a time, as a hand
+    makes it. The rows are read through Textual's per-row cache, as the compositor reads
+    them, so a row the pane forgets to mark for a repaint shows its old, untinted strip.
+    While the button is held is where that shows: the click that ends a drag refocuses the
+    pane, and the focus repaints the whole of it."""
+    pane_fake = fake.panes["%1"]
+    pane_fake.screen = ["alpha beta gamma", "delta epsilon", "zeta eta theta", "iota"]
+    first, middle, last = ((6, 0), (4, 1), (7, 2))
+    if by == "an upward drag":
+        first, last = last, first
+
+    async def drive() -> tuple[list[list[tuple[int, int] | None]], str | None]:
+        host = Host(fake.server(tmp_path), "%1")
+        async with host.run_test(size=(40, 6)) as pilot:
+            pane = host.pane
+            await wait_until(pilot, lambda: synced(pane) and "iota" in rows(pane)[3].text)
+            width = pane.content_size.width
+            base = [[style_at(strip, x).bgcolor for x in range(width)] for strip in rows(pane)]
+
+            def spans() -> list[tuple[int, int] | None]:
+                tinted = [
+                    [x for x in range(width) if style_at(strip, x).bgcolor != base[y][x]]
+                    for y, strip in enumerate(rows(pane))
+                ]
+                return [(row[0], row[-1] + 1) if row else None for row in tinted]
+
+            seen = []
+            if by == "terminal bytes":
+                # 1-based screen cells: 35 is a motion with no button, 0 the left button,
+                # 32 a motion with it held; M is a press or a motion, m the release.
+                x, y = pane.content_region.offset
+
+                def sgr(code: int, cell: tuple[int, int], final: str = "M") -> str:
+                    return f"\x1b[<{code};{x + cell[0] + 1};{y + cell[1] + 1}{final}"
+
+                for raw in (sgr(35, first), sgr(0, first), sgr(32, middle), sgr(32, last)):
+                    post_terminal_input(host, raw)
+                    await pilot.pause()
+                seen.append(spans())
+                post_terminal_input(host, sgr(0, last, "m"))
+            else:
+                await press(pilot, pane, first)
+                await move(pilot, pane, middle, button=1)
+                await move(pilot, pane, last, button=1)
+                seen.append(spans())
+                await release(pilot, pane, last)
+            await pilot.pause()
+            seen.append(spans())
+            pane_fake.screen = [*pane_fake.screen[:3], "iota kappa"]
+            await wait_until(pilot, lambda: "kappa" in rows(pane)[3].text)
+            seen.append(spans())
+            return seen, pane.selected_text()
+
+    (held, released, next_frame), copied = run(drive())
+    every_row = [(6, 40), (0, 40), (0, 8), None, None, None]
+    assert held == every_row, f"while the button is held: {held}"
+    assert released == every_row, f"after the release: {released}"
+    assert next_frame == every_row, f"after a new frame: {next_frame}"
+    assert copied == "beta gamma\ndelta epsilon\nzeta eta", copied
+
+
 def test_wide_glyphs_paint_and_copy_the_same_cells(fake: FakeTmux, tmp_path: Path) -> None:
     """Offsets are characters, cells are cells: on ``日本語abcdef`` the highlight
     was shifted a column per wide glyph (reproduced in review)."""
