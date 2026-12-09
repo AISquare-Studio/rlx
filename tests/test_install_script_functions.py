@@ -1355,6 +1355,28 @@ def test_answering_yes_hands_over_with_the_terminal_reconnected(
     )
 
 
+def test_a_first_run_opens_rlx_with_no_question(piped_machine: tuple[str, Path]) -> None:
+    """ON1: a home's first run (init's report says ``first_run``) ends in the app, which asks
+    for the first repo, with no "Open rlx now?" first. The `n` typed here would have declined
+    that question: the UI started with the terminal on its stdin is the proof nothing asked."""
+    path, home = piped_machine
+    aisquare = Path(path.split(":", 1)[0]) / "aisquare"
+    aisquare.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        "  '--json init') printf '%s' '{\"first_run\":true}' ;;\n"
+        '  --version*) echo "aisquare 0.6.0" ;;\n'
+        "  --json*) printf '%s' '" + _DOCTOR_PAYLOAD + "' ;;\n"
+        "esac\nexit 0\n",
+        encoding="utf-8",
+    )
+    output = _piped_into_sh_with_a_terminal("n\n", path=path, home=home, extra=_HANDOFF_FLAGS)
+
+    assert "Open rlx now?" not in output, f"a first run asked first:\n{output}"
+    assert "Opening rlx..." in output, output
+    assert "UI-STARTED stdin=terminal" in output, f"the first run did not open rlx:\n{output}"
+
+
 def test_an_empty_answer_takes_the_default_and_opens_the_ui(
     piped_machine: tuple[str, Path],
 ) -> None:
@@ -3971,13 +3993,14 @@ def test_the_refresh_runs_after_init_only_with_an_agent(
 
     assert result.returncode == 0, result.stdout + result.stderr
     # Less the rlx service's login item (S2, #33) and the app entry (AE1): their probes and
-    # their steps.
+    # their steps; and init's own probe for the first-run mark (ON1).
     ran = [
         line
         for line in calls.read_text(encoding="utf-8").splitlines()
         if not line.startswith(("service install", "app-entry install"))
+        and line != "init --first-run-if-new --no-project --help"
     ]
-    assert ran[0].startswith("init --local --yes"), ran
+    assert ran[0].startswith("--json init --local --yes"), ran
     assert (ran[1:] == ["agents refresh-hooks --recorded"]) is refreshed, ran
     assert any("refresh-hooks" in line for line in ran) is refreshed, ran
 
@@ -4025,6 +4048,209 @@ def test_a_dry_run_says_the_refresh_only_with_an_agent(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "would run: aisquare init --local --yes" in result.stdout, result.stdout
     line = "would run: aisquare agents refresh-hooks --recorded"
+    assert (line in result.stdout) is said, result.stdout
+
+
+# --------------------------------------------------------------------------- ON1: the first run
+
+_FIRST_RUN_PROBE = "init --first-run-if-new --no-project --help"
+
+
+def _a_first_run_init(
+    tmp_path: Path, *, has_it: bool = True, first_run: bool = True
+) -> tuple[Path, Path]:
+    """An ``aisquare`` that logs what it is asked, whose init marks a home's first run (0.10.4's:
+    its probe exits 0, and its JSON report says ``first_run``) or a release before it, which
+    refuses the options it does not know (exit 2)."""
+    calls = tmp_path / "calls.log"
+    report = json.dumps(
+        {"home": "/h", "already_initialized": False, "project": None, "first_run": first_run},
+        separators=(",", ":"),
+    )
+    body = (
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        f'[ "$*" = "{_FIRST_RUN_PROBE}" ] && exit {0 if has_it else 2}\n'
+        f"[ \"$1 $2\" = \"--json init\" ] && printf '%s\\n' '{report}'\n"
+        "exit 0"
+    )
+    return stub_dir(tmp_path, "cli", "aisquare", body=body), calls
+
+
+def _the_init(calls: Path) -> list[str]:
+    return next(
+        line for line in calls.read_text(encoding="utf-8").splitlines() if "init --local" in line
+    ).split()
+
+
+def test_the_installers_init_marks_a_new_home_and_registers_nothing_outside_a_repo(
+    tmp_path: Path,
+) -> None:
+    """ON1: init gets --first-run-if-new, so a home that holds nothing yet opens on the repo
+    pick; and with no repository, --no-project: --no-onboard alone registered the folder the
+    install ran in (G2). Its JSON report's first_run is what the hand-off reads."""
+    cli, calls = _a_first_run_init(tmp_path)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[:4] == ["--json", "init", "--local", "--yes"], init
+    assert init[-2:] == ["--first-run-if-new", "--no-project"], init
+    assert "--no-onboard" not in init, init
+    assert _FIRST_RUN_PROBE in calls.read_text(encoding="utf-8").splitlines()
+    assert "FIRST_RUN=1" in result.stdout, result.stdout
+
+
+def test_the_installers_init_registers_its_repository_and_still_marks_a_new_home(
+    tmp_path: Path,
+) -> None:
+    cli, calls = _a_first_run_init(tmp_path)
+    repo = tmp_path / "shop"
+    repo.mkdir()
+    result = sh(
+        f'parse_args --yes --project "{repo}"; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[-2:] == ["--first-run-if-new", str(repo)], init
+    assert "--no-project" not in init and "--no-onboard" not in init, init
+    assert "FIRST_RUN=1" in result.stdout, result.stdout
+
+
+def test_a_home_the_init_did_not_mark_is_no_first_run(tmp_path: Path) -> None:
+    """A home that held something already (an upgrade, a reinstall): init leaves it unmarked,
+    its report says so, and the hand-off asks "Open rlx now?" as before."""
+    cli, _calls = _a_first_run_init(tmp_path, first_run=False)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "FIRST_RUN=0" in result.stdout, result.stdout
+
+
+def test_a_release_before_the_first_run_mark_is_passed_neither_option(tmp_path: Path) -> None:
+    """Asked by the probe's exit code, as the login item is: a release before 0.10.4 refuses
+    options it does not know, so it gets --no-onboard as before, and no first run is read."""
+    cli, calls = _a_first_run_init(tmp_path, has_it=False)
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    init = _the_init(calls)
+    assert init[:3] == ["init", "--local", "--yes"] and init[-1] == "--no-onboard", init
+    assert "--first-run-if-new" not in init and "--no-project" not in init, init
+    assert "FIRST_RUN=0" in result.stdout, result.stdout
+
+
+def test_a_dry_run_says_the_first_run_options(tmp_path: Path) -> None:
+    result = sh("parse_args --dry-run --yes --no-project; init_home", path=base_path(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "would run: aisquare init --local --yes --agent claude-code --first-run-if-new "
+        "--no-project\n"
+    ) in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("why", ["--yes", "no terminal"])
+def test_a_first_run_under_yes_or_with_no_terminal_opens_no_ui(tmp_path: Path, why: str) -> None:
+    """--yes means "do not stop to ask me" and starts no full-screen UI (§3.5), and with no
+    terminal there is none to start it in: a first run says the command, as before."""
+    ui = stub_dir(tmp_path, "ui", "asq", body="echo UI-STARTED")
+    # --yes with a terminal there, so it is --yes that opens nothing.
+    yes = "tty_available() { return 0; }; ASSUME_YES=1"
+    snippet = yes if why == "--yes" else "ASSUME_YES=0"
+    result = sh(
+        f"{snippet}; DRY_RUN=0; UNEXPECTED=0; FIRST_RUN=1; handoff",
+        path=f"{ui}:{base_path(tmp_path)}",
+        no_terminal=why != "--yes",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "UI-STARTED" not in result.stdout, result.stdout
+    assert "Open rlx with" in result.stdout and "Opening rlx" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("setup", "default"),
+    [
+        ("tty_available() { return 0; }; ASSUME_YES=0", "y"),
+        ("tty_available() { return 0; }; ASSUME_YES=1", "n"),
+        ("tty_available() { return 1; }; ASSUME_YES=0", "n"),
+    ],
+    ids=["at-a-terminal", "--yes", "no-terminal"],
+)
+def test_homebrew_defaults_to_yes_at_a_terminal_and_never_unattended(
+    tmp_path: Path, setup: str, default: str
+) -> None:
+    """ON1 (O2): rlx's fleet needs tmux, which on a Mac comes from Homebrew, so Enter at the
+    question installs it; --yes and a run with no terminal never install it on their own.
+    The default is decided in one place (``brew_default``), and the question says why."""
+    snippet = (
+        f"{setup}; "
+        'confirm() { printf "ASKED[%s][%s]\\n" "$1" "$2"; return 1; }; '
+        'OS=macos; PKG=""; ensure_pkg_manager || true; echo "BREW=$(brew_default)"'
+    )
+    result = sh(snippet, path=base_path(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    question = "Install Homebrew? rlx's fleet needs tmux, which comes from it"
+    assert f"ASKED[{question}][{default}]" in result.stdout, result.stdout
+    assert f"BREW={default}" in result.stdout, result.stdout
+    assert "its fleet starts once tmux is installed" in result.stdout, "declined: said why"
+
+
+@pytest.mark.parametrize("exists", [True, False], ids=["a-home-there", "no-home-yet"])
+def test_the_banner_keeps_a_home_that_is_there_as_it_is(tmp_path: Path, exists: bool) -> None:
+    """SL-20: re-running the one-liner over an install reads as "keep your home", never as a
+    fresh set-up that could take it: init leaves a home's projects, accounts, settings and
+    agents alone. A home not there yet is set up, as before."""
+    home = tmp_path / "home"
+    home.mkdir()
+    if exists:
+        (home / ".rlx").mkdir()
+    env = {"HOME": str(home), "AISQUARE_HOME": "", "RLX_HOME": ""}
+    result = sh(
+        "WANT_PROJECT=0; DRY_RUN=1; CLI_ACTION=current; CLI_VERSION=0.8.0; UV_VERSION=0.12.3; "
+        "banner",
+        env=env,
+        path=base_path(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    keep = "  keep     ~/.rlx as it is: its projects, accounts, settings and agents\n"
+    set_up = "  set up   ~/.rlx (no project registered)\n"
+    assert (keep in result.stdout) is exists, result.stdout
+    assert (set_up in result.stdout) is not exists, result.stdout
+
+
+@pytest.mark.parametrize(
+    ("action", "said"),
+    [("upgrade", True), ("repair", True), ("install", False), ("current", False)],
+)
+def test_the_banner_says_an_install_over_one_is_upgraded_in_place(
+    tmp_path: Path, action: str, said: bool
+) -> None:
+    """SL-20: before anything runs, an install over an install says it upgrades rlx in place,
+    with nothing to remove first."""
+    env = {"HOME": str(tmp_path), "AISQUARE_HOME": "", "RLX_HOME": ""}
+    result = sh(
+        f"WANT_PROJECT=0; DRY_RUN=1; CLI_ACTION={action}; CLI_VERSION=0.8.0; "
+        "LATEST_VERSION=0.9.0; UV_VERSION=0.12.3; banner",
+        env=env,
+        path=base_path(tmp_path),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    line = "rlx is installed already: this upgrades it in place. Nothing needs removing first."
     assert (line in result.stdout) is said, result.stdout
 
 
@@ -4874,8 +5100,8 @@ def test_the_installer_sets_the_service_at_login_unless_no_service_says_not_to(
 
     assert result.returncode == 0, result.stdout + result.stderr
     ran = calls.read_text(encoding="utf-8").splitlines()
-    init = next(line for line in ran if line.startswith("init --local"))
-    assert init.startswith("init --local --yes"), init
+    init = next(line for line in ran if "init --local" in line)
+    assert init.removeprefix("--json ").startswith("init --local --yes"), init
     assert ("--no-service" in init.split()) is passed, init
     assert ("service install --if-undecided" in ran) is asked, ran
     if asked:
