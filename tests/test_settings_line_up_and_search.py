@@ -569,3 +569,51 @@ def test_a_refused_field_keeps_its_error_tint_focused_or_not() -> None:
     unfocused, focused, bare = drive(scenario)
     assert unfocused == bare, (unfocused, bare)
     assert focused == bare, (focused, bare)
+
+
+def test_a_pick_in_a_fold_is_drawn_as_a_field_and_focused_like_one() -> None:
+    """A compact Select has no border either: inside Agent settings' *Advanced* its closed pick
+    drew exactly the fold's ground, while the fields beside it stood apart. It carries the
+    fields' tint, and their focus tint with the keyboard on it."""
+    from textual.color import Color
+    from textual.widgets._select import SelectCurrent
+
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(
+        pilot: Pilot[None], host: AppHost
+    ) -> tuple[dict[str, int], list[Color], list[Color]]:
+        await settle(pilot)
+        fold = host.query_one(f"#{AGENT_ADVANCED}", Collapsible)
+        fold.collapsed = False
+        await settle(pilot)
+        host.set_focus(None)
+        await settle(pilot)
+        controls = [row.control for row in fold.query(SettingRow)]
+        picks = [c for c in controls if isinstance(c, Select) and c.focusable]
+        field = next(c for c in controls if isinstance(c, Input) and c.focusable)
+        current = picks[0].query_one(SelectCurrent)
+        apart = {pick.id or "": _apart(pick.query_one(SelectCurrent)) for pick in picks}
+        tints = [current.styles.background_tint, field.styles.background_tint]
+        picks[0].focus()
+        await settle(pilot)
+        focused = [current.styles.background_tint]
+        field.focus()
+        await settle(pilot)
+        focused.append(field.styles.background_tint)
+        return apart, tints, focused
+
+    apart, (pick, field), (pick_focused, field_focused) = drive(scenario)
+    assert apart, "no Select in Advanced"
+    assert min(apart.values()) >= 8, apart
+    assert pick == field, (pick, field)
+    assert pick_focused == field_focused, (pick_focused, field_focused)
+
+
+def test_app_settings_names_no_first_stop_before_it_is_composed() -> None:
+    """``first_stop`` looks the tab strip up. Before the page is composed there is none, and it
+    says so (``None``) rather than raise ``NoMatches``, which ``Panes._focus_content``'s
+    ``getattr`` default does not catch."""
+    from aisquare.cli.ui.views.app_settings import AppSettingsView
+
+    assert AppSettingsView().first_stop is None
