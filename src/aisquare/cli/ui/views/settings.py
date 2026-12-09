@@ -35,7 +35,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, Input, Label, Static
+from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
@@ -161,14 +161,10 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
             help=Note(fleet_id_line(self.project), id="fleet-id"),
         )
         can = applicable(self.agents, fleet_paused=self.fleet_paused)
-        # Each action on the page's grid: what it does in the label column, its buttons in the
-        # control column, where the nickname's field starts.
+        # Each action as the Settings hub's links: its buttons, and what they do under them,
+        # the page's width.
         yield SettingRow(
-            Label(
-                "Pause exits its running agents and keeps each one's claim, worktree and "
-                "session; Resume starts exactly those again. Each asks first.",
-                id="pause-about",
-            ),
+            None,
             ButtonRow(
                 Button(
                     f"{icons.PAUSED_ICON} Pause agents…",
@@ -176,18 +172,23 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
                     disabled=not can["pause"],
                 ),
                 Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"]),
-                stacked=True,
                 id="pause-buttons",
+            ),
+            help=Note(
+                "Pause exits its running agents and keeps each one's claim, worktree and "
+                "session; Resume starts exactly those again. Each asks first.",
+                id="pause-about",
             ),
             id="pause-row",
         )
         yield SettingRow(
-            Label(
+            None,
+            Button("↺ Start fresh…", id="start-fresh", variant="warning"),
+            help=Note(
                 "Clear its board and fleet for the next piece of work: a new blank "
                 "manager starts. It shows what goes and asks first.",
                 id="fresh-about",
             ),
-            Button("↺ Start fresh…", id="start-fresh", variant="warning"),
             id="fresh-row",
         )
         yield Note(

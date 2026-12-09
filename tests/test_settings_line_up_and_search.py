@@ -120,17 +120,19 @@ def test_every_settings_control_starts_at_one_x_across_app_settings(
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
-def test_the_project_settings_tab_lines_its_rows_up_on_one_x(
+def test_the_project_settings_tab_puts_each_action_s_words_under_its_buttons(
     size: tuple[int, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The project's Settings tab: its nickname field and the controls of Pause / Resume and
-    Start fresh start at one x, each action's words in the label column."""
+    """The project's Settings tab: its nickname field in the control column, and each action as
+    the Settings hub's links are (the manager's pick on #911): its buttons where labels start,
+    and what they do under them, the page's width. In the label column, Pause's words were nine
+    lines at 80x24."""
     from aisquare.cli.ui.settings_kit import SettingRow
 
     tmux_sessions_as(monkeypatch)
     seed(tmp_path, ("prj_a", "alpha", None))
 
-    async def go(pilot: Pilot[None]) -> dict[str, int]:
+    async def go(pilot: Pilot[None]) -> tuple[bool, dict[str, tuple[int, int, bool, int, int]]]:
         app = fleet_app(pilot)
         await settle_app(app)
         await pilot.click(card_for(app, "prj_a").query_one(ProjectTitle))
@@ -139,15 +141,29 @@ def test_the_project_settings_tab_lines_its_rows_up_on_one_x(
         assert isinstance(view, ProjectView)
         view.active = "tab-settings"
         await settle_app(app)
-        return {
-            row.control.id or "": row.control.region.x
-            for row in view.query(SettingRow)
-            if row.control.region.area
-        }
+        nickname = view.query_one("#nickname").parent
+        assert isinstance(nickname, Widget) and isinstance(nickname.parent, SettingRow)
+        label = nickname.parent.query_one(Label)
+        in_column = view.query_one("#nickname").region.x >= label.region.right
+        seen: dict[str, tuple[int, int, bool, int, int]] = {}
+        for row_id, words_id in (("#pause-row", "#pause-about"), ("#fresh-row", "#fresh-about")):
+            row = view.query_one(row_id, SettingRow)
+            words = view.query_one(words_id)
+            seen[words_id] = (
+                row.control.region.x - label.region.x,
+                words.region.x - label.region.x,
+                words.region.y >= row.control.region.bottom,
+                words.region.width - row.region.width,
+                words.region.height,
+            )
+        return in_column, seen
 
-    xs = drive_app(go, size=size)
-    assert xs.keys() == {"nickname", "pause-buttons", "start-fresh"}, xs
-    assert len(set(xs.values())) == 1, xs
+    in_column, seen = drive_app(go, size=size)
+    assert in_column is True, "the nickname's field in the control column"
+    for words_id in ("#pause-about", "#fresh-about"):
+        buttons_x, words_x, under, width, lines = seen[words_id]
+        assert (buttons_x, words_x, under, width) == (0, 0, True, 0), seen
+        assert lines <= 4, seen  # Pause's: 4 at 80x24, the page's width; 9 in the column
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
@@ -405,3 +421,27 @@ def _next_shown(widget: Widget) -> Widget | None:
         if after.display and after.region.area:
             return after
     return None
+
+
+def test_an_on_switch_in_a_row_is_drawn_on() -> None:
+    """The kit greys an off switch's knob; an on one keeps Switch's own colour (green), as a
+    switch outside a row has it. A rule of the kit's that outranked Switch's own drew every
+    knob grey, so the release check's switch, on, read as off in the review's images."""
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[object, object, object]:
+        await settle(pilot)
+        body = host.query_one("#display-settings")
+        await body.mount(SettingRow("on", Switch(True, id="kit-on")))
+        await body.mount(SettingRow("off", Switch(False, id="kit-off")))
+        await body.mount(Switch(True, id="bare-on"))
+        await settle(pilot)
+
+        def knob(wid: str) -> object:
+            return host.query_one(wid, Switch).get_component_rich_style("switch--slider").color
+
+        return knob("#kit-on"), knob("#kit-off"), knob("#bare-on")
+
+    on, off, bare = drive(scenario)
+    assert on == bare, (on, bare)
+    assert on != off, (on, off)

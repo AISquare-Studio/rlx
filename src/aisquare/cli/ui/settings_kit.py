@@ -13,11 +13,12 @@ and a control column, where every control starts at the same x, on its label's l
   takes it too); a ``wide`` row is the only way to a wider control (an account, a path). A
   Switch keeps its natural size; a Button is compact. A Checkbox carries its own words, so its
   row has no label column (``label=None``): the box starts where labels start, its help under
-  its words.
+  its words. An action's row is the same: its buttons, and what they do under them, the row's
+  width (as the Settings hub's links).
 - :class:`RowGroup`: rows that go together, packed, one blank line after the group: a role's
   fields under its name, a list of boxes.
 - :class:`Note`: a dim paragraph under a row or a section, the width of the page.
-- :class:`ButtonRow`: compact buttons side by side, one cell apart (or one under the other).
+- :class:`ButtonRow`: compact buttons side by side, one cell apart.
 - :class:`SettingsSearch`: *Search settings*, over every :class:`SettingRow` of a page: its
   index is the rows themselves, read as it is typed in, so a new setting is found with no work.
 """
@@ -36,6 +37,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widget import Widget
 from textual.widgets import (
     Button,
+    Checkbox,
     Collapsible,
     Input,
     Label,
@@ -90,22 +92,17 @@ class Note(Static):
 
 
 class ButtonRow(Horizontal):
-    """Compact buttons side by side, one cell apart, on one line; ``stacked``, one under the
-    other, for a control column too narrow for them side by side."""
+    """Compact buttons side by side, one cell apart, on one line."""
 
     DEFAULT_CSS = """
     ButtonRow { height: auto; width: 1fr; }
-    ButtonRow.-stacked { layout: vertical; }
     ButtonRow > Button { width: auto; min-width: 0; margin-right: 1; }
     """
 
-    def __init__(
-        self, *buttons: Button, stacked: bool = False, id: str | None = None, classes: str = ""
-    ) -> None:
+    def __init__(self, *buttons: Button, id: str | None = None, classes: str = "") -> None:
         for button in buttons:
             button.compact = True
-        names = f"{classes} -stacked" if stacked else classes
-        super().__init__(*buttons, id=id, classes=names.strip())
+        super().__init__(*buttons, id=id, classes=classes)
 
 
 class SettingRow(Vertical):
@@ -114,8 +111,9 @@ class SettingRow(Vertical):
     of the row. One blank line follows it, but in a :class:`RowGroup`.
 
     ``label`` is the words, or a :class:`Label` made elsewhere (one with an id or a tooltip);
-    ``None`` for a control that carries its own (a Checkbox): the control, then its help under
-    its words. ``help`` is a dim line: words, or a :class:`Static` with an id of its own.
+    ``None`` for a control that carries its own (a Checkbox), or an action's buttons: the
+    control, then its help under it (under a box's words). ``help`` is a dim line: words, or a
+    :class:`Static` with an id of its own.
     ``wide`` gives the control the rest of the row (an account, a path); ``nested`` indents the
     label under the row above it (a role's fields under its name). Every control is made one
     line tall here (``compact``)."""
@@ -130,7 +128,7 @@ class SettingRow(Vertical):
     SettingRow.-nested > .setting-line > .setting-label { padding-left: 2; }
     SettingRow > .setting-help { width: 1fr; height: auto; color: $text-muted; }
     SettingRow.-nested > .setting-help { padding-left: 2; }
-    SettingRow.-inline > .setting-help { padding-left: 4; }
+    SettingRow.-box > .setting-help { padding-left: 4; }
     SettingRow > .setting-line > Select, SettingRow > .setting-line > Input { width: 26; }
     SettingRow > .setting-line > Select SelectCurrent Static#label {
         text-wrap: nowrap; text-overflow: ellipsis;
@@ -143,7 +141,8 @@ class SettingRow(Vertical):
     SettingRow > .setting-line > Switch {
         border: none; height: 1; padding: 0 1; background: $panel;
     }
-    SettingRow > .setting-line > Switch > .switch--slider { color: $foreground 35%; }
+    /* Kept under Switch's own ``.-on .switch--slider`` (two classes, one type): on is green. */
+    SettingRow Switch > .switch--slider { color: $foreground 35%; }
     SettingRow > .setting-line > Switch:focus { border: none; background-tint: $foreground 25%; }
     SettingRow > .setting-line > Button { width: auto; min-width: 0; }
     SettingRow > .setting-line > Slider { width: 26; height: 1; }
@@ -184,7 +183,12 @@ class SettingRow(Vertical):
         self.help = helper
         names = " ".join(
             name
-            for name, on in (("-inline", label is None), ("-wide", wide), ("-nested", nested))
+            for name, on in (
+                ("-inline", label is None),
+                ("-box", label is None and isinstance(control, Checkbox)),
+                ("-wide", wide),
+                ("-nested", nested),
+            )
             if on
         )
         super().__init__(*children, id=id, classes=f"row {names} {classes}".strip())
