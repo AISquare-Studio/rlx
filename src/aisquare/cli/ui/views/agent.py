@@ -245,7 +245,7 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
-    word = status.state
+    word: str = status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
     if says_suspended(status):
