@@ -4057,20 +4057,27 @@ _FIRST_RUN_PROBE = "init --first-run-if-new --no-project --help"
 
 
 def _a_first_run_init(
-    tmp_path: Path, *, has_it: bool = True, first_run: bool = True
+    tmp_path: Path, *, has_it: bool = True, first_run: bool = True, report: str | None = None
 ) -> tuple[Path, Path]:
     """An ``aisquare`` that logs what it is asked, whose init marks a home's first run (0.10.4's:
     its probe exits 0, and its JSON report says ``first_run``) or a release before it, which
-    refuses the options it does not know (exit 2)."""
+    refuses the options it does not know (exit 2). ``report`` is a whole report to print, as
+    the real init printed it."""
     calls = tmp_path / "calls.log"
-    report = json.dumps(
-        {"home": "/h", "already_initialized": False, "project": None, "first_run": first_run},
-        separators=(",", ":"),
+    printed = tmp_path / "report.json"
+    printed.write_text(
+        report
+        if report is not None
+        else json.dumps(
+            {"home": "/h", "already_initialized": False, "project": None, "first_run": first_run},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
     )
     body = (
         f'printf "%s\\n" "$*" >> "{calls}"\n'
         f'[ "$*" = "{_FIRST_RUN_PROBE}" ] && exit {0 if has_it else 2}\n'
-        f"[ \"$1 $2\" = \"--json init\" ] && printf '%s\\n' '{report}'\n"
+        f'[ "$1 $2" = "--json init" ] && cat "{printed}"\n'
         "exit 0"
     )
     return stub_dir(tmp_path, "cli", "aisquare", body=body), calls
@@ -4080,6 +4087,28 @@ def _the_init(calls: Path) -> list[str]:
     return next(
         line for line in calls.read_text(encoding="utf-8").splitlines() if "init --local" in line
     ).split()
+
+
+@pytest.mark.parametrize("marks", [True, False], ids=["first-run-if-new", "control-no-flag"])
+def test_the_hand_off_reads_first_run_as_the_real_init_reports_it(
+    tmp_path: Path, marks: bool
+) -> None:
+    """The installer finds first_run in init's JSON report by a pattern match, not a parser:
+    the report replayed here is the real one, printed by this tree's init in a new home, so a
+    change to how ``--json`` prints it fails here rather than in a first install."""
+    flags = ["--first-run-if-new"] if marks else []
+    real = CliRunner().invoke(app, ["--json", "init", "--no-service", *flags, "--no-project"])
+    assert real.exit_code == 0, real.output
+    assert json.loads(real.stdout)["first_run"] is marks, real.stdout
+    cli, _ = _a_first_run_init(tmp_path, report=real.stdout)
+
+    result = sh(
+        'parse_args --yes --no-project; DRY_RUN=0; init_home; echo "FIRST_RUN=$FIRST_RUN"',
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"FIRST_RUN={int(marks)}" in result.stdout.splitlines(), result.stdout
 
 
 def test_the_installers_init_marks_a_new_home_and_registers_nothing_outside_a_repo(
