@@ -140,11 +140,12 @@ async def sign_in_lands(pilot: Pilot[None], app: Shell, accounts: dict[str, Any]
     await settle_page(app)
 
 
-def test_welcomes_sign_in_comes_back_to_step_three(
+def test_welcomes_sign_in_comes_back_to_the_pick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline: dict[str, Any]
 ) -> None:
     """On b26dd140 the content stayed on Accounts. Now Welcome is shown again, looks again,
-    and the keyboard is on step 3; from there the manager's pane is two keys away.
+    and the keyboard is on the next thing to do: step 1's repo, since ON1 asks for the sign-in
+    before the pick. From there the manager's pane is two keys away: the pick, then Open.
 
     Step 2's *Sign in* starts Claude Code's login itself, on the account the manager will use,
     as Codex's does (Q7): the Accounts page opens with its pane already up, no *Add* to press."""
@@ -164,7 +165,7 @@ def test_welcomes_sign_in_comes_back_to_step_three(
         machine.claude = [READY]  # signed in now: the next look reads it
         await sign_in_lands(pilot, app, offline)
         seen["back_on"] = app.content.current
-        seen["focused"] = app.focused.id if app.focused is not None else None
+        seen["focused"] = str(getattr(app.focused, "label", None))
         presses = 0
         while page.opened is None and presses < 5:
             await pilot.press("enter")
@@ -178,7 +179,7 @@ def test_welcomes_sign_in_comes_back_to_step_three(
     assert seen["asked"] == [signed_out.agent], "the manager's account, as Codex's is asked"
     assert seen["begun"] == 2 and len(seen["windows"]) == 1, "its login started, once, by itself"
     assert seen["back_on"] == "welcome"
-    assert seen["focused"] == "fleet-manager", "step 3's next button"
+    assert seen["focused"] == "Use demo-app", "step 1's repo: the pick, the next thing to do"
     assert seen["opened"] is not None and seen["presses"] <= 3, seen
 
 
@@ -194,7 +195,6 @@ def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
     it is open, and the question comes at the page change that brings Welcome back."""
     from aisquare.cli.ui.views.usage_sharing import ConsentDialog
     from aisquare.models import FleetAgent, FleetAgentStatus
-    from aisquare.services import first_run
     from tests.fleet_fakes import list_agents_as
     from tests.projects import add_project
     from tests.test_ui_usage_share import FakeSharing
@@ -226,8 +226,7 @@ def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
     async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
         await app.action_welcome()  # `w`: Welcome, no fleet up yet, nothing asked
         await settle_page(app)
-        coders = [running(f"coder-{n}", "coder") for n in range(1, first_run.CODERS + 1)]
-        rows[listed.id] = [running("manager", "manager"), *coders]
+        rows[listed.id] = [running("manager", "manager")]  # up: its manager runs (ON1)
         app.refresh_data()
         await settle_page(app, group=app_mod.FLEET_WORKER)
         seen: dict[str, Any] = {"before": type(app.screen).__name__}

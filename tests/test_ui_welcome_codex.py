@@ -27,7 +27,9 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import codex as codex_adapter
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.models import FleetAgentStatus
+from aisquare.services import first_run
 from aisquare.services.first_run import ClaudeState
+from aisquare.services.onboarding import FixResult
 from tests.test_ui_welcome import (  # noqa: F401  (fixtures: pytest finds them by name here)
     MISSING,
     READY,
@@ -39,6 +41,7 @@ from tests.test_ui_welcome import (  # noqa: F401  (fixtures: pytest finds them 
     hosted,
     in_shell,
     no_real_tmux,
+    pick,
     press,
     scripted,
     visible,
@@ -126,19 +129,40 @@ def test_with_neither_installed_both_install_pages_are_linked() -> None:
     assert CODEX_PAGE not in claude_only
 
 
-def test_connect_runs_for_codex_and_opens_step_three(tmp_path: Path) -> None:
-    machine, _ = _ready_machine(tmp_path, claude=[CODEX_UNHOOKED])
+def test_a_pick_made_before_codex_is_connected_starts_once_connect_lands(tmp_path: Path) -> None:
+    """ON1: the pick's start waits for Codex's hooks, not for its trust step (answered in the
+    manager's pane, ``/hooks``): Connect lands, and the manager starts by itself."""
+    machine, project = _ready_machine(tmp_path, claude=[CODEX_UNHOOKED])
+    machine.connect_answer = FixResult(fix=first_run.connect_fix(), returncode=0)
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[bool, bool, str]:
-        before = visible(page, "fleet-manager")
-        machine.claude = [CODEX_PENDING]
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        await pick(pilot, page)
+        before = list(machine.starts)
+        machine.claude = [CODEX_PENDING]  # connected: its hooks wait for the trust step
         await press(pilot, page, "claude-connect")
-        return before, visible(page, "fleet-manager"), card(page, "claude-status")
+        return [before, list(machine.starts), card(page, "claude-status")]
 
-    waiting, ready, text = hosted(machine, go)
-    assert not waiting and ready  # step 3 waited for the hooks, not for the trust step
+    before, after, text = hosted(machine, go)
+    assert before == [], "the pick waits for the hooks"
+    assert after == [(project.id, True, 0)], "not for the trust step"
     assert [state.agent for state in machine.connected_states if state] == ["codex"]
     assert "✓ connected" in text
+
+
+def test_over_ssh_codex_starts_from_there_and_step_three_says_nothing_of_the_keychain(
+    tmp_path: Path,
+) -> None:
+    """ON1 over SSH on a Mac: Codex's login is a file in its home, not a Keychain item, so
+    the fleet starts it from an SSH login as at the Mac, and step 3 says nothing of it; for
+    Claude Code it does (control)."""
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> str:
+        return card(page, "fleet-status")
+
+    codex, _ = _ready_machine(tmp_path, claude=[CODEX_TRUSTED], over_ssh=True)
+    assert "SSH" not in hosted(codex, go)
+    claude, _ = _ready_machine(tmp_path, over_ssh=True)
+    assert "over SSH" in hosted(claude, go), "control: Claude Code's login is in the Keychain"
 
 
 def test_hooks_switched_off_are_named_instead_of_offering_connect() -> None:
