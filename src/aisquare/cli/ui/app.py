@@ -820,8 +820,8 @@ def _why_unread(exc: BaseException) -> str:
 
 
 def _folded(projects: list[ProjectInfo], groups: list[ProjectGroup]) -> set[str]:
-    """The projects a collapsed group hides: its members, bar the pinned ones, which the
-    Pinned section shows (``project_groups.arrange``)."""
+    """The projects a collapsed group hides: its members, bar the pinned ones, which the list
+    shows first, with the other pinned rows (``project_groups.arrange``)."""
     collapsed = {group.id for group in groups if group.collapsed}
     return {p.id for p in projects if p.pinned_at is None and p.group_id in collapsed}
 

@@ -31,6 +31,7 @@ from aisquare.cli.ui.sidebar import (
 from aisquare.cli.ui.views.app_settings import UiSettingsChanged
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
+from tests.test_icons import EXPORTS
 from tests.test_ui_shell import (
     Script,
     card_for,
@@ -201,7 +202,12 @@ def test_a_row_that_is_not_pinned_has_no_mark() -> None:
 @pytest.mark.usefixtures("pinned")
 def test_the_mark_follows_the_icons_choice(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every set draws ★ today; a set that drew another mark would draw it on the rows, as the
-    Icons choice switches to it, with nothing of the old one left."""
+    Icons choice switches to it, with nothing of the old one left. The app draws the pick into
+    ``icons``' module globals (``icons.draw_style``): the set drawn before is put back after the
+    test, as ``test_icon_style_setting`` does, or a later test in the worker draws this one's
+    marks (``test_agent_info_line``: 10 failed after it)."""
+    for name in (*EXPORTS, "SETTINGS_NAME", "ACTIVE", "_applied"):
+        monkeypatch.setattr(icons, name, getattr(icons, name))  # restored at teardown
     bar = icons.SETS["D"]._replace(pinned="▪")
     monkeypatch.setitem(icons.SETS, "D", bar)
 

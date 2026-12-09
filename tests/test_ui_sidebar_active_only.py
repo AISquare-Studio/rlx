@@ -2,7 +2,7 @@
 
 On (●), the sidebar lists only the projects with a live agent — an agent in ``ALIVE_STATES``,
 the card's "alive" chip; an exited, lost or paused row is no live agent. A group header none of
-whose members passes is hidden with them, and so is the Pinned label with no pinned entry shown;
+whose members passes is hidden with them, and a pinned row that does not pass is hidden too;
 the Captain section is not a project and is never filtered. The choice is remembered across a
 relaunch under ``fleet.active_only``.
 
@@ -74,8 +74,8 @@ FOUR = (
 
 
 def visible(app: FleetApp) -> list[str]:
-    """What the projects list shows, top to bottom: cards by id, group headers by name, the
-    Pinned label, and the empty line by what it says."""
+    """What the projects list shows, top to bottom: cards by id, group headers by name, and
+    the empty line by what it says."""
     out: list[str] = []
     for child in app.sidebar.query_one("#projects").children:
         if not child.display:
@@ -324,11 +324,11 @@ def test_with_no_projects_at_all_the_onboard_line_shows_filter_or_no_filter(
     assert on == ticked == [NO_PROJECTS]
 
 
-def test_a_group_header_and_the_pinned_label_hide_with_their_members(
+def test_a_group_header_hides_with_its_members_and_a_pinned_row_with_itself(
     tmp_path: Path, script: Script
 ) -> None:
-    """A header shows while one of its members passes; the Pinned label while one pinned
-    entry does. Off, both show as they always have."""
+    """A header shows while one of its members passes; a pinned row while it passes itself.
+    Off, both show as they always have."""
     seed(tmp_path, *FOUR)
     script["prj_a"] = [status("prj_a", "coder", "coder", "working")]
     with store_session() as store:
@@ -354,7 +354,7 @@ def test_a_group_header_and_the_pinned_label_hide_with_their_members(
 
     every, idle, grouped, pinned, off = drive(go)
     assert every == ["prj_d", "group:tools", "prj_b", "prj_c", "prj_a"]
-    assert idle == ["prj_a"], "no member passes: no header, no Pinned label"
+    assert idle == ["prj_a"], "no member passes: no header; the pinned row does not pass"
     assert grouped == ["group:tools", "prj_c", "prj_a"], "the header comes back with prj_c"
     assert pinned == ["prj_d", "group:tools", "prj_c", "prj_a"]
     assert off == every

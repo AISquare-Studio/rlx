@@ -1439,7 +1439,7 @@ class ProjectTitle(DragHandle):
 
         A pinned card's place is the pin order, which is ``p``'s: ``step`` calls
         it "nothing to move", and no card or empty space is a place for it.
-        Dragged, it left its group with its card still under Pinned — nothing on
+        Dragged, it left its group with its card still with the pinned rows — nothing on
         screen changed, and ``u`` had a step to undo (review of #171, round 1).
         """
         pinned = sidebar.pinned_ids()
@@ -1946,7 +1946,7 @@ def group_header_text(
     """``▾ ▤ frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
     The roll-up sums ``ALIVE_STATES`` over EVERY member, the pinned ones included (they
-    are listed under Pinned but they are still the group's), so a collapsed group still
+    are listed with the pinned rows but they are still the group's), so a collapsed group still
     says something is running in it, and shows the needs-you mark, one dot with no count
     (OA3), while any member needs the person. A member folded away is not read on the tick
     (#83): it counts its live rows from ``live`` instead, and rings no bell until it is
@@ -2370,7 +2370,7 @@ class ProjectCard(Vertical):
         self.notice = notice
         self.collapsed = False
         self.scope: str | None = None
-        """The group this card is shown under, or ``None`` at the top level / under Pinned."""
+        """The group this card is shown under, or ``None`` at the top level or pinned."""
         self.prefill = ""
         """What the name field said when it opened: leaving it so is no change."""
         self._painted: tuple[object, ...] | None = None
@@ -3414,7 +3414,7 @@ class Sidebar(Vertical):
         return list(self._marked)
 
     def pinned_ids(self) -> set[str]:
-        """The projects the frame on screen lists under Pinned."""
+        """The pinned projects in the frame on screen: listed first, each with its mark."""
         pinned = self.arrangement.pinned if self.arrangement is not None else []
         return {entry.id for entry in pinned if isinstance(entry, ProjectInfo)}
 
@@ -3803,7 +3803,7 @@ class Sidebar(Vertical):
         projects start (groups are listed before them, ``project_groups.arrange``). The mark
         is on the row it lands before: the group's header, or the first loose card shown (none
         while no loose card shows). It snaps back where it would land where it is (onto its
-        own rows, or before the group after it), and anywhere in the Pinned section: a pinned
+        own rows, or before the group after it), and anywhere among the pinned rows: a pinned
         group's place, and a pinned card's, is the pin order, which is ``p``'s, and a pinned
         group is not dragged (:meth:`GroupHeader.drag_state`).
 

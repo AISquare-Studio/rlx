@@ -320,13 +320,14 @@ def test_m_on_the_highlighted_card_shows_both_the_mark_and_the_highlight(
     title draws the band, and the line its accent, made to read on the tint (3:1): the band and
     the tint are all but one colour in some themes (nord). Drawn across the line, as SB1 first
     drew it, the band and the bar lost to the tint: the keyboard's bar went, its dark text left
-    on the tint at 2.91:1, and the band's accent read 2.00:1 there."""
+    on the tint at 2.91:1, and the band's accent read 2.00:1 there. The highlight moved on, the
+    card is the tint alone, edge to edge, with no accent."""
     seed(tmp_path, ("prj_a", "alpha", None), ("prj_b", "beta", None))
     script["prj_a"] = [status("prj_a", "c1", "coder", "working")]
 
     async def go(
         pilot: Pilot[None],
-    ) -> tuple[list[Cell], list[Cell], tuple[int, int], dict[str, str], list[Color]]:
+    ) -> tuple[list[Cell], list[Cell], list[Cell], tuple[int, int], dict[str, str], list[Color]]:
         app = fleet_app(pilot)
         app.theme = theme
         await settle(app)
@@ -342,18 +343,23 @@ def test_m_on_the_highlighted_card_shows_both_the_mark_and_the_highlight(
         app.screen.set_focus(None)
         await settle(app)
         band = _drawn(app, y)
+        await _highlight(app, "project:prj_b")
+        left = _drawn(app, y)
         title = card.query_one(ProjectTitle).region
         side = app.sidebar.region.x
         return (
             keyboard,
             band,
+            left,
             (title.x - side, title.right - side),
             app.get_css_variables(),
             ui_theme.marked_tints(app.current_theme),
         )
 
-    keyboard, band, (start, end), variables, tints = drive(go)
+    keyboard, band, left, (start, end), variables, tints = drive(go)
     stripes = {_hex(tint) for tint in tints}
+    assert len(_grounds(left)) == 1 and _grounds(left) <= stripes, _runs(left)  # marked alone
+    assert left[0][0] != "▎", left[0]
     bar = _hex(Color.parse(variables[ui_theme.HIGHLIGHT_VARIABLE]))
     for cells, highlight in ((keyboard, bar), (band, None)):
         outside = cells[:start] + cells[end:]
