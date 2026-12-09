@@ -55,14 +55,17 @@ def parse(monkeypatch: pytest.MonkeyPatch) -> Parse:
 
 @pytest.fixture
 def textuals_own(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Textual's own method in place, for the premise, whatever this process installed."""
+    """Textual's own method in place for one test, whatever this process installed. The
+    method the process had is put back after it, over any install the test made, so no
+    later test passes on an install it never made itself."""
     own = alt_enter.textual_sequence_to_key_events()
     assert own is not None
     monkeypatch.setattr(XTermParser, "_sequence_to_key_events", own)
 
 
 @pytest.fixture
-def installed() -> None:
+def installed(textuals_own: None) -> None:
+    """The wrapper around Textual's own method, for this test only (``textuals_own``)."""
     assert alt_enter.install(), "Textual 8.2.8 has the method the wrapper needs"
 
 
@@ -117,6 +120,7 @@ def test_every_other_sequence_is_textuals_own(
     assert parse(sequence) == (at_once, later)
 
 
+@pytest.mark.usefixtures("textuals_own")
 def test_install_wraps_once_and_keeps_textuals_method() -> None:
     own = alt_enter.textual_sequence_to_key_events()
     assert alt_enter.install() and alt_enter.install()
@@ -136,9 +140,13 @@ def test_a_textual_whose_method_is_no_generator_keeps_its_parser(
     assert XTermParser._sequence_to_key_events is changed
 
 
+@pytest.mark.usefixtures("textuals_own")
 def test_an_asq_app_installs_it_before_its_driver_parses() -> None:
+    """From Textual's own method, whatever an earlier test or app in this process installed,
+    so only this app's own install can pass it."""
     from aisquare.cli.ui.clipboard import ClipboardApp
 
+    assert getattr(XTermParser._sequence_to_key_events, alt_enter.WRAP_MARK, None) is None
     ClipboardApp()
     assert getattr(XTermParser._sequence_to_key_events, alt_enter.WRAP_MARK, None) is not None
 

@@ -14,7 +14,10 @@ makes of the same chord, and at once rather than after the delay. Every other se
 Textual's own. The pane sends it as ``M-Enter`` (``core.keys.translate``), which is
 ``ESC CR`` again, under the agent's own spelling (``AgentAdapter.key_spellings``: Codex's
 ``C-j``). A widget of the app's own with no alt+enter binding now does nothing with it,
-as under a kitty-protocol terminal, where Enter alone submits.
+as under a kitty-protocol terminal, where Enter alone submits. An Escape and then an Enter
+typed within ``ESCAPE_DELAY`` reach the parser in one read as the same two bytes, so they
+are alt+enter too: a new line in an agent's prompt, where they used to be a plain Enter
+that sent it (the Escape was lost either way).
 
 It leans on one private Textual name, ``XTermParser._sequence_to_key_events``, which
 Textual's parse reads off the parser each time it starts. ``tests/test_alt_enter.py`` pins
