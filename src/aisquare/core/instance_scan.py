@@ -205,14 +205,18 @@ def _lineage(pid: int, processes: list[_Process]) -> set[int]:
 
 # --- whose home --------------------------------------------------------------------------------
 
-_HOME_VARIABLE = re.compile(r"(?:^|\s)(AISQUARE_HOME|HOME)=(\S*)")
+_HOME_VARIABLE = re.compile(r"(?:^|\s)(RLX_HOME|AISQUARE_HOME|HOME)=(\S*)")
 
 
 def _environment(process: _Process) -> dict[str, str] | None:
-    """``AISQUARE_HOME`` and ``HOME`` as ``process`` has them, or ``None`` when unreadable.
+    """``RLX_HOME``, ``AISQUARE_HOME`` and ``HOME`` as ``process`` has them, or ``None`` when
+    unreadable: the variables :func:`paths.named_home` and :func:`paths.home_of` read, all three
+    on every platform.
 
     Linux says it in ``/proc/<pid>/environ``; macOS and the BSDs append it to the command in
-    ``ps -E``, for this user's processes. A value with a space in it is cut at the space.
+    ``ps -E``, for this user's processes. A value with a space in it is cut at the space. The
+    ``ps -E`` read once skipped ``RLX_HOME``, so an asq on ``RLX_HOME=<elsewhere>`` was judged
+    by its ``AISQUARE_HOME`` or ``HOME``, as on this home (PH1's review).
     """
     environ = Path("/proc") / str(process.pid) / "environ"
     if Path("/proc/self/environ").exists():

@@ -25,6 +25,14 @@
 //! come only from the app's `env.set` (`rlxd_proto::env::keys::SELECTORS`), its secrets
 //! not at all until rlxd's credential store (#52).
 //!
+//! A user's telemetry opt-out reaches every child (#84): `DO_NOT_TRACK` and
+//! `AISQUARE_NO_TELEMETRY` are on the allowlist, as rlxd has them, so the brain and every
+//! rlx it runs send nothing rlx's own `forced_off_reason` stops (rlx 0.10.2's daily active
+//! ping, usage sharing). `CI` is not: rlx reads it for more than telemetry (a headless
+//! browser, `service_login`). A non-empty `CI` in rlxd's own environment gives every child
+//! `AISQUARE_NO_TELEMETRY=1` instead, unless rlxd has its own, which passes on as it is
+//! ([`in_ci`]).
+//!
 //! Every child also gets the home this rlxd serves, as `RLX_HOME` and as `AISQUARE_HOME`,
 //! set by rlxd and never inherited ([`init`]): the brain and `rlxd-hook` find this rlxd by
 //! them (rlx's Python reads `RLX_HOME` first, then `AISQUARE_HOME`, since 0.10.2).
@@ -40,7 +48,8 @@ use rlxd_client::{HOME_ENV, Home, LEGACY_HOME_ENV};
 use crate::log::info;
 
 /// rlxd's own variables every child keeps, by exact name: the system's, the proxy's in
-/// both cases, the corporate CAs', and the terminal's (a PTY sets its own).
+/// both cases, the corporate CAs', the terminal's (a PTY sets its own), and a user's
+/// telemetry opt-outs (#84).
 pub const NAMES: &[&str] = &[
     "PATH",
     "HOME",
@@ -64,7 +73,12 @@ pub const NAMES: &[&str] = &[
     "SSL_CERT_DIR",
     "NODE_EXTRA_CA_CERTS",
     "REQUESTS_CA_BUNDLE",
+    "DO_NOT_TRACK",
+    NO_TELEMETRY,
 ];
+
+/// rlx's own telemetry opt-out, which a CI run gives every child ([`in_ci`]).
+pub const NO_TELEMETRY: &str = "AISQUARE_NO_TELEMETRY";
 
 /// Windows' own, which a child keeps there too: the system's folders and shell, and (hub
 /// #4688) what PowerShell, Node and other tools read of the machine and the user, so a
@@ -181,7 +195,21 @@ type Vars = Vec<(OsString, OsString)>;
 /// rlxd never changes its own.
 fn base() -> &'static (Vars, Vec<String>) {
     static BASE: OnceLock<(Vars, Vec<String>)> = OnceLock::new();
-    BASE.get_or_init(|| split(std::env::vars_os()))
+    BASE.get_or_init(|| {
+        let (kept, dropped) = split(std::env::vars_os());
+        (in_ci(kept, std::env::var_os("CI")), dropped)
+    })
+}
+
+/// `kept`, for a CI run, `ci` being rlxd's own `CI`: when it is non-empty, every child gets
+/// [`NO_TELEMETRY`]` = 1`, unless `kept` holds rlxd's own, which stays as it is (#84). `CI`
+/// itself stays off the allowlist.
+fn in_ci(mut kept: Vars, ci: Option<OsString>) -> Vars {
+    let ci = ci.is_some_and(|value| !value.is_empty());
+    if ci && !kept.iter().any(|(name, _)| same(name, NO_TELEMETRY)) {
+        kept.push((NO_TELEMETRY.into(), "1".into()));
+    }
+    kept
 }
 
 /// The home this rlxd serves, as every child's `RLX_HOME` and `AISQUARE_HOME`.
@@ -202,6 +230,12 @@ pub fn init(home: &Home) {
             dropped.len() + kept.len(),
             dropped.join(", ")
         );
+    }
+    // Its own words, not the line above's: a reader of that line finds it by them.
+    if std::env::var_os("CI").is_some_and(|value| !value.is_empty())
+        && std::env::var_os(NO_TELEMETRY).is_none()
+    {
+        info!("telemetry: CI is set, so every child gets {NO_TELEMETRY}=1");
     }
 }
 
@@ -389,6 +423,40 @@ mod tests {
             assert_eq!(dropped, ["FAKE_BRAIN"]);
         } else {
             assert!(kept.is_empty());
+        }
+    }
+
+    /// #84: a user's telemetry opt-outs pass on as rlxd has them; `CI` does not.
+    #[test]
+    fn a_users_telemetry_opt_outs_reach_a_child_and_ci_does_not() {
+        let (kept, dropped) = split(env(&["DO_NOT_TRACK", "CI", "AISQUARE_NO_TELEMETRY"]));
+        assert_eq!(names(&kept), ["DO_NOT_TRACK", "AISQUARE_NO_TELEMETRY"]);
+        assert_eq!(dropped, ["CI"]);
+    }
+
+    /// #84: a CI run gives every child `AISQUARE_NO_TELEMETRY=1`, unless rlxd has its own,
+    /// whatever its value; an empty or absent `CI` adds nothing.
+    #[test]
+    fn a_ci_run_turns_a_childs_telemetry_off_unless_rlxd_has_its_own_say() {
+        let telemetry = |kept: &Vars| -> Vec<String> {
+            kept.iter()
+                .filter(|(name, _)| same(name, NO_TELEMETRY))
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+                .collect()
+        };
+        let path = || -> Vars { vec![("PATH".into(), "/bin".into())] };
+        assert_eq!(telemetry(&in_ci(path(), Some("true".into()))), ["1"]);
+        assert!(telemetry(&in_ci(path(), Some("".into()))).is_empty());
+        assert!(telemetry(&in_ci(path(), None)).is_empty());
+        let own = |name: &str| -> Vars { vec![(name.into(), "0".into())] };
+        assert_eq!(
+            telemetry(&in_ci(own(NO_TELEMETRY), Some("1".into()))),
+            ["0"]
+        );
+        // On Windows a name is one whatever its case.
+        if cfg!(windows) {
+            let lower = in_ci(own("aisquare_no_telemetry"), Some("1".into()));
+            assert_eq!(telemetry(&lower), ["0"]);
         }
     }
 }

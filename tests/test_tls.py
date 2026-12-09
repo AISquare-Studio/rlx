@@ -203,7 +203,7 @@ def test_http_get_verifies_through_the_shared_context_where_the_default_paths_ha
     assert isinstance(bare.value.reason, ssl.SSLCertVerificationError)
 
     _certifi_only(monkeypatch, https_server.ca_file)
-    status, body, _headers = service._http_get(https_server.url, {}, _HANDSHAKE_S)
+    status, body, _headers = service.http_get(https_server.url, {}, _HANDSHAKE_S)
 
     assert status == 200 and json.loads(body) == LIVE_USAGE
     assert tls.trust_source() == tls.SOURCE_CERTIFI
@@ -231,7 +231,7 @@ def test_the_operators_bundle_wins_over_truststore_and_certifi(
 ) -> None:
     monkeypatch.setenv("SSL_CERT_FILE", str(https_server.ca_file))
     assert tls.trust_source() == tls.SOURCE_ENV
-    assert service._http_get(https_server.url, {}, _HANDSHAKE_S)[0] == 200
+    assert service.http_get(https_server.url, {}, _HANDSHAKE_S)[0] == 200
 
 
 def test_truststore_is_preferred_and_certifi_is_the_fallback(

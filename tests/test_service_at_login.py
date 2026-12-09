@@ -519,11 +519,17 @@ def test_init_under_ci_adds_none_and_says_so_and_an_installer_still_does(
     assert init.exit_code == 0, init.output
     assert "CI is set, and a CI run adds no login item" in init.output, init.output
     assert not _plist().exists() and _choice() is None
+    # The service the OS starts from the item it loads (SV1): one runs once the step asks.
+    monkeypatch.setattr(service_host, "start_service", lambda **_: _AnInstance())
 
     by_installer = _rlx("service", "install", "--if-undecided")
 
     assert by_installer.exit_code == 0, by_installer.output
     assert _plist().is_file() and _choice() is True
+    if sys.platform == "win32":  # no rlx service of its own there: the step starts none
+        assert "(pid 4242)" not in by_installer.output, by_installer.output
+    else:
+        assert "runs now (pid 4242), as it starts at login" in by_installer.output
 
 
 # --- a removal respected (acceptance 2) -----------------------------------------------------------
@@ -848,6 +854,9 @@ def test_a_variable_that_names_the_default_homes_own_path_is_the_default_home(
     monkeypatch.setattr(service_login, "_named_home", REAL_NAMED_HOME)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # The account's own home folder (the default home is ~/.rlx there, never under a scratch
+    # HOME: tests/test_the_service_runs_when_meant.py, SV2).
+    monkeypatch.setattr(service_login, "_account_home", lambda: tmp_path)
     monkeypatch.delenv("RLX_HOME", raising=False)
 
     monkeypatch.setenv("AISQUARE_HOME", str(tmp_path / ".rlx"))
@@ -1058,9 +1067,13 @@ def test_status_says_an_unreadable_config_is_why_it_cannot_say(login_os: LoginOs
 def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
     tmp_path: Path, login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The upgrade's step, run by the install it put in place (``lifecycle``)."""
+    """The upgrade's step, run by the install it put in place (``lifecycle``). The service it
+    starts after (SV1) is ``tests/test_the_service_runs_after_an_install.py``'s."""
+    from aisquare.services import service_host
+
+    monkeypatch.setattr(service_host, "after_an_install", lambda: None)
     none_there = _rlx("--json", "service", "refresh")
-    assert json.loads(none_there.stdout) == {"refreshed": False}
+    assert json.loads(none_there.stdout) == {"refreshed": False, "service": None}
     assert not _plist().exists()
 
     _rlx("service", "install")
@@ -1069,7 +1082,7 @@ def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
 
     refreshed = _rlx("--json", "service", "refresh")
 
-    assert json.loads(refreshed.stdout) == {"refreshed": True}
+    assert json.loads(refreshed.stdout) == {"refreshed": True, "service": None}
     assert plistlib.loads(_plist().read_bytes())["EnvironmentVariables"]["PATH"] == new_path
 
 

@@ -9,6 +9,7 @@ that login item (S2, #33: ``services.service_login``). The tray is not here yet.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sys
@@ -21,7 +22,7 @@ from aisquare.cli.common import expected_config_write_errors, fail
 from aisquare.core import paths
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
     from aisquare.services.service_host import ServiceStatus
@@ -151,6 +152,11 @@ def service_stop() -> None:
     """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start."""
     from aisquare.services import service_host
 
+    # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
+    # start someone asks for, an install's, an update's or the home's move's, or the next login;
+    # asq's start honours it (SV2). One that cannot be written stops the service all the same.
+    with contextlib.suppress(OSError):
+        service_host.mark_stopped_by_you()
     try:
         stopped = service_host.stop_service()
     except service_host.ServiceError as exc:
@@ -212,12 +218,15 @@ def service_install(
 ) -> None:
     """Start the service at each login (on by default): a LaunchAgent on macOS, a systemd user
     unit on Linux and in WSL. Starts it now too, and adds it back after a removal elsewhere."""
-    from aisquare.services import service_login
+    from aisquare.services import service_host, service_login
 
     if if_undecided:
         with expected_config_write_errors():
             said = service_login.register_by_default(by_installer=True)
-        _say({"said": said}, said)
+        # An item already set up was only refreshed: the service runs from this install now,
+        # not only from the next login, and one of another release goes (SV1). Never fails.
+        started = _after_an_install(service_host)
+        _say({"said": said, "service": started}, "\n".join(filter(None, (said, started))))
         return
     if linger is None:
         linger = _ask_to_linger()
@@ -227,10 +236,26 @@ def service_install(
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_installed", detail=str(exc))
     line = at_login_line(done.state)
+    # It runs now, not only from the next login: where launchd could not load it in this session
+    # (no login at the Mac here, say), the service is started here, as the installers' step
+    # starts it (SV2). Said, never a failure.
+    started = None if done.loaded else _after_an_install(service_host)
     _say(
-        {"at_login": done.state.to_json(), "notes": list(done.notes)},
-        "\n".join((line, *(f"note: {note}" for note in done.notes))),
+        {"at_login": done.state.to_json(), "notes": list(done.notes), "service": started},
+        "\n".join((line, *(f"note: {note}" for note in done.notes), *filter(None, (started,)))),
     )
+
+
+def _after_an_install(service_host: Any) -> str | None:
+    """``service_host.after_an_install``, by the install now in place (the installers' step,
+    the upgrade's refresh): what it says, and never a failure, the install being done."""
+    if sys.platform == "win32":
+        return None
+    try:
+        said: str | None = service_host.after_an_install()
+    except Exception as exc:  # the install is done: what the service could not, said
+        said = f"the {SERVICE} was not started: {exc}"
+    return said
 
 
 def _ask_to_linger() -> bool:
@@ -257,14 +282,38 @@ def _ask_to_linger() -> bool:
 def service_refresh() -> None:
     """The upgrade's step, run by the install it put in place: this home's login item rewritten
     as this install writes it (its path to rlx, its PATH), when one is there and rlx's. Never
-    makes one, and touches nothing while config.toml cannot be read."""
-    from aisquare.services import service_login
+    makes one, and touches nothing while config.toml cannot be read.
+
+    Then the service, as the installers' step leaves it (SV1): one that starts at login runs
+    now, from the item just rewritten, so the tray shows after the upgrade and not only from
+    the next login. Every upgrade runs this step, whichever release runs the upgrade: one
+    before 0.10.3 starts again only a service that ran before it. One the person turned off
+    stays off; one the upgrade stopped is started again by the upgrade, as before."""
+    from aisquare.services import service_host, service_login
 
     refreshed = service_login.refresh_the_item()
+    started = _after_an_install(service_host)
+    item = "the login item was refreshed" if refreshed else "the login item was left as it is"
+    entry = (
+        _refresh_the_app_entry()
+    )  # said in words; the JSON stays the login item's and the service's
     _say(
-        {"refreshed": refreshed},
-        "the login item was refreshed" if refreshed else "the login item was left as it is",
+        {"refreshed": refreshed, "service": started},
+        "\n".join(filter(None, (item, started, entry))),
     )
+
+
+def _refresh_the_app_entry() -> str | None:
+    """rlx in the installed apps (AE1), written or refreshed by the install now in place: this
+    step is the one every upgrade runs on it, whichever release runs the upgrade (0.10.2.1's
+    included, which knows nothing of the entry). The default home's, unless the person removed
+    it. Never fails the step."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.write_if_wanted()
+    except Exception as exc:  # the login item and the service matter more; said, not raised
+        return f"rlx's app entry was not refreshed: {exc}"
 
 
 @app.command("uninstall")
@@ -298,7 +347,9 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     if instance is None:
         return [f"the {SERVICE} is not running"]
     uptime = _duration(found.uptime(now or datetime.now(UTC)) or 0.0)
-    lines = [f"the {SERVICE} runs: rlx {instance.version}, pid {instance.pid}, up {uptime}"]
+    lines = [
+        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}"
+    ]
     if found.mismatch is not None:
         lines.append(f"⚠ {found.mismatch}")
     parts = found.to_json(now).get("parts") or {}

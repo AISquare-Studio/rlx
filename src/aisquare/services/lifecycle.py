@@ -281,13 +281,18 @@ def _explainability_step(decision: bool | None) -> list[str]:
         offer = explainability_service.shipping_offer()
     except Exception:  # setup must not die of an optional step
         return []
+    level = explainability_service.redaction_now()
+    ships = explainability_service.what_ships(level)
+    # With redaction off, what that carries, in a sentence of its own (SH2).
+    said = explainability_service.redaction_off_said(level)
     if decision is None:
         if not offer.available:
             return []
         return [
-            "Explainability: this machine can ship "
-            f"{explainability_service.ShippingOffer.CAPTURES} to {offer.gateway_url}. "
-            "Off until you ask for it" + prog.shell_advice(": aisquare init --explainability")
+            f"Explainability: this machine can ship {ships} to {offer.gateway_url}. "
+            + (f"{said} " if said else "")
+            + "Off until you ask for it"
+            + prog.shell_advice(": aisquare init --explainability")
         ]
     if not offer.available:
         return [f"Explainability not configured — {offer.reason}"]
@@ -295,8 +300,9 @@ def _explainability_step(decision: bool | None) -> list[str]:
     if not state.configured:
         return [f"Explainability not configured — {state.reason}"]
     return [
-        f"Explainability on: shipping {explainability_service.ShippingOffer.CAPTURES} "
-        f"to {state.gateway_url}." + prog.shell_advice(" Drain with: aisquare explainability ship")
+        f"Explainability on: shipping {ships} to {state.gateway_url}."
+        + (f" {said}" if said else "")
+        + prog.shell_advice(" Drain with: aisquare explainability ship")
     ]
 
 
@@ -435,10 +441,22 @@ class UpgradePlan:
     only when there is a move to make (the reviewer's m7 on #31)."""
     home_blocked: str | None = None
     """What the move cannot pause, in plain words: the move is refused for it."""
+    tray: bool = False
+    """Whether the reinstall adds the ``tray`` extra this install lacks
+    (``install_route.tray_to_add``), on a route the upgrade runs: with a newer release, as
+    every upgrade of a PyPI uv tool does (#34); with none, alone (:attr:`tray_only`). Only
+    where the tray would show once added (``install_route.tray_could_run``)."""
 
     @property
     def runnable(self) -> bool:
         return self.reason is None
+
+    @property
+    def tray_only(self) -> bool:
+        """Whether the run installs nothing newer and adds the ``tray`` extra: the release that
+        runs, reinstalled with it, unpinned as every upgrade is (PL15). An install 0.10.1's
+        upgrade moved to this release kept only the extras it had, so it has no tray icon."""
+        return self.tray and self.target is None and self.update_available is False
 
     @property
     def backwards(self) -> bool:
@@ -648,7 +666,8 @@ class UpgradePlan:
 
     @property
     def up_to_date(self) -> bool:
-        """Nothing to install: the pin is what runs, or nothing newer is published.
+        """Nothing to install: the pin is what runs, or nothing newer is published and the
+        install has every extra it should (:attr:`tray_only` is something to install).
 
         A running version AHEAD of PyPI's (a pre-release, a mirror) is up to
         date here — moving it would be a downgrade, and a downgrade is only ever
@@ -656,7 +675,7 @@ class UpgradePlan:
         """
         if self.target is not None:
             return install_route.same_version(self.target, self.current)
-        return self.update_available is False
+        return self.update_available is False and not self.tray
 
 
 @dataclass(frozen=True)
@@ -706,6 +725,9 @@ class UpgradeReport:
     notes: tuple[str, ...] = ()
     home: HomeMove | None = None
     """The home's move, when the plan had one (:attr:`UpgradePlan.home_move`)."""
+    tray_problem: str | None = None
+    """Why the ``tray`` extra was not added, in a run that moved the home all the same with
+    the release kept (:func:`_moves_the_home_anyway`); ``None`` otherwise."""
 
     @property
     def installed(self) -> bool:
@@ -714,8 +736,14 @@ class UpgradeReport:
 
     @property
     def upgraded(self) -> bool:
-        """Whether a NEW process reports the version this upgrade was for."""
-        return self.installed and self.problem is None and self.version is not None
+        """Whether a NEW process reports the version this upgrade was for, with what it was for:
+        the tray's add too, for a tray-only run."""
+        return (
+            self.installed
+            and self.problem is None
+            and self.tray_problem is None
+            and self.version is not None
+        )
 
 
 def newer_release(latest: str | None, current: str) -> bool | None:
@@ -837,7 +865,53 @@ def upgrade_plan(
         home_refusal=home_refusal,
         home_busy=home_busy,
         home_blocked=home_blocked,
+        tray=(
+            reason is None
+            and install_route.tray_to_add(route)
+            and not (home_move is not None and _tray_not_added_here(__version__))
+        ),
     )
+
+
+TRAY_NOT_ADDED_KEY = "updates.tray_not_added"
+"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left its old
+home where it was (review of #748, MAJOR 2). While that home is still to move, the plan moves
+it alone (:func:`_tray_not_added_here`): a retry or a *Move rlx's home* press never reinstalls
+first. Once the home has moved, the add is offered again, as a press of its own."""
+
+
+def record_tray_not_added(version: str) -> None:
+    """Remember that ``version``'s add of the tray failed with its home not moved
+    (:data:`TRAY_NOT_ADDED_KEY`). Never raises: a store that will not take it costs one more
+    reinstall at the next press, never the run's own report."""
+    try:
+        with store_session() as store:
+            store.set_ui_state(TRAY_NOT_ADDED_KEY, version)
+    except Exception:
+        return
+
+
+def _tray_not_added_here(version: str) -> bool:
+    """Whether :func:`record_tray_not_added` said ``version``. Read with a plain ``query_only``
+    connection, as :func:`_live_fleet_agents` reads the fleet: the plan writes nothing. A store
+    that cannot answer says no."""
+    database = paths.db_path()
+    try:
+        if not database.is_file() or database.stat().st_size == 0:
+            return False
+        connection = sqlite3.connect(str(database), timeout=2.0)
+    except (OSError, sqlite3.Error):
+        return False
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        row = connection.execute(
+            "SELECT value FROM ui_state WHERE key = ?", (TRAY_NOT_ADDED_KEY,)
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        connection.close()
+    return row is not None and install_route.same_version(str(row[0]), version)
 
 
 def planned_home_move() -> tuple[str | None, str | None]:
@@ -1109,6 +1183,31 @@ def lacks_the_service(release: str) -> bool:
     would run ``service run --at-login`` there, exit 2 on "No such command", and be started
     again by the OS every few seconds at every login (review of #33, M1)."""
     return install_route.is_newer(FIRST_SERVICE, release) is True
+
+
+def lacks_the_app_entry(release: str) -> bool:
+    """Whether ``release`` predates rlx's app entry (:data:`FIRST_APP_ENTRY`, AE1): the entry
+    would run ``app-entry open`` there, which it does not have."""
+    return install_route.is_newer(FIRST_APP_ENTRY, release) is True
+
+
+def _no_app_entry_for(app_entry: ModuleType, release: str) -> str | None:
+    """A move back to a release before the app entry takes every home's away, as it does the
+    login items (:func:`_no_login_item_for`): clicked, it would run a command that release does
+    not have. Said in words when there was one; never fails the upgrade."""
+    # ``app_entry`` is passed in, imported before the installer swapped the package: the
+    # release being moved back to has no such module (review of #875, C1 of #8830).
+    try:
+        gone = app_entry.remove_files(app_entry.ours_everywhere())
+        app_entry.forget(gone.files)
+    except Exception as exc:  # the release is in place either way
+        return f"rlx's app entry could not be taken away ({exc}): {release} cannot open from it"
+    if gone.not_removed:
+        why = app_entry.not_removed_words(gone)
+        return f"rlx's app entry could not be taken away ({why}): {release} cannot open from it"
+    if not gone.files:
+        return None
+    return f"rlx's app entry was taken away from your apps: {release} cannot open from it"
 
 
 def lacks_agent_hooks(agent: str, release: str) -> bool:
@@ -1573,13 +1672,19 @@ def hooks_stuck(
 
 
 def upgrade(
-    plan: UpgradePlan, *, to_stderr: bool = False, around: Around | None = None
+    plan: UpgradePlan,
+    *,
+    to_stderr: bool = False,
+    progress: Callable[[str], None] | None = None,
+    around: Around | None = None,
 ) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
-    ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``around`` is the
-    daemons' part (``services.upgrade_daemons``, 4.2): told before the installer runs and
-    once the new version is known or the install failed.
+    ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``progress`` is
+    handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
+    it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
+    ``around`` is the daemons' part (``services.upgrade_daemons``, 4.2): told before the
+    installer runs and once the new version is known or the install failed.
     Nothing after the installer imports anything (see the module docstring);
     the version check and the hook refresh are the new install's own
     processes. A hook site that fails is reported and the rest still run.
@@ -1588,7 +1693,7 @@ def upgrade(
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
     # Before the installer: nothing is imported after.
-    from aisquare.services import service_host, service_login
+    from aisquare.services import app_entry, service_host, service_login
 
     if around is not None:
         # The daemons stop first (4.2), so its last check refuses with nothing stopped. A rlx
@@ -1596,30 +1701,48 @@ def upgrade(
         # starts them again.
         around.before_install()
     service_ran = _stop_the_service(plan.command)
+    # One that did not run is started after too when it starts at login, as the next login
+    # would start it, so the tray shows now and not only from that login (SV1). Read before the
+    # installer, as everything this process reads of the service is.
+    at_login = not service_ran and service_login.starts_at_login()
+    # Or with no item yet, nothing chosen on the default home, where it is on by default (SV2).
+    by_default = not service_ran and not at_login and service_login.on_by_default()
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
     code = install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr)
+    tray_problem: str | None = None
     if code != 0:
         # Asked too: uv resolves before it replaces anything (measured, uv 0.12.19), so a
         # run it could not resolve, as under a cutoff that excludes even the release that
         # runs, leaves that release installed, and no reinstall from nothing is needed.
         kept, _ = _installed_version(plan)
-        if taken is not None and (kept is None or not lacks_the_service(kept)):
-            # The move did not happen: what was taken away for it comes back as it was.
-            item_said = _put_the_login_items_back(service_login, taken) or item_said
-        service_said = _start_the_service_again(service_host, plan, kept) if service_ran else None
-        if around is not None:
-            around.installed(kept, f"{plan.argv[0]} exited {code}")  # daemons start again
-        return UpgradeReport(
-            plan,
-            exit_code=code,
-            version=kept,
-            problem=f"{plan.argv[0]} exited {code}",
-            notes=tuple(note for note in (item_said, service_said) if note),
-        )
+        if not _moves_the_home_anyway(plan, kept):
+            if taken is not None and (kept is None or not lacks_the_service(kept)):
+                # The move did not happen: what was taken away for it comes back as it was.
+                item_said = _put_the_login_items_back(service_login, taken) or item_said
+            service_said = (
+                _start_the_service_again(service_host, plan, kept) if service_ran else None
+            )
+            if around is not None:
+                around.installed(kept, f"{plan.argv[0]} exited {code}")  # daemons start again
+            return UpgradeReport(
+                plan,
+                exit_code=code,
+                version=kept,
+                problem=f"{plan.argv[0]} exited {code}",
+                notes=tuple(note for note in (item_said, service_said) if note),
+            )
+        # Only the tray's add failed, the release that runs kept: its home still moves.
+        tray_problem = f"{plan.argv[0]} exited {code}"
     ran = _as_recorded(plan.route)
-    version, problem = _verify(plan, ran)
+    if tray_problem is not None:
+        version, problem = kept, None
+    else:
+        version, problem = _verify(plan, ran)
+        if problem is not None and _moves_the_home_anyway(plan, version):
+            # uv said yes and its receipt still lacks the extra: the same, the release kept.
+            tray_problem, problem = problem, None
     # The login items first, by what is in place now (S2, #33): into a release with no service,
     # the item goes; where the installer said yes but the release in place has the service (one
     # other than asked for, or this one still), what was taken away for the move comes back as
@@ -1630,29 +1753,50 @@ def upgrade(
         item_said = _put_the_login_items_back(service_login, taken) or item_said
     if around is not None:
         # rlxd swapped (4.2), before the home moves: the daemons stopped start again only in
-        # the caller's around.finish, after it.
-        around.installed(version, problem)
+        # the caller's around.finish, after it. A tray add that failed swaps nothing, the
+        # release in place kept, and its home still moves first (_moves_the_home_anyway).
+        if tray_problem is not None:
+            around.installed(version, tray_problem, start=False)
+        else:
+            around.installed(version, problem)
+    # And rlx's app entry (AE1), which a release before it cannot open.
+    entry_said = (
+        _no_app_entry_for(app_entry, version)
+        if version is not None and lacks_the_app_entry(version)
+        else None
+    )
     if problem is not None:
         if version is not None and not lacks_the_service(version):
             _refresh_the_login_item(plan)
-        service_said = (
-            _start_the_service_again(service_host, plan, version) if service_ran else None
+        service_said = _start_as_set(
+            service_host, plan, version, ran=service_ran, at_login=at_login, by_default=by_default
         )
-        said = tuple(note for note in (item_said, service_said) if note)
+        said = tuple(note for note in (item_said, entry_said, service_said) if note)
         return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
     home = None
     if plan.home_move is not None and not plan.backwards:
         # The new install moves the home after it said its version, while the service is still
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
-        home = move_home_in(_new_install_script(plan.route.facts), version=version)
+        home = move_home_in(
+            _new_install_script(plan.route.facts), version=version, progress=progress
+        )
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
         # where it now is.
         _refresh_the_login_item(plan)
-    service_said = _start_the_service_again(service_host, plan, version) if service_ran else None
-    notes: list[str] = [note for note in (item_said, service_said) if note]
+    moved = home is not None and home.moved
+    service_said = _start_as_set(
+        service_host,
+        plan,
+        version,
+        ran=service_ran,
+        at_login=at_login,
+        by_default=by_default,
+        moved=moved,
+    )
+    notes: list[str] = [note for note in (item_said, entry_said, service_said) if note]
     latest = plan.latest_version
     moved_elsewhere = latest is not None and not install_route.same_version(version or "", latest)
     pypis = plan.latest is not None and plan.latest.cutoff is None
@@ -1665,11 +1809,13 @@ def upgrade(
         which = f"PyPI's latest for Python {python}" if python else "PyPI's latest"
         held = f"{which} is {latest}; " if pypis else ""
         notes.append(f"{held}uv picks {version} here{now}")
-    notes.append(
-        f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
-        "already "
-        f"running keep {plan.current} until they are restarted"
-    )
+    if not (plan.tray_only and install_route.same_version(version or "", plan.current)):
+        # Not after the tray alone: those processes run the release in place (PL15).
+        notes.append(
+            f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
+            "already "
+            f"running keep {plan.current} until they are restarted"
+        )
     if unkept is not None:
         notes.append(unkept)
     if version is not None and lacks_refresh_hooks(version):
@@ -1679,7 +1825,29 @@ def upgrade(
     sites = _sites_after_move(plan) if home is not None and home.moved else plan.refresh
     hooks = tuple(_refresh(site, plan.route.facts) for site in sites)
     return UpgradeReport(
-        plan, exit_code=code, version=version, hooks=hooks, notes=tuple(notes), home=home
+        plan,
+        exit_code=code,
+        version=version,
+        hooks=hooks,
+        notes=tuple(notes),
+        home=home,
+        tray_problem=tray_problem,
+    )
+
+
+def _moves_the_home_anyway(plan: UpgradePlan, version: str | None) -> bool:
+    """Whether a run whose add of the tray failed still moves the old home (review of #748,
+    MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a home to move, whose
+    install in place answers the release that runs (``version``). The add was all it would have
+    installed, so that release is kept, and the move it needed anyway goes ahead by it. Before,
+    the home stayed where it was, nothing said so, and every retry and every *Move rlx's home*
+    press reinstalled first."""
+    return (
+        plan.tray_only
+        and plan.home_move is not None
+        and not plan.backwards
+        and version is not None
+        and install_route.same_version(version, plan.current)
     )
 
 
@@ -1751,11 +1919,49 @@ def _stop_the_service(command: str) -> bool:
         raise UpgradeRefused(f"{exc}: the upgrade replaces nothing under it", command) from exc
 
 
+def _start_as_set(
+    service_host: ModuleType,
+    plan: UpgradePlan,
+    version: str | None,
+    *,
+    ran: bool,
+    at_login: bool,
+    by_default: bool = False,
+    moved: bool = False,
+) -> str | None:
+    """The service after an upgrade that put a release in place (SV1): started again when it ran
+    before (``ran``), and started now when it did not but starts at login (``at_login``, read
+    before the installer), as the next login would start it, so the tray shows now, or is on by
+    default with no item yet (``by_default``, SV2), as asq's start would start it. One that
+    did not run is started only into a release told to have the service: where the release in
+    place has none, or could not be told, nothing is said of it. ``None`` when nothing was to
+    do; a service the person turned off stays off. A failed install never asks: it starts again
+    only the service it stopped (#2927), whatever its item says, as the upgrade did not happen.
+
+    After the home's move (``moved``), a service that runs was started by the new install's
+    mover, which said so: the upgrade stopped it before the installer, and the mover, finding
+    none, starts one that starts at login (``home_migration``). Said once, by the move, not again
+    here of the same process (coder-tray-extra's #7950)."""
+    if moved and service_host.running_service() is not None:
+        return None
+    if ran:
+        return _start_the_service_again(service_host, plan, version)
+    if not (at_login or by_default) or version is None or lacks_the_service(version):
+        return None
+    return _start_the_service_again(service_host, plan, version, ran=False, by_default=by_default)
+
+
 def _start_the_service_again(
-    service_host: ModuleType, plan: UpgradePlan, version: str | None
+    service_host: ModuleType,
+    plan: UpgradePlan,
+    version: str | None,
+    *,
+    ran: bool = True,
+    by_default: bool = False,
 ) -> str:
-    """Start the rlx service that :func:`_stop_the_service` stopped, as a new process of the
-    install now in place: what the upgrade says of it.
+    """Start the rlx service that :func:`_stop_the_service` stopped (``ran``), or one that did
+    not run and starts at login (:func:`_start_as_set`), as a new process of the install now in
+    place: what the upgrade says of it.
 
     On that install's interpreter (``plan.route.facts.executable``, the one the version check
     asks), never this process's: the installer has replaced what this one runs. And only into
@@ -1771,7 +1977,12 @@ def _start_the_service_again(
     try:
         service = service_host.start_service(argv=[*command, "run"])
     except service_host.ServiceError as exc:
-        return f"the {service_host.SERVICE} did not start again: {exc}"
+        said: str = service_host.not_started(str(exc), again=ran)
+        return said
+    if not ran:
+        why = service_host.why_it_runs_now(by_default)
+        on = f"on {service.version}"
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), {on}, {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
 
 
@@ -1858,7 +2069,9 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     newer and the receipt uv wrote for the install that ``ran`` (:func:`_as_recorded`)
     explains nothing the plan had not accounted for: a recorded cutoff the plan had compared
     excused a real no-op as ✓ (#257). Settings only that receipt records
-    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks.
+    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks. A run
+    that only adds the tray (:attr:`UpgradePlan.tray_only`) keeps the version, and succeeds
+    when that receipt records the extra.
     """
     found, problem = _installed_version(plan)
     if found is None:
@@ -1875,6 +2088,14 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     latest = plan.latest_version
     if not install_route.same_version(found, plan.current) or latest is None:
         return found, None
+    if plan.tray_only:
+        # The release that runs, as asked: what moved is the receipt, which records the tray
+        # now, or uv's success changed nothing this run was for (PL15).
+        if ran.receipt is not None and install_route.TRAY_EXTRA in ran.receipt.extras:
+            return found, None
+        return found, (
+            f"uv reported success but the install still lacks the {install_route.TRAY_EXTRA} extra"
+        )
     if _newly_recorded(plan, ran):
         # A setting in uv's own config (uv.toml, UV_EXCLUDE_NEWER) the plan could not see held
         # it back: what uv picks, said with those settings named (upgrade()'s note).
@@ -1901,6 +2122,8 @@ FIRST_ACCOUNT_RANK = "0.10.0"
 #: The first release with ``rlx service`` (S1) and its login item (S2): a release before it
 #: has no command for the item to run, and none to take it away.
 FIRST_SERVICE = "0.10.2.dev0"
+#: The first release with rlx's app entry (AE1): a move back to one before it takes it away.
+FIRST_APP_ENTRY = "0.10.3.dev0"
 
 
 def refresh_hooks_argv(agent: str = HOOK_AGENT) -> tuple[str, ...]:
@@ -2078,10 +2301,17 @@ class UninstallPlan:
     it keeps running aisquare there: through uvx once the package is gone, which makes the
     home again (review of #257)."""
     plugin_answers: tuple[Path, ...] = ()
-    """The files the plugin's launcher keeps uv's answers in (:func:`plugin_answers`), each
-    where it or what a launcher cut short left beside it is there
-    (:func:`_plugin_answers_there`): outside the home, so named beside it, and deleted
-    with --purge (:attr:`deletes_answers`)."""
+    """The files the plugin's launcher keeps its answers about uv and PyPI in
+    (:func:`plugin_answers`), each where it or what a launcher cut short left beside it is
+    there (:func:`_plugin_answers_there`): outside the home, so named beside it, and
+    deleted with --purge (:attr:`deletes_answers`)."""
+    app_entry_record: Path | None = None
+    """rlx's record of its app entries (AE1, ``app_entry.LEDGER``), where it holds what a purge
+    would take (``app_entry.record_held``): outside the home, so named beside it, as the
+    plugin's answers are. A plain uninstall keeps it, as it keeps ``config.toml``, so an entry
+    the person removed stays removed after a reinstall; --purge takes it
+    (:attr:`takes_the_app_entry_record`): the file for a machine-wide run, this home's record
+    in it for a named home's (the manager's ruling on #8844)."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -2104,6 +2334,9 @@ class UninstallPlan:
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
     line is left naming ``asq-statusline`` once the package is gone."""
+    app_entry: tuple[Path, ...] = ()
+    """This home's app entry (AE1, ``services.app_entry``): the files rlx wrote that are there,
+    each carrying rlx's marker. Taken away with the rest; a later install adds it again."""
     only_home: Path | None = None
     """The home this run keeps to: a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, run without
     ``--all`` (RB3 of 0.10.2, the owner's ruling). It takes away that home's own login item and
@@ -2178,6 +2411,18 @@ class UninstallPlan:
         a home already gone is no reason to keep them, and they hold uv's paths and the
         session's PATH (round 27 of #257)."""
         return self.purge and self.purge_refusal is None and not self.blocked and self.machine_wide
+
+    @property
+    def takes_the_app_entry_record(self) -> bool:
+        """Whether this run takes :attr:`app_entry_record`: with --purge on a home the guard
+        lets it delete, unless a site whose hooks cannot be taken out keeps the package
+        (:attr:`blocked`), as the plugin's answers (:attr:`deletes_answers`)."""
+        return (
+            self.app_entry_record is not None
+            and self.purge
+            and self.purge_refusal is None
+            and not self.blocked
+        )
 
     def in_home(self, path: Path) -> bool:
         """Whether ``path`` is inside the home, so a purge deletes it with everything in it."""
@@ -2365,6 +2610,15 @@ class UninstallReport:
     plugin_answers_errors: tuple[tuple[Path, str], ...] = ()
     """Each answers file of the plan's that could not be deleted, and why. A cache: said,
     and it fails nothing."""
+    app_entry_record_taken: bool = False
+    """Whether the plan's :attr:`UninstallPlan.app_entry_record` was taken, unless
+    :attr:`app_entry_record_error` says why not (said, and it fails nothing)."""
+    app_entry_record_error: str | None = None
+    app_entry_removed: tuple[Path, ...] = ()
+    """The plan's :attr:`UninstallPlan.app_entry` files taken away."""
+    app_entry_left: tuple[tuple[Path, str], ...] = ()
+    """Each entry file that could not be taken, and why: said as a note, and it fails nothing
+    (the entry stays rlx's, so the next run takes it; RR1's MINOR 1)."""
     notes: tuple[str, ...] = ()
 
     @property
@@ -2941,14 +3195,17 @@ def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = No
 
 
 def plugin_answers(cache: str | None = None) -> Path:
-    """The file the Claude Code plugin's launcher keeps uv's answers in.
+    """The file the plugins' launcher keeps its answers about uv and PyPI in.
 
     ``${XDG_CACHE_HOME:-~/.cache}/aisquare/plugin-tested-python``, as
-    plugins/claude-code/scripts/aisquare-hook names it, ``cache`` standing for
-    ``XDG_CACHE_HOME`` (this shell's when ``None``; :func:`agent_core.xdg_cache_home`):
-    whether uv has a Python aisquare is tested on, per uv and its settings. The one file
-    aisquare writes outside the home, so ``--purge`` would have left it, holding a uv
-    path (round 20 of #257).
+    plugins/claude-code/scripts/aisquare-hook names it (plugins/codex's is the same file),
+    ``cache`` standing for ``XDG_CACHE_HOME`` (this shell's when ``None``;
+    :func:`agent_core.xdg_cache_home`). Two kinds of answer, one line each: whether uv has
+    a Python aisquare is tested on, per uv and its settings (``ranged`` or ``plain``), the
+    kind the file is named for; and whether uvx can get the release the plugin pins, per
+    uvx, release and the uv settings that choose the index (``served`` or ``unserved``,
+    PL16). The one file aisquare writes outside the home, so ``--purge`` would have left
+    it, holding a uv path (round 20 of #257).
     """
     return agent_core.xdg_cache_home(cache) / "aisquare" / "plugin-tested-python"
 
@@ -2956,8 +3213,8 @@ def plugin_answers(cache: str | None = None) -> Path:
 #: Where a purge looks for the plugin's answers, and what it cannot see: said with every
 #: purge, in its plan and its report (round 27 of #257).
 ANSWERS_LOOKED_FOR = (
-    "the plugin's answers about uv are looked for under $XDG_CACHE_HOME, ~/.cache and each "
-    "Flatpak app's cache (~/.var/app/*/cache); a Claude Code run under any other "
+    "the plugin's answers about uv and PyPI are looked for under $XDG_CACHE_HOME, ~/.cache "
+    "and each Flatpak app's cache (~/.var/app/*/cache); a Claude Code run under any other "
     "XDG_CACHE_HOME keeps them in aisquare/plugin-tested-python there, to delete by hand"
 )
 
@@ -2995,6 +3252,29 @@ def _plugin_answers_there() -> tuple[Path, ...]:
         if there or _answers_cut_short(answers):
             found.append(answers)
     return tuple(found)
+
+
+def _app_entry_record(*, every_home: bool, taking: Sequence[Path]) -> Path | None:
+    """The plan's :attr:`UninstallPlan.app_entry_record`, a record that outlives the run's
+    forget of the entry files it takes (``taking``); ``None`` when it cannot be read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.record_held(every_home=every_home, taking=taking)
+    except Exception:  # a plan reads only, and never fails over the entry
+        return None
+
+
+def _app_entry_files(*, every_home: bool) -> list[Path]:
+    """The app entry files that are rlx's (AE1), for the plan: every home's for a run that
+    takes every home's login item (from the default home, or ``--all``), else this home's;
+    none when they cannot be read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.ours_everywhere() if every_home else app_entry.ours_in_place()
+    except Exception:  # a plan reads only, and never fails over the entry
+        return []
 
 
 def uninstall_plan(*, purge: bool = False, every: bool = False) -> UninstallPlan:
@@ -3167,11 +3447,13 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         and agent_core.dir_identity(accounts_core.accounts_root(adapter.id)) != described
         for slot, _home in _account_homes(adapter)
     )
+    entry_files = tuple(_app_entry_files(every_home=only is None))
     return UninstallPlan(
         route=route,
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
+        app_entry=entry_files,
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
         package_env=install_route.installer_env(route),
@@ -3192,6 +3474,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         listening=tuple(label for label, answer in answers if answer == "answers"),
         plugins=plugins,
         plugin_answers=_plugin_answers_there(),
+        app_entry_record=_app_entry_record(every_home=only is None, taking=entry_files),
         account_homes=account_homes,
         remote=running_remote(),
         asqs=running_asqs(),
@@ -3257,6 +3540,23 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             removals.append(HookRemoval(site.config_dir, False, why, agent=site.agent))
         else:
             removals.append(HookRemoval(site.config_dir, True, agent=site.agent))
+    entry_removed: tuple[Path, ...] = ()
+    entry_left: tuple[tuple[Path, str], ...] = ()
+    if plan.app_entry:
+        # Only the files carrying rlx's marker; not remembered as the person's choice, so a
+        # later install adds the entry again (AE1). Fail open, as each hook site: a file that
+        # cannot be deleted (a folder rlx may not write) is said, and the rest goes on; the
+        # service was stopped and the hooks taken already, so a raise here left every rerun
+        # failing the same way (RR1's MINOR 1). The entry stays rlx's, for the next run.
+        from aisquare.services import app_entry
+
+        try:
+            taken = app_entry.remove_files(plan.app_entry)
+        except OSError as exc:  # remove_files says its own; anything else, here
+            stuck = Path(exc.filename) if exc.filename else plan.app_entry[0]
+            taken = app_entry.Report(not_removed=((stuck, str(exc.strerror or exc)),))
+        entry_removed, entry_left = taken.files, taken.not_removed
+        app_entry.forget(plan.app_entry)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.
@@ -3290,6 +3590,13 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         error = _delete_plugin_answers(answers)
         if error is not None:
             answers_errors.append((answers, error))
+    # rlx's record of its app entries, outside the home as the answers are: --purge only.
+    record_taken = plan.takes_the_app_entry_record and not hooks_failed
+    record_left: str | None = None
+    if record_taken:
+        from aisquare.services import app_entry
+
+        record_left = app_entry.drop_record(every_home=plan.machine_wide)
     if not purged:
         # The purge that would have taken them did not happen: they are still there.
         removals.extend(
@@ -3308,6 +3615,9 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             _unrecord_hookless()
         except Exception as exc:  # a record, not the hooks: reported, never a stop
             record_error = str(exc) or type(exc).__name__
+    # As UninstallReport.package_runs reads it: once it goes, no rlx is left to run again.
+    failed = any(not removal.ok for removal in removals) or purge_error is not None
+    package_goes = not failed and plan.package_reason is None and plan.machine_wide
     return UninstallReport(
         plan,
         hooks=tuple(removals),
@@ -3316,11 +3626,38 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
         purge_error=purge_error,
         answers_deleted=answers_deleted,
         plugin_answers_errors=tuple(answers_errors),
+        app_entry_record_taken=record_taken,
+        app_entry_record_error=record_left,
+        app_entry_removed=entry_removed,
+        app_entry_left=entry_left,
         notes=(
+            *_entry_left_note(entry_left, package_goes=package_goes),
             *_uninstall_notes(plan, removals, purged=purged, answers_deleted=answers_deleted),
             # A home the purge deleted took its config.toml, and what it held, with it.
             *(note for where, note in trust_notes if not (purged and _inside(where, plan.home))),
         ),
+    )
+
+
+def _entry_left_note(left: tuple[tuple[Path, str], ...], *, package_goes: bool) -> tuple[str, ...]:
+    """The uninstall's words for an app entry it could not take away (RR1's MINOR 1): which
+    file, the OS's reason, and what the person can do once that folder can be changed: delete
+    it, or, while rlx stays installed, uninstall again. Plain words, naming no command (R13)."""
+    if not left:
+        return ()
+    from aisquare.services import app_entry
+
+    report = app_entry.Report(not_removed=left)
+    entry = app_entry.entries_left(report)
+    then = (
+        f"delete {entry} yourself once you can change that folder"
+        if package_goes
+        else f"once you can change that folder, uninstall again to take it, or delete {entry} "
+        "yourself"
+    )
+    return (
+        f"rlx's app entry was not removed: {app_entry.not_removed_words(report)}. The rest of "
+        f"the uninstall went on; {then}",
     )
 
 
@@ -3333,10 +3670,10 @@ def _inside(path: Path, home: Path) -> bool:
 
 
 def _delete_plugin_answers(answers: Path) -> str | None:
-    """Delete the plugin's answers about uv, with any a launcher stopped while writing them
-    left beside the file (:func:`_answers_cut_short`), and the folder its launcher made for
-    them when nothing else is in it; why not, when it could not. A link is unlinked, never
-    followed."""
+    """Delete the plugin's answers about uv and PyPI, with any a launcher stopped while
+    writing them left beside the file (:func:`_answers_cut_short`), and the folder its
+    launcher made for them when nothing else is in it; why not, when it could not. A link
+    is unlinked, never followed."""
     try:
         for found in (answers, *_answers_cut_short(answers)):
             found.unlink(missing_ok=True)

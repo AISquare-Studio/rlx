@@ -278,7 +278,6 @@ function ansiToRuns(row) {
   return runs;
 }
 
-/* The cursor cell, inverted: the run at column x is split around one "cur" cell. */
 function markCursor(runs, x) {
   const column = Math.min(toInt(x), 1000);
   if (column < 0) return runs;
@@ -387,7 +386,6 @@ function mk(doc, tag, cls, text) {
   return node;
 }
 
-/* How long ago (or how long until) an ISO time, in words; "" for nonsense. */
 function ago(iso, now) {
   const then = typeof iso === "string" ? Date.parse(iso) : NaN;
   if (!Number.isFinite(then)) return "";
@@ -624,7 +622,7 @@ const S = {
   opened: false, backoff: 0, retryTimer: 0, lastFrameAt: 0, stale: false, offline: false, away: null,
   off: null, locked: false, booting: false, view: null, route: null, pending: new Map(), orphans: new Map(),
   gone: new Map(), since: new Set(), push: null, padOnOpen: false, lastWake: 0, lastConnect: 0, me: null, names: new Map(), scannedBehind: "",
-  heard: { remote: 0, needs: 0 }, readOnly: "", title: "",
+  heard: { remote: 0, needs: 0 }, readOnly: "", title: "", noted: new Map(),
 };
 const UI = {};
 const paneWatchers = new Map();
@@ -672,7 +670,6 @@ function clock(iso) {
   return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/* When a limit lifts, by the phone's clock (and weekday, if not today), from the instant sent. */
 function resetClock(iso, now) {
   const at = new Date(typeof iso === "string" ? Date.parse(iso) : NaN);
   if (!Number.isFinite(at.getTime())) return "";
@@ -684,7 +681,6 @@ function resetClock(iso, now) {
  * it, as the card's text is cut (remote_needs._NEEDS_RESET_SAID); the card tells it. */
 const RESET_SAID = / · resets (?:now|in \d+[dhm](?: \d+[hm])?)(?: \([^()]*\))?/;
 
-/* A fleet row's detail; a limited row's reset as resetClock tells it. */
 function rowDetail(row, now) {
   const at = row.state === "limited" && row.session ? row.session.limit_resets_at : null;
   const shown = resetClock(at, now);
@@ -701,8 +697,8 @@ function turnTime(iso) {
 
 const STATES = {
   working: ["working", "s-working"], waiting: ["waiting", "s-waiting"], attention: ["NEEDS YOU", "s-attention"],
-  limited: ["limited", "s-limited"], exited: ["exited 💤", "s-exited"], lost: ["lost", "s-lost"],
-  paused: ["paused ⏸", "s-paused"], unknown: ["unknown", "s-unknown"],
+  limited: ["limited", "s-limited"], exited: ["exited \u25cc", "s-exited"], lost: ["lost", "s-lost"],
+  paused: ["paused \u2016", "s-paused"], unknown: ["unknown", "s-unknown"],
 };
 
 const STATE_SENTENCES = {
@@ -711,8 +707,6 @@ const STATE_SENTENCES = {
   paused: "paused: Resume in rlx brings it back", unknown: "in a state tmux does not say",
 };
 
-/* The state badge, and a NEEDS YOU badge beside it when the feed has an item for this
- * agent; just once when the state badge already says so. */
 function stateBadges(state, needed) {
   const look = Object.prototype.hasOwnProperty.call(STATES, state) ? STATES[state] : STATES.unknown;
   const badges = [el("span", "badge " + look[1], look[0])];
@@ -938,6 +932,7 @@ function settleFromLedger(entries) {
       savePending();
       const not = res.ok && untold(res.data);
       toast(verb + ": " + (res.ok ? "done" + (not && " — " + not) : failText(res)));
+      if (res.ok && /^agent\/(restart|switch)$/.test(entry.endpoint)) keepNotes(res.data);
     }
   }
 }
@@ -1149,7 +1144,6 @@ function noteScan(ts, payload) {
   viewCall("needs");
 }
 
-/* Watch one agent's pane; the returned function stops watching. */
 function paneWatch(pid, label, fn) {
   if (!REF.test(pid || "") || !REF.test(label || "")) return () => {};
   const key = pid + "\n" + label;
@@ -1576,7 +1570,6 @@ function landFocus(from, route) {
   target.focus({ preventScroll: true });
 }
 
-/* Drawn anew, box keeps focus on the button with the same rowKey, else the screen. */
 function keepFocus(box, fill) {
   const had = document.activeElement;
   const key = had && box.contains(had) ? had.rowKey : undefined;
@@ -1797,7 +1790,6 @@ function drawStrip(pre, payload) {
   for (const row of rows.slice(-STRIP_ROWS)) pre.appendChild(renderRuns(ansiToRuns(row), document));
 }
 
-/* A card on screen, with its pane strip when it gets one. */
 function cardEntry(item, withStrip) {
   let unwatch = null;
   const node = renderNeedsCard(item, document, {
@@ -2135,6 +2127,21 @@ function untold(d) {
   return d.prompt_typed === false ? plainText(d.how) + (why && " — " + why) + ". Tell it what to do" : why;
 }
 
+/* A launch's notes, once each but the failures its toast says, beside the row it started. */
+function keepNotes(data) {
+  const d = obj(data), texts = (list) => (Array.isArray(list) ? list : []).map(plainText);
+  S.noted.set(obj(d.started).id, [...new Set(texts(d.notes))].filter((n) => n && !texts(d.failures).includes(n)));
+  viewCall("fleet");
+}
+
+function notesOf(row) {
+  const notes = (row && S.noted.get(row.agent.id)) || [];
+  if (!notes.length) return [];
+  const box = el("div", "event noted");
+  box.append(el("p", "muted", "From its launch:"), ...notes.map((n) => el("p", "text", n)));
+  return [box];
+}
+
 function doneSentence(kind, label, data) {
   const d = obj(data);
   const done = AGENT_ACTIONS[kind].done + " " + label, not = untold(d);
@@ -2196,6 +2203,7 @@ function actionSheet(kind, ctx) {
       if (res.ok) {
         sheet.close();
         toast(doneSentence(kind, label, res.data));
+        if (kind !== "stop") keepNotes(res.data);
         refreshNeeds();
         return;
       }
@@ -2323,6 +2331,7 @@ VIEWS.project = (route, main) => {
         const sub = [plainText(row.agent.role), rowDetail(row, Date.now())].filter(Boolean);
         line.appendChild(el("span", "muted", sub.join(" · ")));
         body.appendChild(line);
+        body.append(...notesOf(row));
       }
       return undefined;
     };
@@ -2549,6 +2558,7 @@ VIEWS.agent = (route, main) => {
   const menu = button("w", "Actions…", () => actionsMenu());
   head.append(back, name, state, menu);
   main.appendChild(head);
+  const noted = main.appendChild(el("div"));
   main.appendChild(tabBar([["live", "Live"], ["transcript", "Transcript"]], route.tab,
     (tab) => pageGo({ name: "agent", pid, label, tab })));
   const body = el("div", "agent-body data");
@@ -2561,6 +2571,8 @@ VIEWS.agent = (route, main) => {
     const needed = needsFor(pid, label).length > 0;
     if (current) state.append(...stateBadges(current.state, needed));
     else if (needed) state.appendChild(el("span", "badge s-attention", "NEEDS YOU"));
+    clear(noted);
+    noted.append(...notesOf(current));
   };
   const idNow = () => {
     const current = row(1);
@@ -2886,7 +2898,6 @@ function madeWithKey(sub, vapid) {
   return mine.length === key.length && mine.every((byte, i) => byte === key[i]);
 }
 
-/* This browser's subscription for the machine's key: the one it has, or a new one. */
 async function subscribeFor(reg, vapid) {
   let sub = await reg.pushManager.getSubscription();
   if (sub && !madeWithKey(sub, vapid)) {

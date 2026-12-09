@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from aisquare.core.places import on_the_machine
 from aisquare.core.shell_line import command_line
 
 COMMAND = "rlx"
@@ -169,14 +170,18 @@ def shell_advice(text: str, app: str = "", phone: str | None = None) -> str:
     shell; in asq, and on the phone page (:func:`for_the_phone`), ``app`` instead: nothing by
     default, or the way in asq. ``phone``, where given, is the phone page's own way, where it
     differs from asq's: a control only one of them has (the phone's Restart has Fresh, asq's
-    has none; asq has Spawn, the phone none).
+    has none; asq has Spawn, the phone none). On the phone, each of asq's places it names is
+    said as rlx's, on the machine (``places.on_the_machine``): the phone has none of asq's
+    pages (PL7).
 
     The CLI's text is byte-for-byte what it was, and asq gets the sentence without its tail:
     nothing travels in the text to be cut out later. A message for an agent never goes
     through here: an agent acts on the commands, wherever it is shown."""
     if not in_app():
         return text
-    return phone if phone is not None and _phone.get() else app
+    if _phone.get():
+        return on_the_machine(phone if phone is not None else app)
+    return app
 
 
 def detail_advice(text: str, app: str = "") -> str:

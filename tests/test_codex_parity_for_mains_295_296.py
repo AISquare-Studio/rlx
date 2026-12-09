@@ -244,7 +244,7 @@ def test_a_codex_limit_mark_keeps_the_cross_agent_pick_off_that_account(
     assert _slot(service.choose_any()) == codex.slot
 
     # What Codex's limit leaves (read off its rollout, ``hooks._plan_hand_over``).
-    service.remember_limit(codex.slot, "week", SOON)
+    service.remember_limit(codex.slot, "week", SOON, agent=CODEX)
     pick = service.choose_any()
 
     assert _slot(pick) == claude.slot and pick.agent == CLAUDE, "the one account left"

@@ -1084,6 +1084,52 @@ def test_share_settings_links_the_account_a_launch_runs_on(
     assert service.share_for_launch(tmp_path, account=plain) == []  # it IS the source
 
 
+# --- the plain claude's permissions merged into a slot that cannot link (a Kimi one's) ----
+
+
+def test_merged_permissions_adds_the_lists_alone_and_creates_nothing_from_nothing() -> None:
+    own = {"apiKeyHelper": "cat k", "env": {"A": "1"}, "permissions": {"defaultMode": "plan"}}
+    shared = {
+        "apiKeyHelper": "echo theirs",
+        "env": {"ANTHROPIC_API_KEY": "sk-ant"},
+        "permissions": {"allow": ["Bash(ls)", "Bash(ls)", 7], "defaultMode": "auto"},
+    }
+    merged, added = sharing.merged_permissions(own, shared, {})
+    assert merged == {
+        "apiKeyHelper": "cat k",
+        "env": {"A": "1"},
+        "permissions": {"defaultMode": "plan", "allow": ["Bash(ls)"]},
+    }
+    assert added == {"allow": ["Bash(ls)"]}
+    # Nothing to give: the slot's file as it was, with no empty lists or block made.
+    assert sharing.merged_permissions({"model": "x"}, {}, {}) == ({"model": "x"}, {})
+
+
+def test_merged_permissions_leaves_what_is_not_a_list_or_an_object_as_the_slot_has_it() -> None:
+    shared = {"permissions": {"allow": ["Bash(ls)"], "deny": [{"odd": 1}, "Bash(rm:*)"]}}
+    own = {"permissions": {"allow": "Bash(ls)", "deny": [{"odd": 2}]}}
+    merged, added = sharing.merged_permissions(own, shared, {"deny": ["gone"]})
+    assert merged["permissions"] == {"allow": "Bash(ls)", "deny": [{"odd": 2}, "Bash(rm:*)"]}
+    assert added == {"deny": ["Bash(rm:*)"]}
+    odd = {"permissions": ["not", "an", "object"]}
+    assert sharing.merged_permissions(odd, shared, {"allow": ["x"]}) == (odd, {"allow": ["x"]})
+
+
+def test_merge_permissions_never_writes_through_a_link(
+    three: tuple[ClaudeAccount, ...], tmp_path: Path
+) -> None:
+    if not can_symlink():
+        pytest.skip("needs symlinks")
+    plain, second, _third = three
+    source = _settings(plain, {"permissions": {"allow": ["Bash(ls)"]}})
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("{}")
+    sharing.settings_path(second).symlink_to(elsewhere)
+    with pytest.raises(sharing.SharingError, match="is a link"):
+        sharing.merge_permissions(second, source)
+    assert elsewhere.read_text() == "{}"
+
+
 # --- [accounts] share: skills, agents, commands, CLAUDE.md, memory (P2-W7, #198) ----------
 
 NOW = __import__("datetime").datetime(2026, 10, 23, 12, 0, tzinfo=__import__("datetime").UTC)

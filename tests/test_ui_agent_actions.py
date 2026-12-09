@@ -31,10 +31,11 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, OptionList, Static
 
 from aisquare.cli.ui import agent_menu as agent_menu_module
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp, Panes
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.confirm_action import ASK_AGAIN_WHERE, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.confirm_action import ConfirmActionScreen, ask_again_where, ask_first
 from aisquare.cli.ui.sidebar import MENU_GLYPH, AgentRow, ProjectSelected
 from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.terminal import PANE_GONE, TMUX_UNAVAILABLE
@@ -369,7 +370,10 @@ def test_pause_confirmed_pauses_this_row_and_says_what_is_kept(
 
     assert drive(go) is not None
     assert calls.paused == [("prj_a", "coder-auth", CODER, "user")], "pinned to the row"
-    assert "⏸ coder-auth paused: its task, worktree and session are kept." in messages()
+    assert (
+        f"{icons.PAUSED_ICON} coder-auth paused: its task, worktree and session are kept."
+        in messages()
+    )
     assert load_config().ui.dont_ask == []
 
 
@@ -401,7 +405,7 @@ def test_ticked_dont_ask_again_saves_the_kind_and_the_next_press_acts_at_once(
     assert asked_again is False, "one click acts"
     assert load_config().ui.dont_ask == [kind]
     assert load_config().ui.confirm_stop is True, "Stop still asks: the tick is per kind"
-    assert f"{verb} will not ask again. {ASK_AGAIN_WHERE} turns it back on." in said
+    assert f"{verb} will not ask again. {ask_again_where()} turns it back on." in said
     done = calls.paused if kind == "pause" else calls.restarted
     assert len(done) == 2, done
 
@@ -554,7 +558,7 @@ async def right_click(pilot: Pilot[None], app: FleetApp, agent_id: str) -> Agent
 @pytest.mark.parametrize(
     ("state", "listed"),
     [
-        ("working", ["⏸ Pause", "■ Stop", "↺ Restart", "✎ Rename"]),
+        ("working", [f"{icons.PAUSED_ICON} Pause", "■ Stop", "↺ Restart", "✎ Rename"]),
         ("paused", ["▶ Resume", "■ Stop", "✎ Rename"]),
         ("exited", ["■ Stop", "↺ Restart", "✎ Rename"]),
     ],
@@ -702,7 +706,10 @@ def test_the_menus_pause_with_no_view_open_asks_then_pauses_the_row(
     assert asked == "ConfirmActionScreen"
     assert views == [], "the menu opened no view"
     assert calls.paused == [("prj_a", "coder-auth", CODER, "user")]
-    assert "⏸ coder-auth paused: its task, worktree and session are kept." in messages()
+    assert (
+        f"{icons.PAUSED_ICON} coder-auth paused: its task, worktree and session are kept."
+        in messages()
+    )
 
 
 def test_the_menus_restart_with_the_view_open_is_the_views_own_press(
@@ -1313,12 +1320,99 @@ def test_a_limited_agents_menu_offers_move_and_wait_and_move_runs_the_switch(
         return listed, waited, list(switched.calls)
 
     listed, waited, moved = drive(go)
-    assert listed[:2] == [("⇄ Move to personal@example.com (80% left)", False), ("⏳ Wait", False)]
+    assert listed[:2] == [
+        ("⇄ Move to personal@example.com (80% left)", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
+    ]
     assert waited == []
     assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)]
     said = messages()
     assert [m for m in said if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
     assert NOTED in said and FAILED in said, "the switch's notes and failures, view or none"
+
+
+FAILED_READS = ["waiting", "working"]
+"""What a failed hand-over's row reads once its last hook is past the board's stale mark: what
+tmux says, not ``limited``, still flagged (``handover_failed``) and parked
+(``views.agent.parked``). Such a row stands for hours (review of #787, M1)."""
+
+
+@pytest.fixture
+def failed_hand_over(switched: Switched, monkeypatch: pytest.MonkeyPatch) -> Switched:
+    """The switch recorded (:func:`switched`), and the offer the header and the menu read:
+    :data:`OFFER` for a parked row (limited, or its hand-over failed), as ``move_offer``'s is,
+    and none for any other."""
+
+    def offer(status: FleetAgentStatus) -> MoveOffer | None:
+        return OFFER if status.state == "limited" or status.handover_failed else None
+
+    monkeypatch.setattr(agent_view_module, "move_offer", offer)
+    monkeypatch.setattr(agent_menu_module, "move_offer", offer)
+    return switched
+
+
+def _failed(tmp_path: Path, script: Script, state: str) -> None:
+    """:func:`one_coder` reading ``state``, its hand-over failed."""
+    row = one_coder(tmp_path, script, state)
+    failed = row.model_copy(update={"handover_failed": True})
+    script["prj_a"] = [failed if r is row else r for r in script["prj_a"]]
+
+
+@pytest.mark.parametrize("state", FAILED_READS)
+def test_move_on_a_failed_hand_over_s_view_runs_the_switch_whatever_its_row_reads(
+    tmp_path: Path, script: Script, failed_hand_over: Switched, state: str
+) -> None:
+    """Review of #787 (#8210, m1): the view of a failed hand-over reading ``waiting`` or
+    ``working`` offers *Move* (and *Wait*), and pressing *Move* runs the switch, to the account
+    offered and pinned to this row, said once, as a limited agent's is. Showing *Move* was
+    pinned; pressing it was not (its press checked ``limited`` alone and did nothing)."""
+    _failed(tmp_path, script, state)
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, list[str], list[SwitchCall]]:
+        app = fleet_app(pilot)
+        view = await open_view(pilot, app, CODER)
+        await settle(app)
+        shown, buttons = offer_bar(view)
+        assert view.status.state == state and view.status.handover_failed, "the premise"
+        await press(pilot, view, "move")
+        await settle(app)
+        return shown, buttons, list(failed_hand_over.calls)
+
+    shown, buttons, moved = drive(go)
+    assert shown and buttons == ["Move to personal@example.com (80% left)", "Wait"], buttons
+    assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)], "pressed: the switch ran"
+    assert [m for m in messages() if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
+
+
+@pytest.mark.parametrize("state", FAILED_READS)
+def test_move_on_a_failed_hand_over_s_menu_finds_room_and_runs_the_switch_with_no_view_open(
+    tmp_path: Path, script: Script, failed_hand_over: Switched, state: str
+) -> None:
+    """Review of #787 (#8210, m1): the ⋯ menu of a failed hand-over reading ``waiting`` or
+    ``working``, its view not open, lists *Move* and *Wait* first, finds the account *Move*
+    takes it to (not "finding room…" for good), and *Move* from it runs the switch, to that
+    account and pinned to the row, said once, as a limited agent's is."""
+    _failed(tmp_path, script, state)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[tuple[str, bool]], list[SwitchCall]]:
+        app = fleet_app(pilot)
+        await settle(app)
+        menu = await right_click(pilot, app, CODER)
+        await settle(app)
+        listed = entries(menu)
+        if any(prompt.endswith("(80% left)") for prompt, _ in listed):
+            await choose(pilot, app, menu, "(80% left)")
+            await settle(app)
+        assert not isinstance(app.current_view(), AgentView), "no view open: the menu's own"
+        return listed, list(failed_hand_over.calls)
+
+    listed, moved = drive(go)
+    assert listed[:2] == [
+        ("⇄ Move to personal@example.com (80% left)", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
+    ]
+    assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)], "chosen: the switch ran"
+    assert [m for m in messages() if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
 
 
 SPARE = MoveOffer(ref="claude-code:4", name="spare@example.com", left=60.0)
@@ -1402,7 +1496,7 @@ def test_a_working_agents_menu_has_no_move() -> None:
     finding = agent_menu_module.agent_menu_options(limited, pausable=True, rename_refusal=None)
     assert [(str(o.prompt), o.disabled) for o in finding[:2]] == [
         (agent_menu_module.FINDING, True),
-        ("⏳ Wait", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
     ]
     assert agent_menu_module.move_prompt(None, asked=True) == agent_menu_module.NO_ROOM
 

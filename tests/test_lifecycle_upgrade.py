@@ -1356,11 +1356,15 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
 
 @pytest.fixture
 def tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Tool:
-    """A uv tool install of 0.9.0 the way the installer leaves one, as the RUNNING install."""
+    """A uv tool install of 0.9.0 the way the installer leaves one, as the RUNNING install, on
+    an OS with no tray (:func:`an_os_without_the_tray`, for the modules that import this one
+    too): there, an install from PyPI that lacks the ``tray`` extra has it to add with nothing
+    newer (PL15), which ``tests/test_tray_extra_added.py`` drives."""
     prefix = _prefix(tmp_path / "uv", _receipt(_OURS_PINNED, _TIKTOKEN))
     script = prefix / "bin" / "aisquare"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     found = _facts(prefix)
+    monkeypatch.setattr(install_route, "tray_extra_here", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(install_route, "facts", lambda: found)
     monkeypatch.setattr(install_route, "find_uv", lambda: "/usr/bin/uv")
     monkeypatch.setattr(lifecycle, "__version__", "0.9.0")
@@ -4580,6 +4584,294 @@ def test_no_service_running_the_upgrade_neither_stops_nor_starts_one(
     assert result.exit_code == 0, result.output
     assert started == []
     assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
+
+
+def test_a_service_that_did_not_run_but_starts_at_login_runs_after_the_upgrade(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1, seen on the owner's Mac after the one-click upgrade to 0.10.2.1: the item on, the
+    service not running, and the upgrade started again only one that ran before it: no tray
+    until the next login. One that starts at login runs after the upgrade too, on the install
+    now in place, as that login would start it. Whether it does is read before the installer,
+    as everything this process reads of the service is."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    order: list[tuple[str, int]] = []
+    started: list[list[str]] = []
+    read = service_login.starts_at_login
+
+    def starts_at_login() -> bool:
+        order.append(("at login", len(machine.installs)))
+        return read()
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        order.append(("start", len(machine.installs)))
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(service_login, "starts_at_login", starts_at_login)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == [("at login", 0), ("start", 1)], "read before uv runs, started after"
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+    notes = _one_object(result.stdout)["notes"]
+    said = f"the rlx service runs now (pid 4242), on {machine.new_version}, as it starts at login"
+    assert said in notes, notes
+
+
+def test_a_service_on_by_default_with_no_item_yet_runs_after_the_upgrade(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV2: nothing chosen on the default home and no item yet (installed with no installer, as
+    on the dev team's): on by default, so it runs after the upgrade too, on the install now in
+    place, said as on by default; read before the installer, as the at-login case is."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    order: list[tuple[str, int]] = []
+    started: list[list[str]] = []
+
+    def on_by_default() -> bool:
+        order.append(("by default", len(machine.installs)))
+        return True
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        order.append(("start", len(machine.installs)))
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(service_login, "starts_at_login", lambda: False)
+    monkeypatch.setattr(service_login, "on_by_default", on_by_default)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == [("by default", 0), ("start", 1)], "read before uv runs, started after"
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+    notes = _one_object(result.stdout)["notes"]
+    said = f"the rlx service runs now (pid 4242), on {machine.new_version}, as it is on by default"
+    assert said in notes, notes
+
+
+@pytest.mark.parametrize("ran", [True, False], ids=["it-ran", "it-starts-at-login"])
+def test_the_service_starts_after_the_installer_from_the_install_with_its_tray(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch, ran: bool
+) -> None:
+    """SV1 with PL15 (#748): the ``tray`` extra is added by the installer's own run (with a newer
+    release, as every upgrade of a PyPI uv tool adds it, or alone, #748's reinstall). The service
+    is stopped before that run and starts only after it, as a new process of the install it put
+    in place: after that install's own step (``service refresh``, which may start it first),
+    on that install's interpreter. So the service that starts has the tray the run added,
+    whether it ran before or starts at login; none starts from the install that lacked it."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    order: list[str] = []
+    started: list[list[str]] = []
+    install = install_route.run_installer
+    answer = install_route.run_captured
+    with_the_tray = _receipt('{ name = "aisquare-cli", extras = ["serve", "tray"] }')
+
+    def adds_the_tray(argv: Any, **kw: Any) -> int:
+        order.append("installer")
+        (tool.prefix / install_route.RECEIPT_NAME).write_text(with_the_tray, encoding="utf-8")
+        return install(argv, **kw)
+
+    def captured(argv: Any, *, timeout: float) -> Captured:
+        if list(argv[-2:]) == ["service", "refresh"]:
+            order.append("refresh")
+        return answer(argv, timeout=timeout)
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        receipt = install_route.read_receipt(tool.prefix)
+        has = receipt is not None and install_route.TRAY_EXTRA in receipt.extras
+        order.append("start, with the tray" if has else "start, without it")
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(install_route, "run_installer", adds_the_tray)
+    monkeypatch.setattr(install_route, "run_captured", captured)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: ran)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == ["installer", "refresh", "start, with the tray"], order
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+
+
+@pytest.mark.parametrize(
+    ("ran", "by_the_mover", "refused"),
+    [(True, True, False), (False, True, False), (True, False, False), (True, False, True)],
+    ids=[
+        "it-ran-the-mover-started-it",
+        "it-starts-at-login",
+        "it-ran-the-upgrade-starts-it",
+        "a-refused-move-the-refresh-started-it",
+    ],
+)
+def test_an_upgrade_that_moves_the_home_says_the_service_once(
+    runner: CliRunner,
+    tool: Tool,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: bool,
+    by_the_mover: bool,
+    refused: bool,
+) -> None:
+    """coder-tray-extra's #7950: the upgrade stops the service before uv, so the new install's
+    mover finds none running and starts one that starts at login, and says so; the upgrade
+    then found it running and said it again, of the same process. Said once now, by the move.
+    One the mover left (it does not start at login) is the upgrade's to start, and to say; and
+    after a move that did not happen, one the new install's refresh started, which says
+    nothing to the person, is the upgrade's to say."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    running: list[Any] = []
+    starts: list[str] = []
+    said = "the rlx service runs now (pid 4242), as it starts at login"
+
+    def moves(script: Any, *, version: Any = None, progress: Any = None) -> Any:
+        if refused:
+            return lifecycle.HomeMove(False, problem="the home was not moved: a stand-in")
+        lines = ["✓ the home moved: ~/.aisquare → ~/.rlx"]
+        if by_the_mover:
+            running.append(_a_service(4242, machine.new_version))
+            lines.append(said)
+        return lifecycle.HomeMove(True, lines=tuple(lines))
+
+    answer = install_route.run_captured
+
+    def captured(argv: Any, *, timeout: float) -> Captured:
+        if refused and list(argv[-2:]) == ["service", "refresh"]:
+            running.append(_a_service(4242, machine.new_version))  # it starts at login
+        return answer(argv, timeout=timeout)
+
+    def start_service(**_: Any) -> Any:
+        starts.append("start")
+        running.append(_a_service(4242, machine.new_version))
+        return running[-1]
+
+    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: ("~/.aisquare → ~/.rlx", None))
+    monkeypatch.setattr(lifecycle, "_running_on_home", lambda: ((), None))
+    monkeypatch.setattr(lifecycle, "move_home_in", moves)
+    monkeypatch.setattr(install_route, "run_captured", captured)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: ran)
+    monkeypatch.setattr(
+        service_host, "running_service", lambda **_: running[-1] if running else None
+    )
+    monkeypatch.setattr(service_host, "start_service", start_service)
+    monkeypatch.setattr(service_login, "starts_at_login", lambda: by_the_mover)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == (1 if refused else 0), result.output  # a home not moved: exit 1
+    notes = _one_object(result.stdout)["notes"]
+    if by_the_mover:
+        assert starts == [], "the move started it"
+        assert not any("rlx service" in note for note in notes), notes
+    else:
+        assert starts == ["start"]
+        assert f"the rlx service runs again (pid 4242), on {machine.new_version}" in notes, notes
+
+
+@pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
+def test_the_upgrade_never_starts_a_service_the_person_turned_off(
+    runner: CliRunner,
+    tool: Tool,
+    machine: Machine,
+    no_real_login_item: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    """SV1: turned off in rlx, in Login Items, or its item removed, a service that did not run
+    stays stopped after the upgrade, and nothing is said of it."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    if how == "off-in-rlx":
+        assert runner.invoke(app, ["service", "uninstall"]).exit_code == 0
+    elif how == "off-in-login-items":
+        disabled = f'disabled services = {{\n\t"{service_login.label()}" => disabled\n}}'
+        no_real_login_item.reply("launchctl", "print-disabled", "gui/501", said=disabled)
+    else:
+        service_login.item_path("launchd").unlink()
+    started: list[object] = []
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", lambda **kw: started.append(kw))
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert started == []
+    assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
+
+
+def test_a_service_that_did_not_run_stays_stopped_into_a_release_with_none_unsaid(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1: one that did not run is started only into a release that has the service. A move
+    back to one that has none takes its item away, as ever, and starts nothing; and, as it
+    did not run, says nothing of it staying stopped."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.0")
+    machine.new_version = "0.10.0"
+    service_login.register_at_login()
+    started: list[object] = []
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", lambda **kw: started.append(kw))
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes", "--version", "0.10.0"])
+
+    assert result.exit_code == 0, result.output
+    assert started == [], "nothing started into a release that has no service"
+    notes = _one_object(result.stdout)["notes"]
+    assert not any("stays stopped" in note or "runs" in note.split(":")[0] for note in notes), notes
+    gone = "the rlx service no longer starts at login: 0.10.0 has no rlx service"
+    assert gone in notes, notes
+
+
+def test_a_service_the_upgrade_cannot_start_again_says_so_once(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start's own error says it did not start: the upgrade says "did not start again" once,
+    and the rest of it (review of #788, n1)."""
+    from aisquare.services import service_host
+
+    def start_service(**_: Any) -> Any:
+        raise service_host.ServiceError(f"{service_host.NOT_STARTED} within 10 s (pid 77): boom")
+
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: True)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    notes = _one_object(result.stdout)["notes"]
+    said = "the rlx service did not start again within 10 s (pid 77): boom"
+    assert said in notes, notes
+    assert sum(note.count("did not start") for note in notes) == 1, notes
 
 
 def test_the_service_is_not_an_rlx_the_upgrade_asks_to_quit() -> None:

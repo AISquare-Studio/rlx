@@ -7,9 +7,11 @@ Run as ``python tests/fake_rlxd.py <command> …`` with ``FAKE_RLXD_DIR`` naming
   version from ``<dir>/version`` (the "binary" a swap replaces), and runs until
   ``<dir>/stop-<kind>`` appears or it is signalled. As real rlxd does, it always finishes a
   stop it was asked for: while ``<dir>/stuck-<kind>`` is there it keeps running, and it
-  stops once that is gone. ``<dir>/teardown`` ends every one of them, for good (a test's
-  end). ``<dir>/argv-<kind>`` (a JSON list) is the argv it records instead of its own, and
-  ``<dir>/mute-<kind>`` (seconds) how long it is registered before it answers.
+  stops once that is gone. Once it has taken a stop it writes ``<dir>/asked-<kind>``, so a
+  test can act while that stop is under way (#85). ``<dir>/teardown`` ends every one of
+  them, for good (a test's end). ``<dir>/argv-<kind>`` (a JSON list) is the argv it
+  records instead of its own, and ``<dir>/mute-<kind>`` (seconds) how long it is
+  registered before it answers.
   ``watch`` is the same, as a ``watch`` daemon.
 - ``status --json``, ``call <method> [params]`` and ``stop`` answer as rlxd's command line:
   one JSON envelope (``ok``, ``data`` or ``error``). The runs and PTYs are
@@ -128,12 +130,16 @@ def _daemon(kind: str) -> None:
     registration = daemons.register(kind, argv=argv, restartable=True)  # type: ignore[arg-type]
     if late:
         update_state(directory, save, hold_s=late)
+    said = False
     try:
         while not (directory / "teardown").exists():
             flag = directory / f"stop-{kind}"
             if flag.exists():
                 flag.unlink(missing_ok=True)
                 asked = True
+            if asked and not said:
+                (directory / f"asked-{kind}").write_text("", encoding="utf-8")
+                said = True
             if asked and not (directory / f"stuck-{kind}").exists():
                 break
             time.sleep(0.05)

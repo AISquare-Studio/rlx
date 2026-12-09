@@ -122,9 +122,20 @@ def test_it_never_fails_the_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: P
         assert diagnostics._check_provenance().status is not CheckStatus.fail
 
 
-def test_the_check_runs_beside_the_install_line() -> None:
-    """A check nobody runs is a function, and this one answers `install`'s question."""
+def test_the_check_runs_beside_the_install_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check nobody runs is a function, and this one answers `install`'s question.
+
+    On a PATH of the test's own, a stand-in bin dir with no ``rlx`` or ``relax`` in it: on a
+    machine whose installed ``rlx`` is another program than this checkout's install, doctor
+    says so in a ``commands`` row between the two (#133), so the test passed or failed by the
+    machine that ran it."""
+    stand_in_bin = tmp_path / "bin"
+    stand_in_bin.mkdir()
+    monkeypatch.setenv("PATH", str(stand_in_bin))
     names = [check.name for check in diagnostics.doctor()]
 
+    assert "commands" not in names, "no rlx on the test's PATH is another program"
     assert "provenance" in names
     assert names.index("provenance") == names.index("install") + 1

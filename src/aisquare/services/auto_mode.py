@@ -500,7 +500,7 @@ def record_refusals(session_id: str) -> int:
     """At a Stop: count the refusals in the session's transcript tail; say so once.
 
     On the first Stop at which :data:`REFUSAL_THRESHOLD` is reached the row goes
-    to ``attention`` (the bell, 🔔 on the row — the agent cannot act and a human
+    to ``attention`` (the bell, ● on the row — the agent cannot act and a human
     must change something) and ONE ``auto_mode_blocked`` line lands on the board
     naming the agent, the count and the way out. Never twice for a session: the
     refusals stay in the transcript, and a feed that repeats them every turn is

@@ -156,14 +156,28 @@ impl Run {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// rlx's config in every test home (`config.toml` in `AISQUARE_HOME`, which rlx reads
+/// whoever starts it): no rlx run there sends its daily active ping, nor reaches the API
+/// (#83). That ping is a detached process in a session of its own, outside anything a test
+/// holds. It posts to the API and then writes `state.json` in the home, after the test has
+/// removed it. The config is the switch that reaches every rlx in the home: rlxd passes no
+/// `DO_NOT_TRACK` to what it starts. Its `api_url` is a closed port on this machine, so a
+/// ping that started all the same would reach nothing. An rlx without the ping ignores
+/// the key.
+const RLX_CONFIG: &str = "# rlxd's tests (#83): no rlx in a test home sends the active ping, \
+                          or reaches the API.\n\
+                          api_url = \"http://127.0.0.1:9\"\n\n[sharing]\nactive_ping = false\n";
+
 impl TestHome {
-    /// A new, empty home. Its rlxd finds no Claude Code unless [`TestHome::with_claude`]
-    /// names one, and no rlx to run as its brain unless [`TestHome::with_rlx`] does.
+    /// A new home, holding only rlx's config ([`RLX_CONFIG`]). Its rlxd finds no Claude
+    /// Code unless [`TestHome::with_claude`] names one, and no rlx to run as its brain
+    /// unless [`TestHome::with_rlx`] does.
     pub fn new() -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("rlxd-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("config.toml"), RLX_CONFIG).unwrap();
         Self {
             root,
             claude: None,
@@ -501,6 +515,18 @@ impl TestHome {
         assert_eq!(run.code(), Some(0), "{run:?}");
     }
 
+    /// Waits, once this home's rlxd was killed ([`kill_hard`]) or has crashed, until another
+    /// can start: its socket is refused (`rlxd call status` exits 3), and the OS has let its
+    /// `run/rlxd.lock` go. The socket can be refused before the lock goes, as the process
+    /// ends; a start in that gap is `already_running` (#81).
+    pub fn wait_until_gone(&self) {
+        eventually("the killed rlxd's socket is refused", || {
+            self.rlxd(&["call", "status"]).code() == Some(3)
+        });
+        let lock = Home::at(self.root()).lock();
+        eventually("the OS let the killed rlxd's lock go", || !lock_held(&lock));
+    }
+
     /// rlxd's log, as it is now.
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.root.join("rlxd").join("logs").join("rlxd.log"))
@@ -559,6 +585,22 @@ impl TestHome {
 impl Drop for TestHome {
     fn drop(&mut self) {
         stop_for_good(self.command(&["stop"]), &Home::at(&self.root));
+        // Nothing the test started outlives it in this home (#83), such as a detached
+        // child of something it ran, which would write into the home once it was removed.
+        let left = processes_in(&self.root);
+        if !left.is_empty() {
+            for pid in &left {
+                kill(*pid);
+            }
+            eprintln!(
+                "killed what still ran with {} as its home: {left:?}",
+                self.root.display()
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !processes_in(&self.root).is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::fs::remove_dir_all(&self.root).is_err() && self.root.exists() {
             if Instant::now() > deadline {
@@ -993,9 +1035,88 @@ pub fn fake_claude(scenario: &str) -> PathBuf {
         .join(scenario)
 }
 
+/// The processes, but this one, whose environment names `home` as theirs
+/// (`AISQUARE_HOME` or `RLX_HOME`): what a test left running there (#83). Linux reads
+/// `/proc/<pid>/environ`, and macOS the environment `ps -E` shows, each for this user's
+/// processes. macOS shows none for its own protected binaries, such as `/bin/sleep`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn processes_in(home: &Path) -> Vec<u64> {
+    let marks = [
+        format!("AISQUARE_HOME={}", home.display()),
+        format!("RLX_HOME={}", home.display()),
+    ];
+    let me = u64::from(std::process::id());
+    let mut found = Vec::new();
+    #[cfg(target_os = "linux")]
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if environ
+            .split(|b| *b == 0)
+            .any(|var| marks.iter().any(|mark| var == mark.as_bytes()))
+        {
+            found.push(pid);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = Command::new("ps")
+        .args(["-axEww", "-o", "pid=,command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+                continue;
+            };
+            let named = rest
+                .split(' ')
+                .any(|word| marks.iter().any(|mark| word == mark));
+            if let Some(pid) = pid.parse::<u64>().ok().filter(|_| named) {
+                found.push(pid);
+            }
+        }
+    }
+    found.retain(|pid| *pid != me);
+    found
+}
+
+/// [`processes_in`] where no cheap way reads another process's environment (Windows):
+/// none is looked for.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn processes_in(_home: &Path) -> Vec<u64> {
+    Vec::new()
+}
+
 /// Kills the process `pid` as `kill -9` does: no chance to clean up.
 pub fn kill_hard(pid: u64) {
     assert!(kill(pid), "kill {pid}");
+}
+
+/// Whether another process holds the lock file at `path`, probed as Python's registry
+/// probes it: taken without waiting, and let go at once.
+pub fn lock_held(path: &Path) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    match file.try_lock() {
+        Ok(()) => {
+            file.unlock().unwrap();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
+    }
 }
 
 /// [`kill_hard`], and whether it could.
@@ -1020,11 +1141,14 @@ fn kill(pid: u64) -> bool {
 pub struct ReleaseBuild {
     /// The rlxd executable cargo reports, in the workspace's own target folder.
     pub rlxd: PathBuf,
-    /// Every binary of the package the build made, by name.
+    /// Every binary of rlxd's package the build made, by name.
     pub binaries: Vec<String>,
+    /// Every executable the build made, rlxd's package's and rlxd-hook's: what a release
+    /// ships.
+    pub executables: Vec<PathBuf>,
 }
 
-/// rlxd's binaries, built as a release builds them (`cargo build --release`): without the
+/// rlxd's binaries and rlxd-hook's, built as a release builds them (`cargo build --release`): without the
 /// features that only rlxd's dev-dependency on itself turns on for the tests,
 /// `debug-methods`, `gate-dev-mode` and `fake-claude`. In the workspace's own target
 /// folder, so rlxd.yml's later `cargo build --release` finds it done. Set
@@ -1038,14 +1162,33 @@ pub struct ReleaseBuild {
 pub fn release_build() -> &'static ReleaseBuild {
     static BUILT: std::sync::OnceLock<ReleaseBuild> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| {
-        let built = cargo_build(&["--release", "--package", "rlxd", "--bins"]);
+        let built = cargo_build(&[
+            "--release",
+            "--package",
+            "rlxd",
+            "--package",
+            "rlxd-hook",
+            "--bins",
+        ]);
         let rlxd = built
             .iter()
             .find_map(|(name, executable)| (name == "rlxd").then(|| executable.clone()))
             .expect("cargo names the rlxd executable it built");
+        assert!(
+            built.iter().any(|(name, _)| name == "rlxd-hook"),
+            "cargo names the rlxd-hook executable it built: {built:?}"
+        );
         ReleaseBuild {
             rlxd,
-            binaries: built.into_iter().map(|(name, _)| name).collect(),
+            binaries: built
+                .iter()
+                .filter(|(name, _)| name != "rlxd-hook")
+                .map(|(name, _)| name.clone())
+                .collect(),
+            executables: built
+                .into_iter()
+                .map(|(_, executable)| executable)
+                .collect(),
         }
     })
 }

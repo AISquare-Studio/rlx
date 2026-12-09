@@ -1431,8 +1431,9 @@ def test_every_agent_state_has_its_own_badge_and_sentence(node_report: dict[str,
     assert states <= set(badges), states - set(badges)
     assert states <= set(sentences), states - set(sentences)
     assert len({cls for _, cls in badges.values()}) == len(badges), "one class a state"
-    assert badges["paused"] == ["paused ⏸", "s-paused"]
-    assert STATE_CHIP["paused"][0] == "⏸", "the sidebar's own paused mark"
+    # The sidebar's own marks (IC1: the app's one-cell marks, no emoji), one mark a state.
+    assert badges["paused"] == [f"paused {STATE_CHIP['paused'][0]}", "s-paused"]
+    assert badges["exited"] == [f"exited {STATE_CHIP['exited'][0]}", "s-exited"]
     assert "⏯" not in _text("app.js")
     # A person's page names no command (R13, finding 3 of #4295): it was "… wait for fleet
     # resume", the shell's words; it is rlx's Resume, where a person finds it.
