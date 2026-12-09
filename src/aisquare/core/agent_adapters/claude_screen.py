@@ -226,6 +226,31 @@ def _box_bounds(rows: Sequence[str]) -> tuple[int, int] | None:
     return None
 
 
+BACKGROUND_PILL = re.compile(
+    r"(?<![\w-])(\d+) ((?:background |cloud )?(?:dynamic )?workflows?|"
+    r"(?:Artifact comment )?monitors?|shells?|background agents?|MCP tasks?)\b"
+)
+"""A pill Claude Code draws in the footer under its input box while work of the session's runs
+in the background: ``1 shell``, ``2 shells`` (a ``run_in_background`` Bash), ``1 monitor``,
+``1 background agent``, ``1 MCP task``, a workflow's (2.1.340; the shell's seen live)."""
+
+
+def background_tasks(lines: Sequence[str]) -> list[str] | None:
+    """The background-work pills in the footer under Claude Code's input box (``1 shell``,
+    :data:`BACKGROUND_PILL`), ``[]`` when it shows none, or ``None`` when no input box is
+    drawn: the footer cannot be read then, which a reader that must not kill running work
+    counts as work running."""
+    rows = tail(lines)
+    bounds = _box_bounds(rows)
+    if bounds is None:
+        return None
+    return [
+        f"{match.group(1)} {match.group(2)}"
+        for row in rows[bounds[1] + 1 :]
+        for match in BACKGROUND_PILL.finditer(row)
+    ]
+
+
 def composer_text(lines: Sequence[str]) -> str | None:
     """What sits in Claude Code's input box, as typed, or ``None`` when no box is drawn.
 

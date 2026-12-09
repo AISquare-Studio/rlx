@@ -689,10 +689,13 @@ def _read_frame(
     *,
     sweep_folded: bool = False,
     done_after: int | None = None,
+    first: bool = False,
 ) -> _FleetRead:
     """One frame of the sidebar, read on the calling thread: the fleet, then the captain's
     home board and row when the captain is on (``experimental.captain``). ``viewed``,
-    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`."""
+    ``scope``, ``sweep_folded`` and ``done_after`` as for :func:`_read_fleet`. The ``first``
+    frame, read on the UI thread (``FleetApp.on_mount``), reads power saver's switch for its
+    mark and never picks its tick: a frame read in a thread does."""
     asqs = _live_asqs()
     service = service_host.hosting(asqs)  # it retries held-back nudges then, not this TUI (#32)
     read = _read_fleet(
@@ -705,7 +708,7 @@ def _read_frame(
         done_after=done_after,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    power_saver, due = _power_saver_frame(enforce=service is None)
+    power_saver, due = _power_saver_frame(enforce=service is None and not first)
     return replace(
         read,
         asqs=asqs,
@@ -2013,7 +2016,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # The first frame is read here, on the UI thread, before anything is drawn: there
         # is nothing on screen yet for the read to hold up, and what was open last time is
         # reopened from it below. Every frame after it is read in a thread (`refresh_data`).
-        self._paint_fleet(_read_frame(self.show_captured, self.captain_on, scope=self.scope))
+        # Power saver's tick is never picked here (``first``), let alone run: a frame read in
+        # a thread picks it, and a worker of its own runs it.
+        self._paint_fleet(
+            _read_frame(self.show_captured, self.captain_on, scope=self.scope, first=True)
+        )
         self.set_interval(self.refresh_seconds, self.refresh_data)
         # The status line's headroom is the usage cache's, on its own slow clock: never
         # on the two-second tick, which would ask the network as often as it went stale.
@@ -2102,7 +2109,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         from aisquare.services import power_saver  # lazy: only an asq with no service ticks
 
         self._power_saver_worker = self.run_worker(
-            functools.partial(power_saver.tick_power_saver, settings=settings),
+            functools.partial(power_saver.tick_power_saver, settings=settings, by="asq"),
             name=POWER_SAVER_WORKER,
             group=POWER_SAVER_WORKER,
             thread=True,
@@ -6035,6 +6042,7 @@ def _waited_reads() -> dict[str, str]:
         settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
         settings_power_saver.MACHINE_WORKER: "the machine's size, for power saver's limits",
         settings_power_saver.NOW_WORKER: "rlx's share of the machine now",
+        settings_power_saver.FILE_WORKER: "power saver's switch, as the file holds it",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",

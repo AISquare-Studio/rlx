@@ -18,10 +18,12 @@ import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.pilot import Pilot
-from textual.widgets import Label, Static, Switch, TabbedContent
+from textual.widgets import Static, Switch, TabbedContent
 
 from aisquare.cli.ui import app as ui_app
+from aisquare.cli.ui import settings_kit
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
+from aisquare.cli.ui.settings_kit import Section, SettingRow
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views import settings_power_saver as section_view
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
@@ -204,6 +206,12 @@ async def _section(pilot: Pilot[None]) -> tuple[ui_app.FleetApp, PowerSaverSecti
     return app, section
 
 
+def _row_of(control: Slider) -> object:
+    """The kit's row a control sits in: its line's parent."""
+    line = control.parent
+    return None if line is None else line.parent
+
+
 def _limits_shown(section: PowerSaverSection) -> bool:
     return bool(section.query_one(f"#{section_view.LIMITS}").display)
 
@@ -237,24 +245,106 @@ def test_the_switch_shows_the_limits_only_while_on_saves_at_once_and_the_mark_fo
 def test_power_saver_is_the_first_section_of_user_preferences_and_off_is_one_row() -> None:
     """The design's place (the manager's review): first in the tab, in sight as it
     opens, since it is turned on as a meeting starts; off, its title and the switch's row,
-    whose words say what it does."""
+    whose words say what it does. Built of the settings' kit: its Section, a SettingRow with
+    the kit's compact Switch, found by Search settings like every other setting."""
 
-    async def go(pilot: Pilot[None]) -> tuple[str | None, list[str], str]:
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
         app, section = await _section(pilot)
         prefs = app.query_one("#user-preferences")
         first = next(iter(prefs.query("*").results()), None)
-        shown = [child.id or type(child).__name__ for child in section.children if child.display]
-        label = section.query_one(".preference-label", Label).render()
-        return (
-            None if first is None else first.id,
-            shown,
-            label.plain if isinstance(label, Text) else str(label),
-        )
+        row = section.query_one(f"#{section_view.SWITCH_ROW}", SettingRow)
+        found = settings_kit.index(app.screen)
+        return {
+            "first": None if first is None else first.id,
+            "shown": [type(child).__name__ for child in section.children if child.display],
+            "title": section.query_one(f"#{section_view.TITLE_ID}", Section).title,
+            "label": row.label_text,
+            "switch": (type(row.control).__name__, row.control.region.height),
+            "searched": row in [entry.row for entry in found],
+            "limits searched": [
+                entry.row.label_text for entry in found if entry.section == "Power saver"
+            ],
+        }
 
-    first, shown, label = drive(go, size=(120, 40))
-    assert first == "settings-power-saver"
-    assert shown == ["power-saver-title", "Horizontal"], "off: the title and the switch's row"
-    assert label == "Limit rlx's CPU and memory"
+    seen = drive(go, size=(120, 40))
+    assert seen["first"] == "settings-power-saver"
+    assert seen["shown"] == ["Section", "SettingRow"], "off: the title and the switch's row"
+    assert seen["title"] == "Power saver"
+    assert seen["label"] == "Limit rlx's CPU and memory"
+    assert seen["switch"] == ("Switch", 1), "the kit's compact, one-line Switch"
+    assert seen["searched"], "Search settings finds it as it finds every other row"
+    assert seen["limits searched"] == ["Limit rlx's CPU and memory"], "off: no hidden slider"
+
+
+def test_on_each_slider_is_a_kit_row_its_percent_on_the_track_what_it_comes_to_under_it() -> None:
+    """On, a SettingRow per slider: the 26-cell control column holds the track and its percent,
+    and the help line under it says what that comes to on this machine, again as it moves."""
+    settings_service.set_power_saver(True)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        _, section = await _section(pilot)
+        section._machine = power_saver.Machine(14, 48 * 1024 * 1024)
+        section._say_limits()
+        cpu = section.query_one(f"#{section_view.CPU}", Slider)
+        memory = section.query_one(f"#{section_view.MEMORY}", Slider)
+        help_of = {
+            key: str(section.query_one(f"#{key}", Static).render())
+            for key in (section_view.CPU_HELP, section_view.MEMORY_HELP)
+        }
+        seen: dict[str, object] = {
+            "rows": [type(_row_of(slider)).__name__ for slider in (cpu, memory)],
+            "widths": (cpu.region.width, memory.region.width),
+            "tracks": (str(cpu.render()).rstrip(), str(memory.render()).rstrip()),
+            "help": help_of,
+        }
+        cpu.focus()
+        await pilot.press("right")
+        await pilot.pause()
+        seen["moved"] = str(section.query_one(f"#{section_view.CPU_HELP}", Static).render())
+        return seen
+
+    seen = drive(go, size=(120, 40))
+    assert seen["rows"] == ["SettingRow", "SettingRow"]
+    assert seen["widths"] == (settings_kit.CONTROL_WIDTH, settings_kit.CONTROL_WIDTH)
+    tracks = seen["tracks"]
+    assert isinstance(tracks, tuple)
+    cpu_track, memory_track = (str(track) for track in tracks)
+    assert cpu_track.endswith(" 25%") and memory_track.endswith(" 35%")
+    assert len(cpu_track) == len(memory_track), "the two tracks one length"
+    assert seen["help"] == {
+        section_view.CPU_HELP: "about 3.5 of 14 cores",
+        section_view.MEMORY_HELP: "about 17 of 48 GB",
+    }
+    assert seen["moved"] == "about 4.2 of 14 cores", "said again as the slider moves"
+
+
+def test_the_section_follows_the_file_while_it_shows() -> None:
+    """The tray or ``rlx power-saver on`` turns the switch while App settings is open: the
+    section shows it within a read or two, and opens its limits. A read begun before a save
+    of the section's own is stale and never undoes it."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        _, section = await _section(pilot)
+        switch = section.query_one(f"#{section_view.SWITCH}", Switch)
+        limits = section.query_one(f"#{section_view.LIMITS}")
+        seen: dict[str, object] = {"before": (switch.value, limits.display)}
+        settings_service.set_power_saver(True)  # the tray's item, say
+        for _ in range(int(SAVED_WITHIN / 0.1)):
+            if switch.value:
+                break
+            await pilot.pause(0.1)
+        seen["followed"] = (switch.value, limits.display)
+        stale = section._saves
+        section._keep_power_saver(lambda: settings_service.set_power_saver(False))
+        section._show(section._shown)
+        section.follow_power_saver_file(PowerSaverSettings(enabled=True), stale)
+        seen["stale read"] = switch.value
+        return seen
+
+    seen = drive(go, size=(120, 40))
+    assert seen["before"] == (False, False)
+    assert seen["followed"] == (True, True), "the file's switch, shown while open"
+    assert seen["stale read"] is False, "a read from before the section's own save is dropped"
 
 
 def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_form() -> None:
@@ -416,12 +506,78 @@ def test_a_frame_with_no_service_picks_the_tick_and_never_runs_it_in_its_read(
     assert ui_app._power_saver_frame(enforce=True) == (None, False), "unreadable: the mark stays"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="rlx runs no agents on Windows: no tick")
+def test_a_service_hosting_means_the_real_frame_never_picks_the_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real frame read: a service that hosts for this rlx ticks power saver, so no
+    asq does; with none, the frame picks it."""
+    from aisquare.services import service_host
+
+    settings_service.set_power_saver(True)
+    monkeypatch.setattr(power_saver, "tui_tick_due", lambda settings: True)
+    monkeypatch.setattr(service_host, "hosting", lambda live: object())
+    read = ui_app._read_frame(show_captured=False, captain=False)
+    assert read.power_saver is not None and read.power_saver.enabled
+    assert read.power_saver_due is False, "the service ticks it"
+    monkeypatch.setattr(service_host, "hosting", lambda live: None)
+    assert ui_app._read_frame(show_captured=False, captain=False).power_saver_due is True
+
+
+def test_the_first_frame_never_picks_the_tick_on_the_ui_thread_a_threaded_frame_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """asq reads its first frame on the UI thread (``on_mount``): power saver's switch for the
+    mark, never whether to tick, let alone the tick. A frame read in a thread picks it."""
+    asked: list[bool] = []
+    ticked: list[bool] = []
+
+    def due(settings: PowerSaverSettings) -> bool:
+        asked.append(threading.current_thread() is threading.main_thread())
+        return True
+
+    def tick(*, settings: PowerSaverSettings, by: str) -> None:
+        ticked.append(threading.current_thread() is threading.main_thread())
+
+    settings_service.set_power_saver(True)
+    monkeypatch.setattr(power_saver, "tui_tick_due", due)
+    monkeypatch.setattr(power_saver, "tick_power_saver", tick)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app = fleet_app(pilot)
+        seen: dict[str, object] = {"first": (list(asked), list(ticked))}
+        app.refresh_data()
+        await settle(app)
+        seen["threaded"] = (list(asked), list(ticked))
+        return seen
+
+    seen = drive(go)
+    assert seen["first"] == ([], []), "the first frame neither picks nor ticks"
+    if sys.platform != "win32":
+        assert seen["threaded"] == ([False], [False]), "picked in the read's thread, ticked in one"
+
+
+def test_the_real_frame_paints_the_mark_with_no_section_open() -> None:
+    """The file says on (the tray, the CLI): asq's own frame shows the mark, with App settings
+    never opened."""
+    settings_service.set_power_saver(True)
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, bool]:
+        app = fleet_app(pilot)
+        sections = bool(app.query(PowerSaverSection))
+        return sections, bool(app.query_one(PowerSaverMark).display)
+
+    sections, shown = drive(go)
+    assert sections is False and shown is True
+
+
 def test_the_paint_starts_the_tick_in_a_worker_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pause waits out its grace and a turn-off resumes agents: the tick a frame picks runs
     off the UI thread, in its own named worker, never in the sidebar's read."""
     ticks: list[tuple[bool, str]] = []
 
-    def tick(*, settings: PowerSaverSettings) -> None:
+    def tick(*, settings: PowerSaverSettings, by: str) -> None:
+        assert by == "asq"
         ticks.append((threading.current_thread() is threading.main_thread(), str(settings.enabled)))
 
     monkeypatch.setattr(power_saver, "tick_power_saver", tick)
@@ -442,7 +598,7 @@ def test_one_tick_at_a_time_a_frame_while_one_runs_starts_none(
     release = threading.Event()
     ticks: list[int] = []
 
-    def tick(*, settings: PowerSaverSettings) -> None:
+    def tick(*, settings: PowerSaverSettings, by: str) -> None:
         ticks.append(1)
         release.wait(10)
 

@@ -72,6 +72,23 @@ PS = """\
 AGENT_PIDS = [200, 201, 210, 211, 300, 301]
 
 
+RULE = "─" * 80
+IDLE_SCREEN = [
+    "⏺ Done.",
+    "",
+    RULE,
+    "\u276f ",  # Claude Code's prompt mark
+    RULE,
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+]
+"""Claude Code idle at its empty prompt, nothing of its own in the background."""
+SHELL_SCREEN = [
+    *IDLE_SCREEN[:-1],
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · 1 shell · ← for agents",
+]
+"""The same, with a ``run_in_background`` Bash still running: its footer's pill."""
+
+
 def _seconds(etime: str) -> int:
     """A line's ``etime`` as seconds; negative (``-00:55``) for a process started after T0."""
     if etime.startswith("-"):
@@ -149,6 +166,7 @@ class Fleet:
         self.resumed: list[str] = []
         self.resume_fails = False
         self.holds_released = 0
+        self.screens: dict[str, list[str] | None] = {}
         self.state_file = tmp_path / "power-saver.json"
         self.lock = tmp_path / "power-saver.lock"
 
@@ -157,8 +175,7 @@ class Fleet:
             rows=lambda: [row for row in self.rows if row.label not in self.paused],
             roots=lambda rows: {r.id: self.roots[r.id] for r in rows if r.id in self.roots},
             read_ps=lambda: None if self.ps is None else _aged(self.ps, self.now - T0),
-            machine=lambda: TEN,
-            pressure=lambda: self.pressure,  # type: ignore[arg-type,return-value]
+            machine=lambda: (TEN, self.pressure),  # type: ignore[arg-type,return-value]
             own=lambda: [400],
             priority=self.priority,
             note=lambda row, text: self.notes.append((row.label, text)),
@@ -166,6 +183,7 @@ class Fleet:
             pause=lambda row: self.paused.append(row.label),
             resume=self._resume,
             release_holds=self._release_holds,
+            screen=lambda row: self.screens.get(row.label, IDLE_SCREEN),
             clock=lambda: self.now,
             platform=platform,
         )
@@ -425,12 +443,41 @@ def test_linux_priority_is_nice_19_and_idle_io_and_a_nice_only_root_can_raise_is
         ran_.append(list(argv))
         return 0
 
-    linux = ps.LinuxPriority(call=call, run=run, ionice="io")
+    linux = ps.LinuxPriority(call=call, run=run, ionice="io", threads=lambda pid: [pid])
     assert linux.lower_priority([5, 6]) == frozenset([5, 6])
     assert linux.restore_priority([5, 6]) == frozenset([5])
     prio = getattr(os, "PRIO_PROCESS", 0)
     assert calls == [(prio, 5, 19), (prio, 6, 19), (prio, 5, 0)]
     assert ran_ == [["io", "-c", "3", "-p", "5", "6"], ["io", "-c", "0", "-p", "5", "6"]]
+
+
+def test_linux_sets_every_thread_of_each_process_and_ionice_names_each_thread() -> None:
+    """On Linux a nice value and an I/O class are each thread's: ``setpriority`` on the pid
+    sets its first thread alone, so every one under ``/proc/<pid>/task`` is set. A thread that
+    ended meanwhile costs nothing; the process's own thread failing is the process's failure."""
+    calls: list[tuple[int, int]] = []
+    ran_: list[list[str]] = []
+    tasks = {5: [5, 51, 52], 6: [6]}
+
+    def call(which: int, who: int, prio: int) -> None:
+        if who == 52:
+            raise ProcessLookupError(who)  # ended between the listing and the call
+        calls.append((who, prio))
+
+    def run(argv: Sequence[str]) -> int:
+        ran_.append(list(argv))
+        return 0
+
+    linux = ps.LinuxPriority(call=call, run=run, ionice="io", threads=tasks.__getitem__)
+    assert linux.lower_priority([5, 6]) == frozenset([5, 6])
+    assert calls == [(5, 19), (51, 19), (6, 19)]
+    assert ran_ == [["io", "-c", "3", "-p", "5", "51", "52", "6"]]
+    assert linux.restore_priority([5]) == frozenset([5])
+    assert calls[3:] == [(5, 0), (51, 0)]
+
+
+def test_a_process_with_no_task_folder_is_its_one_thread(tmp_path: Path) -> None:
+    assert ps._threads(10**9) == [10**9], "no such /proc folder: the pid alone"
 
 
 def test_a_nice_kept_low_is_counted_and_said_at_turn_off(fleet: Fleet) -> None:
@@ -523,7 +570,7 @@ def test_a_board_that_refuses_a_note_costs_no_other(fleet: Fleet) -> None:
 # --- step 4: pausing idle agents ---------------------------------------------------------------
 
 
-def test_memory_over_two_minutes_pauses_the_largest_idle_agent_one_a_tick_never_a_manager(
+def test_memory_over_two_minutes_pauses_the_largest_idle_agent_a_minute_apart_never_a_manager(
     fleet: Fleet,
 ) -> None:
     over = _on(memory_percent=35)  # rlx reads 72%
@@ -532,9 +579,12 @@ def test_memory_over_two_minutes_pauses_the_largest_idle_agent_one_a_tick_never_
     assert fleet.paused == [], "not before two minutes in a row"
     fleet.tick(over, after=timedelta(minutes=2))
     assert fleet.paused == ["coder-1"], "the largest idle one (2.3 GB); the manager's 3.5 never"
-    fleet.tick(over, after=timedelta(minutes=2, seconds=5))
-    assert fleet.paused == ["coder-1", "coder-2"], "one more a tick while still over"
-    fleet.tick(over, after=timedelta(minutes=2, seconds=10))
+    for seconds in (5, 30, 59):
+        fleet.tick(over, after=timedelta(minutes=2, seconds=seconds))
+    assert fleet.paused == ["coder-1"], "not another within PAUSE_EVERY of the last"
+    fleet.tick(over, after=timedelta(minutes=3))
+    assert fleet.paused == ["coder-1", "coder-2"], "one more a minute on, while still over"
+    fleet.tick(over, after=timedelta(minutes=4, seconds=10))
     assert fleet.paused == ["coder-1", "coder-2"], "only the manager is left: never paused"
     kept = [each.label for each in fleet.state().paused]
     assert kept == ["coder-1", "coder-2"]
@@ -546,6 +596,185 @@ def test_an_agent_mid_turn_is_never_paused_the_next_largest_idle_one_is(fleet: F
     fleet.tick(over)
     fleet.tick(over, after=timedelta(minutes=2))
     assert fleet.paused == ["coder-2"]
+
+
+GATED = """\
+    1     0   0.0     1000 10-00:00:00
+  100     1   2.0     2000    03:00:00
+  200   100   1.0   900000    02:00:00
+  202   200   0.5   150000    01:59:58
+  220   200   0.0     3000       04:00
+  221   220  95.0  4000000       04:00
+  210   100   1.0   600000    02:00:00
+  212   210  30.0   150000    01:59:57
+  300   100   1.0   500000    02:00:00
+  400     1   5.0   400000       01:00
+"""
+"""coder-1 (200) idle at its prompt with a gated pytest it started in the background four
+minutes ago (220 its shell, 221 the run at 95% CPU) and its MCP server (202, started with it);
+coder-2 (210) with its MCP server busy at 30% (212, started with it). coder-1 is the largest
+by its own memory (1.05 GB to 750 MB) and by its tree."""
+
+
+def test_an_agent_with_a_gated_test_run_going_is_never_paused_the_next_one_is(
+    fleet: Fleet,
+) -> None:
+    """A pause would kill the run: idle means idle AND nothing of its own running. An MCP
+    server started with its agent is the agent's own, busy or not."""
+    fleet.ps = GATED
+    over = _on(memory_percent=35)
+    for minutes in (0, 2, 3, 4, 5):
+        fleet.tick(over, after=timedelta(minutes=minutes))
+    assert fleet.paused == ["coder-2"], "coder-1 never, while its run goes on"
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [SHELL_SCREEN, None, ["⏺ Done.", "no input box drawn"]],
+    ids=["a-background-shell-pill", "no-capture", "no-input-box"],
+)
+def test_an_agent_whose_screen_shows_background_work_or_cannot_be_read_is_never_paused(
+    fleet: Fleet, screen: list[str] | None
+) -> None:
+    """Claude Code's ``1 shell`` pill, an idle CPU or not: its background Bash runs. A screen not
+    captured, or with no input box to read a footer under, fails closed."""
+    fleet.screens["coder-1"] = screen
+    over = _on(memory_percent=35)
+    for minutes in (0, 2, 3):
+        fleet.tick(over, after=timedelta(minutes=minutes))
+    assert fleet.paused == ["coder-2"]
+
+
+def test_the_largest_is_the_agents_own_memory_never_its_works(fleet: Fleet) -> None:
+    """coder-1's tree is the largest by what it started later (a language server, idle);
+    coder-2's own process is the larger: a pause of coder-2 frees more for good."""
+    fleet.ps = """\
+    1     0   0.0     1000 10-00:00:00
+  100     1   2.0     2000    03:00:00
+  200   100   1.0   300000    02:00:00
+  230   200   0.1  3000000       30:00
+  210   100   1.0   900000    02:00:00
+  300   100   1.0   500000    02:00:00
+  400     1   5.0   400000       01:00
+"""
+    over = _on(memory_percent=35)
+    fleet.tick(over)
+    fleet.tick(over, after=timedelta(minutes=2))
+    assert fleet.paused == ["coder-2"], "900 MB of its own over coder-1's 300 MB"
+    fleet.tick(over, after=timedelta(minutes=3))
+    assert fleet.paused == ["coder-2", "coder-1"]
+
+
+def test_the_roots_are_the_panes_the_launch_records_place_never_the_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every act of the fleet's goes through the launch record (``fleet.resolve_place``): a row
+    is measured, lowered and paused by the pane its record places; a row no record places,
+    or one rewritten in the store, is left alone."""
+    from aisquare.core.tmux import PanePids
+    from aisquare.services import fleet_top
+
+    rows = [_row("coder-1"), _row("coder-2")]  # both say pane %1 in the store
+    placed = {"agt_coder-1": rows[0].model_copy(update={"pane_id": "%7"})}
+
+    def place(row: FleetAgent) -> FleetAgent:
+        if row.id not in placed:
+            raise fleet_service.FleetError(f"{row.label} is not placed: no launch record")
+        return placed[row.id]
+
+    class Server:
+        socket, path = "s", None
+
+        def pane_pids(self) -> PanePids:
+            return PanePids({"%1": 11, "%7": 77}, T0 - timedelta(hours=1))
+
+    monkeypatch.setattr(fleet_service, "placed_row", place)
+    roots = fleet_top.agent_roots(rows, server_of=lambda row: Server())  # type: ignore[arg-type,return-value]
+    assert roots == {"agt_coder-1": 77}
+
+
+def test_own_work_running_says_why_and_fails_closed() -> None:
+    from aisquare.services import fleet_top
+
+    table = process_table.parse(GATED)
+    assert fleet_top.agents_own(table, 200) == frozenset({200, 202})
+    assert fleet_top.agent_rss_kb(table, 200) == 1_050_000
+    said = fleet_top.own_work_running(IDLE_SCREEN, table, 200)
+    assert said is not None and "pid 221" in said
+    assert fleet_top.own_work_running(IDLE_SCREEN, table, 210) is None, "its MCP is its own"
+    assert fleet_top.own_work_running(SHELL_SCREEN, table, 210) == (
+        "its screen shows 1 shell running in the background"
+    )
+    assert fleet_top.own_work_running(None, table, 210) == "its screen could not be read"
+    assert fleet_top.own_work_running(IDLE_SCREEN, None, 210) == "ps could not be read"
+    assert fleet_top.own_work_running(IDLE_SCREEN, table, 999) is not None
+    assert fleet_top.own_work_running(IDLE_SCREEN, table, None) is not None
+
+
+@pytest.mark.parametrize(
+    ("footer", "pills"),
+    [
+        ("  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", []),
+        ("  ⏵⏵ auto mode on (shift+tab to cycle) · 1 shell · ← for agents", ["1 shell"]),
+        ("  2 shells · 1 monitor", ["2 shells", "1 monitor"]),
+        ("  1 background agent · 3 MCP tasks", ["1 background agent", "3 MCP tasks"]),
+        ("  ⏸ manual mode on · 1 Artifact comment monitor", ["1 Artifact comment monitor"]),
+    ],
+)
+def test_background_tasks_reads_the_pills_under_the_input_box(
+    footer: str, pills: list[str]
+) -> None:
+    from aisquare.core import claude_screen
+
+    assert claude_screen.background_tasks([*IDLE_SCREEN[:-1], footer]) == pills
+    assert claude_screen.background_tasks(["1 shell", "no box"]) is None
+
+
+def test_the_captains_row_is_never_paused_whatever_the_captain_switch_says() -> None:
+    """As the fleet's own bulk pause knows it (``fleet.is_the_captains_row``): the home's row in
+    the captain's folder, whatever its role says."""
+    from aisquare.core.workspace import project_id_for
+    from aisquare.services.captain import brain
+
+    home = project_id_for(paths.aisquare_home().resolve())
+    captain = _row("captain-1", project_id=home).model_copy(update={"cwd": brain.brain_dir()})
+    assert ps.never_paused(captain)
+    assert ps.never_paused(_row("lead", role="manager"))
+    assert not ps.never_paused(_row("coder-1", project_id=home))
+    chosen = ps.pick_to_pause([ps.Candidate(captain, 9_000), ps.Candidate(_row("c"), 1)], bool)
+    assert chosen is not None and chosen.label == "c"
+
+
+def test_at_off_ps_is_read_once_more_for_a_child_forked_during_the_restore(fleet: Fleet) -> None:
+    """A child forked between the off tick's ``ps`` and its parent's restore took the background
+    priority: the read after the restore finds it and puts it back too."""
+    fleet.tick(_on())
+    assert fleet.ps is not None
+    texts = [fleet.ps, fleet.ps + "  205   201  10.0    10000      -00:06\n"]
+    seams = fleet.seams()
+    seams.read_ps = lambda: _aged(texts.pop(0) if len(texts) > 1 else texts[0], fleet.now - T0)
+    fleet.now = T0 + timedelta(seconds=6)
+    ps.tick_power_saver(seams, settings=OFF, state_file=fleet.state_file, lock_file=fleet.lock)
+    assert fleet.priority.restored == [[200, 201, 210, 211, 300, 301], [205]]
+    assert fleet.state().lowered == {}
+
+
+def test_one_headroom_a_tick_for_the_machine_and_its_pressure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aisquare.core import memory
+
+    asked: list[int] = []
+    real = memory.headroom
+
+    def headroom() -> Any:
+        asked.append(1)
+        return real()
+
+    monkeypatch.setattr(memory, "headroom", headroom)
+    machine, pressure = ps.machine_now()
+    assert asked == [1]
+    assert machine.cpus == os.cpu_count() and isinstance(pressure, str | None)
 
 
 def test_memory_that_drops_under_starts_the_two_minutes_again(fleet: Fleet) -> None:
@@ -638,6 +867,21 @@ def test_pick_to_pause_asks_largest_first_and_stops_at_the_first_idle() -> None:
 
 
 # --- one tick at a time, and the TUI's ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("by", ["service", "asq", ps.CLI_TICK])
+def test_a_tick_keeps_who_took_it(fleet: Fleet, by: str) -> None:
+    """So status can tell a running rlx's tick from the CLI's own, which keeps to nothing."""
+    seams = fleet.seams()
+    ps.tick_power_saver(
+        seams, settings=_on(), state_file=fleet.state_file, lock_file=fleet.lock, by=by
+    )
+    assert fleet.state().ticked_by == by
+    fleet.now = T0 + timedelta(seconds=5)
+    ps.tick_power_saver(
+        seams, settings=OFF, state_file=fleet.state_file, lock_file=fleet.lock, by=by
+    )
+    assert fleet.state().ticked_by == by
 
 
 def test_a_tick_while_another_holds_the_lock_does_nothing(fleet: Fleet) -> None:

@@ -30,14 +30,14 @@ import contextlib
 import functools
 import os
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import pricing, process_table
+from aisquare.core import claude_screen, pricing, process_table
 from aisquare.core import usage as usage_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import ContextStore, store_session
@@ -397,28 +397,107 @@ def _pane_pids(rows: list[FleetAgent], locate: ServerOf) -> tuple[dict[str, _Pan
 
 
 def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> dict[str, int]:
-    """Row id → the pid its tmux pane started, for each of ``rows`` whose pane its server
-    holds now: the roots of the trees :func:`sample` charges, read the same way (one
-    ``list-panes`` per server; a row that predates its server holds none of its panes). A row
-    whose server did not answer, or whose pane is gone or dead, is left out. What power saver
-    (PS1) measures and lowers."""
+    """Row id → the pid its tmux pane started, for each of ``rows`` its launch record places
+    (``fleet.placed_row``: its server, socket and pane the record's, never the store's, as
+    every act of the fleet's) and whose pane its server holds now: the roots of the trees
+    :func:`sample` charges, read the same way (one ``list-panes`` per server; a row that
+    predates its server holds none of its panes). A row no record places, one rewritten in
+    the store, one whose server did not answer, or whose pane is gone or dead, is left out.
+    What power saver (PS1) measures, lowers and pauses by."""
     if not rows:
         return {}
     if server_of is None:
         config = fleet_service.settings()
         server_of = functools.partial(fleet_service.server_of, config=config)
-    panes, _unanswered = _pane_pids(rows, server_of)
-    roots: dict[str, int] = {}
+    placed: list[FleetAgent] = []
     for row in rows:
-        found = panes.get(row.id)
-        if found is None or row.pane_id not in found.pids:
+        try:
+            placed.append(fleet_service.placed_row(row))
+        except Exception:  # no record, or the row rewritten: never acted on
             continue
-        if fleet_service._outlived(row, found.server_started):
+    panes, _unanswered = _pane_pids(placed, server_of)
+    roots: dict[str, int] = {}
+    for agent in placed:
+        found = panes.get(agent.id)
+        if found is None or agent.pane_id not in found.pids:
             continue
-        pid = found.pids[row.pane_id]
+        if fleet_service._outlived(agent, found.server_started):
+            continue
+        pid = found.pids[agent.pane_id]
         if pid is not None:
-            roots[row.id] = pid
+            roots[agent.id] = pid
     return roots
+
+
+# --- an agent's own work: what a pause or a stop would kill ------------------------------------
+
+OWN_WORK_CPU = 5.0
+"""The least CPU (``ps``'s ``pcpu``) at which a process of an agent's own work counts as
+running: a test run, a build, a command it started."""
+LAUNCH_WINDOW_SECONDS = 30
+"""Processes in an agent's tree that started within this of its pane's are the agent's own:
+its binary (and any wrapper), and the MCP servers it starts with. Later ones are its work."""
+
+
+def agents_own(table: process_table.Table, root: int) -> frozenset[int]:
+    """The processes of the agent whose pane started ``root``: ``root`` and what in its tree
+    started within :data:`LAUNCH_WINDOW_SECONDS` of it (the agent's binary and its MCP
+    servers). A process whose start ``ps`` did not give is not the agent's own. Empty when
+    ``root`` is not in the table."""
+    head = table.procs.get(root)
+    if head is None:
+        return frozenset()
+    own = {root}
+    if head.elapsed is None:
+        return frozenset(own)
+    for pid in table.members(root):
+        age = table.procs[pid].elapsed
+        if age is not None and head.elapsed - age <= LAUNCH_WINDOW_SECONDS:
+            own.add(pid)
+    return frozenset(own)
+
+
+def agent_rss_kb(table: process_table.Table, root: int) -> int:
+    """The resident memory of the agent itself (:func:`agents_own`), never its work's: what a
+    pause of it frees for good, by which power saver ranks the agents it may pause (PS1)."""
+    return sum(table.procs[pid].rss_kb for pid in agents_own(table, root))
+
+
+def own_work_running(
+    lines: Sequence[str] | None, table: process_table.Table | None, root: int | None
+) -> str | None:
+    """Why the agent whose pane started ``root`` has work of its own running, which a pause
+    or a stop would kill; ``None`` when it has none. THE one check of it (power saver's
+    pause, PS1; the auto-stop of done agents, AS1), from its screen and this tick's ``ps``:
+
+    - its screen (``lines``, its pane's capture) shows Claude Code's background-work pill in
+      the footer under its input box: ``1 shell`` (a ``run_in_background`` Bash), a monitor,
+      a background agent (``claude_screen.background_tasks``);
+    - its pane's tree holds a process at :data:`OWN_WORK_CPU` or more in ``table`` besides
+      the agent's own (:func:`agents_own`: its binary and its MCP servers): a gated test run
+      at the idle prompt, a build.
+
+    Fails closed: a screen not captured or with no input box drawn, no ``ps``, or a pane
+    process ``ps`` does not list, is work running."""
+    if lines is None:
+        return "its screen could not be read"
+    pills = claude_screen.background_tasks(lines)
+    if pills is None:
+        return "its screen shows no input box, so its footer cannot be read"
+    if pills:
+        return f"its screen shows {', '.join(pills)} running in the background"
+    if table is None:
+        return "ps could not be read"
+    if root is None or root not in table.procs:
+        return "its pane's process is not in ps"
+    own = agents_own(table, root)
+    busy = sorted(pid for pid in table.members(root) - own if table.procs[pid].cpu >= OWN_WORK_CPU)
+    if busy:
+        return (
+            f"{len(busy)} process(es) of its own work at {OWN_WORK_CPU:g}% CPU or more "
+            f"(pid {busy[0]})"
+        )
+    return None
 
 
 def _account(slot: int | None, labels: dict[int, str]) -> str | None:

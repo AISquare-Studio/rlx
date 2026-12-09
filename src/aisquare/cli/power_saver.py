@@ -121,7 +121,7 @@ def cli_power_saver_status() -> None:
 def _tick_now() -> power_saver.Report | None:
     """One tick, as the switch now says; ``None`` when it failed (the next one tries)."""
     try:
-        return power_saver.tick_power_saver()
+        return power_saver.tick_power_saver(by=power_saver.CLI_TICK)
     except Exception as exc:  # the switch is saved: a running rlx takes it from there
         typer.echo(f"note: power saver's first tick failed ({type(exc).__name__}: {exc})", err=True)
         return None
@@ -162,12 +162,21 @@ def _when(at: datetime | None) -> str | None:
 
 def _ticked(now: power_saver.Now) -> str:
     """Who keeps to it: a tick a moment ago, or none."""
-    state = now.state
-    if state.measured_at is not None and state.fresh(datetime.now(UTC)):
+    if _ticking(now.state):
         return "kept to by a running rlx (its last tick was moments ago)"
     return (
         "no rlx is ticking it now: open rlx or start its service "
         f"({prog.word()} service start); until then spawns and gated runs are still held"
+    )
+
+
+def _ticking(state: power_saver.State) -> bool:
+    """Whether a running rlx (the service, an asq) took a tick a moment ago: never this
+    command's own (``power_saver.CLI_TICK``), which keeps to nothing once it ends."""
+    return (
+        state.measured_at is not None
+        and state.ticked_by != power_saver.CLI_TICK
+        and state.fresh(datetime.now(UTC))
     )
 
 
@@ -249,7 +258,7 @@ def _status_json(now: power_saver.Now, machine: power_saver.Machine | None) -> d
         "since": state.since.isoformat() if state.on and state.since else None,
         "lowered": len(state.lowered),
         "paused": [each.as_json() for each in state.paused],
-        "ticking": state.measured_at is not None and state.fresh(datetime.now(UTC)),
+        "ticking": _ticking(state),
         "problem": state.problem,
         "left_to_undo": state.left_to_undo,
         "steps": power_saver.steps_here(),

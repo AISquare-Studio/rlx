@@ -460,7 +460,7 @@ class PowerSaverPart:
     def tick_part(self) -> PartHealth:
         from aisquare.services import power_saver
 
-        report = (self._tick or power_saver.tick_power_saver)()
+        report = self._tick() if self._tick else power_saver.tick_power_saver(by="service")
         if not isinstance(report, power_saver.Report):
             return PartHealth("ok", "ticked")
         if report.skipped == "off":

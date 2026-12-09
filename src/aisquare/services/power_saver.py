@@ -36,12 +36,17 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
 3. **Managers.** A board note to every running manager as it turns on, again at most every
    :data:`NOTE_EVERY` while rlx stays over a limit, and "carry on" as it turns off, through
    ``team.add_note`` addressed to the manager: the board's own path, which wakes it.
-4. **Pause, memory only.** Over the memory limit for :data:`PAUSE_AFTER` in a row: one agent a
-   tick that sits at its idle, empty prompt (``fleet.quiet_prompt_refusal``, as the home's move
-   asks it) is paused (``fleet.pause_agent``), the largest tree first, until memory is under.
-   Never a manager or the captain, never an agent mid-turn. Off, exactly the agents rlx paused
-   are resumed. Nothing is frozen (no ``SIGSTOP`` duty cycle): tests stopped and started would
-   fail on timing, and agents would chase failures that are not real.
+4. **Pause, memory only.** Over the memory limit for :data:`PAUSE_AFTER` in a row: one agent at
+   a time, :data:`PAUSE_EVERY` apart, is paused (``fleet.pause_agent``) until memory is under.
+   Only an agent with nothing of its own running: at its idle, empty prompt
+   (``fleet.quiet_prompt_refusal``, as the home's move asks it), and no work of its own going
+   (``fleet_top.own_work_running``: Claude Code's background pill on its screen, ``1 shell``,
+   or a CPU-active process of its work in its tree; unreadable counts as running), since a
+   pause would kill it. The largest agent first, by its own memory, never its work's
+   (``fleet_top.agent_rss_kb``). Never a manager or the captain, never an agent mid-turn.
+   Off, exactly the agents rlx paused are resumed. Nothing is frozen (no ``SIGSTOP`` duty
+   cycle): tests stopped and started would fail on timing, and agents would chase failures
+   that are not real.
 
 **Off is undone in full.** What turning off could not undo stays in the state: an agent whose
 resume failed, and the processes it lowered while ``ps`` could not be read. A tick tries again
@@ -88,6 +93,12 @@ NOTE_EVERY = timedelta(minutes=10)
 """The least time between two notes to the managers while rlx stays over a limit."""
 PAUSE_AFTER = timedelta(minutes=2)
 """How long memory stays over its limit before an idle agent is paused."""
+PAUSE_EVERY = timedelta(seconds=60)
+"""The least time between two pauses: memory pressure the person's own apps cause takes the
+kernel a while to read again, and one agent a tick would pause them all in under a minute."""
+CLI_TICK = "cli"
+"""Who took a tick (:attr:`State.ticked_by`) when it was ``rlx power-saver on|off``'s own: no
+running rlx keeps to it then."""
 RETRY_EVERY = timedelta(minutes=1)
 """While the switch is off, how often a tick tries again what turning off could not undo: a
 resume that failed, or processes put back once ``ps`` reads again."""
@@ -127,20 +138,28 @@ class Machine:
     cpus: int | None
     total_kb: int | None
 
+    def cores_of(self, percent: int) -> str | None:
+        """``about 3.5 of 14 cores``: what a CPU limit comes to here; ``None`` unread."""
+        if not self.cpus:
+            return None
+        return f"about {_one_place(percent * self.cpus / 100)} of {self.cpus} cores"
+
+    def memory_of(self, percent: int) -> str | None:
+        """``about 17 of 48 GB``: what a memory limit comes to here; ``None`` unread."""
+        if not self.total_kb:
+            return None
+        total = self.total_kb / (1024 * 1024)
+        return f"about {_size(percent * total / 100)} of {_size(total)} GB"
+
     def cores_said(self, percent: int) -> str:
         """``25% · about 3.5 of 14 cores``: a CPU limit, with what it comes to here."""
-        if not self.cpus:
-            return f"{percent}%"
-        cores = percent * self.cpus / 100
-        return f"{percent}% · about {_one_place(cores)} of {self.cpus} cores"
+        of = self.cores_of(percent)
+        return f"{percent}% · {of}" if of else f"{percent}%"
 
     def memory_said(self, percent: int) -> str:
         """``35% · about 17 of 48 GB``: a memory limit, with what it comes to here."""
-        if not self.total_kb:
-            return f"{percent}%"
-        total = self.total_kb / (1024 * 1024)
-        part = percent * total / 100
-        return f"{percent}% · about {_size(part)} of {_size(total)} GB"
+        of = self.memory_of(percent)
+        return f"{percent}% · {of}" if of else f"{percent}%"
 
 
 def _one_place(number: float) -> str:
@@ -156,11 +175,17 @@ def _size(gb: float) -> str:
 
 def this_machine() -> Machine:
     """This machine's logical CPUs and memory. Never raises."""
+    return machine_now()[0]
+
+
+def machine_now() -> tuple[Machine, Pressure]:
+    """This machine's size and its memory pressure, from ONE ``memory.headroom()``: what a
+    tick reads of the machine, once."""
     from aisquare.core import memory
 
     head = memory.headroom()
     total = head.total_mb * 1024 if head.total_mb else None
-    return Machine(os.cpu_count(), total)
+    return Machine(os.cpu_count(), total), head.pressure
 
 
 # --- the share -----------------------------------------------------------------------------------
@@ -359,6 +384,11 @@ class State:
     """What the last tick could not do, said by the status and the CLI, on or off."""
     tried_at: datetime | None = None
     """Off with something left to undo: when a tick last tried (:data:`RETRY_EVERY`)."""
+    last_pause_at: datetime | None = None
+    """When step 4 last paused an agent (:data:`PAUSE_EVERY`)."""
+    ticked_by: str | None = None
+    """Who took the tick that wrote this: the service, an asq, or the CLI's own
+    (:data:`CLI_TICK`), which is no running rlx keeping to it."""
 
     @property
     def over(self) -> bool:
@@ -410,6 +440,8 @@ class State:
             "kept_low": self.kept_low,
             "problem": self.problem,
             "tried_at": _iso(self.tried_at),
+            "last_pause_at": _iso(self.last_pause_at),
+            "ticked_by": self.ticked_by,
         }
 
     @classmethod
@@ -420,6 +452,7 @@ class State:
         lowered = data.get("lowered")
         paused = data.get("paused")
         problem = data.get("problem")
+        ticked_by = data.get("ticked_by")
         return cls(
             on=data.get("on") is True,
             since=_when(data.get("since")),
@@ -442,6 +475,8 @@ class State:
             kept_low=_whole(data.get("kept_low")) or 0,
             problem=problem if isinstance(problem, str) else None,
             tried_at=_when(data.get("tried_at")),
+            last_pause_at=_when(data.get("last_pause_at")),
+            ticked_by=ticked_by if isinstance(ticked_by, str) else None,
         )
 
 
@@ -583,29 +618,52 @@ def _run_quietly(argv: Sequence[str]) -> int:
     return done.returncode
 
 
+def _threads(pid: int) -> list[int]:
+    """Every thread of ``pid`` (``/proc/<pid>/task``): on Linux a nice value and an I/O class
+    are each thread's, and ``setpriority(PRIO_PROCESS, pid)`` changes only the thread ``pid``
+    names. ``[pid]`` when the folder will not read."""
+    try:
+        tids = sorted(int(name) for name in os.listdir(f"/proc/{pid}/task") if name.isdigit())
+    except OSError:
+        return [pid]
+    return tids or [pid]
+
+
 @dataclass
 class LinuxPriority:
     """Linux: nice 19 (``setpriority(PRIO_PROCESS)``) and the idle I/O class (``ionice -c3``,
-    one ``ionice`` for every pid a tick lowers). Back: nice 0, which an unprivileged user may
-    not set again on most systems (``RLIMIT_NICE``): those processes keep nice 19 until they end,
-    and are not counted as restored; and ``ionice -c0``, the default class."""
+    one ``ionice`` for every thread a tick lowers), on every thread of each process
+    (:func:`_threads`): a multi-threaded agent's other threads kept nice 0 otherwise. Back:
+    nice 0, which an unprivileged user may not set again on most systems (``RLIMIT_NICE``):
+    those processes keep nice 19 until they end, and are not counted as restored; and
+    ``ionice -c0``, the default class. A process counts as done when its own thread is."""
 
     call: SetPriority = _setpriority
     run: Runner = _run_quietly
     ionice: str | None = field(default_factory=lambda: shutil.which("ionice"))
+    threads: Callable[[int], list[int]] = _threads
+
+    def _set_every_thread(self, pid: int, value: int) -> None:
+        prio = getattr(os, "PRIO_PROCESS", 0)
+        self.call(prio, pid, value)  # the process's own thread: its failure is the pid's
+        for tid in self.threads(pid):
+            if tid != pid:
+                with contextlib.suppress(OSError):  # a thread that ended meanwhile
+                    self.call(prio, tid, value)
+
+    def _every_thread(self, pids: Iterable[int]) -> list[str]:
+        return [str(tid) for pid in sorted(pids) for tid in self.threads(pid)]
 
     def lower_priority(self, pids: Sequence[int]) -> frozenset[int]:
-        prio = getattr(os, "PRIO_PROCESS", 0)
-        done = _each(pids, lambda pid: self.call(prio, pid, LINUX_NICE))
+        done = _each(pids, lambda pid: self._set_every_thread(pid, LINUX_NICE))
         if done and self.ionice:
-            self.run([self.ionice, "-c", LINUX_IDLE_CLASS, "-p", *map(str, sorted(done))])
+            self.run([self.ionice, "-c", LINUX_IDLE_CLASS, "-p", *self._every_thread(done)])
         return done
 
     def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
-        prio = getattr(os, "PRIO_PROCESS", 0)
         if pids and self.ionice:
-            self.run([self.ionice, "-c", LINUX_NO_CLASS, "-p", *map(str, sorted(pids))])
-        return _each(pids, lambda pid: self.call(prio, pid, 0))
+            self.run([self.ionice, "-c", LINUX_NO_CLASS, "-p", *self._every_thread(pids)])
+        return _each(pids, lambda pid: self._set_every_thread(pid, 0))
 
 
 class NoPriority:
@@ -680,8 +738,9 @@ def note_due(state: State, now: datetime, verdict: Verdict) -> bool:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A live agent, as step 4 weighs it: its row, its tree's resident memory, and whether it
-    sits at its idle, empty prompt (``None``: not asked)."""
+    """A live agent, as step 4 weighs it: its row, its own resident memory (the agent and its
+    MCP servers, never its work's: ``fleet_top.agent_rss_kb``), and whether it may be paused
+    now (``None``: not asked)."""
 
     row: FleetAgent
     rss_kb: int
@@ -690,18 +749,20 @@ class Candidate:
 
 def never_paused(row: FleetAgent) -> bool:
     """A manager (it runs the others, and would be gone for the team's whole pause) or the
-    captain: never paused by power saver."""
-    from aisquare.core import experimental
+    captain, by its row as the fleet's own bulk pause knows it (``fleet.is_the_captains_row``,
+    whatever the captain switch says now): never paused by power saver."""
+    from aisquare.services import fleet as fleet_service
 
-    return row.role == "manager" or experimental.captain_role(row.role)
+    return row.role == "manager" or fleet_service.is_the_captains_row(row)
 
 
 def pick_to_pause(
     candidates: Iterable[Candidate], idle: Callable[[FleetAgent], bool]
 ) -> FleetAgent | None:
-    """The agent to pause now: the largest tree among those that are no manager or captain,
-    asked largest first whether it sits idle at an empty prompt (``idle``), the first that
-    does. ``None`` when none does. Each is asked only until one answers yes."""
+    """The agent to pause now: the largest (its own memory) among those that are no manager or
+    captain, asked largest first whether it may be paused (``idle``: at its empty prompt with
+    no work of its own running), the first that may. ``None`` when none may. Each is asked
+    only until one answers yes."""
     ranked = sorted(
         (each for each in candidates if not never_paused(each.row)),
         key=lambda each: (-each.rss_kb, each.row.label),
@@ -724,8 +785,7 @@ class Seams:
     rows: Callable[[], list[FleetAgent]]
     roots: Callable[[list[FleetAgent]], dict[str, int]]
     read_ps: process_table.Reader | None
-    machine: Callable[[], Machine]
-    pressure: Callable[[], Pressure]
+    machine: Callable[[], tuple[Machine, Pressure]]
     own: Callable[[], list[int]]
     priority: Priority
     note: Callable[[FleetAgent, str], None]
@@ -733,6 +793,9 @@ class Seams:
     pause: Callable[[FleetAgent], None]
     resume: Callable[[Paused], bool]
     release_holds: Callable[[], int]
+    screen: Callable[[FleetAgent], list[str] | None]
+    """An agent's screen, its pane captured where its launch record places it; ``None``
+    when it could not be."""
     clock: Callable[[], datetime] = _now
     platform: str = sys.platform
 
@@ -743,8 +806,7 @@ def default_seams() -> Seams:
         rows=_live_rows,
         roots=_agent_roots,
         read_ps=None,
-        machine=this_machine,
-        pressure=_pressure,
+        machine=machine_now,
         own=_own_pids,
         priority=priority_for(),
         note=_note_to_manager,
@@ -752,6 +814,7 @@ def default_seams() -> Seams:
         pause=_pause,
         resume=_resume,
         release_holds=_release_holds,
+        screen=_agent_screen,
     )
 
 
@@ -766,12 +829,6 @@ def _agent_roots(rows: list[FleetAgent]) -> dict[str, int]:
     from aisquare.services import fleet_top
 
     return fleet_top.agent_roots(rows)
-
-
-def _pressure() -> Pressure:
-    from aisquare.core import memory
-
-    return memory.headroom().pressure
 
 
 def _own_pids() -> list[int]:
@@ -839,6 +896,21 @@ def _resume(paused: Paused) -> bool:
     return True
 
 
+def _agent_screen(row: FleetAgent) -> list[str] | None:
+    """``row``'s pane captured where its launch record places it (``fleet.resolve_place``),
+    or ``None``: what :func:`fleet_top.own_work_running` reads its footer from."""
+    from aisquare.core.tmux import TmuxError
+    from aisquare.services import fleet as fleet_service
+
+    placement = fleet_service.resolve_place(row)
+    if not isinstance(placement, fleet_service.Placed):
+        return None
+    try:
+        return list(placement.pane.captured())
+    except (TmuxError, OSError):
+        return None
+
+
 def _release_holds() -> int:
     from aisquare.services import fleet as fleet_service
 
@@ -863,12 +935,21 @@ class Reading:
             pids |= self.table.members(root)
         return frozenset(pids)
 
-    def tree_rss(self, row: FleetAgent) -> int:
+    def agents_own_rss(self, row: FleetAgent) -> int:
+        """The agent's own memory, never its work's (``fleet_top.agent_rss_kb``)."""
+        from aisquare.services import fleet_top
+
         root = self.roots.get(row.id)
         if root is None or self.table is None:
             return 0
-        use = self.table.tree(root)
-        return use.rss_kb if use is not None else 0
+        return fleet_top.agent_rss_kb(self.table, root)
+
+    def work_running_in(self, row: FleetAgent, lines: list[str] | None) -> str | None:
+        """Why ``row``'s agent has work of its own running (``fleet_top.own_work_running``),
+        from its screen ``lines`` and this tick's ``ps``."""
+        from aisquare.services import fleet_top
+
+        return fleet_top.own_work_running(lines, self.table, self.roots.get(row.id))
 
 
 def read_fleet(seams: Seams) -> Reading:
@@ -879,12 +960,13 @@ def read_fleet(seams: Seams) -> Reading:
     if table is None:
         return Reading(rows, roots, None, None)
     servers = {table.procs[root].ppid for root in roots.values() if root in table.procs}
+    machine, pressure = seams.machine()
     usage = share_of_rlx(
         table,
         roots.values(),
         seams.own(),
-        seams.machine(),
-        pressure=seams.pressure(),
+        machine,
+        pressure=pressure,
         singles=servers - {0, 1},
     )
     return Reading(rows, roots, table, usage)
@@ -921,11 +1003,13 @@ def tick_power_saver(
     settings: PowerSaverSettings | None = None,
     state_file: Path | None = None,
     lock_file: Path | None = None,
+    by: str = "rlx",
 ) -> Report:
     """One tick of power saver: turn it on or off as the switch now says, or, while it is on,
     measure and take each step. One at a time per home (:data:`LOCK_NAME`): a tick that finds
     the lock held does nothing. Never raises for what a step could not do: that step is said
-    in the report and the state, and the next tick tries again."""
+    in the report and the state, and the next tick tries again. ``by`` is who takes it, kept
+    as :attr:`State.ticked_by` (the CLI's own is :data:`CLI_TICK`)."""
     if settings is None:
         from aisquare.services.settings import power_saver_settings
 
@@ -934,7 +1018,7 @@ def tick_power_saver(
     try:
         lock.parent.mkdir(parents=True, exist_ok=True)
         with locking.holding(lock, wait_s=0):
-            return _tick_held(seams, settings, state_file)
+            return _tick_held(seams, settings, state_file, by)
     except TimeoutError:
         return Report(read_state(state_file), skipped="another rlx enforces power saver")
 
@@ -967,7 +1051,7 @@ def tui_tick_due(
 
 
 def _tick_held(
-    seams: Seams | None, settings: PowerSaverSettings, state_file: Path | None
+    seams: Seams | None, settings: PowerSaverSettings, state_file: Path | None, by: str
 ) -> Report:
     state = read_state(state_file)
     if not settings.enabled and not state.on and not state.left_to_undo:
@@ -978,9 +1062,9 @@ def _tick_held(
         if not state.on and not state.retry_due(now):
             return Report(state, skipped=f"off; {state.left_said()}")
         report = _turn_off(seams, state, now)
-        write_state(report.state, state_file)
-        return report
-    report = _keep_to_it(seams, settings, state, now)
+    else:
+        report = _keep_to_it(seams, settings, state, now)
+    report = replace(report, state=replace(report.state, ticked_by=by))
     write_state(report.state, state_file)
     return report
 
@@ -1040,19 +1124,36 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
         lowered.update((pid, started[pid]) for pid in done)
         if done:
             did.append(f"lowered {len(done)} new process(es)")
-    # Step 4: memory over for PAUSE_AFTER, one idle agent a tick, the largest first.
+    # Step 4: memory over for PAUSE_AFTER, one agent with nothing of its own running at a
+    # time, PAUSE_EVERY apart, the largest (its own memory) first.
     over_since = (state.memory_over_since or now) if verdict.memory_over else None
     paused = list(state.paused)
-    if over_since is not None and now - over_since >= PAUSE_AFTER and reading.table is not None:
+    last_pause = state.last_pause_at
+    spaced = last_pause is None or not timedelta(0) <= now - last_pause < PAUSE_EVERY
+    if (
+        over_since is not None
+        and now - over_since >= PAUSE_AFTER
+        and spaced
+        and reading.table is not None
+    ):
         candidates = [
-            Candidate(row, reading.tree_rss(row)) for row in reading.rows if row.id in reading.roots
+            Candidate(row, reading.agents_own_rss(row))
+            for row in reading.rows
+            if row.id in reading.roots
         ]
+
+        def may_pause(row: FleetAgent) -> bool:
+            # Nothing of its own running (its screen's footer, this tick's ps), then its
+            # idle, empty prompt as the fleet asks before it types.
+            return reading.work_running_in(row, seams.screen(row)) is None and seams.idle(row)
+
         try:
-            chosen = pick_to_pause(candidates, seams.idle)
+            chosen = pick_to_pause(candidates, may_pause)
             if chosen is not None:
                 seams.pause(chosen)
                 paused.append(Paused(chosen.id, chosen.project_id, chosen.label, now))
-                did.append(f"paused {chosen.label}, idle at its prompt")
+                last_pause = now
+                did.append(f"paused {chosen.label}, idle at its prompt with nothing running")
         except Exception as exc:  # the next tick asks again
             problems.append(f"pause: {type(exc).__name__}: {exc}")
     new = State(
@@ -1070,6 +1171,7 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
         paused=tuple(paused),
         kept_low=state.kept_low,
         problem="; ".join(problems) or None,
+        last_pause_at=last_pause,
     )
     if verdict.over and usage is not None:
         did.append(verdict.why(usage, settings))
@@ -1137,6 +1239,14 @@ def _put_back(
     ours = still_ours(state.lowered, starts(reading.table, now))
     back = sorted(lowered_or_under(reading.table, ours))
     restored = seams.priority.restore_priority(back) if back else frozenset()
+    # A child forked between that ps and its parent's restore took the background priority:
+    # one more ps finds it (a later one would only find the restored parent's, which are not).
+    again = process_table.read(seams.read_ps)
+    if again is not None:
+        more = sorted(lowered_or_under(again, still_ours(ours, starts(again, now))) - set(back))
+        if more:
+            restored |= seams.priority.restore_priority(more)
+            back += more
     kept_low = len(back) - len(restored)
     did.append(f"normal priority back for {len(restored)} process(es)")
     if kept_low:

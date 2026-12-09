@@ -37,7 +37,8 @@ def ticks(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Each tick the CLI takes, recorded with the switch as it found it: none reads ``ps``."""
     seen: list[bool] = []
 
-    def tick() -> ps.Report:
+    def tick(*, by: str) -> ps.Report:
+        assert by == ps.CLI_TICK, "the CLI's own tick says so: status never counts it"
         on = load_config().power_saver.enabled
         seen.append(on)
         return ps.Report(ps.State(on=on), ("turned on",) if on else ("turned off",))
@@ -88,7 +89,7 @@ def test_on_with_a_config_that_will_not_read_fails_and_turns_nothing_on(
     assert ticks == []
 
 
-def _seed_over() -> None:
+def _seed_over(by: str = "service") -> None:
     settings_service.set_power_saver(True)
     now = datetime.now(UTC)
     ps.write_state(
@@ -100,8 +101,20 @@ def _seed_over() -> None:
             over_cpu=True,
             lowered={5: now, 6: now, 7: now},
             paused=(ps.Paused("agt_x", "prj_a", "coder-2", now),),
+            ticked_by=by,
         )
     )
+
+
+@pytest.mark.parametrize(("by", "running"), [("service", True), ("asq", True), ("cli", False)])
+def test_status_never_counts_the_clis_own_tick_as_a_running_rlx(by: str, running: bool) -> None:
+    """``rlx power-saver on`` takes a tick and ends: a moment later status must not say a
+    running rlx keeps to it. Only a tick of the service's or an asq's does."""
+    _seed_over(by)
+    lines = _rlx("power-saver", "status").stdout.splitlines()
+    enforced = next(line for line in lines if line.startswith("  Enforced:"))
+    assert ("kept to by a running rlx" in enforced) is running, enforced
+    assert json.loads(_rlx("--json", "power-saver", "status").stdout)["ticking"] is running
 
 
 def test_status_says_the_limits_rlxs_share_and_what_is_held_lowered_and_paused() -> None:
@@ -168,7 +181,7 @@ def test_off_says_on_its_now_line_what_it_could_not_undo(
         problem="resume coder-2: FleetError: coder-2 would not start",
         tried_at=now,
     )
-    monkeypatch.setattr(ps, "tick_power_saver", lambda: ps.Report(left, ("turned off",)))
+    monkeypatch.setattr(ps, "tick_power_saver", lambda **_: ps.Report(left, ("turned off",)))
     said = _rlx("power-saver", "off").stdout
     assert "Now: turned off; rlx not measured; not done: resume coder-2: FleetError" in said
     assert "still paused: coder-2 (tried again every 1 min while off)." in said
