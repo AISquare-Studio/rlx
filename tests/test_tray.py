@@ -27,6 +27,7 @@ from jeepney import DBusAddress, HeaderFields, MessageType, new_method_call
 from textual.pilot import Pilot
 from textual.widgets import Select, Switch, TabbedContent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
@@ -49,6 +50,7 @@ from aisquare.services.tray import (
     summary_of,
     terminal_argv,
 )
+from tests import toast_log
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -905,7 +907,15 @@ def test_the_terminal_choices_keep_the_one_the_file_names() -> None:
     assert terminal_options("tilix", "linux")[-1] == ("tilix", "tilix")
 
 
-def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() -> None:
+def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each switch is kept as it changes, said in a toast, and ctrl+z takes the last back.
+    The toasts are read as posted (``tests.toast_log``): seven actions outlast a 3 s "Undone"
+    and a 5 s "Saved" on a loaded runner, and reading the app's own list after them found the
+    colour's gone (Windows CI runs 47935602103, 47993688310 and 48266090622)."""
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)
         app.post_message(AppSettingsSelected())
@@ -938,7 +948,7 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
             toggle.query_one("#tray-icon", Select).value,
             toggle.query_one("#tray-colour", Select).value,
         )
-        seen["toasts"] = [n.message for n in app._notifications]
+        seen["toasts"] = list(posted)
         return seen
 
     seen = drive(go, notifications=True, size=(100, 40))

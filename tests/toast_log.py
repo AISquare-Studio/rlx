@@ -10,12 +10,22 @@ Read after a dismiss, ``app._notifications`` can be empty for a toast that was r
 screen that notifies and then dismisses has its result callback run first (``call_next``),
 ahead of the queued ``Notify``, so a test that waits for the callback can read before the
 toast exists (the Stop dialog's, Windows, seq 381). :func:`record` has it at the call.
+
+Read after several actions, the early toasts can be gone. Textual drops an expired toast
+whenever ``app._notifications`` is read, and asq's rack shows the newest three: an older one
+waits with its time stopped while the shown ones run out. Three switches and two ctrl+z on
+the tray's rows lost every "the tray's colour" toast and kept the first, "Saved the tray: off",
+on a loaded Windows runner (CI runs 47935602103, 47993688310 and 48266090622); three clicks
+on the silence toggle lost the first of its 4 s "Silence on" toasts (#906, rc/0.10.4 runs
+48256130726 and 48256148321). A test that reads what several actions said records it before
+the first: :func:`record_from_start`, or :func:`record` once the app is in hand.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from textual.app import App
 
 
@@ -42,4 +52,20 @@ def record_severities(app: App[Any]) -> list[tuple[str, str]]:
         notify(message, **kwargs)
 
     app.notify = recorded  # type: ignore[method-assign]
+    return told
+
+
+def record_from_start(monkeypatch: pytest.MonkeyPatch, app_class: type[App[Any]]) -> list[str]:
+    """Every toast an ``app_class`` app raises from now on, oldest first: :func:`record`, set
+    on the class before the app exists, so what its start says is kept too. Each toast is
+    still posted and shown as before; ``monkeypatch`` takes the recorder off at the test's
+    end."""
+    told: list[str] = []
+    notify = app_class.notify
+
+    def recorded(self: App[Any], message: str, *args: Any, **kwargs: Any) -> None:
+        told.append(str(message))
+        notify(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(app_class, "notify", recorded)
     return told

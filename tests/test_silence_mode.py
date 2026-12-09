@@ -63,6 +63,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from tests import toast_log
 from tests.rendered import plain as _plain
 from tests.test_asq_names_no_command import GUARD as COMMAND_NAMED
 from tests.test_board_needs_you import CODER as BOARD_CODER
@@ -129,26 +130,6 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
     await settle(app)
 
 
-def _what_the_app_says(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Every toast the app posts, in order, recorded as it is posted; each is still posted
-    and shown.
-
-    Read afterwards, ``app._notifications`` holds only the toasts still inside their
-    timeout: Textual drops an expired one whenever the collection is read, and the toggle's
-    lasts 4 s. On a loaded CI runner, three clicks took longer than that, and the first
-    "Silence on" was gone from the list (rc/0.10.4 runs 48256130726 and 48256148321). A
-    click's words are what it posts, whenever the list is read."""
-    said: list[str] = []
-    notify = FleetApp.notify
-
-    def recording(self: FleetApp, message: str, *args: Any, **kwargs: Any) -> None:
-        said.append(str(message))
-        notify(self, message, *args, **kwargs)
-
-    monkeypatch.setattr(FleetApp, "notify", recording)
-    return said
-
-
 SHOWN_OFF = icons.SOUND_ON_ICON
 """The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
 colour."""
@@ -181,7 +162,7 @@ def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
     """Acceptance 4: one click toggles it, and the file says so at once; the icon and its words
     say which. The words name it, and no command (R13)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
-    posted = _what_the_app_says(monkeypatch)
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1100,7 +1081,7 @@ def test_the_critical_only_choice_sits_under_the_bells_row_and_the_toggle_says_i
     silence a click turns on; clicked on, it and its toast say critical only; it lasts across a
     restart. None of it names a key or a command (R13)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
-    posted = _what_the_app_says(monkeypatch)
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)

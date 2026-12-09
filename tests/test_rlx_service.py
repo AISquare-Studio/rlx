@@ -56,6 +56,7 @@ from aisquare.services.service_host import (
 from aisquare.statusline import read_fleet
 from tests import test_delivery_guards as guards
 from tests import test_fleet_service as fleet_suite
+from tests import toast_log
 from tests.fsperms import can_deny_reads, can_deny_writes, can_symlink
 from tests.test_fleet_service import FakeTmux
 from tests.test_remote_control import FakeServer, fake_server, fake_tunnel_factory
@@ -528,6 +529,8 @@ def test_a_tui_leaves_remote_and_nudges_to_the_service_and_takes_them_back_when_
         tui = instances.register(instances.describe_this_process(kind="native"))
     nudged: list[object] = []
     monkeypatch.setattr(fleet_service, "send_deferred_nudges", lambda owed: nudged.append(owed))
+    # the first tick's word, kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def run() -> tuple[bool, bool, str, int, bool, list[str]]:
         controller = RemoteController(server=server, tunnel_factory=fake_tunnel_factory(url=PUBLIC))
@@ -545,7 +548,7 @@ def test_a_tui_leaves_remote_and_nudges_to_the_service_and_takes_them_back_when_
             await settle(app)
             app._housekeeping()  # said once
             await settle(app)
-            said = [str(n.message) for n in app._notifications]
+            said = list(posted)
             return client_then, nudges_then, chip, len(nudged), server.running, said
 
     try:
