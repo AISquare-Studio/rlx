@@ -478,23 +478,26 @@ fn fixture_settings_a_pty_gets(home: &TestHome) -> String {
 
 /// #48: a test build passes the fixtures' settings (`RLXD_TEST_*`, `FAKE_CLAUDE_*`) to a
 /// child, so the tests can set fake-claude up; a release build never does, and its log
-/// names them among what it left out.
+/// names them among what it left out. Its rlxd runs as on a CI runner, `CI` set, so the
+/// log's other line about children (#84) is there too, as it is on CI.
 #[test]
 fn a_release_build_passes_no_fixtures_settings_to_a_child() {
     let planted = |home: TestHome| {
         home.with_env("RLXD_TEST_X", "planted")
             .with_env("FAKE_CLAUDE_X", "planted")
     };
-    let release = planted(TestHome::new().with_binary(release_rlxd()));
+    let release = planted(TestHome::new().with_binary(release_rlxd())).with_env("CI", "true");
     release.start();
     let text = fixture_settings_a_pty_gets(&release);
     assert!(text.contains("R=unset"), "{text}");
     assert!(text.contains("F=unset"), "{text}");
     let log = release.log();
+    assert!(log.contains("telemetry: CI is set"), "{log}");
+    // The line that names what was left out, by what it says, wherever it is.
     let left_out = log
         .lines()
-        .find(|line| line.contains("child environment:"))
-        .unwrap_or_else(|| panic!("no child environment line: {log}"));
+        .find(|line| line.contains("are left out of every child's:"))
+        .unwrap_or_else(|| panic!("no line naming what was left out: {log}"));
     for name in ["RLXD_TEST_X", "FAKE_CLAUDE_X"] {
         assert!(left_out.contains(name), "{name} not named: {left_out}");
     }

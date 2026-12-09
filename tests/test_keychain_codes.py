@@ -301,7 +301,7 @@ def test_accounts_list_usage_refresh_asks_no_item_more_than_the_listing_does(
     ``signed_in`` and ``token_state`` were read from."""
     _installed(monkeypatch)
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"sk-ant-oat01-keychain-codes": _payload(10.0)})
+        service, "http_get", _Usage({"sk-ant-oat01-keychain-codes": _payload(10.0)})
     )
     plain = core.default_account()
     _sign_in(plain, "one@example.com", credentials=False)
@@ -346,9 +346,10 @@ def test_accounts_list_usage_refresh_asks_no_item_more_than_the_listing_does(
 def test_a_slow_usage_fetch_makes_the_code_ask_nothing_again(
     security: Security, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, json_output: bool
 ) -> None:
-    """The tester's note on #583: under ``--usage``, a fetch slower than
-    :data:`core.KEYCHAIN_MEMO_SECONDS` lapsed the memo of every read that answered, so a code
-    taken after it asked such an item again. Taken before the fetch, it asks nothing, and the
+    """The tester's note on #583: under ``--usage``, a fetch that outlasts a kept read's memo
+    made a code taken after it ask such an item again. Since 0.10.3 only the read of a login
+    that failed lapses, at :data:`core.USAGE_MAX_AGE_SECONDS` (the unsigned slot's: no login);
+    an answered login's read stands. Taken before the fetch, a code asks nothing, and the
     JSON listing asks each item as often as the human one, which takes no code."""
     _installed(monkeypatch)
     clock = [1000.0]
@@ -356,10 +357,10 @@ def test_a_slow_usage_fetch_makes_the_code_ask_nothing_again(
     usage = _Usage({"sk-ant-oat01-keychain-codes": _payload(10.0)})
 
     def slow(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
-        clock[0] += core.KEYCHAIN_MEMO_SECONDS + 1  # every answered read's memo lapses
+        clock[0] += core.USAGE_MAX_AGE_SECONDS + 1  # a failed login's kept read lapses
         return usage(url, headers, timeout)
 
-    monkeypatch.setattr(service, "_http_get", slow)
+    monkeypatch.setattr(service, "http_get", slow)
     plain = core.default_account()
     _sign_in(plain, "one@example.com", credentials=False)
     security.answer(plain, stdout=ITEM)
@@ -370,8 +371,8 @@ def test_a_slow_usage_fetch_makes_the_code_ask_nothing_again(
 
     assert listed.exit_code == 0, listed.output
     assert usage.calls == ["sk-ant-oat01-keychain-codes"]  # the slow fetch did run
-    # The signed item's second ask is the usage round's own, after the lapse: the human
-    # listing's too. The unsigned one, which no usage reads, is asked by its row alone.
-    assert (security.asked(plain), security.asked(unsigned)) == (2, 1)
+    # Each item is asked by its row alone: the usage round takes the signed one's kept read,
+    # which stands, and the unsigned one, lapsed by the fetch, is asked by no code after it.
+    assert (security.asked(plain), security.asked(unsigned)) == (1, 1)
     if json_output:
         assert [row["keychain"] for row in json.loads(listed.stdout)["accounts"]] == ["ok", "ok"]

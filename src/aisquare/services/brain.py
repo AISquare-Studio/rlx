@@ -905,7 +905,8 @@ def _usage(params: Mapping[str, Any]) -> Result:
     - ``resets_at``: for a limited account, when the last of what limits it ends (RFC 3339,
       UTC), or ``None`` when none says.
 
-    The private readers it goes through are the same on rc/0.10.2 and rc/0.11.0.
+    The private readers it goes through are the same on rc/0.10.2 and rc/0.11.0; since
+    0.10.3 the marks are kept by each account's agent and number (``marks_on``).
     """
     del params
     from datetime import UTC, timedelta
@@ -938,7 +939,7 @@ def _usage(params: Mapping[str, Any]) -> Result:
     rows: list[dict[str, Any]] = []
     for account in listed:
         reading = readings.get(account.slot)
-        ends = [mark.until for mark in marks.get(account.slot, []) if mark.blocks(None)]
+        ends = [mark.until for mark in accounts.marks_on(account, marks) if mark.blocks(None)]
         limiting = reading.limiting if reading is not None else None
         spent = limiting is not None and (limiting.used_percent or 0.0) >= 100.0
         if spent and limiting is not None and limiting.resets_at is not None:
@@ -1037,6 +1038,13 @@ def _rlx_version() -> str:
     return __version__
 
 
+def _this_release() -> str:
+    """This rlx as a person reads it, ``rlx 0.11.0``: ``core.version.release_name`` (VR1)."""
+    from aisquare.core.version import release_name
+
+    return release_name()
+
+
 class Channel:
     """The protocol's two ends: frames read from ``reader``, written to ``writer``."""
 
@@ -1088,8 +1096,8 @@ def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
     protocol = _protocol_of(frame)
     if protocol not in PROTOCOLS:
         message = (
-            f"rlxd speaks brain protocol {frame.get('protocol')!r}, and this rlx "
-            f"{_rlx_version()} speaks {', '.join(map(str, PROTOCOLS))}: upgrade the older one"
+            f"rlxd speaks brain protocol {frame.get('protocol')!r}, and this "
+            f"{_this_release()} speaks {', '.join(map(str, PROTOCOLS))}: upgrade the older one"
         )
         channel.write(
             {
@@ -1105,7 +1113,7 @@ def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
     if theirs != list(ENV_NAMES):
         named = set(theirs) if isinstance(theirs, list) else set()
         message = (
-            f"rlxd sends other variables with a hook than this rlx {_rlx_version()} sets: "
+            f"rlxd sends other variables with a hook than this {_this_release()} sets: "
             f"only rlxd's {sorted(map(str, named - set(ENV_NAMES)))}, only rlx's "
             f"{sorted(set(ENV_NAMES) - named)}; install the rlx and rlxd of one release"
         )

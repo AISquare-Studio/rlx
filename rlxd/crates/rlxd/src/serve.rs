@@ -72,6 +72,10 @@ pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
     if background {
         close_inherited();
     }
+    // macOS: a detached rlxd is its own responsible process, not the app's that started it
+    // (task #87). It may start itself again for that, so it runs before any thread does.
+    #[cfg(target_os = "macos")]
+    let responsibility = background.then(crate::responsible::take);
     let home = match Home::from_env() {
         Ok(home) => home,
         Err(e) => return out::fail(codes::START_FAILED, &e.to_string(), None),
@@ -101,6 +105,13 @@ pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
         std::process::id(),
         home.root().display()
     );
+    #[cfg(target_os = "macos")]
+    if let Some(outcome) = responsibility {
+        match outcome.line() {
+            (true, line) => warning!("{line}"),
+            (false, line) => info!("{line}"),
+        }
+    }
     // Every child's environment from here on: the allowlist, and this home (hub #4436).
     crate::child_env::init(&home);
     #[cfg(windows)]
@@ -524,6 +535,8 @@ fn wait_for_loser(child: &mut Child) {
 ///   controlling terminal: neither a hangup nor a signal to the starter's session or
 ///   process group reaches it. It closes, first, any other descriptor it inherits
 ///   ([`close_inherited`]).
+/// - **macOS:** then its own responsible process, not the starter's app's: it starts itself
+///   again in place with its responsibility disclaimed (`crate::responsible`, task #87).
 /// - **Windows:** no console, a process group of its own, and, with `leave_job`, out of
 ///   the starter's Job Object (`CREATE_BREAKAWAY_FROM_JOB`), so closing a kill-on-close job,
 ///   such as the one Node gives its children, does not end it. A job that lets no process

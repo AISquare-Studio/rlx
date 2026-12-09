@@ -28,6 +28,10 @@ stock ``ToastRack`` to :func:`show_calm`:
   than reaching the pane beneath.
 - **Time stops** while the pointer is over a toast, and resumes with at least
   :data:`RESUME_AT_LEAST` seconds.
+- **An ask** (:func:`show_ask`, :class:`AskToast`): a toast with one button under its words, drawn
+  as a button, and its ``✕`` drawn dimmer than other toasts'. The star engine's (ST1,
+  ``cli.ui.star_ask``). A press of the button does one thing; ``✕`` and the time running out
+  do another.
 
 Textual (8.x) finds the rack by its exact type, so the rack is the stock one and only what
 it holds is asq's; :data:`CALM` is false, and the stock toasts stand, should the private
@@ -38,12 +42,16 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from rich.segment import Segment
 from rich.style import Style
 from textual import events
 from textual.app import App
+from textual.color import Color
+from textual.content import Content
 from textual.geometry import Offset, Region
 from textual.notifications import Notification, Notifications
 from textual.selection import Selection
@@ -166,6 +174,47 @@ def release(app: App[Any], notification: Notification, *, at_least: float = 0.0)
         notification.timeout = max(left, at_least)
 
 
+@dataclass(frozen=True)
+class Ask:
+    """What an ask's toast offers (:func:`show_ask`): its one button's words, what a press of it
+    does, and what its close does, by ``✕`` or by its time running out."""
+
+    button: str
+    pressed: Callable[[], object]
+    closed: Callable[[], object]
+
+
+def offered_asks(app: App[Any]) -> dict[str, Ask]:
+    """The asks among the notifications, by identity: the toast each is shown in, on whichever
+    screen, is an :class:`AskToast`. Kept on the app, as :func:`held` is."""
+    store: dict[str, Ask] | None = getattr(app, "_calm_asks", None)
+    if store is None:
+        store = {}
+        app._calm_asks = store  # type: ignore[attr-defined]
+    return store
+
+
+def show_ask(
+    app: App[Any],
+    message: str,
+    *,
+    button: str,
+    pressed: Callable[[], object],
+    closed: Callable[[], object],
+    timeout: float,
+) -> Notification:
+    """Show ``message`` as an ask: a calm toast, top-right with the others, with ``button``
+    under its words. A press of it calls ``pressed``; ``✕``, or ``timeout`` seconds unanswered
+    (stopped while the pointer is over it), call ``closed``. Added to the app's notifications
+    here and now, not by a message, so the toast that shows it is an ask's from its first
+    frame. On the UI thread only."""
+    notification = Notification(message, "", "information", timeout, markup=False)
+    offered_asks(app)[notification.identity] = Ask(button, pressed, closed)
+    app._notifications.add(notification)
+    app._refresh_notifications()
+    return notification
+
+
 def show_calm(rack: ToastRack, notifications: Notifications) -> None:
     """Show ``notifications`` in ``rack`` as asq does: the newest :data:`MAX_SHOWN` on top,
     newest first, and the rest waiting, their time stopped, under ``+N more``."""
@@ -178,6 +227,9 @@ def show_calm(rack: ToastRack, notifications: Notifications) -> None:
     stopped = held(app)
     for identity in set(stopped) - {notification.identity for notification in live}:
         del stopped[identity]  # dismissed or cleared meanwhile
+    offered = offered_asks(app)
+    for identity in set(offered) - {notification.identity for notification in live}:
+        del offered[identity]  # its ask gone however it went: "+N more" clicked, or cleared
     for notification in waiting:
         hold(app, notification)
     showing = {notification.identity for notification in shown}
@@ -201,7 +253,9 @@ def show_calm(rack: ToastRack, notifications: Notifications) -> None:
     for index, notification in enumerate(shown):
         if notification.identity in present:
             continue
-        holder = CalmHolder(CalmToast(notification), notification.identity)
+        offer = offered.get(notification.identity)
+        toast = CalmToast(notification) if offer is None else AskToast(notification, offer)
+        holder = CalmHolder(toast, notification.identity)
         after = [present[n.identity] for n in shown[index + 1 :] if n.identity in present]
         if after:
             rack.mount(holder, before=after[0])
@@ -556,6 +610,146 @@ class CalmToast(Toast):
             [first.crop(0, at), Strip([Segment(glyph, style)], 1), first.crop(at + 1, crop.width)]
         )
         return lines
+
+
+class AskToast(CalmToast):
+    """An ask (:func:`show_ask`): a calm toast with one button under its words, and its ``✕`` drawn
+    dimmer than other toasts', so the button is the one thing it offers and closing it is
+    there without asking to be pressed.
+
+    The button is drawn in the toast's own text, on its last row, as a button is (its own
+    background, brighter under the pointer). A click whose press and release are both on it
+    presses it: the toast closes, and :attr:`Ask.pressed` is called. ``✕``, or the time running
+    out, closes it and calls :attr:`Ask.closed`. Everything else is a calm toast's: the text
+    selects and copies, the time stops under the pointer, a 4th toast makes it wait."""
+
+    COMPONENT_CLASSES = CalmToast.COMPONENT_CLASSES | {
+        "ask-toast--button",
+        "ask-toast--button-hover",
+    }
+
+    DEFAULT_CSS = """
+    AskToast > .calm-toast--dismiss {
+        color: $foreground-disabled;
+    }
+    AskToast:hover > .calm-toast--dismiss {
+        color: $foreground-muted;
+    }
+    AskToast > .ask-toast--button {
+        background: $primary-muted;
+        color: $text;
+        text-style: bold;
+    }
+    AskToast > .ask-toast--button-hover {
+        background: $primary;
+        color: $text;
+        text-style: bold;
+    }
+    """
+
+    def __init__(self, notification: Notification, offer: Ask) -> None:
+        super().__init__(notification)
+        self.offer = offer
+        self.label = f" {offer.button} "
+        """The button as drawn: its words with a cell either side."""
+        self._answered = False
+        """The button was pressed: its close is no "not now"."""
+        self._over_button = False
+        self._press_on_button = False
+
+    def render(self) -> Content:
+        """The words, a blank row, and the button."""
+        part = "ask-toast--button-hover" if self._over_button else "ask-toast--button"
+        return Content.assemble(super().render(), "\n\n", (self.label, self.get_visual_style(part)))
+
+    def render_lines(self, crop: Region) -> list[Strip]:
+        """A calm toast's, with its ``✕`` dimmer: its ink blended over the cell it is drawn on.
+        A component's rich style drops a colour's alpha, so ``$foreground-disabled`` would draw
+        as bright as every other toast's ``✕``; blended here, it is the dimmer one it names. A
+        copy's cue keeps its own colour."""
+        lines = super().render_lines(crop)
+        column = self.outer_size.width - 1 - DISMISS // 2
+        if self._cue or crop.y != 0 or not lines or not crop.x <= column < crop.right:
+            return lines
+        at = column - crop.x
+        first = lines[0]
+        cell = next(iter(first.crop(at, at + 1)), None)
+        if cell is None:
+            return lines
+        try:  # none to be had mid-removal (CalmToast.render_lines, #36), or a ground of ANSI
+            ink = self.get_component_styles("calm-toast--dismiss").color
+            under = cell.style or Style()
+            ground = (
+                Color.from_rich_color(under.bgcolor)
+                if under.bgcolor is not None
+                else self.background_colors[1]
+            )
+            style = under + Style(color=(ground + ink).rich_color)
+        except Exception:
+            return lines
+        glyph = Strip([Segment(cell.text, style)], 1)
+        lines[0] = Strip.join([first.crop(0, at), glyph, first.crop(at + 1, crop.width)])
+        return lines
+
+    def on_button(self, event: events.MouseEvent) -> bool:
+        """Whether ``event`` is on the button: its cells on the content's last row."""
+        offset = event.get_content_offset(self)
+        if offset is None:
+            return False
+        return offset.y == self.content_size.height - 1 and 0 <= offset.x < len(self.label)
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        over = not self._calm_closing and self.on_button(event)
+        if over != self._over_button:
+            self._over_button = over
+            self.refresh()
+
+    def on_leave(self, event: events.Leave) -> None:
+        if self._over_button:
+            self._over_button = False
+            self.refresh()
+        super().on_leave(event)
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self._press_on_button = event.button == 1 and self.on_button(event)
+        super().on_mouse_down(event)
+
+    async def _on_click(self, event: events.Click) -> None:
+        """A click pressed and released on the button, with no drag, presses it; any other is
+        a calm toast's click."""
+        on_button, self._press_on_button = self._press_on_button, False
+        if (
+            on_button
+            and not self._calm_closing
+            and self._press is not None
+            and not self._dragged
+            and self.on_button(event)
+        ):
+            event.prevent_default()
+            event.stop()
+            self._press = None
+            self.press_button()
+            return
+        await super()._on_click(event)
+
+    def press_button(self) -> None:
+        """The button: the toast closes, then :attr:`Ask.pressed` is called."""
+        if self._calm_closing:
+            return
+        self._answered = True
+        self.close_now()
+        self.offer.pressed()
+
+    def close_now(self) -> None:
+        """Gone at once, as every calm toast; unless the button closed it, :attr:`Ask.closed`
+        is called (``✕``, or the time ran out)."""
+        if self._calm_closing:
+            return
+        app = self.app
+        super().close_now()
+        offered_asks(app).pop(self._notification.identity, None)
+        if not self._answered:
+            self.offer.closed()
 
 
 def pressed_on_a_pruned_widget(screen: Any, press: events.MouseDown) -> bool:

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{TestHome, assert_valid, eventually, fake_claude, kill_hard};
+use common::{TestHome, assert_valid, eventually, fake_claude, kill_hard, lock_held};
 use rlxd_client::proto::{HelloParams, Role};
 use rlxd_client::{Connection, Home};
 use serde_json::{Value, json};
@@ -317,11 +317,61 @@ fn a_killed_rlxd_leaves_nothing_that_stops_the_next_start() {
     let home = TestHome::new();
     let pid = home.start()["pid"].as_u64().unwrap();
     kill_hard(pid);
-    eventually("the killed rlxd is not running", || {
-        home.rlxd(&["status", "--json"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     let again = home.start();
     assert_ne!(again["pid"], pid);
+}
+
+/// Set in [`helper_lingers`]: it stays running, as a detached child a test left behind.
+const HELPER_LINGER: &str = "RLXD_HOME_HELPER_LINGER";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_test_homes_drop_ends_what_still_runs_with_it_as_its_home() {
+    // #83: what a test left running with its home as AISQUARE_HOME, such as a detached
+    // child of something it ran, is ended before the home is removed, so it writes nothing
+    // there after.
+    let home = TestHome::new();
+    let root = home.root().to_path_buf();
+    let mut lingering = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "helper_lingers",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HELPER_LINGER, "1")
+        .env("AISQUARE_HOME", &root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = u64::from(lingering.id());
+    eventually("the drop's check sees it", || {
+        common::processes_in(&root).contains(&pid)
+    });
+    drop(home);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut ended = lingering.try_wait().unwrap();
+    while ended.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        ended = lingering.try_wait().unwrap();
+    }
+    if ended.is_none() {
+        let _ = lingering.kill();
+        let _ = lingering.wait();
+    }
+    assert!(ended.is_some(), "it outlived the home");
+    assert!(!root.exists(), "{}", root.display());
+}
+
+/// Not a test of its own: the helper of the test above, which runs until it is ended.
+#[test]
+fn helper_lingers() {
+    if std::env::var_os(HELPER_LINGER).is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }
 
 #[test]
@@ -376,24 +426,6 @@ fn records(home: &TestHome) -> Vec<(String, Value)> {
         }
     }
     found
-}
-
-/// Whether another process holds the lock file at `path`, probed as Python's registry
-/// probes it: taken without waiting, and let go at once.
-fn lock_held(path: &std::path::Path) -> bool {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    match file.try_lock() {
-        Ok(()) => {
-            file.unlock().unwrap();
-            false
-        }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(std::fs::TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
-    }
 }
 
 #[test]

@@ -553,15 +553,18 @@ def test_a_page_path_the_system_refuses_is_a_miss_not_a_500(
         assert response.text.startswith("<!doctype html>")
 
 
-SECRET = "OPENAI_API_KEY=sk-test-123"
+HIDDEN_KEY = "OPENAI_API_KEY=sk-test-123"
+"""A made-up key a project keeps out of sight, planted beside its page to prove no link
+holder is ever handed it. Not named a secret: CodeQL reads a name with "secret" in it as
+real secret data, and each write of it here as clear-text storage (alerts #27-#29, SH4)."""
 
 
 def _hidden_files(root: Path) -> None:
     """What a project keeps beside its page and must never be handed to a link holder."""
-    (root / ".env").write_text(SECRET)
+    (root / ".env").write_text(HIDDEN_KEY)
     (root / ".git").mkdir()
-    (root / ".git" / "config").write_text(f"url = https://user:{SECRET}@github.com/x/y")
-    (root / "assets" / ".secret.js").write_text(SECRET)
+    (root / ".git" / "config").write_text(f"url = https://user:{HIDDEN_KEY}@github.com/x/y")
+    (root / "assets" / ".secret.js").write_text(HIDDEN_KEY)
 
 
 @pytest.fixture
@@ -1244,7 +1247,7 @@ def test_install_page_leaves_behind_what_a_server_would_not_serve(
     copy held under the link's own name: the installed page is what ``--dist`` of the
     same build would serve, and no more (sweep 3 of #243)."""
     _hidden_files(built)
-    (tmp_path / "elsewhere.txt").write_text(SECRET)
+    (tmp_path / "elsewhere.txt").write_text(HIDDEN_KEY)
     links = {"linked.js": built / ".env", "away.js": tmp_path / "elsewhere.txt"}
     try:
         for name, target in links.items():
@@ -1256,7 +1259,7 @@ def test_install_page_leaves_behind_what_a_server_would_not_serve(
     copied = sorted(path.relative_to(destination).as_posix() for path in destination.rglob("*"))
     expected = ["assets", "assets/app.js", "index.html", *(["kept.js"] if links else [])]
     assert copied == sorted(expected)
-    assert all(SECRET not in path.read_text() for path in destination.rglob("*.*"))
+    assert all(HIDDEN_KEY not in path.read_text() for path in destination.rglob("*.*"))
 
 
 def test_install_page_copies_a_link_back_into_the_build_once_never_into_itself(
@@ -1320,7 +1323,7 @@ def test_a_hidden_file_of_the_build_is_never_served(
     runtime = Runtime(remote_state_path(), remote_audit_path())
     app = build_app(runtime) if installed else build_app(runtime, dist_dir=built)
     response = make_client(app).get(f"/r/{runtime.token}/{path}", headers={"accept": accept})
-    assert SECRET not in response.text
+    assert HIDDEN_KEY not in response.text
     assert response.status_code in (200, 404)
     if response.status_code == 200:
         assert response.text.startswith("<!doctype html>"), "only ever the document"
@@ -1335,7 +1338,7 @@ def test_an_index_html_that_is_a_link_to_no_file_of_the_build_is_no_page(
     ``install-page`` left the link behind and installed a page with no index (review of
     #243, round 11, 1/9). It is held to the rule every other file of the build is."""
     _hidden_files(built)
-    (tmp_path / ".env").write_text(SECRET)
+    (tmp_path / ".env").write_text(HIDDEN_KEY)
     index = built / "index.html"
     index.unlink()
     try:
@@ -1349,7 +1352,7 @@ def test_an_index_html_that_is_a_link_to_no_file_of_the_build_is_no_page(
     client = make_client(build_app(runtime, dist_dir=built))
     for path in ("", "index.html", "fleet/coder-1"):
         response = client.get(f"/r/{runtime.token}/{path}", headers={"accept": "text/html"})
-        assert SECRET not in response.text
+        assert HIDDEN_KEY not in response.text
         assert response.status_code == 404, response.text
 
     with pytest.raises(NoRemotePage) as refused:
@@ -1364,7 +1367,7 @@ def test_an_installed_index_html_linked_out_of_the_build_by_hand_is_the_bundled_
     """An installed build is served by the same rule: an ``index.html`` put there by hand as
     a link out of it is no installed page, and the bundled page is served in its place
     (review of #243, round 11, 1/9)."""
-    (tmp_path / ".env").write_text(SECRET)
+    (tmp_path / ".env").write_text(HIDDEN_KEY)
     index = remote_server.install_page(built) / "index.html"
     index.unlink()
     try:

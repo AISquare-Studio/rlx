@@ -67,7 +67,13 @@ from aisquare.core.config import (
 )
 from aisquare.core.console import stderr_console
 from aisquare.core.store import ContextStore, is_locked_error, store_session
-from aisquare.services import agent_launch, agent_tmp, delivery, explainability_ops
+from aisquare.services import (
+    account_provider,
+    agent_launch,
+    agent_tmp,
+    delivery,
+    explainability_ops,
+)
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import explainability as explainability_service
 from aisquare.services import team as team_service
@@ -192,7 +198,12 @@ ANTHROPIC_HOST = "api.anthropic.com"
 
 
 def _remote_control_args(
-    title: str, binary: str, args: Sequence[str], env: dict[str, str]
+    title: str,
+    binary: str,
+    args: Sequence[str],
+    env: dict[str, str],
+    *,
+    routed: account_provider.Routed | None = None,
 ) -> list[str]:
     """``--remote-control <title>`` for Claude Code, where Claude Code would take it (#289).
 
@@ -203,6 +214,9 @@ def _remote_control_args(
     ``CLAUDE_CODE_OAUTH_TOKEN`` is set, a ``claude setup-token`` token that "can only make
     model requests". Claude Code refuses Remote Control in the last two cases. ``env`` is
     the agent's own, read after the tracing wiring, which may have set the base URL.
+    ``routed`` is the launch's account when it is another model provider's (a Kimi
+    Code-backed slot, ``services.account_provider``): its base URL is in the slot's own
+    settings, not in ``env``, and Claude Code refuses Remote Control behind it as well.
     """
 
     def stand_aside(why: str) -> list[str]:
@@ -216,6 +230,9 @@ def _remote_control_args(
     runs = adapter_for_binary(binary)
     if runs is None or not runs.capabilities.remote_control:
         return stand_aside(f"{os.path.basename(binary)!r} is not Claude Code")
+    elsewhere = account_provider.remote_control_refusal(routed)
+    if elsewhere is not None:
+        return stand_aside(elsewhere)
     base_url = env.get("ANTHROPIC_BASE_URL", "").strip()
     host = urlparse(base_url).hostname if base_url else None
     if base_url and host != ANTHROPIC_HOST:
@@ -374,6 +391,22 @@ def _role_remote_control(role: str) -> bool:
     except Exception:
         return False
     return settings is not None and settings.remote_control
+
+
+def _on_provider(
+    argv: list[str], routed: account_provider.Routed | None, env: dict[str, str], agent: str
+) -> list[str]:
+    """``argv`` and ``env`` through the one provider rewrite (``account_provider.on_provider``),
+    its lines said; a model the slot cannot run stops the launch before anything starts."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        rewritten = account_provider.on_provider(argv, env, routed, agent=agent)
+    except claude_kimi.ModelRefused as exc:
+        fail(str(exc), error="agent_configuration")
+    for note in rewritten.notes:
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
+    return rewritten.argv
 
 
 def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
@@ -630,6 +663,9 @@ def launch(
     ``--command`` cannot resolve — an alias is not an executable — so bind the
     variables the alias sets and keep the ordinary binary.
     """
+    # Each slot's "not Kimi" read once for this launch (#115), its scope closed with the
+    # command's context: the agent's own process replaces this one, or a test's returns.
+    ctx.with_resource(account_provider.one_answer_each())
     if not custom_role and not _role_ok(role):
         fail(
             f"unknown role {role!r} — expected one of: {', '.join(ROLES)}, "
@@ -870,6 +906,22 @@ def launch(
         fail(str(exc), error="bad_effort")
     except ValueError as exc:
         fail(str(exc), error="agent_configuration")
+    # An account of another model provider (a Kimi Code-backed slot): its traffic goes to its
+    # own host, which its settings name. Tracing stands aside on it (`wire_session` says so),
+    # and so does Remote Control, below. Before the wiring, the routing neither provider's
+    # session may inherit from the other's goes, names only, never values: onto a Kimi slot
+    # the tracing headers (Claude Code sends them to the slot's host, measured on 2.1.335) and
+    # any login it would prefer to the slot's own key; onto an Anthropic account, a Kimi
+    # session's base URL and model pins, which every process it starts inherits.
+    routed = account_provider.in_env(env, selected.adapter.id, known=choice.account)
+    if selected.adapter.capabilities.model_proxy:
+        dropped = account_provider.scrub(env, routed)
+        if dropped:
+            stderr_console().print(
+                f"accounts: {account_provider.scrub_note(routed, dropped)}",
+                style="dim",
+                markup=False,
+            )
     #: Managed flags precede native arguments, and are empty unless tracing succeeded.
     pinned_id: list[str] = []
     if tracing is not None and tracing.enabled and selected.adapter.capabilities.model_proxy:
@@ -972,6 +1024,7 @@ def launch(
             resolution.binary,
             [*profile.args, *role_args, *line],
             env,
+            routed=routed,
         )
         if wanted
         else []
@@ -1037,6 +1090,11 @@ def launch(
             *remote_args,
             *arguments.argv[held:],
         ]
+    # The one provider rewrite, keyed on the slot this launch runs on as its environment says
+    # (`routed`, above), not on an account chosen here, which a launch in a Kimi pane has none
+    # of: auto mode stands aside (its safety check is Anthropic's), only Kimi ids reach Kimi at
+    # its effort scale, and thinking stays on (`account_provider.on_provider`).
+    argv = _on_provider(argv, routed, env, selected.adapter.id)
     # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
     # (`capabilities.positional_prompt`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and

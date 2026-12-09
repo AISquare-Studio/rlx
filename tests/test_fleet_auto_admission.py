@@ -943,8 +943,8 @@ def test_the_doctor_capacity_row_lists_each_signal_and_says_busy_without_warning
     row = diagnostics._check_fleet_capacity()
     assert row.status.value == "ok"
     assert (
-        "admission auto, busy_burst 2 per 5 min: cpu load 0.14 per CPU (load5 2.0 / 14) "
-        "(>= 1 per CPU: ok)"
+        "admission auto, at most 2 new agents per 5 min in a project running 3 or more: "
+        "cpu load 0.14 per CPU (load5 2.0 / 14) (>= 1 per CPU: ok)"
     ) in row.detail
     assert "memory pressure normal (>= warn: ok)" in row.detail
     assert "thermal nominal (0) (>= heavy: ok)" in row.detail
@@ -1242,8 +1242,8 @@ def test_fleet_capacity_and_the_doctor_say_the_burst(
         for line in lines
     ), lines
     assert lines[-1] == (
-        f"⚠ a spawn would be admitted, held in {name}: 2 agents started above busy_floor = 3 "
-        "in the last 5 min (busy_burst = 2)"
+        f"⚠ a spawn would be admitted, held in {name}: 2 agents started in the last 5 min with "
+        "3 or more running, the most a project may start in that time"
     )
     report = json.loads(runner.invoke(app, ["--json", "fleet", "capacity"]).stdout)
     assert (report["busy"], report["busy_burst"], report["busy_hold_minutes"]) == (False, 2, 5.0)
@@ -1252,8 +1252,8 @@ def test_fleet_capacity_and_the_doctor_say_the_burst(
     assert burst["retry_at"] == (NOW + timedelta(minutes=5)).isoformat(timespec="seconds")
     row = diagnostics._check_fleet_capacity()
     assert row.status.value == "ok", "a full burst is said, not warned of"
-    assert "admission auto, busy_burst 2 per 5 min" in row.detail
-    assert f"held in {name}: 2 agents started above busy_floor = 3" in row.detail
+    assert "admission auto, at most 2 new agents per 5 min in a project running 3" in row.detail
+    assert f"held in {name}: 2 agents started in the last 5 min with 3 or more" in row.detail
 
 
 def test_fleet_capacity_says_when_the_burst_guard_is_off(

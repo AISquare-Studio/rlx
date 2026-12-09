@@ -1,6 +1,9 @@
 //! rlxd's screen model against tmux itself (handoff 0.11.0, 1.4): the same bytes go to a
 //! tmux pane and to `rlxd::vt::Terminal`, and `capture-pane -e -p` must equal the model's
-//! capture byte for byte, the cursor too.
+//! capture byte for byte, the cursor too. So must `capture-pane -e -p -N` the model's
+//! capture that keeps trailing spaces (#92), for every fixture. And the modes the model
+//! reports (#95) must be what tmux's formats say of the pane, and its main screen under
+//! an alternate one what `capture-pane -e -p -a` prints, with `-N` too.
 //!
 //! The bytes reach tmux through a pseudo-terminal, which turns each `\n` into `\r\n`
 //! (ONLCR), so the model gets them turned the same way. Without tmux on `PATH` the test
@@ -13,8 +16,107 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use std::collections::BTreeSet;
+
 use rlxd::pty::{keys, paste};
 use rlxd::vt::Terminal;
+
+/// tmux's formats for the modes #95 reports, in [`tmux_modes`]'s order. Focus events have
+/// no flag of their own: they are 1004 in `pane_private_modes`. Any-event tracking (1003)
+/// is `mouse_all_flag`; `mouse_any_flag` is whether any tracking mode is on (`anyof=`).
+const MODES_FORMAT: &str = "#{scroll_region_upper},#{scroll_region_lower} \
+    wrap=#{wrap_flag} insert=#{insert_flag} origin=#{origin_flag} \
+    ckm=#{keypad_cursor_flag} kpam=#{keypad_flag} mouse=#{mouse_standard_flag}\
+    #{mouse_button_flag}#{mouse_all_flag}#{mouse_sgr_flag}#{mouse_utf8_flag} \
+    anyof=#{mouse_any_flag} \
+    paste=#{bracket_paste_flag} private=#{pane_private_modes} keys=#{pane_key_mode} \
+    alt=#{alternate_on} saved=#{alternate_saved_x},#{alternate_saved_y}";
+
+/// tmux's [`MODES_FORMAT`] line as the model's is written: `private=` becomes whether
+/// 1004 is among the private modes, and the saved cursor, which tmux keeps from the last
+/// `?1049h` whether or not the alternate screen is on, counts only while it is.
+///
+/// A format this tmux doesn't have prints nothing: tmux 3.6 has no `bracket_paste_flag`
+/// nor `pane_private_modes` (3.6's format.c; every other format here is in 3.6, with the
+/// same callback as 3.8's). For those, the value `fixture` set stands in, as
+/// [`Fixture::paste_focus`] declares it, and the second value names them, so a failure
+/// says the model was checked against the fixture, not tmux. With every format known (tmux
+/// 3.8), all of it is tmux's.
+fn tmux_modes(
+    line: &str,
+    known: &BTreeSet<String>,
+    fixture: &Fixture,
+) -> (String, Vec<&'static str>) {
+    let alternate = line.contains(" alt=1 ");
+    let (paste, focus) = fixture.paste_focus;
+    let mut standing_in = Vec::new();
+    let written = line
+        .split(' ')
+        .map(|word| match word.split_once('=') {
+            Some(("paste", _)) if !known.contains("bracket_paste_flag") => {
+                standing_in.push("bracket_paste_flag");
+                format!("paste={}", u8::from(paste))
+            }
+            Some(("private", _)) if !known.contains("pane_private_modes") => {
+                standing_in.push("pane_private_modes");
+                format!("focus={}", u8::from(focus))
+            }
+            Some(("private", list)) => {
+                format!("focus={}", u8::from(list.split(',').any(|n| n == "1004")))
+            }
+            Some(("saved", _)) if !alternate => "saved=-".to_owned(),
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (written, standing_in)
+}
+
+/// The formats this tmux has, as `display-message -a` lists them for a fresh pane (where
+/// every one of [`MODES_FORMAT`]'s has a value: `pane_private_modes` is `7,25`). Formats
+/// named in `RLXD_TMUX_WITHOUT` (comma-separated) are left out, so a newer tmux can run
+/// the path an older one takes.
+fn known_formats(listed: &[u8]) -> BTreeSet<String> {
+    let without = std::env::var("RLXD_TMUX_WITHOUT").unwrap_or_default();
+    let without: Vec<&str> = without.split(',').filter(|w| !w.is_empty()).collect();
+    String::from_utf8_lossy(listed)
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+        .filter(|name| !without.contains(&name.as_str()))
+        .collect()
+}
+
+/// The model's modes and alternate screen, written as [`tmux_modes`] writes tmux's.
+fn model_modes(model: &Terminal) -> String {
+    let m = model.modes();
+    let b = u8::from;
+    let keys = ["VT10x", "Ext 1", "Ext 2"][usize::from(m.extended_keys)];
+    let (alternate, saved) = match model.main_screen(false) {
+        // tmux's UINT_MAX: the program saved no cursor.
+        Some((_, None)) => (1, "4294967295,4294967295".to_owned()),
+        Some((_, Some((x, y)))) => (1, format!("{x},{y}")),
+        None => (0, "-".to_owned()),
+    };
+    format!(
+        "{},{} wrap={} insert={} origin={} ckm={} kpam={} mouse={}{}{}{}{} anyof={} paste={} \
+         focus={} keys={keys} alt={alternate} saved={saved}",
+        m.scroll_region.0,
+        m.scroll_region.1,
+        b(m.wrap),
+        b(m.insert),
+        b(m.origin),
+        b(m.cursor_keys),
+        b(m.keypad),
+        b(m.mouse_standard),
+        b(m.mouse_button),
+        b(m.mouse_any),
+        b(m.mouse_sgr),
+        b(m.mouse_utf8),
+        b(m.mouse_standard || m.mouse_button || m.mouse_any),
+        b(m.bracketed_paste),
+        b(m.focus_events),
+    )
+}
 
 /// One screen: a name, its size, and the bytes a program writes.
 struct Fixture {
@@ -28,6 +130,9 @@ struct Fixture {
     resize: Option<(u16, u16)>,
     /// The oldest tmux whose frame this matches: older ones print it otherwise.
     since: Option<(u32, u32)>,
+    /// Whether the bytes leave bracketed paste (`?2004`) and focus events (`?1004`) on:
+    /// what the model must say where tmux has no format for them (tmux 3.6).
+    paste_focus: (bool, bool),
 }
 
 fn fixture(name: &'static str, bytes: impl Into<Vec<u8>>) -> Fixture {
@@ -39,6 +144,7 @@ fn fixture(name: &'static str, bytes: impl Into<Vec<u8>>) -> Fixture {
         scrollback: 0,
         resize: None,
         since: None,
+        paste_focus: (false, false),
     }
 }
 
@@ -50,6 +156,21 @@ fn paragraph() -> String {
         "x".repeat(37),
         "y".repeat(50)
     )
+}
+
+/// rlx-app's coloured bar (#92): two spaces, then `cells` spaces each on its own
+/// truecolour background, then a reset and a newline.
+fn bar(cells: u32) -> String {
+    let mut text = String::from("  ");
+    for i in 0..cells {
+        text.push_str(&format!(
+            "\x1b[48;2;{};{};100m ",
+            (i * 5) % 256,
+            255 - (i * 5) % 256
+        ));
+    }
+    text.push_str("\x1b[0m\n");
+    text
 }
 
 fn fixtures() -> Vec<Fixture> {
@@ -191,6 +312,167 @@ fn fixtures() -> Vec<Fixture> {
             "\x1b[3;5H\x1b[1msaved\x1b7\x1b[10;10Hmoved\x1b8back",
         ),
     ];
+    // #92: trailing spaces, which -e -p drops and -N keeps, row by row as tmux allocated
+    // each. Every fixture is compared both ways; these are the ones where they differ.
+    all.extend([
+        fixture("rlx-app's coloured bar", bar(48)),
+        Fixture {
+            // 50 wide, the bar reaches the edge: -e -p loses its last coloured cell.
+            cols: 50,
+            rows: 6,
+            ..fixture("rlx-app's coloured bar to the edge", bar(48))
+        },
+        fixture(
+            "trailing default-background spaces",
+            "text   \nab \n\x1b[31mred\x1b[0m    \n   x   \n\x1b[1mbold   \x1b[0m",
+        ),
+        fixture(
+            "a full-width line",
+            format!(
+                "{}\n{}{}\n\x1b[44m{}\x1b[0m",
+                "f".repeat(80),
+                "g".repeat(70),
+                " ".repeat(10),
+                " ".repeat(80)
+            ),
+        ),
+        fixture(
+            "a wrapped line ending in spaces",
+            format!(
+                "{}\x1b[42m{}\x1b[0m   \nnext",
+                "w".repeat(78),
+                " ".repeat(6)
+            ),
+        ),
+        fixture(
+            "a wide character at the edge after spaces",
+            format!(
+                "{}中\n{}中\x1b[45m  \x1b[0m",
+                " ".repeat(78),
+                " ".repeat(79)
+            ),
+        ),
+        fixture(
+            "blank lines",
+            "one\n\n   \n\x1b[44m\x1b[K\x1b[0m\n\n\x1b[41m \x1b[0m\nseven",
+        ),
+        fixture(
+            "trailing spaces on the alternate screen",
+            format!(
+                "main  \n\x1b[?1049h\x1b[H\x1b[46m{}\x1b[0m  \n{}",
+                " ".repeat(20),
+                bar(30)
+            ),
+        ),
+    ]);
+    for (name, resize) in [
+        ("a bar resized narrower", (40, 24)),
+        ("a bar resized wider", (120, 24)),
+    ] {
+        all.push(Fixture {
+            cols: 60,
+            resize: Some(resize),
+            scrollback: 20,
+            ..fixture(name, format!("{}  spaces  \n{}", bar(50), bar(20)))
+        });
+    }
+    // #95: modes a terminal showing the screen must take on, each left set (or set and
+    // cleared) as a program leaves it, and the main screen under an alternate one.
+    all.extend([
+        fixture("a scroll region", "\x1b[5;20rinside\x1b[1;1Htop"),
+        fixture(
+            "a scroll region with origin mode",
+            "\x1b[3;10r\x1b[?6h\x1b[2;4Hin the region",
+        ),
+        fixture("a scroll region given up", "\x1b[5;20r\x1b[rwhole screen"),
+        fixture("autowrap left off", format!("\x1b[?7l{}", "x".repeat(85))),
+        fixture("insert mode left on", "abc\x1b[1G\x1b[4hXY"),
+        fixture("cursor keys and keypad", "\x1b[?1h\x1b=app"),
+        fixture("keypad on then off", "\x1b[?1h\x1b=\x1b>\x1b[?1lnormal"),
+        fixture("mouse 1000", "\x1b[?1000h"),
+        fixture("mouse 1002", "\x1b[?1002h"),
+        fixture("mouse 1003", "\x1b[?1003h"),
+        fixture(
+            "mouse 1000 with SGR and UTF-8",
+            "\x1b[?1000h\x1b[?1006h\x1b[?1005h",
+        ),
+        fixture("mouse 1002 then 1000", "\x1b[?1002h\x1b[?1000h"),
+        fixture(
+            "mouse on and off",
+            "\x1b[?1003h\x1b[?1006h\x1b[?1003l\x1b[?1006l\x1b[?1005h\x1b[?1005l",
+        ),
+        Fixture {
+            paste_focus: (true, true),
+            ..fixture("bracketed paste and focus", "\x1b[?2004h\x1b[?1004h")
+        },
+        fixture(
+            "bracketed paste and focus off",
+            "\x1b[?2004h\x1b[?1004h\x1b[?2004l\x1b[?1004l",
+        ),
+        fixture("extended keys 1", "\x1b[>4;1m"),
+        fixture("extended keys 2", "\x1b[>4;2m"),
+        fixture("extended keys 2 then off", "\x1b[>4;2m\x1b[>4;0m"),
+        fixture(
+            "a reset clears the modes",
+            "\x1b[?1003h\x1b[?2004h\x1b[5;9r\x1b[4h\x1b[?1h\x1b=\x1b[>4;1m\x1bcafter",
+        ),
+        fixture(
+            "the alternate screen over a main screen",
+            "main one\n\x1b[31mred main\x1b[0m   \n\x1b[44m  \x1b[0m\x1b[5;7Hcursor\
+             \x1b[?1049h\x1b[Halt text",
+        ),
+        fixture(
+            "the alternate screen with no cursor saved",
+            "main\n  spaced  \x1b[?47h\x1b[Halt",
+        ),
+        fixture(
+            "a cursor saved by an earlier alternate screen",
+            "a\x1b[3;4H\x1b[?1049hX\x1b[?1049l\x1b[10;10H\x1b[?1047hY",
+        ),
+        Fixture {
+            paste_focus: (true, true),
+            ..fixture(
+                "a full-screen program's modes",
+                format!(
+                    "{}\x1b[?1049h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\
+                     \x1b[>4;1m\x1b[2;20r\x1b[Hdialog",
+                    bar(30)
+                ),
+            )
+        },
+    ]);
+    for (name, resize) in [
+        ("a scroll region resized", (80, 12)),
+        ("a scroll region resized wider", (100, 24)),
+    ] {
+        all.push(Fixture {
+            resize: Some(resize),
+            ..fixture(name, "\x1b[4;18r\x1b[?6h\x1b[?1000htext")
+        });
+    }
+    all.push(Fixture {
+        resize: Some((60, 20)),
+        ..fixture(
+            "a full-screen program resized",
+            format!(
+                "{}{}\x1b[?1049h\x1b[?1002h\x1b[3;15r\x1b[Hdialog",
+                "m".repeat(75),
+                bar(40)
+            ),
+        )
+    });
+    all.push(Fixture {
+        rows: 5,
+        scrollback: 30,
+        ..fixture("bars in the history", {
+            let mut text = String::new();
+            for i in 0..12 {
+                text.push_str(&bar(10 + i * 4));
+                text.push_str(&format!("row {i}   \n"));
+            }
+            text
+        })
+    });
     all.push(Fixture {
         scrollback: 10,
         ..fixture("history", {
@@ -398,8 +680,9 @@ impl Tmux {
     }
 
     /// Shows `fixture` in a pane of its own, and once the screen is still, returns its
-    /// capture and the cursor, and closes the pane's session.
-    fn show(&self, n: usize, fixture: &Fixture) -> (Vec<u8>, String) {
+    /// capture, its capture keeping trailing spaces (`-N`), and the cursor, and closes the
+    /// pane's session.
+    fn show(&self, n: usize, fixture: &Fixture) -> Shown {
         let file = self.dir.join(format!("{n}.bin"));
         std::fs::write(&file, &fixture.bytes).unwrap();
         let session = format!("f{n}");
@@ -429,6 +712,8 @@ impl Tmux {
                 args.extend(["-S", start.as_str()]);
             }
             let text = self.run(&args);
+            args.push("-N");
+            let kept = self.run(&args);
             let cursor = self.run(&[
                 "display-message",
                 "-p",
@@ -436,7 +721,18 @@ impl Tmux {
                 s,
                 "#{cursor_x},#{cursor_y} #{pane_width}x#{pane_height}",
             ]);
-            (text, String::from_utf8_lossy(&cursor).trim().to_owned())
+            let modes = self.run(&["display-message", "-p", "-t", s, MODES_FORMAT]);
+            // The main screen under the alternate one: nothing (-q) when it isn't on.
+            let main = self.run(&["capture-pane", "-e", "-p", "-a", "-q", "-t", s]);
+            let main_kept = self.run(&["capture-pane", "-e", "-p", "-a", "-q", "-N", "-t", s]);
+            Shown {
+                text,
+                kept,
+                cursor: String::from_utf8_lossy(&cursor).trim().to_owned(),
+                modes: String::from_utf8_lossy(&modes).trim().to_owned(),
+                main,
+                main_kept,
+            }
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut last = capture(&session);
@@ -451,6 +747,23 @@ impl Tmux {
         self.close(&session);
         shown
     }
+}
+
+/// A pane's screen as tmux printed it.
+#[derive(PartialEq)]
+struct Shown {
+    /// `capture-pane -e -p`.
+    text: Vec<u8>,
+    /// `capture-pane -e -p -N`: trailing spaces kept.
+    kept: Vec<u8>,
+    /// `cursor_x,cursor_y widthxheight`.
+    cursor: String,
+    /// [`MODES_FORMAT`], as tmux prints it.
+    modes: String,
+    /// `capture-pane -e -p -a`: the main screen under the alternate one, or nothing.
+    main: Vec<u8>,
+    /// `capture-pane -e -p -a -N`.
+    main_kept: Vec<u8>,
 }
 
 impl Drop for Tmux {
@@ -484,6 +797,10 @@ fn check(tmux: &Tmux, fixtures: &[Fixture]) -> Vec<String> {
     let mut failures = Vec::new();
     let version = tmux.numbers();
     tmux.hold();
+    let known = known_formats(&tmux.run(&["display-message", "-p", "-a", "-t", "hold"]));
+    // As the fleet's tmux and the model (vt::screen::EXTENDED_KEYS) have it: a program
+    // that asks for extended keys gets them.
+    tmux.run(&["set-option", "-s", "extended-keys", "on"]);
     for (n, fixture) in fixtures.iter().enumerate() {
         if let Some(since) = fixture.since
             && version < since
@@ -494,27 +811,80 @@ fn check(tmux: &Tmux, fixtures: &[Fixture]) -> Vec<String> {
             );
             continue;
         }
-        let (expected, cursor) = tmux.show(n, fixture);
+        let Shown {
+            text,
+            kept,
+            cursor,
+            modes,
+            main,
+            main_kept,
+        } = tmux.show(n, fixture);
         let mut model = Terminal::new(fixture.cols, fixture.rows, 2000, "test");
         model.feed(&onlcr(&fixture.bytes));
         if let Some((x, y)) = fixture.resize {
             model.resize(x, y);
         }
-        let text = model.capture(fixture.scrollback);
+        let ours_text = model.capture(fixture.scrollback);
+        let ours_kept = model.capture_with(fixture.scrollback, true);
         let (x, y, _) = model.cursor();
         let (cols, rows) = model.size();
         let ours = format!("{x},{y} {cols}x{rows}");
-        if expected != text.as_bytes() {
+        if text != ours_text.as_bytes() {
             failures.push(format!(
                 "{}: the frame differs {}",
                 fixture.name,
-                first_difference(&expected, text.as_bytes())
+                first_difference(&text, ours_text.as_bytes())
+            ));
+        } else if kept != ours_kept.as_bytes() {
+            failures.push(format!(
+                "{}: the frame keeping trailing spaces (-N) differs {}",
+                fixture.name,
+                first_difference(&kept, ours_kept.as_bytes())
             ));
         } else if cursor != ours {
             failures.push(format!(
                 "{}: tmux's cursor is {cursor}, rlxd's {ours}",
                 fixture.name
             ));
+        }
+        // #95: the modes and the main screen, compared for every fixture.
+        let ours_modes = model_modes(&model);
+        let (modes, standing_in) = tmux_modes(&modes, &known, fixture);
+        if modes != ours_modes {
+            let checked = if standing_in.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (tmux {}.{} has no #{{{}}}: for those, the values the fixture set)",
+                    version.0,
+                    version.1,
+                    standing_in.join("}, #{")
+                )
+            };
+            failures.push(format!(
+                "{}: the modes differ{checked}\n  tmux: {modes}\n  rlxd: {ours_modes}",
+                fixture.name
+            ));
+        }
+        // Off the alternate screen tmux's -a -q prints a bare newline: the modes above
+        // already compared whether it is on.
+        let alternate = modes.contains(" alt=1 ");
+        for (keep, theirs) in [(false, &main), (true, &main_kept)] {
+            if !alternate {
+                continue;
+            }
+            let ours_main = model
+                .main_screen(keep)
+                .map(|(text, _)| text)
+                .unwrap_or_default();
+            if *theirs != ours_main.as_bytes() {
+                failures.push(format!(
+                    "{}: the main screen (-a{}) differs {}",
+                    fixture.name,
+                    if keep { " -N" } else { "" },
+                    first_difference(theirs, ours_main.as_bytes())
+                ));
+            }
         }
     }
     failures

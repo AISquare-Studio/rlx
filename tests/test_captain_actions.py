@@ -39,6 +39,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from aisquare.cli.app import app
 from aisquare.core import paths
 from aisquare.core.agent_adapters import claude_screen as screen_reader
+from aisquare.core.agents import current_install
 from aisquare.core.ids import new_agent_id, new_event_id, new_task_id
 from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
@@ -664,14 +665,22 @@ SERVE_ENTRIES = {
 def test_the_stdio_server_closes_itself_after_the_idle_deadline(
     entry: str, isolated_home: Path
 ) -> None:
-    """``--close-after`` is the same idle deadline ``aisquare serve --stdio`` keeps (#19)."""
+    """``--close-after`` is the same idle deadline ``aisquare serve --stdio`` keeps (#19).
+
+    The notice names the program as ``prog.word()`` answers in the server's own process:
+    ``rlx`` where the ``rlx`` first on PATH is this install's (``program.ours_on_path``).
+    conftest's ``hints_print_rlx`` pins that in this process only, so the server's PATH starts
+    with this install's own scripts, as a person's does (TP3: with another ``rlx`` first, as
+    the fleet's installed one is on a developer's PATH, the notice said ``aisquare``)."""
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(filter(None, [str(current_install().parent), env.get("PATH")]))
     started = time.perf_counter()
     proc = subprocess.Popen(
         [sys.executable, *SERVE_ENTRIES[entry], "--close-after", "1"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=os.environ.copy(),
+        env=env,
     )
     assert proc.stdin is not None and proc.stderr is not None
     try:

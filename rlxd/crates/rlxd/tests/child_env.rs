@@ -46,6 +46,9 @@ fn allowlisted(root: &std::path::Path) -> Vec<(&'static str, String)> {
         ("SSL_CERT_DIR", nowhere.clone()),
         ("NODE_EXTRA_CA_CERTS", nowhere.clone()),
         ("REQUESTS_CA_BUNDLE", nowhere),
+        // A user's telemetry opt-outs (#84).
+        ("DO_NOT_TRACK", "1".to_owned()),
+        ("AISQUARE_NO_TELEMETRY", "1".to_owned()),
     ];
     if cfg!(target_os = "linux") {
         set.push(("XDG_RLXD_CHECK", "1".to_owned()));
@@ -149,8 +152,8 @@ fn a_run_and_a_sign_in_get_the_allowlist_and_the_apps_values_never_the_canary() 
     });
     for name in listed {
         // What the test's environment gives rlxd (TestHome passes it on, HOME and PATH
-        // included).
-        if std::env::var_os(name).is_some_and(|v| !v.is_empty()) {
+        // included, but none of its own `AISQUARE_*`: an agent's identity).
+        if !name.starts_with("AISQUARE_") && std::env::var_os(name).is_some_and(|v| !v.is_empty()) {
             expected.push((*name).to_owned());
         }
     }

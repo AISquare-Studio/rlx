@@ -411,6 +411,7 @@ def test_the_installers_workflow_uploads_only_when_asked() -> None:
     "pin",
     [
         r"SHFMT=v[\d.]+",
+        r"SHFMT_SHA256=\w+",
         r"PSScriptAnalyzer -RequiredVersion [\d.]+",
         r"-ExcludeRule [A-Za-z]+",
         r"shfmt -i \d+ -ci",
@@ -421,6 +422,35 @@ def test_the_release_checks_match_install_yml(pin: str) -> None:
     ours = set(re.findall(pin, (WORKFLOWS / "installers-check.yml").read_text(encoding="utf-8")))
     theirs = set(re.findall(pin, (WORKFLOWS / "install.yml").read_text(encoding="utf-8")))
     assert ours and ours == theirs, (ours, theirs)
+
+
+@pytest.mark.parametrize("workflow", ["install.yml", "installers-check.yml"])
+def test_the_shfmt_download_survives_a_github_hiccup_and_is_checked(workflow: str) -> None:
+    """A single ``curl -fsSL`` of shfmt failed install.yml's static job on a transient GitHub
+    error (``curl: (22)``, twice in the 0.10.2 train), and installers-check.yml, publish.yml's
+    precheck, fetches it the same way, so one would stop a release before PyPI. The fetch is
+    tried again a bounded number of times, and the file is checked against the sha256 its
+    release publishes before it is made runnable, failing in words if it differs."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    start = text.index("SHFMT=v")
+    fetch = text[start : text.index("sudo mv /tmp/shfmt /usr/local/bin/shfmt", start)]
+
+    curls = re.findall(r"^\s*curl .*", fetch, re.MULTILINE)
+    assert len(curls) == 1, fetch
+    flags = curls[0].split()
+    assert "-fsSL" in flags and "--retry-all-errors" in flags, curls
+    assert flags[flags.index("--retry") + 1] == "3", curls
+    assert flags[flags.index("--retry-delay") + 1] == "5", curls
+    assert flags[flags.index("-o") + 1] == "/tmp/shfmt", curls
+
+    pin = re.search(r"^\s*SHFMT_SHA256=([0-9a-f]{64})$", fetch, re.MULTILINE)
+    assert pin, fetch
+    check = fetch.index('echo "${SHFMT_SHA256}  /tmp/shfmt" | sha256sum --check --quiet -')
+    assert fetch.index(curls[0]) < check < fetch.index("chmod +x /tmp/shfmt"), fetch
+    assert re.search(r"^\s*if ! echo \"\$\{SHFMT_SHA256\}", fetch, re.MULTILINE), fetch
+    refusal = fetch[check : fetch.index("fi\n", check)]
+    assert "::error::shfmt ${SHFMT} " in refusal and "not installed" in refusal, refusal
+    assert "exit 1" in refusal, refusal
 
 
 @pytest.mark.parametrize("workflow", ["install.yml", "installers-check.yml"])
