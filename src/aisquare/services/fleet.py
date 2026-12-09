@@ -215,7 +215,7 @@ TASK_SHORT = 8
 """Characters of a task id (after ``tsk_``) that name it in a branch — the same
 width ``services.team.short_id`` uses for sessions."""
 
-NUDGE_TEXT = "aisquare: board update — read the delta above."
+NUDGE_TEXT = "rlx: board update — read the delta above."
 """The one line a nudge types (§7.3). It carries nothing — the existing delta
 injection on ``UserPromptSubmit`` delivers the details — and never starts with
 ``/`` or ``!``, Claude Code's command prefixes."""

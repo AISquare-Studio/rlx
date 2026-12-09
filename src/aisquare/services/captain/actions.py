@@ -1433,7 +1433,7 @@ def _wololo(target: ProjectInfo, label: str, task: str) -> Outcome:
         told = fleet.tell(
             target,
             label,
-            f"aisquare: the captain reassigned you — {card.id} is claimed for you: "
+            f"rlx: the captain reassigned you — {card.id} is claimed for you: "
             f"{card.title}. Read it with `aisquare task show {card.id}` and start"
             + (f"; {'; '.join(moves)}." if moves else "."),
             sender=actor,

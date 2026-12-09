@@ -1448,8 +1448,7 @@ def _user_fact(text: str, stamp: str) -> TranscriptFact | None:
         return TranscriptFact(stamp, FACT_CONTINUATION) if _STOP_HOOK_RUN.search(hook[1]) else None
     if not text.strip() or _own(text):
         return None
-    wake = " ".join(text.split()) == prompt_origin.WAKE_TEXT
-    return TranscriptFact(stamp, FACT_PROMPT, "wake" if wake else "text")
+    return TranscriptFact(stamp, FACT_PROMPT, "wake" if prompt_origin.is_wake(text) else "text")
 
 
 _SCRIPT_TOOL = "exec"

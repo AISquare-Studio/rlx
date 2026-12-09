@@ -230,7 +230,7 @@ def test_a_detail_file_is_the_contract(work: Path, tmp_path: Path) -> None:
 
 def test_a_missing_block_warns_and_refuses_when_strict(work: Path) -> None:
     code, _out, err = _add("a", "--detail", "objective: x\nboundaries: y")
-    assert code == 0 and "aisquare: the contract has no acceptance: block" in err
+    assert code == 0 and "rlx: the contract has no acceptance: block" in err
     result = CliRunner().invoke(
         app, ["--json", "task", "add", "b", "--detail", "objective: x\nboundaries: y"]
     )
