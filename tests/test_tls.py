@@ -42,7 +42,10 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "aisquare"
 
 #: A handshake with this suite's own TLS server: a hang guard, not a bound. These ask which
 #: store verified, never how fast; 5 s timed out on loaded windows-latest runners (CI runs
-#: 41682554543, 41696937358, 44142230657, 45639456505).
+#: 41682554543, 41696937358, 44142230657, 45639456505; and 48256148321, a redirect still left
+#: at 5 s). The server's side of it runs inside ``accept``, on the server's one
+#: ``serve_forever`` thread (its listening socket is wrapped), which a loaded runner is slow
+#: to schedule; the connect itself waits in the backlog from the start.
 _HANDSHAKE_S = 60.0
 
 
@@ -1043,7 +1046,8 @@ def test_an_http_request_redirected_to_https_verifies_through_the_shared_context
     thread.start()
     try:
         _certifi_only(monkeypatch, https_server.ca_file)
-        with tls.urlopen(f"http://127.0.0.1:{server.server_address[1]}/", timeout=5) as response:
+        redirected = f"http://127.0.0.1:{server.server_address[1]}/"
+        with tls.urlopen(redirected, timeout=_HANDSHAKE_S) as response:
             assert response.status == 200 and json.loads(response.read()) == LIVE_USAGE
             assert response.geturl() == https_server.url
     finally:
