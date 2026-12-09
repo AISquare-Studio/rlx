@@ -69,7 +69,6 @@ from aisquare.cli.ui.sidebar import (
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
 from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
@@ -416,12 +415,12 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
     if not parked(status):
         return None
     kind = agent.agent or accounts_core.AGENT
-    adapter = recorded_adapter(agent.agent)
     session = status.session
-    family = (
-        harness.model_family(session.model if session is not None else None)
-        if adapter is not None and adapter.capabilities.model_ladders
-        else None
+    # The switch's own family (``fleet.switch``): with no model on record, every family's
+    # week counts, so *Move* never offers an account whose Opus week is spent to an agent
+    # that may run Opus (``accounts_service.UNKNOWN_FAMILY``).
+    family = accounts_service.session_family(
+        agent.agent, session.model if session is not None else None
     )
     # The account it leaves, read as the switch reads it: the row's slot, else its session's
     # config dir's, so a row its spawn put on no account is not offered the one it is on.
