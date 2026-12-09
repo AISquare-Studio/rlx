@@ -142,14 +142,14 @@ DOORS: dict[str, Door] = {
         "%1",
         "coder-1",
         "converted",
-        "the captain reassigned you",
+        "rlx: the captain reassigned you",
     ),
     "attach_persona": Door(
         lambda card: actions.attach_persona("alpha", "coder-1", "skeptic"),
         "%1",
         "coder-1",
         "attached",
-        "the operator attached persona skeptic to you",
+        "rlx: the operator attached persona skeptic to you",
     ),
 }
 

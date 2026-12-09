@@ -976,7 +976,7 @@ def _user_fact(line: bytes) -> tuple[str, FactKind, str] | None:
         return None  # "… for tool use": the denial beside it is the fact
     if not claude_usage._is_prompt(entry):
         return None
-    if " ".join(text.split()) == prompt_origin.WAKE_TEXT:
+    if prompt_origin.is_wake(text):
         return stamp, FACT_PROMPT, "wake"
     if prompt_origin.only_task_notifications(text):
         return stamp, FACT_PROMPT, "notice"
