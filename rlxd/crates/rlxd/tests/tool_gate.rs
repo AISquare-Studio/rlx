@@ -1202,9 +1202,7 @@ fn kill_9_of_rlxd_with_a_tool_hanging_leaves_the_call_unknown() {
     let pid = home.status()["pid"].as_u64().unwrap();
     drop(app);
     common::kill_hard(pid);
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start_dev();
     let got = call(&home, "run.get", &json!({"run_id": r}));
     assert_eq!(got["state"], "failed", "{got}");

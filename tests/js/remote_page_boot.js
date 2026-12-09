@@ -4078,7 +4078,13 @@ async function main() {
   process.stdout.write(JSON.stringify(report) + "\n");
 }
 
-main().catch((error) => {
-  process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");
-  process.exitCode = 1;
-});
+/* Run, it prints the report. Required, it runs nothing and lends its fake browser to a
+ * scenario that feeds the page what a real Remote answered (remote_restart_notes.js). */
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(String(error && error.stack ? error.stack : error) + "\n");
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { bootPage, signedIn, settle, find, buttonNamed, click, textsOf, descendants };

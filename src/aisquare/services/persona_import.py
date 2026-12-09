@@ -43,8 +43,11 @@ from pydantic import BaseModel, ValidationError
 
 from aisquare.core import harness
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.paths import aisquare_home
 from aisquare.core.personas import BODY_SOFT_CAP, SKILL_NAME_MAX
+from aisquare.core.places import APP_SETTINGS
+from aisquare.services import account_provider
 
 if TYPE_CHECKING:
     from aisquare.services.agent_launch import ResolvedAgent
@@ -84,7 +87,7 @@ _CLOSE = "SOURCE>>>"
 
 NO_ENGINE_IN_APP = (
     "install the manager's agent and sign it in on the Accounts page, or change the manager's "
-    "preset in Settings ▸ App settings; the api engine needs Anthropic credentials set in the "
+    f"preset in {APP_SETTINGS}; the api engine needs Anthropic credentials set in the "
     "environment rlx runs in"
 )
 """What the Import dialog says to do when no import engine could run: where in rlx the
@@ -203,10 +206,16 @@ def _manager_env(selected: ResolvedAgent) -> tuple[dict[str, str], Path]:
         choice = accounts_service.choose(
             role="manager", agent=selected.adapter.id, pick=selected.pick
         )
+    except accounts_service.HeldOut as exc:  # import has no --account: the binding names it
+        raise EngineUnavailable(f"manager engine: {exc.for_role('manager')}") from None
     except accounts_service.NoSuchAccount as exc:  # WrongAgent too
         raise EngineUnavailable(f"manager engine: {exc}") from None
     if choice.account is not None:
         accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
+    # Not rewritten for its provider here: `draft_with_manager`, its one caller, runs the
+    # engine's call and this environment through the one provider rewrite
+    # (`account_provider.on_provider`), keyed on the slot `env` names, which nothing here
+    # changes (a second, env-only pass here did the same work twice: hard reviewer's N4).
     env["AISQUARE_TEAM"] = "0"
     return env, choice.account.config_dir if choice.account is not None else selected.config_dir
 
@@ -247,6 +256,11 @@ def draft_with_manager(
     binary = selected.binary.binary
     model = manager_model(selected)
     env, config_dir = _manager_env(selected)
+    routed = account_provider.in_env(env, adapter.id)
+    if routed is not None:
+        # On a Kimi Code-backed slot the slot's own model, never the ladder's: the rewrite
+        # below names it (`--model`, the slot's pin).
+        model = None
     home = aisquare_home()
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -275,7 +289,16 @@ def draft_with_manager(
         # bare name, CreateProcess looks for ``claude.exe`` alone, and the engine reported
         # an agent that its name in a shell runs as not on PATH (review of #240, "also
         # confirmed").
-        argv = [shutil.which(binary) or binary, *call]
+        # The one provider rewrite every launch runs through, keyed on the slot this
+        # environment runs on: on a Kimi Code-backed slot the ladder's model is the slot's
+        # Kimi id (an id Kimi does not know falls back, silently, to another model without
+        # thinking), and thinking stays on.
+        try:
+            argv = account_provider.on_provider(
+                [shutil.which(binary) or binary, *call], env, routed, agent=adapter.id
+            ).argv
+        except claude_kimi.ModelRefused as exc:
+            raise EngineUnavailable(f"manager engine: {exc}") from None
         if cancel is not None and cancel.is_set():
             raise ImportCancelled("the import was cancelled before the manager engine started")
         try:
@@ -315,15 +338,18 @@ def draft_with_manager(
         except BaseException:
             _stop(process)
             raise
+        on = f" on {routed.where()}" if routed is not None else ""
         if process.returncode != 0:
             detail = _first_line(stderr) or _envelope_result(stdout)
             tail = f" — {detail}" if detail else ""
-            raise EngineUnavailable(f"manager engine: {binary} exited {process.returncode}{tail}")
+            raise EngineUnavailable(
+                f"manager engine: {binary} exited {process.returncode}{on}{tail}"
+            )
         answer = adapter.headless_answer(stdout, out)
     if answer is None:
         detail = _envelope_result(stdout)
         tail = f" — {detail}" if detail else ""
-        raise EngineUnavailable(f"manager engine: {adapter.label} gave no JSON answer{tail}")
+        raise EngineUnavailable(f"manager engine: {adapter.label} gave no JSON answer{on}{tail}")
     try:
         return PersonaDraft.model_validate(answer)
     except ValidationError:
@@ -378,7 +404,14 @@ def draft_with_api(
     ``ANTHROPIC_AUTH_TOKEN``, an ``ant auth login`` profile); aisquare stores no key.
     ``messages.parse`` validates the answer against :class:`PersonaDraft`. The usage
     goes to ``progress``, because an import costs money and says so.
+
+    Never from a Kimi Code session's environment (a shell in a Kimi agent's pane): the SDK
+    would follow its inherited base URL to Kimi with this environment's Anthropic key, so the
+    engine refuses and the ladder goes on (``account_provider.anthropic_api_refusal``).
     """
+    refusal = account_provider.anthropic_api_refusal(os.environ)
+    if refusal is not None:
+        raise EngineUnavailable(f"api engine: {refusal}")
     try:
         import anthropic
     except ImportError:

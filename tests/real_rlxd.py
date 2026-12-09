@@ -29,6 +29,19 @@ import pytest
 _RLXD_BIN = os.environ.get("RLXD_BIN") or None
 _REQUIRED = bool(os.environ.get("RLXD_INTEROP_REQUIRED"))
 
+#: rlx's config in the fixture's home: no rlx run there, such as the brain rlxd starts,
+#: sends the daily active ping or reaches the API (#83). rlxd starts what it runs from a
+#: cleared environment, so nothing this suite sets for its own processes (``DO_NOT_TRACK``,
+#: a network guard) reaches them; every rlx in the home reads this file. Its ``api_url`` is
+#: a closed port on this machine. An rlx without the ping ignores the key.
+RLX_CONFIG = (
+    "# rlxd's tests (#83): no rlx in a test home sends the active ping, or reaches the API.\n"
+    'api_url = "http://127.0.0.1:9"\n'
+    "\n"
+    "[sharing]\n"
+    "active_ping = false\n"
+)
+
 
 def _rlxd() -> Path:
     if _RLXD_BIN is None:
@@ -93,6 +106,7 @@ def rlxd(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rlxd]:
     bytes (pytest's tmp_path on macOS does not). Python's registry reads that home."""
     binary = _rlxd()
     home = Path(tempfile.mkdtemp(prefix="rlxd-"))
+    (home / "config.toml").write_text(RLX_CONFIG, encoding="utf-8")
     monkeypatch.setenv("AISQUARE_HOME", str(home))
     monkeypatch.delenv("RLX_HOME", raising=False)
     try:

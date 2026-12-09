@@ -274,9 +274,9 @@ pub use pty::{
     ID_LENGTH as PTY_ID_LENGTH, MAX_KEY_NAME as MAX_PTY_KEY_NAME, MAX_LABEL as MAX_PTY_LABEL,
     MAX_SCROLLBACK as MAX_PTY_SCROLLBACK, MAX_SIGNAL as MAX_PTY_SIGNAL, MAX_SIZE as MAX_PTY_SIZE,
     MAX_WRITE as MAX_PTY_WRITE, PtyCursor, PtyExited, PtyInfo, PtyInput, PtyKillParams, PtyList,
-    PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams,
-    PtySubscribeParams, PtyWriteParams, check_id as check_pty_id,
-    check_key_name as check_pty_key_name, errors as pty_errors,
+    PtyMainScreen, PtyModes, PtyMouseModes, PtyOutput, PtyPoint, PtyRef, PtyResizeParams,
+    PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams,
+    check_id as check_pty_id, check_key_name as check_pty_key_name, errors as pty_errors,
 };
 pub use request::{Params, Request, RequestId, methods};
 pub use route::{

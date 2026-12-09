@@ -32,8 +32,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.confirm_button import ConfirmButton
-from aisquare.cli.ui.sidebar import SETTINGS_ICON
+from aisquare.cli.ui.theme import icon_ink
 from aisquare.models import ProjectGroup, ProjectInfo
 from aisquare.services.project import display_name
 
@@ -222,7 +223,9 @@ class ProjectMenu(RowMenu):
         resume = self.can.get(RESUME, True)
         options = []
         if pause or not resume:
-            options.append(Option("⏸ Pause agents…", id=PAUSE, disabled=not pause))
+            options.append(
+                Option(f"{icons.PAUSED_ICON} Pause agents…", id=PAUSE, disabled=not pause)
+            )
         if resume:
             options.append(Option("▶ Resume agents…", id=RESUME))
         return options
@@ -234,7 +237,7 @@ class ProjectMenu(RowMenu):
             yield MenuOptions(
                 Option("✎ Rename", id=RENAME),
                 Option(f"📌 {pin}", id=PIN),
-                Option(f"{SETTINGS_ICON} Open settings", id=SETTINGS),
+                Option(f"{icons.SETTINGS_ICON} Open settings", id=SETTINGS),
                 None,
                 *self.agent_options(),
                 None,
@@ -293,7 +296,12 @@ class GroupMenu(RowMenu):
         fold = "▾ Expand" if self.group.collapsed else "▸ Collapse"
         moves = self.move_options()
         with Vertical(id="project-menu"):
-            yield Static(Text(f"📁 {self.group.name}"), id="project-menu-title")
+            title = Text()
+            if icons.GROUP_ICON:
+                title.append(icons.GROUP_ICON, style=icon_ink(self.app.current_theme))
+                title.append(" ")
+            title.append(self.group.name)
+            yield Static(title, id="project-menu-title")
             yield MenuOptions(
                 Option("✎ Rename…", id=RENAME),
                 Option(f"📌 {pin}", id=PIN),

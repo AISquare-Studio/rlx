@@ -37,7 +37,7 @@ def _two(monkeypatch: pytest.MonkeyPatch, **by_token: dict[str, Any] | int) -> _
     _slot("work@example.com", "tok-work")
     _slot("home@example.com", "tok-home")
     endpoint = _Usage(dict(by_token))
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     return endpoint
 
 

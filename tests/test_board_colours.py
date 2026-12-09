@@ -5,7 +5,8 @@ much. Make it more muted and relative to the theme. Right now it is pricking my 
 Stream's chips were reverse video: a role's or a status's terminal colour, or the text colour
 itself, as a solid fill; and the narrow board's switch drew the half it shows the same way.
 The chips are now the theme's chip variables (``theme.chip_colours``): a neutral chip with its
-text in the role's tone, or a status's tone as a low tint with an ink that reads on it.
+text in the role's tone; a status chip, on a task's latest line alone, the neutral chip with
+the muted ink (BF3: it was the status's tone as a low tint).
 
 Measured three ways: the variables under every theme rlx offers (a ratio for every chip, by
 WCAG's sum as tests/test_ui_agent_mark_contrast does it), the board as ``board -w`` draws it
@@ -22,8 +23,6 @@ import ast
 import asyncio
 import dataclasses
 import inspect
-import itertools
-import math
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,7 +31,7 @@ from typing import Any
 import pytest
 from rich.errors import StyleSyntaxError
 from rich.style import Style as RichStyle
-from textual.color import Color, rgb_to_lab
+from textual.color import Color
 from textual.geometry import Region
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
@@ -45,13 +44,13 @@ from aisquare.cli.ui import theme as theme_mod
 from aisquare.cli.ui.board import NAMED_TONES, STATUS_ICONS, WAITING, BoardPanel, chip_style
 from aisquare.cli.ui.board_parts import BoardSwitch, LaneRow
 from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
     CHIP_VARIABLE,
     FADE_OPACITY,
+    NEUTRAL_STRENGTH,
     RLX_THEME,
-    TINT_PREFIX,
-    TINT_STRENGTH,
-    TINTS,
     chip_colours,
+    role_ink,
 )
 from aisquare.core import event_time
 from aisquare.models import ProjectInfo, TaskStatus, TeamEvent, TeamSession, TeamTask
@@ -77,14 +76,36 @@ CALM = 1.6
 """The most a Board background may stand off the ground it sits on, as a WCAG ratio. A 10-20%
 tint of a theme's tone over its surface measures 1.03 to 1.49 here; the reverse-video chips it
 replaces measured 3 to 17."""
-APART = 10.0
-"""The least two statuses' chips may differ by: CIE76 dE (the distance in CIELAB), of their inks
-or of their grounds, whichever is more. rc's todo and dropped were 13.3 apart in solarized-dark;
-the first chips here made them one colour there (2.2, #99's tester)."""
 
-STATUS_CHIPS = {
-    status: chip_style(style, tinted=True) for status, (_g, style, _m) in STATUS_ICONS.items()
-}
+
+def _drawn_status_chip(status: str) -> str:
+    """``status``'s chip as ``board.stream_line`` draws it, on a line about a task that is
+    ``status`` now: the style of the span its glyph and its word are drawn in."""
+    glyph = STATUS_ICONS[status][0]
+    line = board_mod.stream_line(
+        TeamEvent(
+            seq=1,
+            id="evt_status_chip",
+            project_id="prj_colours",
+            session_id=None,
+            kind="task_claimed",
+            text="a line about a task",
+            task_id="tsk_status_chip",
+            created_at=datetime(2026, 12, 3, 12, tzinfo=UTC),
+        ),
+        {},
+        statuses={"tsk_status_chip": status},
+    )
+    at = line.plain.index(f" {glyph} {status} ")
+    [style] = [span.style for span in line.spans if span.start == at]
+    assert isinstance(style, str), style
+    return style
+
+
+STATUS_CHIPS = {status: _drawn_status_chip(status) for status in STATUS_ICONS}
+"""Each status's chip as ``board.stream_line`` draws it: the muted ink on the neutral chip,
+whatever the status (BF3). Read off a drawn line, so the one-style check below reads what the
+board draws, not a style this file builds (BF2b, #7861)."""
 ROLE_CHIPS = {
     **{role: chip_style(style) for role, style in watch._ROLE_STYLE.items()},
     "another role": chip_style(watch.ROLE_STYLE_NONE),  # watch._who's, a role with no colour
@@ -96,13 +117,8 @@ ALL_CHIPS = {
     **{f"author {k}": v for k, v in ROLE_CHIPS.items()},
     "kind": KIND_CHIP,
 }
-CHIP_GROUNDS = {
-    f"${CHIP_VARIABLE}",
-    *(f"${TINT_PREFIX}{tone}" for tone in TINTS),
-    f"${TINT_PREFIX}*",
-}
-"""What a Textual style in the Board's code may lay its text on (``on $…``): the neutral chip or a
-status's tint. ``*`` stands for the tone the code fills in (``f"… on ${TINT_PREFIX}{tone}"``)."""
+CHIP_GROUNDS = {f"${CHIP_VARIABLE}"}
+"""What a Textual style in the Board's code may lay its text on (``on $…``): the neutral chip."""
 
 
 def _generated(theme: Theme) -> dict[str, str]:
@@ -118,11 +134,6 @@ def _resolve(style: str, theme: Theme) -> tuple[Color, Color]:
     assert len(names) == 2 and words == [f"${names[0]}", "on", f"${names[1]}"], style
     assert f"${names[1]}" in CHIP_GROUNDS, style
     return Color.parse(variables[names[0]]), Color.parse(variables[names[1]])
-
-
-def _delta_e(one: Color, other: Color) -> float:
-    """CIE76 dE: the straight distance of two colours in CIELAB."""
-    return math.dist(rgb_to_lab(one), rgb_to_lab(other))
 
 
 # --- the variables, under every theme -----------------------------------------------------------
@@ -159,53 +170,45 @@ def test_every_chip_reads_at_aa_on_its_ground_in_every_theme(theme: str) -> None
 
 @pytest.mark.parametrize("theme", READABLE)
 def test_every_chip_ground_is_a_low_wash_of_the_surface(theme: str) -> None:
-    """Acceptance 1: a status's ground is its tone at 10-20% over the theme's surface, and a
-    neutral chip's the text colour at less; neither stands off the surface by more than CALM."""
+    """Acceptance 1: every chip's ground, the neutral chip, is the theme's text colour at
+    NEUTRAL_STRENGTH (under 10%) over its surface, and stands off it by no more than CALM."""
     colours = _generated(THEMES[theme])
     surface = Color.parse(colours["surface"])
-    variables = chip_colours(THEMES[theme])
-    assert 0.10 <= TINT_STRENGTH <= 0.20
-    for tone in TINTS:
-        ground = Color.parse(variables[f"{TINT_PREFIX}{tone}"])
-        assert ground == surface.blend(Color.parse(colours[tone]), TINT_STRENGTH), tone
-    grounds = [Color.parse(variables[CHIP_VARIABLE])]
-    grounds += [Color.parse(variables[f"{TINT_PREFIX}{tone}"]) for tone in TINTS]
-    loud = [g.hex for g in grounds if contrast(g.rgb, surface.rgb) > CALM]
-    assert not loud, loud
+    ground = Color.parse(chip_colours(THEMES[theme])[CHIP_VARIABLE])
+    assert 0 < NEUTRAL_STRENGTH < 0.10
+    assert ground == surface.blend(Color.parse(colours["foreground"]), NEUTRAL_STRENGTH)
+    assert contrast(ground.rgb, surface.rgb) <= CALM, ground.hex
 
 
 def test_a_terminal_theme_draws_its_chips_as_text_alone() -> None:
-    """ansi-dark and ansi-light: the terminal paints them, so no tint (no ratio can be known).
+    """ansi-dark and ansi-light: the terminal paints them, so no wash (no ratio can be known).
     Every chip's ground is the terminal's own background, no fill on a row, which keeps the
     chip's text off the keyboard's bar (on a transparent one the kind's default ink vanished
     there); its colour is its text, in the terminal's own ANSI colour of the tone."""
     assert {"ansi-dark", "ansi-light"} == TERMINALS
     for name in TERMINALS:
         variables = chip_colours(THEMES[name])
-        grounds = [CHIP_VARIABLE, *(f"{TINT_PREFIX}{tone}" for tone in TINTS)]
-        assert {variables[ground] for ground in grounds} == {"ansi_default"}, name
-        inks = {k: v for k, v in variables.items() if k not in grounds}
+        assert variables[CHIP_VARIABLE] == "ansi_default", name
+        inks = {k: v for k, v in variables.items() if k != CHIP_VARIABLE}
         assert all(value.startswith("ansi_") for value in inks.values()), inks
 
 
-def test_statuses_stay_apart_at_a_glance_in_every_theme() -> None:
-    """Acceptance 2: each status keeps its own glyph and word, and todo, waiting, doing, review,
-    blocked and dropped each their own colours, APART or more from one another in every theme
-    (done shares doing's green, as it always has: its ✓ and its word tell it apart, and whether
-    they should differ is the hub's call)."""
+def test_statuses_stay_apart_at_a_glance() -> None:
+    """Acceptance 2: each status keeps its own glyph and word. The Stream's status chip is one
+    style whatever the status (BF3: the muted ink on the neutral chip; it says the task's status
+    now), so there its glyph and its word tell it apart; the Work table's icon keeps each its own
+    colour: todo, waiting, doing, review, blocked and dropped. Done is no longer doing's green:
+    doing's, dimmer (BF11, the hub's small call e; ``tests/test_the_board_s_next_folds.py``
+    measures it as drawn). Before BF3 each status's chip was its tone as a low tint, measured
+    apart in every theme here."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
+    assert len(set(STATUS_CHIPS.values())) == 1, STATUS_CHIPS
+    icons = {status: board_mod.status_icon(status).style for status in STATUS_ICONS}
+    icons[WAITING] = board_mod.status_icon("todo", waiting=True).style
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
-    close: list[str] = []
-    for theme in READABLE:
-        chips = {status: _resolve(STATUS_CHIPS[status], THEMES[theme]) for status in apart}
-        for one, other in itertools.combinations(apart, 2):
-            (ink, ground), (other_ink, other_ground) = chips[one], chips[other]
-            gap = max(_delta_e(ink, other_ink), _delta_e(ground, other_ground))
-            if gap < APART:
-                close.append(f"{theme}: {one} and {other} dE {gap:.1f}")
-    assert not close, close
-    assert STATUS_CHIPS["done"] == STATUS_CHIPS["doing"]
+    assert len({icons[status] for status in apart}) == len(apart), icons
+    assert icons["done"] != icons["doing"]
 
 
 # --- the board as drawn ---------------------------------------------------------------------------
@@ -233,11 +236,8 @@ SESSIONS = [
     _session("ses_tester", "tester"),
     _session("ses_reviewer", "reviewer"),
     _session("ses_debugger", "debugger"),
-    _session("ses_scribe", "scribe"),  # a role watch._ROLE_STYLE has no colour for
+    _session("ses_scribe", "scribe"),  # a role theme.ROLE_TONES has no tone for
 ]
-NO_COLOUR = [s for s in SESSIONS if s.role not in watch._ROLE_STYLE]
-"""The sessions whose role has no colour of its own: the manager, the reviewer and the scribe,
-whose names were Rich's ``white`` (1.03:1 to 1.33:1 on the light themes, #99's review)."""
 STATUSES: list[TaskStatus] = ["todo", "doing", "review", "blocked", "done", "dropped"]
 TASKS = [
     TeamTask(
@@ -320,6 +320,7 @@ async def _measure(app: Any, theme: str) -> dict[str, Any]:
     loud: list[str] = []
     low: list[str] = []
     chips: dict[str, tuple[int, int, int]] = {}
+    inks: dict[str, tuple[int, int, int] | None] = {}
     for part in parts:
         own = _rgb(part.background_colors[1].rich_color)
         assert own is not None, part
@@ -330,7 +331,8 @@ async def _measure(app: Any, theme: str) -> dict[str, Any]:
                 low.append(f"{part!r} {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
             if ground != own and text.strip():
                 chips[text.strip()] = ground
-    return {"loud": loud, "low": low, "chips": chips}
+                inks[text.strip()] = ink
+    return {"loud": loud, "low": low, "chips": chips, "inks": inks}
 
 
 def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
@@ -339,7 +341,8 @@ def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
     """The board as ``board -w`` draws it, below 120 columns with the Stream shown, under each of
     the 20 themes in turn (``t``'s live switch): every background in the Stream, the lane, the
     team block and the switch stands off its widget's own ground by CALM or less, every chip's
-    text reads at 4.5:1 or more on it, and a status chip's ground is the active theme's tint."""
+    text reads at 4.5:1 or more on it, and a status chip is the theme's muted ink on its neutral
+    chip, whatever the status (BF3: it says the task's status now, as the Work table does)."""
 
     async def run() -> dict[str, dict[str, Any]]:
         app = watch._build_app_class(3600.0, PROJECT)()
@@ -359,14 +362,13 @@ def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
         assert not measured["loud"], (theme, measured["loud"])
         assert not measured["low"], (theme, measured["low"])
         variables = chip_colours(THEMES[theme])
-        tints = {
-            "▶ doing": variables[f"{TINT_PREFIX}success"],
-            "⛔ blocked": variables[f"{TINT_PREFIX}error"],
-            "👀 review": variables[f"{TINT_PREFIX}primary"],
-            "○ todo": variables[CHIP_VARIABLE],
-        }
-        for chip, colour in tints.items():
-            assert measured["chips"].get(chip) == Color.parse(colour).rgb, (theme, chip)
+        neutral = Color.parse(variables[CHIP_VARIABLE]).rgb
+        muted = Color.parse(variables[f"{CHIP_INK_PREFIX}muted"]).rgb
+        for status in STATUSES:
+            glyph = STATUS_ICONS[status][0]
+            chip = f"{glyph} {status}"
+            assert measured["chips"].get(chip) == neutral, (theme, chip)
+            assert measured["inks"].get(chip) == muted, (theme, chip)
 
 
 def _faded(ink: tuple[int, int, int], ground: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -405,9 +407,9 @@ async def _keyboard_row(app: Any, feed: OptionList) -> list[tuple[Any, ...]]:
 
 async def _wide(app: Any, theme: str) -> list[str]:
     """What reads below its floor on the wide board under ``theme``: each pane's title (4.5:1, 3:1
-    faded), a no-colour role's name in the team block (the block's own text colour, and 4.5:1 on
-    a light theme), a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar,
-    its text at 4.5:1), the Stream holding the keyboard and not."""
+    faded), every session's name in the team block (its role's ink, ``theme.role_ink``, at 4.5:1),
+    a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar, its text at
+    4.5:1), the Stream holding the keyboard and not."""
     app.theme = theme
     panel = app.query_one(BoardPanel)
     feed = panel.query_one("#feed", OptionList)
@@ -426,16 +428,18 @@ async def _wide(app: Any, theme: str) -> list[str]:
             if rest < TEXT or dimmed < FADED_TEXT:
                 low.append(f"{pane} title {text!r} {rest:.2f}:1, faded {dimmed:.2f}:1")
     block = panel.query_one("#sessions", Static)
-    own = _rgb(block.rich_style.color)
-    names = {team_service.board_name(session) for session in NO_COLOUR}
+    names = {team_service.board_name(session): session.role for session in SESSIONS}
     seen = set()
     for y in range(block.size.height):
         for text, ink, ground in _line(block, y):
-            for name in (name for name in names if name in text):
+            for name, role in names.items():
+                if name not in text:
+                    continue
                 seen.add(name)
-                if ink != own or (theme in LIGHT and contrast(ink, ground) < TEXT):
+                own = Color.parse(role_ink(THEMES[theme], role)).rgb
+                if ink != own or contrast(ink, ground) < TEXT:
                     low.append(f"team {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
-    assert seen == names, (theme, seen)
+    assert seen == set(names), (theme, seen)
     targets = [cell for y in range(feed.size.height) for cell in _line(feed, y) if "→" in cell[0]]
     assert targets, theme
     for text, ink, ground in targets:
@@ -460,8 +464,8 @@ def test_the_wide_board_reads_its_titles_names_targets_and_keyboard_row(scripted
 
     - a pane's title took its border's colour, ``$primary``, 2.61:1 in rlx and 1.91:1 in flexoki
       for the detail's: each title is now its tone as text (``$text-primary``);
-    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``: it is the
-      block's own text colour (``watch.ROLE_STYLE_NONE``);
+    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``; every
+      role's name is now its role's ink (BF13, ``theme.role_inks``), the Stream's colour of it;
     - a line's ``→ target`` was the terminal's yellow, 1.96:1 to 2.69:1 on the light themes: it
       is the theme's warning, made readable (``$rlx-chip-ink-warning``);
     - the chips broke the keyboard's bar into pieces: the row is now one bar, its text black or
@@ -564,7 +568,7 @@ def test_a_theme_switch_leaves_nothing_of_the_theme_before(scripted: None) -> No
     share kept the first one's chips (the keyboard's row, solarized-dark to -light: navy chips
     on the light theme). After a live ``t`` the Stream is drawn as a fresh app draws it in the
     new theme: solarized-dark to -light and back, the keyboard on a line; two themes alike but
-    for their success colour (every line's own style the same in both, the doing chips not);
+    for their success colour (every line's own style the same in both, the tester's name not);
     and every theme in the picker's order, then back again."""
     twins = [
         dataclasses.replace(THEMES["nord"], name="colours-twin-a"),
@@ -598,13 +602,16 @@ def test_a_theme_switch_leaves_nothing_of_the_theme_before(scripted: None) -> No
                 if drawn != await _fresh(app, feed):
                     stale.append(f"to {theme}")
             app.theme = "colours-twin-b"
-            chips = {cell[1].strip(): cell[3] for cell in await _fresh(app, feed) if len(cell) > 2}
-        return chips, stale
+            inks = {cell[1].strip(): cell[2] for cell in await _fresh(app, feed) if len(cell) > 2}
+        return inks, stale
 
-    chips, stale = asyncio.run(run())
+    inks, stale = asyncio.run(run())
     assert not stale, stale
-    tints = [Color.parse(chip_colours(twin)[f"{TINT_PREFIX}success"]).rgb for twin in twins]
-    assert tints[0] != tints[1] and chips["▶ doing"] == tints[1]  # the twins' doing chips differ
+    # A tester's name is in the success tone (``watch._ROLE_STYLE``: green), which the twins
+    # alone differ in. A status chip is muted in both (BF3).
+    tester = next(text for text in inks if text.endswith(" tester"))
+    success = [Color.parse(chip_colours(twin)[f"{CHIP_INK_PREFIX}success"]).rgb for twin in twins]
+    assert success[0] != success[1] and inks[tester] == success[1]  # the twins' testers differ
 
 
 # --- the source -----------------------------------------------------------------------------------
@@ -654,7 +661,7 @@ def _style_strings(tree: ast.Module) -> list[str]:
 
 def _whole_strings(tree: ast.Module, module: object = None) -> list[str]:
     """Every string in the module's code read whole: an f-string with the module's own string
-    constants filled in (``{TINT_PREFIX}`` is ``rlx-tint-``) and any other value as ``*``; every
+    constants filled in (``{CHIP_VARIABLE}`` is ``rlx-chip``) and any other value as ``*``; every
     other string as it stands (not its docstrings, nor an f-string's parts)."""
     skip = _docstrings(tree)
     whole: list[str] = []
@@ -730,5 +737,5 @@ def test_the_scan_sees_what_it_rules_out() -> None:
         ["$error"]
     ]
     chips = [s for s in _whole_strings(ast.parse(inspect.getsource(chip_style)), board_mod)]
-    assert "$rlx-tint-*-ink on $rlx-tint-*" in chips and "$rlx-chip-ink-* on $rlx-chip" in chips
+    assert "$rlx-chip-ink-* on $rlx-chip" in chips
     assert not [s for s in chips if _off_chip_grounds(s)]

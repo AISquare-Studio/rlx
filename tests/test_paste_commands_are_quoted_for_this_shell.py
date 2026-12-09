@@ -37,6 +37,8 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
     ("core/shell_line.py", "command_line"): (1, "it is the quoting: shlex.join off Windows"),
     ("core/agents.py", "_quote"): (1, "its POSIX branch; Windows has its own"),
     ("services/tray.py", "command_script"): (2, "a /bin/sh file macOS opens: never Windows's"),
+    ("services/app_entry.py", "program_text"): (1, "the /bin/sh program of a macOS app bundle"),
+    ("services/app_entry.py", "_open_or_say"): (2, "the /bin/sh line of an app entry (no Windows)"),
     ("services/remote_server.py", "_remote_shell_word"): (1, "its POSIX branch; Windows its own"),
     ("services/remote_server.py", "_page_open_refusal"): (2, "chmod, which only POSIX has"),
     ("services/remote_server.py", "_page_open_to_others"): (1, "chmod, which only POSIX has"),
@@ -49,6 +51,15 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
     ("services/diagnostics.py", "_trust_fix"): (1, "its POSIX branch; Windows its own"),
     ("cli/ui/attach.py", "compose"): (1, "a binding's args put in the bind form to edit"),
     ("cli/ui/views/app_settings.py", "binding_text"): (1, "a binding's args as shown"),
+    ("services/fleet.py", "cap_test_workers"): (
+        1,
+        "PYTEST_ADDOPTS handed to a gated run: pytest itself reads it back with shlex.split, "
+        "on every OS, and no person pastes it",
+    ),
+    ("core/agent_adapters/claude_provider.py", "key_helper"): (
+        1,
+        "a Kimi slot's apiKeyHelper: a line Claude Code itself runs in its shell, never pasted",
+    ),
 }
 
 

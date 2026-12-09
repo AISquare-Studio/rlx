@@ -805,6 +805,15 @@ impl Screen {
         done
     }
 
+    /// While the alternate screen is on, the main screen it saved, and the cursor saved
+    /// with it: None for the cursor until `?1049h` saved one, where tmux's
+    /// `alternate_saved_x` and `alternate_saved_y` read `UINT_MAX`.
+    pub fn saved(&self) -> Option<(&Grid, Option<(u32, u32)>)> {
+        self.saved_grid
+            .as_ref()
+            .map(|grid| (grid, self.saved_cursor))
+    }
+
     /// The alternate screen on: the screen saved, then cleared; with `cursor`, the
     /// cursor and `cell` saved too.
     pub fn alternate_on(&mut self, cell: &Cell, cursor: bool) {
