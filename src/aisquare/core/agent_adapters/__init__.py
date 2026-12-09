@@ -137,6 +137,7 @@ keep, so a second telemetry agent edits nothing there).
 | `dismiss_key` | The one tmux key that closes a dialog of the agent's own with its least answer and leaves it at its prompt (both agents: `Escape`; never `Enter`). The automatic usage-limit hand-over presses it once where the screen shows anything but the empty prompt, and types `exit_command` once that prompt is back, as Remote's Switch with `dismiss_dialog` does; a screen the key does not bring back is killed as before. |
 | `queue_args(native_id, message)` | The arguments that queue a message for a RUNNING session's next turn (Codex: `queue --thread <id> --message <text>`), run with `home_env` set to the session's dir: what `fleet tell` does for a busy agent. `None` for none (a board note). |
 | `key_spellings` | tmux key names the agent reads under another one, which the fleet UI's pane and Remote's key pad send instead (Codex: `S-Enter` → `C-j`, its newline). |
+| `undo_key` | The tmux key that undoes the last edit in the agent's prompt, which the fleet UI's pane sends for ctrl+z (Claude Code: `C-_`); `None` where none was measured, and ctrl+z sends nothing. Never a key that carries `0x1a` (`core.keys.carries_suspend`), the byte that suspends the agent. |
 | `screen` | How its screen is read, an `AgentScreen` (below, after the capabilities): its empty prompt, a turn running, its dialogs and prompts, and the readings derived from them; `None` for an agent whose screen is not read (`types.NO_SCREEN`). |
 | `role_defaults(role, binary, args)` | The flags a role needs on this agent wherever it starts (Claude Code's ui-tester `--chrome`), less what `args` says. |
 | `first_prompts_since(home, cwd, since, pane)` | The prompts the agent's sessions under `home` that began in `cwd` at or after `since` ran, as typed, from its own record of them, whether or not its hooks ran, as a `PromptRecord(prompts, own)`; what settles a first message no board session has spoken for (`services.fleet`, #295's W1a for an agent whose `SessionStart` comes with its first prompt, Codex's: `agent_adapters/codex_prompts.py`). `None` for an agent whose hooks always say it (Claude Code's `SessionStart` fires at rest, before its first prompt) or that keeps no such record. It runs for every listing while the message is `pending` or `unsent`, so it reads a bounded part of what it reads and keeps what it found against the file's size and modification time. `pane` (`core.process_table.PaneProcesses`) is the row's pane, asked only when there is a prompt to attribute: a record that is named for no process (Codex's rollouts) is the row's when the processes below the pane's pid hold it (`pane.held_below(folder)`), and `own` is `True` for what it kept so; `own=False` is a record that could not tell (`held_below` gave `None`), whose prompts the fleet takes a row for only when they are the message's own words (#24), the row's detail saying so. An agent that cannot tell its sessions apart declares `own=False`. |
@@ -274,7 +275,12 @@ leaves its screen unread for one after its start),
 nothing of them: before its first hook the fleet reads every other dialog `modal_on_screen`
 names as a need, one it does not know included, RA9b. Claude Code's
 `claude_screen.picker_opened`, a panel under its edge or one of the two it draws with none;
-`None`, Codex's, has no picker, so each such dialog is a need).
+`None`, Codex's, has no picker, so each such dialog is a need),
+`suspended_on_screen` (whether its screen says it waits to be continued, suspended: what the
+fleet UI's pane shows its Resume bar for, CZ1. Claude Code's `claude_screen.suspended_showing`,
+its line after a ctrl+z with no input box drawn below it, since as its pane's first process the
+kernel discards its own SIGTSTP and `ps` never shows it stopped; `None`, Codex's, leaves that
+to a process `ps` shows stopped).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

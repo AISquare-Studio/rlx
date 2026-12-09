@@ -455,6 +455,7 @@ PROBE = icons.IconSet(
     exited="φ",
     limited="ξ",
     paused="π",
+    suspended="ς",
     not_moved="ψ",
     settings="ω",
     sound_on="τ",
