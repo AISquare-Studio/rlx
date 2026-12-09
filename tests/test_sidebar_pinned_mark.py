@@ -14,17 +14,33 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from textual.content import Content
 from textual.geometry import Region
 from textual.pilot import Pilot
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.sidebar import GroupEmptyLine, GroupHeader, ProjectCard, ProjectTitle
+from aisquare.cli.ui.sidebar import (
+    GroupEmptyLine,
+    GroupHeader,
+    ProjectCard,
+    ProjectTitle,
+    keep_the_mark,
+)
 from aisquare.cli.ui.views.app_settings import UiSettingsChanged
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
-from tests.test_ui_shell import Script, card_for, composited, drive, fleet_app, seed, settle
+from tests.test_ui_shell import (
+    Script,
+    card_for,
+    composited,
+    drive,
+    fleet_app,
+    seed,
+    settle,
+    status,
+)
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 
@@ -201,3 +217,63 @@ def test_the_mark_follows_the_icons_choice(monkeypatch: pytest.MonkeyPatch) -> N
     assert docs_before.endswith("★") and "★" in app_before
     assert docs_after.endswith("docs ▪"), docs_after
     assert "app ▪" in app_after and "★" not in app_after + docs_after, app_after
+
+
+@pytest.mark.parametrize(
+    "tail", [None, "  3", "  3 · ●"], ids=["no roll-up", "a count", "a count and a dot"]
+)
+def test_no_width_gives_up_the_mark(tail: str | None) -> None:
+    """``keep_the_mark`` at every width a row can have, for every name's length: the line fits;
+    the mark is on it once, after the name, whole where the name and the mark fit. Where the
+    name and the mark filled the row exactly, a roll-up after them, the roll-up's ellipsis took
+    the mark's cell (one width for each name's length)."""
+    mark = Text(f" {icons.PINNED_ICON}")
+    lost = []
+    for length in range(1, 40):
+        head = Text("▾ ▤ " + "n" * length)
+        for width in range(mark.cell_len + 1, 50):
+            line = keep_the_mark(head, mark, Text(tail) if tail else None, width)
+            whole = head.cell_len + mark.cell_len <= width
+            kept = (
+                line.plain.startswith(head.plain + mark.plain)
+                if whole
+                else line.plain.endswith(f"…{mark.plain}")
+            )
+            if line.cell_len > width or line.plain.count(icons.PINNED_ICON) != 1 or not kept:
+                lost.append((length, width, line.plain))
+    assert lost == [], lost[:5]
+
+
+def test_a_header_its_name_and_mark_fill_keeps_the_mark(tmp_path: Path, script: Script) -> None:
+    """Pinned groups whose names run from 14 cells to 28, an agent at work in each, so each
+    header has a roll-up after its mark: every header draws its mark after its name. One of the
+    names, with its mark, fills its header's line to the last cell: it keeps the mark, whole,
+    and the roll-up goes. That header drew ``…`` in the mark's cell."""
+    names = [f"g{length:02d}-" + "x" * (length - 4) for length in range(14, 29)]
+    seed(tmp_path, *((f"prj_{n}", f"p{n}", None) for n in range(len(names))))
+    with store_session() as store:
+        for n, name in enumerate(names):
+            groups_service.create_group(store, name, [f"prj_{n}"])
+            groups_service.pin_group(store, groups_service.resolve_group(store, name).id)
+    for n in range(len(names)):
+        script[f"prj_{n}"] = [status(f"prj_{n}", "coder", "coder", "working")]
+
+    async def go(pilot: Pilot[None]) -> list[tuple[str, str, int]]:
+        app = fleet_app(pilot)
+        await settle(app)
+        app.screen.set_focus(None)  # no row's ⋯ shown
+        await settle(app)
+        drawn = []
+        for name in names:
+            header = _header(app, name)
+            (strip,) = header.render_lines(Region(0, 0, header.outer_size.width, 1))
+            left, width = header.gutter.left, header.content_size.width
+            drawn.append((name, strip.text[left : left + width], width))
+        return drawn
+
+    drawn = drive(go)
+    mark = f" {icons.PINNED_ICON}"
+    assert all(line.count(icons.PINNED_ICON) == 1 for _, line, _ in drawn), drawn
+    # The line is drawn to its width, spaces after a short one: the mark in its last cell.
+    full = [name for name, line, _ in drawn if line.endswith(f"{name}{mark}")]
+    assert full, drawn

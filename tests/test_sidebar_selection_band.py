@@ -29,6 +29,7 @@ from aisquare.cli.ui.sidebar import (
     AgentRow,
     GroupHeader,
     ProjectCard,
+    ProjectTitle,
     SpawnButton,
     StartCaptain,
 )
@@ -296,3 +297,126 @@ def test_everything_on_a_highlighted_line_reads(
         return low
 
     assert drive(go) == []
+
+
+def _runs(cells: list[Cell]) -> list[tuple[str, str]]:
+    """``cells`` as runs of one ground each: ``(ground, characters)``, left to right."""
+    runs: list[tuple[str, str]] = []
+    for character, ground, _ in cells:
+        if runs and runs[-1][0] == ground:
+            runs[-1] = (ground, runs[-1][1] + character)
+        else:
+            runs.append((ground, character))
+    return runs
+
+
+@pytest.mark.parametrize("theme", ["rlx", "nord", "textual-light"])
+def test_m_on_the_highlighted_card_shows_both_the_mark_and_the_highlight(
+    theme: str, tmp_path: Path, script: Script
+) -> None:
+    """``m`` marks the highlighted card (shift+click's twin): its header takes the marked tint,
+    and the highlight stays in sight. The tint is the line's ground; the title draws the
+    keyboard's bar on its own cells, its text 4.5:1 or more there. With the keyboard gone the
+    title draws the band, and the line its accent, made to read on the tint (3:1): the band and
+    the tint are all but one colour in some themes (nord). Drawn across the line, as SB1 first
+    drew it, the band and the bar lost to the tint: the keyboard's bar went, its dark text left
+    on the tint at 2.91:1, and the band's accent read 2.00:1 there."""
+    seed(tmp_path, ("prj_a", "alpha", None), ("prj_b", "beta", None))
+    script["prj_a"] = [status("prj_a", "c1", "coder", "working")]
+
+    async def go(
+        pilot: Pilot[None],
+    ) -> tuple[list[Cell], list[Cell], tuple[int, int], dict[str, str], list[Color]]:
+        app = fleet_app(pilot)
+        app.theme = theme
+        await settle(app)
+        app.sidebar.select("project:prj_a")
+        app.sidebar.focus()
+        await settle(app)
+        await pilot.press("m")
+        await settle(app)
+        assert app.sidebar.marked_ids() == ["prj_a"]
+        card = app.sidebar.query_one("#card-prj_a", ProjectCard)
+        y = card.region.y
+        keyboard = _drawn(app, y)
+        app.screen.set_focus(None)
+        await settle(app)
+        band = _drawn(app, y)
+        title = card.query_one(ProjectTitle).region
+        side = app.sidebar.region.x
+        return (
+            keyboard,
+            band,
+            (title.x - side, title.right - side),
+            app.get_css_variables(),
+            ui_theme.marked_tints(app.current_theme),
+        )
+
+    keyboard, band, (start, end), variables, tints = drive(go)
+    stripes = {_hex(tint) for tint in tints}
+    bar = _hex(Color.parse(variables[ui_theme.HIGHLIGHT_VARIABLE]))
+    for cells, highlight in ((keyboard, bar), (band, None)):
+        outside = cells[:start] + cells[end:]
+        assert len(_grounds(outside)) == 1 and _grounds(outside) <= stripes, _runs(cells)
+        inside = _grounds(cells[start:end])
+        assert len(inside) == 1 and not inside & stripes, _runs(cells)
+        if highlight is not None:
+            assert inside == {highlight}, _runs(cells)
+    title = [(char, ground, ink) for char, ground, ink in keyboard[start:end] if char.strip()]
+    assert "".join(char for char, _, _ in title) == "▢alpha", title
+    assert min(contrast(_rgb(ink), _rgb(ground)) for _, ground, ink in title) >= 4.5, title
+    assert keyboard[0][0] != "▎", keyboard[0]  # the bar is the signal
+    edge, tint, ink = band[0]
+    assert edge == "▎", band[0]
+    assert ink == _hex(Color.parse(variables[ui_theme.BAND_ACCENT_MARKED_VARIABLE])), band[0]
+    assert contrast(_rgb(ink), _rgb(tint)) >= ui_theme.MARK_CONTRAST, band[0]
+
+
+@pytest.mark.usefixtures("owners_list")
+@pytest.mark.parametrize(
+    "how", ["highlighted", "unmarked"], ids=["highlighted as it comes", "unmarked as it comes"]
+)
+def test_the_keyboard_coming_puts_every_cell_of_the_line_on_the_bar(how: str) -> None:
+    """The card's line takes the highlight, or its card leaves the multi-selection, in the tick
+    the keyboard comes to the sidebar: the bar is every cell of the line, its ▾ and chips too.
+    The keyboard's restyle reached the row, its line and the ⋯ alone (``KEYBOARD_STYLED``); the
+    line's own restyle, run first, had left the ▾ and chips a style on the band's ground, which
+    a widget caches from its parents' until its own restyle: they stayed on the band."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[Cell], dict[str, str]]:
+        app = fleet_app(pilot)
+        await settle(app)
+        if how == "highlighted":
+            await _highlight(app, "project:prj_notes")
+            app.sidebar.select("project:prj_docs")
+        else:
+            await _highlight(app, "project:prj_docs")
+            app.sidebar.toggle_mark("prj_docs")
+            await settle(app)
+            app.sidebar.toggle_mark("prj_docs")
+        app.sidebar.focus()
+        await settle(app)
+        y = app.sidebar.query_one("#card-prj_docs").region.y
+        return _drawn(app, y), app.get_css_variables()
+
+    line, variables = drive(go)
+    bar = _hex(Color.parse(variables[ui_theme.HIGHLIGHT_VARIABLE]))
+    assert _grounds(line) == {bar}, _runs(line)
+
+
+def test_the_marked_accent_reads_on_the_tint_in_every_theme() -> None:
+    """The accent a marked, highlighted card's header draws reads as a mark on its tint, on
+    either card stripe and on the faded side, in every theme offered (an ANSI theme takes its
+    text colour, whose ratios no one can know)."""
+    themes: dict[str, Theme] = {"rlx": ui_theme.RLX_THEME, **BUILTIN_THEMES}
+    low = []
+    for name, theme in themes.items():
+        if theme.ansi:
+            continue
+        accent = Color.parse(ui_theme.band_accent_marked_colour(theme))
+        for tint in ui_theme.marked_tints(theme):
+            plain = ui_theme.contrast_ratio(accent, tint)
+            faded = ui_theme.contrast_ratio(ui_theme.faded(accent, tint), tint)
+            if min(plain, faded) < ui_theme.MARK_CONTRAST:
+                low.append((name, tint.hex, round(plain, 2), round(faded, 2)))
+    assert low == [], low

@@ -76,12 +76,14 @@ from aisquare.cli.ui.groups import (
 from aisquare.cli.ui.instances_chip import InstancesChip
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import (
+    BAND_ACCENT_MARKED_VARIABLE,
     BAND_ACCENT_VARIABLE,
     BAND_VARIABLE,
     HIGHLIGHT_TEXT_VARIABLE,
     HIGHLIGHT_VARIABLE,
     KEYBOARD_CLASS,
     MARK_STYLE,
+    MARKED_SHARE,
     NEEDS_YOU_FALLBACK,
     MarkStatic,
     icon_ink,
@@ -708,12 +710,14 @@ def keep_the_mark(head: Text, mark: Text, tail: Text | None = None, width: int =
     """``head``, ``mark`` and ``tail`` on one line, for a row ``width`` cells wide. A row with
     no mark, or one that fits, is the whole line: the row's own ellipsis cuts it, at its end.
     A pinned row too long for its width is cut here, so the mark is never what is cut (PN1):
-    the tail goes first, as the ellipsis at the end has always cut it; then the head (a name)
+    the tail goes first, as the ellipsis at the end has always cut it (with no cell left for
+    that ellipsis, the name and the mark fill the row, the tail gone); then the head (a name)
     gives up its cells, an ellipsis where it was cut, and the mark stays after it."""
     line = Text.assemble(head, mark, tail or Text(), no_wrap=True, overflow="ellipsis")
     if not mark or width <= mark.cell_len or line.cell_len <= width:
         return line
-    if head.cell_len + mark.cell_len <= width:
+    if head.cell_len + mark.cell_len < width:
+        # The tail's first cell, at least, is the ellipsis's: the mark keeps its own.
         line.truncate(width, overflow="ellipsis")
         return line
     cut = head.copy()
@@ -1016,15 +1020,30 @@ def update_row_text(
 
 HOLDS_HIGHLIGHT = "-holds-highlight"
 """The class of the line a highlighted row is one widget of (a card's header, the *Settings*
-bar): the line draws the band and its accent, edge to edge (SB1)."""
+bar): the line draws the band and its accent, edge to edge (SB1). Not a marked card's header
+(:data:`HIGHLIGHT_IN_TINT`)."""
+
+HIGHLIGHT_IN_TINT = "-highlight-in-tint"
+"""The class of a marked card's header while its title is the highlight (SB1): the tint stays
+the line's ground, the title draws the band, or the keyboard's bar, on its own cells, and the
+line draws the band's accent made to read on the tint (``theme.BAND_ACCENT_MARKED_VARIABLE``).
+Drawn across the line, the band or the bar hid the tint, or the tint them, and ``m`` on the
+highlighted card showed no change, or no highlight (:meth:`ProjectCard.show_marked`)."""
+
+MARKED = "marked"
+"""The class of a card in the multi-selection (shift+click, ``m``): its header's tint."""
 
 KEYBOARD_STYLED = (
-    f"Activatable.selected, .{HOLDS_HIGHLIGHT}, .{HOLDS_HIGHLIGHT} CardMenuButton, "
-    f".{HOLDS_HIGHLIGHT} SilenceToggle"
+    f"Activatable.selected, .{HOLDS_HIGHLIGHT}, .{HOLDS_HIGHLIGHT} > Static, .{HIGHLIGHT_IN_TINT}"
 )
 """What a side restyles when the keyboard comes or goes (``app.Panes``): the highlighted row
-and its line are a coloured bar while the sidebar holds the keyboard (R16), the band otherwise,
-and the line's ⋯ and ♪, in their own colours, take the bar's text colour on it (SB1)."""
+and its line are a coloured bar while the sidebar holds the keyboard (R16), the band otherwise
+(SB1), and so is all the line draws. A widget draws its ground from its parents' through a style
+it caches until its own restyle (Textual's ``Widget.visual_style``): a card's ▾ and chips, left
+out, kept the band's ground inside the bar after the card was marked and unmarked. The ⋯ and
+♪, in their own colours, take the bar's text colour on it. Not the card's name field, hidden
+but while it is open (an ``Input``, not drawn on the line). A marked card's header changes its
+accent (:data:`HIGHLIGHT_IN_TINT`)."""
 
 
 class Activatable(Static):
@@ -1074,7 +1093,9 @@ class Activatable(Static):
         self.set_class(selected, "selected")
         line = self.parent
         if self.IN_A_LINE and isinstance(line, Widget):
-            line.set_class(selected, HOLDS_HIGHLIGHT)
+            marked = isinstance(line.parent, ProjectCard) and line.parent.has_class(MARKED)
+            line.set_class(selected and not marked, HOLDS_HIGHLIGHT)
+            line.set_class(selected and marked, HIGHLIGHT_IN_TINT)
             for chips in line.query_children(CardChips):
                 chips.paint(layout=False)
 
@@ -2274,7 +2295,8 @@ class ProjectCard(Vertical):
     # the indent keeps its width, in its stripe's colour (``theme.guide_colours``); the lines
     # join into one from under the header to the last member shown, and it stops by itself at
     # the next header or loose card. The highlighted line's accent is drawn over it.
-    DEFAULT_CSS = """
+    DEFAULT_CSS = (
+        """
     ProjectCard { height: auto; }
     ProjectCard.even { background: $surface; }
     ProjectCard.odd { background: $panel; }
@@ -2286,7 +2308,9 @@ class ProjectCard(Vertical):
     ProjectCard.grouped.odd AgentRow, ProjectCard.grouped.odd .card-notice {
         border-left: solid $rlx-guide-panel;
     }
-    ProjectCard.marked #card-header { background: $secondary 30%; }
+    """
+        + f"ProjectCard.marked #card-header {{ background: $secondary {MARKED_SHARE}%; }}"
+        + """
     ProjectCard.-dragging { opacity: 60%; }
     ProjectCard #card-header { height: 1; padding: 0 1; }
     /* The drop mark on the header, two rows while it shows: a member's meets its guide line in
@@ -2302,6 +2326,7 @@ class ProjectCard(Vertical):
     ProjectCard .card-notice { height: auto; padding: 0 1 0 4; color: $text-muted; }
     ProjectCard #agents { height: auto; }
     """
+    )
 
     def __init__(
         self,
@@ -2388,6 +2413,17 @@ class ProjectCard(Vertical):
             stale.remove()
         self._paint_decorations()
         self._painted = painting
+
+    def show_marked(self, marked: bool) -> None:
+        """Into the multi-selection or out of it (:data:`MARKED`): the header's tint. A
+        highlighted title then draws the highlight on its own cells, inside the tint, and its
+        line the accent (:data:`HIGHLIGHT_IN_TINT`), not the band (:data:`HOLDS_HIGHLIGHT`)."""
+        if self.has_class(MARKED) is marked:
+            return
+        self.set_class(marked, MARKED)
+        for title in self.query(ProjectTitle):
+            if title.has_class("selected"):
+                title.show_selected(True)
 
     def show_subtitle(self, subtitle: str | None) -> None:
         """The dim line under the name alone, the rest of the card as it is."""
@@ -2912,7 +2948,9 @@ class Sidebar(Vertical):
     # header's ``+`` is a button on the product mark's line, not a row: the band on its own
     # cells, no accent. While the sidebar holds the keyboard the line is the coloured bar its
     # row is (R16: ``app.Panes``), with no accent: the bar is the signal. What a line holds
-    # beside its row takes the bar's text colour too: a muted ⋯ or ♪ read 2.26:1 there.
+    # beside its row takes the bar's text colour too: a muted ⋯ or ♪ read 2.26:1 there. A
+    # marked card's header keeps its tint, its title draws the highlight on its own cells, and
+    # the line the accent, in a colour that reads on the tint (:data:`HIGHLIGHT_IN_TINT`).
     DEFAULT_CSS = (
         f"""
     Sidebar Activatable.selected, Sidebar .{HOLDS_HIGHLIGHT} {{ background: ${BAND_VARIABLE}; }}
@@ -2920,12 +2958,14 @@ class Sidebar(Vertical):
     Sidebar UpdateRow.selected, Sidebar .{HOLDS_HIGHLIGHT} {{
         outline-left: wide ${BAND_ACCENT_VARIABLE};
     }}
+    Sidebar .{HIGHLIGHT_IN_TINT} {{ outline-left: wide ${BAND_ACCENT_MARKED_VARIABLE}; }}
     Sidebar.{KEYBOARD_CLASS} AgentRow.selected, Sidebar.{KEYBOARD_CLASS} GroupHeader.selected,
     Sidebar.{KEYBOARD_CLASS} ActionRow.selected, Sidebar.{KEYBOARD_CLASS} UpdateRow.selected,
-    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} {{
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT}, Sidebar.{KEYBOARD_CLASS} .{HIGHLIGHT_IN_TINT} {{
         outline-left: none;
     }}
-    Sidebar #card-header > Activatable.selected, Sidebar #settings-bar > Activatable.selected {{
+    Sidebar #card-header.{HOLDS_HIGHLIGHT} > Activatable.selected,
+    Sidebar #settings-bar.{HOLDS_HIGHLIGHT} > Activatable.selected {{
         background: transparent;
     }}
     Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} {{
@@ -3220,7 +3260,7 @@ class Sidebar(Vertical):
                 card.show(project, statuses, subtitle=subtitle, notice=notice)
             card.scope = scope
             card.set_class(scope is not None, "grouped")
-            card.set_class(project.id in self._marked, "marked")
+            card.show_marked(project.id in self._marked)
             card.set_class(stripe % 2 == 0, "even")
             card.set_class(stripe % 2 == 1, "odd")
             card.display = not hidden and project.id in passing
@@ -3359,7 +3399,7 @@ class Sidebar(Vertical):
         else:
             self._marked.append(project_id)
         for card in self.query(ProjectCard):
-            card.set_class(card.project.id in self._marked, "marked")
+            card.show_marked(card.project.id in self._marked)
 
     def action_toggle_mark(self) -> None:
         """``m``: shift+click's twin, on the highlighted card (or the highlighted row's card).
@@ -3394,7 +3434,7 @@ class Sidebar(Vertical):
     def action_clear_marks(self) -> None:
         self._marked.clear()
         for card in self.query(ProjectCard):
-            card.remove_class("marked")
+            card.show_marked(False)
 
     def _cursor_target(self) -> tuple[str, str] | None:
         """``("project", id)`` or ``("group", id)`` for the highlighted row."""

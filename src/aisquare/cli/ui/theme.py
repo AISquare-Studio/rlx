@@ -82,6 +82,16 @@ BAND_ACCENT_VARIABLE = "rlx-band-accent"
 ``primary`` made to read on the band (:func:`band_accent_colour`), so the band reads as the
 highlight and not as one more header. The keyboard's bar draws none: the bar is the signal."""
 
+BAND_ACCENT_MARKED_VARIABLE = "rlx-band-accent-marked"
+"""The band's accent on a marked card's header (SB1): its tint stays that line's ground, and its
+title draws the band on its own cells (``sidebar.ProjectCard.show_marked``), where the tint and
+the band can be all but one colour (gruvbox, nord). The accent says which line is highlighted:
+``primary`` made to read on the tint (:func:`band_accent_marked_colour`)."""
+
+MARKED_SHARE = 30
+"""How much of the theme's ``secondary`` a marked card's header lays over its stripe, in percent:
+the multi-selection's tint (``sidebar.ProjectCard``'s ``.marked``; :func:`marked_tints`)."""
+
 HIGHLIGHT_TEXT_VARIABLE = "rlx-highlight-text"
 """The text on :data:`HIGHLIGHT_VARIABLE`'s bar, which reads at 4.5:1 or more on it."""
 
@@ -316,6 +326,28 @@ def band_accent_colour(theme: Theme) -> str:
         return colours["foreground"]
     band = Color.parse(band_colour(theme))
     return readable(primary, band, floor=MARK_CONTRAST, faded_floor=MARK_CONTRAST).hex
+
+
+def marked_tints(theme: Theme) -> list[Color]:
+    """A marked card's header under ``theme``, on each card stripe (``surface``, ``panel``): its
+    ``secondary`` at :data:`MARKED_SHARE` over the stripe."""
+    colours = theme.to_color_system().generate()
+    ground = Color.parse(colours["background"])
+    tint = Color.parse(colours["secondary"]).with_alpha(MARKED_SHARE / 100)
+    return [ground + Color.parse(colours[stripe]) + tint for stripe in ("surface", "panel")]
+
+
+def band_accent_marked_colour(theme: Theme) -> str:
+    """:data:`BAND_ACCENT_MARKED_VARIABLE` under ``theme``: its ``primary``, moved as little as it
+    must to read as a mark on a marked header's tint, either stripe (:func:`readable`, 3:1, the
+    faded side too): rlx's band accent measured 2.00:1 there. A theme of the terminal's own ANSI
+    colours takes its text colour, as the band's accent does."""
+    colours = theme.to_color_system().generate()
+    primary = Color.parse(colours["primary"])
+    if theme.ansi or primary.ansi is not None:
+        return colours["foreground"]
+    tints = marked_tints(theme)
+    return readable(primary, *tints, floor=MARK_CONTRAST, faded_floor=MARK_CONTRAST).hex
 
 
 def text_on(ground: Color) -> Color:
@@ -910,7 +942,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
     the band it is while the keyboard is elsewhere and its accent (:data:`BAND_VARIABLE`,
-    :data:`BAND_ACCENT_VARIABLE`),
+    :data:`BAND_ACCENT_VARIABLE`, :data:`BAND_ACCENT_MARKED_VARIABLE`),
     each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
     ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`), the needs-you
     mark's ink (:data:`NEEDS_YOU_VARIABLE`) and the sidebar groups' guide line
@@ -934,6 +966,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
         BAND_VARIABLE: band_colour(theme),
         BAND_ACCENT_VARIABLE: band_accent_colour(theme),
+        BAND_ACCENT_MARKED_VARIABLE: band_accent_marked_colour(theme),
         **{f"{ROLE_INK_PREFIX}{role}": ink for role, ink in role_inks(theme).items()},
         **chip_colours(theme),
         NEEDS_YOU_VARIABLE: needs_you_colour(theme) or theme.to_color_system().generate()["error"],

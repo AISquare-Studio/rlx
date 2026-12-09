@@ -5072,14 +5072,16 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
     assert sides == {"Sidebar", "ContentSwitcher", "Divider"}, "each flip restyles the sides"
     # And under them only the primary and error buttons, whose label under rlx is light on
     # the faded side (#139's RLX_CSS), and the sidebar's highlighted row, a coloured bar while
-    # the sidebar holds the keyboard (R16), with the card header it is drawn across and the
-    # header's ⋯, in its own colour (SB1): a handful, where the rows are the fleet's size.
+    # the sidebar holds the keyboard (R16), with the card header it is drawn across and what
+    # that line draws beside the row, its ▾, chips and ⋯ (SB1): a handful, where the rows are
+    # the fleet's size.
     assert below, "Welcome's primary buttons are on the content side"
-    line = ["its line", "its line's CardMenuButton"]
+    line = ["its line", *(f"its line's {kind}" for kind in ("Disclosure", "CardChips"))]
+    line.append("its line's CardMenuButton")
     allowed = {"Button primary", "Button error", "highlighted row", *line}
     assert set(below) <= allowed, "nothing else"
     assert below.count("highlighted row") == 3, "the row, once a flip, as the keyboard moves"
-    assert [below.count(name) for name in line] == [3, 3], "and its line and ⋯, once a flip"
+    assert [below.count(name) for name in line] == [3] * 4, "and its line's own, once a flip"
 
 
 def _painted(widget: Widget) -> list[tuple[str, str, str]]:
