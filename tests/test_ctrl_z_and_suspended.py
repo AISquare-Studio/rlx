@@ -315,8 +315,8 @@ def test_the_process_table_reads_each_processs_state_and_a_five_column_line_stil
         103: ("", False),
         104: ("t+", False),  # Linux's stopped by a debugger: its tracer resumes it, never rlx
     }
-    argv = process_table.ps_argv()
-    assert argv is None or "state=" in argv[-1].split(",")
+    # comm stays last (AS1): it may hold spaces, so it is the rest of the line.
+    assert process_table.ps_argv() is None or process_table.ps_argv()[-1].endswith(",state=,comm=")  # type: ignore[index]
 
 
 def _wrapped(line: str, width: int) -> list[str]:

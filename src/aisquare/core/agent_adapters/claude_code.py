@@ -248,8 +248,8 @@ class ClaudeCodeAdapter:
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
-        background_on_screen=background_tasks,
         suspended_on_screen=suspended_showing,
+        background_on_screen=background_tasks,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)

@@ -15,9 +15,9 @@ kernel's figure at the moment of the read: on macOS and the BSDs a decaying aver
 about the last minute, on Linux the process's CPU time over its lifetime. ``rss`` is in KiB;
 ``etime`` is ``[[dd-]hh:]mm:ss``; ``state`` starts with the run state, ``T`` for a stopped
 process (``Ss+`` on macOS, ``S`` on Linux), which is how a stopped agent is told
-(``services.suspended``, CZ1); ``comm``, last because it may hold spaces, is the
-executable: its path on macOS (``/bin/zsh``), its name on Linux (``zsh``). Windows has no
-fleet (no tmux) and reads as no table.
+(``services.suspended``, CZ1); ``comm``, last because it may hold spaces, is the executable:
+its path on macOS (``/bin/zsh``), its name on Linux (``zsh``). Windows has no fleet (no tmux)
+and reads as no table.
 
 **What an agent has running of its own** (:meth:`Table.own_work`, AS1): the commands its tools
 run, which a stop would kill. Claude Code runs each Bash and Monitor command in a shell of its
@@ -104,12 +104,6 @@ SHELLS = frozenset(
 )
 """The shells a tool command runs in, by executable name: a process of one directly under
 an agent's own is work the agent started (:meth:`Table.own_work`)."""
-
-_STATE = re.compile(r"[DIKLPRSTUWXZt][-+<>ACDEJKLNSTUVWXacdgklpsx]*")
-"""What ``ps``'s ``state`` looks like: a run-state letter (macOS's, the BSDs' and Linux's), then
-its flags (``Ss+``, ``R+``, ``T``, Linux's ``t+``). A read always has it, ahead of the command;
-a line without one (five fields and a command, or five alone) reads with none
-(:func:`parse`)."""
 
 
 class Proc(NamedTuple):
@@ -258,17 +252,18 @@ def parse_etime(text: str) -> int | None:
 
 def parse(text: str) -> Table:
     """A table out of ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=``'s output. A line
-    that is not five fields of those shapes, then the state, then the command (all the rest of
-    the line, spaces and all), is skipped: one odd line costs that process, not the read. A
-    line with no state (the next field not a state's shape, :data:`_STATE`) reads with none
-    (:attr:`Proc.state`), the rest its command; a line of the five alone reads with neither."""
+    that is not six fields of those shapes, and then the command (all the rest of the line,
+    spaces and all), is skipped: one odd line costs that process, not the read. Six alone read
+    with no command, and five, without the state, with neither (:attr:`Proc.state`,
+    :attr:`Proc.command`)."""
     procs: list[Proc] = []
     for line in text.splitlines():
-        fields = line.split(None, 5)
+        fields = line.split(None, 6)
         if len(fields) < 5:
             continue
         pid, ppid, cpu, rss, etime = fields[:5]
-        state, command = _state_and_command(fields[5] if len(fields) == 6 else "")
+        state = fields[5] if len(fields) > 5 else ""
+        command = fields[6].strip() if len(fields) > 6 else ""
         if not (pid.isdigit() and ppid.isdigit() and rss.isdigit()):
             continue
         try:
@@ -276,27 +271,9 @@ def parse(text: str) -> Table:
         except ValueError:
             continue
         procs.append(
-            Proc(
-                int(pid),
-                int(ppid),
-                percent,
-                int(rss),
-                parse_etime(etime),
-                state=state,
-                command=command,
-            )
+            Proc(int(pid), int(ppid), percent, int(rss), parse_etime(etime), state, command)
         )
     return Table.of(procs)
-
-
-def _state_and_command(rest: str) -> tuple[str, str]:
-    """``rest`` of a ``ps`` line past its five numbers, as its state and its command: the
-    first field is the state where it has a state's shape (:data:`_STATE`), the rest of the
-    line the command."""
-    parts = rest.split(None, 1)
-    if parts and _STATE.fullmatch(parts[0]):
-        return parts[0], parts[1].strip() if len(parts) == 2 else ""
-    return "", rest.strip()
 
 
 def ps_argv() -> list[str] | None:

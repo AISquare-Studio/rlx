@@ -53,22 +53,22 @@ T0 = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 #: Ten CPUs and 10,000,000 KiB: every share below is a round sum over ten.
 TEN = ps.Machine(cpus=10, total_kb=10_000_000)
 
-#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,comm=`` at :data:`T0`: a tmux server (100) with
-#: three panes, coder-1 (200, its MCP server 201: 2.3 GB), coder-2 (210, 211: 1.0 GB) and the
-#: manager (300, 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999) that is
-#: never rlx's. No agent runs a shell of its tools: nothing of its own runs. Read later, every
-#: ``etime`` is that much older (:func:`_aged`).
+#: One ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=,state=,comm=`` at :data:`T0`: a tmux server
+#: (100) with three panes, coder-1 (200, its MCP server 201: 2.3 GB), coder-2 (210, 211: 1.0 GB)
+#: and the manager (300, 301: 3.5 GB, the largest); rlx's own window (400); and a browser (999)
+#: that is never rlx's. No agent runs a shell of its tools: nothing of its own runs. Read later,
+#: every ``etime`` is that much older (:func:`_aged`).
 PS = """\
-    1     0   0.0     1000 10-00:00:00 /sbin/launchd
-  100     1   2.0     2000    01:00:00 tmux
-  200   100  10.0   300000       01:00 claude
-  201   200 100.0  2000000       01:00 node
-  210   100   5.0   200000       01:00 claude
-  211   210  40.0   800000       01:00 node
-  300   100   3.0   500000       01:00 claude
-  301   300  20.0  3000000       01:00 node
-  400     1   5.0   400000       01:00 python3
-  999     1 300.0  5000000       01:00 browser
+    1     0   0.0     1000 10-00:00:00 S /sbin/launchd
+  100     1   2.0     2000    01:00:00 S tmux
+  200   100  10.0   300000       01:00 S claude
+  201   200 100.0  2000000       01:00 S node
+  210   100   5.0   200000       01:00 S claude
+  211   210  40.0   800000       01:00 S node
+  300   100   3.0   500000       01:00 S claude
+  301   300  20.0  3000000       01:00 S node
+  400     1   5.0   400000       01:00 S python3
+  999     1 300.0  5000000       01:00 S browser
 """
 AGENT_PIDS = [200, 201, 210, 211, 300, 301]
 
@@ -348,7 +348,7 @@ def test_an_ended_process_is_forgotten_and_one_started_under_a_lowered_one_is_re
 ) -> None:
     fleet.tick(_on())
     assert fleet.ps is not None
-    fleet.ps = fleet.ps.replace("  211   210  40.0   800000       01:00 node\n", "")
+    fleet.ps = fleet.ps.replace("  211   210  40.0   800000       01:00 S node\n", "")
     fleet.tick(_on(), after=timedelta(seconds=5))
     assert 211 not in fleet.state().lowered, "ended: forgotten, never restored as someone else"
     # One more under coder-1 that no tick saw lowered: it took its parent's priority.
@@ -410,7 +410,8 @@ def test_a_pid_reused_since_is_another_process_and_never_touched(fleet: Fleet) -
     assert fleet.ps is not None
     # coder-2's claude ended; 55 s after T0 a process of the person's took its pid.
     fleet.ps = fleet.ps.replace(
-        "  211   210  40.0   800000       01:00 node\n", "  211     1   9.0   100000      -00:55\n"
+        "  211   210  40.0   800000       01:00 S node\n",
+        "  211     1   9.0   100000      -00:55\n",
     )
     report = fleet.tick(OFF, after=timedelta(minutes=1))
     assert fleet.priority.restored == [[200, 201, 210, 300, 301]]
@@ -600,18 +601,18 @@ def test_an_agent_mid_turn_is_never_paused_the_next_largest_idle_one_is(fleet: F
 
 
 GATED = """\
-    1     0   0.0     1000 10-00:00:00 /sbin/launchd
-  100     1   2.0     2000    03:00:00 tmux
-  200   100   1.0   900000    02:00:00 claude
-  202   200   0.5   150000    01:59:58 node
-  203   200   0.0     1000    01:00:00 caffeinate
-  220   200   0.0     3000       04:00 /bin/zsh
-  221   220   0.0    20000       04:00 rlx
-  222   221   0.0  4000000       04:00 pytest
-  210   100   1.0   600000    02:00:00 claude
-  212   210  30.0   150000    01:59:57 node
-  300   100   1.0   500000    02:00:00 claude
-  400     1   5.0   400000       01:00 python3
+    1     0   0.0     1000 10-00:00:00 S /sbin/launchd
+  100     1   2.0     2000    03:00:00 S tmux
+  200   100   1.0   900000    02:00:00 S claude
+  202   200   0.5   150000    01:59:58 S node
+  203   200   0.0     1000    01:00:00 S caffeinate
+  220   200   0.0     3000       04:00 S /bin/zsh
+  221   220   0.0    20000       04:00 S rlx
+  222   221   0.0  4000000       04:00 S pytest
+  210   100   1.0   600000    02:00:00 S claude
+  212   210  30.0   150000    01:59:57 S node
+  300   100   1.0   500000    02:00:00 S claude
+  400     1   5.0   400000       01:00 S python3
 """
 """coder-1 (200) idle at its prompt, with a gated pytest it started in the background four
 minutes ago, waiting its turn at 0% CPU (220 the Bash tool's shell, 221 ``rlx fleet gate``,
@@ -714,7 +715,7 @@ def test_own_work_running_says_why_and_fails_closed() -> None:
     assert asked(["no box"], table, 210) is not None, "no footer: fails closed"
     assert asked(IDLE_SCREEN, None, 210) is not None, "no ps: fails closed"
     assert asked(IDLE_SCREEN, table, None) is not None, "no root: fails closed"
-    nameless = GATED.replace("01:59:57 node", "01:59:57")  # its MCP server, read with no name
+    nameless = GATED.replace("01:59:57 S node", "01:59:57 S")  # its MCP server, read with no name
     unnamed = process_table.parse(nameless)
     assert asked(IDLE_SCREEN, unnamed, 210) is not None, "a child with no name: fails closed"
 
