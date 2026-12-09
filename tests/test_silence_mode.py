@@ -129,6 +129,26 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
     await settle(app)
 
 
+def _what_the_app_says(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every toast the app posts, in order, recorded as it is posted; each is still posted
+    and shown.
+
+    Read afterwards, ``app._notifications`` holds only the toasts still inside their
+    timeout: Textual drops an expired one whenever the collection is read, and the toggle's
+    lasts 4 s. On a loaded CI runner, three clicks took longer than that, and the first
+    "Silence on" was gone from the list (rc/0.10.4 runs 48256130726 and 48256148321). A
+    click's words are what it posts, whenever the list is read."""
+    said: list[str] = []
+    notify = FleetApp.notify
+
+    def recording(self: FleetApp, message: str, *args: Any, **kwargs: Any) -> None:
+        said.append(str(message))
+        notify(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(FleetApp, "notify", recording)
+    return said
+
+
 SHOWN_OFF = icons.SOUND_ON_ICON
 """The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
 colour."""
@@ -156,11 +176,12 @@ def _toggle_seen(app: FleetApp) -> tuple[str, str, bool]:
 
 
 def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
-    tmp_path: Path, script: Script
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Acceptance 4: one click toggles it, and the file says so at once; the icon and its words
     say which. The words name it, and no command (R13)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
+    posted = _what_the_app_says(monkeypatch)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -170,7 +191,7 @@ def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
         seen["on"] = (*_toggle_seen(app), settings_service.ui_settings())
         await _click_the_toggle(pilot, app)
         seen["off"] = (*_toggle_seen(app), settings_service.ui_settings())
-        seen["said"] = [n.message for n in app._notifications]
+        seen["said"] = list(posted)
         return seen
 
     seen = drive(go)
@@ -1072,13 +1093,14 @@ def test_the_critical_only_choice_is_one_ui_key_off_by_default_read_with_the_bel
 
 
 def test_the_critical_only_choice_sits_under_the_bells_row_and_the_toggle_says_it(
-    tmp_path: Path, script: Script
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Display's switch is the row under *Bell and needs-you dots*, in the owner's words, off,
     its tooltip saying what it lets through. Ticked, the toggle keeps its icons and says which
     silence a click turns on; clicked on, it and its toast say critical only; it lasts across a
     restart. None of it names a key or a command (R13)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
+    posted = _what_the_app_says(monkeypatch)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1097,7 +1119,7 @@ def test_the_critical_only_choice_sits_under_the_bells_row_and_the_toggle_says_i
         await _click_the_toggle(pilot, app)
         seen["off"] = (_toggle_seen(app), app.silence)
         await _click_the_toggle(pilot, app)
-        seen["said"] = [n.message for n in app._notifications if n.message.startswith("Silence")]
+        seen["said"] = [message for message in posted if message.startswith("Silence")]
         return seen
 
     async def again(pilot: Pilot[None]) -> tuple[tuple[str, str, bool], str]:
