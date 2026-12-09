@@ -194,6 +194,15 @@ ON_LIMIT_MODES: tuple[tuple[str, str], ...] = (
 """``[accounts] on_limit``: what the fleet does when an agent's turn ends on a usage limit.
 Said of every agent alike: what an agent does at the reset is its own (Claude Code goes on
 by itself; a Codex agent waits for its next prompt), so no option names one."""
+BEFORE_LIMIT_MODES: tuple[tuple[str, str], ...] = (
+    ("do nothing until the limit", "off"),
+    ("say so on the board", "warn"),
+    ("switch to an account under the line", "switch"),
+)
+"""``[accounts] before_limit`` (F2 of #400): what the fleet does when an agent's account goes
+over ``switch_at`` before a limit (``services.hooks.check_before_limit``). Before SL-6 only the
+config file reached it, and the ``switch_at`` row beside it, read as *switch at*, was taken for
+it."""
 PREFER_MODES: tuple[tuple[str, str], ...] = (
     ("the first in priority order", "priority"),
     ("the week that resets soonest", "reset-soonest"),
@@ -230,7 +239,14 @@ _INPUTS = (
     "accounts-wait-minutes",
     "tidy-limit-gb",
 )
-_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer", "tidy-limit")
+_SELECTS = (
+    "default-agent",
+    "accounts-pick",
+    "accounts-on-limit",
+    "accounts-prefer",
+    "accounts-before-limit",
+    "tidy-limit",
+)
 _SAID = {
     "default-agent": "the fallback coding agent",
     "escape-key": "the escape key",
@@ -239,7 +255,8 @@ _SAID = {
     "native-teams": "native agent teams off",
     "accounts-pick": "how launches pick",
     "accounts-on-limit": "what a usage limit does",
-    "accounts-switch-at": "switch at",
+    "accounts-switch-at": "the line new agents pick under",
+    "accounts-before-limit": "what an agent does before a limit",
     "accounts-prefer": "under the line, prefer",
     "accounts-wait-minutes": "wait if reset within",
     "accounts-cross-agent": "hand off across agents",
@@ -273,6 +290,24 @@ CROSS_AGENT_TIP = (
 )
 """Said on the switch and its label. A tooltip is markup to Textual, which eats a ``[section]``:
 no square bracket is written in one (tests/test_ui_app_settings.py pins what it renders)."""
+
+PICK_LINE_TIP = (
+    "How full an account may be for a new agent to start on it: a launch that picks the "
+    "account with the most room left takes one used less than this much of its fuller "
+    "window (five hours or the week), and a hand-over picks the same way. Before a usage "
+    "limit acts at this line too, and the Accounts page shows an account over it in red."
+)
+"""Said on ``switch_at``'s row (SL-6): the line every pick counts an account full at, which its
+old label, *switch at*, did not say. No square bracket: a tooltip is markup."""
+BEFORE_LIMIT_TIP = (
+    "What rlx does when a working agent's account goes over the line new agents pick under, "
+    "before the agent reaches a usage limit. Switching hands the agent to an account under "
+    "the line at its next turn end, as a usage limit's switch does; saying so only notes it "
+    "on the board, once each time the line is crossed. A window that resets within the wait "
+    "below is waited for instead. The manager stays on its account."
+)
+"""Said on ``before_limit``'s row (SL-6): ``core.config.AccountsSettings`` says what each choice
+does, and ``services.hooks.check_before_limit`` does it."""
 
 FALLBACK_AGENT_TIP = (
     "The agent a launch runs only when no account is usable (no one signed in, an API key, "
@@ -354,6 +389,7 @@ DISPLAY_CHOICES = {
     "ui-show-live-count": "show_live_count",
     "ui-fade-unfocused": "fade_unfocused",
     "ui-bell": "bell",
+    "ui-critical-while-silenced": "critical_while_silenced",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
     "ui-ask-for-star": "ask_for_star",
@@ -365,6 +401,7 @@ DISPLAY_LABELS = {
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
     "ui-bell": "Bell and needs-you dots",
+    "ui-critical-while-silenced": "Critical needs still show while silenced",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
     "ui-ask-for-star": "Ask for a GitHub star now and then",
@@ -372,7 +409,19 @@ DISPLAY_LABELS = {
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
 mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
-switch."""
+switch. The one under it is silence's critical-only choice (SM1), off by default: silence as it
+was."""
+
+CRITICAL_WHILE_SILENCED_TIP = (
+    "While silenced, rlx still shows the dot when it failed and you must act (a failed turn, "
+    "an agent lost, crashed or not restarted, a failed hand-over, a manager down, tmux not "
+    "answering), and rings once for all but a failed hand-over. Agents waiting on you stay "
+    "silent."
+)
+"""What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
+said as its tooltip. No square bracket: a tooltip is markup to Textual."""
+DISPLAY_TIPS = {"ui-critical-while-silenced": CRITICAL_WHILE_SILENCED_TIP}
+"""The *Display* switches whose label needs a word more, by id: said as their tooltip."""
 
 
 def display_label(wid: str) -> str:
@@ -1324,12 +1373,28 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     def _compose_more_accounts(self) -> ComposeResult:
         yield Static(section_title(*self.MORE_ACCOUNTS_SECTION), classes="section")
         with Horizontal(classes="row"):
-            yield Label("switch at (% used)")
-            yield CommitInput(
+            line = Label("new agents pick under (% used)")
+            line.tooltip = PICK_LINE_TIP
+            yield line
+            threshold = CommitInput(
                 value=str(self.accounts.switch_at),
                 type="integer",
                 id="accounts-switch-at",
             )
+            threshold.tooltip = PICK_LINE_TIP
+            yield threshold
+        with Horizontal(classes="row"):
+            before = Label("before a usage limit")
+            before.tooltip = BEFORE_LIMIT_TIP
+            yield before
+            choice = Select(
+                BEFORE_LIMIT_MODES,
+                value=self.accounts.before_limit,
+                allow_blank=False,
+                id="accounts-before-limit",
+            )
+            choice.tooltip = BEFORE_LIMIT_TIP
+            yield choice
         with Horizontal(classes="row"):
             yield Label("under the line, prefer")
             yield Select(
@@ -1507,9 +1572,11 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             yield label
             yield IconStyleSelect(self.ui.icons, id=ICONS_CHOICE)
         for wid, key in DISPLAY_CHOICES.items():
-            yield Checkbox(
+            box = Checkbox(
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
+            box.tooltip = DISPLAY_TIPS.get(wid)
+            yield box
             if wid == "ui-always-show-path":  # its words under it, never under a later row
                 yield Static(
                     Text(self.ALWAYS_SHOW_PATH_ABOUT),
@@ -1727,6 +1794,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.query_one("#accounts-wait-minutes", Input).value = str(
             self.accounts.wait_if_reset_within_minutes
         )
+        self.query_one("#accounts-before-limit", Select).value = self.accounts.before_limit
         for wid, key in _ACCOUNT_SWITCHES.items():
             self.query_one(f"#{wid}", Switch).value = getattr(self.accounts, key)
         self.updates = config.updates
@@ -1999,9 +2067,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             if "accounts-wait-minutes" in changed:
                 wait_minutes = int(self.query_one("#accounts-wait-minutes", Input).value.strip())
         except ValueError:
-            return "switch at and wait-if-reset-within must be whole numbers"
+            return "the line new agents pick under and wait-if-reset-within must be whole numbers"
         if not 1 <= switch_at <= 100:
-            return "switch at must be between 1 and 100 (a percentage of a usage window)"
+            return (
+                "the line new agents pick under must be between 1 and 100 "
+                "(a percentage of a usage window)"
+            )
         if wait_minutes < 0:
             return "wait if reset within cannot be negative"
         update: dict[str, object] = {
@@ -2012,6 +2083,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             ("accounts-pick", "pick"),
             ("accounts-on-limit", "on_limit"),
             ("accounts-prefer", "prefer"),
+            ("accounts-before-limit", "before_limit"),
         ):
             value = self.query_one(f"#{wid}", Select).value
             if wid in changed and isinstance(value, str):
@@ -2323,9 +2395,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _refused(self, why: str, changed: set[str]) -> None:
         """The form said no: why, in a line under the field (every field a save can refuse is
-        a text field: in *Agent settings*' Advanced the agent cap, switch at and wait-if-reset-
-        within; in *User preferences* the size typed for rlx's folders), which keeps what was
-        typed. Nothing was written."""
+        a text field: in *Agent settings*' Advanced the agent cap, the line new agents pick
+        under and wait-if-reset-within; in *User preferences* the size typed for rlx's
+        folders), which keeps what was typed. Nothing was written."""
         for wid in changed:
             control = self.query_one(f"#{wid}")
             if isinstance(control, CommitInput):

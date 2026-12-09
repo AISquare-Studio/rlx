@@ -3522,7 +3522,8 @@ def _check_watcher() -> DoctorCheck:
 
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
-    worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
+    worktrees, the build output in them, the sessions' temp), pytest's runs in the system temp
+    apart from them (OA6's A7; none counted on native Windows), and what tidy would free. Warns at
     ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
     periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
     person may have to act; the row is passive, never the lane or the bell). On native Windows
@@ -3620,6 +3621,13 @@ def _disk_detail(use: DiskUse) -> str:
     would free, now or as of the last pass (local time). A size the look never reached is
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
+    pytest's runs in the system temp (OA6's A7) are said apart from rlx's folders, after them,
+    where there are any (review of #872, NIT 6: they are not rlx's): "; pytest's runs in the
+    system temp take 13.0 GB", and with a limit, that they count with rlx's folders, the two
+    against it, and where tidy deletes, when rlx frees them: ", which count with them: 15.0 GB
+    of their 10.0 GB limit (rlx frees the ended runs while over it)". rlx's folders' own size
+    is then said without the limit, which the two are read against together.
+
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
     nothing failed. On native Windows with a limit it is the row's warning, in place of the
@@ -3637,16 +3645,18 @@ def _disk_detail(use: DiskUse) -> str:
 
     whole, trees = use.use_whole, use.trees_whole
     limit = size_text(use.limit) if use.limit is not None else None
+    runs, own = use.pytest_runs, use.total - use.pytest_runs
+    against = limit if not runs else None  # with runs, the limit is said of the two together
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
         if limit is not None:
             sizes += f"; their limit is {limit}"
     else:
         head = (
-            f"rlx's folders take {amount(use.total, whole)}"
-            + (f" of their {limit} limit" if limit is not None else "")
-            if whole or use.total
-            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
+            f"rlx's folders take {amount(own, whole)}"
+            + (f" of their {against} limit" if against is not None else "")
+            if whole or own
+            else "rlx's folders" + (f" (their limit is {against})" if against is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3660,6 +3670,15 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
+        # A7: pytest's runs, where there are any, apart from rlx's folders (#872, NIT 6);
+        # measured last. With a limit, the two against it, and when rlx frees them (rule 6).
+        if runs:
+            sizes += f"; pytest's runs in the system temp take {amount(runs, whole)}"
+            if limit is not None:
+                both = amount(use.total, whole)
+                sizes += f", which count with them: {both} of their {limit} limit"
+                if tidy.DELETES:
+                    sizes += " (rlx frees the ended runs while over it)"
     if not whole and use.counted is not None and use.counted_said is not None:
         sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
     if use.limit is not None and not tidy.DELETES:

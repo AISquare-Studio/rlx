@@ -163,12 +163,15 @@ def tidy(
 
 def _print_size(plan: tidy_service.Plan) -> None:
     """The last lines: rlx's folders against their limit (OA6), after what was freed, so the
-    free space it is read against is the space now; then what the last periodic pass did over
+    free space it is read against is the space now, and where this user has pytest runs, when
+    rlx frees them (rule 6, ``tidy.RUNS_SAID``); then what the last periodic pass did over
     the limit and whom it asked about the rest, with the file that lists what is held, and the
     paths it could not free, each with why."""
     reading = tidy_service.size_reading(plan.roots)
     console = stdout_console()
     console.print(f"\n{tidy_service.size_said(reading)}", markup=False)
+    if plan.roots.runs and tidy_service.DELETES:  # rule 6 (A7): why no run is listed above
+        console.print(f"{tidy_service.RUNS_SAID}.", markup=False)
     held = tidy_service.held_said(reading)
     if held is not None:
         console.print(f"{held[0].upper()}{held[1:]}.", markup=False)

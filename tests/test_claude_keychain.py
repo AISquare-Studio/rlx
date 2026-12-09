@@ -886,6 +886,9 @@ def test_the_keychain_is_read_by_the_one_absolute_security_with_no_shell_or_inpu
         "capture_output": True,
         "timeout": 5.0,
         "check": False,
+        # posix_spawn on macOS, no fork: no fork handler's line over asq (SL-4,
+        # tests/test_a_tick_forks_nothing_on_macos.py); the default elsewhere.
+        "close_fds": sys.platform != "darwin",
     }
 
 

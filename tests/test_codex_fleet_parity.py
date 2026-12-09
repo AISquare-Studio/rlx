@@ -3463,7 +3463,14 @@ def test_a_fleet_spawn_runs_what_its_label_and_shown_pin_say_for_both_agents(
     assert not {"env-model", "low"} & set(argv), "no env pin reaches a fleet spawn"
     pinned = expected if pin == "configured" else (None, None)
     assert (shown.model, shown.effort) == pinned, "the dialog shows the pin that runs"
-    weighs = harness.model_family(runs.model) if adapter.capabilities.model_ladders else None
+    # No model on Claude Code: the account's default, which may be Opus, so every family's week
+    # counts (SL-2b, ``UNKNOWN_FAMILY``); Codex keeps its own models and weighs none.
+    weighs = accounts_service.session_family(agent, runs.model)
+    assert weighs == (
+        (harness.model_family(runs.model) or accounts_service.UNKNOWN_FAMILY)
+        if adapter.capabilities.model_ladders
+        else None
+    )
     assert families == [weighs], "the account pick weighs the family the label reads"
 
 

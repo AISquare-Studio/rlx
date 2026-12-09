@@ -60,14 +60,36 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    the watcher, every listing: ``agent_tmp.sweep_ended``) remove them too, and keep the same
    ones by the same test (``cachedir.holds_repository``); tidy frees what they have not reached
    yet, and names what both keep.
+6. **Ended pytest runs** (A7, OA6 PR 3; the owner's yes of 2026-12-05), only in a periodic
+   pass that begins over its limit (:func:`periodic_pass`), freed largest first with the rest
+   of what it frees: a ``pytest-<N>`` folder directly in ``pytest-of-<this user>`` in a system
+   temp directory (:func:`_pytest_roots`), never one of the newest :data:`PYTEST_KEEPS` there
+   (pytest's own keep), and only one that has ended (:func:`_run_ended`): its lock gone or
+   naming a process that runs no more, and nothing at its top two levels moved for
+   :data:`RUN_QUIET`. It goes whole, as pytest's own cleanup frees a run, the repositories its
+   tests made included: a run's folder is pytest's throwaway, which pytest itself deletes once
+   newer runs follow. ``rlx tidy`` by hand never frees one, nor does a pass under the limit.
+   They count toward the limit, but the project's manager is asked about agents' work only
+   where rlx's own folders alone are over it (:func:`_after`). Where tidy deletes nothing
+   (native Windows, :data:`DELETES`) they are neither counted nor freed (:func:`_roots`).
+7. **Persona copies left behind** (SL-1): a staging folder a persona copy makes beside the
+   persona it becomes (``services.personas._publish``), ``.<name>.new-<12 hex>``
+   (:data:`STAGING_NAME`), directly in the personas folder, its drafts or their retries
+   (:func:`_staging_folders`), this user's, and with nothing in it or of it moved for
+   :data:`STAGING_AGE`: a copy is capped, and takes seconds. It goes whole, but one that holds
+   a repository, or a part tidy cannot see into, is kept and named (:data:`STAGING_KEPT`): a
+   failed import of a folder that held rlx's home left one of 91 GB, nested five levels deep,
+   with the home's clones copied in it.
 
 **Never touched:** anything outside rlx-owned roots (each project's ``.aisquare-worktrees``,
 the accounts' temp root, the agents' temp root, and those lock names in the system temp
-directories); a project's own checkout; ``~/.claude``; a paused agent's anything. Every delete
-goes through :func:`_remove`, which refuses a path outside the roots :func:`plan` computed, the
-roots themselves, and any symlink, whose target is never followed; but a worktree, which git
-alone removes (rule 1 through reap, rule 2 through :func:`_free_linked`), once those roots
-allow its path and it is no link.
+directories, and the ``pytest-<N>`` names in this user's ``pytest-of-<user>`` there); a
+project's own checkout; ``~/.claude``; a paused agent's anything; nothing else in the system
+temp directories (another user's runs, anything not named as a run, agents' scratch folders
+there). Every delete goes through :func:`_remove`, which refuses a path outside the roots
+:func:`plan` computed, the roots themselves, and any symlink, whose target is never followed;
+but a worktree, which git alone removes (rule 1 through reap, rule 2 through
+:func:`_free_linked`), once those roots allow its path and it is no link.
 
 :func:`plan` decides and reads only; :func:`apply` carries out exactly the plan's items, each
 re-checked just before (still there, still in its root, its session or agent still ended),
@@ -77,6 +99,7 @@ one that no longer holds skipped and said so, never swapped for another.
 from __future__ import annotations
 
 import contextlib
+import getpass
 import json
 import os
 import re
@@ -91,7 +114,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from aisquare.core import atomic, cachedir, claude_accounts, locking, paths, process_table
+from aisquare.core import atomic, cachedir, claude_accounts, locking, paths, process_table, procs
 from aisquare.core.config import TidySettings, load_config
 from aisquare.core.store import FLEET_HELD, ContextStore, store_session
 from aisquare.models import FleetAgent, ProjectInfo
@@ -105,7 +128,9 @@ SESSION_CACHE = "session cache"
 SESSION_DIR = "session dir"
 IDLE_BUILD_CACHE = "idle build cache"
 MIGRATION_LOCK = "migration lock"
+PERSONA_STAGING = "persona staging"
 AGENT_TMPDIR = "agent tmpdir"
+PYTEST_RUN = "pytest run"
 RULES = (
     ENDED_WORKTREE,
     ENDED_WORKTREE_CACHE,
@@ -114,7 +139,9 @@ RULES = (
     SESSION_DIR,
     IDLE_BUILD_CACHE,
     MIGRATION_LOCK,
+    PERSONA_STAGING,
     AGENT_TMPDIR,
+    PYTEST_RUN,
 )
 """Every rule, in the order a plan lists them."""
 
@@ -129,10 +156,45 @@ EVIDENCE_TTL = timedelta(days=7)
 LOCK_AGE = timedelta(hours=24)
 """How old a home-migration lock must be before it is taken for left behind."""
 LOCK_NAME = re.compile(r"rlx-home-migration-[0-9a-f]{16}\.lock")
+STAGING_NAME = re.compile(r"\..+\.new-[0-9a-f]{12}")
+"""A persona copy's staging folder, as ``services.personas._staging_dir`` names it beside the
+persona it becomes (rule 7): ``.<name>.new-`` and twelve hex digits."""
+STAGING_AGE = timedelta(hours=1)
+"""How long nothing in a persona's staging folder, or of it, may have moved before rule 7 takes
+it for left behind. A copy is capped (``personas.COPY_MAX_FILES``, ``COPY_MAX_BYTES``) and is
+renamed into place, or removed, within seconds."""
+STAGING_KEPT = (
+    "a persona copy left behind that holds a git repository, or a part tidy cannot see into: "
+    "rlx won't delete a repository, so remove it by hand if you don't need it"
+)
+"""Why rule 7 keeps a staging folder (manager #3585: tidy never deletes a repository): a copy
+of a folder that held clones holds copies of them."""
 WORKTREES_DIR = ".aisquare-worktrees"
 """The folder under each project's root where the fleet makes its agents' trees."""
 _DARWIN_USER_TEMP_DIR = 65537
 """``_CS_DARWIN_USER_TEMP_DIR``, which ``os.confstr`` takes by number on macOS."""
+PYTEST_ROOT_PREFIX = "pytest-of-"
+"""The folder pytest makes its runs in, in the system temp directory, before the user's name
+(``_pytest/tmpdir.py``: ``pytest-of-<getpass.getuser()>``)."""
+PYTEST_RUN_NAME = re.compile(r"pytest-([0-9]+)")
+"""A run's own folder in it, numbered by pytest (``_pytest/pathlib.py``, ``make_numbered_dir``):
+the one name rule 6 admits there, as rule 4 admits its lock's."""
+PYTEST_KEEPS = 3
+"""How many of the newest runs pytest keeps by its own rule (``tmp_path_retention_count``'s
+default, read by ``cleanup_candidates``): never freed, whatever their state."""
+PYTEST_LOCK = ".lock"
+"""The file a run holds while it runs, naming its pid (``create_cleanup_lock``); pytest removes
+it as the run's session ends."""
+RUN_QUIET = timedelta(minutes=10)
+"""How long nothing at a run's top two levels may have moved before rule 6 takes it for ended:
+``agent_tmp.GRACE``'s ten minutes."""
+RUNS_SAID = (
+    "pytest's runs in the system temp count with rlx's folders. While those are over their "
+    "limit, rlx's own pass frees the ended runs, never a live one nor the newest three; tidy by "
+    "hand frees none"
+)
+"""Rule 6 in ``rlx tidy``'s words (manager #8668), where this user has a ``pytest-of-<user>``
+and tidy deletes: why a dry run lists no run, and when one goes (R13: no key, no command)."""
 
 
 def _now() -> datetime:
@@ -215,30 +277,45 @@ class Roots:
     """The accounts' temp root and the agents' temp root."""
     locks: frozenset[Path] = frozenset()
     """The system temp directories the migration locks are looked for in, for those alone."""
+    personas: frozenset[Path] = frozenset()
+    """The folders a persona copy is staged in (rule 7, :func:`_staging_folders`): a staging
+    folder's name directly in one, that name alone, as :attr:`locks` admits a lock's."""
     checkouts: frozenset[Path] = frozenset()
     """Every project's own root, forgotten ones included: never deleted, nor anything that
     holds one, nor anything inside one but its ``.aisquare-worktrees``."""
+    runs: frozenset[Path] = frozenset()
+    """Each system temp directory's ``pytest-of-<this user>`` (rule 6, A7): a ``pytest-<N>``
+    folder directly in one, that name alone, as :attr:`locks` admits a lock's. Counted in the
+    size the limit reads, but never where its free space is read (:func:`free_bytes`): a system
+    temp can be memory (a tmpfs ``/tmp``), not the disk rlx's own folders are on."""
 
     def allows(self, path: Path) -> bool:
         """Whether ``path`` (its real place) lies strictly inside a tree or temp root (or is a
-        migration lock's name in a lock directory), holds no project's root, and lies inside no
-        project's root but through its ``.aisquare-worktrees`` (review of #58, M-c: containment,
-        not equality)."""
+        migration lock's name in a lock directory, or a pytest run's in a ``pytest-of-<user>``),
+        holds no project's root, and lies inside no project's root but through its
+        ``.aisquare-worktrees`` (review of #58, M-c: containment, not equality)."""
         parent = _real(path.parent)
         if parent is None:
             return False
         here = parent / path.name
-        if here in self.trees or here in self.temp:
+        if here in self.trees or here in self.temp or here in self.runs:
             return False
+        if parent in self.personas and STAGING_NAME.fullmatch(path.name):
+            # Rule 7's name alone, and never one in a project's own checkout.
+            return not any(
+                here.is_relative_to(checkout) or checkout.is_relative_to(here)
+                for checkout in self.checkouts
+            )
         if parent in self.locks and LOCK_NAME.fullmatch(path.name):
             return True
+        run = parent in self.runs and PYTEST_RUN_NAME.fullmatch(path.name) is not None
         in_trees = any(here.is_relative_to(root) for root in self.trees)
         for checkout in self.checkouts:
             if checkout.is_relative_to(here):
                 return False  # is, or holds, a project's own checkout
             if here.is_relative_to(checkout) and not in_trees:
                 return False
-        return in_trees or any(here.is_relative_to(root) for root in self.temp)
+        return in_trees or run or any(here.is_relative_to(root) for root in self.temp)
 
 
 def _remove(path: Path, roots: Roots) -> None:
@@ -401,6 +478,7 @@ def plan(*, now: datetime | None = None, size_kept: bool = True, into: Plan | No
                 _idle_build_output(store, project, rows, config, at, result)
         _session_trees(store, every, commands, at, result)
     _stale_locks(at, result)
+    _left_staging(at, result)
     _agent_tmpdirs(at, result)
     return result
 
@@ -465,7 +543,11 @@ def _roots(projects: Iterable[ProjectInfo], every: Iterable[ProjectInfo]) -> Roo
         trees=real(project.root / WORKTREES_DIR for project in projects),
         temp=real((claude_accounts.tmp_root(), paths.agent_tmp_root())),
         locks=real(_system_temp_dirs()),
+        personas=real(_staging_folders()),
         checkouts=real(project.root for project in every),
+        # Review of #872, MINOR 2: where tidy deletes nothing (native Windows), pytest's runs
+        # are not counted either, so no limit is read against a size rlx cannot free there.
+        runs=real(_pytest_roots()) if DELETES else frozenset(),
     )
 
 
@@ -1337,6 +1419,70 @@ def _free_lock(path: Path, roots: Roots) -> Callable[[], str | None]:
     return run
 
 
+# --- persona copies left behind (rule 7, SL-1) -----------------------------------------------
+
+
+def _staging_folders() -> list[Path]:
+    """Where a persona copy is staged: the personas folder (an import, the move of a project's
+    personas), its ``.drafts`` (an engine's draft) and their ``retry`` (a draft drafted again):
+    ``services.personas.DRAFTS_DIR`` and ``_RETRY_DIR``. An export's staging folder is in the
+    folder it was pointed at, which is the person's, never tidy's."""
+    user = paths.personas_dir()
+    return [user, user / ".drafts", user / ".drafts" / "retry"]
+
+
+def _left_staging(at: datetime, result: Plan) -> None:
+    """Rule 7: each staging folder left in :attr:`Roots.personas` (:func:`_left_behind`), freed
+    whole through :func:`_remove`, or kept when it holds a repository (:data:`STAGING_KEPT`). It
+    counts to no board, as a lock does."""
+    for folder in sorted(result.roots.personas):
+        try:
+            with os.scandir(folder) as listing:
+                names = [entry.name for entry in listing if STAGING_NAME.fullmatch(entry.name)]
+        except OSError:
+            continue
+        for name in sorted(names):
+            path = folder / name
+            if not _left_behind(path, at):
+                continue
+            if cachedir.holds_repository(path):
+                size = cachedir.allocated_bytes(path) if result.size_kept else None
+                result.kept.append(Kept(PERSONA_STAGING, path, STAGING_KEPT, size))
+                continue
+            item = Item(PERSONA_STAGING, path, cachedir.allocated_bytes(path))
+            result.add([item], _free_staging(path, result.roots))
+
+
+def _left_behind(path: Path, at: datetime) -> bool:
+    """Whether the staging folder ``path`` was left: a folder, no link, this user's, with nothing
+    in it or of it moved for :data:`STAGING_AGE` (its own time and its entries')."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return False  # another user's: never ours to judge
+    moved = _last_moved(path)
+    return moved is not None and at - moved >= STAGING_AGE
+
+
+def _free_staging(path: Path, roots: Roots) -> Callable[[], str | None]:
+    """Asked again just before: still left behind (:func:`_left_behind`), and still no
+    repository in it."""
+
+    def run() -> str | None:
+        if not _left_behind(path, _now()):
+            return "skipped: the copy moved"
+        if cachedir.holds_repository(path):
+            return "skipped: a repository is there now"
+        _remove(path, roots)
+        return None
+
+    return run
+
+
 # --- 5. ended agents' own temp directories (#57) -----------------------------------------
 
 
@@ -1399,6 +1545,143 @@ def _free_agent_tmpdir(directory: Path, owner: Path, roots: Roots) -> Callable[[
         return None
 
     return run
+
+
+# --- 6. ended pytest runs (A7, OA6 PR 3) -----------------------------------------------------
+
+
+def _pytest_roots() -> list[Path]:
+    """``pytest-of-<this user>`` in each system temp directory (:func:`_system_temp_dirs`, as
+    rule 4 finds them, whatever this process's ``TMPDIR`` says), named as pytest names it
+    (``getpass.getuser()``): each that is a folder, no link, and this user's, as pytest checks
+    before it uses one. Another user's, or a folder by any other name, is never looked in.
+
+    A system temp that is memory (``tmpfs``, a common Linux ``/tmp``) holds its runs in RAM, and
+    they count against the disk limit all the same: telling it needs the mount table, which
+    the standard library does not read, and a run freed there frees memory instead."""
+    try:
+        user = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        return []
+    found: list[Path] = []
+    for directory in _system_temp_dirs():
+        root = directory / f"{PYTEST_ROOT_PREFIX}{user}"
+        try:
+            info = os.lstat(root)
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and _mine(info):
+            found.append(root)
+    return found
+
+
+def _mine(info: os.stat_result) -> bool:
+    """Whether this user owns what ``info`` describes. Native Windows has no uid: a folder in
+    this user's own temp directory is this user's there."""
+    return not hasattr(os, "getuid") or info.st_uid == os.getuid()
+
+
+def _pytest_runs(at: datetime, result: Plan, sizes: dict[Path, int]) -> None:
+    """Rule 6 (A7): each ended run in :attr:`Roots.runs` (:func:`_ended_runs`), freed whole
+    through :func:`_remove`, re-checked just before (:func:`_free_run`). Only a periodic pass
+    that began over its limit adds them, after its plan and its count, whose walk sized each
+    run (``sizes``): no second walk. A run counts to no board, as a lock does."""
+    for root in sorted(result.roots.runs):
+        for run in _ended_runs(root, at):
+            size = sizes[run] if run in sizes else cachedir.allocated_bytes(run)
+            result.add([Item(PYTEST_RUN, run, size)], _free_run(run, result.roots))
+
+
+def _ended_runs(root: Path, at: datetime) -> list[Path]:
+    """The runs in ``root`` that rule 6 frees, oldest first: each ``pytest-<N>`` folder below
+    pytest's own keep line (all but the newest :data:`PYTEST_KEEPS` by number, as pytest's
+    ``cleanup_candidates`` reads them), that has ended (:func:`_run_ended`)."""
+    try:
+        with os.scandir(root) as listing:
+            numbered = {
+                int(found.group(1)): Path(entry.path)
+                for entry in listing
+                if (found := PYTEST_RUN_NAME.fullmatch(entry.name)) is not None
+            }
+    except OSError:
+        return []
+    line = max(numbered, default=0) - PYTEST_KEEPS
+    below = [run for number, run in sorted(numbered.items()) if number <= line]
+    return [run for run in below if _run_ended(run, at)]
+
+
+def _run_ended(run: Path, at: datetime) -> bool:
+    """Whether pytest's run in ``run`` has ended, on what this machine shows now, the same rule
+    on macOS, Linux and Windows:
+
+    - it is a folder, no link, and this user's (:func:`_mine`);
+    - nothing at its top two levels moved for :data:`RUN_QUIET`: its own modification time and
+      each of its entries' (a test's folder made, an xdist worker's, its lock made or removed),
+      so a run is never taken in the instant between pytest making its folder and its lock;
+    - and it holds no lock (:data:`PYTEST_LOCK`: pytest removes it as the run's session ends),
+      or its lock names a process that runs no more (``procs.alive``: ``kill(pid, 0)`` on macOS
+      and Linux; on Windows ``OpenProcess`` and its exit code, never a signal).
+
+    A lock that cannot be read, names no pid, or is no file keeps the run; so does a pid that
+    another process has taken since (pytest itself frees such a run, its lock three days old).
+    pytest's ``tmp_path_retention_policy = "none"`` makes no lock: such a run, while it runs,
+    is kept by the quiet time alone, as pytest's own cleanup keeps it by nothing. So is a run
+    of a container that shares this ``/tmp`` and this uid in its own pid namespace: its lock's
+    pid means nothing here, so it reads as ended (or, by chance, alive), and such a run quiet
+    for ten minutes at its top two levels while a test still runs could go over the limit."""
+    try:
+        info = os.lstat(run)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or not _mine(info):
+        return False
+    moved = _last_moved(run)
+    if moved is None or at - moved < RUN_QUIET:
+        return False  # moved lately, or after ``at`` (a clock set back): kept
+    lock = run / PYTEST_LOCK
+    try:
+        held = os.lstat(lock)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if not stat.S_ISREG(held.st_mode):
+        return False
+    pid = _lock_pid(lock)
+    return pid is not None and not procs.alive(pid)
+
+
+_LOCK_READ = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+"""How a run's lock is read: never blocking, never through a link."""
+
+
+def _lock_pid(lock: Path) -> int | None:
+    """The pid a run's lock names (pytest writes it, digits alone); ``None`` where it names none,
+    or cannot be read."""
+    try:
+        fd = os.open(lock, _LOCK_READ)
+    except OSError:
+        return None
+    try:
+        text = os.read(fd, 32).strip()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return int(text) if text.isdigit() and int(text) > 0 else None
+
+
+def _free_run(run: Path, roots: Roots) -> Callable[[], str | None]:
+    """Asked again just before: the run still ended (:func:`_run_ended`). No new run starts in
+    it: pytest numbers each one past the newest there."""
+
+    def free() -> str | None:
+        if not _run_ended(run, _now()):
+            return "skipped: the run is no longer ended"
+        _remove(run, roots)
+        return None
+
+    return free
 
 
 # --- the periodic job (#59) ---------------------------------------------------------------
@@ -1575,8 +1858,9 @@ def periodic_pass(
 
     OA6, under the same lock: after the plan, rlx's folders are counted in full (or the last
     count kept where it holds, :func:`_begin`). A pass that begins over its limit frees what
-    its rules allow largest first, down to its stop line (:func:`apply`'s ``down_to``); one that
-    ends over it asks the project's manager about the rest (:func:`_after`). The count, less
+    its rules allow, and the ended pytest runs rule 6 adds then alone (:func:`_pytest_runs`),
+    largest first, down to its stop line (:func:`apply`'s ``down_to``); one that ends over it
+    asks the project's manager about the rest (:func:`_after`). The count, less
     what was freed, goes in the stamp. A pass begins early when the tick's estimate crosses the
     limit (:func:`_early`). On native Windows, where tidy deletes nothing (:data:`DELETES`), the
     pass is the same up to its count, and then frees nothing (:func:`apply` reports each item
@@ -1624,6 +1908,8 @@ def periodic_pass(
                 return None  # never during a move of the home: it stays due (manager #3815)
             made = plan(now=at, size_kept=False)
             began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
+            if began.over:
+                _pytest_runs(at, made, dict(began.sizes))  # A7: only while over the limit
             done = apply(made, down_to=(began.total, began.stop) if began.over else None)
         except BaseException:
             _write_failed_stamp(failed)
@@ -1774,7 +2060,9 @@ _RECEIPT_PARTS = (
     ((SESSION_DIR, SESSION_CACHE), "session temp path", "session temp paths"),
     ((ENDED_WORKTREE_CACHE, IDLE_BUILD_CACHE), "build cache", "build caches"),
     ((MIGRATION_LOCK,), "lock", "locks"),
+    ((PERSONA_STAGING,), "persona copy left behind", "persona copies left behind"),
     ((AGENT_TMPDIR,), "agent temp path", "agent temp paths"),
+    ((PYTEST_RUN,), "pytest run", "pytest runs"),
 )
 
 
@@ -1784,9 +2072,10 @@ def receipt_text(report: PassReport) -> str:
     command: a board line asq shows too names none (R13b, ``tests/test_shell_advice.py``).
 
     OA6 adds why, for a pass that began over its limit: ``. rlx's folders were over their
-    25.0 GB limit; now 20.3 GB``; and the paths it could not free that the pass before it did
-    not fail on too: ``. 2 paths could not be freed``, once (the Doctor's row names them). A
-    pass that freed nothing says that alone: ``tidy could not free 1 path``."""
+    25.0 GB limit; now 20.3 GB``, and what only such a pass frees (rule 6): ``4 pytest runs``;
+    and the paths it could not free that the pass before it did not fail on too: ``. 2 paths
+    could not be freed``, once (the Doctor's row names them). A pass that freed nothing says
+    that alone: ``tidy could not free 1 path``."""
     parts = []
     for rules, one, many in _RECEIPT_PARTS:
         count = sum(report.freed.get(rule, 0) for rule in rules)
@@ -1890,10 +2179,14 @@ class DiskUse:
     :func:`held_said`); ``None`` where it was under it."""
     failed_said: str | None = None
     """The paths the last pass could not free, named (OA6, :func:`failed_said`)."""
+    pytest_runs: int = 0
+    """pytest's runs in this user's ``pytest-of-<user>`` in the system temp (rule 6, A7):
+    counted with rlx's folders, measured after the temp roots in what is left of the budget.
+    0 where tidy deletes nothing (native Windows, :func:`_roots`): none is counted there."""
 
     @property
     def total(self) -> int:
-        return self.worktrees + self.session_temp
+        return self.worktrees + self.session_temp + self.pytest_runs
 
 
 def pass_time_said(when: datetime, now: datetime) -> str:
@@ -1969,16 +2262,17 @@ def disk_use(*, budget_s: float | None = None, now: datetime | None = None) -> D
     reading = size_reading(roots)  # a statvfs and the stamp: no walk, so outside the budget
     trees = _measure(roots.trees, deadline, caches=True)
     temp = _measure(roots.temp, deadline)
+    runs = _measure(roots.runs, deadline)
     return DiskUse(
         worktrees=trees.bytes,
         build_caches=trees.caches,
         session_temp=temp.bytes,
-        use_whole=trees.whole and temp.whole,
+        use_whole=trees.whole and temp.whole and runs.whole,
         would_free=0 if fresh else sum(item.bytes for item in made.items),
         free_whole=free_whole,
         as_of=fresh.at if fresh else None,
         freed_then=fresh.freed_bytes if fresh else 0,
-        unreadable=(*trees.unreadable, *temp.unreadable),
+        unreadable=(*trees.unreadable, *temp.unreadable, *runs.unreadable),
         trees_whole=trees.whole,
         as_of_said=pass_time_said(fresh.at, at) if fresh else None,
         limit=reading.limit,
@@ -1988,6 +2282,7 @@ def disk_use(*, budget_s: float | None = None, now: datetime | None = None) -> D
         ),
         held_said=held_said(reading, at),
         failed_said=failed_said(reading),
+        pytest_runs=runs.bytes,
     )
 
 
@@ -2260,8 +2555,11 @@ class _Began:
 def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
     """The full count a periodic pass begins with (OA6), after its plan and before it frees:
     the free space and the limit now, and rlx's folders walked whole, unless the last count
-    holds (:func:`_count_holds`). No limit, no walk: there is nothing to read the size against.
-    Never raised out of: a count that fails keeps the last one, and the pass frees as before."""
+    holds (:func:`_count_holds`). Its folders are the worktrees, the temp roots, and pytest's
+    runs in this user's ``pytest-of-<user>`` (A7: the design note counts them, and a pass over
+    its limit frees the ended ones, so what it frees comes off a total that holds them). No
+    limit, no walk: there is nothing to read the size against. Never raised out of: a count
+    that fails keeps the last one, and the pass frees as before."""
     last = last_count(stamp)
     try:
         free = free_bytes(roots)
@@ -2270,7 +2568,7 @@ def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
             return _Began(last, True, free, limit)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
-        temp = _measure(roots.temp, float("inf"))
+        temp = _measure((*roots.temp, *roots.runs), float("inf"))  # one total: runs with temp
         walked = Count(
             bytes=trees.bytes + temp.bytes,
             at=at,
@@ -2294,7 +2592,11 @@ def _after(
       kept, where it took none;
     - where it began or ended over the limit it began with, by how much (``over``);
     - where it ended over it, the ask about what is held (:func:`_ask`), kept while still over
-      and dropped once under, so the next time over is a new crossing.
+      and dropped once under, so the next time over is a new crossing; and none where nothing
+      is held (what is left over is pytest's runs it keeps, or what it could not free);
+    - and none where rlx's own folders alone are under it (review of #872, MINOR 3): pytest's
+      runs count toward a pass that frees them, but what they still take (``runs_bytes``,
+      :func:`_runs_left`) is no agent's work for a manager to make room against.
 
     On native Windows (:data:`DELETES`), where the pass frees nothing, the count, the free space
     and the limit alone: no ``over``, nothing held and no ask (the manager's ruling on the
@@ -2327,11 +2629,17 @@ def _after(
         report: dict[str, Any] = {"limit": limit, "began": began.total, "ended": ended}
         if ended > limit:
             held = _held(made, done, began)
-            ask = _ask(at, stamp, held, limit, ended)
             over["held_bytes"] = report["held"] = sum(found.bytes for found in held)
-            said["ask"] = ask
-            if ask.get("at") == at.isoformat(timespec="seconds"):
-                report["asked"] = ask.get("manager")
+            runs = _runs_left(made, done, began)
+            if runs:
+                over["runs_bytes"] = runs
+            # Asked only where agents' work is held and rlx's own folders alone are over: else
+            # what is left is pytest's runs, or what failed, and no manager can act on it.
+            if held and ended - runs > limit:
+                ask = _ask(at, stamp, held, limit, ended)
+                said["ask"] = ask
+                if ask.get("at") == at.isoformat(timespec="seconds"):
+                    report["asked"] = ask.get("manager")
         said["over"] = over
     except Exception:
         return carried, {}
@@ -2500,6 +2808,14 @@ def _resolved(path: Path) -> Path:
     return Path(os.path.realpath(path))
 
 
+def _runs_left(made: Plan, done: Report, began: _Began) -> int:
+    """What pytest's runs (rule 6) still take once the pass is done: each run's size by the
+    pass's one walk, less the runs it freed."""
+    counted = sum(size for entry, size in began.sizes if entry.parent in made.roots.runs)
+    freed = sum(item.bytes for item in done.freed if item.rule == PYTEST_RUN)
+    return max(0, counted - freed)
+
+
 def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
     """What rlx's folders still hold that rlx frees none of by itself (OA6's class B), largest
     first: each entry the pass's walk sized (an agent's tree, a session's temp folder, an
@@ -2509,7 +2825,10 @@ def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
 
     What a pass's stop line left (:attr:`Report.left`) is never taken off here: a pass that left
     anything stopped at its stop line, under its limit, and only one that ended over it asks
-    what is held (review of OA6 PR 2, NIT 3)."""
+    what is held (review of OA6 PR 2, NIT 3).
+
+    pytest's runs (rule 6, A7) are counted, but never held: they are no agent's work, and no
+    manager can act on a live run or the newest pytest keeps."""
     tried = [
         (_resolved(item.path), item.bytes)
         for item in (*done.freed, *(item for item, _why in done.failed))
@@ -2534,6 +2853,8 @@ def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
             ):
                 temp_rows[key] = each
         for entry, size in began.sizes:
+            if entry.parent in made.roots.runs:
+                continue
             left = size - sum(bytes_ for path, bytes_ in tried if path.is_relative_to(entry))
             if left <= 0:
                 continue
@@ -2781,7 +3102,12 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
       the project's manager was asked at 12:19``;
     - with no manager seated, ``…; no manager is seated to ask, so no one was asked``;
     - where no project can be named for any of what is held (a session's temp rlx has no row
-      or board for), ``…; rlx could not tell which project it belongs to, so no one was asked``.
+      or board for), ``…; rlx could not tell which project it belongs to, so no one was asked``;
+    - where nothing is held (what is left over is pytest's runs, rule 6, or what the pass could
+      not free), ``…, with no agents' work held, so no one was asked``;
+    - where pytest's runs keep them over and rlx's own folders alone are under it (review of
+      #872, MINOR 3), ``…; pytest's runs take 6.0 GB of it, and rlx's own folders are under
+      the limit without them, so no one was asked``.
 
     Over the limit is no warning: nothing failed."""
     over = reading.over
@@ -2798,10 +3124,18 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
         )
     said = f"the last pass left them over their {size_text(limit)} limit, at {size_text(ended)}"
     held = over.get("held_bytes")
+    if type(held) is int and not held:
+        return f"{said}, with no agents' work held, so no one was asked"
     if type(held) is int:
         said += (
             f": {size_text(held)} of it is held (live or paused agents' work, or work not pushed "
             "yet), which rlx never frees by itself"
+        )
+    runs = over.get("runs_bytes")
+    if type(runs) is int and runs and ended - runs <= limit:
+        return (
+            f"{said}; pytest's runs take {size_text(runs)} of it, and rlx's own folders are "
+            "under the limit without them, so no one was asked"
         )
     ask = reading.ask
     asked = _ask_at(ask)

@@ -6526,12 +6526,10 @@ def spawn(
         # The model family the agent will run, for the pick's per-family weeks (#277): the
         # one answer the dialog's label reads too (`spawn_runs`). A family is AISquare's model
         # ladder's (``capabilities.model_ladders``), so an agent that keeps its own models
-        # runs none.
-        family = (
-            harness.model_family(models.runs.model)
-            if selected.adapter.capabilities.model_ladders
-            else None
-        )
+        # runs none. One that names no model runs the account's own default, which may be
+        # Opus: every family's week counts (``claude_accounts.UNKNOWN_FAMILY``), as for a
+        # session whose model is not on record, or it started on a spent Opus week.
+        family = claude_accounts_service.session_family(selected.adapter.id, models.runs.model)
         try:
             choice = claude_accounts_service.choose(
                 account,
@@ -11275,11 +11273,8 @@ def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
     failed hand-over reads no account. ``leaving`` and ``family`` are read as asq's *Move*
     offer reads them (``views.agent.move_offer``)."""
     agent, session = status.agent, status.session
-    adapter = recorded_adapter(agent.agent)
-    family = (
-        harness.model_family(session.model if session is not None else None)
-        if adapter is not None and adapter.capabilities.model_ladders
-        else None
+    family = claude_accounts_service.session_family(
+        agent.agent, session.model if session is not None else None
     )
     leaving = claude_accounts_service.leaving_slot(
         agent.account_slot, session.account if session is not None else None
@@ -12998,13 +12993,15 @@ def ladder_family(
     """The model family a new spawn of ``role`` runs on an agent of AISquare's model ladders
     (``capabilities.model_ladders``: Claude Code), by :func:`spawn_runs` on it: what a spawn's
     agent rung weighs, which picks the agent before it is known (``agent_launch.resolve``,
-    ``claude_accounts.agent_pick``, #277). ``None`` for no model (the account's own default)
-    or no such agent."""
+    ``claude_accounts.agent_pick``, #277). For no model (the account's own default, which may
+    be Opus) ``claude_accounts.UNKNOWN_FAMILY``, every family's week counting, as
+    ``claude_accounts.session_family`` says for a session whose model is not on record;
+    ``None`` for no such agent."""
     ladder = next((kind for kind in adapters() if kind.capabilities.model_ladders), None)
     if ladder is None:
         return None
     runs = spawn_runs(role, agent_args, model=model, effort=effort, config=config, agent=ladder.id)
-    return harness.model_family(runs.model)
+    return claude_accounts_service.session_family(ladder.id, runs.model)
 
 
 def named_model(agent_args: Sequence[str] = (), model: str | None = None) -> str | None:
@@ -13100,7 +13097,8 @@ def launch_default(
     return claude_accounts_service.launch_default(
         role,
         project=project,
-        family=harness.model_family(runs.model) if kind.capabilities.model_ladders else None,
+        # As the spawn weighs it: no model, every family's week (``UNKNOWN_FAMILY``).
+        family=claude_accounts_service.session_family(kind.id, runs.model),
         agent=kind.id,
         pick=pick,
     )
@@ -15654,7 +15652,8 @@ def switch(
     ``hooks.HANDOVER_COOLDOWN`` ago is refused without ``force`` — the hand-over has
     just moved it, and a manager woken by the same limit moved the replacement again.
     The pick knows the agent's model family (its session's model), so an account
-    whose week for that family is spent is no target.
+    whose week for that family is spent is no target; with no model on record, an account
+    with any family's week spent is none (``claude_accounts.UNKNOWN_FAMILY``).
 
     The target is ``to`` (a slot, alias or email) or, without it, HEADROOM
     FIRST among the enabled, signed-in accounts that are NOT the one the agent
@@ -15665,7 +15664,10 @@ def switch(
     refuses — the least-bad answer, applied twice, moved an agent between two
     exhausted accounts for the whole window (review of #205, second round). A
     manual switch keeps the least-bad answer and falls back to the ladder
-    (minus the account being left) when no usage can be read.
+    (minus the account being left) when no usage can be read. A ``to`` that is spent
+    for the agent by what is on record (a limit mark in force, a window read 100 % used
+    that has not reset since: ``claude_accounts.spent_on_record``) is refused without
+    ``force``; with it, the receipt says so and when it resets.
 
     The agent is stopped the way ``fleet stop`` stops it (``/exit``, a grace,
     then the kill) and started again under the same label, role, task and
@@ -15810,6 +15812,12 @@ def switch(
     failures: list[str] = []  # the notes that say what did not happen (`SwitchReceipt`)
     kind = record.agent
     adapter = recorded_adapter(kind)
+    # The family is AISquare's model ladder's (``capabilities.model_ladders``): the session's
+    # model names one only for an agent whose models it picks (#277), and one whose model is
+    # not on record weighs every family's week (``claude_accounts.UNKNOWN_FAMILY``).
+    family = claude_accounts_service.session_family(
+        kind, session.model if session is not None else None
+    )
     # The accounts service decides, as for every launch
     # (tests/test_one_account_resolver.py): `--to` is the flag rung; without it
     # headroom decides first, with the account the agent is leaving excluded. The agent
@@ -15824,13 +15832,7 @@ def switch(
             project=project,
             current=current,
             automatic=automatic,
-            # The family is AISquare's model ladder's (``capabilities.model_ladders``): the
-            # session's model names one only for an agent whose models it picks (#277).
-            family=(
-                harness.model_family(session.model if session is not None else None)
-                if adapter is not None and adapter.capabilities.model_ladders
-                else None
-            ),
+            family=family,
             max_age=max_age,
             ran_on=account_provider.ran_on(record.spec),
         )
@@ -15873,6 +15875,17 @@ def switch(
             + said
         )
     target = choice.account
+    if to is not None and target is not None and (crossing or target.slot != current):
+        # Named by hand, an account is taken as named (``choose``'s flag rung reads no usage):
+        # one that is spent, or at a limit it named, refuses the agent's first request.
+        _refuse_a_spent_target(
+            label,
+            target,
+            # Onto another agent it starts fresh, on a model not on record yet.
+            family if onto == kind else claude_accounts_service.session_family(onto, None),
+            force=force,
+            notes=notes,
+        )
     if crossing:
         # No conversation moves between agents: the replacement starts fresh on `onto` with
         # a brief of the work (`services.handoff`), and every refusal its start would give
@@ -16175,6 +16188,35 @@ def _handover_target(
     later = among(None, kind, strict=False)
     notes = [*later.notes, *across]
     return claude_accounts_service.AccountChoice(later.account, later.source, notes), kind
+
+
+def _refuse_a_spent_target(
+    label: str,
+    target: ClaudeAccount,
+    family: str | None,
+    *,
+    force: bool,
+    notes: list[str],
+) -> None:
+    """Refuse a switch of ``label`` onto ``target``, an account named by hand (``--to``, asq's
+    *Move*, the phone's Switch), that is spent for an agent of ``family`` by what is on record
+    (``claude_accounts.spent_on_record``: a limit mark in force, or a window read 100 % used
+    that has not reset since), before anything is stopped. With ``force`` (``fleet switch
+    --force``) it goes ahead, and the receipt says the account is spent and when it resets
+    (``notes``). Taken as named, it was accepted without a word, and the agent's first request
+    was refused there."""
+    spent = claude_accounts_service.spent_on_record(target, family)
+    if spent is None:
+        return
+    name = f"{claude_accounts_core.label(target)} (slot {target.slot})"
+    if force:
+        # The flag is the CLI's alone: asq and the phone never force a move.
+        notes.append("moved anyway" + prog.shell_advice(" (--force)") + f": {name} {spent}")
+        return
+    raise FleetError(
+        f"cannot switch {label!r}: {name} {spent}; nothing was changed"
+        + prog.shell_advice(" (`--force` moves it there anyway)")
+    )
 
 
 def _crossing_note(source: str, target: str) -> str:

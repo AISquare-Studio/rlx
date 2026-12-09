@@ -185,7 +185,8 @@ those agents run.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 #: The HEADER half of a tracing identity — the routing the wiring sets, and the
@@ -915,3 +916,34 @@ def tmux_client_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
         if outer:
             client["TMPDIR"] = outer
     return client
+
+
+def spawn_close_fds(argv: Sequence[str]) -> bool:
+    """The ``close_fds`` that starts ``argv`` without a ``fork`` on macOS: ``False`` there, so
+    CPython takes ``posix_spawn``; ``True``, the default, everywhere else.
+
+    A forked child runs the parent's fork handlers before it reaches ``exec``. On macOS,
+    once the process has a malloc stack logger (macOS can turn one on by itself, as under
+    memory pressure), libmalloc's handler prints ``MallocStackLogging: can't turn off malloc
+    stack logging because it was not enabled.`` on fd 2, in the child, before CPython points
+    the child's fd 2 at its pipe: ``capture_output`` never holds it, and asq draws on that
+    fd, so each fork put a line over the panes. ``posix_spawn`` is one system call on macOS
+    and runs no handler. CPython 3.11 to 3.13 (``Popen._execute_child``) take it only for
+    an executable named with a directory, ``close_fds=False`` (3.13's ``closefrom`` file
+    action is glibc's, not macOS's) and none of ``cwd``, ``preexec_fn``, ``pass_fds``,
+    ``start_new_session``, ``process_group``, ``user``, ``group``, ``extra_groups`` or
+    ``umask``: a caller passes none of those. A bare name (``ps``) forks as before, with
+    ``close_fds`` as before.
+
+    Not closing them hands the child every INHERITABLE descriptor this process holds:
+    Python makes none (PEP 446), so only what the process itself was started with. Fine
+    for a child that ends with its answer; never for one that may outlive us (a tmux
+    command that may start the fleet's server, ``core.tmux``), which keeps ``True``.
+    Linux keeps ``True`` too: CPython ``vfork``s there, which runs no fork handler either,
+    and Windows does not fork.
+    """
+    import subprocess  # every caller has it already: no cost, and none here for the rest
+
+    if sys.platform != "darwin" or not getattr(subprocess, "_USE_POSIX_SPAWN", False):
+        return True
+    return not (argv and os.path.dirname(argv[0]))

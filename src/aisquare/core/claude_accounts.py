@@ -1484,13 +1484,17 @@ def read_keychain(
 def _ask_keychain(service: str, account: str) -> KeychainRead:
     import subprocess
 
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [KEYCHAIN_TOOL, "find-generic-password", "-a", account, "-w", "-s", service]
     try:
         done = subprocess.run(
-            [KEYCHAIN_TOOL, "find-generic-password", "-a", account, "-w", "-s", service],
+            argv,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=KEYCHAIN_TIMEOUT_SECONDS,
             check=False,
+            close_fds=spawn_close_fds(argv),  # no fork on macOS: no line over asq's panes
         )
     except subprocess.TimeoutExpired:  # carries what it printed so far: dropped here
         return KeychainRead(
@@ -1726,14 +1730,18 @@ def _run_security(args: list[str], *, stdin: bytes | None = None) -> tuple[int, 
     code and what it printed, or why it did not run. What it printed is never logged."""
     import subprocess
 
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [KEYCHAIN_TOOL, *args]
     try:
         done = subprocess.run(
-            [KEYCHAIN_TOOL, *args],
+            argv,
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             timeout=KEYCHAIN_TIMEOUT_SECONDS,
             check=False,
+            close_fds=spawn_close_fds(argv),  # as _ask_keychain's
         )
     except subprocess.TimeoutExpired:  # carries what it printed so far: dropped here
         return f"the Keychain gave no answer in {KEYCHAIN_TIMEOUT_SECONDS:g} s"
