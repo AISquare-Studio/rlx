@@ -132,6 +132,16 @@ def init(
             report.notes.append(service_login.decline_by_default())
         else:
             report.notes.append(service_login.register_by_default())
+    # rlx in the installed apps (AE1): the default home's entry, unless the person removed it;
+    # a named home's only when asked (`app-entry install` there).
+    from aisquare.services import app_entry
+
+    try:
+        said = app_entry.write_if_wanted()
+    except Exception as exc:  # the entry never fails init, the installer or onboarding
+        said = f"rlx's app entry was not written: {exc}"
+    if said:
+        report.notes.append(said)
     emit_setup(report)
 
 

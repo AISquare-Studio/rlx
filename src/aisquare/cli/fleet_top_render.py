@@ -22,6 +22,9 @@ _SORTED_COLUMN: dict[SortKey, str] = {"cpu": "CPU%", "mem": "MEM", "tokens": "TO
 _NOT_READ = {"gone": "gone", "exited": "exited", "unknown": "?"}
 
 UNPRICED_NOTE = "* a model with no list price: its tokens are counted, its cost is not"
+INCLUDED_MARK = "plan"
+"""A cost cell's word for tokens a plan includes (a Kimi-backed slot's): the whole cell when
+nothing else is priced, ``$1.23 + plan`` beside a priced cost."""
 
 
 def memory(rss_kb: int) -> str:
@@ -41,9 +44,13 @@ def duration(seconds: int) -> str:
     return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
 
 
-def _cost(amount: float | None, priced: bool) -> str:
+def _cost(amount: float | None, priced: bool, included: str | None = None) -> str:
+    """An agent's cost cell, or the total's. ``included``: every unpriced token is in a plan,
+    so it reads ``plan`` (no price, no false ``$0.00*``), or the priced part ``+ plan``."""
     if amount is None:
         return "—"
+    if included is not None:
+        return INCLUDED_MARK if not amount else f"{fmt.money(amount)} + {INCLUDED_MARK}"
     return fmt.money(amount) + ("" if priced else "*")
 
 
@@ -61,7 +68,7 @@ def _row(agent: AgentUse) -> list[str | Text]:
         str(agent.processes) if running else "—",
         duration(agent.uptime) if running and agent.uptime is not None else "—",
         fmt.tokens(agent.tokens) if agent.tokens is not None else "—",
-        _cost(agent.cost_usd, agent.priced),
+        _cost(agent.cost_usd, agent.priced, agent.included),
     ]
 
 
@@ -79,7 +86,7 @@ def _totals_row(totals: Totals) -> list[str | Text]:
         str(totals.processes),
         "",
         fmt.tokens(totals.tokens),
-        _cost(totals.cost_usd, totals.priced),
+        _cost(totals.cost_usd, totals.priced, totals.included),
     ]
 
 
@@ -138,6 +145,9 @@ def notes(report: TopReport) -> list[str]:
         "CPU% is of one core, the pane's whole process tree summed; tokens and cost are the "
         "session's so far, at list prices."
     ]
-    if not report.totals().priced:
+    totals = report.totals()
+    if not totals.priced and totals.included is None:  # tokens no price and no plan covers
         lines.append(UNPRICED_NOTE)
+    for note in sorted({agent.included for agent in report.agents if agent.included}):
+        lines.append(f"{INCLUDED_MARK}: tokens on models {note}, not priced")
     return lines

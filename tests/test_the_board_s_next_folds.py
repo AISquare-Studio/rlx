@@ -30,7 +30,7 @@ from textual.widgets import DataTable
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui.board import STATUS_ICONS, BoardPanel, StreamFold
-from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON
+from aisquare.cli.ui.icons import CUSTOM_ROLE_ICON, ROLE_ICON
 from aisquare.cli.ui.theme import (
     FADED_TEXT_CONTRAST,
     GROUNDS,

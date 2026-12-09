@@ -248,9 +248,11 @@ def test_a_regular_file_of_the_tree_is_read_as_an_unbrokered_add_reads_it(
     full.write_bytes(b"x" * store_broker.MAX_DETAIL_FILE)
     board = setting.member.id if member else _boards(setting)[0]
 
-    def unbrokered(path: Path) -> object:
+    def unbrokered(path: Path) -> object:  # a person's, at a shell no launch started
         result = CliRunner().invoke(
-            app, ["--json", "task", "add", path.name, "--detail-file", str(path)]
+            app,
+            ["--json", "task", "add", path.name, "--detail-file", str(path)],
+            env={"AISQUARE_LAUNCH_ID": None},
         )
         assert result.exit_code == 0, result.output
         return json.loads(result.stdout)["detail"]
@@ -278,18 +280,22 @@ def test_a_missing_file_in_the_tree_says_so_as_an_unbrokered_add_does(
 
 @BOARDS
 def test_an_unbrokered_add_reads_any_file_as_it_always_did(setting: Setting, member: bool) -> None:
-    """A human's, or an agent's whose tools run unsandboxed: no broker reads for it, and the
-    path is read as it was, beside the tree and through a link out of it alike."""
+    """A person's, at a shell no launch started: no broker reads for it, and the path is read
+    as it was, beside the tree and through a link out of it alike. (An agent's whose tools run
+    unsandboxed reads in its tree since #103: ``tests/test_agent_detail_file_scope.py``.)"""
     assert not store_broker.brokered_call()
     (setting.work / "brief.md").symlink_to(setting.outside)
+    person = {"AISQUARE_LAUNCH_ID": None}
     for n, named in enumerate((setting.outside, setting.work / "brief.md")):
         argv = ["--json", "task", "add", f"unbrokered {n}", "--detail-file", str(named)]
         if member:
             argv += ["--project", "api", "--as", MINE[:8]]
-        result = CliRunner().invoke(app, argv)
+        result = CliRunner().invoke(app, argv, env=person)
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["detail"] == FOREIGN, result.output
-    directory = CliRunner().invoke(app, ["task", "add", "d", "--detail-file", str(setting.work)])
+    directory = CliRunner().invoke(
+        app, ["task", "add", "d", "--detail-file", str(setting.work)], env=person
+    )
     assert directory.exit_code == 2 and "is a directory" in directory.output, directory.output
 
 
@@ -392,6 +398,62 @@ def test_a_path_is_resolved_in_the_tree_name_by_name_never_by_path_resolve(
     ):
         assert store_broker._placed(named, [tree]) == (tree, there), named
     assert store_broker.read_in_tree(Path("L/../brief.md"), 100) == b"objective: two\n"
+
+
+def test_a_path_spelled_through_a_link_of_the_way_is_placed_where_it_really_is(
+    in_tree: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K1R of #824, MAJOR 2: the way to the tree spelled through a link (the legacy
+    ``~/.aisquare``, a shell's logical ``pwd``, ``/var`` on macOS; absolute, relative, a chain
+    of two, one to above the tree, one in a directory beside the way) is followed as the kernel
+    would, still never by ``Path.resolve``, and what is placed holds no link. A link of the way
+    that leads out, a ``..`` from one out of the tree, a ``..`` out of a directory beside the
+    way (which would tell that it is there), a link that loops and a name that is not there are
+    refused in the same words."""
+    tree, outside = in_tree
+    base = tree.parent
+    (tree / "brief.md").write_text("objective: one\n", encoding="utf-8")
+    (base / "side" / "deeper").mkdir(parents=True)
+    (base / "side" / "deeper" / "in").symlink_to(tree, target_is_directory=True)
+    (base / "abs").symlink_to(tree, target_is_directory=True)
+    (base / "rel").symlink_to(tree.name, target_is_directory=True)
+    (base / "chain").symlink_to(base / "abs", target_is_directory=True)
+    (base / "up").symlink_to(base, target_is_directory=True)
+    (base / "out").symlink_to(outside.parent, target_is_directory=True)
+    (base / "loop").symlink_to(base / "loop")
+
+    def asked(*args: object, **kwargs: object) -> Path:
+        raise AssertionError("resolved by the whole way")
+
+    monkeypatch.setattr(Path, "resolve", asked)
+    monkeypatch.setattr(os.path, "realpath", asked)
+    spellings = [
+        base / "abs" / "brief.md",
+        base / "rel" / "brief.md",
+        base / "chain" / "brief.md",
+        base / "up" / tree.name / "brief.md",
+        base / "abs" / ".." / tree.name / "brief.md",
+        base / "side" / "deeper" / "in" / "brief.md",
+    ]
+    if tree.is_relative_to("/private/var"):  # macOS: /var is a link to /private/var
+        spellings.append(Path("/var") / tree.relative_to("/private/var") / "brief.md")
+    for named in spellings:
+        assert store_broker._placed(named, [tree]) == (tree, tree / "brief.md"), named
+    assert store_broker.read_in_tree(base / "chain" / "brief.md", 100) == b"objective: one\n"
+    refusals = set()
+    for named in (
+        base / "out" / outside.name,
+        base / "abs" / ".." / outside.parent.name / outside.name,
+        base / "up" / outside.parent.name / outside.name,
+        base / "side" / ".." / tree.name / "brief.md",
+        base / "side" / "deeper" / "in" / ".." / outside.parent.name / outside.name,
+        base / "loop" / "x.md",
+        base / "nothing" / "x.md",
+    ):
+        said = store_broker._placed(named, [tree])
+        assert isinstance(said, str), (named, said)
+        refusals.add(said.replace(str(named), "<path>"))
+    assert refusals == {"<path> is outside this agent's tree: its broker reads only there"}
 
 
 def test_a_link_out_of_the_tree_is_refused_alike_whatever_it_names_and_a_loop_in_it_is_told(

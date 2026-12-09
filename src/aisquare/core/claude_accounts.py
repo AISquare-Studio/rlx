@@ -48,8 +48,11 @@ login Keychain item Claude Code keeps them in, :func:`read_keychain`) are read t
 describe an account; nothing here writes either. Claude Code refreshes its own
 tokens — a token found expired is reported as such, never refreshed, because a
 second writer racing the agent for that file is how a login gets corrupted. The
-one write into ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
-copied from another account under Claude Code's own lock, and nothing else.
+one write into an existing ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
+copied from another account under Claude Code's own lock, and nothing else. A Kimi-backed
+slot's (``services.kimi_slots``) is the one ``.claude.json`` rlx creates: in the new slot,
+before Claude Code ever ran there, saying onboarding is done; its key is a file of the slot's
+own (``agent_adapters.claude_provider``), never a login of Claude Code's.
 
 **Codex logins are slots too.** Every agent whose adapter has an accounts
 slot (``core.agent_adapters.types.AgentAccounts``) keeps its managed homes the
@@ -102,6 +105,7 @@ from aisquare.models import (
 )
 
 if TYPE_CHECKING:
+    from aisquare.core.agent_adapters.claude_provider import SlotProvider
     from aisquare.core.agent_adapters.types import (
         AgentAccounts,
         SharedMemory,
@@ -716,6 +720,10 @@ def remove_account(account: ClaudeAccount) -> Path:
     costs nothing if it was a mistake; ``aisquare accounts`` never lists it and
     the number is free for the next add. The scratch directory is cache and
     goes. Refuses the default slot, which was never ours to move.
+
+    A Kimi Code-backed slot's key is deleted before this, by its one caller
+    (``services.claude_accounts.remove``, ``claude_provider.forget_key``), so it never
+    stays in the kept directory: retire a slot through that, never through this alone.
     """
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to remove")
@@ -926,6 +934,25 @@ class LoginUnreadable(Exception):
     def __init__(self, reason: str, *, problem: KeychainProblem | None = None) -> None:
         super().__init__(reason)
         self.problem = problem
+
+
+def auto_selectable(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
+    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
+    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
+    a role binding and a default take any slot."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.auto_selectable(account)
+
+
+def provider_fingerprint(account: ClaudeAccount) -> str | None:
+    """The login fingerprint of a slot whose model provider is not Anthropic's: the digest of a
+    Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage
+    readings are cached under as an Anthropic slot's are under its token's. ``None`` for
+    every other slot, which :func:`login_digest` and its Keychain item answer as before."""
+    provider = _provider(account)
+    return _provider_key_digest(provider) if provider is not None else None
 
 
 def login_digest(creds: ClaudeCredentials) -> str:
@@ -1252,6 +1279,10 @@ _FORGOTTEN_ALL = [0]
 """The :data:`_KEYCHAIN_GENERATION` of the last forget of every item."""
 _FORGOTTEN: dict[tuple[str, ...], int] = {}
 """The :data:`_KEYCHAIN_GENERATION` of the last forget of each item alone, by its key."""
+_FORGOTTEN_LOGINS = [0]
+"""The :data:`_KEYCHAIN_GENERATION` of the last :func:`forget_keychain_logins` (the app's
+focus-in): a login read that began before it is not kept; an answer the store would not give
+still is."""
 _KEYCHAIN_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """One lock per (service, account), held from the look at the memo to the keeping of the
 answer (:func:`read_keychain`); made under ``_KEYCHAIN_READS_LOCK``."""
@@ -1270,8 +1301,10 @@ def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
     or ``account``'s alone. A read stands until something can have changed its item, and
     these are those things (AC4):
 
-    - the app gains focus, or the Accounts page opens: the person may have signed in or out
-      elsewhere meanwhile, unlocked the Keychain, or allowed rlx in at the row's word;
+    - the Accounts page opens: the person may have signed in or out elsewhere meanwhile,
+      unlocked the Keychain, or allowed rlx in at the row's word;
+    - the app gains focus, through :func:`forget_keychain_logins`, which keeps a locked or
+      refused answer;
     - *↻ Refresh usage* (``cached_usage(force=True)``), and the home's move;
     - rlx adding or removing a slot (``account``'s alone): the next slot on its number has
       the same item. rlx's own sign-in reads its slot afresh (``fresh``) as its window waits.
@@ -1294,6 +1327,25 @@ def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
             _KEYCHAIN_READS.pop(key, None)
             _ITEM_LOGINS.pop(key, None)
             _FORGOTTEN[key] = _KEYCHAIN_GENERATION[0]
+
+
+def forget_keychain_logins() -> None:
+    """:func:`forget_keychain_reads` of every item for the app's focus-in, keeping each answer
+    the store would not give (``unreadable``: locked, refused, timed out): the person may have
+    signed in or out elsewhere meanwhile, so each login is read again, but asking a locked
+    Keychain again puts its unlock dialog up again. That dialog takes the focus, and Cancel
+    gives it back: dropped on focus-in, a locked answer was asked again at once, once per slot,
+    a loop for anyone whose login Keychain stays locked (RR1, MAJOR 3). Such an answer is asked
+    again on the person's own word: *↻ Refresh usage*, which its row says, the Accounts page
+    opened, a sign-in. A read in flight across this is kept if the store would not give it,
+    so the answer of the dialog the focus came back from stands too."""
+    with _KEYCHAIN_READS_LOCK:
+        _KEYCHAIN_GENERATION[0] += 1
+        for key in [key for key, kept in _KEYCHAIN_READS.items() if kept[0].unreadable is None]:
+            del _KEYCHAIN_READS[key]
+        for key in [key for key, kept in _ITEM_LOGINS.items() if kept[0].unreadable is None]:
+            del _ITEM_LOGINS[key]
+        _FORGOTTEN_LOGINS[0] = _KEYCHAIN_GENERATION[0]
 
 
 def _memo_keys(account: ClaudeAccount) -> list[tuple[str, ...]]:
@@ -1329,8 +1381,9 @@ def _remembered(
     next reader asks once, so a sign-in done outside rlx shows in a process no focus event
     reaches. Asked again, the same failed login is kept as it was asked again for, and lapses
     in its turn: one read per lapse, never one per tick. An answer the store would not give
-    (locked, refused, timed out) stands until a forget: asked again, a locked Keychain puts
-    its unlock dialog up again."""
+    (locked, refused, timed out) stands until a forget, but the focus-in's, which keeps it
+    (:func:`forget_keychain_logins`): asked again, a locked Keychain puts its unlock dialog
+    up again."""
     with _KEYCHAIN_READS_LOCK:
         lock = asking.setdefault(key, threading.Lock())
     with lock:
@@ -1353,7 +1406,10 @@ def _remembered(
         else:  # lapsed: the same failed login is still the one asked again for
             asked_for = remembered[1] if _login_of(read) == remembered[1] else None
         with _KEYCHAIN_READS_LOCK:
-            if max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0)) <= generation:
+            forgotten = max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0))
+            if read.unreadable is None:
+                forgotten = max(forgotten, _FORGOTTEN_LOGINS[0])
+            if forgotten <= generation:
                 reads[key] = (read, asked_for, _monotonic())
         return read
 
@@ -1802,7 +1858,13 @@ class FailedTurn:
     at: datetime | None = field(default=None, compare=False)
 
 
-def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> LimitNotice | None:
+def parse_limit_notice(
+    text: str | None,
+    *,
+    now: datetime | None = None,
+    reading: ClaudeUsage | None = None,
+    account: ClaudeAccount | None = None,
+) -> LimitNotice | None:
     """Read ``You've hit your session limit · resets 12:30am (America/Toronto)``, or ``None``.
 
     That is the rendered text Claude Code shows — and hands a ``StopFailure``
@@ -1819,12 +1881,24 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
     that day, in the year it names or the nearest. A ``rate_limit`` that is not a usage limit —
     ``Request rejected (429)`` from an API key, the server's own throttle —
     does not match, and the caller treats it as a limit with no reset time.
+
+    A Kimi-backed slot's quota message (``You've reached your 5-hour usage limit. …``, which
+    Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
+    :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
+    such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
+    record, whose window says the reset the message does not. Any other account's message, or
+    one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
+    caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
+    hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
+    notice they hand in; this fallback is for a caller that holds the slot itself.
     """
     if not text:
         return None
     match = _LIMIT_MESSAGE.search(text)
     if match is None:
-        return None
+        if account is None or provider_fingerprint(account) is None:
+            return None
+        return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
     when = (match.group("when") or "").strip()
@@ -1832,6 +1906,23 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
         return LimitNotice(window, None)
     resets_at = _resolve_reset(when, match.group("zone"), now or _now())
     return LimitNotice(window, resets_at)
+
+
+def kimi_limit_notice(
+    text: str | None, *, now: datetime | None = None, reading: ClaudeUsage | None = None
+) -> LimitNotice | None:
+    """A Kimi quota message as a :class:`LimitNotice` (``agent_adapters.claude_kimi``): its
+    window (``session``, ``weekly``, ``monthly``) and the reset of that window in ``reading``
+    when one is on record, else the most the window can still run
+    (``claude_kimi.WINDOW_BOUNDS``: five hours, seven days, and 31 days for a monthly limit,
+    whose billing cycle Kimi does not name), so every Kimi limit leaves a mark. ``None`` for
+    any other text."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    window = claude_kimi.limit_window(text)
+    if window is None:
+        return None
+    return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
 
 
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
@@ -2115,6 +2206,9 @@ def apply_launch_env(
     if account.managed:
         env.update(launch_env(account))
         wanted = {kept: plain.get(var) for var, kept in plain_vars.items()}
+        # A Kimi-backed slot signs in by its key helper alone: a key or token the shell
+        # carries would win over it in Claude Code, and send Kimi's requests elsewhere.
+        wanted.update(dict.fromkeys(_launch_drops(account)))
     else:
         wanted = {var: plain.get(var) for var in launch_vars}
         wanted.update(dict.fromkeys(plain_vars.values()))  # restored in place: no copy to go stale
@@ -2124,6 +2218,12 @@ def apply_launch_env(
         else:
             env[var] = value
     return env
+
+
+def _launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
+    from aisquare.core.agent_adapters import claude_provider
+
+    return claude_provider.launch_drops(account)
 
 
 # --- Claude Code's accounts slot (core.agent_adapters.types.AgentAccounts) ---------------
@@ -2439,6 +2539,43 @@ class ClaudeFolderTrust:
         return claude_sharing.grant_trust(claude_json_path(account), *keys)
 
 
+# --- a slot whose model provider is not Anthropic (agent_adapters.claude_provider) ----------
+#
+# A Kimi Code-backed slot is a Claude Code slot signed in by a key file of its own, not an
+# OAuth login: no `.claude.json` identity, no credentials file, no Keychain item. Its
+# provider says who it is and whether it is signed in; every other answer is as for any slot.
+
+
+def _provider(account: ClaudeAccount) -> SlotProvider | None:
+    from aisquare.core.agent_adapters import claude_provider  # it imports this module
+
+    return claude_provider.provider_of(account)
+
+
+def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
+    """What a provider-backed slot reads as where an email would be: ``Kimi Code key``, its
+    region as the organisation, and a digest of its key as the account id (two slots with
+    one key are one login), never the key."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    return ClaudeIdentity(
+        email=claude_provider.IDENTITY,
+        organization=claude_provider.region_label(provider.region),
+        account_uuid=_provider_key_digest(provider),
+    )
+
+
+def _provider_key_digest(provider: SlotProvider) -> str | None:
+    """A digest of the slot's key (its login's fingerprint), never the key; ``None`` with no
+    key in its file."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    key = claude_provider.read_key(provider)
+    if key is None:
+        return None
+    return f"{provider.name}:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+
 # --- a stale token, refreshed quietly ----------------------------------------------------------
 #
 # Claude Code's, never ours: exchanging the refresh token here would rotate it under every
@@ -2489,6 +2626,8 @@ class ClaudeCodeAccounts:
         self.memory = memory
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            return None  # a key file in the slot, no Keychain item (`_provider`)
         return keychain_service(account)  # hashed from the dir its launch is given
 
     def sign_in_args(self) -> tuple[str, ...]:
@@ -2531,15 +2670,30 @@ class ClaudeCodeAccounts:
     def identity(
         self, account: ClaudeAccount, *, env: Mapping[str, str] | None = None
     ) -> ClaudeIdentity | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_identity(provider)
         return read_identity(claude_json_path(account, env=env))
 
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider) is not None
         return _claude_signed_in(account, fresh=fresh)
 
     def subscription(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            # No Anthropic plan: the Kimi membership's tier, as its last /usages read found it
+            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), with no request.
+            from aisquare.core.agent_adapters import claude_kimi
+
+            return claude_kimi.plan_label(account)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:
+        provider = _provider(account)
+        if provider is not None:
+            return "ok" if _provider_key_digest(provider) is not None else "missing"
         login = stored_login(account)
         return "unreadable" if login.unreadable is not None else token_state(login.credentials)
 
@@ -2551,6 +2705,13 @@ class ClaudeCodeAccounts:
         fetch: UsageFetch,
         fresh: bool = False,
     ) -> ClaudeUsage:
+        # A Kimi-backed slot reads Kimi's windows, never Anthropic's endpoint, which it has no
+        # login for (``agent_adapters.claude_kimi``).
+        from aisquare.core.agent_adapters import claude_kimi
+
+        kimi = claude_kimi.account_usage(account, now=now, fetch=fetch)
+        if kimi is not None:
+            return kimi
         return endpoint_usage(account, now=now, fetch=fetch, fresh=fresh)
 
     def limit_from_transcript(
@@ -2564,6 +2725,9 @@ class ClaudeCodeAccounts:
         return None
 
     def login_fingerprint(self, account: ClaudeAccount) -> str | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider)
         login = stored_login(account, fresh=True)
         if login.unreadable is not None:
             raise LoginUnreadable(login.unreadable, problem=login.problem)
