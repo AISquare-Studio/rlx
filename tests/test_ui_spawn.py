@@ -1629,7 +1629,7 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
         # 100 ms, the agent opened 4.8 s after the notices, which came 0.3 s after the close.
         # Each step is waited for on its own event, so a slow runner costs time, not a
         # failure, and a step that never comes is named.
-        await _came(told, "the dialog closed and the receipt told")
+        await _came(told, "the receipt told, with a frame read asked for to open the agent off")
         await _came(painted, "the frame read after the spawn painted")
         await settle_until_held(
             app,
