@@ -684,7 +684,8 @@ def switch(
         typer.Option(
             "--force",
             help="Move an agent the usage-limit hand-over moved minutes ago (refused "
-            "without it: one switch per limit).",
+            "without it: one switch per limit), or onto a --to account that is spent or at "
+            "a limit (refused without it; the receipt says when it resets).",
         ),
     ] = False,
     project: ProjectRef = None,
@@ -698,7 +699,8 @@ def switch(
     it starts new with a hand-off prompt from the board. The manager runs this
     with `--as <its session>` when the usage-limit hand-over could not
     (`handover_failed`). An agent that hand-over moved minutes ago is refused
-    without --force: one switch per limit.
+    without --force: one switch per limit. So is a --to account that is spent
+    (a window 100% used, or a limit it hit, not reset since).
 
     Onto another agent (`--agent`, or `--to` one of its accounts) the conversation does
     not move, the work does: the replacement starts fresh there with a hand-off brief of
