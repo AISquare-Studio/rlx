@@ -2830,7 +2830,8 @@ def _ask(
     at: datetime, stamp: dict[str, Any], held: list[Held], limit: int, ended: int
 ) -> dict[str, Any]:
     """The ask about what is held (OA6), for a pass that ended over its limit: ONE line that
-    wakes the manager of the project most of the held bytes count to, once per crossing; again
+    wakes the manager of the project most of the held bytes count to, and names only that
+    project's folders (:func:`ask_text`, T2), once per crossing; again
     only a day on while still over (:data:`ASK_AGAIN`), or once the held bytes have grown by a
     tenth of the limit (:data:`ASK_GROWTH`). rlx frees none of it, even after a yes: the manager
     acts with its own tools. Never the person, never the needs-you lane, never the bell (the
@@ -2851,8 +2852,9 @@ def _ask(
         if found.project is not None:
             shares[found.project] = shares.get(found.project, 0) + found.bytes
     project = min(shares, key=lambda pid: (-shares[pid], pid)) if shares else None
-    text = ask_text(held, limit, ended, file)
-    manager = _ask_manager(project, text) if project is not None else None
+    manager = None
+    if project is not None:
+        manager = _ask_manager(project, ask_text(held, limit, ended, file, project))
     return {
         "at": at.isoformat(timespec="seconds"),
         "held_bytes": total,
@@ -2878,29 +2880,48 @@ def _ask_again(before: dict[str, Any], at: datetime, held: int, limit: int) -> b
     return grew >= limit * ASK_GROWTH
 
 
-def ask_text(held: list[Held], limit: int, ended: int, file: Path | None) -> str:
-    """The ask, in words (R13: no key, no command; it shows on the board in asq too): the size
-    against the limit, then, largest first, just enough held folders to reach the stop line,
-    each with its size and why, and a count of the rest; then the file with all of them."""
-    stop = int(limit * STOP_SHARE)
-    listed: list[Held] = []
-    still = ended
-    for found in held:
-        if still <= stop:
-            break
-        listed.append(found)
-        still -= found.bytes
-    parts = [f"{found.name}, {size_text(found.bytes)} ({found.why})" for found in listed]
-    if len(held) > len(listed):
-        parts.append(f"and {len(held) - len(listed)} more")
+HELD_NAMED = 3
+"""How many of the asked project's held folders the ask names, largest first; the rest are
+counted, and the file lists them all."""
+
+
+def ask_text(held: list[Held], limit: int, ended: int, file: Path | None, project: str) -> str:
+    """The ask to ``project``'s manager, in words (R13: no key, no command; it shows on the
+    board in asq too), as information: the size against the limit, then what this project's
+    work holds, its largest held folders (:data:`HELD_NAMED`) each with its size and why, and a
+    count of the rest; then what work that is not this project's holds, as one size; then the
+    file with every held folder and its path.
+
+    Only this project's folders are named (the release risk review's MAJOR 2, T2): an agent's
+    label is unique only within its project, so another project's ``coder-2`` said here would
+    read as this one's. No size to bring them to either: what to do about them is the
+    manager's to judge."""
+    mine = [found for found in held if found.project == project]
+    parts = [f"{found.name}, {size_text(found.bytes)} ({found.why})" for found in mine]
+    if len(parts) > HELD_NAMED:
+        parts[HELD_NAMED:] = [f"and {len(parts) - HELD_NAMED} more"]
+    named, holds = _project_named(project), size_text(sum(found.bytes for found in mine))
     said = (
         f"rlx's folders are over their {size_text(limit)} limit: {size_text(ended)} after tidy "
-        f"freed what it may by itself. rlx frees none of the rest by itself. To bring them to "
-        f"{size_text(stop)}: {'; '.join(parts)}."
+        f"freed what it may by itself. Of that, the work of this project ({named}) holds "
+        f"{holds}, which rlx frees none of by itself: {'; '.join(parts)}."
     )
+    rest = sum(found.bytes for found in held if found.project != project)
+    if rest:
+        said += f" Work that is not this project's holds {size_text(rest)} more."
     if file is not None:
-        said += f" Every held folder, with its size and why: {paths.shown(file)}"
+        said += f" Every held folder, with its path, size and why: {paths.shown(file)}"
     return said
+
+
+def _project_named(project_id: str) -> str:
+    """How the ask names its project: as the person does (``services.project.display_name``),
+    else its id."""
+    from aisquare.services.project import display_name
+
+    with store_session() as store:
+        found = store.get_project(project_id)
+    return display_name(found) if found is not None else project_id
 
 
 def held_path() -> Path:

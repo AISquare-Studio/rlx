@@ -31,10 +31,11 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, OptionList, Static
 
 from aisquare.cli.ui import agent_menu as agent_menu_module
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.agent_menu import AgentMenu
 from aisquare.cli.ui.app import FleetApp, Panes
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.confirm_action import ASK_AGAIN_WHERE, ConfirmActionScreen, ask_first
+from aisquare.cli.ui.confirm_action import ConfirmActionScreen, ask_again_where, ask_first
 from aisquare.cli.ui.sidebar import MENU_GLYPH, AgentRow, ProjectSelected
 from aisquare.cli.ui.stop import StopAgentScreen
 from aisquare.cli.ui.terminal import PANE_GONE, TMUX_UNAVAILABLE
@@ -369,7 +370,10 @@ def test_pause_confirmed_pauses_this_row_and_says_what_is_kept(
 
     assert drive(go) is not None
     assert calls.paused == [("prj_a", "coder-auth", CODER, "user")], "pinned to the row"
-    assert "⏸ coder-auth paused: its task, worktree and session are kept." in messages()
+    assert (
+        f"{icons.PAUSED_ICON} coder-auth paused: its task, worktree and session are kept."
+        in messages()
+    )
     assert load_config().ui.dont_ask == []
 
 
@@ -401,7 +405,7 @@ def test_ticked_dont_ask_again_saves_the_kind_and_the_next_press_acts_at_once(
     assert asked_again is False, "one click acts"
     assert load_config().ui.dont_ask == [kind]
     assert load_config().ui.confirm_stop is True, "Stop still asks: the tick is per kind"
-    assert f"{verb} will not ask again. {ASK_AGAIN_WHERE} turns it back on." in said
+    assert f"{verb} will not ask again. {ask_again_where()} turns it back on." in said
     done = calls.paused if kind == "pause" else calls.restarted
     assert len(done) == 2, done
 
@@ -554,7 +558,7 @@ async def right_click(pilot: Pilot[None], app: FleetApp, agent_id: str) -> Agent
 @pytest.mark.parametrize(
     ("state", "listed"),
     [
-        ("working", ["⏸ Pause", "■ Stop", "↺ Restart", "✎ Rename"]),
+        ("working", [f"{icons.PAUSED_ICON} Pause", "■ Stop", "↺ Restart", "✎ Rename"]),
         ("paused", ["▶ Resume", "■ Stop", "✎ Rename"]),
         ("exited", ["■ Stop", "↺ Restart", "✎ Rename"]),
     ],
@@ -702,7 +706,10 @@ def test_the_menus_pause_with_no_view_open_asks_then_pauses_the_row(
     assert asked == "ConfirmActionScreen"
     assert views == [], "the menu opened no view"
     assert calls.paused == [("prj_a", "coder-auth", CODER, "user")]
-    assert "⏸ coder-auth paused: its task, worktree and session are kept." in messages()
+    assert (
+        f"{icons.PAUSED_ICON} coder-auth paused: its task, worktree and session are kept."
+        in messages()
+    )
 
 
 def test_the_menus_restart_with_the_view_open_is_the_views_own_press(
@@ -1313,7 +1320,10 @@ def test_a_limited_agents_menu_offers_move_and_wait_and_move_runs_the_switch(
         return listed, waited, list(switched.calls)
 
     listed, waited, moved = drive(go)
-    assert listed[:2] == [("⇄ Move to personal@example.com (80% left)", False), ("⏳ Wait", False)]
+    assert listed[:2] == [
+        ("⇄ Move to personal@example.com (80% left)", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
+    ]
     assert waited == []
     assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)]
     said = messages()
@@ -1397,7 +1407,10 @@ def test_move_on_a_failed_hand_over_s_menu_finds_room_and_runs_the_switch_with_n
         return listed, list(failed_hand_over.calls)
 
     listed, moved = drive(go)
-    assert listed[:2] == [("⇄ Move to personal@example.com (80% left)", False), ("⏳ Wait", False)]
+    assert listed[:2] == [
+        ("⇄ Move to personal@example.com (80% left)", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
+    ]
     assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)], "chosen: the switch ran"
     assert [m for m in messages() if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
 
@@ -1483,7 +1496,7 @@ def test_a_working_agents_menu_has_no_move() -> None:
     finding = agent_menu_module.agent_menu_options(limited, pausable=True, rename_refusal=None)
     assert [(str(o.prompt), o.disabled) for o in finding[:2]] == [
         (agent_menu_module.FINDING, True),
-        ("⏳ Wait", False),
+        (f"{icons.LIMITED_ICON} Wait", False),
     ]
     assert agent_menu_module.move_prompt(None, asked=True) == agent_menu_module.NO_ROOM
 

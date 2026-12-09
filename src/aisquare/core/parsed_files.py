@@ -100,6 +100,27 @@ def _read(path: Path) -> tuple[Signature, bytes]:
         return _stat_signature(os.fstat(handle.fileno())), handle.read()
 
 
+# A cache of its own (``agent_adapters.claude_provider``'s markers, kept out of this one's LRU)
+# keys and trusts a file by these same rules: one signature, one racy window, one clock.
+
+signature = _stat
+"""The signature ``os.stat`` gives a path now (:data:`Signature`)."""
+read_signed = _read
+"""A file's bytes, and the signature of the file they were read from."""
+
+
+def now_ns() -> int:
+    """The clock a read is aged against (``_clock``, a test's seam)."""
+    return _clock()
+
+
+def settled(read: Signature, after: Signature, reading: int) -> bool:
+    """Whether an answer parsed from bytes read under ``read`` may be kept: the path still
+    has that signature (``after``) and the file was last written :data:`RACY_NS` or more
+    before ``reading``, the clock as the read began (the module docstring's rules)."""
+    return read == after and reading - max(read[0], read[1]) >= RACY_NS
+
+
 def _forget(key: _Key) -> None:
     with _LOCK:
         _KEPT.pop(key, None)
@@ -129,9 +150,8 @@ def parsed(path: Path, parse: Callable[[Path, str], T]) -> T:
     except Exception:
         _forget(key)
         raise
-    settled = reading - max(read[0], read[1]) >= RACY_NS
     with _LOCK:
-        if read == after and settled:
+        if settled(read, after, reading):
             _KEPT[key] = (read, value)
             _KEPT.move_to_end(key)
             while len(_KEPT) > MAX_KEPT:

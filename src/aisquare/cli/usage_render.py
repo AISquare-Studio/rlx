@@ -6,6 +6,7 @@ from rich.table import Table
 from rich.text import Text
 
 from aisquare.cli import usage_format as fmt
+from aisquare.core import pricing
 from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.models import SharingStatus, ShipReport, UsageStats
@@ -73,7 +74,11 @@ def emit_usage_stats(stats: UsageStats) -> None:
         for column in ("model", "tokens", "share", "cost"):
             table.add_column(column, justify="left" if column == "model" else "right")
         for model in stats.models:
-            cost = fmt.money(model.cost_usd) if model.priced else "unpriced"
+            cost = (
+                fmt.money(model.cost_usd)
+                if model.priced
+                else pricing.included_in_plan(model.model) or "unpriced"
+            )
             table.add_row(
                 model.model, fmt.tokens(model.tokens.total), fmt.percent(model.share), cost
             )

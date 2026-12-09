@@ -96,12 +96,13 @@ PROGRAMS = ("rlx", "asq", "aisquare", "relax")
 """The names rlx is typed by: each console script that runs its CLI."""
 
 RLX_COMMANDS = (
-    "accounts", "agents", "auth", "board", "brief", "captain", "capture", "code", "config",
+    "accounts", "agents", "app-entry", "auth", "board", "brief", "captain", "capture", "code",
+    "config",
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
-    "remote", "reports", "serve", "service", "status", "sync", "task", "team", "tidy", "ui",
-    "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
+    "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
+    "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
 """Every top-level command and group of rlx's CLI, the hidden ones too. A hand list: reading
 them off the CLI would load all of it into asq (#45). ``tests/test_asq_names_no_command.py``

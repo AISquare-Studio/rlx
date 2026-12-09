@@ -26,11 +26,11 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.project_menu import MENU_WIDTH, ProjectMenu
 from aisquare.cli.ui.sidebar import (
-    SETTINGS_ICON,
     CardChips,
     CardMenuButton,
     NicknameInput,
@@ -184,8 +184,10 @@ def test_the_card_shows_the_nickname_and_never_the_codename(tmp_path: Path, scri
         return _title(app, "prj_a"), chips, _title(app, "prj_b")
 
     named, chips, plain = drive(go)
-    assert named == "🗂 Auth rewrite [wip] — día 2", "free text, brackets kept, not markup"
-    assert plain == "🗂 beta", "no nickname: the folder's name"
+    assert named == icons.with_icon(icons.PROJECT_ICON, "Auth rewrite [wip] — día 2"), (
+        "free text, brackets kept, not markup"
+    )
+    assert plain == icons.with_icon(icons.PROJECT_ICON, "beta"), "no nickname: the folder's name"
     assert chips.strip() == "1"
     assert "amber-otter" not in named + chips and "ruby-fox" not in plain
 
@@ -214,7 +216,9 @@ def test_an_emoji_nickname_shows_whole_and_keeps_the_cards_columns(
         )
 
     drawn, width, chips, menu = drive(go)
-    assert drawn.rstrip() == f"\U0001f5c2 {name}", "whole: no joiner dropped, nothing cut"
+    assert drawn.rstrip() == icons.with_icon(icons.PROJECT_ICON, name), (
+        "whole: no joiner dropped, nothing cut"
+    )
     assert cell_len(drawn) == width, "the row is as wide as the title, no wider"
     assert chips[0] == chips[1] and menu[0] == menu[1], "in the plain card's columns"
 
@@ -260,7 +264,11 @@ def test_a_double_click_renames_in_place_and_enter_saves_at_once(
     seen = drive(go, notifications=True)
     assert seen["open"] and seen["focused"]
     assert seen["value"] == seen["selected"] == "alpha", "prefilled with the name, all selected"
-    assert seen["title"] == "🗂 Payments v2" and seen["closed"] and seen["sidebar_focused"]
+    assert (
+        seen["title"] == icons.with_icon(icons.PROJECT_ICON, "Payments v2")
+        and seen["closed"]
+        and seen["sidebar_focused"]
+    )
     stored = _stored("prj_a")
     assert stored is not None and stored.nickname == "Payments v2"
     assert stored.codename == "payments-v2", "the codename follows the name"
@@ -332,8 +340,8 @@ def test_a_card_counts_its_agents_at_a_usage_limit(tmp_path: Path, script: Scrip
         )
 
     alpha, beta = drive(go)
-    assert alpha.split() == ["4", "·", "●", "·", "⏳2"], alpha
-    assert "⏳" not in beta and beta.split() == ["1"], beta
+    assert alpha.split() == ["4", "·", "●", "·", f"{icons.LIMITED_ICON}2"], alpha
+    assert f"{icons.LIMITED_ICON}" not in beta and beta.split() == ["1"], beta
 
 
 @pytest.mark.usefixtures("wide_click_chain")
@@ -421,9 +429,11 @@ def test_leaving_the_field_saves_and_esc_cancels(tmp_path: Path, script: Script)
         )
 
     left, view, kept, still_open = drive(go)
-    assert left == "🗂 docs" and view == "project-prj_b", "the click away saved, and opened beta"
+    assert left == icons.with_icon(icons.PROJECT_ICON, "docs") and view == "project-prj_b", (
+        "the click away saved, and opened beta"
+    )
     assert (_stored("prj_a") or ProjectInfo(id="x", root=Path("/"))).nickname == "docs"
-    assert kept == "🗂 beta" and not still_open
+    assert kept == icons.with_icon(icons.PROJECT_ICON, "beta") and not still_open
     assert (_stored("prj_b") or ProjectInfo(id="x", root=Path("/"))).nickname is None
 
 
@@ -481,7 +491,7 @@ def test_a_press_on_a_page_body_that_takes_no_focus_saves_the_name(
     assert opened, "the premise: the field is open and has the keys"
     assert ("has no manager yet" if page == "manager tab" else "Settings") in said
     assert nothing_focusable, "the premise: the press lands on nothing Textual would focus"
-    assert title == "🗂 docs" and not still_open
+    assert title == icons.with_icon(icons.PROJECT_ICON, "docs") and not still_open
     assert (_stored("prj_a") or ProjectInfo(id="x", root=Path("/"))).nickname == "docs"
     assert on_sidebar, "the keys go back to the sidebar, as after Enter"
     assert view == ("settings-hub" if page == "settings hub" else "project-prj_a"), view
@@ -511,7 +521,7 @@ def test_an_empty_name_is_the_folders_and_the_field_holds_255_characters(
         return cleared, held, field.max_length or 0
 
     cleared, held, limit = drive(go)
-    assert cleared == "🗂 alpha"
+    assert cleared == icons.with_icon(icons.PROJECT_ICON, "alpha")
     assert held == limit == project_service.NICKNAME_MAX == 255
     stored = _stored("prj_a")
     assert stored is not None and stored.nickname == "y" * 255
@@ -573,7 +583,9 @@ def test_a_name_the_store_refuses_reopens_the_field_with_what_was_typed(
     toasts, reopened, typed, title = drive(go, notifications=True)
     assert "not renamed: a nickname is one line" in toasts
     assert reopened and typed == "bad", "the field is back with what was typed, to correct"
-    assert title == "🗂 alpha", "the card says the stored name, not the refused one"
+    assert title == icons.with_icon(icons.PROJECT_ICON, "alpha"), (
+        "the card says the stored name, not the refused one"
+    )
 
 
 # --- the menu --------------------------------------------------------------------------------
@@ -636,8 +648,8 @@ def test_the_menu_opens_from_its_button_the_dot_key_and_a_right_click(
     assert seen["labels"] == [
         "✎ Rename",
         "📌 Pin",
-        f"{SETTINGS_ICON} Open settings",  # the sidebar's monotone gear, not the emoji
-        "⏸ Pause agents…",
+        f"{icons.SETTINGS_ICON} Open settings",  # the sidebar's monotone gear, not the emoji
+        f"{icons.PAUSED_ICON} Pause agents…",
         "↺ Start fresh…",
         "✗ Remove from fleet",  # a row of its own that asks in place, not a dialog: no …
     ]

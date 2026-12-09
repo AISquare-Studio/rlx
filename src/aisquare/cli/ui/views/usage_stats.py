@@ -42,6 +42,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli import usage_format as fmt
 from aisquare.cli.ui.views.usage_sharing import Sharing, SharingBox
+from aisquare.core import pricing
 from aisquare.models import USAGE_RANGES, UsageRange, UsageStats
 from aisquare.services import usage_stats as usage_service
 
@@ -230,7 +231,12 @@ def models_text(stats: UsageStats) -> Text:
         text.append(f"{row.model:<22} ")
         text.append(f"{fmt.bar(row.tokens.total, stats.tokens.total, 14):<15}", style="green")
         text.append(f"{fmt.percent(row.share):>5} {fmt.tokens(row.tokens.total):>7}  ")
-        text.append(fmt.money(row.cost_usd) if row.priced else "unpriced", style="dim")
+        text.append(
+            fmt.money(row.cost_usd)
+            if row.priced
+            else pricing.included_in_plan(row.model) or "unpriced",
+            style="dim",
+        )
         text.append("\n")
     return text
 

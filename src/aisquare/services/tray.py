@@ -47,6 +47,7 @@ from aisquare.services.service_tray import (
     EXIT_NO_EXTRA,
     EXIT_NOT_HERE,
     NO_TRAY_EXITS,
+    SHOWN_FILE,
 )
 
 _log = logging.getLogger(__name__)
@@ -394,6 +395,22 @@ class Tray:
     ``None``, the look and the terminal stay as passed."""
     error: str | None = field(default=None)
 
+    def say_shown(self, up: bool) -> None:
+        """Whether the icon is on the desktop's panel now, for the service to say (SV3): this
+        process's pid in :data:`SHOWN_FILE`, in the service's folder, while it is; the file
+        removed when it is not, if it is still this process's. No folder passed: unsaid."""
+        if self.folder is None:
+            return
+        marker = self.folder / SHOWN_FILE
+        mine = str(os.getpid())
+        try:
+            if up:
+                marker.write_text(mine, encoding="utf-8")
+            elif marker.read_text(encoding="utf-8").strip() == mine:
+                marker.unlink()
+        except OSError:  # unsaid: the service says the tray runs and its icon is not up yet
+            _log.info("the tray could not say whether its icon shows", exc_info=True)
+
     def service_gone(self) -> bool:
         """Whether the service that started this tray has ended (its child's parent changed)."""
         return self.service_pid is not None and os.getppid() != self.service_pid
@@ -460,23 +477,36 @@ class Tray:
             self.error = f"Could not {action.replace('-', ' ')}: {exc}"
 
     def open_rlx(self) -> None:
-        rlx = selfcli.argv_for([])
-        script: Path | None = None
-        if self.platform == "darwin":
-            folder = self.folder
-            if folder is None:
-                from aisquare.services import service_host
+        open_rlx_in_terminal(
+            self.platform, terminal=self.terminal, folder=self.folder, carry=self.carry
+        )
 
-                folder = service_host.service_dir()
-            script = folder / COMMAND_FILE
-        argv = terminal_argv(self.platform, rlx=rlx, choice=self.terminal, command_file=script)
-        if script is not None:
-            # Started with the script as its command (`open -na <app> --args …`), the app runs
-            # no login shell first: the script carries the service's PATH (#94, round 2).
-            text = command_script(rlx, os.environ, self.carry, path="--args" in argv)
-            script.write_text(text, encoding="utf-8")
-            script.chmod(0o700)
-        _spawn_terminal(argv)
+
+def open_rlx_in_terminal(
+    platform: str, *, terminal: str = "", folder: Path | None = None, carry: Sequence[str] = ()
+) -> None:
+    """Open rlx in the person's terminal: THE path the tray's *Open rlx* and the app entry
+    (``services.app_entry``, AE1) both take, so both open the same terminal the same way:
+    ``terminal`` (App settings' *Open rlx in*), else the person's own (:func:`terminal_argv`).
+    On macOS through the ``.command`` file in ``folder`` (the service's, by default), which
+    carries this process's home and ``carry``. :class:`TrayError` when no terminal is found."""
+    rlx = selfcli.argv_for([])
+    script: Path | None = None
+    if platform == "darwin":
+        if folder is None:
+            from aisquare.services import service_host
+
+            folder = service_host.service_dir()
+        script = folder / COMMAND_FILE
+    argv = terminal_argv(platform, rlx=rlx, choice=terminal, command_file=script)
+    if script is not None:
+        # Started with the script as its command (`open -na <app> --args …`), the app runs no
+        # login shell first: the script carries this process's PATH (#94, round 2).
+        script.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        text = command_script(rlx, os.environ, carry, path="--args" in argv)
+        script.write_text(text, encoding="utf-8")
+        script.chmod(0o700)
+    _spawn_terminal(argv)
 
 
 class Backend(Protocol):
