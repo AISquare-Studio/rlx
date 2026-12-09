@@ -11,7 +11,7 @@ discount.
 **USD** — the list price of every request, from :data:`PRICES`: cache writes at
 1.25x input for the 5-minute TTL and 2x for the 1-hour one (the usage block
 says which), cache reads at the model's own multiplier (0.1x for most, 0.05x on
-Claude Opus 5.5 and Claude Sonnet 5.5, 0.025x on Claude Fable 5.1), and Claude
+Claude Opus 5.5 and Claude Sonnet 5.5, 0.025x on Claude Fable 5.1 and 5.2), and Claude
 Haiku 5.5's dearer rate for prompts over 100K tokens applied per request, as the
 API bills it. Checked against Claude Code's own ``total_cost_usd``
 (``costBasis: list``) on this machine, 2026-10-23: Haiku 5.5 identical to the last
@@ -76,6 +76,10 @@ class Price:
 
 
 PRICES: dict[str, Price] = {
+    # From a later copy of the same source: the claude-api skill bundled with Claude Code
+    # 2.1.340 (cached 2026-11-03), $8 / $40, cache reads $0.20/MTok, writes $10 (5m) / $16 (1h).
+    "claude-fable-5-2": Price(8.0, 40.0, cache_read=0.025),
+    "claude-mythos-5-2": Price(8.0, 40.0, cache_read=0.025),
     "claude-fable-5-1": Price(10.0, 50.0, cache_read=0.025),
     "claude-mythos-5-1": Price(10.0, 50.0, cache_read=0.025),
     "claude-fable-5": Price(10.0, 50.0),
