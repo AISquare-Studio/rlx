@@ -215,7 +215,7 @@ def _owners_switch(on: bool) -> None:
     word = "on" if on else "off"
     _owners_alone(
         f"turns it {word}",
-        f"`{prog.word()} power-saver {word}` (or Power saver in App settings, or the tray's "
+        f"`{prog.word()} power-saver {word}` (or Power saver in rlx's settings, or the tray's "
         f"menu) turns it {word}",
     )
 
@@ -224,7 +224,7 @@ def _owners_limits() -> None:
     _owners_alone(
         "moves its limits",
         f"`{prog.word()} power-saver on --cpu <percent> --memory <percent>` (or the sliders "
-        "under Power saver in App settings) moves them",
+        "under Power saver in rlx's settings) moves them",
     )
 
 
@@ -294,7 +294,7 @@ def set_value(key: str, value: str) -> str:
     if key.partition(".")[0] == "power_saver":
         _owners_alone(
             "turns it on or off or moves its limits",
-            f"`{prog.word()} power-saver on|off` (or Power saver in App settings) does it",
+            f"`{prog.word()} power-saver on|off` (or Power saver in rlx's settings) does it",
         )
     data = load_config().model_dump(mode="json")
     _assign(data, key, value)
