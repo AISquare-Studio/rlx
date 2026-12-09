@@ -277,10 +277,10 @@ def _watching_the_gate() -> Iterator[_GateDid]:
             did.slept.append(seconds)
         sleep(seconds)
 
-    def started(self: subprocess.Popen[Any], args: object, *more: Any, **options: Any) -> None:
+    def started(self: subprocess.Popen[Any], args: Any, *more: Any, **options: Any) -> None:
         if threading.get_ident() == this:
             did.started.append(args)
-        popen(self, args, *more, **options)  # type: ignore[arg-type]
+        popen(self, args, *more, **options)
 
     def made(self: socket.socket, *args: Any, **options: Any) -> None:
         if threading.get_ident() == this:
