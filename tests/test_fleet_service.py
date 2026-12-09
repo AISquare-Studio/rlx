@@ -3086,7 +3086,8 @@ def test_the_dialog_and_the_spawn_read_one_family(
 ) -> None:
     """Round 2 review (minor 1): the account label and the spawn worked the family out in
     two places, which disagreed for a cleared field over a pin. Both ask
-    :func:`fleet.spawn_runs`, the spawn's own precedence."""
+    :func:`fleet.spawn_runs`, the spawn's own precedence. A cleared field with nothing under
+    it runs the account's default, which may be Opus: every family counts (SL-2b)."""
     from aisquare.cli.ui import spawn as spawn_module
 
     _settings(
@@ -3110,9 +3111,18 @@ def test_the_dialog_and_the_spawn_read_one_family(
     ]
     for role, args, model in cases:
         spawn_module.read_launch_default(project, role, args, model)
-    assert families == ["haiku", "haiku", "sonnet", "fable", "opus", None]
+    assert families == [
+        "haiku",
+        "haiku",
+        "sonnet",
+        "fable",
+        "opus",
+        accounts_service.UNKNOWN_FAMILY,
+    ]
     assert [
-        harness.model_family(fleet_service.spawn_runs(role, args, model=model).model)
+        accounts_service.session_family(
+            None, fleet_service.spawn_runs(role, args, model=model).model
+        )
         for role, args, model in cases
     ] == families
 
