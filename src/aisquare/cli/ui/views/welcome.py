@@ -9,10 +9,12 @@ back to, and the first view of a home's first run even with a project listed
 
 1. **Pick a repo** — "Pick the first git repo to work on": the directory ``asq`` started in
    (the installer's repo) and the registered projects (``services.first_run.candidates``),
-   plus a path input judged the way the Onboard view judges it. The first git repository
-   among them is the primary button, the one Tab reaches first; a folder that is no
-   repository is offered, never put first. Nothing is picked for the user: the pick starts
-   a manager. A folder that is not listed yet is onboarded first
+   plus a path input judged the way the Onboard view judges it. Only git repositories are
+   rows: the first is the primary button, the one Tab reaches from the sidebar, which the
+   card says. A folder that is no repository (the Windows folder WSL starts in, a download
+   folder) is no row, even the one asq started in: the path box takes it, with its note.
+   With no repository to offer, step 1 is the path box alone. Nothing is picked for the
+   user: the pick starts a manager. A folder that is not listed yet is onboarded first
    (``services.onboarding.onboard``: ``init``, then ``doctor``), as ``+`` does.
 2. **The coding agent** — what the manager needs, said before the pick so nothing comes
    after it as a surprise: the one the fleet launches (``first_run.probe_fleet``),
@@ -667,9 +669,9 @@ class WelcomeView(VerticalScroll):
         self.project: ProjectInfo | None = None
         """The project step 1 settled on; step 3's agents start in it."""
         self._picked = False
-        """The user acted in step 2 (*Change*, or a folder)."""
+        """The user acted in step 1 (*Change*, or a folder)."""
         self._start_owed = False
-        """The user picked a repo, and its manager starts as soon as step 1 has what it
+        """The user picked a repo, and its manager starts as soon as step 2 has what it
         needs and tmux is usable (:meth:`_start_if_owed`). A refused start ends it: *Try
         again* is the user's."""
         self.over_ssh = False
@@ -1010,12 +1012,17 @@ class WelcomeView(VerticalScroll):
         else:
             self._found_ids = self._frame_ids()
         if isinstance(result, Candidates):
-            self.candidates = result
+            # Only git repositories are rows (ON1): a row is what Tab reaches and Enter
+            # starts a manager in, so a folder that is no repository, the one asq started in
+            # too, is left to the path box, which takes it with its note.
+            repos = tuple(candidate for candidate in result.items if candidate.is_git)
+            self.candidates = dataclasses.replace(result, items=repos)
         else:
             failure = result if isinstance(result, BaseException) else error
             self.candidates = Candidates(items=(), store_error=_reason(failure))
         # Nothing is picked for the user (ON1): the pick starts a manager, so the folder asq
-        # started in, the installer's repo, is offered first, and a press picks it.
+        # started in, the installer's repo, is offered first when it is one, and a press
+        # picks it.
         self._show_candidates()
 
     # ------------------------------------------------------------------ step 1
@@ -1027,16 +1034,14 @@ class WelcomeView(VerticalScroll):
         )
         holder.remove_children()
         items = self.candidates.items if self.candidates is not None else ()
-        # The first git repository is the one to press; a folder that is no repository (the
-        # Windows folder WSL starts in, a download folder) is offered, never put first.
-        primary = next((i for i, candidate in enumerate(items) if candidate.is_git), None)
+        # Every row is a git repository (`_found`), and the first is the one to press.
         rows: list[Widget] = []
         for index, candidate in enumerate(items):
             button = Button(
                 Content(f"Use {candidate.name}"),
                 name=str(index),
                 classes="use-candidate",
-                variant="primary" if index == primary else "default",
+                variant="primary" if index == 0 else "default",
             )
             rows.append(
                 Horizontal(button, Static(candidate_detail(candidate)), classes="candidate")
@@ -1182,7 +1187,7 @@ class WelcomeView(VerticalScroll):
 
     def _start_if_owed(self) -> None:
         """Start the manager the user's pick asked for, once nothing it waits for is missing:
-        step 1's agent ready for the picked folder, tmux usable, no folder being set up."""
+        step 2's agent ready for the picked folder, tmux usable, no folder being set up."""
         if (
             self._start_owed
             and self.project is not None
@@ -1557,8 +1562,12 @@ class WelcomeView(VerticalScroll):
             title.append(f" — {short_path(project.root)}", style="dim")
         else:
             status.append("Pick the first git repo to work on.")
-            if self.candidates is not None and not self.candidates.items:
-                status.append("\nNothing to suggest here — type a folder below.", style="dim")
+            if self.candidates is not None and self.candidates.items:
+                status.append("\nTab reaches the first repository, Enter picks it.", style="dim")
+            elif self.candidates is not None:
+                status.append(
+                    "\nNo git repository to suggest here — type a folder below.", style="dim"
+                )
             store_error = self.candidates.store_error if self.candidates is not None else None
             if store_error:
                 status.append(
@@ -1706,7 +1715,8 @@ class WelcomeView(VerticalScroll):
             text.append(
                 f"You're connected to this Mac over SSH, and {self._agent_name()} keeps its "
                 "login in the Keychain, which an SSH login can't read: your manager starts "
-                "from here once an agent has started in rlx at the Mac.",
+                "from here once an agent has started in rlx at the Mac. Start one there, "
+                "then press Try again here.",
                 style="dim",
             )
         if self.project is None:

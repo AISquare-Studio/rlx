@@ -342,8 +342,8 @@ def _probe_claude(
         # Asked about the folder the fleet starts in (``cwd``), where a project- or
         # local-scope plugin may be the route (review of #257), and where its coders
         # start, which a plugin enabled for that folder reaches only where a coder's
-        # worktree enables it too: unconfirmed, the coders may run without aisquare under
-        # "Your fleet is up." (sweep 2 of #257).
+        # worktree enables it too: unconfirmed, the coders may run without aisquare while
+        # the page says the fleet is up (sweep 2 of #257).
         is_connected = connected() if connected is not None else _connected_default(cwd)
         ambient = agent_core.ambient_hook_dir("claude-code")
         if (
@@ -355,8 +355,8 @@ def _probe_claude(
         ):
             # The shared check reads aisquare's hook text, never what it runs: hooks naming
             # a program that is gone or cannot start fail every event, unless the plugin
-            # runs in their place, and the fleet started under "Your fleet is up" (review of
-            # #257). Connect points them at this install.
+            # runs in their place, and the manager started under "Your manager is up" (review
+            # of #257). Connect points them at this install.
             problems.append("rlx's hooks name a program that does not exist or cannot start")
             is_connected = False
         if is_connected and connected is None and cwd is not None:
@@ -1234,7 +1234,7 @@ def start_fleet(
     missing = max(0, coders - len(live_coders))
     # Restarted, not started beside: each coder started in a lost one's place took a
     # place of its own under the cap, and two lost coders (every coder, after a reboot)
-    # left none under the default 4, so Start the coders was refused for ever.
+    # left none under the default 4, so every later start that asked for coders was refused.
     lost = [s.agent for s in listed if s.agent.role == "coder" and s.state == "lost"]
     for agent in lost[:missing]:
         if not done(_restart(restarter, project, agent)):

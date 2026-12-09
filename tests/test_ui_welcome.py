@@ -714,29 +714,106 @@ def test_a_listed_folder_asq_started_in_is_offered_first_and_starts_nothing_unti
     assert machine.onboarded == []  # listed: nothing to set up
 
 
-def test_a_folder_that_is_no_repository_is_offered_but_never_put_first(tmp_path: Path) -> None:
-    """ON1 on WSL: asq starts in the Windows folder it was opened in, which is no git
-    repository. It is offered, as any folder is, but the primary row (the one Tab reaches
-    first) is the first git repository; with none, no row is primary."""
+def _downloads_and_a_repo(tmp_path: Path) -> tuple[Path, Path, Candidates]:
+    """What asq finds on WSL (ON1): the Windows folder it was opened in, no git repository,
+    and one repository the user has."""
     plain, repo = tmp_path / "Downloads", tmp_path / "shop"
-    machine = Machine(
-        found=Candidates(
-            items=(
-                Candidate(root=plain, is_git=False, project=None, here=True),
-                Candidate(root=repo, is_git=True, project=None, here=False),
-            )
+    plain.mkdir()
+    repo.mkdir()  # the pick's start: start_fleet refuses a folder that is gone
+    found = Candidates(
+        items=(
+            Candidate(root=plain, is_git=False, project=None, here=True),
+            Candidate(root=repo, is_git=True, project=None, here=False),
         )
     )
+    return plain, repo, found
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[tuple[str, str]]:
-        return [
+
+def test_a_folder_that_is_no_repository_is_no_row_and_the_path_box_takes_it(
+    tmp_path: Path,
+) -> None:
+    """A row is what Tab reaches and Enter starts a manager in, so a folder that is no
+    repository is no row, the one asq started in too (review of PR B): the repository is
+    the only row, and primary, and the path box takes the folder, with its note."""
+    plain, _, found = _downloads_and_a_repo(tmp_path)
+    machine = Machine(claude=[READY], found=found)
+
+    async def go(
+        pilot: Pilot[None], page: WelcomeView, host: Host
+    ) -> tuple[list[tuple[str, str]], str, bool, str]:
+        rows = [
             (str(button.label), str(button.variant))
             for button in page.query(".use-candidate").results(Button)
         ]
+        status = card(page, "project-status")
+        page.query_one("#welcome-path", Input).value = str(plain)
+        await settle_page(host)
+        return rows, status, visible(page, "welcome-path-use"), card(page, "welcome-path-verdict")
 
-    assert hosted(machine, go) == [("Use Downloads", "default"), ("Use shop", "primary")]
-    alone = Machine(found=Candidates(items=(Candidate(root=plain, is_git=False, here=True),)))
-    assert hosted(alone, go) == [("Use Downloads", "default")], "no repository: none primary"
+    rows, status, usable, verdict = hosted(machine, go)
+    assert rows == [("Use shop", "primary")]
+    assert "Tab reaches the first repository, Enter picks it." in status, status
+    assert usable and "not a git repository, which is fine" in verdict, verdict
+    assert machine.onboarded == [] and machine.starts == [], "nothing is picked for the user"
+
+
+def test_tab_and_enter_from_the_sidebar_pick_the_repo_not_the_folder_asq_started_in(
+    captain: str | None,
+    fleet_rows: dict[str, list[FleetAgentStatus]],
+    scripted: Callable[[Machine], None],
+    tmp_path: Path,
+) -> None:
+    """The reviewer's probe of PR B: asq started in a folder that is no repository, with
+    one repository beside it. Tab from the sidebar reached the folder's row, and Enter
+    registered it and started a manager in it. Tab lands on the repository's row, and
+    Enter onboards the repository and starts its manager."""
+    _, repo, found = _downloads_and_a_repo(tmp_path)
+    machine = Machine(claude=[READY], found=found)
+    scripted(machine)
+
+    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str | None:
+        await pilot.press("tab")
+        await settle_page(app)
+        focus = focus_name(app)
+        await pilot.press("enter")
+        await settle_page(app)
+        return focus
+
+    assert in_shell(machine, go) == "Use shop"
+    assert machine.onboarded == [repo]
+    assert machine.starts == [(project_id_for(repo), True, 0)]
+
+
+def test_with_no_repository_step_one_is_the_path_box_alone_and_nothing_starts(
+    captain: str | None,
+    fleet_rows: dict[str, list[FleetAgentStatus]],
+    scripted: Callable[[Machine], None],
+    tmp_path: Path,
+) -> None:
+    """No repository to offer: no row, and the path box is the only thing on the page to
+    press. Tab and Enter from the sidebar start nothing and set nothing up."""
+    plain = tmp_path / "Downloads"
+    plain.mkdir()
+    alone = Candidates(items=(Candidate(root=plain, is_git=False, project=None, here=True),))
+    machine = Machine(claude=[READY], found=alone)
+    scripted(machine)
+
+    async def go(
+        pilot: Pilot[None], app: FleetApp, page: WelcomeView
+    ) -> tuple[int, str, list[str | None], str | None]:
+        rows = len(page.query(".use-candidate"))
+        status = card(page, "project-status")
+        stops = [widget.id for widget in app.screen.focus_chain if page in widget.ancestors]
+        await pilot.press("tab", "enter")
+        await settle_page(app)
+        return rows, status, stops, focus_name(app)
+
+    rows, status, stops, focus = in_shell(machine, go)
+    assert rows == 0
+    assert "No git repository to suggest here — type a folder below." in status, status
+    assert stops == ["welcome-path"], "the path box, and nothing else to press"
+    assert focus == "welcome-path"
+    assert machine.onboarded == [] and machine.starts == []
 
 
 @dataclass
@@ -1323,6 +1400,7 @@ def test_over_ssh_step_three_says_before_the_pick_where_the_manager_starts(
     machine, project = _ready_machine(tmp_path, over_ssh=True)
     said, starts = hosted(machine, go)
     assert "over SSH" in said and "Keychain" in said and "at the Mac" in said, said
+    assert "then press Try again here" in said, "the start is the person's to ask again"
     assert "aisquare" not in said and "rlx ui" not in said, "no command (R13)"
     assert starts == [(project.id, True, 0)], "the pick still asks the start"
     machine, _ = _ready_machine(tmp_path)

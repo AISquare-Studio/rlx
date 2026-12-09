@@ -57,7 +57,8 @@ The package is `aisquare-cli`. Its command is `rlx`; `relax`, `asq` and
 
 A new install opens rlx on Welcome, which asks for the first git repo to work on:
 
-1. **Pick a repo:** the one you installed from is offered first, or choose another.
+1. **Pick a repo:** the repository you installed from is offered first, or type
+   another folder.
 2. **Coding agent:** Claude Code or Codex. Connect it: Welcome links its
    install page if it is missing, and offers the sign-in if it is signed out.
 3. **Manager:** picking the repo starts its manager, and its pane opens. Answer the
