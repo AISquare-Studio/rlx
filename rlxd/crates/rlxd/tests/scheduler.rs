@@ -830,9 +830,7 @@ fn a_crash_while_a_fire_starts_never_fires_that_time_again() {
     // rlxd exits once the 00:01 fire's run has started, before it is noted.
     let crashed = home.rlxd(&["call", "debug.clock_advance", r#"{"seconds":60}"#]);
     assert_ne!(crashed.code(), Some(0), "{crashed:?}");
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     let _ = bare.kill();
     let _ = bare.wait();
     home.set_env("RLXD_TEST_CRASH_AFTER_FIRE", "");

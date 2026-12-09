@@ -69,6 +69,7 @@ from aisquare.services import (
     delivery,
     diagnostics,
     model_memory,
+    needs,
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -1328,6 +1329,57 @@ def test_a_codex_dialog_after_its_stop_gets_no_keystroke_though_its_hooks_say_wa
     assert manager.pane_id in tmux.killed and receipt.agent.ended_at is not None
 
 
+#: Codex's two dialogs of its own after a turn, as it draws them (``codex.json``): near its limit,
+#: the model it offers to switch to, and after a Plan-mode turn, the plan to implement.
+AFTER_ITS_STOP = {
+    shown["what"]: shown["rows"]
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+            encoding="utf-8"
+        )
+    )["dialogs"]
+    if shown["what"]
+    in (
+        "Switch to gpt-6-luna, after a turn's Stop near the limit",
+        "Implement this plan?, after a Plan-mode turn's Stop",
+    )
+}
+
+
+@pytest.mark.parametrize("quiet", [31, 121], ids=["quiet-31s", "quiet-121s"])
+@pytest.mark.parametrize("what", list(AFTER_ITS_STOP))
+def test_codexs_own_dialog_after_its_stop_is_no_need_no_lane_row_and_no_bell(
+    what: str,
+    quiet: int,
+    codex_agent: tuple[Codex, TeamTask],
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RA9b (ruled #7780; #7883, MINOR 1): Codex's dialogs after a turn are the person's to
+    answer when they look. Its hooks said the turn is over (its ``Stop``), its pane then drew
+    the dialog and has been quiet since: the row reads ``waiting``, no need, so no lane row
+    and no ●, and nothing rings. They read so because Codex's screen reads no dialog it put up
+    by itself (no ``AgentScreen.unhooked_dialog``): given one, they were each a need that rang
+    (``attention``), the read Claude Code's auto-mode setup gets."""
+    assert len(AFTER_ITS_STOP) == 2, list(AFTER_ITS_STOP)
+    codex, _ = codex_agent
+    pane = codex.agent.pane_id
+    tmux.set_command(pane, "codex")
+    _stopped(codex)
+    (before,) = fleet_service.list_agents(codex.project)
+    assert before.state == "waiting", "the premise: its Stop said the turn is over"
+    tmux.screens[pane] = list(AFTER_ITS_STOP[what])
+    tmux.printed(pane)  # drawn after its Stop
+    later = datetime.now(UTC) + timedelta(seconds=quiet)
+    monkeypatch.setattr(fleet_service, "_now", lambda: later)
+
+    (status,) = fleet_service.list_agents(codex.project)
+
+    assert (status.state, needs.agent_need(status)) == ("waiting", None), status.detail
+    assert needs.agent_needs([status]) == [], "no lane row"
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
+
+
 def test_an_agent_that_reads_its_prompt_by_its_screen_alone_gets_the_same_checks(
     tmux: FakeTmux,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
@@ -2308,6 +2360,123 @@ def test_codex_reads_working_through_both_frames_of_its_blinking_spinner(
     for screen in (BLINKED, filled, BLINKED):  # 'y', then the spinner's frames
         tmux.screens[pane] = screen
         assert _state(codex) == "working"
+
+
+# --- Codex 0.174.0: its composer between two rules (CX1) ----------------------------------
+
+#: Codex 0.174.0's screens, taken from CI's screen (``tests/fixtures/agent_screens/codex.json``,
+#: the entries named ``0.174.0: …``), by what each shows, that prefix dropped.
+CODEX_0_174 = {
+    shown["what"].removeprefix("0.174.0: "): shown["rows"]
+    for screens in [
+        json.loads(
+            (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    ]
+    for part in ("dialogs", "not_dialogs")
+    for shown in screens[part]
+    if shown["what"].startswith("0.174.0: ")
+}
+#: A command a human allowed, running: ``• Working (17s • esc to interrupt)``, a blank row,
+#: then the composer between its two rules (integration-4's run by hand, job 144820207496).
+ALLOWED_0_174 = CODEX_0_174[
+    "a turn running once a human allowed its command, its composer between two rules"
+]
+#: Its empty prompt after a turn, the window near its limit in its footer (the same job).
+RESTING_0_174 = CODEX_0_174[
+    "its empty prompt after a turn at its limit, its composer between two rules"
+]
+#: The rule 0.174.0 draws above and under its composer, as that 120-column window drew it.
+RULE = next(row for row in ALLOWED_0_174 if row.startswith("─"))
+
+
+def _ruled(screen: list[str]) -> list[str]:
+    """``screen``, one of 0.162.1's measured above, drawn as 0.174.0 draws it: a rule right
+    above its composer (its last chevron row at the margin) and one right under it."""
+    composer = max(at for at, row in enumerate(screen) if row.startswith(CHEVRON))
+    return [*screen[:composer], RULE, screen[composer], RULE, *screen[composer + 1 :]]
+
+
+@pytest.mark.parametrize(
+    ("screen", "working"),
+    [
+        pytest.param(ALLOWED_0_174, True, id="ci-allowed"),
+        pytest.param(RESTING_0_174, False, id="ci-resting"),
+        pytest.param(_ruled(QUEUED), True, id="queued"),
+        pytest.param(_ruled(TIPPED), True, id="tipped"),
+        pytest.param(_ruled(HOOKED), True, id="hooked"),
+        pytest.param(_ruled(SPINNERLESS), True, id="spinnerless"),
+        pytest.param(_ruled(DONE), False, id="done"),
+        pytest.param(_ruled(TIPPED_DONE), False, id="tipped-done"),
+        pytest.param([*_ruled(LONG)[:-2], RULE, *_ruled(LONG)[-2:]], False, id="two-rules"),
+        pytest.param(ASKING, False, id="asking"),
+        pytest.param(SPINNERLESS_ASKING, False, id="spinnerless-asking"),
+    ],
+)
+def test_codex_0_174_reads_working_off_its_status_line_above_its_composers_rule(
+    screen: list[str], working: bool
+) -> None:
+    """CX1: 0.174.0 draws its composer between two rules, so its status line is no longer the
+    row right above the composer: the rule is, and a command the human allowed read as no
+    turn running (the native test's "working once allowed", CI job 144820207496). One rule
+    right above the composer is the composer's own, and the status line is read above it,
+    in the same place as before; a second rule, a finished turn's words or an approval view
+    read as they always did."""
+    read = screen_of(CODEX).working_on_screen
+    assert read is not None and read(screen) is working
+
+
+@pytest.mark.parametrize(
+    ("screen", "idle"),
+    [
+        pytest.param(RESTING_0_174, True, id="ci-resting"),
+        pytest.param(ALLOWED_0_174, True, id="ci-mid-turn"),
+        pytest.param(_ruled(INLINE_IDLE), True, id="inline"),
+        pytest.param(
+            [f"{CHEVRON} Say OK", RULE, f"{CHEVRON} half a draft", RULE, INLINE_FOOTER],
+            False,
+            id="inline-draft",
+        ),
+        pytest.param([*_ruled(INLINE_IDLE), "  a second footer row"], False, id="inline-two"),
+        pytest.param(
+            [*_ruled(INLINE_IDLE)[:-1], RULE, INLINE_FOOTER], False, id="inline-two-rules"
+        ),
+    ],
+)
+def test_codex_0_174_reads_its_empty_prompt_between_its_composers_rules(
+    screen: list[str], idle: bool
+) -> None:
+    """CX1: 0.174.0's empty prompt in its alternate screen ends ``← for agents · ? for
+    shortcuts`` as 0.167.0's did (CI's screen). In the terminal's own screen
+    (``--no-alt-screen``) the footer alone under the empty composer is the prompt, and the
+    rule 0.174.0 draws right under its composer is the composer's border, no footer row; a
+    second rule under that one is no border of the composer's, and reads as a footer row. The
+    composer's rendering is one in both screens (its ``chat_composer.rs``), so this layout is
+    read off its source, not measured."""
+    read = screen_of(CODEX).idle_on_screen
+    assert read is not None and read(screen) is idle
+
+
+def test_a_codex_0_174_command_the_human_allowed_reads_working_over_its_composers_rule(
+    codex_agent: tuple[Codex, TeamTask],
+    tmux: FakeTmux,  # noqa: F811
+) -> None:
+    """CX1, the native test's "working once allowed" (CI job 144820207496): once the human
+    answers Codex 0.174.0's approval view, the row reads working off the status line above
+    its composer's rule, not attention, and its bell clears."""
+    codex, _ = codex_agent
+    pane = codex.agent.pane_id
+    codex.start(THREAD_ONE)
+    _turn_under(codex, THREAD_ONE, "user")
+    codex.hook("PermissionRequest", THREAD_ONE, **APPROVAL)
+    tmux.printed(pane, ago=timedelta(seconds=-2))
+
+    tmux.screens[pane] = ASKING
+    assert _state(codex) == "attention"
+    tmux.screens[pane] = ALLOWED_0_174  # 'y'
+    assert _state(codex) == "working"
 
 
 # --- a replacement runs the row's own agent (review r1 of #113, finding 1) ---------------

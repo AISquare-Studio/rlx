@@ -206,6 +206,31 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   file), and on macOS and Linux it first closes every other descriptor it inherited. So
   a caller that reads its starter's output to the end, such as `rlxd here --start | jq`,
   is never left waiting for rlxd to stop.
+- **Its own responsible process** (macOS, task #87). macOS holds one process responsible
+  for each process: TCC asks for, and keeps, access in its name, and RunningBoard counts
+  the process against it. A child inherits its parent's across `fork`, `exec` and
+  `setsid`, so the app that ran `rlxd serve --detach` (rlx.app, a terminal, an IDE) stayed
+  responsible for rlxd, and for every Claude Code and PTY rlxd runs. So a detached rlxd,
+  first thing, starts itself again in place with its responsibility disclaimed, as a
+  terminal app starts each shell: `posix_spawn` with `POSIX_SPAWN_SETEXEC` and
+  libquarantine's private `responsibility_spawnattrs_setdisclaim`, found with `dlsym`. Its
+  pid, session, environment, descriptors and standard streams stay, and
+  `RLXD_RESPONSIBLE_WAS` marks the second start, so it happens once. One line of its log
+  says what it is, such as `responsibility: rlxd is its own responsible process, no longer
+  pid 88101 (iTerm2)`. A macOS without either function gets a warning instead,
+  `responsibility: this macOS has no responsibility_spawnattrs_setdisclaim, so rlxd runs as
+  before, …`, and rlxd runs as before: nothing here makes a start fail. An rlxd that
+  launchd starts is its own already, and does nothing. What it changes:
+  - **TCC** asks and grants in rlxd's name, not the app's. An agent in an rlxd PTY that
+    opens a protected folder (Documents, Desktop, Downloads, a removable volume) is asked
+    about as rlxd, and a grant the app holds, such as a terminal's Full Disk Access, no
+    longer covers it. TCC keeps a grant against the program's signature, which changes
+    with each ad-hoc-signed build and not with a Developer ID one's (board task 66).
+  - **The Keychain** is not expected to change: an item's access list names the program
+    that reads it, and Claude Code's sign-in and rlx's secrets are read by
+    `/usr/bin/security`, whoever is responsible. The suite's stand-in store
+    (`RLXD_TEST_SECRET_STORE`, `tests/secrets.rs`) passes under the disclaimed rlxd. The
+    real Keychain is checked by hand, on the owner's Mac (task #87's `[real]` probe).
 - **Exit codes:** 0 when the envelope printed is `ok`, 1 when it is not, 2 on a usage
   error, 3 when rlxd is not running for the home. `rlxd here` also exits 3, and 4, with
   an `ok` envelope: see below. `rlxd events` exits 4 when its `--timeout` runs out.
@@ -545,7 +570,8 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
 1. **The allowlist** of rlxd's own variables, each an exact name: `PATH`, `HOME`, `USER`,
    `LOGNAME`, `SHELL`, `TZ`, `LANG`, `TMPDIR`, `TERM`, `COLORTERM`; `HTTP_PROXY`,
    `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper and lower case; `SSL_CERT_FILE`,
-   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; on Windows also
+   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; a user's telemetry
+   opt-outs, `DO_NOT_TRACK` and `AISQUARE_NO_TELEMETRY` (#84); on Windows also
    `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`,
    `LOCALAPPDATA` and `ProgramData`, and (hub #4688) `PSModulePath`, `SystemDrive`,
    `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `HOMEDRIVE`, `HOMEPATH`,
@@ -553,6 +579,10 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    `PUBLIC` or `CommonProgramFiles*`: no tool a child starts is known to read them). And three prefix families, the only ones: `LC_*`,
    `XDG_*` on Linux, `ProgramFiles*` on Windows. On Windows a name matches whatever its
    case and passes on in its own.
+   `CI` is not on it, as rlx reads it for more than telemetry, but a non-empty `CI` in
+   rlxd's environment gives every child `AISQUARE_NO_TELEMETRY=1`, unless rlxd has its
+   own (#84); its log says so once, as it starts:
+   `telemetry: CI is set, so every child gets AISQUARE_NO_TELEMETRY=1`.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
    and `rlxd-hook` find this rlxd by them.
 3. **What rlxd adds**: the app's values above; to each Claude Code it starts, Claude
@@ -585,9 +615,10 @@ rlxd holds processes on pseudo-terminals (handoff 1.4), as tmux held the fleet's
 ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the screen.
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
-  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?}`,
-  `pty.subscribe {pty_id, read_only}`, `pty.kill` and `pty.list`, each through `rlxd
-  call` but the stream. Their shapes are in `schemas/v1/README.md`.
+  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?,
+  keep_trailing_spaces?, include_modes?}`, `pty.subscribe {pty_id, read_only,
+  keep_trailing_spaces?, include_modes?}`, `pty.kill` and `pty.list`, each through
+  `rlxd call` but the stream. Their shapes are in `schemas/v1/README.md`.
 - **The stream:** `pty.subscribe` sends the screen (`pty.snapshot`), then the PTY's
   `pty.output` and `pty.exited`. A client too slow to keep up gets a fresh snapshot
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
@@ -596,8 +627,43 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
   prints for the same screen, byte for byte. `crate::vt` is tmux 3.8's own grid, screen
   writes and input parser, ported. Each ported file keeps tmux's ISC notice.
-  `tests/vt_tmux.rs` checks it against tmux itself on 41 screens, and `tests/pty.rs`
+  `tests/vt_tmux.rs` checks it against tmux itself on 87 screens, and `tests/pty.rs`
   runs the handoff's own `cmp`.
+- **Trailing spaces, on request** (task #92). `-e -p` drops each row's trailing spaces,
+  coloured ones too, so a bar of coloured cells that reaches a row's end loses its last
+  cell. With `keep_trailing_spaces: true`, `pty.screen`'s `text` is what `capture-pane
+  -e -p -N` prints instead (`-S -n` still adds the `scrollback`): every cell tmux
+  allocated a row, its spaces kept. As in tmux, a row is not padded out to the width:
+  one never written to is still empty. `pty.subscribe` with the flag gets every
+  `pty.snapshot` of that stream so, its first and any resync's; other streams of the
+  PTY print as they asked. Without it, or `false`, the text is `-e -p`'s as before.
+  `tests/vt_tmux.rs` checks both against tmux on every screen. An rlxd from before the
+  field ignores it, whatever its value, and answers with the trimmed text: no error.
+- **The modes and the main screen, on request** (task #95). A terminal that shows a
+  screen a program has been drawing must also take on the modes it set, or mouse
+  tracking, a scroll region or the keypad behave wrong until the program redraws. With
+  `include_modes: true`, `pty.screen`'s reply, and every `pty.snapshot` of a stream that
+  asked, also has:
+  - `modes`: `scroll_region [top, bottom]` (from 0, both in it), `wrap`, `insert`,
+    `origin`, `cursor_keys_app`, `keypad_app`, `mouse {standard, button, any, sgr,
+    utf8}`, `bracketed_paste`, `focus_events` and `extended_keys` (0, 1 or 2). Each is
+    what a tmux format says of the pane: `scroll_region_upper`/`_lower`, `wrap_flag`,
+    `insert_flag`, `origin_flag`, `keypad_cursor_flag`, `keypad_flag`,
+    `mouse_standard_flag` (1000), `mouse_button_flag` (1002), `mouse_all_flag` (1003:
+    tmux's `mouse_any_flag` is whether any of the three is on), `mouse_sgr_flag`,
+    `mouse_utf8_flag`, `bracket_paste_flag`, 1004 in `pane_private_modes` and
+    `pane_key_mode`.
+  - `main_screen`: while `alternate` is true, `{text, cursor}`, the main screen under
+    the alternate one as `capture-pane -e -p -a` prints it (`-N` too with
+    `keep_trailing_spaces`), and the cursor saved with it (`alternate_saved_x`/`_y`;
+    null when `?47h` or `?1047h` saved none). Otherwise null.
+
+  Without the flag, or `false`, the reply has neither key: a client built before them
+  never sees them. Other streams of the PTY get them only if they asked. The frame's
+  limit counts the main screen too: a screen and main screen too long together are
+  `screen_too_long`. `crate::vt` reports what it already tracks, as tmux does;
+  `tests/vt_tmux.rs` compares every field with tmux's format on every screen. An rlxd
+  from before the field ignores it and sends neither key.
 - **A program's output can't take rlxd down.** The model parses what a program writes,
   so it takes hostile bytes too; a seeded random test feeds it such bytes, with resizes
   in the middle of sequences, and checks it never panics and its memory stays bounded.

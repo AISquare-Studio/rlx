@@ -140,7 +140,8 @@ def migrate_home(
             )
         else:
             _say_home(
-                f"the home is laid out as 0.10.2 lays it out: {paths.shown(paths.aisquare_home())}"
+                f"the home is laid out as {home_migration.FIRST_RELEASE} lays it out: "
+                f"{paths.shown(paths.aisquare_home())}"
             )
             if dropped is not None:
                 _say_home(f"the cache was dropped ({dropped}): rlx makes it again as it needs it")

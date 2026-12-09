@@ -24,7 +24,7 @@ from rich.color import Color as RichColor
 from rich.style import Style as RichStyle
 from rich.terminal_theme import TerminalTheme
 from textual.app import App, ComposeResult
-from textual.color import Color
+from textual.color import Color, rgb_to_lab
 from textual.containers import Vertical
 from textual.filter import dim_color
 from textual.screen import ModalScreen
@@ -431,6 +431,14 @@ def theme_tones(theme: Theme) -> dict[str, str]:
     return tones
 
 
+def icon_ink(theme: Theme, *, selected: bool = False) -> str:
+    """The style a group's or a project's icon (``ui.icons``, IC1) is drawn in: the theme's
+    muted ink, as a sidebar row's words beside its mark, Rich's ``dim`` under a theme of the
+    terminal's own colours; on the highlight bar (``selected``) none, the bar's own text colour,
+    as an agent row's whole line takes it there."""
+    return "" if selected else theme_tones(theme).get("muted", "dim")
+
+
 GROUNDS: tuple[str, ...] = ("background", "surface")
 """What the sidebar's rows are drawn on: the screen's ground, and a card's ``$surface``."""
 
@@ -523,11 +531,144 @@ def selected_text_colour(theme: Theme) -> str:
     return readable(Color.parse(colours["foreground"]), *bars).hex
 
 
+# --- each role's ink: the Board's team block and its Stream, one colour (BF13) ------------------
+
+ROLE_INK_PREFIX = "rlx-role-"
+"""The ink a role's name is drawn in on the Board (BF13): ``$rlx-role-coder`` and so on, one per
+key of :func:`role_inks`, on the Stream's author chip. The team block, a Rich text that takes no
+variable, draws the same colour resolved (:func:`role_ink`, :func:`rich_ink`)."""
+
+ROLE_TONES: dict[str, str] = {
+    "manager": "primary",
+    "planner": "primary",
+    "coder": "accent",
+    "tester": "success",
+    "runner": "success",
+    "reviewer": "secondary",
+    "debugger": "warning",
+    "remote": "warning",
+}
+"""The theme's tone a role's name is drawn in. The roles the Stream coloured keep theirs
+(``cli.watch._ROLE_STYLE``: cyan a planner, magenta a coder, green a tester or a runner, yellow a
+debugger or a remote); a manager and a reviewer, drawn in the text colour before, take the two no
+role had. Two roles share a tone only where they share a job: a manager and a planner (one icon),
+a tester and a runner, a debugger and a remote."""
+
+OTHER_ROLE = "other"
+"""Every role :data:`ROLE_TONES` does not name (an unassigned session, a ui-tester, a validator,
+a ``team bind`` role): the theme's text colour, made readable."""
+
+ROLE_ORDER: tuple[str, ...] = ("foreground", "primary", "accent", "success", "secondary", "warning")
+"""The tones in the order :func:`role_inks` keeps them apart: each gives way to those before it,
+so the text colour stays the text colour."""
+
+ANSI_ROLE_TONES: dict[str, str] = {
+    "foreground": "ansi_default",
+    "primary": "ansi_blue",
+    "accent": "ansi_magenta",
+    "success": "ansi_green",
+    "secondary": "ansi_cyan",
+    "warning": "ansi_yellow",
+}
+"""Each tone's ink under a theme of the terminal's own ANSI colours, whose ratios no one can know:
+one ANSI colour each, and the terminal's own text colour for the rest. Not the theme's own names:
+ansi-dark's ``accent`` IS its ``success`` (``ansi_green``), so a coder and a tester were one
+colour there."""
+
+ROLE_APART = 8.0
+"""The least CIE76 difference (ΔE) between two tones' inks, and between any of them and the
+person's chip (the muted ink): closer, two read as one colour (two of #99's chips at 2.2 did). Of
+the themes rlx offers, only textual-dark's and textual-light's ``warning`` IS their ``accent``;
+every other pair of tones stands 9.6 or more apart. From the muted ink, only gruvbox's
+``secondary`` stands nearer (4.1) than 8.2, the text colour aside (:data:`TEXT_OVER_MUTED`)."""
+
+_ROLE_INKS_BY_THEME: dict[str, dict[str, str]] = {}
+
+
+def _delta(one: Color, other: Color) -> float:
+    """CIE76 ΔE of two colours: how far apart a person sees them."""
+    a, b = rgb_to_lab(one), rgb_to_lab(other)
+    return float(((a.L - b.L) ** 2 + (a.a - b.a) ** 2 + (a.b - b.b) ** 2) ** 0.5)
+
+
+def _kept_apart(ink: Color, kept: Sequence[Color], ground: Color) -> Color:
+    """``ink``, or the nearest colour of its hue further from ``ground`` (toward black or white,
+    as :func:`readable` moves it, so it reads no worse) that stands :data:`ROLE_APART` from each
+    of ``kept``; moved in twentieths. ``ink`` as it was where none does."""
+    if all(_delta(ink, other) >= ROLE_APART for other in kept):
+        return ink
+    toward = max((_BLACK, _WHITE), key=lambda end: contrast_ratio(end, ground))
+    for step in range(1, 21):
+        moved = ink.blend(toward, step / 20)
+        if all(_delta(moved, other) >= ROLE_APART for other in kept):
+            return moved
+    return ink
+
+
+def role_key(role: str | None) -> str:
+    """The key of ``role``'s ink in :func:`role_inks`: the role itself, or :data:`OTHER_ROLE`."""
+    return role if role is not None and role in ROLE_TONES else OTHER_ROLE
+
+
+def role_inks(theme: Theme) -> dict[str, str]:
+    """Each role's ink under ``theme`` (BF13), by :func:`role_key`: its tone
+    (:data:`ROLE_TONES`) made :func:`readable` on every ground a role's name is drawn on, the
+    screen's and a card's (:data:`GROUNDS`) and the Stream's neutral chip (:func:`chip_colours`),
+    at 4.5:1 and at 3:1 with its side faded; then kept :data:`ROLE_APART` from the tones before it
+    (:data:`ROLE_ORDER`) and from the person's own chip, the muted ink (``chip_style("dim")``).
+    The text colour's, an agent of no role's, also reads on the chip at :data:`TEXT_OVER_MUTED`
+    times the muted's, as the chips' own text colour does: where a theme's text is faint
+    (solarized-dark, atom-one-dark) it was the muted ink's twin, and an agent's lines carried the
+    person's author colour, the fainter of the two (#815's tester: dE 2.2; #99's rule undone).
+    The team block and the Stream draw these: one colour for one role. Worked out once per theme
+    name, as :func:`chip_colours` is. A theme of the terminal's own ANSI colours takes
+    :data:`ANSI_ROLE_TONES`."""
+    inks = _ROLE_INKS_BY_THEME.get(theme.name)
+    if inks is not None:
+        return inks
+    colours = theme.to_color_system().generate()
+    under = [Color.parse(colours[ground]) for ground in GROUNDS]
+    if theme.ansi or any(ground.ansi is not None for ground in under):
+        by_tone = dict(ANSI_ROLE_TONES)
+    else:
+        chips = chip_colours(theme)
+        neutral = Color.parse(chips[CHIP_VARIABLE])
+        muted = Color.parse(chips[f"{CHIP_INK_PREFIX}muted"])
+        under.append(neutral)
+        # The chip is the last ground: the text colour's floor there, clear of the muted ink.
+        clear_of_muted = (0.0, 0.0, contrast_ratio(muted, neutral) * TEXT_OVER_MUTED)
+        by_tone = {}
+        kept: list[Color] = [muted]  # the person's chip: no role's ink passes for it
+        for tone in ROLE_ORDER:
+            least = clear_of_muted if tone == "foreground" else ()
+            ink = readable(Color.parse(colours[tone]), *under, at_least=least)
+            ink = _kept_apart(ink, kept, under[0])
+            kept.append(ink)
+            by_tone[tone] = ink.hex
+    inks = {role: by_tone[tone] for role, tone in ROLE_TONES.items()}
+    inks[OTHER_ROLE] = by_tone["foreground"]
+    _ROLE_INKS_BY_THEME[theme.name] = inks
+    return inks
+
+
+def role_ink(theme: Theme, role: str | None) -> str:
+    """``role``'s ink under ``theme``: a ``#rrggbb``, or an ANSI theme's ``ansi_…`` name."""
+    return role_inks(theme)[role_key(role)]
+
+
+def rich_ink(ink: str) -> str:
+    """``ink`` as a Rich style names it: a ``#rrggbb`` as it is, Textual's ``ansi_blue`` as Rich's
+    ``blue`` (the same ANSI colour, which the terminal paints) and ``ansi_default`` as
+    ``default``."""
+    return ink.removeprefix("ansi_")
+
+
 CHIP_VARIABLE = "rlx-chip"
 """The ground of the Board Stream's neutral chips (#99, the owner's "muted and relative to the
 theme"): the theme's text colour at :data:`NEUTRAL_STRENGTH` over its ``surface``, the Stream's
-own ground. A line's author and its kind sit on it, in an ink of :data:`CHIP_INK_PREFIX`. They
-were reverse video before: the role's colour, or the text colour itself, as a solid fill."""
+own ground. A line's author, its kind and its task's status sit on it, in an ink of
+:data:`CHIP_INK_PREFIX`. They were reverse video before: the role's colour, or the text colour
+itself, as a solid fill."""
 
 CHIP_INK_PREFIX = "rlx-chip-ink-"
 """The ink of each tone of :data:`CHIP_INKS` on the neutral chip: ``$rlx-chip-ink-success`` and
@@ -546,17 +687,6 @@ CHIP_INKS: tuple[str, ...] = (
 """The tones a neutral chip's text is drawn in: the theme's colour of each name, ``foreground``
 its text colour, and ``muted`` that toned down (as :func:`tone_colours`' ``muted``)."""
 
-TINT_PREFIX = "rlx-tint-"
-"""A status chip's ground, ``$rlx-tint-warning``: the tone at :data:`TINT_STRENGTH` over the
-theme's ``surface``; and its ink, ``$rlx-tint-warning-ink``, the tone made :func:`readable` on
-that tint."""
-
-TINTS: tuple[str, ...] = ("primary", "success", "warning", "error")
-"""The tones a chip's ground is tinted with (a status: review, doing and done, waiting, blocked)."""
-
-TINT_STRENGTH = 0.15
-"""How much of its tone a tinted chip lays over the surface: a wash, not a fill."""
-
 NEUTRAL_STRENGTH = 0.08
 """How much of the text colour the neutral chip lays over the surface: enough to read as a chip."""
 
@@ -570,11 +700,10 @@ _CHIPS_BY_THEME: dict[str, dict[str, str]] = {}
 
 
 def chip_colours(theme: Theme) -> dict[str, str]:
-    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE`, each ink of
-    :data:`CHIP_INKS` on it, and each tint of :data:`TINTS` with its ink. Every ink reads at
-    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`); the text
-    colour's at :data:`TEXT_OVER_MUTED` times the muted's. Worked out once per theme name, as
-    :func:`theme_tones` is.
+    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE` and each ink of
+    :data:`CHIP_INKS` on it. Every ink reads at 4.5:1 or more on its ground, and at 3:1 with its
+    side faded (:func:`readable`); the text colour's at :data:`TEXT_OVER_MUTED` times the
+    muted's. Worked out once per theme name, as :func:`theme_tones` is.
 
     A theme of the terminal's own ANSI colours, whose ratios no one can know, lays the terminal's
     own background (``ansi_default``) as every chip's ground: its chips are the tone's ANSI colour
@@ -585,15 +714,13 @@ def chip_colours(theme: Theme) -> dict[str, str]:
         return chips
     colours = theme.to_color_system().generate()
     surface = Color.parse(colours["surface"])
-    tones = [Color.parse(colours[tone]) for tone in (*TINTS, "foreground")]
+    # Each tone a chip's ink is drawn from (muted is made from the text colour, below).
+    tones = [Color.parse(colours[tone]) for tone in CHIP_INKS if tone != "muted"]
     if theme.ansi or any(colour.ansi is not None for colour in (surface, *tones)):
         inks = {tone: colours[tone] for tone in CHIP_INKS if tone in colours}
         inks["muted"] = "ansi_bright_black"
         chips = {CHIP_VARIABLE: "ansi_default"}
         chips.update({f"{CHIP_INK_PREFIX}{tone}": inks[tone] for tone in CHIP_INKS})
-        for tone in TINTS:
-            chips[f"{TINT_PREFIX}{tone}"] = "ansi_default"
-            chips[f"{TINT_PREFIX}{tone}-ink"] = colours[tone]
     else:
         foreground = Color.parse(colours["foreground"])
         neutral = surface.blend(foreground, NEUTRAL_STRENGTH)
@@ -604,13 +731,108 @@ def chip_colours(theme: Theme) -> dict[str, str]:
         for tone in CHIP_INKS:
             ink = own[tone] if tone in own else readable(Color.parse(colours[tone]), neutral)
             chips[f"{CHIP_INK_PREFIX}{tone}"] = ink.hex
-        for tone in TINTS:
-            ink = Color.parse(colours[tone])
-            ground = surface.blend(ink, TINT_STRENGTH)
-            chips[f"{TINT_PREFIX}{tone}"] = ground.hex
-            chips[f"{TINT_PREFIX}{tone}-ink"] = readable(ink, ground).hex
     _CHIPS_BY_THEME[theme.name] = chips
     return chips
+
+
+NEEDS_YOU_VARIABLE = "rlx-needs-you"
+"""The ink of the needs-you mark (``services.needs.MARK``, OA3) where a line names the theme's
+variables, as a Stream chip does: :func:`needs_you_colour`, or under a theme of the terminal's own
+colours its ``error`` (the terminal's red)."""
+
+NEEDS_YOU_FALLBACK = "red"
+"""The needs-you mark's style where no theme's colours can be known: a theme of the terminal's
+own ANSI colours, and the Rich output of ``board`` and ``board -w``'s fallback. The terminal's
+own red, never bold."""
+
+NEEDS_YOU_STRENGTH = 0.8
+"""How much of the theme's ``error`` the needs-you mark keeps over the card's ``surface``, before
+:func:`readable` lifts it to its floors: a muted red, calmer than the error itself where the error
+has room above them (``rlx``'s #FE5A5F becomes #D25C60), the same hue where it has none."""
+
+MARK_CONTRAST = 3.0
+"""WCAG 2's floor for a graphical object that must be told apart (1.4.11): the manager's call on
+#6 holds every mark to it, the faded side included."""
+
+_NEEDS_YOU_BY_THEME: dict[str, str | None] = {}
+
+
+def needs_you_colour(theme: Theme) -> str | None:
+    """The needs-you mark's ink under ``theme`` (OA3): :data:`NEEDS_YOU_STRENGTH` of its
+    ``error`` over its ``surface``, made :func:`readable` at 4.5:1 on the sidebar's
+    :data:`GROUNDS`, as every state's mark is (M8), and at :data:`MARK_CONTRAST` on the other
+    grounds it is drawn on: the odd card's ``panel`` stripe, a group's header (``$boost`` on
+    the background) and the Stream's neutral chip (:func:`chip_colours`); at 3:1 on each with
+    its side faded too. One colour for every surface, so the mark reads the same everywhere.
+    ``None`` under a theme of the terminal's own ANSI colours, whose ratios no one can know:
+    :data:`NEEDS_YOU_FALLBACK` there. Worked out once per theme name."""
+    if theme.name in _NEEDS_YOU_BY_THEME:
+        return _NEEDS_YOU_BY_THEME[theme.name]
+    colours = theme.to_color_system().generate()
+    background, surface, panel, error = (
+        Color.parse(colours[name]) for name in ("background", "surface", "panel", "error")
+    )
+    ink: str | None = None
+    if not theme.ansi and all(c.ansi is None for c in (background, surface, panel, error)):
+        header = background + Color.parse(colours["boost"])
+        chip = Color.parse(chip_colours(theme)[CHIP_VARIABLE])
+        muted = readable(surface.blend(error, NEEDS_YOU_STRENGTH), background, surface)
+        ink = readable(muted, panel, header, chip, floor=MARK_CONTRAST).hex
+    _NEEDS_YOU_BY_THEME[theme.name] = ink
+    return ink
+
+
+def needs_you_style(app: App[Any]) -> str:
+    """The needs-you mark's style in ``app``'s theme now: :func:`needs_you_colour`, read off the
+    theme itself (never ``App.theme_variables``, which a widget painted at a theme change still
+    found holding the last theme's), or :data:`NEEDS_YOU_FALLBACK`."""
+    return needs_you_colour(app.current_theme) or NEEDS_YOU_FALLBACK
+
+
+def silenced(node: App[Any] | Widget) -> bool:
+    """Whether ``node``'s app is in silence mode (OA2): no terminal bell, and no needs-you mark
+    drawn anywhere (``services.needs.drawn``). The mark's render gate: asq and ``board -w`` each
+    say so (their ``silenced``, from ``[ui] bell`` off); any other host, and a widget built
+    before an app runs it, draws the mark."""
+    if isinstance(node, App):
+        app: object = node
+    else:
+        try:
+            app = node.app
+        except RuntimeError:  # Textual's NoActiveAppError: no app runs it yet
+            return False
+    return getattr(app, "silenced", False) is True
+
+
+GUIDE_PREFIX = "rlx-guide-"
+"""A sidebar group's guide line (OA8), one per ground it is drawn on: ``$rlx-guide-surface`` and
+``$rlx-guide-panel``, a member card's two stripes, and ``$rlx-guide-background``, an empty group's
+line, on the list's own ground."""
+
+GUIDE_GROUNDS: tuple[str, ...] = ("background", "surface", "panel")
+
+GUIDE_STRENGTH = 0.25
+"""How much of the text colour the guide line lays over its ground: 1.37:1 to 2.23:1 there in
+every theme of known colours, visible, and well below text (4.5:1)."""
+
+
+def guide_colours(theme: Theme) -> dict[str, str]:
+    """The guide line's colour on each of :data:`GUIDE_GROUNDS` under ``theme`` (OA8): the theme's
+    text at :data:`GUIDE_STRENGTH` over that ground, worked out here and opaque. Textual lays a
+    translucent border colour over the PARENT's ground, never the card's own stripe, so one
+    ``$foreground 25%`` measured 1.00:1 on a stripe in catppuccin-mocha and atom-one-light.
+
+    A theme of the terminal's own ANSI colours, whose ratios no one can know, draws it in the
+    terminal's own dim grey, ``ansi_bright_black``, as the Board's muted ink is there."""
+    colours = theme.to_color_system().generate()
+    grounds = {ground: Color.parse(colours[ground]) for ground in GUIDE_GROUNDS}
+    foreground = Color.parse(colours["foreground"])
+    if theme.ansi or any(c.ansi is not None for c in (foreground, *grounds.values())):
+        return {f"{GUIDE_PREFIX}{ground}": "ansi_bright_black" for ground in GUIDE_GROUNDS}
+    return {
+        f"{GUIDE_PREFIX}{ground}": colour.blend(foreground, GUIDE_STRENGTH).hex
+        for ground, colour in grounds.items()
+    }
 
 
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
@@ -618,10 +840,15 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
     each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
-    ink (:data:`ACTION_VARIABLE`) and the Board's chips (:func:`chip_colours`).
+    ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`), the needs-you
+    mark's ink (:data:`NEEDS_YOU_VARIABLE`) and the sidebar groups' guide line
+    (:func:`guide_colours`).
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
     own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
+
+    Each role's ink on the Board is one of them too (:data:`ROLE_INK_PREFIX`, as
+    :func:`role_inks`, BF13): no theme sets it.
     """
     theme = app.current_theme
     bar, text = highlight_colours(theme)
@@ -633,7 +860,10 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         ACTION_VARIABLE: action_colour(theme),
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
+        **{f"{ROLE_INK_PREFIX}{role}": ink for role, ink in role_inks(theme).items()},
         **chip_colours(theme),
+        NEEDS_YOU_VARIABLE: needs_you_colour(theme) or theme.to_color_system().generate()["error"],
+        **guide_colours(theme),
     }
 
 

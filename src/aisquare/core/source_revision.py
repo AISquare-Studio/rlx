@@ -28,7 +28,7 @@ from pathlib import Path
 
 from aisquare.core.paths import aisquare_home
 from aisquare.core.spawn import git_env
-from aisquare.core.workspace import git_argv
+from aisquare.core.workspace import git_argv, marked_ancestor
 
 #: Build output, whether or not a project remembered to gitignore it: a first ``pytest``
 #: run must not change the identity by writing ``__pycache__``. Applied to UNTRACKED files
@@ -145,25 +145,25 @@ def source_root_for(project_root: Path, cwd: Path | None = None) -> Path:
         return top
     if start.is_relative_to(project_root):
         return project_root
-    for directory in (start, *start.parents):
-        if any((directory / marker).exists() for marker in (".git", ".hg", ".aisquare")):
-            return directory
-    return start
+    marked = marked_ancestor(start)  # never rlx's own home, nor asked of it (SH5b)
+    return start if marked is None else marked
 
 
 def checkout_of(start: Path) -> Path:
     """The checkout ``start`` is in, asked of the files alone: git's top for it, else the
-    nearest directory with a marker (``.git``, ``.hg``, ``.aisquare``), else ``start``. For a
-    process that cannot ask the board which project a directory is in (an agent's sandbox,
-    where the store is read-only): the source it fingerprints is the tree it runs in."""
+    nearest directory with a marker (``.git``, ``.hg``, ``.aisquare``) as the project walk
+    finds it (``core.workspace.marked_ancestor``: rlx's own ``~/.aisquare`` is none, and is not
+    asked), else ``start``. For a process that cannot ask the board which project a directory
+    is in (an agent's sandbox, where the store is read-only): the source it fingerprints is
+    the tree it runs in. From a folder under the home with no marker it took ``~/.aisquare``
+    for one and gave the home itself, and where a sandbox refused that read it raised
+    ``EPERM`` (SH5b)."""
     start = start.resolve()
     top = _toplevel(start)
     if top is not None:
         return top
-    for directory in (start, *start.parents):
-        if any((directory / marker).exists() for marker in (".git", ".hg", ".aisquare")):
-            return directory
-    return start
+    marked = marked_ancestor(start)  # never rlx's own home, nor asked of it (SH5b)
+    return start if marked is None else marked
 
 
 def _refuse_home(root: Path) -> None:

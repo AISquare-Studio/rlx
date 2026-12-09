@@ -27,6 +27,7 @@ from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 
 from aisquare.cli import project as project_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.groups import NEW_GROUP, UNGROUP, GroupPicker
 from aisquare.cli.ui.project_menu import (
@@ -254,7 +255,7 @@ def test_dot_a_right_click_and_a_click_on_the_dots_open_the_group_menu_and_fold_
         return seen
 
     seen = drive(go)
-    assert seen["dot"] == "📁 tools"
+    assert seen["dot"] == icons.with_icon(icons.GROUP_ICON, "tools")
     card_border: Any = seen["card border"]
     assert card_border.top[0] == "round", card_border  # styled: the box's own border
     assert seen["border"] == card_border, "one border: the card menu's, unchanged"
@@ -521,7 +522,10 @@ def test_an_empty_group_says_so_quietly_and_its_menu_deletes_it(
         app = fleet_app(pilot)
         seen: dict[str, object] = {"listed": listed(app)}
         line = app.sidebar.query_one(GroupEmptyLine)
-        seen["says"] = " ".join(drawn(line).split())  # two lines at the sidebar's 30
+        # Two lines at the sidebar's 30, each after its group's guide line (OA8).
+        rows = drawn(line).splitlines()
+        seen["guide"] = [row[:1] for row in rows]
+        seen["says"] = " ".join(" ".join(row[1:] for row in rows).split())
         await highlight(pilot, app, "old")
         await pilot.press("down")
         await pilot.pause()
@@ -541,6 +545,7 @@ def test_an_empty_group_says_so_quietly_and_its_menu_deletes_it(
     seen = drive(go)
     assert seen["listed"] == ["group:tools", "prj_b", "group:old", "empty:old", "prj_a"]
     assert seen["says"] == GROUP_EMPTY == "Empty. Drag a project here, or ⋯ → Delete"
+    assert seen["guide"] == ["│", "│"], "its group's guide line, as a member's"
     assert seen["arrow past it"] == "project:prj_a", "the empty line is no row"
     assert seen["folded"] == ["group:tools", "prj_b", "group:old", "prj_a"]
     assert seen["note"] == "old is empty. No project is deleted."

@@ -389,7 +389,7 @@ def test_only_its_own_agents_accounts_are_room_on_record(monkeypatch: pytest.Mon
     agent with no other Codex account has none, where a Claude Code one has that one."""
     full = _codex_slot("full@example.com", 92)
     _slot("claude@example.com", "tok-claude")
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-claude": _payload(5)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-claude": _payload(5)}))
     _on_record()
 
     assert not service.room_on_record(full.slot, switch_at=85, agent="codex")

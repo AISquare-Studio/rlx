@@ -163,9 +163,9 @@ def test_a_binding_env_file_and_the_tmux_server_are_read(
     ]
     row = _row(server)
     assert row.status is CheckStatus.warn
-    assert "[team.profiles.coder]" in row.detail
-    assert str(holder) in row.detail
-    assert "tmux -L asq-test" in row.detail
+    assert "the coder role's environment: " in row.detail
+    assert f"the reviewer role's environment file {holder}: " in row.detail
+    assert "the fleet tmux server's environment: " in row.detail
 
 
 def test_a_foreign_gateway_is_info_and_never_a_warning(fake_home: Path) -> None:
