@@ -98,8 +98,6 @@ def init(
     """Set up rlx on this machine and connect your agents."""
     from aisquare.services import service_login
 
-    # What --reinit --yes replaces with the defaults: a file it could not read held a choice
-    # about the login item nobody can tell now, so that item is left as it is (#33, round 2).
     if no_project and path is not None:
         fail(
             f"--no-project registers nothing, so it takes no directory ({path})",
@@ -107,6 +105,8 @@ def init(
             ref=str(path),
             exit_code=2,
         )
+    # What --reinit --yes replaces with the defaults: a file it could not read held a choice
+    # about the login item nobody can tell now, so that item is left as it is (#33, round 2).
     unreadable_before = service_login.config_unreadable() if reinit else None
     try:
         with expected_config_write_errors():

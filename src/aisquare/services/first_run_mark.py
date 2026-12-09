@@ -3,11 +3,10 @@
 The one-line install ends in the app, which asks for the first repo to work on; someone whose
 home holds anything resumes where they left off. One rule decides which, in one place:
 ``init --first-run-if-new``, which only the installer passes, marks a home that is NEW, one
-whose store holds no project row (listed, captured, forgotten, rlx's own) and no live agent.
-It marks it before it registers anything, so an install stopped between the two still opens
-on the pick. A home holding a single row is never marked: an upgrade, a reinstall and the
-app's Update resume as they always did. A spawn registers its project, so a home an agent
-ever ran in has a project row, ended agents' homes included.
+whose store holds no project row (listed, captured, forgotten, rlx's own) and no fleet-agent
+row (ended ones included). It marks it before it registers anything, so an install stopped
+between the two still opens on the pick. A home holding a single row is never marked: an
+upgrade, a reinstall and the app's Update resume as they always did.
 
 The app (``FleetApp.on_mount``) opens Welcome while the mark is :data:`PENDING`, with a
 project listed or not, until an agent has run in the home (:func:`opens_on_the_pick`); then
@@ -35,8 +34,9 @@ DONE = "done"
 
 def home_is_new(store: ContextStore) -> bool:
     """Whether the home holds nothing to resume: no project row of any kind (forgotten and
-    captured ones, and rlx's own home board, included) and no live agent."""
-    return not store.list_projects(include_forgotten=True) and not store.live_fleet_agents()
+    captured ones, and rlx's own home board, included) and no fleet-agent row, ended ones and
+    ones whose project row is gone included (the design's rule, ON1 section 3)."""
+    return not store.list_projects(include_forgotten=True) and not store.has_fleet_agent_rows()
 
 
 def mark_if_new(store: ContextStore) -> bool:
@@ -53,11 +53,9 @@ def is_pending(store: ContextStore) -> bool:
 
 
 def has_had_an_agent(store: ContextStore) -> bool:
-    """Whether an agent has run in this home: a live row, or any row, ended or not, of any
-    project the store holds."""
-    if store.live_fleet_agents():
-        return True
-    return any(store.fleet_agents(p.id) for p in store.list_projects(include_forgotten=True))
+    """Whether an agent has run in this home: any fleet-agent row, live or ended, whatever
+    project it was of."""
+    return store.has_fleet_agent_rows()
 
 
 def opens_on_the_pick(store: ContextStore) -> bool:

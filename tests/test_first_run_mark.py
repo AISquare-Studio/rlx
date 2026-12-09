@@ -23,7 +23,7 @@ from aisquare.cli.app import app
 from aisquare.cli.ui import app as ui_app
 from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core import paths
-from aisquare.core.store import store_session
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.models import ProjectInfo
 from aisquare.services import first_run_mark
 from aisquare.services import project as project_service
@@ -114,6 +114,30 @@ def test_a_forgotten_or_captured_project_is_a_home_holding_something(
             store.forget_project(project.id)
         else:
             store.ensure_project(project)  # a session's own capture: never onboarded
+
+    report = _init(runner, "--first-run-if-new", "--no-project")
+
+    assert report["first_run"] is False
+    assert _mark() is None
+
+
+def test_an_ended_agent_row_whose_project_row_is_gone_is_a_home_holding_something(
+    runner: CliRunner, tmp_path: Path, plain: Path
+) -> None:
+    """The design's rule (ON1 section 3): new means no fleet-agent row, ended ones included,
+    whatever became of its project. No product path leaves such a row (a purge deletes the
+    project's rows with it), so it is made by hand here, as the tester's probe made it."""
+    (project,) = seed(tmp_path, ("prj_a", "alpha", None))
+    agent = status(project.id, "manager", "manager", "working").agent
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+        store.end_fleet_agent(agent.id, ended_by="stopped")
+        assert isinstance(store, SqliteStore)
+        store._conn.execute("DELETE FROM project WHERE id = ?", (project.id,))  # no API does
+        store._conn.commit()
+        assert store.list_projects(include_forgotten=True) == []
+        assert first_run_mark.home_is_new(store) is False
+        assert first_run_mark.has_had_an_agent(store) is True
 
     report = _init(runner, "--first-run-if-new", "--no-project")
 
