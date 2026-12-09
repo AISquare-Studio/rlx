@@ -5899,10 +5899,10 @@ def _week_of(reading: ClaudeUsage, family: str | None) -> tuple[float, datetime 
         limiting = reading.limiting
         used = headroom_percent(reading) or 0.0
         resets = limiting.resets_at if limiting is not None else None
-    week = family_week(reading, family)
-    if week is not None and week[1] > used:
-        used = week[1]
-        resets = reading.family_week_resets_at.get(week[0]) or resets
+    own = family_week(reading, family)
+    if own is not None and own[1] > used:
+        used = own[1]
+        resets = reading.family_week_resets_at.get(own[0]) or resets
     return used, resets
 
 
