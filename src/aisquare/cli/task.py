@@ -163,7 +163,7 @@ def add(
     if missing:
         blocks = ", ".join(f"{block}:" for block in missing)
         typer.echo(
-            f"aisquare: the contract has no {blocks} block — the claim prints the contract, "
+            f"rlx: the contract has no {blocks} block — the claim prints the contract, "
             "so say it there",
             err=True,
         )

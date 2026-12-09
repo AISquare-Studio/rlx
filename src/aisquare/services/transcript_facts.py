@@ -73,6 +73,10 @@ COMMAND = "command"
 NUDGE_TEXT = prompt_origin.WAKE_TEXT
 """The one line the fleet's nudge types (``services.fleet.NUDGE_TEXT``)."""
 
+NUDGE_TEXTS = prompt_origin.WAKE_TEXTS
+"""Every line a prompt is a ``wake`` by: today's nudge, and the one an older rlx typed, still in
+the transcripts written then (``prompt_origin.is_wake``, what each agent's reader asks)."""
+
 
 @dataclass(frozen=True)
 class Fact:

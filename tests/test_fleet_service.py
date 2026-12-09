@@ -6004,7 +6004,7 @@ def test_tell_an_unknown_label_is_no_such_agent(tmux: FakeTmux, project: Project
 
 def _preface(name: str, *, replaces: str | None = None) -> str:
     tail = f"; it replaces {replaces}" if replaces else ""
-    return f"aisquare: the operator attached persona {name} to you — it applies from now on{tail}"
+    return f"rlx: the operator attached persona {name} to you — it applies from now on{tail}"
 
 
 def test_attaching_to_a_waiting_agent_records_it_and_types_the_briefing(
@@ -12733,6 +12733,7 @@ def test_a_clean_exit_that_cannot_announce_its_release_says_so_on_stderr(
     assert _task_now(mine.id).status == "todo" and _task_now(mine.id).claimed_by is None
     err = capsys.readouterr().err
     assert "could not announce" in err and mine.id in err and "locked" in err, err
+    assert "rlx: session " in err and "aisquare: session" not in err, "said as rlx (WK1)"
 
 
 def test_the_briefing_falls_back_to_the_sessions_own_row_when_the_named_one_is_refused(
@@ -16215,6 +16216,18 @@ def test_nudge_types_one_fixed_line_into_a_waiting_manager(
     ]
     assert not NUDGE_TEXT.startswith(("/", "!")), "Claude Code's command prefixes"
     assert "task_review" not in NUDGE_TEXT, "the nudge carries nothing; the delta does"
+
+
+def test_the_nudge_a_manager_reads_names_rlx(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """The line typed into the manager says the product's name, plain ``rlx:`` (not the
+    ``r\\x`` logo, whose backslash could continue the line), never ``aisquare:`` (WK1)."""
+    manager = _waiting_manager(tmux, project)
+    assert fleet_service.nudge_manager(project.id, reason="task_review") is True
+    pasted = [text for _, kind, text in tmux.typed if kind == "paste"]
+    assert pasted == ["rlx: board update — read the delta above."]
+    assert tmux.typed[-1] == (manager.pane_id, "key", "Enter")
 
 
 def test_nudge_is_debounced_through_team_meta(
