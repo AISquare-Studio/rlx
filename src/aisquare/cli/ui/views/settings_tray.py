@@ -32,12 +32,13 @@ from collections.abc import Callable
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.widgets import Button, Label, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
+from aisquare.cli.ui.settings_kit import Note, Section, SettingRow
 from aisquare.core import terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
@@ -157,65 +158,52 @@ class TrayToggle(Vertical):
 
     DEFAULT_CSS = """
     TrayToggle { height: auto; }
-    TrayToggle #tray-service { height: auto; }
-    TrayToggle #tray-service-line { width: 1fr; }
-    TrayToggle #tray-service-start { min-width: 0; }
     """
 
     _shown: TraySettings = TraySettings()
     """What the file held as the rows were last set: what ctrl+z puts back."""
 
     def compose(self) -> ComposeResult:
-        # Here, not at the top: App settings, which holds the form's format, mounts this.
-        from aisquare.cli.ui.views.app_settings import section_title
-
         try:
             settings = load_config().tray
         except Exception:  # a broken config.toml: the form says so; the rows show defaults
             settings = TraySettings()
         self._shown = settings
-        yield Static(section_title(*TITLE), id="tray-title", classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label(SHOW_LABEL, classes="preference-label")
-            yield Switch(settings.enabled, id="tray-enabled")
-        service = Horizontal(id=SERVICE_ROW, classes="row")
+        yield Section(*TITLE, id="tray-title")
+        yield SettingRow(SHOW_LABEL, Switch(settings.enabled, id="tray-enabled"))
+        service = SettingRow(
+            Label(NOT_RUNNING, id=SERVICE_LINE, markup=False),
+            GuardedButton(START_LABEL, id=START_BUTTON),
+            id=SERVICE_ROW,
+        )
         service.display = False  # until the read says it is not running
-        with service:
-            yield Static(Text(NOT_RUNNING), id=SERVICE_LINE, classes="about")
-            yield GuardedButton(START_LABEL, id=START_BUTTON, compact=True)
-        with Horizontal(classes="row preference"):
-            # A row's plain label, as the captain's agent's: it gives the select its 26 columns
-            # in the tab's 45 at 80x24, which a preference label's 32 would not.
-            yield Label("Icon", id="tray-icon-label")
-            yield Select(
-                list(ICON_OPTIONS),
-                value=settings.icon,
-                allow_blank=False,
-                id="tray-icon",
-                compact=True,
-            )
-        with Horizontal(classes="row preference"):
-            yield Label("Colour", id="tray-colour-label")
-            yield Select(
+        yield service
+        yield SettingRow(
+            Label("Icon", id="tray-icon-label"),
+            Select(list(ICON_OPTIONS), value=settings.icon, allow_blank=False, id="tray-icon"),
+        )
+        yield SettingRow(
+            Label("Colour", id="tray-colour-label"),
+            Select(
                 colour_options(settings.colour),
                 value=settings.colour,
                 allow_blank=False,
                 id="tray-colour",
-                compact=True,
-            )
-        with Horizontal(classes="row preference"):
-            yield Label(f"Open {PRODUCT_NAME} in", id="tray-terminal-label")
-            yield Select(
+            ),
+        )
+        detected = Static("", id=DETECTED_LINE)
+        detected.display = False  # until the read says, and for nothing found
+        yield SettingRow(
+            Label(f"Open {PRODUCT_NAME} in", id="tray-terminal-label"),
+            Select(
                 terminal_options(settings.terminal),
                 value=settings.terminal,
                 allow_blank=False,
                 id="tray-terminal",
-                compact=True,
-            )
-        detected = Static("", id=DETECTED_LINE, classes="about")
-        detected.display = False  # until the read says, and for nothing found
-        yield detected
-        yield Static(Text(ABOUT), id="tray-about", classes="about")
+            ),
+            help=detected,
+        )
+        yield Note(ABOUT, id="tray-about")
 
     def on_show(self) -> None:
         self.run_worker(
@@ -254,7 +242,7 @@ class TrayToggle(Vertical):
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
             return
         result = worker.result if event.state is WorkerState.SUCCESS else str(worker.error)
-        row = self.query_one(f"#{SERVICE_ROW}", Horizontal)
+        row = self.query_one(f"#{SERVICE_ROW}", SettingRow)
         line = self.query_one(f"#{SERVICE_LINE}", Static)
         self.query_one(f"#{START_BUTTON}", Button).disabled = False
         if result is True:

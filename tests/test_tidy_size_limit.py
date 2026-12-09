@@ -703,7 +703,9 @@ def test_the_closed_pick_says_what_automatic_comes_to(
     label, drawn, expanded = _drive(scenario, size)
     assert (label, expanded) == (said, False)
     rows = drawn.splitlines()
-    assert len(rows) == 3 and f" {said} " in rows[1], f"the closed pick draws {drawn!r}"
+    # One line since SU1 (every settings control is one line tall): the label from the pick's
+    # first cell, whole, with a cell after it.
+    assert len(rows) == 1 and rows[0].startswith(f"{said} "), f"the closed pick draws {drawn!r}"
 
 
 def _cells_drawn(host: AppHost, region: Region) -> str:
