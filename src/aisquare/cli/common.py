@@ -542,9 +542,11 @@ def emit_setup(report: SetupReport) -> None:
     console = stdout_console()
     verb = "already initialized" if report.already_initialized else "initialized"
     console.print(f"✓ rlx {verb} at {report.home}")
-    console.print(
-        f"  project: {report.project.root.name or report.project.id} ({report.project.id})"
-    )
+    project = report.project
+    if project is None:
+        console.print("  no project registered")
+    else:
+        console.print(f"  project: {project.root.name or project.id} ({project.id})")
     if report.onboarded:
         console.print(f"  onboarded {report.onboarded} context entries")
     for note in report.notes:

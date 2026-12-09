@@ -174,9 +174,13 @@ class SetupReport(BaseModel):
 
     home: Path
     already_initialized: bool
-    project: ProjectInfo
+    project: ProjectInfo | None = None
+    """The project registered; ``None`` under ``--no-project``, which registers nothing."""
     onboarded: int = 0
     notes: list[str] = Field(default_factory=list)
+    first_run: bool = False
+    """Whether the home's first open asks for its first repo (``services.first_run_mark``),
+    after this run: the installer opens rlx without asking first then (ON1)."""
 
 
 class ShippingStatus(BaseModel):

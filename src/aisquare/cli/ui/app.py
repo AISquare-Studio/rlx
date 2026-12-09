@@ -254,7 +254,13 @@ from aisquare.models import (
     ShipReport,
 )
 from aisquare.services import claude_accounts as accounts_service
-from aisquare.services import diagnostics, install_route, project_groups, service_host
+from aisquare.services import (
+    diagnostics,
+    first_run_mark,
+    install_route,
+    project_groups,
+    service_host,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
 from aisquare.services import lifecycle as lifecycle_service
@@ -520,6 +526,17 @@ def _ui_state(key: str) -> str | None:
             return store.ui_state(key)
     except Exception:
         return None
+
+
+def _opens_on_the_pick() -> bool:
+    """Whether this start opens on Welcome's repo pick, a project listed or not: the home's
+    first run (ON1, ``services.first_run_mark``), which ends here once an agent has run in the
+    home. ``False`` when the store cannot say: home, as before."""
+    try:
+        with store_session() as store:
+            return first_run_mark.opens_on_the_pick(store)
+    except Exception:
+        return False
 
 
 def _remember_ui_state(key: str, value: str | None) -> None:
@@ -1941,7 +1958,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.set_interval(self.headroom_seconds, self.refresh_headroom)
         # Home at start (L1 of the UX audit): the last-used project's Manager tab, or Welcome
         # while no project is listed. The doctor runs ONCE at start, about that project.
-        home = self.home_project()
+        # A home's first run (ON1) opens on Welcome's repo pick even with the installer's
+        # repo listed: the first screen asks for the first repo to work on.
+        home = None if _opens_on_the_pick() else self.home_project()
         if home is not None:
             self.doctor_scope = home
             self.call_later(self.go_home)
