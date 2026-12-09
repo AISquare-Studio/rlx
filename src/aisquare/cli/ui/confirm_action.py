@@ -34,10 +34,10 @@ from textual.widgets import Button, Checkbox, Static
 
 from aisquare.cli.ui.dont_ask import (
     ASK_AGAIN,
-    ASK_AGAIN_WHERE,
     PAUSE,
     RESTART,
     STOP,
+    ask_again_where,
     said_not_asking,
     verb_of,
 )
@@ -50,11 +50,11 @@ ResultT = TypeVar("ResultT")
 
 __all__ = [
     "ASK_AGAIN",
-    "ASK_AGAIN_WHERE",
     "PAUSE",
     "RESTART",
     "STOP",
     "ConfirmActionScreen",
+    "ask_again_where",
     "ask_first",
     "said_not_asking",
     "verb_of",
@@ -159,7 +159,7 @@ class ConfirmActionScreen(ModalScreen[ResultT], Generic[ResultT]):
             return
         self.app.post_message(UiSettingsChanged(self.saved_ui))
         self.app.notify(
-            f"{verb} will not ask again. {ASK_AGAIN_WHERE} turns it back on.",
+            f"{verb} will not ask again. {ask_again_where()} turns it back on.",
             timeout=10,
             markup=False,
         )

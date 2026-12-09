@@ -18,7 +18,7 @@ this module's page had moved there, and is still defined here, where its tests i
 :class:`RemoteLink` is App settings' *Remote* tab: what Remote is, whether it is on, and *Open
 Remote control*, which opens the Remote page as ``R`` does.
 
-:class:`RemoteChip` is the sidebar's ``📡 remote · N devices`` while Remote is on: a click
+:class:`RemoteChip` is the sidebar's ``⊙ remote · N devices`` while Remote is on: a click
 opens the Remote page.
 """
 
@@ -38,6 +38,7 @@ from textual.message import Message
 from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.remote_workers import CHECK_WORKER as CHECK_WORKER
 from aisquare.cli.ui.remote_workers import TOKEN_WORKER as TOKEN_WORKER
@@ -361,7 +362,7 @@ class NgrokMissing(Vertical):
 
 
 class RemoteChip(Static):
-    """``📡 remote · N devices`` in the sidebar while this asq's Remote is on; hidden while it
+    """``⊙ remote · N devices`` in the sidebar while this asq's Remote is on; hidden while it
     is off. A click opens the Remote page.
 
     A ``Static``, not one of the sidebar's ``Activatable`` rows: never under the keyboard
@@ -383,6 +384,8 @@ class RemoteChip(Static):
         self.display = False
         self.remote_tick()
         self.set_interval(CHIP_TICK_S, self.remote_tick)
+        # Its mark is the set drawn now (IC1): a switch publishes the theme's signal.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.remote_tick())
 
     @while_running
     def remote_tick(self) -> None:
@@ -392,7 +395,7 @@ class RemoteChip(Static):
             return
         signed_in = sum(1 for device in controller.devices() if device.get("signed_in"))
         noun = "device" if signed_in == 1 else "devices"
-        self.update(Text(f"📡 remote · {signed_in} {noun}"))
+        self.update(Text(f"{icons.ROLE_ICON['remote']} remote · {signed_in} {noun}"))
 
     def on_click(self, event: events.Click) -> None:
         event.stop()

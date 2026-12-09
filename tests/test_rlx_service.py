@@ -207,7 +207,7 @@ def test_usage_reads_go_on_with_no_tui_and_the_before_limit_hook_reads_them(
     hook reads on record (``line_reading(on_record=True)``), which asks nothing itself."""
     _slot("work@example.com", "tok-work")  # slot 2
     fetch = _Usage({"tok-work": _payload(64)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     lines = accounts_service.statusline_dir()
     lines.mkdir(parents=True, exist_ok=True)  # where a status line has run: it writes there
     part = UsagePart()
@@ -861,7 +861,9 @@ def test_the_service_sweep_asks_each_login_once_in_six_hours_whatever_the_keycha
 
     reads: list[tuple[str, str]] = []
 
-    def keychain(service: str, account: str, *, fresh: bool = False) -> Any:
+    def keychain(
+        service: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> Any:
         reads.append((service, account))
         if answer == "not found":
             return accounts_core.KeychainRead(found=False)
@@ -906,7 +908,9 @@ def test_the_service_sweep_asks_the_keychain_only_for_a_login_it_has_a_use_for(
 
     reads: list[tuple[str, str]] = []
 
-    def keychain(service: str, account: str, *, fresh: bool = False) -> Any:
+    def keychain(
+        service: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> Any:
         reads.append((service, account))
         return accounts_core.KeychainRead(found=False)
 

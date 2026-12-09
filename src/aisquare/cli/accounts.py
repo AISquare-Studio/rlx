@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,17 +41,27 @@ from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, default_adapter, get_adapter, stage_mark_of
+from aisquare.core.agent_adapters import (
+    adapters,
+    claude_kimi,
+    claude_provider,
+    default_adapter,
+    get_adapter,
+    stage_mark_of,
+)
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.console import stderr_console, stdout_console
+from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.state import get_state
 from aisquare.models import (
+    MONTH_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
     ClaudeUsage,
     ProjectInfo,
 )
+from aisquare.services import account_provider
 from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -134,6 +145,53 @@ BrowserOpt = Annotated[
     ),
 ]
 
+KimiOpt = Annotated[
+    bool,
+    typer.Option(
+        "--kimi",
+        help="A Claude Code account backed by your Kimi Code subscription: asks for the Kimi "
+        "Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code "
+        "runs on Kimi. Again later: replaces that slot's key in place.",
+    ),
+]
+KeyFileOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--key-file",
+        help="--kimi: read the key from this file (`-`: from stdin) instead of asking.",
+        metavar="PATH",
+    ),
+]
+RegionOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--region",
+        help="--kimi: global (kimi.ai) or china (kimi.com). Found by trying both when not given.",
+        metavar="REGION",
+    ),
+]
+KimiModelOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--model",
+        help="--kimi: the model the slot pins: k3.1-pro (the default, 256K context) or "
+        "k3.1-pro[1m] (1M context, Pro plans and up).",
+        metavar="MODEL",
+    ),
+]
+KimiSlotOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--slot",
+        help="--kimi: the Kimi account whose key (and region or model) to replace in place.",
+        metavar="SLOT",
+    ),
+]
+KimiNewOpt = Annotated[
+    bool,
+    typer.Option("--new", help="--kimi: add another Kimi account beside the one there is."),
+]
+
 BROWSER_STEPS = "finish the sign-in in the browser it opens"
 """What ``accounts add --browser`` asks of the human: the agent's browser sign-in
 (``AgentAccounts.browser_sign_in_args``) opens a browser on this machine."""
@@ -195,11 +253,13 @@ def _percent(value: float | None) -> str:
     return _DASH if value is None else f"{value:.0f}%"
 
 
-def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> tuple[str, str]:
-    """``(session used, week used)`` as the table shows them; the reason when there is nothing,
-    with what to do about it (``explain_usage``: the fix the Accounts page shows on hover).
-    A plan with a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit`` in its
-    session cell (``NO_SESSION_LIMIT``).
+def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> tuple[str, str, str]:
+    """``(session used, week used, month used)`` as the table shows them; the reason when there
+    is nothing, with what to do about it (``explain_usage``: the fix the Accounts page shows on
+    hover). A plan with a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit`` in its
+    session cell (``NO_SESSION_LIMIT``); a window the plan does not have reads ``—`` (a Kimi
+    Code plan's week, every other plan's month: #106). The month cell is shown only where the
+    table has a month column (``month_column``).
 
     The columns say USED in their headers: a bare ``40%`` read as the room left
     to an agent on a fresh install, which then rationed a nearly empty account.
@@ -209,9 +269,9 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
     cannot drift again (#152). ``now`` is for tests; the table reads the clock.
     """
     if usage is None:
-        return _DASH, _DASH
+        return _DASH, _DASH, _DASH
     if not usage.available:
-        return accounts_service.explain_usage(usage), ""
+        return accounts_service.explain_usage(usage), "", ""
     session = (
         accounts_service.NO_SESSION_LIMIT
         if usage.weekly_only
@@ -234,7 +294,11 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
         week += f" · {family} {_percent(usage.family_week_percent[family])}"
         if resets is not None:
             week += f" resets {format_reset(resets, now=moment)}"
-    return session, week
+    month = usage.window(MONTH_WINDOW)
+    shown_month = (
+        _DASH if month is None else _window_cell(month.used_percent, month.resets_at, now=now)
+    )
+    return session, week, shown_month
 
 
 def _windows_cell(usage: ClaudeUsage | None, *, now: datetime | None = None) -> str | None:
@@ -285,22 +349,41 @@ def _keychain_codes(overview: AccountsOverview) -> list[core.KeychainCode]:
 
 
 def _overview_json(overview: AccountsOverview, keychain: Sequence[core.KeychainCode]) -> str:
-    """``accounts list --json``: the overview, each slot with its ``keychain`` beside it."""
+    """``accounts list --json``: the overview, each slot with its ``keychain`` beside it; a
+    Kimi-backed slot out of automatic selection carries the command that opts it in
+    (``provider.enable``), as the table's line says it (R1 S10)."""
     payload = overview.model_dump(mode="json")
-    for row, code in zip(payload["accounts"], keychain, strict=True):
+    refs = _held_out_refs(overview)
+    for row, code, ref in zip(payload["accounts"], keychain, refs, strict=True):
         row["keychain"] = code
+        if ref is not None:
+            row["provider"]["enable"] = prog.words("accounts", "enable", ref)
     return json.dumps(payload)
+
+
+def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
+    """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
+    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
+    listed = [status.account for status in overview.accounts]
+    return [
+        core.ref_among(status.account, listed)
+        if status.provider is not None and not status.provider.automatic
+        else None
+        for status in overview.accounts
+    ]
 
 
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     console = stdout_console()
     claude = overview.claude
+    # An agent that is not installed is said in the terminal's own ink, with no mark: a fact
+    # to read, not an alarm (#6762's AC5). Codex's line is there only once Codex is used.
     if not claude.installed:
         console.print(
-            Text.assemble(
-                ("✗ Claude Code is not installed", "bold red"),
-                f" — install it: {core.INSTALL_COMMAND}  (or: {core.INSTALL_ALTERNATIVE})",
-            )
+            "Claude Code is not installed — install it: "
+            f"{core.INSTALL_COMMAND}  (or: {core.INSTALL_ALTERNATIVE})",
+            markup=False,
+            highlight=False,
         )
     else:
         version = f" {claude.version}" if claude.version else ""
@@ -317,10 +400,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             console.print(Text.assemble(("✓ ", "green"), f"{name}{version} · {found.binary}"))
         else:
             console.print(
-                Text.assemble(
-                    (f"✗ {name} is not installed", "bold red"),
-                    f" — install it: {core.kind(agent).install_command}",
-                )
+                f"{name} is not installed — install it: {core.kind(agent).install_command}",
+                markup=False,
+                highlight=False,
             )
     several = len(agents) > 1
     listed = [status.account for status in overview.accounts]
@@ -337,9 +419,12 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     windowed = with_usage and any(
         _windows_cell(status.usage) is not None for status in overview.accounts
     )
+    months = with_usage and accounts_service.month_column(overview.accounts)
     if with_usage:
         table.add_column("session used")
         table.add_column("week used")
+    if months:
+        table.add_column("month used")
     if windowed:
         table.add_column("windows used")
     table.add_column("directory", overflow="fold")
@@ -347,9 +432,19 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         who = Text(status.identity.email) if status.identity else Text("not signed in", style="dim")
         if status.identity and not status.signed_in:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
+        provider = status.provider
+        if provider is not None:  # a Kimi-backed slot: its region where an email would be
+            # and its model, which the plan cell said before it said the tier (#106)
+            who = Text(f"Kimi · {provider.region} · {provider.model}")
+            if not status.signed_in:
+                # Why, in its usage's and doctor's words: a file there may hold no one key.
+                reason = accounts_service.no_key_reason(status.account)
+                who.append(f" ({reason})", style="yellow")
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
+        elif provider is not None and not provider.automatic:
+            label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
             # `codex:5` where two agents' accounts hold 5, as every command names it (#100's
             # reopen 2); a number of one account's reads as it always did.
@@ -361,11 +456,13 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             ),
             label,
             who,
+            # A Kimi-backed slot's plan is its membership's tier, as every row's is its plan
+            # (``claude_kimi.plan_label``); its model is beside its region.
             status.subscription or _DASH,
             Text("✓", style="green") if status.hooks_installed else Text("✗", style="red"),
         ]
         if with_usage:
-            session, week = _usage_cells(status.usage)
+            session, week, month = _usage_cells(status.usage)
             windows = _windows_cell(status.usage)
             if status.usage is not None and status.usage.available:
                 age = (
@@ -378,6 +475,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
                 else:
                     windows += age
             cells.extend((session, week))
+            if months:
+                cells.append(month)
             if windowed:
                 cells.append(windows or "")
         cells.append(Text(_short(status.account.config_dir), style="dim"))
@@ -386,6 +485,15 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     for status in overview.accounts:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
+    for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
+        if ref is not None:
+            console.print(
+                f"{status.label} (Kimi) is out of automatic selection until you opt it in: "
+                f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
+                "a default use it now",
+                markup=False,
+                style="dim",
+            )
     console.print(
         Text(
             f"add one: {prog.word()} accounts add{_other_agents_choice()} · open one: "
@@ -524,11 +632,14 @@ def list_(
         # reading younger than five minutes (#146; review of #205, third round):
         # a slow endpoint costs one timeout, not one each.
         signed = [status for status in overview.accounts if status.signed_in]
-        readings = accounts_service.cached_usage(
+        # By agent and number (#106): a Codex account in a Claude Code account's number
+        # (a 0.9.2 rollback's) shows its own reading.
+        readings = accounts_service.usage_by_account(
             [status.account for status in signed], force=refresh
         )
         for status in signed:
-            status.usage = readings.get(status.account.slot)
+            status.usage = readings.get(accounts_service.account_key(status.account))
+        accounts_service.reread_plans(signed)
         _say_why(overview.accounts)
     if get_state().json_output:
         typer.echo(_overview_json(overview, keychain))
@@ -579,12 +690,18 @@ def usage_(
     accounts = [_resolve(slot)] if slot is not None else accounts_service.list_accounts()
     statuses = accounts_service.describe_all(accounts)
     asked = [status for status in statuses if status.signed_in or slot is not None]
-    readings = accounts_service.cached_usage([status.account for status in asked], force=refresh)
+    # Every figure below is each account's own, by agent and number (#106).
+    readings = accounts_service.usage_by_account(
+        [status.account for status in asked], force=refresh
+    )
     for status in asked:
-        status.usage = readings.get(status.account.slot)
+        status.usage = readings.get(accounts_service.account_key(status.account))
+    accounts_service.reread_plans(asked)
     # The fleet's figure and the status-line record come from the readings as taken;
     # `_say_why` then fills the display rows that have none (it never touches `readings`).
-    fleet = accounts_service.fleet_headroom([status.account for status in asked], readings)
+    fleet = accounts_service.fleet_headroom_by_account(
+        [status.account for status in asked], readings
+    )
     accounts_service.write_statusline_fleet(
         fleet, [status.account for status in asked], readings=readings
     )
@@ -615,16 +732,22 @@ def usage_(
     table.add_column("label", no_wrap=True, min_width=widest)
     for column in ("signed in as", "session used", "week used"):
         table.add_column(column)
+    # The month (a Kimi Code plan's quota) once a Kimi account is listed, then the plan: the
+    # Accounts page's columns, in its order (#106).
+    months = accounts_service.month_column(statuses)
+    if months:
+        table.add_column("month used")
     # An agent's windows of other names (daily per-model quotas) have a column of their own.
     windowed = any(_windows_cell(status.usage) is not None for status in statuses)
     if windowed:
         table.add_column("windows used")
+    table.add_column("plan")
     # The fleet's agents on each account and its fair share of them (#35): display only, and
     # only while agents run (with none, every share is nought).
     shares = accounts_service.usage_shares(
         [status.account for status in statuses],
         readings,
-        {status.account.slot: status.subscription for status in statuses},
+        {accounts_service.account_key(status.account): status.subscription for status in statuses},
     )
     fleet_runs = any(agents for agents, _ in shares.values())
     if fleet_runs:
@@ -632,7 +755,7 @@ def usage_(
         table.add_column("share", justify="right")
     for status, label in zip(statuses, labels, strict=True):
         who = Text(status.identity.email) if status.identity else Text("not signed in", style="dim")
-        session, week = _usage_cells(status.usage)
+        session, week, month = _usage_cells(status.usage)
         windows = _windows_cell(status.usage)
         slots = core.kind(status.account.agent)
         if status.usage and status.usage.available:
@@ -648,48 +771,66 @@ def usage_(
             who,
             session,
             week,
+            *([month] if months else []),
+            *([windows or ""] if windowed else []),
+            status.subscription or _DASH,
         ]
-        agents, share = shares.get(status.account.slot, (0, None))
+        agents, share = shares.get(accounts_service.account_key(status.account), (0, None))
         fleet_cells: list[Text | str] = (
             [str(agents), Text(_DASH, style="dim") if share is None else f"{share:.1f}"]
             if fleet_runs
             else []
         )
-        table.add_row(*row, *([windows or ""] if windowed else []), *fleet_cells)
-    if fleet.limit_by_slot:
+        table.add_row(*row, *fleet_cells)
+    if limits := fleet.limit_by_account:
         # The fleet's row (#287): the mean of the usable accounts, percent USED like the
-        # rows above it, so the columns keep one meaning.
-        # The five-hour figure the column above is headed by, not the window that limits the
-        # account (``limit_by_slot``, which the headroom line below is worked out from).
+        # rows above it, so the columns keep one meaning, each account counted as its own
+        # (#106). The five-hour figure the column above is headed by, not the window that
+        # limits the account (``limit_by_account``, which the headroom line below is worked
+        # out from).
         sessions = [
             status.usage.session_percent
             for status in statuses
-            if status.account.slot in fleet.limit_by_slot
+            if accounts_service.account_key(status.account) in limits
             and status.usage is not None
             and status.usage.session_percent is not None
         ]
-        used_now = (
-            sum(sessions) / len(sessions)
-            if sessions
-            else sum(fleet.limit_by_slot.values()) / len(fleet.limit_by_slot)
-        )
+        used_now = sum(sessions) / len(sessions) if sessions else sum(limits.values()) / len(limits)
         used_week = (
             f"{round(100 - fleet.week_percent_left)}%"
             if fleet.week_percent_left is not None
             else _DASH
         )
+        used_month = [
+            monthly.used_percent
+            for status in statuses
+            if accounts_service.account_key(status.account) in limits
+            and status.usage is not None
+            and (monthly := status.usage.window(MONTH_WINDOW)) is not None
+            and monthly.used_percent is not None
+        ]
+        # The month's mean over the usable accounts that have one, as the week's is.
+        month_mean = f"{round(sum(used_month) / len(used_month))}%" if used_month else _DASH
         table.add_row(
             "all",
             Text(f"{fleet.usable} usable", style="dim"),
             Text(""),
             f"{round(used_now)}%",
             used_week,
+            *([month_mean] if months else []),
             *([""] if windowed else []),
+            "",
             *([str(sum(agents for agents, _ in shares.values())), ""] if fleet_runs else []),
             style="bold",
         )
     console.print(table)
-    if (sentence := accounts_service.summary_sentence(fleet, _labels(statuses))) is not None:
+    sentence = accounts_service.summary_sentence(
+        fleet,
+        _labels(statuses),
+        counted=asked,
+        readings=readings,
+    )
+    if sentence is not None:
         console.print(sentence, markup=False)
     for kept in _kept_lines(asked):
         console.print(kept)
@@ -697,8 +838,8 @@ def usage_(
         console.print(line)
 
 
-def _labels(statuses: list[ClaudeAccountStatus]) -> dict[int, str]:
-    return {status.account.slot: status.label for status in statuses}
+def _labels(statuses: list[ClaudeAccountStatus]) -> dict[accounts_service.AccountKey, str]:
+    return {accounts_service.account_key(status.account): status.label for status in statuses}
 
 
 # --- the Claude Code status line and the sessions it reports (#287, 2c) -----------------------
@@ -1013,7 +1154,9 @@ def default(
     PROJECT's default (``--project``) or a ROLE's binding (``--role``, the same
     thing ``team bind <role> --account`` writes). The MACHINE default is rank 1
     of the one priority order, across agents — the first enabled, signed-in
-    account — so at machine level this is an alias of ``accounts move <ref> top``.
+    account — so at machine level this is ``accounts move <ref> top``, with one
+    difference: a Kimi Code slot named so is also opted in to automatic selection
+    (``accounts enable``), which ``move ... top`` leaves as it is.
     A launch resolves them top-down: ``--account`` on the command line, then the
     role's binding, then the project's default, then the machine's; with no
     account signed in it runs on whatever binary of the default agent (``claude``, or
@@ -1060,6 +1203,13 @@ def default(
             f"✓ machine default: {_who(chosen)} — moved to rank 1 of the priority order",
             markup=False,
         )
+        if claude_provider.is_kimi(chosen):
+            # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
+            stdout_console().print(
+                f"  · it runs on {claude_provider.LABEL}: as the default it is in automatic "
+                "selection too",
+                markup=False,
+            )
         if not accounts_service.is_signed_in(chosen):
             # Rank 1 is the default only for an account that can run a launch (review
             # of #406, m1): say so, or the line above promises what the next launch skips.
@@ -1200,7 +1350,10 @@ def _toggle(ref: str, *, disabled: bool) -> None:
             markup=False,
         )
     else:
-        stdout_console().print(f"✓ {_who(account)} is enabled", markup=False)
+        said = f"✓ {_who(account)} is enabled"
+        if claude_provider.is_kimi(account):
+            said += f" — {claude_kimi.ENABLED_NOTE}"  # the enable is the slot's opt-in too
+        stdout_console().print(said, markup=False)
 
 
 @app.command("disable", context_settings=SLOT_ARGS)
@@ -1216,12 +1369,36 @@ def enable(ref: SlotRef) -> None:
 
 
 @app.command("add")
-def add(agent: AgentOpt = None, browser: BrowserOpt = False) -> None:
+def add(
+    agent: AgentOpt = None,
+    browser: BrowserOpt = False,
+    kimi: KimiOpt = False,
+    key_file: KeyFileOpt = None,
+    region: RegionOpt = None,
+    model: KimiModelOpt = None,
+    slot: KimiSlotOpt = None,
+    new: KimiNewOpt = False,
+) -> None:
     """Add an account: a fresh slot, signed in through the agent's own login.
 
     Claude Code's first session signs in; ``--agent codex`` runs ``codex login``
     in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
+    ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,
+    from its Console key: no session is opened, and ``--json`` is honoured.
     """
+    kimi_only = {
+        "--key-file": key_file is not None,
+        "--region": region is not None,
+        "--model": model is not None,
+        "--slot": slot is not None,
+        "--new": new,
+    }
+    if kimi:
+        _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
+        return
+    stray = [flag for flag, given in kimi_only.items() if given]
+    if stray:
+        fail(f"{', '.join(stray)} go with --kimi only", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
     if browser and not slots.browser_sign_in_args():
@@ -1313,14 +1490,136 @@ def add(agent: AgentOpt = None, browser: BrowserOpt = False) -> None:
     )
 
 
+def _read_key(key_file: Path | None) -> str:
+    """The Kimi key: from ``key_file`` (``-``: stdin), else asked for with hidden input on a
+    terminal. Never echoed, never printed."""
+    if key_file is not None:
+        if str(key_file) == "-":
+            return sys.stdin.read()
+        try:
+            return key_file.expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            fail(f"the key file {key_file} cannot be read ({exc})", error="key_file")
+    reason = not_interactive_reason()
+    if reason is not None:
+        fail(
+            f"accounts add --kimi asks for the key in a terminal ({reason}) — give it with "
+            "--key-file PATH (or --key-file - on stdin)",
+            error="not_a_tty",
+            detail=reason,
+        )
+    import getpass
+
+    try:
+        return getpass.getpass("Kimi Code key (from the Kimi Code Console; input hidden): ")
+    except (EOFError, KeyboardInterrupt):
+        fail("No key given. Nothing was added.", error="cancelled", exit_code=130)
+
+
+def _add_kimi(
+    agent: str | None,
+    browser: bool,
+    *,
+    key_file: Path | None,
+    region: str | None,
+    model: str | None,
+    slot: str | None,
+    new: bool,
+) -> None:
+    """``accounts add --kimi``: a Claude Code slot on Kimi Code (``services.kimi_slots``)."""
+    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.services import kimi_slots
+
+    if agent is not None and not claude_provider.hosts(_agent(agent)):
+        fail("--kimi makes a Claude Code account: it takes no --agent", error="usage")
+    if browser:
+        fail("--browser is for a Codex sign-in; --kimi signs in with a key", error="usage")
+    if slot is not None and new:
+        fail(
+            "--slot replaces a Kimi account's key; --new adds another: one or the other",
+            error="usage",
+        )
+    key = _read_key(key_file)
+    console = stderr_console()
+    if not get_state().json_output:
+        console.print("Checking the key with Kimi…", style="dim")
+    try:
+        added = kimi_slots.add(key, region=region, model=model, slot=slot, new=new)
+    except accounts_service.ClaudeNotInstalled as exc:
+        _fail_not_installed(exc)
+    except kimi_slots.KeyRejected as exc:
+        fail(f"{exc}. Nothing was added.", error="key_rejected")
+    except accounts_service.NoSuchAccount as exc:
+        fail(str(exc), error="not_found", ref=slot)
+    except (kimi_slots.KimiError, OSError) as exc:
+        fail(str(exc), error="kimi_failed")
+    status = added.status
+    account = status.account
+    provider = status.provider
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "added": None if added.refreshed else account.slot,
+                    "refreshed": account.slot if added.refreshed else None,
+                    "slot": account.slot,
+                    "config_dir": str(account.config_dir),
+                    "provider": provider.model_dump() if provider is not None else None,
+                    "hooks_installed": status.hooks_installed,
+                    "notes": list(added.notes),
+                }
+            )
+        )
+        return
+    where = (
+        f"{provider.region} · {provider.model} · {provider.base_url}"
+        if provider is not None
+        else ""
+    )
+    did = "Replaced the key of" if added.refreshed else "Added"
+    console.print(Text.assemble(("✓ ", "green"), f"{did} Kimi account {account.slot} ({where})"))
+    if status.detail:
+        console.print(status.detail, markup=False, style="yellow")
+    for note in added.notes:
+        console.print(f"  ⚠ {note}", markup=False, style="yellow")
+    if not status.hooks_installed:
+        console.print(
+            "  ⚠ rlx's hooks did not install into it — run: "
+            + agents_service.config_dir_command("connect", account.agent, account.config_dir),
+            style="yellow",
+        )
+    # Named as a command takes it: `claude-code:5` where a Codex account holds 5 too, where
+    # the bare number is refused (H1 tester, #31413).
+    ref = accounts_service.ref_for(account)
+    console.print(
+        f"  open it: {prog.word()} accounts run {ref} · "
+        f"as a role: {prog.word()} launch coder --account {ref}",
+        style="dim",
+    )
+    if not core.auto_selectable(account):
+        hint = claude_kimi.opt_in_hint(account, program=prog.word(), ref=ref)
+        console.print("  " + hint, style="dim")
+
+
 @app.command("remove", context_settings=SLOT_ARGS)
-def remove(slot: SlotRef) -> None:
+def remove(
+    slot: SlotRef,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Remove a Kimi account even while fleet agents run on it (they lose its key).",
+        ),
+    ] = False,
+) -> None:
     """Forget a managed account: its directory is kept beside itself as <n>.removed-<stamp>."""
     account = _resolve(slot)
     identity = core.identity(account)
     notes: list[str] = []
     try:
-        moved = accounts_service.remove(account, notes=notes)
+        moved = accounts_service.remove(account, notes=notes, force=force)
+    except accounts_service.LiveOnSlot as exc:
+        fail(str(exc), error="agents_on_slot", ref=slot)
     except accounts_service.AccountsError as exc:
         fail(str(exc), error="not_removable", ref=slot)
     if get_state().json_output:
@@ -1451,6 +1750,7 @@ def _trust_report(
 _SETTINGS_WORDS = {
     "shared": "shares it now",
     "already": "shares it",
+    "merged": "has its own, with the plain claude's permissions merged in",
     "kept": "keeps its own",
     "unshared": "has its own copy now",
     "own": "has its own",
@@ -1466,7 +1766,8 @@ def settings(
         typer.Option(
             "--sync",
             help="Link every managed account's settings.json to the plain claude's now "
-            "(each one's own is kept beside it as settings.json.own-<stamp>).",
+            "(each one's own is kept beside it as settings.json.own-<stamp>); a Kimi "
+            "account takes the plain claude's permissions into its own instead.",
         ),
     ] = False,
     unshare: Annotated[
@@ -1483,7 +1784,10 @@ def settings(
     the model and the status line then change once for all; the logins stay apart —
     .claude.json and .credentials.json are never shared, and a settings.json that sets
     what decides a login (an API key, a token, a cloud provider) is never shared or
-    replaced. `rlx config set accounts.share_settings true` relinks at each launch.
+    replaced. A Kimi account's own settings.json is one of those: it takes the plain
+    claude's permissions (allow, ask, deny, additionalDirectories) into its own instead,
+    its own rules winning, and nothing else. `rlx config set accounts.share_settings true`
+    relinks (and merges) at each launch.
     """
     if sync and unshare:
         fail("pass --sync or --unshare — not both", error="usage")
@@ -1739,7 +2043,43 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     )
     for note in accounts_service.share_for_launch(account=account):
         stderr_console().print(f"accounts: {note}", style="dim")
-    _exec(found.binary, [found.binary, *ctx.args], accounts_service.session_env(account))
+    env = accounts_service.session_env(account)
+    # The one provider rewrite `rlx launch` and the fleet run through, keyed on the slot this
+    # environment runs on (account_provider.on_provider): both ways, from a Kimi pane onto an
+    # Anthropic slot the Kimi session's base URL, model pins and logins stay behind; onto a
+    # Kimi slot no Anthropic login or tracing header goes with it, the permission mode whose
+    # check is Anthropic's own stands aside, every --model is a Kimi id (or refused here,
+    # before anything starts), every --effort on Kimi's scale, and thinking stays on.
+    routed = account_provider.in_env(env, account.agent, known=account)
+    try:
+        # The pane's routing is told by the environment this ran in, whose base URL `env` has
+        # lost with the tracing variables (`session_env`): never by a model id alone, which
+        # may be an operator's own gateway's alias (#824's review, MINOR 5).
+        rewritten = account_provider.on_provider(
+            [found.binary, *ctx.args], env, routed, agent=account.agent, inherited=os.environ
+        )
+    except claude_kimi.ModelRefused as exc:
+        fail(str(exc), error="agent_configuration", ref=slot)
+    for note in rewritten.notes:
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
+    # An agent like any rlx starts, whose board commands its slot's rules allow: they read a
+    # file they are named only in its tree (`agent_launch.name_tree`, #103), and act only as
+    # its own session (`team.scope_to_launch`). So it gets a launch id of its own, as
+    # `agent_launch.launch_identity` gives one, which its first hook binds its session to
+    # (`core.agent_sessions.bind_launch_session`): with its tree and none, every `--as` and
+    # task it named was refused for good (#824's review, MAJOR 1). The agent is exec'd in
+    # this process, so its pid is this one, and a tool shell's variables it inherited would
+    # read its own hooks as a nested child's (`agent_sessions.own_process`).
+    from aisquare.services import agent_launch
+
+    env["AISQUARE_LAUNCH_ID"] = str(uuid.uuid4())
+    env[LAUNCH_PID_ENV] = str(os.getpid())
+    capabilities = get_adapter(account.agent).capabilities
+    for name in (capabilities.tool_shell_env, *capabilities.tool_shell_vars):
+        if name is not None:
+            env.pop(name, None)
+    agent_launch.name_tree(env, Path.cwd())
+    _exec(found.binary, rewritten.argv, env)
 
 
 app.command(

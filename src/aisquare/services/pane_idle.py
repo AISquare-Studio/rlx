@@ -13,6 +13,8 @@ agent's own ready prompt), the reader the captain's own delivery uses.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent
 from aisquare.services.captain import screen
@@ -30,4 +32,11 @@ def box_idle_now(server: TmuxServer, pane_id: str, agent: FleetAgent) -> bool:
         frame = server.capture(pane_id)
     except Exception:
         return False
-    return screen.ready(agent, frame.lines)
+    return box_idle_in(agent, frame.lines)
+
+
+def box_idle_in(agent: FleetAgent, lines: Sequence[str] | None) -> bool:
+    """:func:`box_idle_now` of rows already captured, ``None`` when no capture could be made
+    (fails closed, as it does): the fleet's quiet tick takes one capture for this and its
+    dialog read alike (``services.fleet._status``; review of #774, NIT 4)."""
+    return lines is not None and screen.ready(agent, lines)

@@ -110,6 +110,7 @@ from typing import Any, Literal
 
 from aisquare.core import registry
 from aisquare.core.registry import Unreadable
+from aisquare.core.version import release_name
 
 Kind = Literal["rlxd", "brain", "watch", "serve", "remote", "board_watch"]
 """What a daemon is."""
@@ -236,7 +237,7 @@ class Daemon:
     @property
     def label(self) -> str:
         """It, named in a line: ``serve (rlx 0.11.0, pid 4242 on mini)``."""
-        return f"{self.kind} (rlx {self.version}, pid {self.pid} on {self.host})"
+        return f"{self.kind} ({release_name(self.version)}, pid {self.pid} on {self.host})"
 
 
 Roll = registry.Roll

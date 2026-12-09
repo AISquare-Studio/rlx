@@ -25,7 +25,6 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -366,10 +365,31 @@ BROWSER_OPTION_ROWS = [
 ]
 
 
+#: ``accounts add --kimi`` (rc/kimi A1): a Claude Code account on a Kimi Code subscription. Its
+#: two lines of the page's text, after the head's, and its options' rows, after ``--browser``:
+#: the rows a Claude Code user finds there besides Codex's. Compared word for word (its
+#: metavars widen the page's metavar column, so no head row keeps its exact spacing).
+KIMI_DOC_LINES = [
+    " ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,",
+    " from its Console key: no session is opened, and ``--json`` is honoured.",
+]
+KIMI_OPTION_ROWS = [
+    "│ --kimi     A Claude Code account backed by your Kimi Code subscription: asks for the Kimi",
+    "│ Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code runs on",
+    "│ Kimi. Again later: replaces that slot's key in place.",
+    "│ --key-file PATH --kimi: read the key from this file (`-`: from stdin) instead of asking.",
+    "│ --region REGION --kimi: global (kimi.ai) or china (kimi.com). Found by trying both when",
+    "│ not given.",
+    "│ --model MODEL --kimi: the model the slot pins: k3.1-pro (the default, 256K context) or",
+    "│ k3.1-pro[1m] (1M context, Pro plans and up).",
+    "│ --slot SLOT --kimi: the Kimi account whose key (and region or model) to replace in place.",
+    "│ --new --kimi: add another Kimi account beside the one there is.",
+]
+
+
 #: typer 0.29 draws each option's type (``<bool>``) in a column of its own, which moves the
-#: page's columns and where its help wraps. The head's page was drawn by 0.28: under 0.29 it
-#: is compared word for word, the types and the box aside.
-TYPER_DRAWS_TYPES = tuple(int(part) for part in re.findall(r"\d+", version("typer"))[:2]) >= (0, 29)
+#: page's columns and where its help wraps. The head's page was drawn by 0.28, so the page is
+#: compared word for word (:func:`_words`), the types and the box aside.
 
 
 def _words(lines: list[str]) -> list[str]:
@@ -386,16 +406,22 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     # line ends in its border, so it is compared whole), and Codex's --browser after --agent.
     head = [line.rstrip() for line in HEAD_ACCOUNTS_ADD_HELP.rstrip("\n").splitlines()]
     now = [line.rstrip() for line in result.output.rstrip("\n").splitlines()]
-    if TYPER_DRAWS_TYPES:
-        agent = next(i for i, line in enumerate(head) if "--agent  " in line)
-        expected = [*head[: agent + 1], *BROWSER_OPTION_ROWS, *head[agent + 1 :]]
-        assert _words(now) == _words(expected), result.output
-    else:
-        at = next(i for i, line in enumerate(now) if "--browser" in line)
-        assert now[at : at + len(BROWSER_OPTION_ROWS)] == BROWSER_OPTION_ROWS, result.output
-        assert "--agent  " in now[at - 1], "--browser follows --agent"
-        del now[at : at + len(BROWSER_OPTION_ROWS)]
-        assert now == head, result.output  # --agent's row too: no mark (0.10.0 drew one)
+    # Kimi's options widen the metavar column, so the page is compared word for word under
+    # either typer: the head's, Kimi's two lines after its text, Codex's --browser after
+    # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
+    text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
+    agent = next(i for i, line in enumerate(head) if "--agent  " in line)
+    expected = [
+        *head[: text_end + 1],
+        *KIMI_DOC_LINES,
+        *head[text_end + 1 : agent + 1],
+        *BROWSER_OPTION_ROWS,
+        *KIMI_OPTION_ROWS,
+        *head[agent + 1 :],
+    ]
+    assert _words(now) == _words(expected), result.output
+    at = next(i for i, line in enumerate(now) if "--browser" in line)
+    assert "--agent  " in now[at - 1], "--browser follows --agent"
     root = CliRunner().invoke(app, ["--help"])
     assert root.exit_code == 0 and MARK not in root.output
 

@@ -88,6 +88,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.store import store_session
 from aisquare.core.tls import urlopen
+from aisquare.models import RedactionLevel
 
 #: Vars the wiring wants to set. If the user's environment already defines one
 #: they are routing Anthropic traffic deliberately (custom gateway, another
@@ -606,8 +607,8 @@ def record_join(
     }
     path = paths.explainability_joins_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
+        outbox.make_folder(path.parent)  # the outbox's root: 0700, and the log 0600
+        with open(path, "a", encoding="utf-8", opener=outbox.owner_only) as handle:
             handle.write(json.dumps(record) + "\n")
     except OSError as exc:
         return f"join record not written ({exc})"
@@ -896,7 +897,10 @@ def wire_session(
     ``session_id`` becomes the run's ``X-Pipeline-Id`` when given — pass the
     agent session id so board rows and dashboard Runs share a key; otherwise a
     fresh UUID keeps concurrent sessions from merging into one Run. ``base_env``
-    is consulted (never mutated) for vars the user already owns.
+    is consulted (never mutated) for vars the user already owns, and for the
+    account the launch runs on: one of another model provider's (a Kimi
+    Code-backed slot, ``services.account_provider``) is never traced, before any
+    other check.
 
     ``api_key`` is the ACTIVE TARGET's resolved workspace key, or None. Supplied
     by the caller because only the caller knows which variable the target names;
@@ -915,6 +919,16 @@ def wire_session(
     ask = prober or probe_proxy
     if not settings.enabled:
         return SessionWiring(traced=False, reason="explainability is disabled (config default)")
+
+    # An account of another model provider (a Kimi Code-backed slot) sends its traffic to its
+    # own host, whatever this would set: its settings' base URL wins over ours, while our
+    # headers, the workspace key among them, would still reach that host. Asked first, so no
+    # proxy, key or probe is judged for a launch that never goes through the proxy.
+    from aisquare.services import account_provider  # lazy: it reads the accounts core
+
+    routed_away = account_provider.tracing_refusal(base_env)
+    if routed_away is not None:
+        return SessionWiring(traced=False, reason=routed_away)
 
     if not _SAFE_ROLE.match(role or ""):
         return SessionWiring(
@@ -1774,7 +1788,10 @@ def _init_sdk(gateway_url: str, api_key: str) -> Any:
     # theirs: neither replaced nor created.
     if not os.environ.get(SDK_INBOX_ENV_VAR):
         inbox = paths.explainability_dir() / "inbox.db"
-        inbox.parent.mkdir(parents=True, exist_ok=True)
+        outbox.make_folder(inbox.parent)
+        # 0600 before the SDK's sqlite3.connect makes it at the umask default: it holds
+        # the spans on their way out, and SQLite gives its WAL the same bits.
+        outbox.create_owner_only(inbox)
         os.environ[SDK_INBOX_ENV_VAR] = str(inbox)
     sdk = importlib.import_module(SDK_MODULE)
     sdk.init_from_env(auto_instrument=False)
@@ -2125,17 +2142,62 @@ class ShippingOffer:
     has_key: bool = False
     sdk_installed: bool = False
 
-    #: One line, shown before anyone opts in. #50 asks for this explicitly:
-    #: a person must be able to read what leaves their machine BEFORE they
-    #: agree to it, not discover it in a dashboard afterwards. It names the
-    #: redaction level rather than promising safety, because the level is the
-    #: thing they can change and "we redact secrets" is a claim no pattern list
-    #: can honestly make.
-    CAPTURES = (
-        "your prompts, board notes, task claims and session events "
-        "(no file contents, no model traffic), credentials redacted at "
-        "config.redaction.level"
-    )
+
+#: What leaves with redaction off, in plain words (SH2): the offer to ship and its receipts
+#: (:func:`redaction_off_said`), the status and doctor rows
+#: (``explainability_ops.redaction_summary``, which asq's Explainability tab and Remote's card
+#: show too) and the note the setting prints when it is turned off
+#: (``services.settings.what_it_changes``) all say it this way. "Exactly as typed" did not
+#: say that a key pasted into a prompt goes with it, and off is the one level where it does
+#: (``core.redaction.redact``). Every way out the level governs is named: shipping
+#: (``core.insights``), the CI experiment's prompt and reason (``services.ci_augment``,
+#: ``services.ci_recall``) and a hand-over's brief to another agent, whose vendor may be
+#: another company (``services.handoff``).
+REDACTION_OFF_LEAVES = (
+    "text leaves this machine as typed, with any password, key or token pasted into it: "
+    "prompts and board notes shipped to the explainability gateway, prompts and an agent's "
+    "questions sent to the CI experiment if you turned it on, and a hand-over's brief of an "
+    "agent's work (its newest conversation among it) given to the next agent, which may be "
+    "another company's"
+)
+
+#: What shipping sends, whatever the level: what the offer at ``init`` and its receipts put
+#: after "ship" (:func:`what_ships`).
+SHIPPED = (
+    "your prompts, board notes, task claims and session events (no file contents, no model traffic)"
+)
+
+
+def redaction_now() -> RedactionLevel:
+    """The level a prompt would ship at now: the config's, or the default where the config
+    cannot be read, as ``core.insights`` falls back."""
+    try:
+        return load_config().redaction.level
+    except Exception:
+        return RedactionLevel.standard
+
+
+def what_ships(level: RedactionLevel) -> str:
+    """What shipping sends at ``level``, as the offer at ``init`` and its receipts put it
+    after "ship". #50 asks for this explicitly: a person must be able to read what leaves
+    their machine BEFORE they agree to it, not discover it in a dashboard afterwards. It
+    names the redaction level rather than promising safety, because the level is the thing
+    they can change and "we redact secrets" is a claim no pattern list can honestly make:
+    by its name, not the setting's key it used to end on (R13; SH2). ``off`` names what is
+    sent and no more, and :func:`redaction_off_said` says what that carries, in a sentence
+    of its own: it said "credentials redacted" there too, at the moment of consent, to
+    someone whose credentials were about to leave as typed."""
+    if level is RedactionLevel.off:
+        return SHIPPED
+    return f"{SHIPPED}, credentials redacted at the {level.value} level"
+
+
+def redaction_off_said(level: RedactionLevel) -> str | None:
+    """With redaction off, the sentence the offer and its receipts add to :func:`what_ships`
+    (:data:`REDACTION_OFF_LEAVES`); ``None`` at any other level."""
+    if level is not RedactionLevel.off:
+        return None
+    return f"With redaction off, {REDACTION_OFF_LEAVES}."
 
 
 def shipping_offer() -> ShippingOffer:

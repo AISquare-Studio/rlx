@@ -372,14 +372,23 @@ def _a_launch_s_broker(
     process's, which itself has none of it."""
     for name in launch:
         monkeypatch.delenv(name, raising=False)
+    from aisquare.core import agents
+
     agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     env = {**os.environ, **launch}
     # Less the suite's stand-in `claude` (conftest's `no_real_fleet`, 0.8.2), first on PATH
     # in a folder under /tmp, which the sandbox may write: a launch refuses such a PATH.
+    # And less any other entry it may write, as the launch reads it
+    # (`store_broker.sandbox_environment`): the runner's own, where its PATH names a venv
+    # under /tmp, as a tester's scratch worktree's does (TP3).
+    codex = get_adapter("codex")
+    here = Path.cwd()
+    writes = codex.sandbox_writes(_profile(), here, codex.config_dir(agents._home(), env))
     env["PATH"] = os.pathsep.join(
         entry
         for entry in env.get("PATH", "").split(os.pathsep)
         if not any(Path(entry).is_relative_to(private) for private in _PRIVATE_FLEETS)
+        and (writes is None or not store_broker._writable_entries(entry or os.curdir, writes, here))
     )
     with pytest.MonkeyPatch.context() as launching:
         launching.setattr(
@@ -1110,6 +1119,84 @@ def beyond_tmp() -> Iterator[Path]:
         shutil.rmtree(place, ignore_errors=True)
 
 
+def _a_part_of_this_rlx_a_sandbox_may_write() -> tuple[Path, Path] | None:
+    """The first part of THIS rlx (its code, its interpreter or its environment:
+    ``store_broker.install_paths``) that lies in a temporary root every workspace sandbox may
+    write (``/tmp`` and ``$TMPDIR``, as ``store_broker.start_for_launch`` and
+    ``codex.sandbox_writes`` take them), with that root; ``None`` where none does, as in CI's
+    checkouts and a developer's own."""
+    shared = {Path(place).resolve() for place in ("/tmp", os.environ.get("TMPDIR") or "/tmp")}
+    for part in REAL_INSTALL_PATHS():
+        for root in shared:
+            if part == root or root in part.parents:
+                return part, root
+    return None
+
+
+def _skip_where_a_sandbox_may_write_this_rlx() -> None:
+    """Skip where a Codex sandbox may write THIS rlx (the part the function above finds), as
+    it may in a tester's scratch worktree under ``/private/tmp`` with its own venv.
+    ``refuse_inside`` then refuses every sandboxed Codex launch of it first, by design
+    (a sandbox never writes the rlx that runs outside it: ``core/launch_seal.py``), and the
+    refusal a test aims at is never reached. That refusal itself is pinned wherever the suite
+    runs: ``test_an_rlx_a_sandbox_may_write_is_refused_for_every_sandboxed_launch`` (TP3)."""
+    found = _a_part_of_this_rlx_a_sandbox_may_write()
+    if found is not None:
+        part, root = found
+        pytest.skip(
+            f"a Codex sandbox may write this rlx ({part}, in {root}): every sandboxed launch "
+            "of it is refused first, by design"
+        )
+
+
+@pytest.fixture
+def in_tmp() -> Iterator[Path]:
+    """A directory in ``/tmp``, which every workspace sandbox may write."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX's")
+    place = Path(tempfile.mkdtemp(prefix="asq-test-", dir="/tmp"))
+    try:
+        yield place.resolve()
+    finally:
+        shutil.rmtree(place, ignore_errors=True)
+
+
+def test_an_rlx_a_sandbox_may_write_is_refused_for_every_sandboxed_launch(
+    beyond_tmp: Path, in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What :func:`_skip_where_a_sandbox_may_write_this_rlx` skips for, pinned wherever the
+    suite runs (TP3, the manager's ruling #8127): an rlx whose console script lies in
+    ``/tmp``, as a scratch worktree's venv does there, is one a Codex sandbox may write. So
+    ``refuse_inside`` refuses a sandboxed launch of it, for a project beyond every temporary
+    root, names what lies in ``/tmp``, and says to install rlx outside it. The control, the
+    same launch with that script beyond ``/tmp``, is refused for nothing, wherever this rlx
+    itself lies outside every such root."""
+    from aisquare.core import agents
+
+    monkeypatch.setattr(store_broker, "install_paths", REAL_INSTALL_PATHS)
+    here = _a_part_of_this_rlx_a_sandbox_may_write()  # before the script below is this rlx's
+    project = beyond_tmp / "proj"
+    project.mkdir()
+    argv = ["codex", "--sandbox", "workspace-write"]
+    root = Path("/tmp").resolve()
+    for at in (in_tmp, beyond_tmp):
+        script = at / "venv" / "bin" / "aisquare"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "current_install", lambda: in_tmp / "venv" / "bin" / "aisquare")
+
+    with pytest.raises(store_broker.LaunchRefused) as refusal:
+        store_broker.refuse_inside(argv, project, get_adapter("codex"))
+    said = str(refusal.value)
+    named = Path(said.partition("a sandbox that may write ")[2].partition(", which is")[0])
+    assert named.is_relative_to(root), said
+    assert f"install rlx outside {root}" in said.lower(), said
+
+    monkeypatch.setattr(agents, "current_install", lambda: beyond_tmp / "venv" / "bin" / "aisquare")
+    if here is None:
+        store_broker.refuse_inside(argv, project, get_adapter("codex"))  # no refusal
+
+
 def test_the_install_check_reads_what_the_sandbox_may_write(
     beyond_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1204,6 +1291,7 @@ def test_the_install_check_reads_the_install_the_agents_hooks_run(
     from aisquare.core import agents
     from aisquare.services import diagnostics
 
+    _skip_where_a_sandbox_may_write_this_rlx()
     monkeypatch.setattr(store_broker, "install_paths", REAL_INSTALL_PATHS)
     project = tmp_path / "proj"
     in_tree = project / ".venv" / "bin" / "aisquare"
@@ -1559,9 +1647,15 @@ def test_the_agent_keeps_its_pythonpath_and_a_launch_warns_of_a_path_its_sandbox
     monkeypatch.chdir(project)
     monkeypatch.delenv("TMPDIR", raising=False)
     monkeypatch.setattr(store_broker, "run_broker", lambda directory, env: None)
-    launched = {"AISQUARE_LAUNCH_ID": LAUNCH, "PYTHONPATH": str(project / "src")}
-    store_broker.start_for_launch(launched, get_adapter("codex"), ["codex", *_profile()])
+    launched = {
+        "AISQUARE_LAUNCH_ID": LAUNCH,
+        "PYTHONPATH": str(project / "src"),
+        "PATH": f"{project / '.venv' / 'bin'}{os.pathsep}/usr/bin",
+    }
+    _, note = store_broker.start_for_launch(launched, get_adapter("codex"), ["codex", *_profile()])
     assert launched["PYTHONPATH"] == str(project / "src")
+    # And the launch passes the warning on, to be printed (#8252, m2).
+    assert [line for line in note.splitlines() if line.startswith("PATH names")], note
 
 
 def test_aisquares_own_interpreters_ignore_a_pythonpath_into_the_tree(tmp_path: Path) -> None:
@@ -1730,7 +1824,10 @@ def test_the_plugin_routes_launcher_is_an_install_the_hooks_run(
     assert (venv_bin / "aisquare").resolve() in found
     assert (project / ".venv" / "lib").resolve() in found
     monkeypatch.delenv("TMPDIR", raising=False)
-    with pytest.raises(store_broker.LaunchRefused, match=r"\.venv"):
+    # Where a sandbox may write this rlx itself (a /tmp .venv), the seal refuses that first,
+    # its own .venv/bin named, and the refusal aimed at here is never reached (#8252, m1).
+    _skip_where_a_sandbox_may_write_this_rlx()
+    with pytest.raises(store_broker.LaunchRefused, match=re.escape(str(venv_bin))):
         store_broker.refuse_inside(
             ["codex", "--sandbox", "workspace-write"],
             project,
@@ -2342,6 +2439,7 @@ def test_an_environment_under_a_home_prefix_holds_no_project_of_it(
 
     monkeypatch.setattr(store_broker, "install_paths", REAL_INSTALL_PATHS)
     monkeypatch.delenv("TMPDIR", raising=False)
+    _skip_where_a_sandbox_may_write_this_rlx()
     home = beyond_tmp / "home"
     project = home / "proj"
     site_packages = home / "lib" / "python3.14" / "site-packages"
@@ -2378,6 +2476,7 @@ def test_the_site_packages_an_interpreter_loads_count_outside_its_prefix(
 
     monkeypatch.setattr(store_broker, "install_paths", REAL_INSTALL_PATHS)
     monkeypatch.delenv("TMPDIR", raising=False)
+    _skip_where_a_sandbox_may_write_this_rlx()
     dist = beyond_tmp / "usr" / "local" / "lib" / "python3" / "dist-packages"
     (dist / "extra").mkdir(parents=True)
     project = beyond_tmp / "proj"
