@@ -93,7 +93,7 @@ from typing import Literal, NamedTuple
 
 from aisquare.core import paths
 from aisquare.core.memory import _sysctl
-from aisquare.core.spawn import tmux_client_env
+from aisquare.core.spawn import spawn_close_fds, tmux_client_env
 
 DEFAULT_SOCKET = "asq"
 MIN_VERSION = (3, 2)
@@ -378,6 +378,33 @@ class Completed:
 Runner = Callable[[Sequence[str], bytes | None], Completed]
 """How commands run: the real :func:`_tmux`, or a fake in tests."""
 
+#: The tmux commands that start a server when none is running (tmux's ``CMD_STARTSERVER``),
+#: and their aliases. tmux also takes a command by any prefix of its name that is no other's.
+_STARTS_SERVER = ("new-session", "attach-session", "start-server")
+_STARTS_SERVER_ALIASES = frozenset({"new", "attach", "start"})
+
+
+def _close_fds(argv: Sequence[str]) -> bool:
+    """``close_fds`` for one tmux run (:func:`_tmux`): :func:`~aisquare.core.spawn.spawn_close_fds`,
+    so the questions asked on every tick start no ``fork`` on macOS and print nothing over
+    the fleet view; ``True``, a ``fork`` as before, when a word could be a command that
+    starts a server.
+
+    That server outlives the client and this process, and one started without
+    ``close_fds`` keeps every inheritable descriptor this process holds until it exits
+    (measured on 3.8: the write end of a pipe handed down stayed open until
+    ``kill-server``). Every word is looked at, not only the command's: a word that is no
+    command costs only that run's ``fork``. A word ending in tmux's separator
+    (``new-session;``) is read as the command it ends.
+    """
+    for word in argv[1:]:
+        name = word.removesuffix(_ARGV_SEPARATOR)
+        if name in _STARTS_SERVER_ALIASES or (
+            name and any(full.startswith(name) for full in _STARTS_SERVER)
+        ):
+            return True
+    return spawn_close_fds(argv)
+
 
 def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = None) -> Completed:
     """THE seam: run one tmux invocation with the tracing identity and the team variables
@@ -388,7 +415,8 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
     everything: a binary that vanished between ``which`` and ``exec`` is
     :class:`TmuxUnavailable`; a server that stops answering (``timeout``,
     :data:`_COMMAND_TIMEOUT` unless given) is :class:`TmuxTimedOut`, and any other
-    OS refusal :class:`TmuxError`.
+    OS refusal :class:`TmuxError`. On macOS it starts with no ``fork`` unless it may start
+    a server (:func:`_close_fds`).
     """
     timeout = _COMMAND_TIMEOUT if timeout is None else timeout
     try:
@@ -399,6 +427,7 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
             env=tmux_client_env(),
             timeout=timeout,
             check=False,
+            close_fds=_close_fds(argv),
         )
     except FileNotFoundError as exc:
         raise TmuxUnavailable(f"tmux is not runnable: {exc}") from exc
