@@ -136,8 +136,14 @@ class SettingRow(Vertical):
     SettingRow.-wide > .setting-line > Select, SettingRow.-wide > .setting-line > Input {
         width: 1fr; max-width: 60; margin-right: 1;
     }
-    SettingRow > .setting-line > Select.-textual-compact:focus > SelectCurrent,
-    SettingRow > .setting-line > Input.-textual-compact:focus { background-tint: $foreground 15%; }
+    SettingRow > .setting-line > Select.-textual-compact:focus > SelectCurrent {
+        background-tint: $foreground 15%;
+    }
+    /* A compact field has no border: a tint of its own says it can be typed in, on any ground
+       (a fold's is within a step of the field's). Both rules rank under Input's own
+       ``.-textual-compact.-invalid`` (two classes), so a refused value is tinted as ever. */
+    SettingRow Input { background-tint: $foreground 7%; }
+    SettingRow Input:focus { background-tint: $foreground 15%; }
     SettingRow > .setting-line > Switch {
         border: none; height: 1; padding: 0 1; background: $panel;
     }

@@ -499,3 +499,59 @@ def test_arrows_in_the_search_field_are_the_page_s_while_no_list_shows() -> None
     skipped, highlighted = drive(scenario)
     assert skipped is True
     assert highlighted == 1
+
+
+def _apart(widget: Widget) -> int:
+    """How far ``widget``'s own background is from what is behind it: the largest step of a
+    channel, of 255."""
+    behind, own = widget.background_colors
+    return max(abs(own.r - behind.r), abs(own.g - behind.g), abs(own.b - behind.b))
+
+
+def test_a_field_in_a_fold_is_drawn_as_a_field() -> None:
+    """A compact Input has no border: its ground is all that says it can be typed in. Inside
+    Agent settings' *Advanced*, whose ground is within a step or two of the field's own, each
+    field still stands apart from what is behind it, as one on the page's own ground does."""
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, int]:
+        await settle(pilot)
+        fold = host.query_one(f"#{AGENT_ADVANCED}", Collapsible)
+        fold.collapsed = False
+        await settle(pilot)
+        host.set_focus(None)
+        await settle(pilot)
+        return {
+            row.control.id or "": _apart(row.control)
+            for row in fold.query(SettingRow)
+            if isinstance(row.control, Input)
+        }
+
+    apart = drive(scenario)
+    assert {"escape-key", "worktree-dir"} <= apart.keys(), apart
+    assert min(apart.values()) >= 8, apart
+
+
+def test_a_refused_field_keeps_its_error_tint_focused_or_not() -> None:
+    """The kit's field and focus tints sit under Input's own ``-invalid`` one: a refused value's
+    field is tinted as a field outside a row is, with the keyboard in it or not."""
+    from aisquare.cli.ui.settings_kit import SettingRow
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[object, object, object]:
+        await settle(pilot)
+        body = host.query_one("#display-settings")
+        kit = Input("x", id="kit-refused")
+        bare = Input("x", id="bare-refused", compact=True)
+        await body.mount(SettingRow("refused", kit))
+        await body.mount(bare)
+        kit.add_class("-invalid")
+        bare.add_class("-invalid")
+        await settle(pilot)
+        unfocused = kit.styles.background_tint
+        kit.focus()
+        await settle(pilot)
+        return unfocused, kit.styles.background_tint, bare.styles.background_tint
+
+    unfocused, focused, bare = drive(scenario)
+    assert unfocused == bare, (unfocused, bare)
+    assert focused == bare, (focused, bare)
