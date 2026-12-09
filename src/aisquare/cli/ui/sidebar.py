@@ -110,6 +110,14 @@ if TYPE_CHECKING:
     from aisquare.core.instances import Instance
 
 
+DONE_TIP = (
+    "done · wakes when told: it had finished, so rlx stopped it. Its task, worktree and session "
+    "are kept; telling it, a note to it or its task reopened wakes it with its session."
+)
+"""The tooltip of an agent's row auto-stop parked (AS1, ``FleetAgentStatus.done``): what its
+``✓ done`` means, the words a narrow row has no room for."""
+
+
 class StateChips(Mapping[str, tuple[str, str]]):
     """Each state's mark and fallback style, its marks from ``icons`` (the person's set) as it
     is read: a table, never a copy of a mark taken at import (IC1)."""
@@ -1782,6 +1790,10 @@ class AgentRow(Activatable):
                 text.truncate(room, pad=True)
                 text.append(MENU_GLYPH, style="bold")
             self.update(text, layout=False)
+            # A done row's words where the row has no room for them (AS1).
+            tip = DONE_TIP if status.done else None
+            if self.tooltip != tip:
+                self.tooltip = tip
 
     @property
     def menu_shown(self) -> bool:

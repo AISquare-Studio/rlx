@@ -27,6 +27,7 @@ from rich.text import Text
 
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui import sidebar
+from aisquare.cli.ui.views import agent as agent_view
 from aisquare.core import claude_screen, process_table
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
@@ -497,6 +498,7 @@ def test_one_whose_task_closed_is_never_woken(
     assert len(tmux.spawned) == spawned
     [status] = [s for s in fleet_service.list_agents(project) if s.agent.label == coder.label]
     assert status.done and status.detail == fleet_service.DONE_CLOSED_DETAIL
+    assert agent_view.pane_words(status) == agent_view.DONE_CLOSED_WORDS
 
 
 def test_fleet_resume_leaves_a_done_agent_and_reap_removes_it(
@@ -538,6 +540,11 @@ def test_the_sidebar_and_fleet_ls_show_the_done_row(
     assert coder.label in narrow.plain
     line = fleet_cli._agent_line(status)
     assert "✓ done" in line and "wakes when told" in line and "paused" not in line, line
+    header = agent_view.info_line(status).plain
+    assert "✓ done" in header and "paused" not in header, header
+    assert agent_view.pane_words(status) == agent_view.DONE_WORDS
+    assert "wakes it with its session" in agent_view.DONE_WORDS
+    assert sidebar.DONE_TIP.startswith("done · wakes when told")
     listed = fleet_cli.agents_json(project, [status])["agents"]
     assert isinstance(listed, list) and "done" not in listed[0], "a display flag, not data"
 

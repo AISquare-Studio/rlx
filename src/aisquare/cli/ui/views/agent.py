@@ -251,7 +251,11 @@ def _info_line(
     text.append(SEPARATOR)
     exited = status.state == "exited" and agent.exit_status is not None
     code = f"({agent.exit_status})" if exited else ""
-    text.append(f"{chip} {status.state}{code}", style=chip_style)
+    if status.done:
+        # Parked by auto-stop once it finished (AS1): no pause of the person's, so not "paused".
+        text.append(f"{icons.DONE_ICON} done", style="dim")
+    else:
+        text.append(f"{chip} {status.state}{code}", style=chip_style)
     account = account_text(status, labels)
     if account:
         text.append(SEPARATOR)
@@ -741,6 +745,17 @@ KEPT = "its task, worktree and session are kept"
 PAUSED_WORDS = f"Paused. {KEPT[:1].upper()}{KEPT[1:]}; Resume brings it back where it was."
 """What a paused agent's view shows where its pane was: what a pause keeps, as its box and
 toast say it, and what Resume does."""
+DONE_WORDS = (
+    f"Done: it had finished, so rlx stopped it. {KEPT[:1].upper()}{KEPT[1:]}; telling it, a "
+    "note to it or its task reopened wakes it with its session, and Resume brings it back now."
+)
+"""What the view of an agent auto-stop parked shows where its pane was (AS1,
+``FleetAgentStatus.done``): why it stopped, what is kept, and what wakes it."""
+DONE_CLOSED_WORDS = (
+    "Done: it had finished, so rlx stopped it, and its task is closed: nothing wakes it. Stop "
+    "ends it, and a reap removes it with its worktree."
+)
+"""The same, once its task has closed (``fleet.DONE_CLOSED_DETAIL``): it is not woken again."""
 
 
 def pane_words(status: FleetAgentStatus) -> str:
@@ -752,7 +767,12 @@ def pane_words(status: FleetAgentStatus) -> str:
     listing's own reason. Its pane may still run on that server, so "gone" would claim
     what the listing does not know. A lost row, or one with no pane recorded: "(pane gone)",
     which is what happened to it. A row that shows its pane keeps that pane's own notices:
-    an exited agent's ``(exited N)``, a window killed under the view ``(pane gone)``."""
+    an exited agent's ``(exited N)``, a window killed under the view ``(pane gone)``. One
+    auto-stop parked once it finished: :data:`DONE_WORDS`, or :data:`DONE_CLOSED_WORDS` once its
+    task has closed (AS1)."""
+    if status.done:
+        closed = status.detail == fleet_service.DONE_CLOSED_DETAIL
+        return DONE_CLOSED_WORDS if closed else DONE_WORDS
     if status.state == "paused":
         return PAUSED_WORDS
     if status.held:
