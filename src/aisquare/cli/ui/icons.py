@@ -13,7 +13,7 @@ colour the Board gives that role, BF13), the bar's own text colour on the highli
 and a project in the muted ink; a state mark in its state's tone (``sidebar.STATE_TONE``).
 
 The owner's four sets are here whole (:data:`SETS`), and the person picks the one drawn: ``[ui]
-icons`` (App settings ▸ Display ▸ *Icons*: Outline, the default, Solid, Symbols or a colour
+icons`` (App settings ▸ Display ▸ *Icons*: Outline, Solid, Symbols, the default, or a colour
 bar; :data:`STYLES`). The shell applies it at its start and again as it is chosen
 (:func:`draw_style`), and every export below is then that set's. So a drawer reads a mark
 here as it draws it (``icons.GROUP_ICON``, :func:`role_icon`), never a copy taken at its

@@ -195,7 +195,9 @@ def initialize(
         fresh.experimental.remote = remote
         if power_saver is not None:
             fresh.power_saver = power_saver
-        save_config(fresh, discard_unreadable=unreadable is not None)
+        # A start over: what the file held is not kept at the default (CF1's save keeps a
+        # key the file holds), so no setting the person had reads as theirs after a reset.
+        save_config(fresh, discard_unreadable=unreadable is not None, keep_held=False)
 
     project: ProjectInfo | None = None
     warning: str | None = None

@@ -27,14 +27,20 @@ app = typer.Typer(help="Read and write rlx configuration.", no_args_is_help=True
 def list_(
     overrides: Annotated[
         bool,
-        typer.Option("--overrides", help="Only the settings you changed from the system defaults."),
+        typer.Option(
+            "--overrides", help="Only the settings you set; every other is the system default."
+        ),
     ] = False,
 ) -> None:
-    """Print the fully-resolved configuration: the system defaults with your changes on top."""
+    """Print the fully-resolved configuration: the system defaults with your settings on top.
+
+    The TOML ends with a comment naming the settings that are yours (set in your config
+    file); every other value is the system default's.
+    """
     if overrides:
         emit_config_overrides(settings_service.overrides())
         return
-    emit_config(settings_service.list_values())
+    emit_config(settings_service.list_values(), yours=settings_service.overrides())
 
 
 @app.command("get")
@@ -71,6 +77,25 @@ def set_(
     moved = settings_service.clamped_on_set(key, value, stored)
     if moved:  # said under --json too, on stderr: stdout's one object holds the stored value
         typer.echo(f"note: {moved}", err=True)
+
+
+@app.command("unset")
+def config_unset(
+    key: Annotated[str, typer.Argument(help="Dotted key, e.g. 'ui.icons'.")],
+) -> None:
+    """Take a setting out of your config file, so it follows the system default again."""
+    try:
+        with expected_config_write_errors():
+            stored = settings_service.unset_value(key)
+    except KeyError:
+        fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    except ValueError as exc:
+        fail(str(exc), error="written_whole", ref=key)
+    emit_config_value(key, stored)
+    # Said only when it is so: a key the file still says another way (one of a pair the
+    # model ties) would read back unchanged under a line saying it follows the default.
+    if not get_state().json_output and settings_service.reads_the_default(key):
+        stdout_console().print(f"{key} is the system default's now, and follows it", style="dim")
 
 
 @app.command("redaction")

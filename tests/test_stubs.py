@@ -205,7 +205,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "group",
         )
     ),
-    *(("config", command) for command in ("list", "get", "set", "redaction", "reset")),
+    *(("config", command) for command in ("list", "get", "set", "unset", "redaction", "reset")),
     *(
         ("agents", command)
         for command in ("list", "scan", "status", "connect", "disconnect", "use", "refresh-hooks")
