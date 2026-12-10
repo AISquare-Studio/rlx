@@ -1,7 +1,8 @@
 """IC1, addendum 4: the person picks the look of the app's marks, ``[ui] icons``.
 
-``outline`` (set B, the default), ``solid`` (A), ``symbols`` (C) or ``bar`` (D); a value this
-release does not know, or none, is the default, with no error. App settings ▸ Display has its
+``outline`` (set B), ``solid`` (A), ``symbols`` (C, the default since CF1; Outline was until
+then) or ``bar`` (D); a value this release does not know, or none, is the default, with no
+error, and a file that names one keeps it. App settings ▸ Display has its
 *Icons* row, each choice named with a few of its own marks, saved as the other Display
 settings are (ctrl+z takes it back). The switch is live, by the theme's path: every drawer
 reads ``cli.ui.icons`` as it draws, so after a switch nothing shows the set drawn before.
@@ -121,12 +122,52 @@ def test_an_unknown_or_missing_style_is_the_default_with_no_error(written: str) 
     assert ui.icons == DEFAULT_ICON_STYLE and ui.bell is False
 
 
-def test_a_fresh_home_draws_outline() -> None:
-    """The owner's pick (addendum 4): Outline, set B. (Flipping the one word to try another set
-    fails this test alone, on purpose.)"""
+def test_a_fresh_home_draws_symbols(tmp_path: Path, script: Script) -> None:
+    """The owner's pick for 0.10.4 (CF1, 2026-12-09): Symbols, set C, in a home with no file, a
+    new install's; Outline, set B, was. (Flipping the one word to try another set fails this
+    test alone, on purpose.)"""
     assert not paths.config_path().exists()
-    assert DEFAULT_ICON_STYLE == "outline" and icons.STYLES[DEFAULT_ICON_STYLE] == "B"
-    assert load_config().ui.icons == "outline" and UiSettings().icons == "outline"
+    assert DEFAULT_ICON_STYLE == "symbols" and icons.STYLES[DEFAULT_ICON_STYLE] == "C"
+    assert load_config().ui.icons == "symbols" and UiSettings().icons == "symbols"
+    seed(tmp_path, ("prj_alpha", "alpha", None))
+    script["prj_alpha"] = [status("prj_alpha", "coder-1", "coder", "working")]
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str, str]:
+        app = fleet_app(pilot)
+        await settle(app)
+        row, footer = shown(row_for(app, "agt_alpha_coder-1")), shown(app.query_one(SettingsRow))
+        return icons.active_style(), row, footer
+
+    active, row, footer = drive(go)
+    symbols = icons.SETS["C"]
+    assert active == "symbols"
+    assert row.lstrip().startswith(f"{symbols.roles['coder']} coder-1"), row
+    assert footer.startswith(f"{symbols.settings} Settings"), footer
+    assert not paths.config_path().exists(), "drawing the default writes nothing"
+
+
+def test_a_file_that_names_outline_keeps_it_through_an_unrelated_save(
+    tmp_path: Path, script: Script
+) -> None:
+    """CF1: a home whose file sets ``icons`` keeps its own set when the default moves on, and a
+    save of another setting keeps the key, so it is still theirs after."""
+    config = _write_config('icons = "outline"')
+    settings_service.set_display_choice("bell", True)  # an unrelated save, to the default
+    assert tomllib.loads(config.read_text(encoding="utf-8"))["ui"] == {
+        "bell": True,
+        "icons": "outline",
+    }
+    seed(tmp_path, ("prj_alpha", "alpha", None))
+    script["prj_alpha"] = [status("prj_alpha", "coder-1", "coder", "working")]
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+        app = fleet_app(pilot)
+        await settle(app)
+        return icons.active_style(), shown(row_for(app, "agt_alpha_coder-1"))
+
+    active, row = drive(go)
+    assert active == "outline"
+    assert row.lstrip().startswith(f"{icons.SETS['B'].roles['coder']} coder-1"), row
 
 
 def test_saving_a_style_writes_it_and_keeps_the_rest_and_an_unknown_one_writes_nothing() -> None:
@@ -134,10 +175,9 @@ def test_saving_a_style_writes_it_and_keeps_the_rest_and_an_unknown_one_writes_n
     for style in ICON_STYLES:
         assert settings_service.set_icon_style(style).icons == style
         saved = tomllib.loads(config.read_text(encoding="utf-8"))["ui"]
-        # Only what differs from the defaults is written (``save_config``): the default's
-        # choice leaves no key, and follows the default if a later release changes it.
-        assert (saved.get("icons", DEFAULT_ICON_STYLE), saved["bell"]) == (style, False)
-        assert ("icons" in saved) is (style != DEFAULT_ICON_STYLE)
+        # Every choice is written, the default's own included (CF1): it is the person's, and
+        # stays theirs if a later release changes the default.
+        assert (saved["icons"], saved["bell"]) == (style, False)
         assert load_config().ui.icons == style
     before = config.read_bytes()
     with pytest.raises(ValueError, match="sparkly"):
@@ -417,6 +457,7 @@ PROBE = icons.IconSet(
     paused="π",
     suspended="ς",
     not_moved="ψ",
+    done="χ",
     settings="ω",
     sound_on="τ",
     sound_off="ϑ",

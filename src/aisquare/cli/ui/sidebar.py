@@ -117,6 +117,14 @@ if TYPE_CHECKING:
     from aisquare.core.instances import Instance
 
 
+DONE_TIP = (
+    "done · wakes when told: it had finished, so rlx stopped it. Its task, worktree and session "
+    "are kept; telling it, a note to it or its task reopened wakes it with its session."
+)
+"""The tooltip of an agent's row auto-stop parked (AS1, ``FleetAgentStatus.done``): what its
+``✓ done`` means, the words a narrow row has no room for."""
+
+
 class StateChips(Mapping[str, tuple[str, str]]):
     """Each state's mark and fallback style, its marks from ``icons`` (the person's set) as it
     is read: a table, never a copy of a mark taken at import (IC1)."""
@@ -194,11 +202,16 @@ def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
     So the row says what the card shows it for: the needs-you mark (``needs.MARK``), and not its
     limited count (:func:`project_chips_text`). A suspended agent (:func:`says_suspended`, CZ1)
     draws ``icons.SUSPENDED_ICON`` (☾) in ``paused``'s ink, whatever its board says: stopped,
-    it reads nothing, and nothing rlx failed at; its pane offers Resume."""
+    it reads nothing, and nothing rlx failed at; its pane offers Resume. An agent auto-stop
+    parked once it finished (``FleetAgentStatus.done``, AS1) draws ``icons.DONE_ICON`` (✓) in
+    an ended row's ink."""
     if status.handover_failed:
         return icons.NOT_MOVED_ICON, "attention"
     if says_suspended(status):
         return icons.SUSPENDED_ICON, "paused"
+    if status.done:
+        # Finished and parked by auto-stop (AS1): a quiet ✓ in an ended row's muted ink.
+        return icons.DONE_ICON, "exited"
     state = status.state if status.state in STATE_CHIP else "unknown"
     return STATE_CHIP[state][0], state
 
@@ -609,11 +622,19 @@ def agent_row_text(
         style = ""
         words = ""
         role_style = None
+    if status.done and not on_bar:
+        role_style = words  # a dim row: finished, nothing of it runs (AS1)
     icon = Text(icons.role_icon(agent.role), style=role_style or "")
     icon.append(" ")
     tail = Text()
     tail.append(chip, style=style)
-    if status.state == "exited":
+    wakes = Text()
+    if status.done:
+        # `✓ done · wakes when told`: the last words only where the label keeps its length.
+        tail.append(" done", style=words)
+        if status.detail == fleet_service.DONE_DETAIL:
+            wakes = Text(" · wakes when told", style=words)
+    elif status.state == "exited":
         # The mark alone read as "sleeping" (#138); the word says what happened.
         tail.append(" exited", style=words)
         if agent.exit_status is not None:
@@ -634,7 +655,18 @@ def agent_row_text(
     badge = persona_badge(status)
     if on_bar:
         badge = Text(badge.plain)
-    label = Text(agent.label)
+    label = Text(agent.label, style=words if status.done and not on_bar else "")
+    if wakes.cell_len and (
+        width is None
+        or width
+        - icon.cell_len
+        - (mark.cell_len + 1 if mark is not None else 0)
+        - 1
+        - tail.cell_len
+        - wakes.cell_len
+        >= label.cell_len
+    ):
+        tail.append_text(wakes)
     if (
         mark is not None
         and width is not None
@@ -1670,7 +1702,7 @@ class AgentRow(Activatable):
         """What the name field said when it opened: leaving it so is no change."""
         self._field: AgentLabelInput | None = None
         self._preview: Static | None = None
-        self._tipped: tuple[FleetAgent, bool] | None = None
+        self._tipped: tuple[FleetAgent, bool, bool] | None = None
         """The row the tooltip was last decided for, and whether it needed the person: a frame
         that changed nothing of it asks nothing again."""
         self._tip()
@@ -1689,16 +1721,21 @@ class AgentRow(Activatable):
         not an ended agent's. ``relabel_refusal``, the one rule a second click and F2 ask too,
         so the tooltip never offers what they refuse — asked again only when the row changed.
         A row whose agent needs the person says so first, in the words its mark has none of
-        (``services.needs.WORDS``, OA3); in silence mode (OA2) it says neither."""
+        (``services.needs.WORDS``, OA3); in silence mode (OA2) it says neither. A done row
+        (AS1) says first what its ``✓ done`` means (:data:`DONE_TIP`), the words a narrow
+        row has no room for."""
         agent = self.status.agent
         needs = self.drawn().state == "attention"
-        if (agent, needs) == self._tipped:
+        done = self.status.done
+        if (agent, needs, done) == self._tipped:
             return
-        self._tipped = (agent, needs)
+        self._tipped = (agent, needs, done)
         renames = fleet_service.relabel_refusal(agent) is None
         tip = f"{RENAME_TIP} · {MENU_TIP}" if renames else MENU_TIP
         if needs:
             tip = f"{needs_model.MARK} {needs_model.WORDS} · {tip}"
+        if done:
+            tip = f"{DONE_TIP} · {tip}"
         if self.tooltip != tip:
             self.tooltip = tip
 

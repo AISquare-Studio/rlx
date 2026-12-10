@@ -26,9 +26,11 @@ line each, so all of them fit an 80x24 tab. *Remote* says whether Remote is on, 
 Remote control*. A Save refused for a folded field opens that *Advanced*, so the reason is
 never out of sight. The project's own
 Settings tab keeps what IS the project's (its nickname). Written through
-``core.config.save_config`` — the one writer, which keeps only what differs
-from the system defaults — and re-read
-after every save so the form shows what the file holds. Precedence: a per-spawn
+``core.config.save_config`` — the one writer, which keeps only what the person set,
+a choice of the default's own value included (CF1) — and re-read
+after every save so the form shows what the file holds. ctrl+z of the first change ever
+made to a setting takes it back to not set (``services.settings.added_since``), so it
+follows the system default again. Precedence: a per-spawn
 flag beats this file beats the system default; no value here is read from the
 environment.
 
@@ -165,6 +167,7 @@ from aisquare.core.config import (
     AppConfig,
     FleetRoleSettings,
     FleetSettings,
+    Key,
     RoleLaunchProfile,
     TidySettings,
     UiSettings,
@@ -1215,7 +1218,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             )
         saved = (
             f"Saved to {short_path(paths.config_path())} as you change it · {UNDO_SAID} undoes "
-            "· only non-defaults · a per-spawn flag still wins"
+            "· only what you change · a per-spawn flag still wins"
         )
         note = Static(Text(saved), id="settings-note")
         note.tooltip = saved  # cut short with an ellipsis on a narrow terminal
@@ -1905,12 +1908,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         key = DISPLAY_CHOICES.get(event.checkbox.id or "")
         if key is None or getattr(self.ui, key) == event.value:
             return
+        held = settings_service.held_keys()
         if not self._tick(event.checkbox, key, event.value):
             return
         said = f"{event.checkbox.label}: {'on' if event.value else 'off'}"
         box, back = event.checkbox, not event.value
+        added = settings_service.added_since(held)
 
-        self.kept(said, lambda: self._tick(box, key, back))
+        self.kept(said, lambda: self._tick(box, key, back, unset=added))
 
     @on(Select.Changed, f"#{ICONS_CHOICE}")
     def _icons_chosen(self, event: Select.Changed) -> None:
@@ -1923,15 +1928,20 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if not isinstance(style, str) or style == self.ui.icons:
             return
         before = self.ui.icons
+        held = settings_service.held_keys()
         if self._choose_icons(style):
-            self.kept(f"Icons: {icons.STYLE_NAMES[style]}", lambda: self._choose_icons(before))
+            added = settings_service.added_since(held)
+            self.kept(
+                f"Icons: {icons.STYLE_NAMES[style]}",
+                lambda: self._choose_icons(before, unset=added),
+            )
 
-    def _choose_icons(self, style: str) -> bool:
+    def _choose_icons(self, style: str, *, unset: frozenset[Key] = frozenset()) -> bool:
         """Save *Icons* as ``style``, shown on its select, and apply it; said and put back when
-        the file would not take it."""
+        the file would not take it. ``unset``: what an Undo takes back to not set (CF1)."""
         select = self.query_one(f"#{ICONS_CHOICE}", Select)
         try:
-            self.ui = settings_service.set_icon_style(style)
+            self.ui = settings_service.set_icon_style(style, unset=unset)
         except Exception as exc:
             with select.prevent(Select.Changed):
                 select.value = self.ui.icons
@@ -1943,11 +1953,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.post_message(UiSettingsChanged(self.ui))
         return True
 
-    def _tick(self, box: Checkbox, key: str, on: bool) -> bool:
+    def _tick(
+        self, box: Checkbox, key: str, on: bool, *, unset: frozenset[Key] = frozenset()
+    ) -> bool:
         """Save a *Display* switch (``key``) as ``on``, shown on ``box``, and apply it; said
-        and put back when the file would not take it."""
+        and put back when the file would not take it. ``unset``: what an Undo of a first change
+        takes back to not set (CF1)."""
         try:
-            self.ui = settings_service.set_display_choice(key, on)
+            self.ui = settings_service.set_display_choice(key, on, unset=unset)
         except Exception as exc:
             with box.prevent(Checkbox.Changed):
                 box.value = getattr(self.ui, key)
@@ -2264,25 +2277,31 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         now, before = getattr(control, "value", None), self._shown_value(wid)
         if now == before:
             return
+        # What the file held before: an Undo of the first change ever made to a setting takes
+        # it back to not set, so it follows the system default again (CF1).
+        held = settings_service.held_keys()
         if wid in (TIDY_LIMIT, TIDY_LIMIT_GB):
             # Two controls, one setting: Undo puts the setting back, never the field's own
             # last text (an empty size field is no size, and the form would refuse it).
             limit = self.tidy.limit_gb
             if self._save_fields({wid}):
-                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit))
+                added = settings_service.added_since(held)
+                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit, added))
             return
         if not self._save_fields({wid}):
             return
-        self.kept(self._said(wid, now), lambda: self._put_back(wid, before))
+        added = settings_service.added_since(held)
+        self.kept(self._said(wid, now), lambda: self._put_back(wid, before, added))
 
-    def _put_limit_back(self, limit: float | str) -> bool:
-        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen."""
+    def _put_limit_back(self, limit: float | str, unset: frozenset[Key] = frozenset()) -> bool:
+        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen; not
+        set again, when the change was its first (``unset``)."""
         try:
             config = load_config()
             config.tidy = TidySettings.model_validate(
                 {**config.tidy.model_dump(), "limit_gb": limit}
             )
-            save_config(config)
+            save_config(config, unset=unset)
         except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
             self.notify(
                 f"could not put the size back: {exc}", severity="error", timeout=8, markup=False
@@ -2291,8 +2310,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.reload_form(saved={TIDY_LIMIT, TIDY_LIMIT_GB})
         return True
 
-    def _put_back(self, wid: str, value: object) -> bool:
-        """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is."""
+    def _put_back(self, wid: str, value: object, unset: frozenset[Key] = frozenset()) -> bool:
+        """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is. The keys
+        ``unset`` names (what the change set for the first time ever) leave the file."""
         control = self.query_one(f"#{wid}")
         if isinstance(control, CommitInput):
             control.value = str(value)
@@ -2302,7 +2322,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         elif isinstance(control, Switch):
             with control.prevent(Switch.Changed):
                 control.value = bool(value)
-        return self._save_fields({wid})
+        return self._save_fields({wid}, unset=unset)
 
     def _app_settings_keep_left_field(self, field: CommitInput) -> None:
         """rlx quitting with ``field`` typed and not left: written now, alone, showing nothing
@@ -2311,12 +2331,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if field.id is not None:
             self._save_fields({field.id}, shown=False)
 
-    def _save_fields(self, changed: set[str], *, shown: bool = True) -> bool:
+    def _save_fields(
+        self, changed: set[str], *, shown: bool = True, unset: frozenset[Key] = frozenset()
+    ) -> bool:
         """Write the ``changed`` fields (each control is one) through the one config writer,
         onto the file as it is NOW, then show what landed: whether it was written. A value the
         form refuses is said under its field, and nothing is written; a control the file would
         not take shows the file's value again. Not ``shown`` (the page going), nothing is said
-        or re-read: the write alone."""
+        or re-read: the write alone. ``unset``: keys taken out of the file (an Undo's)."""
         try:
             config: AppConfig = load_config()
         except Exception as exc:  # a broken config.toml: say so, change nothing
@@ -2354,7 +2376,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         config.tidy = tidy
         config.ui = self._form_ui(config.ui, changed)
         try:
-            save_config(config)
+            save_config(config, unset=unset)
         except OSError as exc:  # the operator's filesystem saying no — the foreseeable failure
             if shown:
                 self.notify(
@@ -2489,6 +2511,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             before: AppConfig | None = load_config()
         except Exception:  # unreadable: nothing to put back but the backup Reset keeps
             before = None
+        held = settings_service.held_keys() or frozenset()
         try:
             backup = settings_service.reset_settings()
         except OSError as exc:  # the operator's filesystem saying no: nothing moved
@@ -2512,13 +2535,17 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             if before is not None:
                 after = load_config()
                 self.kept(
-                    "every setting at its default", lambda: self._reset_all_undone(before, after)
+                    "every setting at its default",
+                    lambda: self._reset_all_undone(before, after, held),
                 )
 
-    def _reset_all_undone(self, before: AppConfig, after: AppConfig) -> bool:
+    def _reset_all_undone(
+        self, before: AppConfig, after: AppConfig, held: frozenset[Key] = frozenset()
+    ) -> bool:
         """Undo of *Reset all*: each setting it changed back as it was, onto the file as it is
         now, but one written since (a + New binding, a shell's ``config set``), which stands:
-        the whole of ``before`` written back undid those (reviewer of #24). Whether it was."""
+        the whole of ``before`` written back undid those (reviewer of #24). Whether it was.
+        Every key the file ``held`` is set again, one at its default included (CF1)."""
         try:
             now = load_config()
         except Exception as exc:
@@ -2534,7 +2561,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 continue  # changed since the reset: that write stands
             _put_leaf(data, path, was.get(path, _ABSENT))
         try:
-            save_config(AppConfig.model_validate(data))
+            save_config(AppConfig.model_validate(data), chosen=held)
         except (OSError, ValueError) as exc:
             self.notify(f"not undone: {exc}", severity="error", timeout=8, markup=False)
             return False

@@ -1057,7 +1057,8 @@ def disable() -> None:
     config = load_config()
     config.explainability.enabled = False
     with expected_config_write_errors():
-        save_config(config)
+        # Named: off is the default, and an explicit off is the person's, kept (CF1).
+        save_config(config, chosen=[("explainability", "enabled")])
     # Config is ours; the operator's shell is not. §5 tells them to export these,
     # so after `disable` the config says off while THIS shell still routes model
     # traffic through the proxy — and the next rollback step stops that proxy,

@@ -122,7 +122,11 @@ def test_a_save_writes_only_the_keys_that_differ_from_the_system_defaults(
     assert load_config(target) == config
 
 
-def test_setting_a_key_back_to_its_default_takes_it_out_of_the_file(tmp_path: Path) -> None:
+def test_setting_a_key_back_to_its_default_keeps_it_and_only_unset_takes_it_out(
+    tmp_path: Path,
+) -> None:
+    """CF1: set back to the default's value, the key is still the person's, and stays; only
+    an unset takes it out of the file. (Until CF1 the save pruned it.)"""
     target = tmp_path / "config.toml"
     config = AppConfig()
     config.fleet.max_agents_per_project = 6
@@ -130,6 +134,8 @@ def test_setting_a_key_back_to_its_default_takes_it_out_of_the_file(tmp_path: Pa
     assert _file(target)["fleet"] == {"max_agents_per_project": 6, "roles": _ROLES}
     config.fleet.max_agents_per_project = "auto"
     save_config(config, target)
+    assert _file(target)["fleet"] == {"max_agents_per_project": "auto", "roles": _ROLES}
+    save_config(config, target, unset=["fleet.max_agents_per_project"])
     assert _file(target)["fleet"] == {"roles": _ROLES}
 
 
@@ -323,10 +329,10 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "busy_memory": "warn",
             "busy_thermal": "heavy",
             "busy_hold_minutes": 5.0,
-            # Auto-stop of finished workers (P2-W1b, #283).
+            # Auto-stop of finished workers (P2-W1b, #283), every worker role since AS1.
             "auto_stop_finished": True,
             "auto_stop_idle_minutes": 5.0,
-            "auto_stop_roles": ["tester", "reviewer", "validator", "ui-tester"],
+            "auto_stop_roles": ["coder", "runner", "tester", "reviewer", "validator", "ui-tester"],
             "deny_tools": list(FLEET_DENY_TOOLS),
             "first_prompt": "argv",
             "prompt_ack_seconds": 45.0,
@@ -420,12 +426,18 @@ def test_a_v1_file_keeps_only_what_differs_from_v1s_defaults(tmp_path: Path) -> 
 
 
 def test_a_v1_file_that_chose_headroom_keeps_it(tmp_path: Path) -> None:
+    """Not version 1's default, so the person's choice: kept in the file now that it is
+    today's default too (CF1), where a later release's default cannot move it."""
     target = tmp_path / "config.toml"
     _v1_file(target, accounts={"pick": "headroom", "on_limit": "switch"})
     loaded = load_config(target)
     assert loaded.accounts.pick == "headroom" and loaded.accounts.on_limit == "switch"
     save_config(loaded, target)
-    assert _file(target) == {"config_version": CONFIG_VERSION, "fleet": {"roles": _ROLES}}
+    assert _file(target) == {
+        "config_version": CONFIG_VERSION,
+        "accounts": {"pick": "headroom", "on_limit": "switch"},
+        "fleet": {"roles": _ROLES},
+    }
 
 
 def test_the_v1_step_runs_once_and_what_is_chosen_afterwards_is_kept(tmp_path: Path) -> None:
@@ -654,7 +666,7 @@ def test_a_sparse_file_naming_profile_api_url_and_pool_keeps_the_old_defaults_ch
 def test_reset_with_nothing_changed_moves_nothing(tmp_path: Path) -> None:
     """Every save leaves a file, at least its version and the role tables: a reset of it
     backed up nothing and said the user's settings were kept there."""
-    settings_service.set_value("fleet.escape_key", "f12")  # the default: nothing changed
+    save_config(load_config())  # a save that sets nothing (a `config set` is a setting, CF1)
     before = config_path().read_bytes()
     assert not settings_service.anything_to_reset()
     assert settings_service.reset_settings() is None
@@ -683,7 +695,7 @@ def test_config_reset_with_nothing_changed_says_so_and_asks_nothing(
 ) -> None:
     from aisquare.cli import config as config_cli
 
-    settings_service.set_value("fleet.escape_key", "f12")
+    save_config(load_config())  # a save that sets nothing (a `config set` is a setting, CF1)
     monkeypatch.setattr(config_cli, "_stdin_is_a_terminal", lambda: True)
     said = runner.invoke(app, ["config", "reset"], input="y\n")
     assert said.exit_code == 0, said.output

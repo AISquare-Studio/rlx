@@ -19,6 +19,7 @@ from aisquare.cli.team import (
     delivery_fields,
     emit_write_warning,
     receipt_suffix,
+    wake_the_addressed,
     warn_board_scope,
 )
 from aisquare.core.console import stderr_console, stdout_console
@@ -414,6 +415,7 @@ def reopen(
     except STORE_ERRORS as exc:
         _fail_team(exc, ref)
     _emit_task(task, verb="reopened")
+    wake_the_addressed(as_session)  # its coder, if auto-stop parked it (AS1)
 
 
 @app.command("done")
