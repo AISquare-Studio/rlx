@@ -1143,6 +1143,54 @@ def test_a_junction_s_lstat_is_a_link_and_no_other_reparse_point_is(
     assert paths.is_link_or_junction(cast(os.stat_result, SimpleNamespace(**info))) is a_link
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_a_listed_entry_s_lstat_is_asked_on_windows_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """SH5b with JF1 (the tester's NIT 2 on #920): off Windows, :class:`paths.LinkReader`
+    tells a link by the type its folder's listing gives (``DirEntry.is_symlink``) and never
+    asks an entry's ``lstat``, which on a POSIX listing is a read of the entry, rlx's home
+    among them. ``DirEntry.stat`` is C code, which the ask-spy of ``os`` (:func:`_asked`)
+    cannot see, so here the listing's entry is a stand-in that writes down each ``stat`` asked
+    of it. It is no symbolic link, and its ``lstat`` would say a junction. On Windows that
+    ``lstat`` is the listing's own (its find data, no read), and it is asked once, so a
+    junction is told; off Windows it is never asked, and the entry is no link."""
+    folder = tmp_path / "user"
+    folder.mkdir()
+    asked: list[bool] = []
+
+    class Entry:
+        name, path = ".aisquare", os.path.join(folder, ".aisquare")
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            asked.append(follow_symlinks)
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG)
+
+    real_scandir = os.scandir
+
+    @contextmanager
+    def scandir(path: Any = ".") -> Iterator[Any]:
+        if os.fspath(path) != os.fspath(folder):
+            with real_scandir(path) as entries:
+                yield entries
+            return
+        yield iter([Entry()])
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "platform", platform)
+        told = paths.LinkReader().is_a_link(folder / ".aisquare")
+
+    if platform == "win32":
+        assert (told, asked) == (True, [False]), "Windows: the listing's own lstat, once"
+    else:
+        assert asked == [], "off Windows an entry's lstat is never asked"
+        assert told is False
+
+
 @pytest.mark.parametrize(
     "case",
     [
