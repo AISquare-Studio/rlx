@@ -1084,6 +1084,8 @@ def test_spawn_manager_builds_the_launch_command_and_records_the_row(
         "AISQUARE_FLEET_AGENT": agent.id,
         "AISQUARE_LAUNCH_ID": "",
         "AISQUARE_LAUNCH_AGENT": "claude-code",
+        # Its account prompt off: a resume after a move goes on as the same session (AW1).
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
         "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0",
         "AISQUARE_TEAM_HUB": "",  # no hub here, so none from the server either
         "AISQUARE_EXPLAINABILITY_TARGET": "",  # nor a deployment override
@@ -2549,6 +2551,7 @@ def test_spawn_can_keep_native_agent_teams_on(
         "AISQUARE_FLEET_AGENT": agent.id,
         "AISQUARE_LAUNCH_ID": "",
         "AISQUARE_LAUNCH_AGENT": "claude-code",
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",  # every window's (AW1)
         "AISQUARE_TEAM_HUB": "",
         "AISQUARE_EXPLAINABILITY_TARGET": "",
         "AISQUARE_PERSONA": "",

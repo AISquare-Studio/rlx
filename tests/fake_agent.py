@@ -998,6 +998,9 @@ class FakeAgentAdapter:
     def unattended_env(self) -> Mapping[str, str]:
         return {"FAKE_AGENT_NO_TIPS": "1"}  # its tip of the day waits for a key
 
+    def account_move_env(self) -> Mapping[str, str]:
+        return {}
+
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()
 

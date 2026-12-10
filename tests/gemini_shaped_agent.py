@@ -1135,6 +1135,9 @@ class GeminiShapedAdapter:
     def unattended_env(self) -> Mapping[str, str]:
         return {}
 
+    def account_move_env(self) -> Mapping[str, str]:
+        return {}
+
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         """Its exporter by its variables alone (docs/cli/telemetry.md), prompts left out."""
         return LaunchPart(
