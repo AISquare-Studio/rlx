@@ -35,8 +35,9 @@ from typing import Any, cast
 
 import pytest
 
-from aisquare.core import paths, workspace
+from aisquare.core import claude_sharing, paths, workspace
 from aisquare.core.workspace import find_project_root, marks_project_root, real_project_root
+from aisquare.services import home_migration, lifecycle
 from tests.conftest import _DEVELOPERS_HOME
 
 ASKS: tuple[tuple[Any, str], ...] = (
@@ -109,10 +110,13 @@ def _told_as_windows_tells_a_junction(
     """Each of ``links``, a symbolic link here, told as Windows tells a junction: its ``lstat``
     a folder's whose reparse tag is a mount point's (:data:`JUNCTION_TAG`), and the folder it
     is in lists it as no symbolic link (``DirEntry.is_symlink``), with that ``lstat`` its own.
-    ``os.readlink`` still reads its text, as Windows' reads a junction's. Pins on every OS what
-    only Windows' legs make for real (:func:`_junction`)."""
+    ``os.stat`` that follows no link is that ``lstat`` too, which ``Path.is_symlink`` asks on
+    3.12 and 3.13 (a stand-in that missed it let ``is_symlink`` see the symbolic link, so a
+    test of rc's ``planned_move`` passed). ``os.readlink`` still reads its text, as Windows'
+    reads a junction's. Pins on every OS what only Windows' legs make for real
+    (:func:`_junction`)."""
     told = {os.path.normpath(os.path.abspath(link)) for link in links}
-    real_lstat, real_scandir = os.lstat, os.scandir
+    real_lstat, real_stat, real_scandir = os.lstat, os.stat, os.scandir
 
     def disguised(path: Any) -> bool:
         return not isinstance(path, int) and os.path.normpath(os.path.abspath(path)) in told
@@ -122,6 +126,11 @@ def _told_as_windows_tells_a_junction(
         if kwargs.get("dir_fd") is None and disguised(path):
             return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG)
         return found
+
+    def stat_of(path: Any, *args: Any, follow_symlinks: bool = True, **kwargs: Any) -> Any:
+        if follow_symlinks:
+            return real_stat(path, *args, **kwargs)
+        return lstat(path, *args, **kwargs)
 
     class Listed:
         """A ``DirEntry`` for a junction, as Windows lists one."""
@@ -143,6 +152,7 @@ def _told_as_windows_tells_a_junction(
     assert all(os.path.islink(link) for link in links), "the premise: symbolic links here"
     with monkeypatch.context() as patched:
         patched.setattr(os, "lstat", lstat)
+        patched.setattr(os, "stat", stat_of)
         patched.setattr(os, "scandir", scandir)
         yield
 
@@ -1209,6 +1219,95 @@ def test_a_variable_naming_a_real_junction_to_an_old_home_that_is_not_there_is_t
     assert paths.home_of() == paths.home_of(
         {name: value for name, value in os.environ.items() if name != variable}
     )
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        pytest.param(lifecycle, "_is_link", id="lifecycle._is_link"),
+        pytest.param(claude_sharing, "_is_link", id="claude_sharing._is_link"),
+        pytest.param(home_migration, "_a_link", id="home_migration._a_link"),
+    ],
+)
+def test_every_link_check_sees_a_junction_as_python_3_11_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: Any, name: str
+) -> None:
+    """JF1's sweep: rlx's other link checks (a delete's guard, a shared part's link, the
+    move's link at ``~/.aisquare``) asked ``os.path.isjunction``, which Python 3.11 has not,
+    so on Windows 3.11 saw no junction. Each asks :func:`paths.is_link_or_junction` of the
+    entry's own ``lstat`` now. Here a junction as 3.11 sees one, on every OS: a folder whose
+    ``lstat`` carries the mount-point reparse tag, and no ``os.path.isjunction`` to ask. It
+    is a link, as a symbolic link is; a folder, a file and nothing are not."""
+    check: Callable[[Path], bool] = getattr(module, name)
+    junction, folder, file = tmp_path / "junction", tmp_path / "folder", tmp_path / "file"
+    junction.mkdir()
+    folder.mkdir()
+    file.write_text("", encoding="utf-8")
+    _link(tmp_path / "link", folder)
+    real_lstat = os.lstat
+
+    def as_windows(path: Any, *args: Any, **kwargs: Any) -> Any:
+        found = real_lstat(path, *args, **kwargs)
+        if isinstance(path, int) or Path(os.fspath(path)) != junction:
+            return found
+        return SimpleNamespace(st_mode=found.st_mode, st_reparse_tag=JUNCTION_TAG)
+
+    with monkeypatch.context() as patched:
+        patched.delattr(os.path, "isjunction", raising=False)
+        patched.setattr(os, "lstat", as_windows)
+        seen = {
+            place: check(tmp_path / place)
+            for place in ("junction", "link", "folder", "file", "nothing")
+        }
+
+    assert seen == {
+        "junction": True,
+        "link": True,
+        "folder": False,
+        "file": False,
+        "nothing": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "a folder",
+        "a symbolic link",
+        pytest.param("a junction", marks=ON_WINDOWS),
+        "a symbolic link told as Windows tells a junction",
+    ],
+)
+def test_a_home_the_move_left_linked_by_a_junction_is_no_second_home(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch, old: str
+) -> None:
+    """JF1's sweep, finding 1: once the move made ``~/.rlx``, ``planned_move`` refuses a
+    ``~/.aisquare`` that is a folder of its own ("both ... are here"), never the link the move
+    left there. On Windows without Developer Mode that link is a junction
+    (``_link_old_home``), which ``is_symlink`` says is none, so a home rlx had moved itself was
+    refused. A junction made for real on Windows, and told so on every OS
+    (:func:`_told_as_windows_tells_a_junction`); a folder is still refused."""
+    new = user_home / ".rlx"
+    new.mkdir()
+    (new / "rlx.db").write_text("", encoding="utf-8")
+    aisquare = user_home / ".aisquare"
+    if old == "a folder":
+        _lay_out(aisquare)
+    else:
+        _link_as("a junction" if old == "a junction" else "a symbolic link", aisquare, new)
+    told = (aisquare,) if old.endswith("tells a junction") else ()
+
+    with _told_as_windows_tells_a_junction(monkeypatch, *told):
+        try:
+            found: object = home_migration.planned_move()
+        except home_migration.MigrationRefused as refused:
+            found = refused.reason
+
+    assert paths.home_of() == (new, paths.NEW)
+    if old == "a folder":
+        assert isinstance(found, str) and "are here" in found, found
+    else:
+        assert found is None
 
 
 def test_spellings_alike_but_for_case_are_one_entry_only_in_one_folder(tmp_path: Path) -> None:
