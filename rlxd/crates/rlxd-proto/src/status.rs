@@ -50,8 +50,9 @@ pub struct StatusData {
     pub clients: Clients,
     /// Who may be the tool-call gate (5.1), for people to read: `signed app only` in a
     /// build that requires rlx's app's signature, `unsigned app at its install path` in
-    /// one that doesn't, or `dev mode (unsigned app accepted)` while rlxd runs in gate dev
-    /// mode.
+    /// one that doesn't (`…, held now by an unsigned (weaker) app` while an `unsigned_user`
+    /// app holds it, #57 part 3), or `dev mode (unsigned app accepted)` while rlxd runs in
+    /// gate dev mode.
     #[schemars(length(min = 1))]
     pub gate: String,
     /// Which build this rlxd is (#57): `signed` when it was built with rlx's app's signer
@@ -344,6 +345,10 @@ impl StatusData {
     /// at its install path may be the gate, as its install's permissions and its
     /// credential allow, the weaker guarantee.
     pub const GATE_UNSIGNED_APP: &str = "unsigned app at its install path";
+    /// [`StatusData::gate`] in such a build while an `unsigned_user` app, pinned by its
+    /// executable's hash, holds the gate: "unsigned (weaker)" (#57 part 3).
+    pub const GATE_UNSIGNED_WEAKER: &str =
+        "unsigned app at its install path, held now by an unsigned (weaker) app";
     /// `gate` in gate dev mode, for unsigned dev and CI builds.
     pub const GATE_DEV_MODE: &str = "dev mode (unsigned app accepted)";
     /// `pipe_acl` when the pipe's DACL holds one entry, for the user rlxd runs as.

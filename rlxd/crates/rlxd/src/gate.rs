@@ -52,8 +52,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use rlxd_proto::{
-    Data, GatePairAnswered, GatePairEnded, GatePairRequested, GatePairUndone, GatePaired, GatePeer,
-    GateTrust as Trust, GateUnpaired, gate_approvers as approvers, gate_types, topics,
+    Data, GateConfirmBy, GatePairAnswered, GatePairEnded, GatePairRequested, GatePairUndone,
+    GatePaired, GatePeer, GatePin, GatePinKind, GateTrust as Trust, GateUnpaired,
+    gate_approvers as approvers, gate_types, topics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +64,7 @@ use tokio::sync::{oneshot, watch};
 use crate::bus::{Audience, Bus};
 use crate::gate_audit::Audit;
 use crate::log::warning;
+use crate::peer::CodeHash;
 use crate::{clock, files, token};
 
 /// The device name a `gate.pair` without one pairs as.
@@ -70,6 +72,10 @@ pub const DEFAULT_DEVICE: &str = "default";
 
 /// How long a new device's `gate.pair` waits for an approval.
 pub const PAIR_WAIT: Duration = Duration::from_secs(120);
+
+/// How many wrong codes the user on the host may type for one request before it ends
+/// (#57 part 3, the hub's #5572).
+pub const CODE_TRIES: u8 = 3;
 
 /// How long a new device's `gate.pair` waits for an approval: [`PAIR_WAIT`], or in a test
 /// build (the `debug-methods` feature) `RLXD_TEST_PAIR_WAIT_MS`, so a test sees a request
@@ -115,6 +121,38 @@ struct Device {
     /// before rlxd kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trust: Option<Trust>,
+    /// For a device paired as `unsigned_user`: the hash of the code its app ran when its
+    /// pairing was confirmed, which every later hello must match (#57 part 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<StoredPin>,
+}
+
+/// A device's pin as gate.json keeps it: the whole hash, which nothing else holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredPin {
+    kind: GatePinKind,
+    hash: String,
+}
+
+impl StoredPin {
+    /// The pin of the code `code`.
+    pub fn of(code: &CodeHash) -> Self {
+        Self {
+            kind: code.kind(),
+            hash: code.hex(),
+        }
+    }
+
+    /// Whether the peer runs this code: its hash is this pin's, compared in constant time.
+    pub fn matches(&self, code: &CodeHash) -> bool {
+        self.kind == code.kind() && token::matches(&self.hash, &code.hex())
+    }
+
+    /// This pin as the wire shows it: its kind and short form.
+    pub fn pin(&self) -> GatePin {
+        let short: String = self.hash.chars().take(GatePin::SHORT).collect();
+        GatePin::new(self.kind, short).expect("a stored pin's hash is lowercase hex")
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -174,6 +212,26 @@ struct Pending {
     requested_at: String,
     expires_at: String,
     answer: oneshot::Sender<Answer>,
+    /// The code the user on the host types to confirm it (#57 part 3).
+    code: String,
+    /// The wrong codes left before the request ends.
+    tries_left: u8,
+    /// What the asking app's peer check rested on: `unsigned_user` makes it a pin request.
+    trust: Trust,
+    /// For a pin request, the hash a confirm pins.
+    pin: Option<CodeHash>,
+    /// A paired device pairing again.
+    re_pair: bool,
+    /// The connection that asked, which may never confirm it.
+    requester: u64,
+}
+
+impl Pending {
+    /// Whether a confirm pins the asking app's hash: its peer check rests on
+    /// `unsigned_user`, so the user on the host may confirm it, with its code, at any time.
+    fn pins(&self) -> bool {
+        self.trust == Trust::UnsignedUser
+    }
 }
 
 /// Who answers a pairing request.
@@ -190,6 +248,9 @@ pub enum Approver {
     /// The user on the host, a command-line or TUI client: only while no device is
     /// paired.
     Host,
+    /// The user on the host who typed a pin request's code (#57 part 3): at any time, for
+    /// that request alone.
+    HostCode,
 }
 
 /// How a pairing request was answered, and by whom.
@@ -199,6 +260,8 @@ pub enum Answer {
     Approved(Approver),
     /// Denied, by the `approved_by` named.
     Denied(String),
+    /// Ended by too many wrong codes.
+    Cancelled,
 }
 
 /// One app connection's hold on the gate. Dropping it lets go.
@@ -227,9 +290,20 @@ pub struct Paired {
     pub drop_caller: bool,
     /// The new credential's SHA-256, to undo it if the reply can't be delivered.
     pub sha256: String,
-    /// For a re-pairing, the credential it replaced: its SHA-256 and when it was made,
-    /// which an undelivered reply puts back.
-    pub replaced: Option<(String, String)>,
+    /// For a re-pairing, what it replaced, which an undelivered reply puts back.
+    pub replaced: Option<Replaced>,
+    /// For `unsigned_user`, the pin now.
+    pub pin: Option<GatePin>,
+}
+
+/// What a re-pairing replaced: the credential's SHA-256, when it was made, and the pin
+/// and level it had.
+#[derive(Clone, Debug)]
+pub struct Replaced {
+    sha256: String,
+    created: String,
+    pin: Option<StoredPin>,
+    trust: Option<Trust>,
 }
 
 /// Why `gate.pair` did not pair.
@@ -237,8 +311,15 @@ pub struct Paired {
 pub enum Refused {
     /// The caller may not pair this device: `not_gate`.
     NotGate(String),
-    /// A new device, while another is paired: it needs an approval.
-    NeedsApproval(String),
+    /// It needs a confirm: a new device while another is paired, or (#57 part 3) an
+    /// `unsigned_user` app's first pairing, or a paired device's re-pairing whose
+    /// executable isn't its pin.
+    NeedsApproval {
+        /// The device.
+        device: String,
+        /// Whether it is a paired device pairing again.
+        re_pair: bool,
+    },
     /// gate.json could not be written.
     Failed(String),
 }
@@ -256,6 +337,14 @@ pub enum AnswerError {
     Revoked(String),
     /// The audit could not record the answer, so it was not given.
     Failed(String),
+    /// The request's own device, or its own connection, answered it (#57 part 3).
+    SelfConfirm,
+    /// The user on the host answered a pin request without its code.
+    CodeRequired,
+    /// The code was wrong: the tries left.
+    WrongCode(u8),
+    /// The last wrong code: the request ended.
+    TooManyTries,
 }
 
 /// What `gate.unpair` could not do.
@@ -273,6 +362,12 @@ pub struct Request {
     pub request_id: String,
     /// The answer, when one comes.
     pub answer: oneshot::Receiver<Answer>,
+    /// Its code, for the asking app alone to show (#57 part 3).
+    pub code: String,
+    /// When it ends unconfirmed.
+    pub expires_at: String,
+    /// Who may confirm it.
+    pub confirm: Vec<GateConfirmBy>,
 }
 
 impl Gate {
@@ -408,12 +503,15 @@ impl Gate {
             credential,
             caller,
             GatePeer::default(),
-            Trust::UnsignedUser,
+            Trust::UnsignedProtected,
+            None,
         )
     }
 
-    /// [`Gate::pair`], from the process `peer`, which passed the peer check as `trust`:
-    /// the audit keeps both with the pairing.
+    /// [`Gate::pair`], from the process `peer`, which passed the peer check as `trust`,
+    /// running `code`: the audit keeps both with the pairing. An `unsigned_user` app pairs
+    /// only by a confirm from outside it (#57 part 3): its first pairing, and a re-pairing
+    /// whose code isn't the device's pin, need one ([`Refused::NeedsApproval`]).
     pub fn pair_as(
         &self,
         device: Option<&str>,
@@ -421,6 +519,7 @@ impl Gate {
         caller: Option<u64>,
         peer: GatePeer,
         trust: Trust,
+        code: Option<&CodeHash>,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if let Some(credential) = credential {
@@ -442,17 +541,45 @@ impl Gate {
                     "that gate_credential is device {paired:?}'s, not {device:?}'s"
                 )));
             }
+            // Its own credential approves an unsigned_user app's re-pairing only while it
+            // runs the pinned code: a changed app, or a device with no pin, needs a confirm
+            // from outside it, and the old credential never moves the pin.
+            let pinned = state.devices[index].pin.clone();
+            if trust == Trust::UnsignedUser
+                && !pinned
+                    .as_ref()
+                    .is_some_and(|pin| code.is_some_and(|code| pin.matches(code)))
+            {
+                return Err(Refused::NeedsApproval {
+                    device: paired,
+                    re_pair: true,
+                });
+            }
+            let pin = if trust == Trust::UnsignedUser {
+                pinned
+            } else {
+                None
+            };
             let (new, sha256) = mint().map_err(Refused::Failed)?;
             let mut devices = state.devices.clone();
+            let replaced = Replaced {
+                sha256: devices[index].sha256.clone(),
+                created: devices[index].created.clone(),
+                pin: devices[index].pin.clone(),
+                trust: devices[index].trust,
+            };
             let old = std::mem::replace(&mut devices[index].sha256, sha256);
-            let old_created = std::mem::replace(&mut devices[index].created, clock::now());
+            devices[index].created = clock::now();
             devices[index].trust = Some(trust);
+            devices[index].pin.clone_from(&pin);
             let sha256 = devices[index].sha256.clone();
             let route = devices[index].route;
+            let shown = pin.as_ref().map(StoredPin::pin);
             // A device that presents its current credential approves its own re-pairing.
             let event = GatePaired::new(&paired, route.name(), &paired, true, trust)
                 .map_err(|e| Refused::Failed(e.to_string()))?
-                .with_peer(peer);
+                .with_peer(peer)
+                .with_pin(shown.clone());
             self.record(&mut state, gate_types::PAIRED, &event)
                 .map_err(Refused::Failed)?;
             if let Err(e) = self.save(&devices, &state.revoked) {
@@ -481,7 +608,8 @@ impl Gate {
                 dropped: dropped + usize::from(drop_caller),
                 drop_caller,
                 sha256,
-                replaced: Some((old, old_created)),
+                replaced: Some(replaced),
+                pin: shown,
             });
         }
         let device = device.unwrap_or(DEFAULT_DEVICE);
@@ -493,8 +621,13 @@ impl Gate {
                 look_alike(&paired.device, device)
             )));
         }
-        if !state.devices.is_empty() {
-            return Err(Refused::NeedsApproval(device.to_owned()));
+        // A new device once one is paired, and an unsigned_user app's first pairing, wait
+        // for a confirm.
+        if !state.devices.is_empty() || trust == Trust::UnsignedUser {
+            return Err(Refused::NeedsApproval {
+                device: device.to_owned(),
+                re_pair: false,
+            });
         }
         // Trust on first use: the user on the host's, as the audit names it.
         let approved_by = state.host().to_owned();
@@ -506,6 +639,7 @@ impl Gate {
             None,
             peer,
             trust,
+            None,
         )
     }
 
@@ -526,12 +660,16 @@ impl Gate {
             approver,
             request_id,
             GatePeer::default(),
-            Trust::UnsignedUser,
+            Trust::UnsignedProtected,
+            None,
+            false,
         )
     }
 
     /// [`Gate::pair_approved`], for the process `peer` that asked, which passed the peer
-    /// check as `trust`: the audit keeps both.
+    /// check as `trust` running `code`: the audit keeps both. For `unsigned_user`, `code`
+    /// is pinned. `re_pair`: the paired `device` pairs again, its connections dropped.
+    #[allow(clippy::too_many_arguments)]
     pub fn pair_approved_as(
         &self,
         device: &str,
@@ -539,16 +677,38 @@ impl Gate {
         request_id: &str,
         peer: GatePeer,
         trust: Trust,
+        code: Option<&CodeHash>,
+        re_pair: bool,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
+        let pin = match (trust, code) {
+            (Trust::UnsignedUser, Some(code)) => Some(StoredPin::of(code)),
+            (Trust::UnsignedUser, None) => {
+                return Err(Refused::NotGate(
+                    "rlxd read no hash of the app's code to pin".to_owned(),
+                ));
+            }
+            _ => None,
+        };
+        let approved_by = state
+            .approved_by(approver)
+            .map_err(|why| Refused::NotGate(format!("its approval no longer holds: {why}")))?;
+        if re_pair {
+            return self.re_pair(
+                &mut state,
+                device,
+                approved_by,
+                request_id,
+                peer,
+                trust,
+                pin,
+            );
+        }
         if state.devices.iter().any(|d| same_name(&d.device, device)) {
             return Err(Refused::NotGate(format!(
                 "a device named like {device:?} was paired by another request meanwhile"
             )));
         }
-        let approved_by = state
-            .approved_by(approver)
-            .map_err(|why| Refused::NotGate(format!("its approval no longer holds: {why}")))?;
         self.add(
             &mut state,
             device,
@@ -557,7 +717,69 @@ impl Gate {
             Some(request_id.to_owned()),
             peer,
             trust,
+            pin,
         )
+    }
+
+    /// Pairs the paired `device` again, confirmed by `approved_by` (request
+    /// `request_id`): a new credential, at `trust`, pinned at `pin`. Its app connections,
+    /// which used the old one, are dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn re_pair(
+        &self,
+        state: &mut State,
+        device: &str,
+        approved_by: String,
+        request_id: &str,
+        peer: GatePeer,
+        trust: Trust,
+        pin: Option<StoredPin>,
+    ) -> Result<Paired, Refused> {
+        let Some(index) = state.devices.iter().position(|d| d.device == device) else {
+            return Err(Refused::NotGate(format!(
+                "device {device:?} was unpaired meanwhile"
+            )));
+        };
+        let shown = pin.as_ref().map(StoredPin::pin);
+        let event = GatePaired::new(device, Route::Local.name(), approved_by, true, trust)
+            .and_then(|event| event.with_request(Some(request_id.to_owned())))
+            .map_err(|e| Refused::Failed(e.to_string()))?
+            .with_peer(peer)
+            .with_pin(shown.clone());
+        let (credential, sha256) = mint().map_err(Refused::Failed)?;
+        let mut devices = state.devices.clone();
+        let replaced = Replaced {
+            sha256: devices[index].sha256.clone(),
+            created: devices[index].created.clone(),
+            pin: devices[index].pin.clone(),
+            trust: devices[index].trust,
+        };
+        devices[index].sha256.clone_from(&sha256);
+        devices[index].created = clock::now();
+        devices[index].trust = Some(trust);
+        devices[index].pin = pin;
+        let route = devices[index].route;
+        self.record(state, gate_types::PAIRED, &event)
+            .map_err(Refused::Failed)?;
+        if let Err(e) = self.save(&devices, &state.revoked) {
+            self.record_undone(state, device, true);
+            return Err(Refused::Failed(format!("cannot write gate.json: {e}")));
+        }
+        state.devices = devices;
+        self.publish(gate_types::PAIRED, &event);
+        let old = replaced.sha256.clone();
+        let dropped = kick(state, |holder| holder.sha256 == old, None);
+        Ok(Paired {
+            credential,
+            device: device.to_owned(),
+            route,
+            trust,
+            dropped,
+            drop_caller: false,
+            sha256,
+            replaced: Some(replaced),
+            pin: shown,
+        })
     }
 
     /// Pairs the new `device`, approved by `approved_by` (for request `request_id`), from
@@ -573,11 +795,14 @@ impl Gate {
         request_id: Option<String>,
         peer: GatePeer,
         trust: Trust,
+        pin: Option<StoredPin>,
     ) -> Result<Paired, Refused> {
+        let shown = pin.as_ref().map(StoredPin::pin);
         let event = GatePaired::new(device, route.name(), approved_by, false, trust)
             .and_then(|event| event.with_request(request_id))
             .map_err(|e| Refused::Failed(e.to_string()))?
-            .with_peer(peer);
+            .with_peer(peer)
+            .with_pin(shown.clone());
         let (credential, sha256) = mint().map_err(Refused::Failed)?;
         let mut devices = state.devices.clone();
         devices.push(Device {
@@ -587,6 +812,7 @@ impl Gate {
             created: clock::now(),
             last_seen: None,
             trust: Some(trust),
+            pin,
         });
         // An approver who said `force` let the new device take a revoked name.
         let revoked: Vec<String> = state
@@ -613,6 +839,7 @@ impl Gate {
             drop_caller: false,
             sha256,
             replaced: None,
+            pin: shown,
         })
     }
 
@@ -624,12 +851,7 @@ impl Gate {
     ///   first pairing;
     /// - a new device is unpaired, so none is left paired with a credential nobody
     ///   received.
-    pub fn undo_undelivered(
-        &self,
-        device: &str,
-        sha256: &str,
-        replaced: Option<&(String, String)>,
-    ) {
+    pub fn undo_undelivered(&self, device: &str, sha256: &str, replaced: Option<&Replaced>) {
         let mut state = self.state();
         let Some(index) = state
             .devices
@@ -640,9 +862,11 @@ impl Gate {
         };
         let mut devices = state.devices.clone();
         let undo = match replaced {
-            Some((old, created)) => {
-                devices[index].sha256.clone_from(old);
-                devices[index].created.clone_from(created);
+            Some(old) => {
+                devices[index].sha256.clone_from(&old.sha256);
+                devices[index].created.clone_from(&old.created);
+                devices[index].pin.clone_from(&old.pin);
+                devices[index].trust = old.trust;
                 "its previous credential is back"
             }
             None => {
@@ -668,14 +892,41 @@ impl Gate {
         }
     }
 
-    /// Makes a pairing request for the new `device`, from the peer `peer_pid` running
-    /// `peer_image`, which waits for an answer. One request per device name waits at a
-    /// time.
+    /// [`Gate::request_as`] for a request that pins nothing, from no connection.
+    #[cfg(test)]
     pub fn request(
         &self,
         device: &str,
         peer_pid: Option<u32>,
         peer_image: Option<String>,
+    ) -> Result<Request, Refused> {
+        self.request_as(
+            device,
+            peer_pid,
+            peer_image,
+            Trust::UnsignedProtected,
+            None,
+            false,
+            0,
+        )
+    }
+
+    /// Makes a pairing request for `device`, from the peer `peer_pid` running
+    /// `peer_image` on connection `requester`, which waits for an answer. One request per
+    /// device name waits at a time. Its peer check rests on `trust`, running `code`: for
+    /// `unsigned_user` a confirm pins `code`, and the user on the host may give it, with
+    /// the request's code, at any time (#57 part 3). `re_pair`: a paired device pairs
+    /// again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_as(
+        &self,
+        device: &str,
+        peer_pid: Option<u32>,
+        peer_image: Option<String>,
+        trust: Trust,
+        code: Option<&CodeHash>,
+        re_pair: bool,
+        requester: u64,
     ) -> Result<Request, Refused> {
         let mut state = self.state();
         if state.pending.iter().any(|p| same_name(&p.device, device)) {
@@ -693,6 +944,7 @@ impl Gate {
             .chars()
             .take(16)
             .collect::<String>();
+        let pairing_code = pairing_code().map_err(Refused::Failed)?;
         let (answer, answered) = oneshot::channel();
         let now = SystemTime::now();
         let pending = Pending {
@@ -703,7 +955,23 @@ impl Gate {
             requested_at: clock::format(now),
             expires_at: clock::format(now + pair_wait()),
             answer,
+            code: pairing_code.clone(),
+            tries_left: CODE_TRIES,
+            trust,
+            pin: code.cloned(),
+            re_pair,
+            requester,
         };
+        // Another paired device confirms any request; the user on the host a pin request
+        // at any time, and any other while no device is paired.
+        let mut confirm = Vec::new();
+        if state.devices.iter().any(|d| !same_name(&d.device, device)) {
+            confirm.push(GateConfirmBy::Device);
+        }
+        if pending.pins() || state.devices.is_empty() {
+            confirm.push(GateConfirmBy::Host);
+        }
+        let expires_at = pending.expires_at.clone();
         let revoked = state.revoked.iter().any(|r| same_name(r, device));
         let event = GatePeer::new(pending.peer_pid, pending.peer_image.clone()).and_then(|peer| {
             GatePairRequested::new(
@@ -715,6 +983,7 @@ impl Gate {
                 &pending.requested_at,
                 &pending.expires_at,
             )
+            .map(|event| event.with_confirm(trust, code.map(CodeHash::pin), re_pair))
         });
         state.pending.push(pending);
         match event {
@@ -724,6 +993,9 @@ impl Gate {
         Ok(Request {
             request_id,
             answer: answered,
+            code: pairing_code,
+            expires_at,
+            confirm,
         })
     }
 
@@ -770,15 +1042,18 @@ impl Gate {
         })
     }
 
-    /// The requests waiting for an answer: each one's id, device name, route, the peer
-    /// that asked (pid and binary), and whether the name is one the user revoked.
-    pub fn requests(&self) -> Vec<Value> {
+    /// The requests waiting for an answer, or with `pins_only` the pin requests alone:
+    /// each one's id, device name, route, the peer that asked (pid and binary), whether
+    /// the name is one the user revoked, its peer check's level and pin, and whether it
+    /// re-pairs a device. Never its code.
+    pub fn requests(&self, pins_only: bool) -> Vec<Value> {
         let state = self.state();
         state
             .pending
             .iter()
+            .filter(|p| !pins_only || p.pins())
             .map(|p| {
-                json!({
+                let mut listed = json!({
                     "request_id": p.request_id,
                     "device": p.device,
                     "route": Route::Local.name(),
@@ -786,9 +1061,30 @@ impl Gate {
                     "revoked": state.revoked.iter().any(|r| same_name(r, &p.device)),
                     "requested_at": p.requested_at,
                     "expires_at": p.expires_at,
-                })
+                    "trust": p.trust.name(),
+                    "label": p.trust.label(),
+                    "re_pair": p.re_pair,
+                });
+                if let Some(pin) = &p.pin {
+                    listed["pin"] = json!(pin.pin());
+                }
+                listed
             })
             .collect()
+    }
+
+    /// Whether the app of the device whose credential is `credential` runs `code`, the
+    /// device's pin: what an `unsigned_user` hello must show (#57 part 3). Else the
+    /// device's pin as the wire shows it, `None` when it has none.
+    pub fn pinned(&self, credential: &str, code: Option<&CodeHash>) -> Result<(), Option<GatePin>> {
+        let state = self.state();
+        let Some(index) = find(&state.devices, credential) else {
+            return Err(None);
+        };
+        match &state.devices[index].pin {
+            Some(pin) if code.is_some_and(|code| pin.matches(code)) => Ok(()),
+            pin => Err(pin.as_ref().map(StoredPin::pin)),
+        }
     }
 
     /// Answers the waiting request `request_id`, as `approver`, who must still be one
@@ -797,6 +1093,7 @@ impl Gate {
     /// user revoked needs `force`. The audit records the answer first: if it can't,
     /// nothing is answered. Returns the request's device and who answered, as the audit
     /// names them.
+    #[cfg(test)]
     pub fn answer(
         &self,
         request_id: &str,
@@ -804,13 +1101,92 @@ impl Gate {
         force: bool,
         approver: &Approver,
     ) -> Result<(String, String), AnswerError> {
+        self.answer_as(request_id, approve, force, approver, None, None, None)
+    }
+
+    /// [`Gate::answer`], from connection `connection` of the process `peer_pid`, with the
+    /// `code` the user on the host typed (#57 part 3). The request's own device and
+    /// connection never answer it. Nor does the pinned code itself: a paired device's
+    /// answer to a pin request is refused when it comes from the asking process, or when
+    /// that device's pin is the request's (on one host, every local unsigned_user app runs
+    /// the same code, so a pin request is confirmed by the host's code, or by a device not
+    /// pinned to it: signed, protected, or later SSH). The user on the host answers a pin
+    /// request only with its code: a wrong one costs a try, and the last ends the request.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answer_as(
+        &self,
+        request_id: &str,
+        approve: bool,
+        force: bool,
+        approver: &Approver,
+        code: Option<&str>,
+        connection: Option<u64>,
+        peer_pid: Option<u32>,
+    ) -> Result<(String, String), AnswerError> {
         let mut state = self.state();
-        let approved_by = state.approved_by(approver).map_err(AnswerError::NotGate)?;
         let index = state
             .pending
             .iter()
             .position(|p| p.request_id == request_id)
             .ok_or(AnswerError::NoRequest)?;
+        let own_device = matches!(
+            approver,
+            Approver::Device { device, .. } if same_name(device, &state.pending[index].device)
+        );
+        if own_device || connection == Some(state.pending[index].requester) {
+            return Err(AnswerError::SelfConfirm);
+        }
+        if let Approver::Device { sha256, .. } = approver
+            && state.pending[index].pins()
+        {
+            let pending = &state.pending[index];
+            // (a) The asking process, as another of its devices.
+            let same_process = peer_pid.is_some() && peer_pid == pending.peer_pid;
+            // (b) The pinned code confirming itself: the approving device runs it too.
+            let same_code = state
+                .devices
+                .iter()
+                .find(|d| &d.sha256 == sha256)
+                .and_then(|d| d.pin.as_ref())
+                .is_some_and(|pin| pending.pin.as_ref().is_some_and(|code| pin.matches(code)));
+            if same_process || same_code {
+                return Err(AnswerError::SelfConfirm);
+            }
+        }
+        let approver = match approver {
+            Approver::Host if state.pending[index].pins() => {
+                let Some(given) = code else {
+                    return Err(AnswerError::CodeRequired);
+                };
+                if !code_matches(&state.pending[index].code, given) {
+                    let pending = &mut state.pending[index];
+                    pending.tries_left = pending.tries_left.saturating_sub(1);
+                    if pending.tries_left > 0 {
+                        warning!(
+                            "gate: a wrong code for pairing request {request_id}: {} tries left",
+                            pending.tries_left
+                        );
+                        return Err(AnswerError::WrongCode(pending.tries_left));
+                    }
+                    let pending = state.pending.remove(index);
+                    let _ = pending.answer.send(Answer::Cancelled);
+                    match GatePairEnded::new(&pending.request_id, &pending.device) {
+                        Ok(event) => self.publish(gate_types::PAIR_CANCELLED, &event),
+                        Err(e) => {
+                            warning!("gate: request {request_id}'s end is not published: {e}")
+                        }
+                    }
+                    warning!(
+                        "gate: pairing request {request_id} for {:?} ended: {CODE_TRIES} wrong codes",
+                        pending.device
+                    );
+                    return Err(AnswerError::TooManyTries);
+                }
+                Approver::HostCode
+            }
+            other => other.clone(),
+        };
+        let approved_by = state.approved_by(&approver).map_err(AnswerError::NotGate)?;
         let device = &state.pending[index].device;
         if approve && !force && state.revoked.iter().any(|r| same_name(r, device)) {
             return Err(AnswerError::Revoked(device.clone()));
@@ -828,7 +1204,7 @@ impl Gate {
             .map_err(AnswerError::Failed)?;
         let pending = state.pending.remove(index);
         let answer = if approve {
-            Answer::Approved(approver.clone())
+            Answer::Approved(approver)
         } else {
             Answer::Denied(approved_by.clone())
         };
@@ -859,6 +1235,10 @@ impl Gate {
                 });
                 if let Some(trust) = d.trust {
                     listed["trust"] = json!(trust.name());
+                    listed["label"] = json!(trust.label());
+                }
+                if let Some(pin) = &d.pin {
+                    listed["pin"] = json!(pin.pin());
                 }
                 listed
             })
@@ -1094,6 +1474,8 @@ impl State {
                  user on the host approves only while no device is paired"
                     .to_owned(),
             ),
+            // The code was checked for this request alone.
+            Approver::HostCode => Ok(approvers::CLI_CODE.to_owned()),
             Approver::Device { device, sha256 } => {
                 if self.devices.iter().any(|d| &d.sha256 == sha256) {
                     Ok(device.clone())
@@ -1123,6 +1505,38 @@ fn find(devices: &[Device], credential: &str) -> Option<usize> {
     devices
         .iter()
         .position(|d| token::matches(&d.sha256, &sha256))
+}
+
+/// A request's code (#57 part 3): 8 characters of Crockford base32, 40 random bits, as
+/// `XXXX-XXXX`.
+fn pairing_code() -> Result<String, String> {
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let hex = token::random_hex().map_err(|e| e.to_string())?;
+    let bits = hex
+        .get(..10)
+        .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+        .ok_or("the random source gave too little")?;
+    let chars: Vec<char> = (0..8)
+        .rev()
+        .map(|i| char::from(CROCKFORD[((bits >> (i * 5)) & 31) as usize]))
+        .collect();
+    Ok(format!(
+        "{}-{}",
+        chars[..4].iter().collect::<String>(),
+        chars[4..].iter().collect::<String>()
+    ))
+}
+
+/// Whether `given`, as a person typed it, is `code`: its case, spaces and dash aside,
+/// compared in constant time.
+fn code_matches(code: &str, given: &str) -> bool {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase())
+            .collect()
+    };
+    token::matches(&plain(code), &plain(given))
 }
 
 /// A new credential, and its SHA-256.
@@ -1378,7 +1792,7 @@ mod tests {
             gate.answer(&b.request_id, true, false, &Approver::Host),
             Err(AnswerError::NotGate(_))
         ));
-        assert_eq!(gate.requests().len(), 2, "nothing answered");
+        assert_eq!(gate.requests(false).len(), 2, "nothing answered");
         assert_eq!(gate.devices().len(), 1, "nothing paired");
         // A reset: no device is paired, so the host answers, both requests.
         gate.unpair(None).unwrap();
@@ -1504,7 +1918,7 @@ mod tests {
             gate.answer(&request.request_id, true, false, &by),
             Err(AnswerError::Failed(_))
         ));
-        assert_eq!(gate.requests().len(), 1, "it still waits");
+        assert_eq!(gate.requests(false).len(), 1, "it still waits");
         assert!(matches!(
             gate.pair(None, Some(&a.credential), None),
             Err(Refused::Failed(_))
@@ -1633,7 +2047,7 @@ mod tests {
         ));
         assert!(matches!(
             gate.pair(Some("laptop"), None, None),
-            Err(Refused::NeedsApproval(_))
+            Err(Refused::NeedsApproval { .. })
         ));
     }
 
@@ -1736,14 +2150,14 @@ mod tests {
         approved(&gate, &a.credential, "laptop");
         gate.unpair(Some("laptop")).unwrap();
         let again = gate.request("laptop", Some(7), Some("/x".into())).unwrap();
-        assert_eq!(gate.requests()[0]["revoked"], true);
-        assert_eq!(gate.requests()[0]["peer"]["pid"], 7);
+        assert_eq!(gate.requests(false)[0]["revoked"], true);
+        assert_eq!(gate.requests(false)[0]["peer"]["pid"], 7);
         let by = approver(&gate, &a.credential);
         assert!(matches!(
             gate.answer(&again.request_id, true, false, &by),
             Err(AnswerError::Revoked(_))
         ));
-        assert_eq!(gate.requests().len(), 1, "it still waits");
+        assert_eq!(gate.requests(false).len(), 1, "it still waits");
         gate.answer(&again.request_id, true, true, &by).unwrap();
         gate.pair_approved("laptop", &by, &again.request_id)
             .unwrap();
@@ -1901,5 +2315,541 @@ mod tests {
         assert!(same_name("lap top", "lap  top"));
         assert!(same_name("рсе", "pce"), "all-Cyrillic look-alike");
         assert!(!same_name("laptop", "desktop"));
+    }
+
+    // --- #57 part 3: the unsigned_user executable-hash pin -----------------------------
+
+    /// A code hash: `byte` 32 times.
+    fn code(byte: u8) -> CodeHash {
+        CodeHash::new(GatePinKind::Sha256, vec![byte; 32])
+    }
+
+    /// `device`'s pin request from connection `requester`, running `code`, confirmed by
+    /// the user on the host from connection `by` with its code: the pairing.
+    fn pinned_by_host(gate: &Arc<Gate>, device: &str, code: &CodeHash, re_pair: bool) -> Paired {
+        let request = gate
+            .request_as(
+                device,
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(code),
+                re_pair,
+                41,
+            )
+            .unwrap();
+        gate.answer_as(
+            &request.request_id,
+            true,
+            false,
+            &Approver::Host,
+            Some(&request.code),
+            Some(42),
+            None,
+        )
+        .unwrap();
+        gate.pair_approved_as(
+            device,
+            &Approver::HostCode,
+            &request.request_id,
+            GatePeer::default(),
+            Trust::UnsignedUser,
+            Some(code),
+            re_pair,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_unsigned_user_first_pairing_waits_and_the_host_confirms_it_with_its_code() {
+        let gate = gate("pin-first");
+        let a = code(0xa1);
+        // No trust on first use for an unsigned_user app: it needs a confirm.
+        assert!(matches!(
+            gate.pair_as(
+                None,
+                None,
+                None,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&a)
+            ),
+            Err(Refused::NeedsApproval { re_pair: false, .. })
+        ));
+        let request = gate
+            .request_as(
+                "default",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&a),
+                false,
+                41,
+            )
+            .unwrap();
+        assert_eq!(
+            request.confirm,
+            [GateConfirmBy::Host],
+            "no device to confirm it"
+        );
+        let code_shape = |text: &str| {
+            text.len() == 9
+                && text.as_bytes()[4] == b'-'
+                && text
+                    .chars()
+                    .filter(|c| *c != '-')
+                    .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c))
+        };
+        assert!(code_shape(&request.code), "{}", request.code);
+        let listed = &gate.requests(true)[0];
+        assert_eq!(listed["pin"], json!(a.pin()), "{listed}");
+        assert_eq!(listed["label"], "unsigned (weaker)");
+        assert!(
+            !listed.to_string().contains(&request.code),
+            "never the code"
+        );
+        let id = &request.request_id;
+        let answer = |given: Option<&str>| {
+            gate.answer_as(id, true, false, &Approver::Host, given, Some(42), None)
+        };
+        assert!(matches!(answer(None), Err(AnswerError::CodeRequired)));
+        assert!(matches!(
+            answer(Some("0000-0000")),
+            Err(AnswerError::WrongCode(2))
+        ));
+        // As a person types it: lower case, no dash, spaces.
+        let typed = format!(" {} ", request.code.replace('-', "").to_lowercase());
+        assert_eq!(
+            answer(Some(&typed)).unwrap(),
+            ("default".to_owned(), approvers::CLI_CODE.to_owned())
+        );
+        let paired = gate
+            .pair_approved_as(
+                "default",
+                &Approver::HostCode,
+                id,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&a),
+                false,
+            )
+            .unwrap();
+        assert_eq!(paired.pin, Some(a.pin()));
+        // Every later hello must run the pinned code.
+        assert_eq!(gate.pinned(&paired.credential, Some(&a)), Ok(()));
+        assert_eq!(
+            gate.pinned(&paired.credential, Some(&code(0xb2))),
+            Err(Some(a.pin()))
+        );
+        assert_eq!(gate.pinned(&paired.credential, None), Err(Some(a.pin())));
+        let listed = &gate.devices()[0];
+        assert_eq!(listed["pin"], json!(a.pin()), "{listed}");
+        assert_eq!(listed["label"], "unsigned (weaker)", "{listed}");
+        // The full hash is gate.json's alone: never the audit's.
+        let full = a.hex();
+        assert!(
+            fs::read_to_string(gate.dir.join("gate.json"))
+                .unwrap()
+                .contains(&full)
+        );
+        let audit = fs::read_to_string(gate.dir.join(crate::gate_audit::FILE)).unwrap();
+        assert!(
+            audit.contains(&a.pin().short) && !audit.contains(&full),
+            "{audit}"
+        );
+    }
+
+    #[test]
+    fn three_wrong_codes_end_the_request() {
+        let gate = gate("pin-tries");
+        let mut request = gate
+            .request_as(
+                "default",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(1)),
+                false,
+                41,
+            )
+            .unwrap();
+        let id = request.request_id.clone();
+        let wrong = || {
+            gate.answer_as(
+                &id,
+                true,
+                false,
+                &Approver::Host,
+                Some("ZZZZ-ZZZZ"),
+                Some(42),
+                None,
+            )
+        };
+        assert!(matches!(wrong(), Err(AnswerError::WrongCode(2))));
+        assert!(matches!(wrong(), Err(AnswerError::WrongCode(1))));
+        assert!(matches!(wrong(), Err(AnswerError::TooManyTries)));
+        assert!(gate.requests(false).is_empty(), "the request ended");
+        assert!(matches!(request.answer.try_recv(), Ok(Answer::Cancelled)));
+        // Not even the right code answers it now.
+        assert!(matches!(
+            gate.answer_as(
+                &id,
+                true,
+                false,
+                &Approver::Host,
+                Some(&request.code),
+                Some(42),
+                None
+            ),
+            Err(AnswerError::NoRequest)
+        ));
+    }
+
+    #[test]
+    fn a_changed_app_re_pairs_only_by_a_confirm_from_outside_it() {
+        let gate = gate("pin-repair");
+        let (a, b) = (code(0xa1), code(0xb2));
+        let first = pinned_by_host(&gate, "laptop", &a, false);
+        // The same code: its own credential rotates it, and the pin stays.
+        let rotated = gate
+            .pair_as(
+                None,
+                Some(&first.credential),
+                None,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&a),
+            )
+            .unwrap();
+        assert_eq!(rotated.pin, Some(a.pin()));
+        // A changed app: the old credential never moves the pin.
+        assert!(matches!(
+            gate.pair_as(
+                None,
+                Some(&rotated.credential),
+                None,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&b)
+            ),
+            Err(Refused::NeedsApproval { re_pair: true, .. })
+        ));
+        let request = gate
+            .request_as(
+                "laptop",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&b),
+                true,
+                41,
+            )
+            .unwrap();
+        assert_eq!(
+            request.confirm,
+            [GateConfirmBy::Host],
+            "laptop alone is paired"
+        );
+        // Never its own device, nor its own connection.
+        let own = approver(&gate, &rotated.credential);
+        let id = &request.request_id;
+        assert!(matches!(
+            gate.answer_as(id, true, false, &own, None, Some(43), None),
+            Err(AnswerError::SelfConfirm)
+        ));
+        assert!(matches!(
+            gate.answer_as(
+                id,
+                true,
+                false,
+                &Approver::Host,
+                Some(&request.code),
+                Some(41),
+                None
+            ),
+            Err(AnswerError::SelfConfirm)
+        ));
+        gate.answer_as(
+            id,
+            true,
+            false,
+            &Approver::Host,
+            Some(&request.code),
+            Some(42),
+            None,
+        )
+        .unwrap();
+        let again = gate
+            .pair_approved_as(
+                "laptop",
+                &Approver::HostCode,
+                id,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&b),
+                true,
+            )
+            .unwrap();
+        assert_eq!(again.pin, Some(b.pin()));
+        assert_eq!(gate.devices().len(), 1, "the same device, pinned anew");
+        assert!(
+            gate.device_of(&rotated.credential).is_none(),
+            "its old credential is gone"
+        );
+        assert_eq!(gate.pinned(&again.credential, Some(&b)), Ok(()));
+        // An undelivered reply puts the old credential and its pin back.
+        gate.undo_undelivered("laptop", &again.sha256, again.replaced.as_ref());
+        assert_eq!(gate.pinned(&rotated.credential, Some(&a)), Ok(()));
+    }
+
+    #[test]
+    fn another_paired_device_confirms_a_pin_request_and_the_host_only_with_the_code() {
+        let gate = gate("pin-device");
+        let phone = gate.pair(Some("phone"), None, None).unwrap();
+        let request = gate
+            .request_as(
+                "laptop",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(7)),
+                false,
+                41,
+            )
+            .unwrap();
+        assert_eq!(
+            request.confirm,
+            [GateConfirmBy::Device, GateConfirmBy::Host]
+        );
+        // The host, once a device is paired, answers a pin request with its code alone.
+        assert!(matches!(
+            gate.answer_as(
+                &request.request_id,
+                true,
+                false,
+                &Approver::Host,
+                None,
+                Some(42),
+                None
+            ),
+            Err(AnswerError::CodeRequired)
+        ));
+        let by_phone = approver(&gate, &phone.credential);
+        let (_, by) = gate
+            .answer_as(
+                &request.request_id,
+                true,
+                false,
+                &by_phone,
+                None,
+                Some(43),
+                None,
+            )
+            .unwrap();
+        assert_eq!(by, "phone");
+    }
+
+    #[test]
+    fn protected_and_signed_pairings_need_no_pin_and_a_pinless_unsigned_user_device_re_pairs() {
+        let gate = gate("pin-none");
+        // A protected install pairs on trust first, as before: no pin.
+        let protected = gate
+            .pair_as(
+                None,
+                None,
+                None,
+                GatePeer::default(),
+                Trust::UnsignedProtected,
+                None,
+            )
+            .unwrap();
+        assert_eq!(protected.pin, None);
+        // A device with no pin, now passing as unsigned_user: its pin is none, so its
+        // hello fails, and it pairs again only by a confirm.
+        assert_eq!(
+            gate.pinned(&protected.credential, Some(&code(3))),
+            Err(None)
+        );
+        assert!(matches!(
+            gate.pair_as(
+                None,
+                Some(&protected.credential),
+                None,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                Some(&code(3))
+            ),
+            Err(Refused::NeedsApproval { re_pair: true, .. })
+        ));
+        // A protected device a paired device confirms is never pinned, whatever hash
+        // came with it: its install's owner and mode suffice.
+        let request = gate
+            .request_as(
+                "tablet",
+                Some(1),
+                None,
+                Trust::UnsignedProtected,
+                Some(&code(4)),
+                false,
+                41,
+            )
+            .unwrap();
+        let by = approver(&gate, &protected.credential);
+        gate.answer_as(&request.request_id, true, false, &by, None, Some(43), None)
+            .unwrap();
+        let tablet = gate
+            .pair_approved_as(
+                "tablet",
+                &by,
+                &request.request_id,
+                GatePeer::default(),
+                Trust::UnsignedProtected,
+                Some(&code(4)),
+                false,
+            )
+            .unwrap();
+        assert_eq!(tablet.pin, None);
+        assert!(gate.devices().iter().all(|d| d.get("pin").is_none()));
+        // A pin request with no code to pin is refused at the mint.
+        let request = gate
+            .request_as("x", Some(1), None, Trust::UnsignedUser, None, false, 41)
+            .unwrap();
+        assert!(matches!(
+            gate.pair_approved_as(
+                "x",
+                &Approver::HostCode,
+                &request.request_id,
+                GatePeer::default(),
+                Trust::UnsignedUser,
+                None,
+                false
+            ),
+            Err(Refused::NotGate(_))
+        ));
+    }
+
+    #[test]
+    fn the_pinned_code_never_confirms_itself_through_another_device_or_process() {
+        // The tester's B1 (#5632): a paired device's confirm of a pin request is refused
+        // when (a) it comes from the asking process, or (b) that device's pin is the
+        // request's: the code being pinned confirming itself.
+        let gate = gate("pin-self");
+        let a = code(0xa1);
+        let laptop = pinned_by_host(&gate, "laptop", &a, false);
+        // A protected device, which laptop approved: no pin.
+        let phone = approved(&gate, &laptop.credential, "phone");
+        let (by_laptop, by_phone) = (
+            approver(&gate, &laptop.credential),
+            approver(&gate, &phone.credential),
+        );
+        // `zed`, asked by pid 7 running the same code as laptop.
+        let request = gate
+            .request_as(
+                "zed",
+                Some(7),
+                None,
+                Trust::UnsignedUser,
+                Some(&a),
+                false,
+                41,
+            )
+            .unwrap();
+        let id = &request.request_id;
+        // (b) Laptop runs the pinned code: from another process, still itself.
+        assert!(matches!(
+            gate.answer_as(id, true, false, &by_laptop, None, Some(43), Some(8)),
+            Err(AnswerError::SelfConfirm)
+        ));
+        // (a) The asking process, as an unpinned device of its own.
+        assert!(matches!(
+            gate.answer_as(id, true, false, &by_phone, None, Some(44), Some(7)),
+            Err(AnswerError::SelfConfirm)
+        ));
+        // A device not pinned to it, from another process, confirms it.
+        let (_, by) = gate
+            .answer_as(id, true, false, &by_phone, None, Some(44), Some(9))
+            .unwrap();
+        assert_eq!(by, "phone");
+        // A device pinned to other code confirms a pin request too: it isn't the code
+        // being pinned.
+        let b = code(0xb2);
+        let other = gate
+            .request_as(
+                "yak",
+                Some(10),
+                None,
+                Trust::UnsignedUser,
+                Some(&b),
+                false,
+                45,
+            )
+            .unwrap();
+        let (_, by) = gate
+            .answer_as(
+                &other.request_id,
+                true,
+                false,
+                &by_laptop,
+                None,
+                Some(46),
+                Some(11),
+            )
+            .unwrap();
+        assert_eq!(by, "laptop");
+    }
+
+    #[test]
+    fn every_request_has_a_code_of_its_own() {
+        // The tester's M12b (#5632): no constant code survives.
+        let codes: std::collections::BTreeSet<String> =
+            (0..500).map(|_| pairing_code().unwrap()).collect();
+        assert_eq!(codes.len(), 500, "500 codes, none twice");
+        for code in &codes {
+            let (left, right) = code.split_once('-').unwrap();
+            assert!(left.len() == 4 && right.len() == 4, "{code}");
+            assert!(
+                code.chars()
+                    .filter(|c| *c != '-')
+                    .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)),
+                "{code}"
+            );
+        }
+        let gate = gate("pin-codes");
+        let first = gate
+            .request_as(
+                "a",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(1)),
+                false,
+                41,
+            )
+            .unwrap();
+        let second = gate
+            .request_as(
+                "b",
+                Some(2),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(2)),
+                false,
+                42,
+            )
+            .unwrap();
+        assert_ne!(first.code, second.code);
+        // One request's code never confirms another.
+        assert!(matches!(
+            gate.answer_as(
+                &second.request_id,
+                true,
+                false,
+                &Approver::Host,
+                Some(&first.code),
+                Some(43),
+                None
+            ),
+            Err(AnswerError::WrongCode(2))
+        ));
     }
 }

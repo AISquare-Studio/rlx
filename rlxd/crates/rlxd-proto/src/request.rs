@@ -148,6 +148,9 @@ pub mod methods {
     /// answer; a command-line or TUI client on the host (`rlxd gate pair`) may only while
     /// no device is paired. Anyone else gets `not_gate`.
     pub const GATE_PAIR_ANSWER: &str = "gate.pair_answer";
+    /// Collects a pairing that `gate.pair` left pending (#57 part 3): on the same
+    /// connection, it waits for the confirm and returns the credential, or `not_gate`.
+    pub const GATE_PAIR_WAIT: &str = "gate.pair_wait";
     /// The paired devices: no params in, `{devices: [{device, route, created, last_seen,
     /// connections, trust}]}` out. `trust` is what the peer check that let the device pair
     /// rested on (`GateTrust`), absent for a pairing made before rlxd kept it.

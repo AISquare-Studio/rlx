@@ -309,13 +309,86 @@ pub const MACOS_REFUSED_ENTITLEMENTS: &[&str] = &[
 /// (2026-11-30), condition B.
 pub const OLD_KERNEL: &str = "local pairing needs Linux 5.3 or later; connect over SSH instead";
 
-/// How a peer passed the identity check: the level, and how, for the log.
+/// How a peer passed the identity check: the level, how, for the log, and for
+/// `unsigned_user` the hash of the code it runs, which its pairing pins (#57 part 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
     /// What the pass rests on.
     pub trust: Trust,
     /// How it passed, for the log.
     pub how: String,
+    /// For `unsigned_user` alone: the hash of the code the peer runs, read through the pin
+    /// (macOS: the kernel's cdhash; Windows: the SHA-256 of the held image file; Linux:
+    /// the SHA-256 of `/proc/<pid>/exe` while the pidfd says it is still the peer).
+    pub code: Option<CodeHash>,
+}
+
+/// The hash of the code a peer runs, which an `unsigned_user` pairing pins (#57 part 3).
+/// Its `Debug` and `Display` show the kind and the short form alone: the full hash is
+/// gate.json's, never the log's.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CodeHash {
+    kind: rlxd_proto::GatePinKind,
+    bytes: Vec<u8>,
+}
+
+impl CodeHash {
+    /// A hash of `kind`.
+    pub fn new(kind: rlxd_proto::GatePinKind, bytes: Vec<u8>) -> Self {
+        Self { kind, bytes }
+    }
+
+    /// The SHA-256 of everything `reader` holds.
+    pub fn sha256_of(mut reader: impl std::io::Read) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 1 << 16];
+        loop {
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(Self::new(
+            rlxd_proto::GatePinKind::Sha256,
+            hasher.finalize().to_vec(),
+        ))
+    }
+
+    /// What the hash is.
+    pub fn kind(&self) -> rlxd_proto::GatePinKind {
+        self.kind
+    }
+
+    /// The whole hash in lowercase hex: for gate.json alone.
+    pub fn hex(&self) -> String {
+        self.bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The hash as the wire shows it: its kind and first 12 hex digits.
+    pub fn pin(&self) -> rlxd_proto::GatePin {
+        let short: String = self
+            .hex()
+            .chars()
+            .take(rlxd_proto::GatePin::SHORT)
+            .collect();
+        rlxd_proto::GatePin::new(self.kind, short)
+            .expect("a hash's first 12 hex digits are a pin's short form")
+    }
+}
+
+impl fmt::Debug for CodeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl fmt::Display for CodeHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pin = self.pin();
+        write!(f, "{} {}", pin.kind.name(), pin.short)
+    }
 }
 
 /// The process at the other end of one connection, pinned when rlxd accepted it.

@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NotGateDetail",
+  "description": "`not_gate`'s detail when it names a reason (#57 part 3).\n\n```json\n{\"reason\": \"app_changed\", \"device\": \"Sam MacBook\",\n \"pinned\": {\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"},\n \"now\": {\"kind\": \"cdhash\", \"short\": \"a01b2c3d4e5f\"}}\n```",
+  "type": "object",
+  "properties": {
+    "device": {
+      "description": "The device it is about.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1
+    },
+    "now": {
+      "description": "For `app_changed`: the connecting app's hash.",
+      "$ref": "#/$defs/GatePin"
+    },
+    "pinned": {
+      "description": "For `app_changed`: the device's pin, absent when it paired before rlxd pinned.",
+      "$ref": "#/$defs/GatePin"
+    },
+    "reason": {
+      "description": "Why.",
+      "$ref": "#/$defs/NotGateReason"
+    },
+    "tries_left": {
+      "description": "For `wrong_code`: the tries left.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "$defs": {
+    "GatePin": {
+      "title": "GatePin",
+      "description": "An `unsigned_user` device's pin as the wire shows it (#57 part 3): its kind and the\nfirst [`GatePin::SHORT`] hex digits of its hash. The full hash is kept in gate.json\nalone: no reply, event, audit record or log line carries it.\n\n```json\n{\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"}\n```",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What the hash is.",
+          "$ref": "#/$defs/GatePinKind"
+        },
+        "short": {
+          "description": "The hash's first 12 hex digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "kind",
+        "short"
+      ]
+    },
+    "GatePinKind": {
+      "description": "What a pin's hash is (#57 part 3).",
+      "oneOf": [
+        {
+          "description": "macOS: the kernel's code-directory hash of the running code.",
+          "type": "string",
+          "const": "cdhash"
+        },
+        {
+          "description": "Windows and the Linux AppImage: the SHA-256 of the executable file the process\nruns, read through the pinned process.",
+          "type": "string",
+          "const": "sha256"
+        }
+      ]
+    },
+    "NotGateReason": {
+      "description": "Why `not_gate` refused, in a word a client can act on (#57 part 3): `detail.reason`.",
+      "oneOf": [
+        {
+          "description": "The app is not the one that paired: its executable's hash isn't the device's pin,\nor the device has none. Pair again (`gate.pair` with its credential), confirmed\noutside the app.",
+          "type": "string",
+          "const": "app_changed"
+        },
+        {
+          "description": "This rlxd was built to require a signed app, and the peer isn't: no unsigned\npairing, and no hash pin, exists in such a build.",
+          "type": "string",
+          "const": "signature_required"
+        },
+        {
+          "description": "A confirm from the request's own device or connection.",
+          "type": "string",
+          "const": "self_confirm"
+        },
+        {
+          "description": "The user on the host answered a request that needs its code without one.",
+          "type": "string",
+          "const": "code_required"
+        },
+        {
+          "description": "The code was wrong: `tries_left` more before the request ends.",
+          "type": "string",
+          "const": "wrong_code"
+        },
+        {
+          "description": "`gate.pair_wait` on a connection that didn't ask.",
+          "type": "string",
+          "const": "not_the_requester"
+        },
+        {
+          "description": "The request was denied.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "No confirm came before the request's expiry.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "Three wrong codes ended the request.",
+          "type": "string",
+          "const": "too_many_tries"
+        }
+      ]
+    }
+  }
+}

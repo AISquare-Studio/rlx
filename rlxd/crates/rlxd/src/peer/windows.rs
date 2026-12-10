@@ -75,7 +75,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::policy::{Ace, AceKind, Who, judge_windows};
-use super::{Expected, Resolved, Trust, Verified};
+use super::{CodeHash, Expected, Resolved, Trust, Verified};
 
 /// The client of one pipe connection, pinned when it connected.
 pub struct Peer {
@@ -190,8 +190,18 @@ impl Peer {
         let file = held_image(process, &image).map_err(|e| format!("pid {pid}: {e}"))?;
         let Some((subject, issuer)) = expected.publisher.as_ref() else {
             let trust = unsigned(&file, &image, install).map_err(|e| format!("pid {pid}: {e}"))?;
+            // An unsigned_user pairing pins the image file, read through the handle held
+            // since the identity check: nobody writes, renames or replaces it meanwhile.
+            let code = if trust == Trust::UnsignedUser {
+                Some(image_hash(&file).map_err(|e| {
+                    format!("pid {pid}: {} can't be read to hash: {e}", image.display())
+                })?)
+            } else {
+                None
+            };
             return Ok(Verified {
                 trust,
+                code,
                 how: format!(
                     "GetNamedPipeClientProcessId: pid {pid}, held open since the connection, \
                      runs {}, unsigned ({}): the install's owner and DACL let only {} write it",
@@ -221,6 +231,7 @@ impl Peer {
         }
         Ok(Verified {
             trust: Trust::Signed,
+            code: None,
             how: format!(
                 "GetNamedPipeClientProcessId: pid {pid}, held open since the connection, runs \
                  {}, signed by {:?}, issued by {:?}{}",
@@ -235,6 +246,14 @@ impl Peer {
             ),
         })
     }
+}
+
+/// The SHA-256 of the file `file` is open on, read from its start through that handle.
+fn image_hash(file: &OwnedHandle) -> std::io::Result<CodeHash> {
+    use std::io::{Seek, SeekFrom};
+    let mut reader = std::fs::File::from(file.try_clone()?);
+    reader.seek(SeekFrom::Start(0))?;
+    CodeHash::sha256_of(reader)
 }
 
 /// The unsigned check (#57) of `install`, whose executable `image` is held as `file`: its

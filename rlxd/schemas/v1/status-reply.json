@@ -32,7 +32,7 @@
       }
     },
     "gate": {
-      "description": "Who may be the tool-call gate (5.1), for people to read: `signed app only` in a\nbuild that requires rlx's app's signature, `unsigned app at its install path` in\none that doesn't, or `dev mode (unsigned app accepted)` while rlxd runs in gate dev\nmode.",
+      "description": "Who may be the tool-call gate (5.1), for people to read: `signed app only` in a\nbuild that requires rlx's app's signature, `unsigned app at its install path` in\none that doesn't (`…, held now by an unsigned (weaker) app` while an `unsigned_user`\napp holds it, #57 part 3), or `dev mode (unsigned app accepted)` while rlxd runs in\ngate dev mode.",
       "type": "string",
       "minLength": 1
     },
