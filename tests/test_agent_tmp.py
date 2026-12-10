@@ -475,7 +475,13 @@ JUNCTION_WHERE = ("inside an agent's folder", "in place of an agent's folder")
     "kind",
     [
         pytest.param("a junction", marks=ON_WINDOWS),
-        "a symbolic link told as Windows tells a junction",
+        pytest.param(
+            "a symbolic link told as Windows tells a junction",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Windows' os.path.islink is C code no stand-in reaches: a real junction",
+            ),
+        ),
     ],
 )
 def test_removal_never_goes_through_a_junction_an_agent_left(
@@ -491,8 +497,10 @@ def test_removal_never_goes_through_a_junction_an_agent_left(
     on Windows the files, that it reached outside the agent's folder; a junction in place of
     the folder (its ``lstat`` a folder's) was taken for the folder and made writable whole.
     Nothing outside the agent's folder is changed now, and the removal after it goes through
-    no junction either. A real junction on Windows; on every OS a symbolic link told as
-    Windows tells a junction."""
+    no junction either. A real junction on Windows; elsewhere a symbolic link told as Windows
+    tells a junction. Not on Windows: there ``os.path.islink`` and ``os.path.isdir``, which the
+    old walk asked, are C code (``nt._path_islink``, 3.12 on) that the stand-in's ``os.lstat``
+    cannot reach, so it would see the symbolic link (CI, the first run of this test)."""
     directory = _dir("aaaaaa", kind="launch", pid=12)
     outside = tmp_path / "outside"
     (outside / "sub").mkdir(parents=True)
