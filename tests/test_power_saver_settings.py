@@ -18,6 +18,7 @@ import pytest
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Static, Switch, TabbedContent
 
 from aisquare.cli.ui import app as ui_app
@@ -268,8 +269,7 @@ def test_power_saver_is_the_first_section_of_user_preferences_and_off_is_one_row
 
     seen = drive(go, size=(120, 40))
     assert seen["first"] == "settings-power-saver"
-    linux = ["Note"] if power_saver.before_on_said() else []  # its nice 19, said while off
-    assert seen["shown"] == ["Section", "SettingRow", *linux], "off: the title and the switch"
+    assert seen["shown"] == ["Section", "SettingRow"], "off: the title and the switch's row"
     assert seen["title"] == "Power saver"
     assert seen["label"] == "Limit rlx's CPU and memory"
     assert seen["switch"] == ("Switch", 1), "the kit's compact, one-line Switch"
@@ -467,7 +467,12 @@ def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
 ) -> None:
     """Said before anything is lowered: under the switch while it is off, in sight (shown, with
     a height of its own, the limits still hidden), and still there once it is on. The manager's
-    decision is that Linux keeps nice 19 for 0.10.4. The control: macOS shows no such note."""
+    decision is that Linux keeps nice 19 for 0.10.4. The control: macOS shows no such note.
+
+    It is the switch row's own line, right under the switch: the row keeps the kit's one blank
+    line after it, as every row does (``test_settings_line_up_and_search``, which the Linux CI
+    legs run with it shown), so off nothing follows the row in the section, and on the limits
+    come one blank line down."""
     monkeypatch.setattr(power_saver, "before_on_said", lambda: None)
 
     async def none(pilot: Pilot[None]) -> int:
@@ -479,24 +484,46 @@ def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app, section = await _section(pilot)
+        row = section.query_one(f"#{section_view.SWITCH_ROW}", SettingRow)
         note = section.query_one(f"#{section_view.BEFORE_ON}", Static)
         words = note.render()
-        seen: dict[str, object] = {
-            "off": (
+
+        def placed() -> tuple[object, ...]:
+            line = row.control.parent
+            assert isinstance(line, Widget)
+            after = _next_shown(row)
+            return (
                 note.display and note.region.height > 0,
                 _limits_shown(section),
-                " ".join((words.plain if isinstance(words, Text) else str(words)).split()),
+                note.region.y == line.region.bottom and note.region.bottom <= row.region.bottom,
+                None if after is None else after.region.y - row.region.bottom,
             )
+
+        seen: dict[str, object] = {
+            "off": placed(),
+            "words": " ".join((words.plain if isinstance(words, Text) else str(words)).split()),
         }
         await pilot.click(f"#{section_view.SWITCH}")
         await settle(app)
-        seen["on"] = (note.display and note.region.height > 0, _limits_shown(section))
+        seen["on"] = placed()
         return seen
 
     assert drive(go, size=(120, 40)) == {
-        "off": (True, False, power_saver.LINUX_KEPT_LOW),
-        "on": (True, True),
+        "off": (True, False, True, None),
+        "words": power_saver.LINUX_KEPT_LOW,
+        "on": (True, True, True, 1),
     }
+
+
+def _next_shown(widget: Widget) -> Widget | None:
+    """The next shown sibling of ``widget``: what the blank line after a row is measured to."""
+    parent = widget.parent
+    assert isinstance(parent, Widget)
+    siblings = list(parent.children)
+    for after in siblings[siblings.index(widget) + 1 :]:
+        if after.display and after.region.area:
+            return after
+    return None
 
 
 def test_at_80x24_the_limits_fit_inside_the_tab_beside_the_sidebar() -> None:

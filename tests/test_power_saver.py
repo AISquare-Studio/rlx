@@ -1176,16 +1176,23 @@ def _fresh(usage: ps.Usage) -> None:
 
 
 def test_the_signal_is_none_while_off_and_names_power_saver_while_over() -> None:
+    """On Windows there is no signal, on or off: rlx runs no fleet there to hold a spawn of."""
     _fresh(ps.Usage(41.0, 9.0, "normal"))
     assert ps.busy_signal() is None, "off: no signal at all"
     settings_service.set_power_saver(True)
+    windows = sys.platform == "win32"
     signal = ps.busy_signal()
-    assert signal is not None and signal.name == "power saver" and signal.busy
-    if sys.platform != "win32":
+    if windows:
+        assert signal is None, "Windows: on, and still no signal"
+    else:
+        assert signal is not None and signal.name == "power saver" and signal.busy
         assert signal.said().startswith("power saver on, rlx at 41% CPU · 9% memory, busy at 25%")
     _fresh(ps.Usage(12.0, 9.0, "normal"))
     under = ps.busy_signal()
-    assert under is not None and under.verdict == "ok"
+    if windows:
+        assert under is None, "Windows: under the limits, no signal either"
+    else:
+        assert under is not None and under.verdict == "ok"
 
 
 def test_power_saver_goes_first_among_the_busy_signals() -> None:

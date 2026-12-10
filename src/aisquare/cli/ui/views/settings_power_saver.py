@@ -7,8 +7,8 @@ for each slider. On, the two sliders show under it, the CPU limit and the memory
 percentage, with what it comes to on this machine on the help line under it (``about 3.5 of 14
 cores``), said again as the slider moves; then the live line, ``rlx now: 18% CPU · 9%
 memory``, read every few seconds while it shows; and the honest note that it is best effort
-(``services.power_saver.BEST_EFFORT``). On Linux a note under the switch, off as on, says before
-anything is lowered that what it lowers keeps nice 19 until it ends
+(``services.power_saver.BEST_EFFORT``). On Linux the switch's row says on a line under it, off
+as on, before anything is lowered, that what it lowers keeps nice 19 until it ends
 (``services.power_saver.before_on_said``). What rlx does with them is
 ``services.power_saver``'s.
 
@@ -164,10 +164,15 @@ class PowerSaverSection(Vertical):
         settings = settings_service.power_saver_settings()
         self._shown = settings
         yield Section(*TITLE, id=TITLE_ID)
-        yield SettingRow(LABEL, Switch(settings.enabled, id=SWITCH), id=SWITCH_ROW)
         before = power_saver.before_on_said()
-        if before is not None:  # Linux: said while off, before anything is lowered
-            yield Note(before, id=BEFORE_ON)
+        yield SettingRow(
+            LABEL,
+            Switch(settings.enabled, id=SWITCH),
+            # Linux: said while off, before anything is lowered. The switch row's own line under
+            # it, so the row keeps the kit's one blank line after it, as every row does.
+            help=None if before is None else Static(Text(before), id=BEFORE_ON),
+            id=SWITCH_ROW,
+        )
         limits = Vertical(id=LIMITS)
         limits.display = settings.enabled
         width = _percent_width()

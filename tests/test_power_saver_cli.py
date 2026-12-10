@@ -55,6 +55,13 @@ def _rlx(*args: str) -> Any:
     return CliRunner().invoke(app, list(args), catch_exceptions=False)
 
 
+def _ticked(*switches: bool) -> list[bool]:
+    """What :func:`ticks` records on this platform for ``on``/``off`` runs that found the switch
+    as ``switches`` say: one tick each, and none on Windows, where no step applies and the CLI
+    takes no tick (``power_saver.ticks_here``; status's steps line says so)."""
+    return list(switches) if ps.ticks_here() else []
+
+
 # --- the CLI ---------------------------------------------------------------------------------
 
 
@@ -65,11 +72,15 @@ def test_on_saves_the_switch_and_its_limits_takes_a_tick_and_says_a_clamp(
     assert result.exit_code == 0, result.output
     saved = load_config().power_saver
     assert (saved.enabled, saved.cpu_percent, saved.memory_percent) == (True, 80, 40)
-    assert ticks == [True], "one tick at once, so on takes effect now"
+    assert ticks == _ticked(True), "one tick at once, so on takes effect now"
     assert "note: cpu_percent is 10 to 80 in steps of 5: 95 was moved to 80" in result.stderr
     assert "Power saver is on: rlx keeps its agents to 80% CPU and 40% memory" in result.stdout
-    [now] = [line for line in result.stdout.splitlines() if line.startswith("Now: ")]
-    assert "turned on" in now, "what the tick did"
+    nows = [line for line in result.stdout.splitlines() if line.startswith("Now: ")]
+    if ps.ticks_here():
+        [now] = nows
+        assert "turned on" in now, "what the tick did"
+    else:
+        assert nows == [], "Windows: no tick, so no Now line"
 
 
 def test_off_saves_the_switch_and_takes_a_tick(ticks: list[bool]) -> None:
@@ -77,7 +88,7 @@ def test_off_saves_the_switch_and_takes_a_tick(ticks: list[bool]) -> None:
     result = _rlx("power-saver", "off")
     assert result.exit_code == 0, result.output
     assert load_config().power_saver.enabled is False
-    assert ticks == [False]
+    assert ticks == _ticked(False)
     assert result.stdout.startswith("Power saver is off")
 
 
@@ -85,18 +96,23 @@ def test_on_linux_on_says_before_anything_is_lowered_that_nice_19_lasts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Printed before the first tick, which is what lowers anything: its stand-in prints a mark,
-    and the note comes first in what the person sees."""
-    linux = ps.before_on_said("linux")
-    assert linux == ps.LINUX_KEPT_LOW and ps.before_on_said("darwin") is None
+    and the note comes first in what the person sees. Each platform as it is, on every CI leg:
+    its before-on note and whether the CLI ticks there (``ticks_here``) both."""
+    said, ticks_on = ps.before_on_said, ps.ticks_here
+    linux = said("linux")
+    assert linux == ps.LINUX_KEPT_LOW and said("darwin") is None and ticks_on("linux")
 
     def tick(*, by: str) -> ps.Report:
         typer.echo("the first tick lowers", err=True)
         return ps.Report(ps.State(on=True), ("turned on",))
 
     monkeypatch.setattr(ps, "tick_power_saver", tick)
-    monkeypatch.setattr(ps, "before_on_said", lambda: None)
-    assert "note:" not in _rlx("power-saver", "on").output, "the control: macOS says nothing"
+    monkeypatch.setattr(ps, "before_on_said", lambda: said("darwin"))
+    monkeypatch.setattr(ps, "ticks_here", lambda: ticks_on("darwin"))
+    mac = _rlx("power-saver", "on").output
+    assert "note:" not in mac and "the first tick lowers" in mac, "the control: macOS says nothing"
     monkeypatch.setattr(ps, "before_on_said", lambda: linux)
+    monkeypatch.setattr(ps, "ticks_here", lambda: ticks_on("linux"))
 
     seen = _rlx("power-saver", "on").output
     assert seen.index(f"note: {ps.LINUX_KEPT_LOW}") < seen.index("the first tick lowers")
@@ -107,14 +123,20 @@ def test_on_linux_on_says_before_anything_is_lowered_that_nice_19_lasts(
 def test_off_claims_normal_priority_only_when_nothing_keeps_a_lower_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """On Windows the CLI takes no tick, and nothing was ever lowered there: normal priority,
+    as the control says, whatever a tick would have found."""
     settings_service.set_power_saver(True)
     assert "agents run at normal priority" in _rlx("power-saver", "off").stdout, "the control"
     left = ps.State(kept_low={5: datetime.now(UTC)})
     monkeypatch.setattr(ps, "tick_power_saver", lambda *, by: ps.Report(left, ("turned off",)))
     settings_service.set_power_saver(True)
     said = _rlx("power-saver", "off").stdout
-    assert said.startswith("Power saver is off: nothing is held for it")
-    assert "agents run at normal priority" not in said and ps.kept_low_said(1) in said
+    if ps.ticks_here():
+        assert said.startswith("Power saver is off: nothing is held for it")
+        assert "agents run at normal priority" not in said and ps.kept_low_said(1) in said
+    else:
+        assert said.startswith("Power saver is off: agents run at normal priority")
+        assert "Now:" not in said
 
 
 def test_on_windows_the_cli_takes_no_tick_to_find_ps_unread(
@@ -250,8 +272,11 @@ def test_off_says_on_its_now_line_what_it_could_not_undo(
     )
     monkeypatch.setattr(ps, "tick_power_saver", lambda **_: ps.Report(left, ("turned off",)))
     said = _rlx("power-saver", "off").stdout
-    assert "Now: turned off; rlx not measured; not done: resume coder-2: FleetError" in said
-    assert f"still paused: coder-2; {ps.retry_said()}." in said
+    if ps.ticks_here():
+        assert "Now: turned off; rlx not measured; not done: resume coder-2: FleetError" in said
+        assert f"still paused: coder-2; {ps.retry_said()}." in said
+    else:  # Windows: no tick, and rlx runs no fleet there to pause
+        assert "Now:" not in said and "still paused" not in said
 
 
 @pytest.mark.parametrize(
@@ -434,7 +459,7 @@ def test_the_tray_and_the_cli_toggle_the_one_switch(
     assert spawned[-1] == ["power-saver", "off"]
     _rlx(*spawned[-1])
     assert load_config().power_saver.enabled is False
-    assert ticks == [True, False]
+    assert ticks == _ticked(True, False)
 
 
 def test_a_click_with_a_config_that_will_not_read_is_said_on_the_menu(
