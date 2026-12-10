@@ -985,11 +985,12 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
     LIMIT_ABOUT_REPORTS: ClassVar[str] = (
-        "Auto: 1/10 free, ≤25 GB, vs rlx's size; rlx frees none of it by itself on native Windows."
+        "Automatic: 10% of free space up to 25 GB; rlx frees none of it by itself on native "
+        "Windows."
     )
     """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
-    (``tidy.FREES_NOTHING_HERE``), and its *it* is rlx's size, as there: the words just before
-    say it, not the free space."""
+    (``tidy.FREES_NOTHING_HERE``), which leaves 40 cells before it on the panel's two lines at
+    80x24. Its *it* is the size the row's label names (:attr:`LIMIT_LABEL_REPORTS`)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
