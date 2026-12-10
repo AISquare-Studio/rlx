@@ -250,8 +250,8 @@ pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
 pub use gate::{
     DEFAULT_AUDIT_LIMIT as GATE_DEFAULT_AUDIT_LIMIT, GateAuditData, GateAuditParams,
-    GateAuditRecord, GateEvent, GatePairAnswered, GatePairData, GatePairEnded, GatePairRequested,
-    GatePairUndone, GatePaired, GatePeer, GateRoute, GateUnpaired,
+    GateAuditRecord, GateBuildTrust, GateEvent, GatePairAnswered, GatePairData, GatePairEnded,
+    GatePairRequested, GatePairUndone, GatePaired, GatePeer, GateRoute, GateTrust, GateUnpaired,
     MAX_AUDIT_LIMIT as GATE_MAX_AUDIT_LIMIT, MAX_DEVICE as GATE_MAX_DEVICE,
     approvers as gate_approvers, types as gate_types,
 };

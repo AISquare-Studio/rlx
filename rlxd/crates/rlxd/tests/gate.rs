@@ -229,7 +229,7 @@ fn outside_dev_mode_an_unsigned_client_is_refused_even_with_a_dev_mode_credentia
     home.start();
     assert_eq!(
         home.rlxd(&["status", "--json"]).data()["gate"],
-        "signed app only"
+        "unsigned app at its install path"
     );
     let before = std::fs::read(home.gate_json()).unwrap();
     let pair_again = format!(r#"{{"gate_credential":"{credential}"}}"#);

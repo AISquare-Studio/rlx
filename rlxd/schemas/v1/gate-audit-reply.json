@@ -191,7 +191,7 @@
     },
     "GatePaired": {
       "title": "GatePaired",
-      "description": "`gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a\nnew device, that is the paired device whose app approved it (its request is\n`request_id`), or, while no device was paired, the user on the host: `cli-tofu` the\nfirst time, `cli-reset` after an unpair left none. A device that re-paired itself,\nwith its current credential, is its own approver (`re_paired`), and its old\ncredential's connections were dropped.\n\n```json\n{\"device\": \"Sam's phone\", \"route\": \"local\", \"approved_by\": \"Sam MacBook\",\n \"re_paired\": false, \"request_id\": \"3f9a0c1d2e4b5a69\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlx\"}}\n```",
+      "description": "`gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a\nnew device, that is the paired device whose app approved it (its request is\n`request_id`), or, while no device was paired, the user on the host: `cli-tofu` the\nfirst time, `cli-reset` after an unpair left none. A device that re-paired itself,\nwith its current credential, is its own approver (`re_paired`), and its old\ncredential's connections were dropped. `trust` is what the peer check that let it pair\nrests on ([`GateTrust`]).\n\n```json\n{\"device\": \"Sam's phone\", \"route\": \"local\", \"approved_by\": \"Sam MacBook\",\n \"re_paired\": false, \"trust\": \"unsigned_user\", \"request_id\": \"3f9a0c1d2e4b5a69\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlxapp\"}}\n```",
       "type": "object",
       "properties": {
         "approved_by": {
@@ -223,13 +223,18 @@
           "description": "How it paired: `local`.",
           "type": "string",
           "pattern": "^(local|ssh)$"
+        },
+        "trust": {
+          "description": "What the peer check that let it pair rests on.",
+          "$ref": "#/$defs/GateTrust"
         }
       },
       "required": [
         "device",
         "route",
         "approved_by",
-        "re_paired"
+        "re_paired",
+        "trust"
       ]
     },
     "GatePeer": {
@@ -250,6 +255,31 @@
           "minimum": 1
         }
       }
+    },
+    "GateTrust": {
+      "description": "What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,\nor behind an app connection's `hello`, from the strongest to the weakest.\n\nrlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing\ncertificate. Each is a build-time value of rlxd's: once set, the signature is required\nand no peer passes unsigned.",
+      "oneOf": [
+        {
+          "description": "Built without gate dev mode's check: a test build in gate dev mode, which runs no\nidentity check. Never in a release build.",
+          "type": "string",
+          "const": "dev"
+        },
+        {
+          "description": "Unsigned, installed where the user can write: the Windows per-user install, macOS's\n`/Applications/rlx.app`, the Linux AppImage. The check rests on the user id and the\ncredential, at the app's path: a process of the same user that replaces the app's\nbinary is not kept out.",
+          "type": "string",
+          "const": "unsigned_user"
+        },
+        {
+          "description": "Unsigned, installed where only root or the administrators can write: the Windows\nper-machine install, the Linux `.deb` and `.rpm`. A process of the same user can't\nreplace the binary.",
+          "type": "string",
+          "const": "unsigned_protected"
+        },
+        {
+          "description": "Signed by rlx's app's publisher, as this rlxd was built to require.",
+          "type": "string",
+          "const": "signed"
+        }
+      ]
     },
     "GateUnpaired": {
       "title": "GateUnpaired",

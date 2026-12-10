@@ -53,7 +53,7 @@ use std::time::{Duration, SystemTime};
 
 use rlxd_proto::{
     Data, GatePairAnswered, GatePairEnded, GatePairRequested, GatePairUndone, GatePaired, GatePeer,
-    GateUnpaired, gate_approvers as approvers, gate_types, topics,
+    GateTrust as Trust, GateUnpaired, gate_approvers as approvers, gate_types, topics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -111,6 +111,10 @@ struct Device {
     /// When it last said `hello {role: "app"}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen: Option<String>,
+    /// What the peer check that let it pair rested on (#57); absent for a pairing made
+    /// before rlxd kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust: Option<Trust>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,6 +160,8 @@ struct State {
 struct Holder {
     device: String,
     sha256: String,
+    /// What its `hello`'s peer check rested on.
+    trust: Trust,
     kick: watch::Sender<bool>,
 }
 
@@ -212,6 +218,8 @@ pub struct Paired {
     pub device: String,
     /// How the device paired.
     pub route: Route,
+    /// What the peer check that let it pair rested on.
+    pub trust: Trust,
     /// The app connections dropped because they used the credential it replaced.
     pub dropped: usize,
     /// Whether the caller's own app connection used it, and so is dropped after the
@@ -323,10 +331,25 @@ impl Gate {
         Some((device.device.clone(), device.route))
     }
 
-    /// Makes a connection presenting `credential` a holder of the gate, and notes when
-    /// its device was last seen. `None` when the credential is no longer valid, as when
-    /// it was replaced or unpaired while the connection said hello.
+    /// What the peer check that let `credential`'s device pair rested on, when rlxd kept
+    /// it.
+    pub fn trust_of(&self, credential: &str) -> Option<Trust> {
+        let state = self.state();
+        let index = find(&state.devices, credential)?;
+        state.devices[index].trust
+    }
+
+    /// [`Gate::attach_as`], for a connection whose peer passed as an unsigned user install.
+    #[cfg(test)]
     pub fn attach(self: &Arc<Self>, credential: &str) -> Option<Hold> {
+        self.attach_as(credential, Trust::UnsignedUser)
+    }
+
+    /// Makes a connection presenting `credential`, whose `hello` passed the peer check as
+    /// `trust`, a holder of the gate, and notes when its device was last seen. `None` when
+    /// the credential is no longer valid, as when it was replaced or unpaired while the
+    /// connection said hello.
+    pub fn attach_as(self: &Arc<Self>, credential: &str, trust: Trust) -> Option<Hold> {
         let mut state = self.state();
         let index = find(&state.devices, credential)?;
         state.devices[index].last_seen = Some(clock::now());
@@ -341,6 +364,7 @@ impl Gate {
             Holder {
                 device: device.clone(),
                 sha256,
+                trust,
                 kick,
             },
         );
@@ -358,6 +382,13 @@ impl Gate {
         u32::try_from(self.state().holders.len()).unwrap_or(u32::MAX)
     }
 
+    /// What the app connections holding the gate now rest on, the weakest of them, as
+    /// each one's `hello` was checked: `status`'s `gate_holder_trust`. `None` while none
+    /// holds it.
+    pub fn holder_trust(&self) -> Option<Trust> {
+        self.state().holders.values().map(|h| h.trust).min()
+    }
+
     /// [`Gate::app_connections`], as it changes.
     pub fn apps(&self) -> watch::Receiver<u32> {
         self.state().apps.subscribe()
@@ -372,16 +403,24 @@ impl Gate {
         credential: Option<&str>,
         caller: Option<u64>,
     ) -> Result<Paired, Refused> {
-        self.pair_as(device, credential, caller, GatePeer::default())
+        self.pair_as(
+            device,
+            credential,
+            caller,
+            GatePeer::default(),
+            Trust::UnsignedUser,
+        )
     }
 
-    /// [`Gate::pair`], from the process `peer`, which the audit keeps with the pairing.
+    /// [`Gate::pair`], from the process `peer`, which passed the peer check as `trust`:
+    /// the audit keeps both with the pairing.
     pub fn pair_as(
         &self,
         device: Option<&str>,
         credential: Option<&str>,
         caller: Option<u64>,
         peer: GatePeer,
+        trust: Trust,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if let Some(credential) = credential {
@@ -407,10 +446,11 @@ impl Gate {
             let mut devices = state.devices.clone();
             let old = std::mem::replace(&mut devices[index].sha256, sha256);
             let old_created = std::mem::replace(&mut devices[index].created, clock::now());
+            devices[index].trust = Some(trust);
             let sha256 = devices[index].sha256.clone();
             let route = devices[index].route;
             // A device that presents its current credential approves its own re-pairing.
-            let event = GatePaired::new(&paired, route.name(), &paired, true)
+            let event = GatePaired::new(&paired, route.name(), &paired, true, trust)
                 .map_err(|e| Refused::Failed(e.to_string()))?
                 .with_peer(peer);
             self.record(&mut state, gate_types::PAIRED, &event)
@@ -437,6 +477,7 @@ impl Gate {
                 credential: new,
                 device: paired,
                 route,
+                trust,
                 dropped: dropped + usize::from(drop_caller),
                 drop_caller,
                 sha256,
@@ -457,7 +498,15 @@ impl Gate {
         }
         // Trust on first use: the user on the host's, as the audit names it.
         let approved_by = state.host().to_owned();
-        self.add(&mut state, device, Route::Local, approved_by, None, peer)
+        self.add(
+            &mut state,
+            device,
+            Route::Local,
+            approved_by,
+            None,
+            peer,
+            trust,
+        )
     }
 
     /// Pairs `device`, a new device whose request `request_id` `approver` just approved,
@@ -472,16 +521,24 @@ impl Gate {
         approver: &Approver,
         request_id: &str,
     ) -> Result<Paired, Refused> {
-        self.pair_approved_as(device, approver, request_id, GatePeer::default())
+        self.pair_approved_as(
+            device,
+            approver,
+            request_id,
+            GatePeer::default(),
+            Trust::UnsignedUser,
+        )
     }
 
-    /// [`Gate::pair_approved`], for the process `peer` that asked, which the audit keeps.
+    /// [`Gate::pair_approved`], for the process `peer` that asked, which passed the peer
+    /// check as `trust`: the audit keeps both.
     pub fn pair_approved_as(
         &self,
         device: &str,
         approver: &Approver,
         request_id: &str,
         peer: GatePeer,
+        trust: Trust,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if state.devices.iter().any(|d| same_name(&d.device, device)) {
@@ -499,11 +556,14 @@ impl Gate {
             approved_by,
             Some(request_id.to_owned()),
             peer,
+            trust,
         )
     }
 
     /// Pairs the new `device`, approved by `approved_by` (for request `request_id`), from
-    /// the process `peer`. The audit records it first: if it can't, nothing is paired.
+    /// the process `peer`, which passed the peer check as `trust`. The audit records it
+    /// first: if it can't, nothing is paired.
+    #[allow(clippy::too_many_arguments)]
     fn add(
         &self,
         state: &mut State,
@@ -512,8 +572,9 @@ impl Gate {
         approved_by: String,
         request_id: Option<String>,
         peer: GatePeer,
+        trust: Trust,
     ) -> Result<Paired, Refused> {
-        let event = GatePaired::new(device, route.name(), approved_by, false)
+        let event = GatePaired::new(device, route.name(), approved_by, false, trust)
             .and_then(|event| event.with_request(request_id))
             .map_err(|e| Refused::Failed(e.to_string()))?
             .with_peer(peer);
@@ -525,6 +586,7 @@ impl Gate {
             sha256: sha256.clone(),
             created: clock::now(),
             last_seen: None,
+            trust: Some(trust),
         });
         // An approver who said `force` let the new device take a revoked name.
         let revoked: Vec<String> = state
@@ -546,6 +608,7 @@ impl Gate {
             credential,
             device: device.to_owned(),
             route,
+            trust,
             dropped: 0,
             drop_caller: false,
             sha256,
@@ -787,13 +850,17 @@ impl Gate {
                     .values()
                     .filter(|h| h.device == d.device)
                     .count();
-                json!({
+                let mut listed = json!({
                     "device": d.device,
                     "route": d.route.name(),
                     "created": d.created,
                     "last_seen": d.last_seen,
                     "connections": connections,
-                })
+                });
+                if let Some(trust) = d.trust {
+                    listed["trust"] = json!(trust.name());
+                }
+                listed
             })
             .collect()
     }

@@ -149,7 +149,8 @@ pub mod methods {
     /// no device is paired. Anyone else gets `not_gate`.
     pub const GATE_PAIR_ANSWER: &str = "gate.pair_answer";
     /// The paired devices: no params in, `{devices: [{device, route, created, last_seen,
-    /// connections}]}` out.
+    /// connections, trust}]}` out. `trust` is what the peer check that let the device pair
+    /// rested on (`GateTrust`), absent for a pairing made before rlxd kept it.
     pub const GATE_DEVICES: &str = "gate.devices";
     /// Unpairs one device, or every device: `{device?, all?}` in, `{unpaired, dropped}`
     /// out. Without `device` it unpairs every device, as `all: true` says outright. The

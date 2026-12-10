@@ -233,7 +233,8 @@ enum Action {
 
 #[derive(Debug, Subcommand)]
 enum GateAction {
-    /// List the paired devices, with each one's route and when it was last seen.
+    /// List the paired devices, with each one's route, when it was last seen, and what
+    /// the peer check that let it pair rested on (its trust).
     Devices,
     /// List the waiting pairing requests, or answer one, on this host: only while no
     /// device is paired. Once one is, rlx's app on a paired device answers them. Without

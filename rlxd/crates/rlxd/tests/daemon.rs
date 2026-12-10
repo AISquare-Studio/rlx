@@ -32,7 +32,13 @@ fn serve_detach_starts_rlxd_and_status_describes_it() {
     assert_eq!(data["protocol_version"], 1);
     assert!(data["capabilities"].is_array());
     assert_eq!(data["seq"], 1, "daemon.started, a new home's first event");
-    assert_eq!(data["gate"], "signed app only");
+    // rlx's app ships unsigned, and this build has no signer (#57).
+    assert_eq!(data["gate"], "unsigned app at its install path");
+    assert_eq!(data["gate_trust"], "unsigned");
+    assert!(
+        data.get("gate_holder_trust").is_none(),
+        "no app holds the gate"
+    );
     assert_eq!(data["paths"]["home"], home.root().display().to_string());
     assert_valid("status-reply.json", data);
 }

@@ -537,7 +537,7 @@ mod deep {
         let gate_json = home.layout().gate();
         let run = home.rlxd(&["serve", "--detach"]);
         assert_eq!(run.code(), Some(0), "{run:?}");
-        assert_eq!(run.data()["gate"], "signed app only");
+        assert_eq!(run.data()["gate"], "unsigned app at its install path");
         for args in [
             &["call", "--as-app", "status"][..],
             &[
