@@ -31,11 +31,18 @@ def _table() -> dict[str, Any]:
     return loaded
 
 
-#: The one case rlx resolves otherwise on Windows since 0.10.3, whose ``core/paths.py`` (SH5b)
+#: The cases rlx resolves otherwise on Windows since 0.10.3, whose ``core/paths.py`` (SH5b)
 #: tells a link only by ``os.lstat``'s ``S_ISLNK`` and ``DirEntry.is_symlink``: a junction,
-#: which :func:`_link` makes there, is neither, so the alias is a home of its own. rlxd's rule
-#: (``std::fs::metadata``) still follows it. Strict: main's fix, once synced, fails this mark.
-WINDOWS_JUNCTION_CASE = "a link to ~/.aisquare is ~/.aisquare"
+#: which :func:`_link` makes there, is neither. Each names a junction to ``~/.aisquare``
+#: (there or not), which only following it tells apart from a home of its own, so rlx answers
+#: the alias. rlxd's rule (``std::fs::metadata``) still follows it. The table's other links
+#: answer the same blind to them: a variable spelt as ``~/.aisquare`` is it by its spelling,
+#: ``~/.rlx`` named is the default either way, and a link elsewhere is its own home either way;
+#: its loop of links is POSIX-only. Strict: main's fix, once synced, fails these marks.
+WINDOWS_JUNCTION_CASES = (
+    "a link to ~/.aisquare is ~/.aisquare",
+    "a link to ~/.aisquare while it is not there is the default",
+)
 WINDOWS_JUNCTION_XFAIL = pytest.mark.xfail(
     sys.platform == "win32",
     reason=(
@@ -52,7 +59,7 @@ def _cases() -> list[Any]:
         pytest.param(
             case,
             id=case["name"],
-            marks=WINDOWS_JUNCTION_XFAIL if case["name"] == WINDOWS_JUNCTION_CASE else (),
+            marks=WINDOWS_JUNCTION_XFAIL if case["name"] in WINDOWS_JUNCTION_CASES else (),
         )
         for case in _table()["cases"]
     ]
@@ -133,14 +140,25 @@ def test_the_table_has_every_kind_of_case() -> None:
     assert {case.get("cwd") for case in cases} >= {"user", "elsewhere"}
 
 
-def test_the_windows_junction_mark_holds_one_case_of_the_table() -> None:
-    """:data:`WINDOWS_JUNCTION_XFAIL` marks one case of the table, by its name, and it is a case
-    with a link (an alias of ~/.aisquare): a renamed case would leave the mark on none, and
-    its strict check with it."""
+def test_the_windows_junction_marks_hold_exactly_the_cases_named() -> None:
+    """:data:`WINDOWS_JUNCTION_XFAIL` marks exactly :data:`WINDOWS_JUNCTION_CASES`, by name: a
+    renamed case would leave its mark, and the strict check, on none. And those are exactly
+    the table's cases Windows runs (not POSIX-only) whose variable names a link to
+    ``~/.aisquare``: the ones whose answer there depends on a junction being read as a link,
+    so a new such case is marked too."""
     marked = [param.id for param in _cases() if WINDOWS_JUNCTION_XFAIL in param.marks]
-    assert marked == [WINDOWS_JUNCTION_CASE]
-    linked = [case["name"] for case in _table()["cases"] if case.get("links")]
-    assert WINDOWS_JUNCTION_CASE in linked
+    assert marked == list(WINDOWS_JUNCTION_CASES)
+
+    def names_an_alias(case: dict[str, Any]) -> bool:
+        links = [
+            link for link, target in case.get("links", {}).items() if target == "user/.aisquare"
+        ]
+        spelt = {"{" + link.replace("/", "}/", 1) for link in links}  # user/alias: {user}/alias
+        return not case.get("unix_only") and not spelt.isdisjoint(case["env"].values())
+
+    assert [case["name"] for case in _table()["cases"] if names_an_alias(case)] == list(
+        WINDOWS_JUNCTION_CASES
+    )
 
 
 def test_each_pipe_row_hashes_its_home_as_rlxd_does() -> None:
