@@ -2345,6 +2345,11 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    done: bool = Field(default=False, exclude=True)
+    """A ``paused`` row auto-stop parked because its agent had finished (AS1,
+    ``services.fleet.auto_parked``): shown dim, ``✓ done · wakes when told`` (its ``detail``),
+    not as a pause the owner asked for. Left out of every dump, as :attr:`handover_failed`
+    is: its ``detail`` says it in ``fleet ls --json`` and Remote's payload."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
