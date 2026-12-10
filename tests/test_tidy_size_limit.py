@@ -102,7 +102,9 @@ def test_config_sets_the_limit_and_lists_it() -> None:
     assert load_config().tidy.limit_gb == 0.0
     assert runner.invoke(app, ["config", "set", "tidy.limit_gb", "auto"]).exit_code == 0
     assert load_config().tidy.limit_gb == "auto"
-    assert "limit_gb" not in paths.config_path().read_text(), "the default is not written"
+    assert 'limit_gb = "auto"' in paths.config_path().read_text(), "the default set: kept (CF1)"
+    assert runner.invoke(app, ["config", "unset", "tidy.limit_gb"]).exit_code == 0
+    assert "limit_gb" not in paths.config_path().read_text(), "unset: not in the file"
 
 
 # --- the limit and the free space ------------------------------------------------------------
