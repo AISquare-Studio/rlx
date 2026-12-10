@@ -58,7 +58,9 @@ NICKNAME_ABOUT = (
     "Shown in every list (blank: the folder's); the fleet id follows. Roles: App settings."
 )
 """The nickname's words, the tab's last line before SU2: the panel's now."""
-PAUSE_ABOUT = "Pause stops its agents, keeping claims and worktrees; Resume restarts exactly those."
+PAUSE_ABOUT = (
+    "Pause exits agents, keeping claim, worktree and session; Resume starts exactly those."
+)
 FRESH_ABOUT = "Clear board and fleet for a new blank manager. It shows what goes and asks first."
 NICKNAME_WORKER = "settings-nickname"
 """The worker the nickname and the codename it gives are written in: it writes the store and
