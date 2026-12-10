@@ -71,7 +71,9 @@ MEMORY_ABOUT = (
 """What each limit does, with why it is best effort (:data:`power_saver.BEST_EFFORT`, the
 short line under the sliders): each fits the panel's two lines at 80x24."""
 READING = f"{PRODUCT_NAME} now: reading…"
-NO_FLEET = f"{PRODUCT_NAME} runs no agents on Windows: there is nothing here to hold back."
+NO_FLEET = "No agents on Windows: nothing to hold back."
+"""The live line's place on Windows, where rlx runs no agents: what is so, one short line
+(SU2), as Linux's before-on line is."""
 
 TITLE_ID = "power-saver-title"
 SWITCH_ROW = "power-saver-switch-row"
