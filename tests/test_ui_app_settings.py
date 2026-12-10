@@ -43,6 +43,7 @@ from aisquare.cli.ui.views.app_settings import (
     DISPLAY_CHOICES,
     DISPLAY_TAB,
     FALLBACK_AGENT_TIP,
+    ICONS_CHOICE,
     NOT_ASKING_LINE,
     ON_LIMIT_MODES,
     PICK_MODES,
@@ -57,7 +58,15 @@ from aisquare.cli.ui.views.app_settings import (
 )
 from aisquare.core import paths
 from aisquare.core.agent_adapters import adapters
-from aisquare.core.config import AppConfig, UiSettings, load_config, overrides, save_config
+from aisquare.core.config import (
+    DEFAULT_ICON_STYLE,
+    AppConfig,
+    UiSettings,
+    holds_a_setting,
+    load_config,
+    overrides,
+    save_config,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from tests.settings_fields import leave_fields, reopen
@@ -1524,8 +1533,8 @@ def test_always_show_project_directory_saves_itself_alone_as_it_is_ticked() -> N
 
 def test_each_display_switch_saves_its_own_key_and_tells_the_app() -> None:
     """R17: every Display switch is one ``[ui]`` key, saved alone at its tick (the other way from
-    its default: off for each one on by default, on for silence's critical-only choice, SM1)
-    and back by leaving the key out; the app hears each."""
+    its default: off for each one on by default, on for silence's critical-only choice, SM1);
+    the app hears each. Ticked back, the key stays at its default, the person's (CF1)."""
     defaults = UiSettings()
 
     async def scenario(
@@ -1548,11 +1557,13 @@ def test_each_display_switch_saves_its_own_key_and_tells_the_app() -> None:
     seen = drive(scenario)
     assert len(seen) == len(DISPLAY_CHOICES) - 1
     assert defaults.critical_while_silenced is False, "silence as it was, by default (SM1)"
+    before: dict[str, Any] = {}  # the switches ticked and back: each at its default, kept
     for key, (written, heard) in seen.items():
         ticked = not getattr(defaults, key)
-        assert written == {key: ticked}, (key, written)
+        assert written == {**before, key: ticked}, (key, written)
         assert heard == [ticked], (key, heard)
-    assert not paths.config_path().exists() or "ui" not in _config_toml()
+        before[key] = getattr(defaults, key)
+    assert _config_toml()["ui"] == before
 
 
 def test_the_marks_switch_names_every_adapters_mark() -> None:
@@ -1585,7 +1596,7 @@ def test_a_display_switch_over_an_unreadable_file_goes_back_and_writes_nothing()
     assert paths.config_path().read_text(encoding="utf-8") == "[ui\nnot toml"
 
 
-def test_turning_the_preference_off_again_leaves_no_ui_table() -> None:
+def test_turning_the_preference_off_again_keeps_the_choice_at_the_default() -> None:
     settings_service.set_value("ui.always_show_project_path", "true")
 
     async def scenario(pilot: Pilot[None], host: AppHost) -> list[bool]:
@@ -1595,7 +1606,7 @@ def test_turning_the_preference_off_again_leaves_no_ui_table() -> None:
         return host.ui_told
 
     assert drive(scenario) == [False]
-    assert "ui" not in _config_toml(), "the default is kept by leaving the key out"
+    assert _config_toml()["ui"] == {"always_show_project_path": False}, "the person's (CF1)"
     assert load_config().ui.always_show_project_path is False
 
 
@@ -1681,7 +1692,8 @@ def test_confirmations_say_which_actions_no_longer_ask_and_the_reset_clears_ever
     assert seen["told"] == [([], True)]
     assert "Every action asks first again." in seen["notices"]  # type: ignore[operator]
     assert load_config().ui.dont_ask == [] and load_config().ui.confirm_stop is True
-    assert not paths.config_path().exists() or "ui" not in _config_toml()
+    # Both were set before: the person's answer stays in the file, now every action asks (CF1).
+    assert _config_toml()["ui"] == {"confirm_stop": True, "dont_ask": []}
 
 
 def test_reload_and_reset_all_read_the_confirmations() -> None:
@@ -1882,6 +1894,81 @@ def test_each_control_is_kept_as_it_changes_and_ctrl_z_puts_the_file_back() -> N
     assert overrides(load_config()) == {}, "every value at its default again"
 
 
+def test_ctrl_z_of_a_first_change_unsets_the_key_and_of_a_later_one_keeps_it() -> None:
+    """CF1: ctrl+z of the first change ever made to a setting takes it back to not set, so it
+    follows the default again; ctrl+z of a change to a key the file held (here at its default,
+    the person's choice) puts that value back, and the key stays theirs. A field, a *Display*
+    box and *Icons*, each way."""
+    settings_service.set_value("ui.show_usage", "true")  # held, at the default
+    settings_service.set_value("fleet.escape_key", "f12")  # held, at the default
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, Any]:
+        await settle(pilot)
+        seen: dict[str, Any] = {}
+        host.query_one(f"#{AGENT_ADVANCED}", Collapsible).collapsed = False
+        await settle(pilot)
+        for wid, value in (("#escape-key", "f11"), ("#worktree-dir", ".trees")):
+            field = host.query_one(wid, Input)
+            field.focus()
+            await settle(pilot)
+            field.value = value
+            await pilot.press("enter")
+            await settle(pilot)
+        host.query_one("#app-settings-tabs", TabbedContent).active = DISPLAY_TAB
+        await settle(pilot)
+        for wid in ("#ui-show-usage", "#ui-show-live-count"):
+            box = host.query_one(wid, Checkbox)
+            box.focus()
+            box.value = False
+            await settle(pilot)
+        icons = host.query_one(f"#{ICONS_CHOICE}", Select)
+        icons.focus()
+        icons.value = "bar"
+        await settle(pilot)
+        seen["changed"] = _config_toml()
+        for _ in range(5):
+            await pilot.press("ctrl+z")
+            await settle(pilot)
+        seen["undone"] = _config_toml()
+        seen["shown"] = (host.query_one("#escape-key", Input).value, icons.value)
+        return seen
+
+    seen = drive(scenario)
+    changed = seen["changed"]
+    assert changed["ui"] == {"show_usage": False, "show_live_count": False, "icons": "bar"}
+    assert (changed["fleet"]["escape_key"], changed["fleet"]["worktree_dir"]) == ("f11", ".trees")
+    undone = seen["undone"]
+    assert undone["ui"] == {"show_usage": True}, "held: put back; first changes: not set again"
+    assert undone["fleet"]["escape_key"] == "f12", "held: put back, at the default"
+    assert "worktree_dir" not in undone["fleet"], "a first change, undone: not set"
+    assert seen["shown"] == ("f12", DEFAULT_ICON_STYLE)
+
+
+def test_reset_all_undone_sets_again_a_key_the_file_held_at_its_default() -> None:
+    """CF1: Reset all takes a choice of the default's value back to not set too, and its ctrl+z
+    sets it again, beside the values it put back."""
+    settings_service.set_value("ui.bell", "true")
+    settings_service.set_value("fleet.escape_key", "f9")
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[bool, dict[str, Any]]:
+        await settle(pilot)
+        reset = host.query_one("#reset-settings", Button)
+        reset.focus()
+        reset.press()  # arms it
+        await settle(pilot)
+        reset.press()  # resets
+        await settle(pilot)
+        after_reset = holds_a_setting()
+        await pilot.press("ctrl+z")
+        await settle(pilot)
+        return after_reset, _config_toml()
+
+    after_reset, undone = drive(scenario)
+    assert after_reset is False
+    assert undone["ui"] == {"bell": True}
+    assert undone["fleet"]["escape_key"] == "f9"
+
+
 def test_a_change_waiting_its_turn_survives_the_re_read_another_save_makes() -> None:
     """Two changes before either is handled: the first one's save re-reads the form, which
     leaves the second showing what the person chose, and then keeps it too."""
@@ -1956,11 +2043,11 @@ def test_a_field_whose_config_write_failed_is_written_again_on_enter(
     real_save = save_config  # the one writer, which the view calls by this name
     calls: list[str] = []
 
-    def once_refused(config: AppConfig) -> None:
+    def once_refused(config: AppConfig, **kwargs: Any) -> None:
         calls.append(config.fleet.escape_key)
         if len(calls) == 1:
             raise OSError("read-only file system")
-        real_save(config)
+        real_save(config, **kwargs)  # what to unset, the save's own (CF1)
 
     monkeypatch.setattr(settings_view, "save_config", once_refused)
 

@@ -385,8 +385,9 @@ def test_config_get_and_set_cover_the_ui_preference(runner: CliRunner) -> None:
 
 def test_config_get_and_set_cover_asking_before_a_stop(runner: CliRunner) -> None:
     """``[ui] confirm_stop`` — the Stop dialog's *Don't ask again*, and *Ask before stopping
-    an agent* under User preferences — is on by default and kept out of the file while on;
-    ``config get`` and ``config set`` reach it as they reach ``always_show_project_path``."""
+    an agent* under User preferences — is on by default; ``config get`` and ``config set`` reach
+    it as they reach ``always_show_project_path``. Set, it is the person's and stays in the file,
+    on or off, until ``config unset`` (CF1)."""
     assert AppConfig().ui.confirm_stop is True
     shown = runner.invoke(app, ["config", "get", "ui.confirm_stop"])
     assert shown.stdout.strip() == "ui.confirm_stop = true"
@@ -402,9 +403,14 @@ def test_config_get_and_set_cover_asking_before_a_stop(runner: CliRunner) -> Non
 
     back_on = runner.invoke(app, ["config", "set", "ui.confirm_stop", "true"])
     assert back_on.exit_code == 0, back_on.output
-    assert "ui" not in tomllib.loads(config_path().read_text(encoding="utf-8")), (
-        "on is the default, which the file leaves out, dont_ask's stop with it"
-    )
+    assert tomllib.loads(config_path().read_text(encoding="utf-8"))["ui"] == {
+        "confirm_stop": True,
+        "dont_ask": [],
+    }, "on, the person's (CF1), and dont_ask's stop gone with it"
+    for key in ("ui.confirm_stop", "ui.dont_ask"):
+        assert runner.invoke(app, ["config", "unset", key]).exit_code == 0
+    assert "ui" not in tomllib.loads(config_path().read_text(encoding="utf-8"))
+    assert load_config().ui.confirm_stop is True
 
 
 def test_config_set_of_dont_ask_says_stop_in_confirm_stop_too(runner: CliRunner) -> None:
@@ -419,7 +425,11 @@ def test_config_set_of_dont_ask_says_stop_in_confirm_stop_too(runner: CliRunner)
 
     runner.invoke(app, ["config", "set", "ui.dont_ask", "pause"])
     assert load_config().ui.confirm_stop is True
-    assert tomllib.loads(config_path().read_text(encoding="utf-8"))["ui"] == {"dont_ask": ["pause"]}
+    # confirm_stop was set (false) with the first list: it stays, now true (CF1).
+    assert tomllib.loads(config_path().read_text(encoding="utf-8"))["ui"] == {
+        "confirm_stop": True,
+        "dont_ask": ["pause"],
+    }
 
 
 def test_experiment_is_off_by_default() -> None:
