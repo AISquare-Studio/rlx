@@ -133,7 +133,8 @@ def _told_as_windows_tells_a_junction(
         return lstat(path, *args, **kwargs)
 
     class Listed:
-        """A ``DirEntry`` for a junction, as Windows lists one."""
+        """A ``DirEntry`` for a junction, as Windows lists one: a folder, by its own ``lstat``
+        too, that is no symbolic link (``is_junction``, 3.12 on, says what it is)."""
 
         def __init__(self, entry: os.DirEntry[str]) -> None:
             self.name, self.path = entry.name, entry.path
@@ -141,13 +142,43 @@ def _told_as_windows_tells_a_junction(
         def is_symlink(self) -> bool:
             return False
 
+        def is_junction(self) -> bool:
+            return True
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return os.path.isdir(self.path) if follow_symlinks else True
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return False
+
         def stat(self, *, follow_symlinks: bool = True) -> Any:
             return lstat(self.path) if not follow_symlinks else os.stat(self.path)
 
-    @contextmanager
-    def scandir(path: Any) -> Iterator[list[Any]]:
-        with real_scandir(path) as entries:
-            yield [Listed(entry) if disguised(entry.path) else entry for entry in entries]
+    class Listing:
+        """``os.scandir``'s iterator, each of ``links`` in it a :class:`Listed`: used in a
+        ``with`` block, or by ``next`` as ``os.walk`` uses it."""
+
+        def __init__(self, path: Any) -> None:
+            self._entries = real_scandir(path)
+
+        def __enter__(self) -> Listing:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.close()
+
+        def __iter__(self) -> Listing:
+            return self
+
+        def __next__(self) -> Any:
+            entry = next(self._entries)
+            return Listed(entry) if disguised(entry.path) else entry
+
+        def close(self) -> None:
+            self._entries.close()
+
+    def scandir(path: Any = ".") -> Listing:
+        return Listing(path)
 
     assert all(os.path.islink(link) for link in links), "the premise: symbolic links here"
     with monkeypatch.context() as patched:

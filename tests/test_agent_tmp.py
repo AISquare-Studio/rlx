@@ -54,6 +54,12 @@ from tests import conftest
 from tests import test_fleet_service as fleet_suite
 from tests import test_launch as launch_suite
 from tests.test_fleet_service import FakeTmux, _git
+from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
+    JUNCTION_TAG,
+    ON_WINDOWS,
+    _junction,
+    _told_as_windows_tells_a_junction,
+)
 
 tmux = fleet_suite.tmux
 clock = fleet_suite.clock
@@ -459,6 +465,72 @@ def test_removal_clears_what_the_agent_left_read_only_and_never_follows_a_link(
             if os.path.lexists(each):
                 with contextlib.suppress(OSError):
                     each.chmod(0o700)
+
+
+JUNCTION_WHERE = ("inside an agent's folder", "in place of an agent's folder")
+
+
+@pytest.mark.parametrize("where", JUNCTION_WHERE)
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        "a symbolic link told as Windows tells a junction",
+    ],
+)
+def test_removal_never_goes_through_a_junction_an_agent_left(
+    processes: dict[int, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    where: str,
+) -> None:
+    """JF1's sweep: before an ended agent's folder goes, what it left read-only is made
+    writable, never through a link. ``os.walk(followlinks=False)`` and ``os.path.islink`` say
+    a Windows junction is none, so the walk went into one and made writable the folders, and
+    on Windows the files, that it reached outside the agent's folder; a junction in place of
+    the folder (its ``lstat`` a folder's) was taken for the folder and made writable whole.
+    Nothing outside the agent's folder is changed now, and the removal after it goes through
+    no junction either. A real junction on Windows; on every OS a symbolic link told as
+    Windows tells a junction."""
+    directory = _dir("aaaaaa", kind="launch", pid=12)
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    keep = outside / "keep"
+    keep.write_text("mine")
+    keep.chmod(stat.S_IREAD)  # on Windows, the read-only flag
+    for folder in (outside / "sub", outside):
+        folder.chmod(0o500)
+    flags = {each: stat.S_IMODE(os.stat(each).st_mode) for each in (outside, outside / "sub", keep)}
+    if where == JUNCTION_WHERE[0]:
+        link = directory / "linked"
+    else:
+        link = paths.agent_tmp_dir("bbbbbb")
+        record = {"kind": "launch", "pid": 13, "started": "t0", "at": NOW.isoformat()}
+        agent_tmp.owner_path("bbbbbb").write_text(json.dumps(record))
+    if kind == "a junction":
+        _junction(link, outside)
+        assert getattr(os.lstat(link), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
+        told: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+        told = _told_as_windows_tells_a_junction(monkeypatch, link)
+    try:
+        with told:
+            assert os.path.isdir(link) and not os.path.islink(link), "the premise: a junction"
+            assert agent_tmp.ended_dirs(now=NOW) == [directory], "a junction is no agent's folder"
+            assert agent_tmp.remove_dir(directory) and not os.path.lexists(directory)
+            assert not agent_tmp.remove_dir(link), "a junction in place of a folder never goes"
+
+        now = {each: stat.S_IMODE(os.stat(each).st_mode) for each in flags}
+        assert now == flags, "nothing a junction reaches is made writable"
+        assert keep.read_text() == "mine" and (outside / "sub").is_dir()
+        assert os.path.lexists(link) is (where == JUNCTION_WHERE[1])
+    finally:  # what a failure leaves, pytest can still clean
+        keep.chmod(stat.S_IREAD | stat.S_IWRITE)
+        for folder in (outside, outside / "sub"):
+            with contextlib.suppress(OSError):
+                folder.chmod(0o700)
 
 
 # --- a sandboxed Codex may write its own TMPDIR, inside the home it holds read-only -----
