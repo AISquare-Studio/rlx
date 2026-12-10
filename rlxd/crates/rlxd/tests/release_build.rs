@@ -590,11 +590,17 @@ fn pairs_as_a_user_install(home: &TestHome, app: &Path) {
     );
     assert_eq!(status["gate_trust"], "unsigned", "{status}");
     // A first unsigned_user pairing waits for a confirm from outside the app: the user on
-    // the host's, with the code it shows; it is pinned by its file's SHA-256 (#57 part 3).
+    // the host's, with the code it shows. It is pinned by the hash of the code the app runs
+    // (#57 part 3, handoff 5.1): on macOS the kernel's cdhash, elsewhere its file's SHA-256.
     let run = home.pair_confirmed(app, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
-    assert_eq!(run.data()["pin"]["kind"], "sha256", "{run:?}");
+    let pinned_by = if cfg!(target_os = "macos") {
+        "cdhash"
+    } else {
+        "sha256"
+    };
+    assert_eq!(run.data()["pin"]["kind"], pinned_by, "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
     let hello = [
         "call",
