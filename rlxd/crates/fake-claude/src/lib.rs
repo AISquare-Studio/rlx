@@ -48,7 +48,9 @@
 //! - `argv` is the whole command line, the program as rlxd named it first.
 //! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
 //!   `PATH`, two of Claude Code's selectors, `ANTHROPIC_MODEL` and
-//!   `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, those that are set.
+//!   `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and rlx's marks of an
+//!   agent, `AISQUARE_LAUNCH_ID`, `AISQUARE_AGENT_TREE` and `AISQUARE_MANAGER_DIR` (#97),
+//!   those that are set.
 //! - `env_names` is the name of every variable the start has, sorted, and never a value:
 //!   what reaches rlxd's children (hub #4436).
 //! - `env_digests` holds each of Claude Code's secrets the start has, by a digest of its
@@ -63,6 +65,17 @@
 //!   answer the run's PreToolUse hook gave a gate scenario (5.1, [`hook`]), and
 //!   `tool_runs` counts the tool calls a start ran: only on an allow.
 //! - `exit` is the code it exited with, `null` while it runs or once it was killed.
+//! - `first` is what the start's first steps did ([`FIRST_FILE`]), when the home has any.
+//!
+//! # First steps
+//!
+//! A test that needs a process below Claude Code, as a tool or an MCP server would be,
+//! writes `$RLX_HOME/`[`FIRST_FILE`]: a list of steps every start takes, in order, before
+//! its scenario, with the environment it was given (#97). `{"write": <name>, "text":
+//! <text>}` writes a file in the start's working folder; `{"argv": [<program>, …], "cwd":
+//! <folder>}` runs a program, in `cwd` when given, with no stdin. Each step's outcome goes
+//! to the start's `first`: `{"wrote": <path>}`, or `{"argv", "code", "stdout", "stderr"}`
+//! (`{"argv", "error"}` when it could not start).
 //!
 //! Every write takes `fake-claude.log.lock` (an OS file lock), reads the log, changes
 //! this start's entry, and replaces the file whole, so concurrent starts never lose each
@@ -236,6 +249,7 @@ impl Fake {
     /// Starts reading stdin, and logs this start.
     fn start(argv: Vec<String>, args: Vec<String>) -> Self {
         let log = Log::open(&argv);
+        first(log.as_ref());
         let started_at = log.as_ref().map_or(0, Log::now);
         let finished = Arc::new(Mutex::new(false));
         let closed = Arc::new(AtomicBool::new(false));
@@ -612,6 +626,72 @@ impl Fake {
     }
 }
 
+/// The file of a home's first steps (the module's "First steps").
+pub const FIRST_FILE: &str = "fake-claude-first.json";
+
+/// Takes the home's first steps ([`FIRST_FILE`]), if it has any, and puts what each did in
+/// this start's entry of `log`.
+fn first(log: Option<&Log>) {
+    let Some(home) = ["RLX_HOME", "AISQUARE_HOME"]
+        .iter()
+        .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+    else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(home.join(FIRST_FILE)) else {
+        return;
+    };
+    let Ok(Value::Array(steps)) = serde_json::from_str::<Value>(&text) else {
+        eprintln!("fake-claude: {FIRST_FILE} is not a list of steps");
+        return;
+    };
+    let mut done = Vec::new();
+    for step in &steps {
+        done.push(take(step));
+        // Logged as each ends: a start killed on the way still shows how far it got.
+        if let Some(log) = log {
+            let so_far = Value::Array(done.clone());
+            log.update(|start| start["first"] = so_far);
+        }
+    }
+}
+
+/// Takes one first step ([`first`]): what it did.
+fn take(step: &Value) -> Value {
+    use std::process::{Command, Stdio};
+    if let Some(name) = step["write"].as_str() {
+        let path = std::env::current_dir().unwrap_or_default().join(name);
+        return match std::fs::write(&path, step["text"].as_str().unwrap_or_default()) {
+            Ok(()) => json!({"wrote": path.display().to_string()}),
+            Err(e) => json!({"wrote": null, "error": e.to_string()}),
+        };
+    }
+    let argv: Vec<String> = step["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|arg| arg.as_str().map(str::to_owned))
+        .collect();
+    let Some((program, rest)) = argv.split_first() else {
+        return json!({"error": "a step that is neither a write nor a program"});
+    };
+    let mut command = Command::new(program);
+    command.args(rest).stdin(Stdio::null());
+    if let Some(cwd) = step["cwd"].as_str() {
+        command.current_dir(cwd);
+    }
+    match command.output() {
+        Ok(output) => json!({
+            "argv": argv,
+            "code": output.status.code(),
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        }),
+        Err(e) => json!({"argv": argv, "error": e.to_string()}),
+    }
+}
+
 /// Runs a hook's `command` with `stdin`: its stdout and exit code. Through `sh -c` on
 /// macOS and Linux, as Claude Code does. On Windows, the command rlxd writes, a program
 /// in double quotes and plain words after it, is run as it is.
@@ -802,6 +882,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
         "ANTHROPIC_MODEL",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "AISQUARE_LAUNCH_ID",
+        "AISQUARE_AGENT_TREE",
+        "AISQUARE_MANAGER_DIR",
     ]
     .into_iter()
     .filter_map(|name| {

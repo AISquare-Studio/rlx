@@ -620,6 +620,17 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    `CLAUDE_CODE_TMPDIR`, and the secure-storage seam) for a connectors' read or a routed
    run; a run's `RLXD_RUN_ID` and `RLXD_HOOK_KEY`; a PTY's `TERM`, `COLORTERM` and the
    `env` its `pty.spawn` asked for.
+4. **An agent's marks** (#97, `src/marks.rs`), last, to a run's Claude Code and a
+   `connectors.call`'s (an identity read's too): a launch id of its own
+   (`AISQUARE_LAUNCH_ID`, the run's, the same for each of its attempts) and its working
+   folder, resolved, as its tree (`AISQUARE_AGENT_TREE`: a run's space, a call's own
+   empty folder), and no `AISQUARE_MANAGER_DIR`. rlx 0.10.3's board rule reads them, so
+   a board command run below it, through an MCP server the run mounted for one, reads a
+   file it is named only in that folder (`task add --detail-file`) and acts only as its
+   own launch's session, of which it has none (no rlx hook runs under rlxd): every `--as`
+   is refused. rlx's MCP server binds its tools by the same marks. A PTY gets neither: what
+   a person opens through rlxd is a person's, and the allowlist keeps rlxd's own marks,
+   when it was started from an agent's shell, from reaching any child.
 
 So rlxd's own `CLAUDE_CONFIG_DIR` reaches no child either: a run the app gave no
 `CLAUDE_CONFIG_DIR` takes Claude Code's default `~/.claude`, and rlxd's view of where a

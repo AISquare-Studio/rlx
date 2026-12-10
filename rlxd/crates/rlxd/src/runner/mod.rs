@@ -421,6 +421,10 @@ struct RunInner {
     pinned_call_used: bool,
     /// The running attempt's hook key ([`gate`]): in memory only, never logged or written.
     hook_key: Option<String>,
+    /// The run's launch id ([`crate::marks`], #97): each attempt's Claude Code has it, and
+    /// everything below it, so a board command run there acts only as the run's own. Made
+    /// at its first attempt in this rlxd; in memory only, never logged or written.
+    launch_id: Option<String>,
     /// The Claude Code versions its attempts ran on, each once, as `run.json` keeps them:
     /// which of Claude Code's session files `space.erase` may take ([`erase_layouts`]).
     claude_versions: Vec<String>,
@@ -762,6 +766,7 @@ impl Runner {
                         .collect(),
                     pinned_call_used: record.pinned_call_used,
                     hook_key: None,
+                    launch_id: None,
                     listed: gate::Listed::default(),
                     last_state_event: record.last_event.clone(),
                     gate: HashMap::new(),
@@ -989,6 +994,7 @@ impl Runner {
                 calls: Vec::new(),
                 pinned_call_used: false,
                 hook_key: None,
+                launch_id: None,
                 listed: gate::Listed::default(),
                 last_state_event: None,
                 gate: HashMap::new(),
@@ -2622,7 +2628,7 @@ impl Runner {
         }
         // A pinned or routed run's on its account's homes, as #618's reads are (#15); else
         // the app's values as they are.
-        let (mut env, unset) = match on {
+        let (mut env, mut unset) = match on {
             Some(account) => account_env(values, account),
             None => (run_env(values), Vec::new()),
         };
@@ -2655,6 +2661,12 @@ impl Runner {
             inner.listed = gate::Listed::default();
             inner.stopped = None;
         }
+        // An agent's marks (#97), last: rlx's board rule binds what runs below it, rlx's MCP
+        // server too, to its space and to the run's own launch.
+        let Some(launch_id) = run.launch_id() else {
+            return failed("the run's launch id could not be made: no randomness".to_owned());
+        };
+        crate::marks::mark(&mut env, &mut unset, &launch_id, space);
         run.try_started();
         // The binary this start runs (task #58): hashed off the runtime, once per file.
         let hashed = {
@@ -3458,6 +3470,16 @@ fn log_line(
 }
 
 impl Run {
+    /// The run's launch id ([`RunInner::launch_id`]), made now at its first attempt in this
+    /// rlxd. `None` when the OS gives no randomness.
+    fn launch_id(&self) -> Option<String> {
+        let mut inner = self.inner();
+        if inner.launch_id.is_none() {
+            inner.launch_id = crate::marks::new_launch_id();
+        }
+        inner.launch_id.clone()
+    }
+
     /// A try of the run starts (#70): its init not taken yet.
     fn try_started(&self) {
         self.init.send_modify(|seen| {
