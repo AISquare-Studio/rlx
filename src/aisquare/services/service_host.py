@@ -459,7 +459,8 @@ class PowerSaverPart:
     other part (the nudges, the usage read). A tick is not started while one still runs; the
     health is the last finished tick's. ``start`` is the seam: how a tick is run. Its methods
     have names of their own: the config-write guard follows calls by bare name, and a
-    ``_run`` here chained a hook through ``store_broker._run`` to a config write."""
+    ``_run`` here chained a hook through the store broker's method of that name to a config
+    write."""
 
     name = "power-saver"
     first = 0.0
