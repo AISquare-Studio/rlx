@@ -64,7 +64,7 @@ import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
@@ -80,6 +80,7 @@ from aisquare.core.version import release_name
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
+    from aisquare.core.daemons import Daemon
     from aisquare.core.tmux import TmuxServer
 
 JOURNAL_VERSION = 1
@@ -142,6 +143,15 @@ the new layout: the connected agents' directories, the accounts' and roles' dire
 config."""
 
 
+NOT_MOVED = "the home was not moved: "
+"""How ``rlx move-home`` begins a refusal that left the home as it was."""
+
+STILL_PART_WAY = "the home's move is still part-way: "
+"""How ``rlx move-home`` begins a refusal of a run that took up a move left part-way and could
+not finish it (#75's MINOR C): the home is half moved, never "not moved", and the next run of
+the move finishes it. ``services.lifecycle`` takes either off what the mover said."""
+
+
 class MigrationRefused(Exception):
     """The move would not start: the home is not quiet, or it cannot be moved as it stands.
     Nothing was touched."""
@@ -152,6 +162,9 @@ class MigrationRefused(Exception):
         self.running = tuple(running)
         self.resumed: list[str] = []
         """What a move that paused brought back before it refused."""
+        self.part_way = False
+        """The home's move was part-way and still is (:func:`_hold_part_way`): the home is
+        not as it was, and the next run of the move finishes it (#75's MINOR C)."""
 
 
 class MigrationFailed(Exception):
@@ -164,6 +177,9 @@ class MigrationFailed(Exception):
         self.rolled_back = rolled_back
         self.resumed: list[str] = []
         """What a move that paused brought back on the home as the failure left it."""
+        self.part_way = False
+        """Left part-way and held so (:func:`_hold_part_way`): its reason says what stays
+        stopped until the next run of the move finishes it."""
 
 
 # --- the journal -------------------------------------------------------------------------------
@@ -675,20 +691,23 @@ def _pane_pids_of(agents: Sequence[PausedAgent]) -> set[int]:
 
 
 LATER_DAEMONS = "daemons"
-"""The folder under the home where a later release's long-lived rlx processes register (rc/0.11.0's
-``core.daemons``: rlxd, and a watcher or a server of its own), one ``<id>.json`` and one
-``<id>.lock`` each, live while it holds its lock (``core.registry``'s rule)."""
+"""The folder under the home where rlx's long-lived processes register (``core.daemons``, 0.11.0:
+rlxd and its brain, a watcher, a server), one ``<id>.json`` and one ``<id>.lock`` each, live while
+it holds its lock (``core.registry``'s rule). 0.10.2.1 read it as a later release's."""
 _DAEMON_ID = re.compile(r"[0-9a-f]{12}")
 _DAEMON_KIND = re.compile(r"[a-z][a-z_]{0,31}")
 
 
-def _later_daemons(root: Path) -> list[str]:
-    """Each rlx process this release does not know that runs on the home at ``root``: one that
-    holds its ``<id>.lock`` under :data:`LATER_DAEMONS`, named in plain words from its
-    ``<id>.json`` where that can be read. What the move would neither pause nor bring back, so
-    it is refused for it, before it pauses anything; it never stops or starts such a process
-    (review of #758, MINOR 7). A lock no process holds is a dead one's, and refuses nothing; one
-    whose holder cannot be told refuses as one held, so a home that cannot be told is not moved.
+def _later_daemons(root: Path, *, handled: Collection[str] = ()) -> list[str]:
+    """Each registered rlx process that runs on the home at ``root``: one that holds its
+    ``<id>.lock`` under :data:`LATER_DAEMONS`, named in plain words from its ``<id>.json`` where
+    that can be read, but those ``handled`` (their ids): what :func:`what_pauses` found the
+    move stops and starts itself (#75: rlxd and its brain, the watcher, an agent's MCP server).
+    The rest the move would neither pause nor bring back, so it is refused for them, before it
+    pauses anything; it never stops or starts such a process (review of #758, MINOR 7). A lock
+    no process holds is a dead one's, and refuses nothing; one whose holder cannot be told
+    refuses as one held, so a home that cannot be told is not moved. After the pause nothing is
+    ``handled``: whatever still runs then refuses the move (:func:`running_on_home`).
     """
     try:
         locks = sorted((root / LATER_DAEMONS).glob("*.lock"))
@@ -698,6 +717,8 @@ def _later_daemons(root: Path) -> list[str]:
     for lock in locks:
         if not _DAEMON_ID.fullmatch(lock.stem):
             continue  # its `.gate.lock`, held a moment while one registers: no process of its own
+        if lock.stem in handled:
+            continue
         held = _lock_file_held(lock)
         if held is False:
             continue
@@ -732,10 +753,22 @@ def _lock_file_held(lock: Path) -> bool | None:
         os.close(fd)
 
 
+_KINDS_SAID = {
+    "rlxd": "rlxd",
+    "brain": "rlxd's brain",
+    "watch": "the watcher",
+    "serve": "rlx's MCP server",
+    "remote": "Remote",
+    "board_watch": "a board watch",
+}
+"""How the move names a process of each kind this release registers (``core.daemons.KINDS``)."""
+
+
 def _later_daemon_named(lock: Path) -> str:
     """The process holding ``lock``, in plain words, as the subject of ``… runs on the home``:
-    ``rlxd (pid 4242), an rlx process from rlx 0.11.0 this release does not know,``, from its
-    record where it can be read."""
+    ``the watcher (pid 4242)`` for a kind this release registers (#75), ``scheduler (pid 4242),
+    an rlx process from rlx 0.12.0 this release does not know,`` for another, from its record
+    where it can be read."""
     unknown = f"an rlx process this release does not know (it holds {LATER_DAEMONS}/{lock.name})"
     try:
         record = json.loads(lock.with_suffix(".json").read_text(encoding="utf-8"))
@@ -746,12 +779,240 @@ def _later_daemon_named(lock: Path) -> str:
     kind, pid, version = record.get("kind"), record.get("pid"), record.get("version")
     if not isinstance(kind, str) or not _DAEMON_KIND.fullmatch(kind):
         return unknown
-    said = kind.replace("_", " ")
+    known = kind in _KINDS_SAID
+    said = _KINDS_SAID[kind] if known else kind.replace("_", " ")
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
         said += f" (pid {pid})"
+    if known:
+        return said
     if isinstance(version, str) and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,31}", version):
         return f"{said}, an rlx process from {release_name(version)} this release does not know,"
     return f"{said}, an rlx process this release does not know,"
+
+
+# --- rlxd, stopped first and started again after (#75) ----------------------------------------
+
+RLXD = "rlxd"
+"""rlxd's kind in the daemon registry (``core.daemons``)."""
+
+
+def rlxd_on_home(*, timeout: float | None = None) -> tuple[Daemon | None, str | None]:
+    """This host's rlxd, when one runs on the home: what the move stops before anything else
+    and starts again after it, on the home where the move left it (#75). And why the move
+    cannot, in plain words, when it cannot: the move is then refused with nothing stopped.
+
+    It cannot while rlxd runs from another host sharing the home, where the move cannot stop
+    it; when rlx could not start it again (``upgrade_daemons.restart_refusal``: no rlxd beside
+    rlx, a record that is not rlxd's own command); when its runs and terminals cannot be read
+    (it fails closed, as an upgrade does); and while it has any, which its stop would end.
+    ``timeout`` is how long rlxd is asked for them (the check's short one by default)."""
+    from aisquare.core import daemons as daemons_core
+    from aisquare.core import registry
+    from aisquare.services import upgrade_daemons
+
+    live = daemons_core.list_live(kind=RLXD, prune=False)
+    if not live:
+        return None, None
+    here = registry.host_name()
+    mine = [daemon for daemon in live if daemon.host == here]
+    if not mine:
+        other = live[0]
+        return None, (
+            f"rlxd runs on the home from {other.host} (pid {other.pid}), where the move cannot "
+            "stop it: stop it there"
+        )
+    record = mine[0]
+    why = upgrade_daemons.restart_refusal(record)
+    if why is not None:
+        return record, (
+            f"rlxd (pid {record.pid}) runs on the home, and the move could not start it again "
+            f"after it ({why}): stop it"
+        )
+    wait = upgrade_daemons.CHECK_CALL_TIMEOUT_SECONDS if timeout is None else timeout
+    found = upgrade_daemons.census(upgrade_daemons.find_rlxd(timeout=wait))
+    if found.rlxd_error is not None:
+        return record, (
+            f"whether rlxd's runs and terminals would end could not be told "
+            f"({found.rlxd_error}): stop rlxd"
+        )
+    if found.runs:
+        them = "them" if len(found.runs) != 1 else "it"
+        return record, (
+            f"rlxd has {_count(len(found.runs), 'run')} in flight, which its stop for the move "
+            f"would end: let {them} finish"
+        )
+    if found.ptys:
+        them = "them" if len(found.ptys) != 1 else "it"
+        return record, (
+            f"rlxd has {_count(len(found.ptys), 'terminal')} open, which its stop for the move "
+            f"would end: close {them}"
+        )
+    return record, None
+
+
+def _handled_daemons(
+    *, rlxd: Daemon | None, watcher: bool, stopped: Callable[[], set[int]]
+) -> set[str]:
+    """The registered processes of this host the move stops and starts itself, by id, which
+    :func:`_later_daemons` leaves to it up front (#75): rlxd, and its brain, which stops with
+    it; the watcher the pause stops; and each of rlx's MCP servers that an agent or a session
+    the pause stops runs (``serve --stdio``, not restartable: it ends with its client, a process
+    below one of ``stopped``'s pids)."""
+    from aisquare.core import daemons as daemons_core
+    from aisquare.core import registry
+
+    here = registry.host_name()
+    handled: set[str] = set()
+    roots: set[int] | None = None
+    for daemon in daemons_core.list_live(prune=False):
+        if daemon.host != here:
+            continue
+        if daemon.kind in (RLXD, "brain"):
+            if rlxd is not None:
+                handled.add(daemon.id)
+        elif daemon.kind == "watch":
+            if watcher:
+                handled.add(daemon.id)
+        elif daemon.kind == "serve" and not daemon.restartable:
+            roots = stopped() if roots is None else roots
+            if _runs_below(daemon.pid, roots):
+                handled.add(daemon.id)
+    return handled
+
+
+def _runs_below(pid: int, roots: Collection[int]) -> bool:
+    """Whether process ``pid`` is one of ``roots`` or runs below one, by its parents
+    (``core.procs.inspect``), 64 of them at most. One that cannot be read is not."""
+    from aisquare.core import procs
+
+    for _ in range(64):
+        if pid in roots:
+            return True
+        found = procs.inspect(pid)
+        if found is None or found.ppid <= 1 or found.ppid == pid:
+            return False
+        pid = found.ppid
+    return False
+
+
+def _rlxd_record(pause: Pause) -> Daemon | None:
+    """The rlxd record the pause keeps (:attr:`Pause.rlxd`), as ``core.daemons`` reads one."""
+    from aisquare.core import daemons as daemons_core
+
+    if pause.rlxd is None:
+        return None
+    return daemons_core.Daemon.from_record(str(pause.rlxd.get("id")), pause.rlxd)
+
+
+def _stop_rlxd(pause: Pause, root: Path, say: Callable[[str], None]) -> None:
+    """Stop this host's rlxd on the home, first of all, before any agent pauses (#75). It is
+    read live each time, whatever the record says (#75's MINOR 1): a run killed before its stop
+    left one running, and one may have been started by hand since. Its runs and terminals are
+    counted again, and one begun since refuses, nothing stopped. Then a helper an earlier
+    refused move left to start it again is ended (``upgrade_daemons.end_pending_restarts``,
+    #75's B2): the move starts it itself. Then ``rlxd stop``, waited for until it is gone
+    (``upgrade_daemons.stop_daemon``). The record says it was asked before it is, so a run
+    stopped part-way has the next run start it again.
+
+    Raises :class:`_NotPaused` when it will not stop: it runs on, on the home as it is, and a
+    helper starts it again should it end later (``upgrade_daemons.restart_when_gone``), as an
+    upgrade's does; the move does not start."""
+    from aisquare.services import upgrade_daemons
+
+    record, blocked = rlxd_on_home()
+    if blocked is not None:
+        raise _NotPaused(blocked)
+    if record is None:
+        if pause.rlxd is not None and not pause.rlxd_stopped:
+            pause.rlxd = None  # it ended by itself since it was read: nothing to start
+            _save_pause(root, pause)
+        return  # one the record says the move stopped is started again after it
+    pause.rlxd = record.to_record()
+    pause.rlxd_stopped = True
+    _save_pause(root, pause)
+    upgrade_daemons.end_pending_restarts(RLXD)
+    say("stopping rlxd")
+    try:
+        upgrade_daemons.stop_daemon(record, upgrade_daemons.find_rlxd())
+    except upgrade_daemons.Refused:
+        pause.rlxd_stopped = False
+        with contextlib.suppress(OSError):
+            _save_pause(root, pause)
+        with contextlib.suppress(OSError):
+            upgrade_daemons.restart_when_gone(record)
+        raise _NotPaused(
+            f"rlxd (pid {record.pid}) did not stop within "
+            f"{upgrade_daemons.STOP_TIMEOUT_SECONDS:.0f} s: it runs on, and starts again should it "
+            "end"
+        ) from None
+
+
+def _start_rlxd_again(pause: Pause, root: Path, say: Callable[[str], None]) -> str | None:
+    """Start the rlxd :func:`_stop_rlxd` stopped, from its record, on the home at ``root`` as
+    the move left it: the new home after a move, the old one after a move refused or rolled
+    back. It is told the home by #74's rule (``core.spawn.rlxd_env``, through
+    ``upgrade_daemons.start_again``), and waited for until it answers ``status`` from a new
+    pid. Returns what is said of it. It never raises: an rlxd that does not start again is said
+    plainly, and the move stays as it is."""
+    from aisquare.services import upgrade_daemons
+
+    record = _rlxd_record(pause)
+    if record is None or not pause.rlxd_stopped:
+        return None
+    running = _rlxd_running_here()
+    if running is not None:
+        # Started since by hand, or by whatever the move did not stop (#75's MINOR 1): one
+        # rlxd runs per home, so it is said, never a second asked for.
+        pause.rlxd_stopped = False
+        with contextlib.suppress(OSError):
+            _save_pause(root, pause)
+        return f"rlxd runs already, on {paths.shown(root)} (pid {running.pid})"
+    say("starting rlxd again")
+    # The folder it ran in, while it is one outside the old home's root: one inside has moved.
+    old, cwd = Path(pause.old_root), record.cwd
+    if cwd is not None and (not os.path.isdir(cwd) or old == Path(cwd) or old in Path(cwd).parents):
+        cwd = None
+    try:
+        problem = upgrade_daemons.start_again(replace(record, cwd=cwd), upgrade_daemons.find_rlxd())
+    except Exception as exc:
+        problem = _why_stopped(exc)
+    pause.rlxd_stopped = False
+    with contextlib.suppress(OSError):
+        _save_pause(root, pause)
+    if problem is None:
+        return f"rlxd runs again, on {paths.shown(root)}"
+    return (
+        f"rlxd did not start again on {paths.shown(root)} ({problem}): start it by hand "
+        "(rlxd serve --detach)"
+    )
+
+
+def _rlxd_running_here() -> Daemon | None:
+    """This host's live rlxd in the home's registry, or ``None``."""
+    from aisquare.core import daemons as daemons_core
+    from aisquare.core import registry
+
+    here = registry.host_name()
+    live = daemons_core.list_live(kind=RLXD, prune=False)
+    return next((daemon for daemon in live if daemon.host == here), None)
+
+
+def move_holds_the_home() -> str | None:
+    """Why a move of this process's home holds it, so that nothing it stopped may be started
+    on it but by the move (#75's B2 and MINOR 2): ``"paused"`` while the record of what a
+    pausing move paused is there (:data:`PAUSE_RECORD`: from before its first stop until all
+    of it is back), ``"part-way"`` while its journal is unfinished; else ``None``. Reads two
+    paths, never raises."""
+    try:
+        with _as_the_default_home():
+            root = paths.home_of()[0]
+            if paths.unfinished_home_move_at(root) is not None:
+                return "part-way"
+            if os.path.lexists(pause_record_path(root)):
+                return "paused"
+    except Exception:  # a home that cannot be read: held, as nothing should start on it
+        return "unreadable"
+    return None
 
 
 def _own_pane_on(server: TmuxServer) -> str | None:
@@ -873,6 +1134,11 @@ class Pause(BaseModel):
     the move (:func:`_clear_stale_index_locks`)."""
     lost: list[PausedAgent] = Field(default_factory=list)
     """The fleet's lost rows (:attr:`WhatPauses.lost`): ``left`` once the pause ended them."""
+    rlxd: dict[str, Any] | None = None
+    """rlxd's record in the daemon registry (``core.daemons``), as the move found it running
+    (#75): stopped before anything else, and started again from it after."""
+    rlxd_stopped: bool = False
+    """Whether the move asked that rlxd to stop and has not started it again (#75)."""
 
     @property
     def at(self) -> str:
@@ -901,6 +1167,8 @@ class WhatPauses:
     lost: tuple[PausedAgent, ...] = ()
     """The fleet's lost rows: live, their windows gone. They run nothing; the pause ends them,
     as reap does, and nothing resumes them (:func:`_end_lost`)."""
+    rlxd: Daemon | None = None
+    """This host's rlxd, when one runs (:func:`rlxd_on_home`): stopped first, started after."""
 
     @property
     def to_pause(self) -> tuple[PausedAgent, ...]:
@@ -917,6 +1185,7 @@ class WhatPauses:
             or self.remote
             or self.windows
             or self.sessions
+            or self.rlxd is not None
         )
 
     def lines(self) -> list[str]:
@@ -929,6 +1198,8 @@ class WhatPauses:
             found.append(f"{_count(len(labels), 'agent')} on {project}: {_listed(list(labels))}")
         if self.watcher is not None:
             found.append("the watcher")
+        if self.rlxd is not None:
+            found.append("rlxd, the app's daemon")
         if self.remote:
             found.append(f"Remote ({self.remote})")
         if self.windows:
@@ -989,6 +1260,8 @@ def resumes_said(pause: Pause) -> list[str]:
         lines.append(f"· {_count(len(labels), 'agent')} on {project}: {_listed(list(labels))}")
     if pause.watcher:
         lines.append("· the watcher, if it is not running")
+    if pause.rlxd_stopped:
+        lines.append("· rlxd, the app's daemon")
     if pause.service:
         lines.append("· rlx's service" + (", and Remote with it" if pause.remote else ""))
     kept = sorted(
@@ -1038,7 +1311,9 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
     registered = {instance.pid for instance in roll.live}
     for ui in instance_scan.unregistered_uis(registered):
         blocked.append(f"an older rlx (pid {ui.pid}) runs: quit it")
-    blocked += _later_daemons(paths.home_of()[0])
+    rlxd, rlxd_blocked = rlxd_on_home()
+    if rlxd_blocked is not None:
+        blocked.append(rlxd_blocked)
     agents, lost, unread_agents = _fleet_agents()
     blocked += unread_agents
     watcher = watch.running_pid()
@@ -1060,6 +1335,14 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
         for session in launched
         if session.pid not in fleet_pids
     ]
+    # 0.11.0's own registry (#75): rlxd and what the pause stops are left to the move; the
+    # rest refuses it, before anything pauses.
+    handled = _handled_daemons(
+        rlxd=rlxd,
+        watcher=watcher is not None,
+        stopped=lambda: _pane_pids_of(pausing) | {session.pid for session in launched},
+    )
+    blocked += _later_daemons(paths.home_of()[0], handled=handled)
     remote = lifecycle.running_remote()
     if remote is not None and _remote_runs_on(stopped={instance.pid for instance in roll.live}):
         # Served by a process the pause stops neither as a window nor as the service: found
@@ -1075,6 +1358,7 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
         sessions=tuple(dict.fromkeys(sessions)),
         blocked=tuple(dict.fromkeys(blocked)),
         lost=tuple(lost),
+        rlxd=rlxd,
     )
 
 
@@ -1225,6 +1509,8 @@ def _merged(left: Pause | None, now: WhatPauses, found: Plan) -> Pause:
     pause.remote = pause.remote or now.remote
     pause.service = pause.service or now.service
     pause.windows = list(dict.fromkeys([*pause.windows, *now.windows]))
+    if pause.rlxd is None and now.rlxd is not None:
+        pause.rlxd = now.rlxd.to_record()
     return pause
 
 
@@ -1734,8 +2020,9 @@ def resume_line(pause: Pause, agent: PausedAgent) -> str:
 
 def _resume_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> Resumed:
     """Bring back what :func:`_pause_everything` paused, on the home at ``root`` as the move
-    left it: the watcher, and every agent it paused under its own label (each project's manager
-    last, as a resume brings it back), each given :func:`resume_line` once. An agent paused
+    left it: rlxd, which the move stopped first (:func:`_start_rlxd_again`, #75), the watcher,
+    and every agent it paused under its own label (each project's manager last, as a resume
+    brings it back), each given :func:`resume_line` once. An agent paused
     before the move stays paused. One that does not come back is said, and its row stays
     paused, restartable. The record is written after each, so a run stopped here resumes the
     rest; it is removed once nothing is left to bring back."""
@@ -1745,6 +2032,9 @@ def _resume_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> 
         for agent in pause.lost
         if agent.state == "left"
     ]
+    rlxd = _start_rlxd_again(pause, root, say)
+    if rlxd is not None:
+        resumed.notes.append(rlxd)
     if pause.watcher:
         why = _start_the_watcher()
         if why is not None:
@@ -2106,13 +2396,16 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
     1. what runs on the home is read (:func:`what_pauses`) and recorded (:data:`PAUSE_RECORD`)
        before anything is stopped; the move is refused, nothing stopped, for what it cannot
        pause;
-    2. it is paused (:func:`_pause_everything`), and the service stopped as every move stops
-       it: what will not stop has what was stopped resumed, and the move refused for it;
+    2. rlxd is stopped first (:func:`_stop_rlxd`, #75), then the rest paused
+       (:func:`_pause_everything`), and the service stopped as every move stops it: what will
+       not stop has what was stopped resumed, and the move refused for it;
     3. the home is moved by the steps of the module's docstring, unchanged;
-    4. everything is resumed (:func:`_resume_everything`): on the new home after the move, on
-       the old one after a move that was rolled back. A move left part-way (it failed after
-       :data:`FORWARD_ONLY`, or its roll-back stopped) resumes nothing: every command is
-       refused on such a home, and the next run finishes it and resumes them.
+    4. everything is resumed (:func:`_resume_everything`), rlxd first: on the new home after
+       the move, on the old one after a move that was rolled back. A move left part-way (it
+       failed after :data:`FORWARD_ONLY`, or its roll-back stopped, or a run refused while its
+       journal is unfinished: :func:`_hold_part_way`) resumes nothing, starts nothing, and
+       keeps the record: every command is refused on such a home, and the next run finishes
+       it and resumes them.
 
     A run that stopped part-way (a crash, a kill) left the record: the next run takes it up,
     finishes the move as :func:`_unfinished_move` has it, and resumes what it names; one that
@@ -2136,7 +2429,7 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
             ) from exc
         if now.blocked:
             if left is not None:
-                _refused_after_pausing(left, root, say, now.blocked[0])
+                _refused_after_pausing(left, found, say, now.blocked[0])
             raise MigrationRefused(now.blocked[0])
         pause = _merged(left, now, found)
         try:
@@ -2151,37 +2444,48 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
         # stopped: a record that cannot be written (a full disk), a watcher whose stop raised,
         # a service whose stop raised what it does not say (review of #758, MINOR 3).
         try:
+            # rlxd first (#75): one that will not stop refuses the move with nothing paused.
+            _stop_rlxd(pause, root, say)
             _pause_everything(pause, root, say)
         except _NotPaused as exc:
-            _refused_after_pausing(pause, root, say, str(exc))
+            _refused_after_pausing(pause, found, say, str(exc))
         except Exception as exc:
-            _refused_after_pausing(pause, root, say, f"the pause stopped ({_why_stopped(exc)})")
+            _refused_after_pausing(pause, found, say, f"the pause stopped ({_why_stopped(exc)})")
         try:
             # Started again after the move when this run stopped it, or when the record says
             # it ran: a run that stopped part-way stopped it already.
             stopped = _stop_the_service() or pause.service
         except MigrationRefused as exc:
-            _refused_after_pausing(pause, root, say, exc.reason)
+            _refused_after_pausing(pause, found, say, exc.reason)
         except Exception as exc:
-            # It may have stopped: started again when it ran, as it is only when none runs.
+            # It may have stopped: started again when it ran, as it is only when none runs, and
+            # never on a home part-way moved, whose next run starts it (the record says it ran).
             why = f"rlx's service did not stop ({_why_stopped(exc)})"
-            if pause.service:
+            if pause.service and not _part_way(found):
                 why = f"{why}; {_start_the_service_again()}"
-            _refused_after_pausing(pause, root, say, why)
+            _refused_after_pausing(pause, found, say, why)
         try:
             still = _what_still_runs()
             if still is not None:
                 raise MigrationRefused(still)
             moved = _move_locked(found, drop_cache=drop_cache, say=say)
         except MigrationFailed as exc:
+            if not exc.rolled_back:
+                # Left part-way: nothing is started on a home half moved, rlx's service no
+                # more than rlxd or an agent; the record keeps its stop (#75's MINOR D).
+                _hold_part_way(pause, found, exc, service=stopped)
+                raise
             if stopped:
                 exc.reason = f"{exc.reason}; {_start_the_service_again()}"
                 exc.args = (exc.reason,)
-            if exc.rolled_back:
-                home = Path(pause.old_root)
-                exc.resumed = said_of_resume(_resume_everything(pause, home, say))
+            exc.resumed = said_of_resume(_resume_everything(pause, Path(pause.old_root), say))
             raise
         except MigrationRefused as exc:
+            if _part_way(found):
+                # Its journal unfinished (a write that failed as a run took it up, a refusal
+                # after the pause): nothing is started on a home half moved (#75's B1).
+                _hold_part_way(pause, found, exc, service=stopped)
+                raise
             if stopped:
                 exc.reason = f"{exc.reason}; {_start_the_service_again()}"
                 exc.args = (exc.reason,)
@@ -2197,19 +2501,62 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
 
 def _home_now(found: Plan) -> Path:
     """Where the home is now, by what is on disk: the new root once the default home's root
-    was renamed, else the old."""
-    if not found.named and os.path.lexists(found.new_root) and not os.path.lexists(found.old_root):
+    was renamed (the old name gone, or a link to the new one once step ``link`` made it),
+    else the old."""
+    old = found.old_root
+    renamed = not os.path.lexists(old) or os.path.islink(old) or _a_junction(old)
+    if not found.named and os.path.isdir(found.new_root) and renamed:
         return found.new_root
-    return found.old_root
+    return old
+
+
+def _part_way(found: Plan) -> bool:
+    """Whether the home's move is part-way now, by its journal on disk
+    (``paths.unfinished_home_move_at``) at either root: one a run took up, or one this run
+    began and could not take back."""
+    roots = {found.old_root, found.new_root}
+    return any(paths.unfinished_home_move_at(root) is not None for root in roots)
+
+
+def _hold_part_way(
+    pause: Pause, found: Plan, refused: MigrationRefused | MigrationFailed, *, service: bool
+) -> None:
+    """A refusal that leaves the home's move part-way, its journal unfinished (#75's B1), or
+    a failure that does (one not rolled back, MINOR D): on a home half moved, where every
+    command is refused, nothing is brought back or started (no agent, not the watcher, not
+    rlxd, not the service), and the record of what was paused is kept, rlxd's stop and the
+    service's in it, so the next run of the move finishes it and brings all of it back. The
+    exception says so, and is marked part-way (MINOR C)."""
+    pause.service = pause.service or service
+    with contextlib.suppress(OSError):
+        _save_pause(_home_now(found), pause)
+    held = []
+    if any(agent.state == "paused" for agent in pause.agents) or pause.watcher:
+        held.append("what it paused stays paused")
+    if pause.rlxd_stopped:
+        held.append("rlxd stays stopped")
+    if pause.service:
+        held.append("rlx's service stays stopped")
+    said = ", ".join(held) or "nothing is started on it"
+    refused.reason = (
+        f"{refused.reason}. The home's move is part-way: {said} until the move is run again, "
+        "which finishes it and brings everything back"
+    )
+    refused.args = (refused.reason,)
+    refused.part_way = True
 
 
 def _refused_after_pausing(
-    pause: Pause, root: Path, say: Callable[[str], None], reason: str
+    pause: Pause, found: Plan, say: Callable[[str], None], reason: str
 ) -> NoReturn:
     """What was paused resumed, on the home as it stands, and the move refused for ``reason``:
-    nothing of the home was moved."""
+    nothing of the home was moved. Unless its move is part-way (:func:`_hold_part_way`):
+    then nothing is resumed, and the record is kept for the next run."""
     refused = MigrationRefused(reason)
-    refused.resumed = said_of_resume(_resume_everything(pause, root, say))
+    if _part_way(found):
+        _hold_part_way(pause, found, refused, service=False)
+        raise refused
+    refused.resumed = said_of_resume(_resume_everything(pause, _home_now(found), say))
     raise refused
 
 

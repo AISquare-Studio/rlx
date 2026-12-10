@@ -1018,6 +1018,39 @@ def pending_restarts() -> tuple[dict[str, Any], ...]:
     return tuple(found)
 
 
+def end_pending_restarts(kind: str) -> tuple[int, ...]:
+    """Ends each pending :func:`restart_when_gone` helper that waits to start a daemon of
+    ``kind`` again: a move of the home that stops rlxd and starts it itself ends the helper an
+    earlier refused move left, before its stop, so none starts rlxd under it (#75's B2). Each is
+    signalled only while it holds its claim's lock, which it holds for as long as it runs, and
+    waited for until it lets go. The helpers ended, by pid."""
+    ended = []
+    for claim in pending_restarts():
+        pid, record_id = claim.get("helper_pid"), claim.get("id")
+        if claim.get("kind") != kind or not isinstance(record_id, str):
+            continue
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
+            continue
+        lock = restarts_dir() / f"{record_id}.lock"
+        for signum in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+            if not _helper_holds(lock):
+                break
+            with contextlib.suppress(OSError):
+                os.kill(pid, signum)
+            deadline = time.monotonic() + END_HELPER_SECONDS
+            while _helper_holds(lock) and time.monotonic() < deadline:
+                time.sleep(0.05)
+        if not _helper_holds(lock):
+            ended.append(pid)
+            with contextlib.suppress(OSError):
+                (restarts_dir() / f"{record_id}.json").unlink()
+    return tuple(ended)
+
+
+#: How long :func:`end_pending_restarts` waits for a helper it signalled to let go of its claim.
+END_HELPER_SECONDS = 5.0
+
+
 def _helper_holds(lock: Path) -> bool:
     """Whether a helper holds ``lock``, its claim on a record id."""
     try:
@@ -1148,11 +1181,20 @@ def _running_already(kind: str, argv: Sequence[str]) -> daemons_core.Daemon | No
     return None
 
 
+def _held_by_a_home_move() -> str | None:
+    """``services.home_migration.move_holds_the_home``, for the helper."""
+    from aisquare.services import home_migration
+
+    return home_migration.move_holds_the_home()
+
+
 def _helper(argv: Sequence[str]) -> int:
     """The helper :func:`restart_when_gone` starts: ``restart-when-gone <payload>``. It holds
     a claim on the daemon's record id (a second helper for it does nothing), logs each step
     to :data:`RESTART_LOG`, and starts the daemon only if nothing stands for it by then (a
-    restart by hand, another helper's)."""
+    restart by hand, another helper's), and never while a move of the home holds it
+    (``home_migration.move_holds_the_home``, #75's B2): it waits for the move, within its
+    time."""
     if len(argv) != 2 or argv[0] != _RESTART_WHEN_GONE:
         return 2
     payload = json.loads(argv[1])
@@ -1192,6 +1234,17 @@ def _helper(argv: Sequence[str]) -> int:
         ended = time.monotonic() + float(payload.get("grace", RESTART_GRACE_SECONDS))
         while procs.alive(pid) and time.monotonic() < ended:
             time.sleep(0.2)
+        moving = _held_by_a_home_move()
+        if moving is not None:
+            # Never started under a move of the home (#75's B2): it starts what it stopped
+            # itself, and the move ends this helper before it stops rlxd.
+            _say_in_log(log, f"{kind} ended; the home's move holds the home ({moving}): waiting")
+            while moving is not None:
+                if time.monotonic() >= deadline:
+                    _say_in_log(log, f"gave up: the home's move still holds it ({moving})")
+                    return 1
+                time.sleep(0.5)
+                moving = _held_by_a_home_move()
         running = _running_already(kind, command)
         if running is not None:
             _say_in_log(log, f"{kind} ended; another runs already (pid {running.pid}): kept")
@@ -1297,6 +1350,8 @@ class Around:
     restarted: list[str] = field(default_factory=list)
     later: list[str] = field(default_factory=list)
     """Daemons still stopping when the upgrade gave up on them: a helper starts them."""
+    held: list[str] = field(default_factory=list)
+    """Daemons not started again while the home's move runs (:meth:`hold_for_the_move`)."""
     failure: Refused | None = None
     rlxd_before: str | None = None
     """The version rlxd reported before it was stopped: what a rollback must come back at."""
@@ -1462,6 +1517,41 @@ class Around:
             return
         self.failure = Refused("rlxd_install_failed", f"{message}, and runs again.{advice}", code)
 
+    def hold_for_the_move(self) -> None:
+        """The home's move outlasted the upgrade's wait for it and goes on by itself
+        (``lifecycle.HOME_MOVE_TIMEOUT_SECONDS``): no daemon this upgrade stopped is started
+        again under it, rlxd least of all, which would serve a home that moves (#75). Each is
+        said as one that did not start again, for the person to start once the move ends."""
+        for daemon in sorted(self.asked, key=lambda d: d.kind != "rlxd"):
+            if daemon.id not in self._handled:
+                self._handled.add(daemon.id)
+                self.held.append(daemon.kind)
+                self._start_failed.append(
+                    f"{daemon.kind}: not started again while the home's move still runs"
+                )
+
+    def said_once_ended(self) -> str:
+        """What became of the daemons this upgrade stopped, once SIGTERM or Ctrl-C ended it
+        and :func:`guard_daemons` ran :meth:`start_again`, for the end's message. They are
+        said to run again only when each does: one held for the home's move is said held, and
+        when to start it (#75's MINOR B: "the daemons it stopped run again" came right after
+        rlxd was said held)."""
+        if not self.asked:
+            return "it had stopped no daemon"
+        if not self._start_failed and not self.later:
+            return "the daemons it stopped run again"
+        said = [f"started again: {', '.join(self.restarted)}"] if self.restarted else []
+        if self.later:
+            said.append(f"still stopping, started again once ended: {', '.join(self.later)}")
+        if self._start_failed:
+            when = " once the home's move ends" if self.held else ""
+            said.append(
+                f"not every daemon it stopped runs again: {'; '.join(self._start_failed)}. Start "
+                f"{'it' if len(self._start_failed) == 1 else 'them'} by hand{when} "
+                "(rlxd serve --detach for rlxd)"
+            )
+        return "; ".join(said)
+
     def finish(self, hooks: Sequence[HookRefresh] | None) -> None:
         """After the install: ``refresh_hooks`` (what the install's hook refresh did, when it
         ran), then ``start_daemons``."""
@@ -1548,6 +1638,18 @@ class Around:
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
     """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
     spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
+
+
+def start_again(daemon: daemons_core.Daemon, rlxd: Rlxd | None) -> str | None:
+    """Starts ``daemon`` again (:func:`spawn_daemon`) and waits for it to come up
+    (:func:`_wait_started`, rlxd answering ``status`` from its new pid): why it did not, or
+    ``None`` once it has. What the home's move does with the rlxd it stopped (#75)."""
+    before = _live_ids()
+    try:
+        spawn_daemon(daemon)
+    except OSError as exc:
+        return str(exc)
+    return _wait_started(daemon, before, rlxd, None, START_TIMEOUT_SECONDS)
 
 
 def _wait_started(
