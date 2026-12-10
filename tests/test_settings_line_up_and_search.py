@@ -2,7 +2,8 @@
 
 Every settings row is a ``settings_kit.SettingRow``: one label column for the page, every
 control starting at one x and one line tall, every Select and Input one width but a ``wide``
-row's, one blank line after each row and its help under it, the row's width.
+row's, one blank line after each row, and only what is so under it (a status), the row's width:
+its help is the page's panel's (SU2, tests/test_settings_help_panel.py).
 
 And *Search settings*, on App settings' title line: a setting is found by its label or a word of
 its help, any case, listed as ``Tab / Section / Setting`` (a single right-pointing angle
@@ -119,18 +120,22 @@ def test_every_settings_control_starts_at_one_x_across_app_settings(
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
-def test_the_project_settings_tab_puts_each_action_s_words_under_its_buttons(
+def test_the_project_settings_tab_puts_each_action_s_words_in_its_panel(
     size: tuple[int, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The project's Settings tab: its nickname field in the control column, and each action as
-    the Settings hub's links are: its buttons where labels start, and what they do under them,
-    the page's width (in the label column, Pause's words would take nine lines at 80x24)."""
-    from aisquare.cli.ui.settings_kit import SettingRow
+    the Settings hub's links are: its buttons where labels start, and what they do in the page's
+    panel with the mouse on them (SU2), not under them; the codename's line, what is so, is
+    under the nickname, the row's width."""
+    from aisquare.cli.ui.settings_kit import HelpPanel, SettingRow
+    from aisquare.cli.ui.views.settings import FRESH_ABOUT, PAUSE_ABOUT
 
     tmux_sessions_as(monkeypatch)
     seed(tmp_path, ("prj_a", "alpha", None))
 
-    async def go(pilot: Pilot[None]) -> tuple[bool, dict[str, tuple[int, int, bool, int, int]]]:
+    async def go(
+        pilot: Pilot[None],
+    ) -> tuple[bool, tuple[int, int, bool], dict[str, tuple[int, int, str]]]:
         app = fleet_app(pilot)
         await settle_app(app)
         await pilot.click(card_for(app, "prj_a").query_one(ProjectTitle))
@@ -143,25 +148,33 @@ def test_the_project_settings_tab_puts_each_action_s_words_under_its_buttons(
         assert isinstance(nickname, Widget) and isinstance(nickname.parent, SettingRow)
         label = nickname.parent.query_one(Label)
         in_column = view.query_one("#nickname").region.x >= label.region.right
-        seen: dict[str, tuple[int, int, bool, int, int]] = {}
-        for row_id, words_id in (("#pause-row", "#pause-about"), ("#fresh-row", "#fresh-about")):
+        fleet_id = view.query_one("#fleet-id")
+        status = (
+            fleet_id.region.x - label.region.x,
+            fleet_id.region.width - nickname.region.width,
+            fleet_id.region.y >= nickname.region.bottom,
+        )
+        panel = view.query_one(HelpPanel)
+        seen: dict[str, tuple[int, int, str]] = {}
+        for row_id in ("#pause-row", "#fresh-row"):
             row = view.query_one(row_id, SettingRow)
-            words = view.query_one(words_id)
-            seen[words_id] = (
+            # As a mouse comes: across the page first. Pause and Resume are greyed with no agent:
+            # Textual sends a greyed button no mouse event, nor the keyboard.
+            await pilot.hover("#settings-title")
+            await pilot.hover(row_id)
+            await settle_app(app)
+            seen[row_id] = (
                 row.control.region.x - label.region.x,
-                words.region.x - label.region.x,
-                words.region.y >= row.control.region.bottom,
-                words.region.width - row.region.width,
-                words.region.height,
+                row.region.height,
+                panel.said,
             )
-        return in_column, seen
+        return in_column, status, seen
 
-    in_column, seen = drive_app(go, size=size)
+    in_column, status, seen = drive_app(go, size=size)
     assert in_column is True, "the nickname's field in the control column"
-    for words_id in ("#pause-about", "#fresh-about"):
-        buttons_x, words_x, under, width, lines = seen[words_id]
-        assert (buttons_x, words_x, under, width) == (0, 0, True, 0), seen
-        assert lines <= 4, seen  # Pause's: 4 at 80x24, the page's width; 9 in the column
+    assert status == (0, 0, True), "the codename's line under the field, the row's width"
+    assert seen["#pause-row"] == (0, 1, PAUSE_ABOUT), seen
+    assert seen["#fresh-row"] == (0, 1, FRESH_ABOUT), seen
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
@@ -369,10 +382,11 @@ def test_an_action_s_row_is_no_setting_to_search() -> None:
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
-def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int]) -> None:
+def test_rows_are_a_blank_line_apart_and_a_status_spans_the_row(size: tuple[int, int]) -> None:
     """One blank line after each row (a group's rows, one list, packed, the line after the
-    group), and a row's help under its label and control both, the row's width, not squeezed
-    into the label column."""
+    group), and a row's status (what is so: Start at login's) under its label and control
+    both, the row's width, not squeezed into the label column. A row's help is drawn nowhere
+    on it (SU2): the page's panel says it."""
     from aisquare.cli.ui.settings_kit import RowGroup, SettingRow
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
@@ -402,22 +416,22 @@ def test_rows_are_a_blank_line_apart_and_help_spans_the_row(size: tuple[int, int
         login = app.query_one(f"#{start_at_login.ABOUT}").parent
         assert isinstance(login, SettingRow)
         gaps_after = app.query_one("#tray-title").region.y - login.region.bottom
-        line = app.query_one("#updates-check").parent
+        line = app.query_one(f"#{start_at_login.SWITCH}").parent
         assert isinstance(line, Widget) and isinstance(line.parent, SettingRow)
-        help_ = app.query_one("#updates-check-about")
+        status = app.query_one(f"#{start_at_login.ABOUT}")
         label = line.parent.query_one(Label)
         return {
             "gaps": gaps,
             "packed": packed,
-            "help": (help_.region.x - label.region.x, help_.region.width - line.region.width),
-            "under": help_.region.y >= line.region.bottom,
+            "status": (status.region.x - label.region.x, status.region.width - line.region.width),
+            "under": status.region.y >= line.region.bottom,
             "login to tray": gaps_after,
         }
 
     seen = drive_app(go, size=size)
     assert seen["gaps"] == {1}, seen
     assert seen["packed"] == {0}, seen
-    assert seen["help"] == (0, 0), "the help starts with the label and is the row's width"
+    assert seen["status"] == (0, 0), "the status starts with the label and is the row's width"
     assert seen["under"] is True, seen
     assert seen["login to tray"] == 1, seen
 

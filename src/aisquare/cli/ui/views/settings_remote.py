@@ -43,7 +43,7 @@ from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.remote_workers import CHECK_WORKER as CHECK_WORKER
 from aisquare.cli.ui.remote_workers import TOKEN_WORKER as TOKEN_WORKER
 from aisquare.cli.ui.save_model import CommitInput
-from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section
+from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section, SettingRow
 from aisquare.cli.ui.ticks import while_running
 from aisquare.services import ngrok_sdk
 from aisquare.services.ngrok_sdk import BAD_TOKEN
@@ -148,9 +148,14 @@ class RemoteLink(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Section(*TITLE, id="settings-remote-title")
-        yield Note(LINK_ABOUT, id="settings-remote-about")
         yield Static("", id="settings-remote-state")
-        yield ButtonRow(Button(OPEN_LABEL, id="settings-remote-open", variant="primary"))
+        # What the page holds, the panel's words (SU2) for its button.
+        yield SettingRow(
+            None,
+            ButtonRow(Button(OPEN_LABEL, id="settings-remote-open", variant="primary")),
+            help=LINK_ABOUT,
+            id="settings-remote-open-row",
+        )
 
     def on_mount(self) -> None:
         self.remote_link_paint()

@@ -63,6 +63,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board import COLUMN_WIDTH_KEY, DETAIL_HEIGHT_KEY, EMPTY_ROW, BoardPanel
 from aisquare.cli.ui.divider import Divider
 from aisquare.cli.ui.save_model import CommitInput
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.sidebar import agent_name, project_name
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import personas_tab
@@ -1515,7 +1516,10 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
             for wid in ("#codename", "#rename-codename", "#role-perm-coder", "#accounts-pick")
             if form.query(wid)
         ]
-        note = shown(form.query_one("#settings-note", Static))
+        # The nickname's words are the panel's now (SU2), said as the field takes the keyboard.
+        field.focus()
+        await pilot.pause()
+        note = form.query_one(HelpPanel).said
         return field.value, str(field.placeholder), line, machine, note
 
     value, placeholder, line, machine_fields, note = drive(project, scenario)
@@ -1524,7 +1528,7 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
         "fleet id: amber-otter — branches fleet/amber-otter/…; renaming the project renames it"
     ), "no tmux session and no --project: asq names no command (R13)"
     assert machine_fields == [], "no codename field of its own, and nothing machine-wide"
-    assert "The fleet id follows it." in note
+    assert "the fleet id follows" in note, "the codename follows the nickname"
     assert "project rename" not in note, "asq names no command (R13)"
     assert "`" not in note, "the note is a Text: backticks would show as they are"
 
