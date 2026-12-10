@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import paths
-from aisquare.core.config import load_config
+from aisquare.core.config import PowerSaverSettings, held_keys, load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.services import power_saver as ps
 from aisquare.services import service_host, tray, tray_linux
@@ -239,6 +239,8 @@ def test_off_says_on_its_now_line_what_it_could_not_undo(
         ["power-saver", "on", "--cpu", "40"],
         ["config", "set", "power_saver.memory_percent", "50"],
         ["config", "set", "power_saver.enabled", "false"],
+        ["config", "unset", "power_saver.enabled"],
+        ["config", "unset", "power_saver.cpu_percent"],
     ],
 )
 def test_from_a_fleet_agents_shell_the_switch_and_its_limits_are_refused(
@@ -283,6 +285,38 @@ def test_from_a_fleet_agents_shell_a_config_reset_keeps_power_saver_and_says_so(
     owners = _rlx("config", "reset", "--yes")
     assert settings_service.POWER_SAVER_KEPT not in owners.stdout
     assert load_config().power_saver.enabled is False, "the owner's reset resets it"
+
+
+def test_the_owners_config_unset_of_a_power_saver_key_takes_it_out() -> None:
+    settings_service.set_power_saver_limit("cpu_percent", 40)
+    result = _rlx("config", "unset", "power_saver.cpu_percent")
+    assert result.exit_code == 0, result.output
+    assert ("power_saver", "cpu_percent") not in held_keys()
+    assert load_config().power_saver.cpu_percent == PowerSaverSettings().cpu_percent
+
+
+def test_power_saver_keys_set_at_the_default_are_yours_and_an_agents_reset_keeps_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CF1: the switch and each limit write their key even at the default's own value, and an
+    agent's ``init --reinit`` or ``config reset`` keeps every key the file held, and says so,
+    so none goes back to not set."""
+    settings_service.set_power_saver(False)
+    settings_service.set_power_saver_limit("cpu_percent", PowerSaverSettings().cpu_percent)
+    keys = {("power_saver", "enabled"), ("power_saver", "cpu_percent")}
+    assert keys <= held_keys() and not load_config().power_saver.enabled
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+
+    reinit = _rlx("init", "--reinit", "--yes")
+    assert reinit.exit_code == 0, reinit.output
+    assert settings_service.POWER_SAVER_KEPT in reinit.output
+    assert keys <= held_keys(), "carried as the person's"
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    reset = _rlx("config", "reset", "--yes")
+    assert reset.exit_code == 0, reset.output
+    assert f"note: {settings_service.POWER_SAVER_KEPT}" in reset.stdout
+    assert keys <= held_keys() and ("ui", "confirm_stop") not in held_keys()
 
 
 def test_from_a_fleet_agents_shell_init_reinit_keeps_power_saver_and_says_so(

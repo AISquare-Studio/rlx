@@ -89,6 +89,8 @@ def config_unset(
             stored = settings_service.unset_value(key)
     except KeyError:
         fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    except settings_service.NotTheOwners as exc:  # power saver's, from an agent (PS1)
+        fail(str(exc), error="owner_only", ref=key, detail=str(exc))
     except ValueError as exc:
         fail(str(exc), error="written_whole", ref=key)
     emit_config_value(key, stored)

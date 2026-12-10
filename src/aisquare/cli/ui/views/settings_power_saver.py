@@ -12,9 +12,10 @@ rlx does with them is ``services.power_saver``'s.
 
 Saved as everything here is (M5, ``cli.ui.save_model``): the switch at once; a slider once it
 rests, :data:`SAVE_AFTER` seconds after its last step, so holding → keeps one change, not one a
-step; ctrl+z takes either back. A limit the file holds off its range or its step was put on the
-nearest one as it was read, and a line under the sliders says so (never silent) until a slider
-saves a value of its own.
+step; ctrl+z takes either back, and takes the first change ever made to one back to not set,
+so it follows the system default again (CF1). A limit the file holds off its range or its step
+was put on the nearest one as it was read, and a line under the sliders says so (never silent)
+until a slider saves a value of its own.
 
 The tray's *Power saver* item and ``rlx power-saver on|off`` turn the same switch; the section
 follows the file while it shows (:data:`FILE_EVERY`, off the UI thread), so a switch turned
@@ -41,7 +42,7 @@ from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.settings_kit import Note, Section, SettingRow
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.widgets.slider import Slider
-from aisquare.core.config import POWER_SAVER_RANGES, AppConfig, PowerSaverSettings
+from aisquare.core.config import POWER_SAVER_RANGES, AppConfig, Key, PowerSaverSettings
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import power_saver
 from aisquare.services import settings as settings_service
@@ -306,6 +307,7 @@ class PowerSaverSection(Vertical):
         event.stop()
         on = bool(event.value)
         before = self._shown
+        held = settings_service.held_keys()  # an Undo of a first change unsets it (CF1)
         problem = self._keep_power_saver(lambda: settings_service.set_power_saver(on))
         if problem is not None:
             self._refused(event.switch, problem, before)
@@ -313,10 +315,11 @@ class PowerSaverSection(Vertical):
         self._show(self._shown)
         page = page_of(self)
         if page is not None:
+            added = settings_service.added_since(held)
             page.accept(event.switch)
             page.kept(
                 f"power saver: {'on' if on else 'off'}",
-                lambda: self._put_power_saver_back(before),
+                lambda: self._put_power_saver_back(before, added),
             )
 
     # --- the sliders --------------------------------------------------------------------------
@@ -349,6 +352,7 @@ class PowerSaverSection(Vertical):
         self._before = None
         if not pending:
             return
+        held = None if leaving else settings_service.held_keys()  # for an Undo (CF1)
         for key, value in pending.items():
             problem = self._keep_power_saver(
                 functools.partial(settings_service.set_power_saver_limit, key, value)
@@ -364,7 +368,8 @@ class PowerSaverSection(Vertical):
         page = page_of(self)
         if page is not None:
             said = " and ".join(f"{SAID[key]}: {value}%" for key, value in pending.items())
-            page.kept(said, lambda: self._put_power_saver_back(before))
+            added = settings_service.added_since(held)
+            page.kept(said, lambda: self._put_power_saver_back(before, added))
 
     # --- keeping and showing -----------------------------------------------------------------
 
@@ -384,15 +389,15 @@ class PowerSaverSection(Vertical):
         self._shown = saved
         return None
 
-    def _put_power_saver_back(self, settings: PowerSaverSettings) -> bool:
-        """ctrl+z: power saver as the file held it before, saved and shown."""
-
-        def power_saver_as_before() -> PowerSaverSettings:
-            settings_service.set_power_saver_limit("cpu_percent", settings.cpu_percent)
-            settings_service.set_power_saver_limit("memory_percent", settings.memory_percent)
-            return settings_service.set_power_saver(settings.enabled)
-
-        problem = self._keep_power_saver(power_saver_as_before)
+    def _put_power_saver_back(
+        self, settings: PowerSaverSettings, unset: frozenset[Key] = frozenset()
+    ) -> bool:
+        """ctrl+z: power saver as the file held it before, saved and shown; a key the change
+        set for the first time ever (``unset``) not set again, so it follows the default (CF1,
+        ``services.settings.put_power_saver_back``)."""
+        problem = self._keep_power_saver(
+            functools.partial(settings_service.put_power_saver_back, settings, unset=unset)
+        )
         if problem is not None:
             self.notify(problem, severity="error", timeout=8, markup=False)
             return False

@@ -39,6 +39,7 @@ from aisquare.core.config import (
     LAST_ARGS_ONLY_DENY,
     AppConfig,
     ExplainabilitySettings,
+    Key,
     PowerSaverSettings,
     defaults_a_whole_file_reader_lacks,
     load_config,
@@ -164,6 +165,7 @@ def initialize(
     # And power saver's switch and limits from a fleet agent's environment: they are the
     # owner's, as `rlx power-saver` and `config set` refuse them there (PS1).
     power_saver: PowerSaverSettings | None = None
+    power_saver_keys: list[Key] = []  # each the person's, at the default too (CF1)
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
@@ -174,6 +176,7 @@ def initialize(
 
             if settings_service.reset_keeps_power_saver():
                 power_saver = loaded.power_saver
+                power_saver_keys = settings_service.power_saver_held(settings_service.held_keys())
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):
@@ -197,7 +200,12 @@ def initialize(
             fresh.power_saver = power_saver
         # A start over: what the file held is not kept at the default (CF1's save keeps a
         # key the file holds), so no setting the person had reads as theirs after a reset.
-        save_config(fresh, discard_unreadable=unreadable is not None, keep_held=False)
+        save_config(
+            fresh,
+            discard_unreadable=unreadable is not None,
+            keep_held=False,
+            chosen=power_saver_keys,
+        )
 
     project: ProjectInfo | None = None
     warning: str | None = None

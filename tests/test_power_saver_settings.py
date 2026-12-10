@@ -30,7 +30,7 @@ from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
 from aisquare.cli.ui.widgets.slider import Slider
 from aisquare.core import paths
-from aisquare.core.config import PowerSaverSettings, load_config
+from aisquare.core.config import PowerSaverSettings, held_keys, load_config
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.services import power_saver
 from aisquare.services import settings as settings_service
@@ -379,6 +379,51 @@ def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_f
         "memory at the end": 80,
         "memory saved": 20,
         "reread": 60,
+    }
+
+
+def _power_saver_keys() -> list[str]:
+    """The ``[power_saver]`` keys the file holds: the person's (CF1)."""
+    return [key[1] for key in settings_service.power_saver_held(held_keys())]
+
+
+def test_ctrl_z_of_a_first_change_takes_its_key_back_to_not_set_and_sets_no_other() -> None:
+    """CF1: the first change ever made to the switch or a limit, undone, leaves its key out of
+    the file, so it follows the default again, and writes no key it never touched. A key the
+    file held before keeps its value through an Undo (the switch's second change)."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app, section = await _section(pilot)
+        seen: dict[str, object] = {}
+        await pilot.click(f"#{section_view.SWITCH}")
+        await settle(app)
+        seen["on"] = _power_saver_keys()
+        await pilot.press("ctrl+z")
+        await settle(app)
+        seen["undone"] = (_power_saver_keys(), load_config().power_saver.enabled)
+        await pilot.click(f"#{section_view.SWITCH}")  # on: its key set again
+        await settle(app)
+        await pilot.click(f"#{section_view.SWITCH}")  # off: the file holds the key already
+        await settle(app)
+        await pilot.press("ctrl+z")
+        await settle(app)
+        seen["second undone"] = (_power_saver_keys(), load_config().power_saver.enabled)
+        section.query_one(f"#{section_view.CPU}", Slider).focus()
+        await pilot.press("right")
+        seen["cpu saved"] = await _saved(pilot, _cpu, 30)
+        seen["cpu keys"] = _power_saver_keys()
+        await pilot.press("ctrl+z")
+        await settle(app)
+        seen["cpu undone"] = (_power_saver_keys(), _cpu())
+        return seen
+
+    assert drive(go, size=(120, 40)) == {
+        "on": ["enabled"],
+        "undone": ([], False),
+        "second undone": (["enabled"], True),
+        "cpu saved": 30,
+        "cpu keys": ["cpu_percent", "enabled"],
+        "cpu undone": (["enabled"], 25),
     }
 
 

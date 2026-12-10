@@ -108,15 +108,22 @@ def reset_keeps_power_saver() -> bool:
 
 
 def power_saver_kept_by_a_reset() -> bool:
-    """Whether a reset here keeps a ``[power_saver]`` that changes something: from an agent's
-    environment (:func:`reset_keeps_power_saver`), with the file read. One that will not read
-    keeps nothing: power saver reads as off there already."""
+    """Whether a reset here keeps ``[power_saver]``: from an agent's environment
+    (:func:`reset_keeps_power_saver`), with the file holding a key of it, one at the default's
+    own value included (CF1: the person's). One that will not read keeps nothing: power saver
+    reads as off there already."""
     if not reset_keeps_power_saver():
         return False
     try:
-        return bool(core_config.overrides(load_config()).get("power_saver"))
+        return bool(power_saver_held(core_config.held_keys()))
     except Exception:  # unreadable: what a reset repairs, power saver off
         return False
+
+
+def power_saver_held(held: Collection[Key] | None) -> list[Key]:
+    """The ``[power_saver]`` keys of ``held`` (:func:`held_keys`): what an agent's reset or
+    ``init --reinit`` keeps as the person's."""
+    return sorted(key for key in held or () if key[:1] == ("power_saver",))
 
 
 def ui_settings() -> UiSettings:
@@ -292,7 +299,7 @@ def set_power_saver(on: bool) -> PowerSaverSettings:
     _owners_switch(on)
     config = load_config()
     config.power_saver.enabled = on
-    save_config(config)
+    save_config(config, chosen=[("power_saver", "enabled")])  # even off: the person's (CF1)
     return config.power_saver
 
 
@@ -310,7 +317,30 @@ def set_power_saver_limit(key: str, percent: float) -> PowerSaverSettings:
     data = config.power_saver.model_dump()
     data[key] = percent
     config.power_saver = PowerSaverSettings.model_validate(data)
-    save_config(config)
+    save_config(config, chosen=[("power_saver", key)])  # even at the default: the person's
+    return config.power_saver
+
+
+def put_power_saver_back(
+    before: PowerSaverSettings, *, unset: Collection[Key] = ()
+) -> PowerSaverSettings:
+    """App settings' ctrl+z: ``[power_saver]`` as it was before a change, in one save that names
+    no key as set. A key the file held keeps its value; the keys the change set for the first
+    time ever (``unset``, :func:`added_since`) leave the file, so each follows the system
+    default again (CF1). Not through the setters: each writes the key it touches as the
+    person's, so an Undo of the switch would have set both limits. The owner's alone, as the
+    change was; raises, having written nothing, on an unreadable file."""
+    _owners_alone(
+        "puts it back",
+        "ctrl+z under Power saver in rlx's settings puts it back",
+    )
+    config = load_config()
+    config.power_saver = PowerSaverSettings(
+        enabled=before.enabled,
+        cpu_percent=before.cpu_percent,
+        memory_percent=before.memory_percent,
+    )
+    save_config(config, unset=unset)
     return config.power_saver
 
 
@@ -348,11 +378,7 @@ def set_value(key: str, value: str) -> str:
     Raises ``KeyError`` for an unknown key and ``ValueError`` for an invalid value; a
     ``power_saver`` key raises :class:`NotTheOwners` from a fleet agent's environment (PS1).
     """
-    if key.partition(".")[0] == "power_saver":
-        _owners_alone(
-            "turns it on or off or moves its limits",
-            f"`{prog.word()} power-saver on|off` (or Power saver in rlx's settings) does it",
-        )
+    _owners_key(key)
     data = load_config().model_dump(mode="json")
     _assign(data, key, value)
     _stop_set_in_step(data, key)
@@ -362,6 +388,16 @@ def set_value(key: str, value: str) -> str:
         raise ValueError(f"invalid value for {key!r}: {value!r}") from exc
     save_config(config, chosen=[key])
     return get_value(key)
+
+
+def _owners_key(key: str) -> None:
+    """``config set`` or ``config unset`` of a ``power_saver`` key: the owner's alone (PS1),
+    refused before anything is read or written."""
+    if key.partition(".")[0] == "power_saver":
+        _owners_alone(
+            "turns it on or off or moves its limits",
+            f"`{prog.word()} power-saver on|off` (or Power saver in rlx's settings) does it",
+        )
 
 
 def unset_value(key: str) -> str:
@@ -380,7 +416,9 @@ def unset_value(key: str) -> str:
     field has ``team bind --unset`` and ``--clear``). ``ValueError`` for a key of a role's
     table (``fleet.roles.coder.worktree``): every save writes those tables whole for older
     builds, so the key would stay in the file at today's value, not follow the default
-    (review of CF1). Raises, having written nothing, on an unreadable file."""
+    (review of CF1). Raises, having written nothing, on an unreadable file, and
+    :class:`NotTheOwners` for a ``power_saver`` key from a fleet agent's environment (PS1)."""
+    _owners_key(key)
     defaults = AppConfig().model_dump(mode="json")
     _navigate(defaults, key)
     if written_whole_for_old_builds(key_path(key)):
