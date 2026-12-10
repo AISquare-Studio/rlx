@@ -7173,9 +7173,15 @@ def session_env(account: ClaudeAccount, base: Mapping[str, str] | None = None) -
     started from the Accounts page or from ``accounts run`` is not a board role
     and must not file its work under whichever traced session happened to
     start it.
+
+    With the agent's own switch for a session begun on another of its accounts
+    (``account_move_env``: ``accounts run <slot> --resume …`` of a session a switch moved),
+    unless ``base`` sets it.
     """
-    env = untraced_env(base)
-    return core.apply_launch_env(env, account, shell=base)
+    env = core.apply_launch_env(untraced_env(base), account, shell=base)
+    for name, value in get_adapter(account.agent).account_move_env().items():
+        env.setdefault(name, value)
+    return env
 
 
 def _leave_it_to_the_child(signum: int, frame: Any) -> None:

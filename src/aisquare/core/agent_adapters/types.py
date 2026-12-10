@@ -1627,7 +1627,7 @@ class AgentAdapter(Protocol):
     ``exit_command``, ``dismiss_key``, :meth:`queue_args`,
     :meth:`mcp_args`, :meth:`tools_only_args`, :meth:`instruction_files`,
     :meth:`disable_native_teams`, :meth:`fleet_settings`, :meth:`settings_layer`,
-    :meth:`unattended_env`, ``mcp_registration``,
+    :meth:`unattended_env`, :meth:`account_move_env`, ``mcp_registration``,
     :meth:`telemetry_args` with ``telemetry_reader``. Personas: :meth:`system_prompt_args`,
     :meth:`skill_dirs`, :meth:`headless_call` with :meth:`headless_answer`. Accounts:
     ``accounts``.
@@ -2069,6 +2069,15 @@ class AgentAdapter(Protocol):
         answered from a phone), which keeps out a prompt of the agent's own that would hold
         its pane for the human and is no work's (Claude Code's session-rating survey);
         empty where none is kept out this way."""
+        ...
+
+    def account_move_env(self) -> Mapping[str, str]:
+        """Environment for every fleet window, whose session rlx may resume on another of the
+        agent's accounts than the one it began on (``fleet switch``, the usage-limit
+        hand-over, a restart onto another slot): what lets the agent go on in that same
+        session, its id and transcript as they were, where it would otherwise stop to ask
+        whose session it is (Claude Code's account prompt, 2.1.339 on); empty for an agent
+        that does not ask."""
         ...
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:

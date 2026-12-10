@@ -850,6 +850,26 @@ class ClaudeCodeAdapter:
         captain's pane mid-conversation, where nothing may type and no phone can answer."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
 
+    def account_move_env(self) -> Mapping[str, str]:
+        """``CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1``: its own switch for its account prompt, on
+        every fleet window, a switched agent's among them.
+
+        Each session's transcript records who began it, ``{"type": "session-owner",
+        "accountUuid", "organizationUuid", "sessionId"}``, copied from the ``oauthAccount`` of
+        the config dir's ``.claude.json``. From 2.1.339, a resume under another login (rlx's
+        ``fleet switch`` and the usage-limit hand-over run ``--resume <transcript>`` with
+        another slot's ``CLAUDE_CONFIG_DIR``) stops at "This session belongs to another
+        account", ``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted
+        answer), Change login and a copy under the new login, until a person answers. The
+        variable turns that prompt off, and the session goes on as itself: its id, and its
+        transcript, which the new slot keeps appending to where it is (measured on 2.1.341
+        with two scratch logins: the resume wrote no owner of its own, so every later resume
+        of it is asked again, and the variable is on every window, not only a move's). 2.1.341
+        stops ``-p`` the same way, for which the variable or ``--allow-account-switch`` lets it
+        go on. Read from the process environment (a project's ``.claude/settings.json`` cannot
+        set it); a version before the prompt ignores it."""
+        return MappingProxyType({"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"})
+
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()  # no native telemetry: its traffic goes through the proxy
 

@@ -6768,6 +6768,14 @@ def spawn(
         "AISQUARE_LAUNCH_ID": "",
         agent_launch.LAUNCH_AGENT_ENV: selected.adapter.id,
     }
+    # Any window may resume a session on another of the agent's accounts than it began on:
+    # `fleet switch`, the usage-limit hand-over, a restart onto another slot. Claude Code
+    # 2.1.339 on stops such a resume at its account prompt, whose highlighted answer is
+    # "Exit Claude Code", until a person answers; the agent's own switch lets the session go
+    # on as itself, its id and transcript unchanged, so the row and its launch record still
+    # name it (AW1). Every window, not only a move's: a resume on the slot a session was
+    # moved to is asked again, as that slot never records itself as the session's owner.
+    env.update(selected.adapter.account_move_env())
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,

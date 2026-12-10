@@ -2003,6 +2003,11 @@ class CodexAdapter:
         :meth:`fleet_settings` (its model-switch offer and update notice)."""
         return MappingProxyType({})
 
+    def account_move_env(self) -> Mapping[str, str]:
+        """None: a Codex thread is resumed only under the ``CODEX_HOME`` it ran under
+        (``capabilities.resumes_across_homes``), so no login it began on is asked about."""
+        return MappingProxyType({})
+
     def system_prompt_args(
         self, block: Path, text: str, args: Sequence[str], home: Path, *, cwd: Path
     ) -> list[str] | None:

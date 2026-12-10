@@ -742,6 +742,24 @@ def test_the_unattended_environment_is_the_agents_own_variables(adapter: AgentAd
     assert not any(name.startswith("AISQUARE_") for name in env), "AISquare's are the fleet's"
 
 
+def test_the_account_move_environment_is_the_agents_own_variables(adapter: AgentAdapter) -> None:
+    """``account_move_env`` (every fleet window, whose session a switch may resume on another
+    of its accounts): variables in the agent's own name, never one that says which home,
+    process or launch a session is: the window's own account variables decide that."""
+    import re
+
+    env = adapter.account_move_env()
+    assert all(isinstance(value, str) for value in env.values())
+    assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*", name) for name in env), dict(env)
+    capabilities = adapter.capabilities
+    taken = {adapter.home_env, capabilities.pid_env, capabilities.tool_shell_env}
+    if adapter.accounts is not None:
+        taken |= {adapter.accounts.home_env, *adapter.accounts.extra_env}
+        taken |= {*adapter.accounts.plain_vars, *adapter.accounts.plain_vars.values()}
+    assert not taken & set(env), "never a variable that identifies a session or its account"
+    assert not any(name.startswith("AISQUARE_") for name in env), "AISquare's are the fleet's"
+
+
 def test_a_tools_only_session_names_its_server_and_leaves_no_built_in_tool(
     adapter: AgentAdapter, tmp_path: Path
 ) -> None:
