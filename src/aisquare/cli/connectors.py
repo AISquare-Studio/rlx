@@ -55,7 +55,8 @@ def rlxd_program() -> Path | None:
 
 
 def run_rlxd(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Runs rlxd's ``argv``, its output read as the UTF-8 rlxd writes on every platform.
+    """Runs rlxd's ``argv``, told this rlx's home (``core.spawn.rlxd_env``) so it asks the
+    rlxd of the home rlx reads, its output read as the UTF-8 rlxd writes on every platform.
 
     Not ``text=True`` in the locale's code page, which on Windows is the ANSI one (cp1252 in
     most installs). There a non-ASCII name in a reply (serde_json leaves it as it is) read
@@ -63,7 +64,11 @@ def run_rlxd(argv: list[str]) -> subprocess.CompletedProcess[str]:
     decoded here, a reply that is not UTF-8 raises ``UnicodeDecodeError`` on every platform,
     which :func:`call_rlxd` says. stderr is only words to pass on: a byte that is not UTF-8
     there is replaced."""
-    done = subprocess.run(argv, capture_output=True, timeout=CALL_TIMEOUT_S, check=False)
+    from aisquare.core.spawn import rlxd_env
+
+    done = subprocess.run(
+        argv, capture_output=True, timeout=CALL_TIMEOUT_S, check=False, env=rlxd_env()
+    )
     return subprocess.CompletedProcess(
         done.args,
         done.returncode,
