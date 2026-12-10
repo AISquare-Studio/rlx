@@ -1,6 +1,7 @@
 """The Settings hub: what *⚙ Settings* in the sidebar opens.
 
-Nine links, each a button with one line saying what is behind it — *App
+Nine links, each a button, and what is behind it said in the page's panel at the bottom, for
+the link under the mouse or the keyboard (SU2, ``settings_kit.HelpPanel``) — *App
 settings* (the machine-wide settings, ``views.app_settings``), *Remote control* (the one
 Remote page, which ``R`` opens too: ``views.remote``, Q17; only while Remote is on, #46),
 *Experimental* (App settings again, its *Agent settings* scrolled to *Experimental*, its last
@@ -22,6 +23,8 @@ the UI thread, with a toast per agent as it is done and one that sums it up. Eve
 greyed while it runs. Each of the four is a ``GuardedButton`` (``click_guard``): a click
 that reaches it before the page is painted under the pointer opens nothing.
 
+Only what is so is drawn under a link: what the newest doctor run found, under *Doctor*.
+
 Remote control and the Captain box were sections of this page (#33), then App settings'
 tabs (#41). Remote is one page of its own now; the Captain box ends App settings' first tab.
 """
@@ -35,14 +38,21 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
-from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section
+from aisquare.cli.ui.settings_kit import (
+    ButtonRow,
+    ExplainsSettings,
+    HelpPanel,
+    Note,
+    Section,
+    SettingRow,
+)
 from aisquare.cli.ui.sidebar import (
     AccountsSelected,
     AppSettingsSelected,
@@ -95,7 +105,10 @@ LINKS: tuple[tuple[str, str, str], ...] = (
     ),
     ("doctor", "Doctor", "the checks — they run when the page opens"),
 )
-"""The hub's links, top to bottom: each one's id stem, label and line of description."""
+"""The hub's links, top to bottom: each one's id stem, label and what it opens (the panel's)."""
+
+DOCTOR_FOUND = "hub-doctor-found"
+"""The line under *Doctor*: what the newest doctor run found, while it found something."""
 
 FLEET_ACTIONS: tuple[tuple[fleet_service.BulkAction, str], ...] = (
     ("restart", "Restart all…"),
@@ -104,20 +117,19 @@ FLEET_ACTIONS: tuple[tuple[fleet_service.BulkAction, str], ...] = (
     ("resume", "Resume all…"),
 )
 """The Fleet section's buttons, ``#fleet-<action>-all``: each action and its label."""
-FLEET_ABOUT = (
-    "each lists every project's agents, all ticked: untick the ones to leave. Pause keeps "
-    "each one's claim, worktree and session; Resume brings back exactly the paused ones"
-)
+FLEET_ABOUT = "Untick an agent to skip it. Paused agents keep their work; Resume brings them back."
 
 
-class SettingsHubView(VerticalScroll, can_focus=False):
-    """Settings: a title, then one link per :data:`LINKS` with what it opens."""
+class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
+    """Settings: a title, then one link per :data:`LINKS`; what the one under the mouse or the
+    keyboard opens, in the panel at the bottom (SU2)."""
 
     DEFAULT_CSS = """
     SettingsHubView { padding: 1 2; }
     SettingsHubView #settings-title { height: 1; text-style: bold; }
-    SettingsHubView .hub-row { height: auto; margin-top: 1; }
+    SettingsHubView .hub-row { height: auto; margin: 1 0 0 0; }
     SettingsHubView .hub-link { width: 18; }
+    SettingsHubView #settings-help { dock: bottom; }
     """
 
     BINDINGS: ClassVar = [
@@ -129,14 +141,25 @@ class SettingsHubView(VerticalScroll, can_focus=False):
         yield Static(Text(icons.SETTINGS_NAME), id="settings-title")
         remote = bool(getattr(self.app, "remote_on", experimental.remote_enabled()))
         for stem, label, about in LINKS:
+            # What the newest doctor run found is so now: drawn under Doctor, hidden when clear.
+            found = Note(id=DOCTOR_FOUND) if stem == "doctor" else None
+            if found is not None:
+                found.display = False
+            row = SettingRow(
+                None,
+                Button(label, id=f"hub-{stem}", classes="hub-link", compact=True),
+                help=about,
+                status=found,
+                id=f"hub-{stem}-row",
+                classes="hub-row",
+            )
             # Remote's only while it is on (#46): off, there is nothing of it to open.
-            with Vertical(classes="hub-row", id=f"hub-{stem}-row") as row:
-                row.display = stem != "remote" or remote
-                yield Button(label, id=f"hub-{stem}", classes="hub-link", compact=True)
-                yield Note(about, classes="hub-about", id=f"hub-{stem}-about")
+            row.display = stem != "remote" or remote
+            yield row
         yield Section("Fleet", id="hub-fleet-title")
-        with Vertical(classes="hub-row"):
-            yield ButtonRow(
+        yield SettingRow(
+            None,
+            ButtonRow(
                 *(
                     GuardedButton(
                         label,
@@ -147,8 +170,12 @@ class SettingsHubView(VerticalScroll, can_focus=False):
                     for action, label in FLEET_ACTIONS
                 ),
                 id="hub-fleet-buttons",
-            )
-            yield Note(FLEET_ABOUT, classes="hub-about", id="hub-fleet-about")
+            ),
+            help=FLEET_ABOUT,
+            id="hub-fleet-row",
+            classes="hub-row",
+        )
+        yield HelpPanel(id="settings-help")
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
@@ -165,11 +192,10 @@ class SettingsHubView(VerticalScroll, can_focus=False):
 
     def show_findings(self, failing: int, warning: int) -> None:
         """What the newest doctor run found, under the Doctor link; nothing when all clear."""
-        about = Text(next(line for stem, _, line in LINKS if stem == "doctor"))
         badge = doctor_badge(failing, warning)
-        if badge:
-            about.append(f" · the last run found {badge}")
-        self.query_one("#hub-doctor-about", Static).update(about)
+        found = self.query_one(f"#{DOCTOR_FOUND}", Static)
+        found.update(Text(f"the last run found {badge}" if badge else ""))
+        found.display = bool(badge)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         stem = (event.button.id or "").removeprefix("hub-")

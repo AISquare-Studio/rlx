@@ -38,7 +38,10 @@ Every tab is built of the settings kit (``cli.ui.settings_kit``, SU1): sections,
 label column and a control column, every control at one x and one line tall. *Search settings*
 sits on the page's title line: it lists the rows whose label or help holds what is typed, as
 ``Tab / Section / Setting``, and Enter or a click goes to one (its *Advanced* opened, its control
-focused). It searches the rows themselves, so a new row is found with no other change.
+focused). It searches the rows themselves, so a new row is found with no other change. What a
+setting does is said in one place, the two-line panel over Reset all (SU2,
+``settings_kit.HelpPanel``): for the row under the mouse, else the one the keyboard is on. Under
+a row only what is so now is drawn (a status, a refusal).
 
 Reset all settings to default asks first, in place (``ui.confirm_button``): its first
 press arms it and puts the backup it will keep in the note line under the buttons; a
@@ -136,6 +139,8 @@ from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_aski
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.settings_kit import (
     ButtonRow,
+    ExplainsSettings,
+    HelpPanel,
     Note,
     RowGroup,
     Section,
@@ -310,28 +315,18 @@ CROSS_AGENT_TIP = (
 no square bracket is written in one (tests/test_ui_app_settings.py pins what it renders)."""
 
 PICK_LINE_TIP = (
-    "How full an account may be for a new agent to start on it: a launch that picks the "
-    "account with the most room left takes one used less than this much of its fuller "
-    "window (five hours or the week), and a hand-over picks the same way. Before a usage "
-    "limit acts at this line too, and the Accounts page shows an account over it in red."
+    "New agents and hand-overs skip an account used over this much of its fuller window."
 )
 """Said on ``switch_at``'s row (SL-6): the line every pick counts an account full at, which its
 old label, *switch at*, did not say. No square bracket: a tooltip is markup."""
 BEFORE_LIMIT_TIP = (
-    "What rlx does when a working agent's account goes over the line new agents pick under, "
-    "before the agent reaches a usage limit. Switching hands the agent to an account under "
-    "the line at its next turn end, as a usage limit's switch does; saying so only notes it "
-    "on the board, once each time the line is crossed. A window that resets within the wait "
-    "below is waited for instead. The manager stays on its account."
+    "A working agent's account past the line: switch at its turn end, or only note it."
 )
 """Said on ``before_limit``'s row (SL-6): ``core.config.AccountsSettings`` says what each choice
 does, and ``services.hooks.check_before_limit`` does it."""
 
 FALLBACK_AGENT_TIP = (
-    "The agent a launch runs only when no account is usable (no one signed in, an API key, "
-    "or the accounts unreadable). Otherwise it runs the agent of the first account with "
-    "room in the Accounts page's order; a role's own agent, the Spawn dialog's Agent and a "
-    "project's default still win."
+    "Runs only when no account is usable; a role's, project's or Spawn's agent wins."
 )
 """The form's fields beside the per-role rows, by id: what :meth:`AppSettingsView._changed`
 compares with what they showed when the form was read."""
@@ -350,6 +345,10 @@ TIDY_LIMIT = "tidy-limit"
 or Never."""
 TIDY_LIMIT_GB = "tidy-limit-gb"
 """``[tidy] limit_gb``'s field for a size the pick does not offer, in GB."""
+TIDY_LIMIT_ROW = "tidy-limit-row"
+"""The pick's row: its help says what Automatic comes to (:meth:`AppSettingsView.disk_words`)."""
+HELP_PANEL = "settings-help"
+"""The page's :class:`~aisquare.cli.ui.settings_kit.HelpPanel`: what a setting does (SU2)."""
 LIMIT_SIZES = (10, 25, 50, 100)
 """The sizes the pick offers, in GB."""
 PICK_LABEL_CELLS = 18
@@ -431,10 +430,7 @@ switch. The one under it is silence's critical-only choice (SM1), off by default
 was."""
 
 CRITICAL_WHILE_SILENCED_TIP = (
-    "While silenced, rlx still shows the dot when it failed and you must act (a failed turn, "
-    "an agent lost, crashed or not restarted, a failed hand-over, a manager down, tmux not "
-    "answering), and rings once for all but a failed hand-over. Agents waiting on you stay "
-    "silent."
+    "Silenced: failures you must act on still show, most ring once; waiting agents don't."
 )
 """What *Critical needs still show while silenced* lets through (``services.needs.CRITICAL``),
 said as its tooltip. No square bracket: a tooltip is markup to Textual."""
@@ -456,10 +452,7 @@ def display_label(wid: str) -> str:
 ICONS_CHOICE = "ui-icons"
 """*Display*'s *Icons* (``[ui] icons``, IC1): the look of the app's own marks, applied at once."""
 ICONS_LABEL = "Icons"
-ICONS_TIP = (
-    "The look of rlx's own marks: each role's, a group's and a project's, and Settings'. "
-    "It applies at once, as a theme does."
-)
+ICONS_TIP = "The look of rlx's own marks (roles, groups, projects, Settings); applies at once."
 ICON_SAMPLE: tuple[str, ...] = ("manager", "coder", "tester", "reviewer")
 """The roles whose marks each *Icons* choice shows, so its look is seen before it is chosen."""
 
@@ -907,10 +900,11 @@ def reset_note() -> Text:
     )
 
 
-class AppSettingsView(SavesAsYouGo, Vertical):
+class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     """The machine-wide settings in four tabs — *Agent settings* (accounts, roles, fleet, and
     the captain last), *User preferences* (``[ui]``, ``[updates]``), *Display* and *Remote* —
-    and under the first two Reset all.
+    under them, on every tab, the panel that says what a setting does (SU2), and under the
+    first two Reset all.
 
     Every control is kept as it is changed (M5, ``cli.ui.save_model``): a switch or a pick at
     once, a text field on Enter or on leaving it, each alone, and ctrl+z takes the last one
@@ -968,8 +962,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         return ("Presets", "binary, environment and args per role, each written at once")
 
     ALWAYS_SHOW_PATH_ABOUT: ClassVar[str] = (
-        "Show each project's path under its name in the sidebar. "
-        "Off: shown only when two projects share a name."
+        "Each project's path under its name in the sidebar. Off: only when two share a name."
     )
     CONFIRMATIONS_SECTION: ClassVar[tuple[str, str]] = (
         "Confirmations",
@@ -983,8 +976,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
     LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
     LIMIT_ABOUT: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it."
+        "Automatic: a tenth of the free space, at most 25 GB. The Doctor says how much rlx takes."
     )
     """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
     against the limit is said. What a pass frees by the limit, and whom it asks about the rest
@@ -993,12 +985,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
     LIMIT_ABOUT_REPORTS: ClassVar[str] = (
-        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
-        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Automatic: 10% of free space up to 25 GB; rlx frees none of it by itself on native "
         "Windows."
     )
     """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
-    (``tidy.FREES_NOTHING_HERE``)."""
+    (``tidy.FREES_NOTHING_HERE``), which leaves 40 cells before it on the panel's two lines at
+    80x24. Its *it* is the size the row's label names (:attr:`LIMIT_LABEL_REPORTS`)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
@@ -1204,6 +1196,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             # Only while Remote is on (#46): off, nothing of it is loaded to show.
             if bool(getattr(self.app, "remote_on", experimental.remote_enabled())):
                 yield self._remote_pane()
+        # What the setting under the mouse, or the keyboard, does (SU2): every tab's, two lines
+        # that never move the tabs, over Reset all and the saved note.
+        yield HelpPanel(id=HELP_PANEL)
         # No Save and no Reload (M5): each control is kept as it changes, and the page re-reads
         # the file when it is opened. Reset all stays: it acts on every setting, armed twice.
         with Horizontal(id="settings-buttons"):
@@ -1536,7 +1531,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         yield SettingRow(
             "Check for a new release daily",
             Switch(self.updates.check, id=UPDATES_CHECK),
-            help=Static(Text(self.UPDATES_CHECK_ABOUT), id="updates-check-about"),
+            help=self.UPDATES_CHECK_ABOUT,
         )
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"
@@ -1558,6 +1553,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         # Advanced, its lines pushed the fold off an 80x24 screen.
         label, about = self.disk_words()
         yield Section(*self.DISK_SECTION)
+        # What Automatic comes to, the words under the field before SU2: the panel's for both.
         yield SettingRow(
             Label(label, classes="limit-words"),
             Select(
@@ -1566,12 +1562,14 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 allow_blank=False,
                 id=TIDY_LIMIT,
             ),
+            help=about,
+            id=TIDY_LIMIT_ROW,
         )
         yield SettingRow(
             Label(self.LIMIT_TYPED_LABEL, classes="limit-words"),
             CommitInput(value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB),
+            help=about,
         )
-        yield Note(about, id="tidy-limit-about")
 
     @classmethod
     def disk_words(cls) -> tuple[str, str]:
@@ -1602,12 +1600,8 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
             box.tooltip = DISPLAY_TIPS.get(wid)
-            hint = (
-                Static(Text(self.ALWAYS_SHOW_PATH_ABOUT), id="ui-always-show-path-about")
-                if wid == "ui-always-show-path"
-                else None
-            )
-            rows.append(SettingRow(None, box, help=hint))
+            hint = self.ALWAYS_SHOW_PATH_ABOUT if wid == "ui-always-show-path" else None
+            rows.append(SettingRow(None, box, help=hint, id=f"{wid}-row"))
         return rows
 
     def on_mount(self) -> None:

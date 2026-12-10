@@ -71,8 +71,9 @@ class StartAtLogin(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Section(*TITLE)
+        # How it stands is so now, read from the OS: drawn under the row, not the panel's (SU2).
         yield SettingRow(
-            LABEL, Switch(False, id=SWITCH, disabled=True), help=Note(READING, id=ABOUT)
+            LABEL, Switch(False, id=SWITCH, disabled=True), status=Note(READING, id=ABOUT)
         )
 
     # --- reading -----------------------------------------------------------------------------

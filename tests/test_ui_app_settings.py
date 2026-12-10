@@ -35,6 +35,7 @@ from textual.widgets._tooltip import Tooltip
 
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.remote_control import RemoteController
+from aisquare.cli.ui.settings_kit import SettingRow
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
@@ -43,6 +44,7 @@ from aisquare.cli.ui.views.app_settings import (
     DISPLAY_CHOICES,
     DISPLAY_TAB,
     FALLBACK_AGENT_TIP,
+    HELP_PANEL,
     ICONS_CHOICE,
     NOT_ASKING_LINE,
     ON_LIMIT_MODES,
@@ -111,14 +113,22 @@ class AppHost(App[None]):
         super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
 
 
+SCENARIO_S = 120
+"""The most one scenario may take. A page that raised under it is no longer answering, and
+Pilot's next key then waits on Textual's animator for good: a row that drew no status (a
+mutant on #918) hung a run for half an hour, where this fails the test at once, with the
+page's own error."""
+
+
 def drive(scenario: Callable[[Pilot[None], AppHost], Coroutine[Any, Any, T]]) -> T:
-    """Run ``scenario`` against a mounted App settings view and return what it observed."""
+    """Run ``scenario`` against a mounted App settings view and return what it observed, in
+    :data:`SCENARIO_S` at most."""
 
     async def run() -> T:
         host = AppHost()
         async with host.run_test(size=(120, 50)) as pilot:
             await pilot.pause()
-            return await scenario(pilot, host)
+            return await asyncio.wait_for(scenario(pilot, host), SCENARIO_S)
 
     return asyncio.run(run())
 
@@ -1466,7 +1476,8 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
                 for wid in DISPLAY_CHOICES
                 if wid not in ("ui-always-show-path", "ui-critical-while-silenced")
             },
-            "about": str(host.query_one("#ui-always-show-path-about", Static).render()),
+            # Its words are the panel's (SU2): the row keeps them, and draws none.
+            "about": host.query_one("#ui-always-show-path-row", SettingRow).help,
             "from a shell": str(host.query_one("#preferences-from-a-shell", Static).render()),
             "in display": bool(host.query_one(f"#{DISPLAY_TAB}").query("#ui-always-show-path")),
         }
@@ -1491,8 +1502,7 @@ def test_the_form_opens_on_agent_settings_beside_preferences_display_and_remote(
     others = cast(dict[str, bool], seen["others"])
     assert set(others.values()) == {True}, others
     assert seen["about"] == (
-        "Show each project's path under its name in the sidebar. "
-        "Off: shown only when two projects share a name."
+        "Each project's path under its name in the sidebar. Off: only when two share a name."
     )
     assert seen["from a shell"] == (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
@@ -1739,11 +1749,17 @@ def test_a_save_made_elsewhere_moves_what_it_changed_and_no_other() -> None:
 #: Per tab, what shows as it opens (the owner's bare minimum, #41) and what its *Advanced*
 #: folds — the list posted to the board before the fold was built.
 IN_VIEW = {
-    AGENT_TAB: ("#accounts-pick", "#accounts-on-limit", f"#{AGENT_ADVANCED}"),
-    PREFERENCES_TAB: ("#updates-check", "#updates-check-about"),
-    DISPLAY_TAB: (*(f"#{wid}" for wid in DISPLAY_CHOICES), "#ui-always-show-path-about"),
-    REMOTE_TAB: ("#settings-remote-title", "#settings-remote-state", "#settings-remote-open"),
+    AGENT_TAB: ("#accounts-pick", "#accounts-on-limit", f"#{AGENT_ADVANCED}", f"#{HELP_PANEL}"),
+    PREFERENCES_TAB: ("#updates-check", f"#{HELP_PANEL}"),
+    DISPLAY_TAB: (*(f"#{wid}" for wid in DISPLAY_CHOICES), f"#{HELP_PANEL}"),
+    REMOTE_TAB: (
+        "#settings-remote-title",
+        "#settings-remote-state",
+        "#settings-remote-open",
+        f"#{HELP_PANEL}",
+    ),
 }
+"""The panel that says what a setting does (SU2) is on every tab, under them."""
 FOLDED = {
     AGENT_TAB: (
         "#role-perm-coder",
