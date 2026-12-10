@@ -758,8 +758,15 @@ def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
     )
     assert outside == []
     graph = _imports()
-    starts = sorted(rel for rel in graph if rel.startswith(("cli/ui/", "services/")))
+    # The brain is rlx's CLI by design: ``rlx brain --stdio``, which rlxd starts, runs each
+    # hook through ``cli.app.main`` in its own process (0.11.0's 1.5). It is no start, and no
+    # module of the app's or the services' may reach it, nor so the CLI through it.
+    brain = "services/brain.py"
+    starts = sorted(
+        rel for rel in graph if rel.startswith(("cli/ui/", "services/")) and rel != brain
+    )
     reached = _reached(graph, starts)
+    assert brain not in reached, f"{brain} is imported by {reached.get(brain)}"
     assert "cli/fleet.py" in _reached(graph, ["cli/ui/views/agent.py"]), "the premise: it sees"
     assert reached.keys() > {"core/program.py", "cli/fleet.py", "cli/watch.py", "cli/common.py"}
     imported = sorted(f"{rel} (by {reached[rel]})" for rel in cli_modules & reached.keys())

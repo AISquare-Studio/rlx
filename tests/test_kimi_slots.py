@@ -1216,7 +1216,8 @@ def test_the_opt_in_command_names_a_number_two_agents_hold_as_the_table_does() -
             ClaudeAccountStatus(account=codex, label="codex 8"),
         ],
     )
-    (kimi_row, codex_row) = json.loads(accounts_cli._overview_json(overview))["accounts"]
+    listed = accounts_cli._overview_json(overview, ["none", "none"])  # keychain: 0.11.0's
+    (kimi_row, codex_row) = json.loads(listed)["accounts"]
     assert kimi_row["provider"]["enable"].endswith(f" accounts enable {core.qualified_ref(kimi)}")
     assert core.qualified_ref(kimi) != "8"
     assert codex_row.get("provider") is None

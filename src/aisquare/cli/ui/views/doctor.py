@@ -96,9 +96,9 @@ PROGRAMS = ("rlx", "asq", "aisquare", "relax")
 """The names rlx is typed by: each console script that runs its CLI."""
 
 RLX_COMMANDS = (
-    "accounts", "agents", "app-entry", "auth", "board", "brief", "captain", "capture", "code",
-    "config",
-    "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
+    "accounts", "agents", "app-entry", "auth", "board", "brain", "brief", "captain", "capture",
+    "code", "config", "connectors", "context", "ctx", "daemon", "doctor", "enforce", "exec",
+    "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
     "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",

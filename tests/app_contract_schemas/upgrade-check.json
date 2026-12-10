@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UpgradeCheck",
+  "description": "`rlx --json upgrade --check`'s bare payload (handoff 0.11.0, 7.8 and 4.2): today's fields rlxapp reads, and the three 4.2 adds. Other fields may be there too.",
+  "type": "object",
+  "properties": {
+    "current": {
+      "type": "string",
+      "minLength": 1
+    },
+    "latest": {
+      "type": ["string", "null"]
+    },
+    "update_available": {
+      "type": ["boolean", "null"]
+    },
+    "live_agents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "remote": {
+      "type": ["string", "null"]
+    },
+    "asqs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "launchers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commands_taken": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "daemons": {
+      "description": "The registered daemons (4.1).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pid": {
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["kind", "pid"]
+      }
+    },
+    "runs_in_flight": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["run_id"]
+      }
+    },
+    "ptys": {
+      "description": "rlxd's live PTYs, which a restart of rlxd ends.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pty_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["pty_id"]
+      }
+    }
+  },
+  "required": [
+    "current",
+    "latest",
+    "update_available",
+    "live_agents",
+    "remote",
+    "asqs",
+    "launchers",
+    "commands_taken",
+    "daemons",
+    "runs_in_flight",
+    "ptys"
+  ]
+}

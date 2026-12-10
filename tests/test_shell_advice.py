@@ -403,6 +403,10 @@ ALLOWED: dict[str, str] = {
         "(cli/watch.py)"
     ),
     "services/team.py::short_line": "agent: an agent's one-line view of an event",
+    "services/upgrade_daemons.py::Around.swap_rlxd": (
+        "data: the rlxd step's detail names the subcommand the new release lacks, for the "
+        "app's --json-lines; no command to type"
+    ),
 }
 """``path::qualname`` → why a command spelt there is not a person's to type in asq."""
 

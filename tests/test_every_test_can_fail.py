@@ -157,17 +157,39 @@ def _test_functions() -> list[tuple[str, ast.FunctionDef]]:
     IMMEDIATE: a name this file prints in a failure could not be pasted into
     `pytest` to run the offending test. A guard whose output you have to
     translate by hand is one people stop reading.
+
+    IMPORTED: pytest also collects a test function a module imports, under the
+    importing module's name. ``test_daemon_registry.py`` imports
+    ``test_app_contract.py``'s rlxd rows so that rlxd.yml's interop step runs
+    them. Such a test is the same body, so it is audited by that body, read from
+    the module that defines it; one that names no test there is not added, and
+    the comparison with what pytest runs then says so.
     """
     found: list[tuple[str, ast.FunctionDef]] = []
+    defined: dict[str, dict[str, ast.FunctionDef]] = {}
+    imports: list[tuple[str, str, str]] = []
     for path in sorted(TESTS.glob("test_*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        defined[path.stem] = {}
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
                 found.append((f"{path.name}::{node.name}", node))
+                defined[path.stem][node.name] = node
             elif isinstance(node, ast.ClassDef):
                 for member in node.body:
                     if isinstance(member, ast.FunctionDef) and member.name.startswith("test_"):
                         found.append((f"{path.name}::{node.name}::{member.name}", member))
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("tests."):
+                source = (node.module or "").removeprefix("tests.")
+                for alias in node.names:
+                    name = alias.asname or alias.name
+                    if name.startswith("test_"):
+                        imports.append((path.name, name, f"{source}::{alias.name}"))
+    for importer, name, origin in imports:
+        source, _, original = origin.partition("::")
+        function = defined.get(source, {}).get(original)
+        if function is not None:
+            found.append((f"{importer}::{name}", function))
     return found
 
 

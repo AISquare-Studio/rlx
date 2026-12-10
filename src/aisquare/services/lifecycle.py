@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
@@ -62,6 +62,9 @@ from aisquare.services import agents as agents_service
 from aisquare.services import explainability as explainability_service
 from aisquare.services import install_route, onboarding
 from aisquare.services import project as project_service
+
+if TYPE_CHECKING:
+    from aisquare.services.upgrade_daemons import Around
 
 
 class ExplainabilityResetRefused(RuntimeError):
@@ -706,6 +709,9 @@ class HomeMove:
     resumed: tuple[str, ...] = ()
     """What the move paused and brought back (0.10.2.1), said once each: after a move, on the
     new home; after one that was refused or rolled back, on the old."""
+    running: bool = False
+    """The detached mover still runs, past :data:`HOME_MOVE_TIMEOUT_SECONDS`: the move goes on
+    by itself, and nothing may start on the home under it (#75)."""
 
 
 @dataclass(frozen=True)
@@ -964,16 +970,50 @@ def move_home_here(*, progress: Callable[[str], None] | None = None) -> HomeMove
 
 
 def move_home_in(
-    script: Path, *, version: str | None = None, progress: Callable[[str], None] | None = None
+    script: Path,
+    *,
+    version: str | None = None,
+    progress: Callable[[str], None] | None = None,
+    mover: Mover | None = None,
 ) -> HomeMove:
     """Move an old home by the NEW install, in a process of its own: ``<script> --json
     move-home``, as the hook refresh runs it (:func:`_refresh`). Its answer is one JSON object;
     anything else is said as the problem, and the home is then whatever that run left, which
     its journal says (a re-run finishes or rolls it back). An install of
     :data:`FIRST_PAUSING_MOVE` or later (``version``) pauses what runs and resumes it after,
-    as the run that asked for the upgrade agreed to."""
+    as the run that asked for the upgrade agreed to. ``mover`` is told the process it starts,
+    for a caller whose following of it ends early (:class:`Mover`)."""
     pauses = version is not None and install_route.is_newer(FIRST_PAUSING_MOVE, version) is False
-    return _run_the_mover([str(script)], pauses=pauses, progress=progress, new_install=True)
+    return _run_the_mover(
+        [str(script)], pauses=pauses, progress=progress, new_install=True, mover=mover
+    )
+
+
+@dataclass
+class Mover:
+    """The detached mover one :func:`move_home_in` starts, as the upgrade that started it reads
+    it once its following of it ended early, a Ctrl-C or a SIGTERM raised in it (#75's
+    MINOR A): whether it may still run. For its first second or so (it starts, plans, reads
+    what pauses) it has written no record that holds the home (``home_migration
+    .move_holds_the_home``), and an rlxd started then may take its lock after the move's one
+    check that nothing runs on the home, and run under the move."""
+
+    asked: bool = False
+    """Its start was asked for. From then on it may run: a signal can land inside the start,
+    with the process made."""
+    child: Any = None
+    """The process, once started."""
+
+    def may_run(self) -> bool:
+        """Whether it may still run: its start asked for, and it not seen to end."""
+        if not self.asked:
+            return False
+        if self.child is None:
+            return True
+        try:
+            return self.child.poll() is None
+        except Exception:  # not told: it may
+            return True
 
 
 MOVER_POLL_SECONDS = 0.2
@@ -986,6 +1026,7 @@ def _run_the_mover(
     pauses: bool,
     progress: Callable[[str], None] | None = None,
     new_install: bool = False,
+    mover: Mover | None = None,
 ) -> HomeMove:
     """Run ``<command> --json move-home`` DETACHED (:func:`_spawn_mover`): in a session (a
     process group on Windows) of its own, never this process's child in a terminal, a pane or
@@ -993,17 +1034,21 @@ def _run_the_mover(
     rlx's own tmux server). Its output goes to a log beside the home (never a pipe, whose
     reader may go), which is followed here: each line it says handed to ``progress``, its
     answer the last JSON object in it. Followed for :data:`HOME_MOVE_TIMEOUT_SECONDS` at most;
-    past it the move goes on by itself, which is said."""
+    past it the move goes on by itself, which is said. ``mover`` is told it from just before
+    its start is asked for (:class:`Mover`)."""
     from aisquare.services import home_migration
 
     whose = "the new install's move" if new_install else "the move"
     argv = [*command, "--json", "move-home", *(["--yes", "--progress"] if pauses else [])]
     log = home_migration.mover_log_path(os.getpid())
+    started = mover if mover is not None else Mover()
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "wb") as out:
-            child = _spawn_mover(argv, out)
+            started.asked = True
+            child = started.child = _spawn_mover(argv, out)
     except OSError as exc:
+        started.asked = started.child is not None
         return HomeMove(
             False,
             problem=f"{whose} could not be started ({exc.strerror or exc})",
@@ -1022,6 +1067,7 @@ def _run_the_mover(
                 f"it goes on by itself, and writes what it does to {log}"
             ),
             rolled_back=as_it_was,
+            running=True,
         )
     with contextlib.suppress(OSError):
         log.unlink()
@@ -1039,7 +1085,9 @@ def _run_the_mover(
         message = str(payload.get("message") or payload.get("error") or "it stopped")
         return HomeMove(
             False,
-            problem=message.removeprefix("the home was not moved: "),
+            problem=message.removeprefix(home_migration.NOT_MOVED).removeprefix(
+                home_migration.STILL_PART_WAY
+            ),
             rolled_back=as_it_was,
             payload=payload,
             resumed=resumed,
@@ -1669,13 +1717,19 @@ def hooks_stuck(
 
 
 def upgrade(
-    plan: UpgradePlan, *, to_stderr: bool = False, progress: Callable[[str], None] | None = None
+    plan: UpgradePlan,
+    *,
+    to_stderr: bool = False,
+    progress: Callable[[str], None] | None = None,
+    around: Around | None = None,
 ) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
     ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``progress`` is
     handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
     it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
+    ``around`` is the daemons' part (``services.upgrade_daemons``, 4.2): told before the
+    installer runs and once the new version is known or the install failed.
     Nothing after the installer imports anything (see the module docstring);
     the version check and the hook refresh are the new install's own
     processes. A hook site that fails is reported and the rest still run.
@@ -1686,6 +1740,11 @@ def upgrade(
     # Before the installer: nothing is imported after.
     from aisquare.services import app_entry, service_host, service_login
 
+    if around is not None:
+        # The daemons stop first (4.2), so its last check refuses with nothing stopped. A rlx
+        # service that then will not stop raises through the caller's guard_daemons, which
+        # starts them again.
+        around.before_install()
     service_ran = _stop_the_service(plan.command)
     # One that did not run is started after too when it starts at login, as the next login
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
@@ -1710,6 +1769,8 @@ def upgrade(
             service_said = (
                 _start_the_service_again(service_host, plan, kept) if service_ran else None
             )
+            if around is not None:
+                around.installed(kept, f"{plan.argv[0]} exited {code}")  # daemons start again
             return UpgradeReport(
                 plan,
                 exit_code=code,
@@ -1735,6 +1796,14 @@ def upgrade(
         item_said = item_said or _no_login_item_for(service_login, version)[0]
     elif version is not None and taken is not None:
         item_said = _put_the_login_items_back(service_login, taken) or item_said
+    if around is not None:
+        # rlxd swapped (4.2), before the home moves: the daemons stopped start again only in
+        # the caller's around.finish, after it. A tray add that failed swaps nothing, the
+        # release in place kept, and its home still moves first (_moves_the_home_anyway).
+        if tray_problem is not None:
+            around.installed(version, tray_problem, start=False)
+        else:
+            around.installed(version, problem)
     # And rlx's app entry (AE1), which a release before it cannot open.
     entry_said = (
         _no_app_entry_for(app_entry, version)
@@ -1754,9 +1823,30 @@ def upgrade(
         # The new install moves the home after it said its version, while the service is still
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
-        home = move_home_in(
-            _new_install_script(plan.route.facts), version=version, progress=progress
-        )
+        from aisquare.services import home_migration
+
+        mover = Mover()
+        try:
+            home = move_home_in(
+                _new_install_script(plan.route.facts),
+                version=version,
+                progress=progress,
+                mover=mover,
+            )
+        except BaseException:
+            # Ctrl-C or SIGTERM while following the detached mover, which goes on: what the
+            # upgrade stopped is not started under the home it moves (#75's MINOR 2), from the
+            # mover's start on, before it has written its record too (MINOR A), and on a home
+            # a move holds (a mover that ended part-way, another run's).
+            if around is not None and (
+                mover.may_run() or home_migration.move_holds_the_home() is not None
+            ):
+                around.hold_for_the_move()
+            raise
+        if around is not None and (home.running or home_migration.move_holds_the_home()):
+            # The daemons the upgrade stopped are not started under a move that goes on, nor
+            # on a home it left part-way (#75).
+            around.hold_for_the_move()
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home

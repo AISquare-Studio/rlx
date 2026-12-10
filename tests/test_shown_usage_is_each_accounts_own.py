@@ -44,7 +44,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath, PureWindowsPath
@@ -185,6 +185,19 @@ def _lines(text: str, tmp: PurePath, real: str | None = None) -> list[str]:
     return _words(_PADDING.sub("  ", line).rstrip() for line in masked.splitlines())
 
 
+def as_rc_printed(args: Sequence[str], stdout: str) -> str:
+    """A command's output as rc c21edfec printed it: ``accounts list --json`` without each row's
+    ``keychain``, which 0.11.0 added after rc's recording (#583, handoff 4.3: the code an app
+    that never reads the Keychain shows). Every row must have one; every other key, and the
+    order rc printed them in, is compared as it is (the 0.10.3 sync)."""
+    if tuple(args[:3]) != ("--json", "accounts", "list"):
+        return stdout
+    payload = json.loads(stdout)
+    for listed in payload["accounts"]:
+        del listed["keychain"]
+    return json.dumps(payload) + "\n"
+
+
 def _fleet_record() -> dict[str, Any] | None:
     """The status line's ``fleet.json`` as ``accounts usage`` wrote it, its moment left out, and
     its labels by what they say (their keys are the scratch home's directories)."""
@@ -219,7 +232,8 @@ def _shown(of: ProjectInfo, endpoint: _Usage, script: Script, tmp: Path) -> dict
     runner = CliRunner()
     for args in COMMANDS:
         result = runner.invoke(cli_app, list(args), env={"COLUMNS": "1000"})
-        asked(" ".join(args), {"exit": result.exit_code, "out": _lines(result.stdout, tmp)})
+        printed = as_rc_printed(args, result.stdout)
+        asked(" ".join(args), {"exit": result.exit_code, "out": _lines(printed, tmp)})
         if args[-1] == "usage":
             asked("fleet.json", _fleet_record())
     script[of.id] = _live_rows()

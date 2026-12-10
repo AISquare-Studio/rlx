@@ -700,8 +700,9 @@ def test_a_stop_ends_the_watcher_at_once_while_a_pass_runs(
 
     def sleep(seconds: float) -> None:
         _entered(entered, 1)
-        [(signum, stopping)] = handlers
-        stopping(signum, None)  # what `watch --stop` sends
+        # SIGTERM's handler, what `watch --stop` sends (0.11.0's watcher handles SIGHUP too)
+        stopping = dict(handlers)[signal.SIGTERM]
+        stopping(signal.SIGTERM, None)
 
     monkeypatch.setattr(watch_service, "_sleep", sleep)
     try:
@@ -914,8 +915,9 @@ def test_a_real_pass_frees_what_rlx_tidy_would_and_watch_json_says_so(
             if thread.name == watch_service.TIDY_THREAD:
                 thread.join(10)
         if len(slept) == 2:
-            [(signum, stopping)] = handlers
-            stopping(signum, None)
+            # SIGTERM's handler (0.11.0's watcher handles SIGHUP too)
+            stopping = dict(handlers)[signal.SIGTERM]
+            stopping(signal.SIGTERM, None)
 
     monkeypatch.setattr(watch_service, "_sleep", sleep)
 

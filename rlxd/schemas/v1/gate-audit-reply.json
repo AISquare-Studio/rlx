@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GateAuditData",
+  "description": "`gate.audit`'s reply: the gate's latest audit records, oldest first. A record the file\nholds but that can't be read, as a line a crash cut short, is left out and counted in\n`unreadable`.\n\n```json\n{\"records\": [{\"time\": \"2026-11-29T12:00:05.000Z\", \"type\": \"gate.unpaired\",\n              \"data\": {\"devices\": [\"Sam's phone\"], \"all\": false,\n                       \"approved_by\": \"cli\", \"dropped\": 1}}],\n \"unreadable\": 0}\n```",
+  "type": "object",
+  "properties": {
+    "records": {
+      "description": "The records, oldest first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GateAuditRecord"
+      }
+    },
+    "unreadable": {
+      "description": "How many lines of the file could not be read as records.",
+      "type": "integer",
+      "format": "uint64",
+      "maximum": 18446744073709551615,
+      "minimum": 0
+    }
+  },
+  "required": [
+    "records",
+    "unreadable"
+  ],
+  "$defs": {
+    "GateAuditRecord": {
+      "description": "One record of the gate's audit: one of the gate topic's pairings, answers and unpairings, with when it happened. Its data is that event's.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object"
+        },
+        "time": {
+          "description": "When it happened: RFC 3339, in UTC, to the millisecond.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "type": {
+          "description": "What happened.",
+          "enum": [
+            "gate.paired",
+            "gate.pair_answered",
+            "gate.unpaired",
+            "gate.pair_undone"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gate.paired"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/GatePaired"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gate.pair_answered"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/GatePairAnswered"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gate.unpaired"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/GateUnpaired"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gate.pair_undone"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/GatePairUndone"
+              }
+            }
+          }
+        }
+      ],
+      "required": [
+        "time",
+        "type",
+        "data"
+      ]
+    },
+    "GatePairAnswered": {
+      "title": "GatePairAnswered",
+      "description": "`gate.pair_answered`'s data: request `request_id` was approved or denied, by\n`approved_by`, the device whose app answered, or the user on the host (one of the\n`approvers`) while no device was paired. An approved device still has to pass the peer\ncheck again before it gets its credential, which `gate.paired` then says.\n\n```json\n{\"request_id\": \"3f9a0c1d2e4b5a69\", \"device\": \"Sam's phone\", \"approved\": true,\n \"approved_by\": \"Sam MacBook\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlx\"}}\n```",
+      "type": "object",
+      "properties": {
+        "approved": {
+          "description": "Approved, or denied.",
+          "type": "boolean"
+        },
+        "approved_by": {
+          "description": "Who answered: a paired device's name, or `cli-tofu` or `cli-reset`.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "device": {
+          "description": "The name the new device asked for.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "peer": {
+          "description": "The process that asked, as the peer check saw it, when the OS gave anything of it.",
+          "$ref": "#/$defs/GatePeer"
+        },
+        "request_id": {
+          "description": "The request.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        }
+      },
+      "required": [
+        "request_id",
+        "device",
+        "approved",
+        "approved_by"
+      ]
+    },
+    "GatePairUndone": {
+      "title": "GatePairUndone",
+      "description": "`gate.pair_undone`'s data: `device`'s new credential never reached its client, so\nrlxd undid the pairing. A new device is unpaired again; a device that re-paired itself\n(`re_paired`) keeps its previous credential.\n\n```json\n{\"device\": \"Sam's phone\", \"re_paired\": false}\n```",
+      "type": "object",
+      "properties": {
+        "device": {
+          "description": "The device.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "re_paired": {
+          "description": "Whether it was a re-pairing, whose previous credential is back.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "device",
+        "re_paired"
+      ]
+    },
+    "GatePaired": {
+      "title": "GatePaired",
+      "description": "`gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a\nnew device, that is the paired device whose app approved it (its request is\n`request_id`), or, while no device was paired, the user on the host: `cli-tofu` the\nfirst time, `cli-reset` after an unpair left none. A device that re-paired itself,\nwith its current credential, is its own approver (`re_paired`), and its old\ncredential's connections were dropped. `trust` is what the peer check that let it pair\nrests on ([`GateTrust`]).\n\n```json\n{\"device\": \"Sam's phone\", \"route\": \"local\", \"approved_by\": \"Sam MacBook\",\n \"re_paired\": false, \"trust\": \"unsigned_user\", \"request_id\": \"3f9a0c1d2e4b5a69\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlxapp\"}}\n```",
+      "type": "object",
+      "properties": {
+        "approved_by": {
+          "description": "Who approved it: a paired device's name, or `cli-tofu` or `cli-reset`.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "device": {
+          "description": "The device.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "peer": {
+          "description": "The process that paired, as the peer check saw it, when the OS gave anything of it:\nits pid and binary, never its credential.",
+          "$ref": "#/$defs/GatePeer"
+        },
+        "pin": {
+          "description": "For `unsigned_user`, the executable's pinned hash (#57 part 3).",
+          "$ref": "#/$defs/GatePin"
+        },
+        "re_paired": {
+          "description": "Whether the device replaced its own credential.",
+          "type": "boolean"
+        },
+        "request_id": {
+          "description": "The request a paired app or the user approved, for a new device that asked.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "route": {
+          "description": "How it paired: `local`.",
+          "type": "string",
+          "pattern": "^(local|ssh)$"
+        },
+        "trust": {
+          "description": "What the peer check that let it pair rests on.",
+          "$ref": "#/$defs/GateTrust"
+        }
+      },
+      "required": [
+        "device",
+        "route",
+        "approved_by",
+        "re_paired",
+        "trust"
+      ]
+    },
+    "GatePeer": {
+      "title": "GatePeer",
+      "description": "The process that asked to pair, as the socket's peer check saw it.\n\n```json\n{\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlx\"}\n```",
+      "type": "object",
+      "properties": {
+        "image": {
+          "description": "Its binary's path, when rlxd could read it.",
+          "type": "string",
+          "minLength": 1
+        },
+        "pid": {
+          "description": "Its pid, when the OS gave one.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1
+        }
+      }
+    },
+    "GatePin": {
+      "title": "GatePin",
+      "description": "An `unsigned_user` device's pin as the wire shows it (#57 part 3): its kind and the\nfirst [`GatePin::SHORT`] hex digits of its hash. The full hash is kept in gate.json\nalone: no reply, event, audit record or log line carries it.\n\n```json\n{\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"}\n```",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What the hash is.",
+          "$ref": "#/$defs/GatePinKind"
+        },
+        "short": {
+          "description": "The hash's first 12 hex digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "kind",
+        "short"
+      ]
+    },
+    "GatePinKind": {
+      "description": "What a pin's hash is (#57 part 3).",
+      "oneOf": [
+        {
+          "description": "macOS: the kernel's code-directory hash of the running code.",
+          "type": "string",
+          "const": "cdhash"
+        },
+        {
+          "description": "Windows and the Linux AppImage: the SHA-256 of the executable file the process\nruns, read through the pinned process.",
+          "type": "string",
+          "const": "sha256"
+        }
+      ]
+    },
+    "GateTrust": {
+      "description": "What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,\nor behind an app connection's `hello`, from the strongest to the weakest.\n\nrlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing\ncertificate. Each is a build-time value of rlxd's: once set, the signature is required\nand no peer passes unsigned.",
+      "oneOf": [
+        {
+          "description": "Built without gate dev mode's check: a test build in gate dev mode, which runs no\nidentity check. Never in a release build.",
+          "type": "string",
+          "const": "dev"
+        },
+        {
+          "description": "Unsigned, installed where the user can write: the Windows per-user install, macOS's\n`/Applications/rlx.app`, the Linux AppImage. The check rests on the user id and the\ncredential, at the app's path: a process of the same user that replaces the app's\nbinary is not kept out.",
+          "type": "string",
+          "const": "unsigned_user"
+        },
+        {
+          "description": "Unsigned, installed where only root or the administrators can write: the Windows\nper-machine install, the Linux `.deb` and `.rpm`. A process of the same user can't\nreplace the binary.",
+          "type": "string",
+          "const": "unsigned_protected"
+        },
+        {
+          "description": "Signed by rlx's app's publisher, as this rlxd was built to require.",
+          "type": "string",
+          "const": "signed"
+        }
+      ]
+    },
+    "GateUnpaired": {
+      "title": "GateUnpaired",
+      "description": "`gate.unpaired`'s data: the user unpaired `devices`, and rlxd dropped their `dropped`\napp connections. `all` is `rlxd gate unpair --all` (or `rlxd gate unpair` with no\ndevice), the reset, by `cli-reset`; one device by name is by `cli`. Every app\nconnection still holding the gate gets it, the ones dropped by it included, before\nthey are dropped.\n\n```json\n{\"devices\": [\"Sam's phone\"], \"all\": false, \"approved_by\": \"cli\", \"dropped\": 1}\n```",
+      "type": "object",
+      "properties": {
+        "all": {
+          "description": "Whether every device was unpaired.",
+          "type": "boolean"
+        },
+        "approved_by": {
+          "description": "Who unpaired them: `cli-reset` for every device, `cli` for one.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "devices": {
+          "description": "The devices unpaired, which may be none.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          }
+        },
+        "dropped": {
+          "description": "The app connections dropped.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "devices",
+        "all",
+        "approved_by",
+        "dropped"
+      ]
+    }
+  }
+}

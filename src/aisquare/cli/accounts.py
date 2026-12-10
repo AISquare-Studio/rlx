@@ -338,14 +338,27 @@ def _short(path: object) -> str:
     return "~" + text[len(home) :] if home and text.startswith(home) else text
 
 
-def _overview_json(overview: AccountsOverview) -> str:
-    """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
-    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
-    data = overview.model_dump(mode="json")
-    for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
+def _keychain_codes(overview: AccountsOverview) -> list[core.KeychainCode]:
+    """Each slot's ``keychain`` (``core.keychain_code``: ``none`` off macOS), for an app that
+    never reads the Keychain, from the reads :func:`accounts_service.overview` just made.
+    Asked before ``--usage``, whose forced refresh forgets them and asks again only for the
+    signed-in slots, and whose fetch can outlast their memo: asked after it, an unsigned
+    slot's item was asked twice (a second unlock dialog), and a row's code could disagree
+    with its ``signed_in`` and ``token_state`` (review of #583, and its tester's note)."""
+    return [core.keychain_code(status.account) for status in overview.accounts]
+
+
+def _overview_json(overview: AccountsOverview, keychain: Sequence[core.KeychainCode]) -> str:
+    """``accounts list --json``: the overview, each slot with its ``keychain`` beside it; a
+    Kimi-backed slot out of automatic selection carries the command that opts it in
+    (``provider.enable``), as the table's line says it (R1 S10)."""
+    payload = overview.model_dump(mode="json")
+    refs = _held_out_refs(overview)
+    for row, code, ref in zip(payload["accounts"], keychain, refs, strict=True):
+        row["keychain"] = code
         if ref is not None:
             row["provider"]["enable"] = prog.words("accounts", "enable", ref)
-    return json.dumps(data)
+    return json.dumps(payload)
 
 
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
@@ -613,6 +626,7 @@ def list_(
 ) -> None:
     """List the accounts: slot, who is signed in, plan, hooks; --usage adds the limits."""
     overview = accounts_service.overview()
+    keychain = _keychain_codes(overview) if get_state().json_output else []
     if usage:
         # One concurrent, RECORDING read for every signed-in slot that has no
         # reading younger than five minutes (#146; review of #205, third round):
@@ -628,7 +642,7 @@ def list_(
         accounts_service.reread_plans(signed)
         _say_why(overview.accounts)
     if get_state().json_output:
-        typer.echo(_overview_json(overview))
+        typer.echo(_overview_json(overview, keychain))
         return
     _emit_overview(overview, with_usage=usage)
     if usage:

@@ -61,6 +61,7 @@ from tests.test_shown_usage_is_each_accounts_own import (
     REDRAWN,
     WORD_CHANGES,
     WordChange,
+    as_rc_printed,
     rcs_figures_missed,
     rcs_words_missed,
 )
@@ -155,7 +156,8 @@ def _shown(of: ProjectInfo, endpoint: _Usage, script: Script, tmp: Path) -> dict
     runner = CliRunner()
     for args in COMMANDS:
         result = runner.invoke(cli_app, list(args), env={"COLUMNS": "1000"})
-        asked(" ".join(args), {"exit": result.exit_code, "out": _lines(result.stdout, tmp)})
+        printed = as_rc_printed(args, result.stdout)
+        asked(" ".join(args), {"exit": result.exit_code, "out": _lines(printed, tmp)})
         if args[-1] == "usage":
             asked("fleet.json", _fleet_record())
     script[of.id] = _live_rows()

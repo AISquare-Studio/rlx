@@ -4749,7 +4749,7 @@ def test_an_upgrade_that_moves_the_home_says_the_service_once(
     starts: list[str] = []
     said = "the rlx service runs now (pid 4242), as it starts at login"
 
-    def moves(script: Any, *, version: Any = None, progress: Any = None) -> Any:
+    def moves(script: Any, *, version: Any = None, progress: Any = None, mover: Any = None) -> Any:
         if refused:
             return lifecycle.HomeMove(False, problem="the home was not moved: a stand-in")
         lines = ["✓ the home moved: ~/.aisquare → ~/.rlx"]

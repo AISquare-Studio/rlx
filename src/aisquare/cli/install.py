@@ -9,7 +9,9 @@ changed.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import sys
 import traceback
 from collections import Counter
@@ -30,9 +32,16 @@ from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.version import __version__, release_name
-from aisquare.services import install_route
+from aisquare.services import install_route, upgrade_daemons
 from aisquare.services import lifecycle as lifecycle_service
 from aisquare.services import updates as updates_service
+
+
+def _finite_minutes(value: float | None) -> float | None:
+    """``--wait-runs``' check that its range cannot make: ``nan`` passes any comparison."""
+    if value is not None and not math.isfinite(value):
+        raise typer.BadParameter("takes a number of minutes")
+    return value
 
 
 def _stdin_is_a_terminal() -> bool:
@@ -154,11 +163,21 @@ def _latest_line(plan: lifecycle_service.UpgradePlan) -> str:
 
 
 def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
+    # 4.2: daemons, runs_in_flight, ptys; a frozen rlxd makes them unknown in seconds.
+    found = upgrade_daemons.census(
+        upgrade_daemons.find_rlxd(timeout=upgrade_daemons.CHECK_CALL_TIMEOUT_SECONDS)
+    )
+    behind = upgrade_daemons.rlxd_behind(found, plan.current)
     if get_state().json_output:
-        _echo_json(_plan_json(plan))
+        _echo_json(
+            {**_plan_json(plan), **found.as_json(), "rlxd_version_mismatch": behind is not None}
+        )
         return
     _say(f"{release_name(plan.current)} — {plan.route.describe()}")
     _say(_latest_line(plan))
+    _daemon_lines(found)
+    if behind is not None:
+        _say(behind)
     if plan.home_move is not None:
         # The move is said with or without a newer release: on the release that runs,
         # `rlx upgrade` makes it (#31; the manager's #1937 (A) and #1985 (1)).
@@ -221,6 +240,23 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
                 return
         if plan.pin_unmet is not None:
             _say(f"({plan.pin_unmet})")
+
+
+def _daemon_lines(found: upgrade_daemons.Census) -> None:
+    """``--check``'s daemons, runs in flight and live PTYs, for a person (4.2)."""
+    if found.daemons:
+        _say(f"daemons: {', '.join(daemon.label for daemon in found.daemons)}")
+    if found.runs:
+        _say(f"rlxd runs in flight: {len(found.runs)}")
+    if found.ptys:
+        _say(f"rlxd PTYs live: {len(found.ptys)} (restarting rlxd ends them)")
+    if found.rlxd_error is not None:
+        _say(f"rlxd's runs and PTYs are not known: {found.rlxd_error}")
+    for pending in found.pending:
+        _say(
+            f"{pending['kind']} is started again once it has stopped: helper pid "
+            f"{pending['helper_pid']}, waiting since {pending['since']} (log: {pending['log']})"
+        )
 
 
 def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
@@ -295,9 +331,12 @@ def _home_lines(home: lifecycle_service.HomeMove) -> None:
     elif home.problem is not None:
         for line in home.resumed:
             _say(f"· {line}")
-        again = f"{prog.word()} upgrade"
-        then = "it is as it was" if home.rolled_back else f"run {again} again to finish it"
-        _say(f"✗ the home was not moved: {home.problem} — {then}")
+        if home.rolled_back:
+            _say(f"✗ the home was not moved: {home.problem} — it is as it was")
+        else:
+            # Half moved, by the home's journal: never "not moved" (#75's MINOR C).
+            again = f"{prog.word()} upgrade"
+            _say(f"✗ the home's move is part-way: {home.problem} — run {again} again to finish it")
 
 
 def _moving(line: str) -> None:
@@ -306,13 +345,17 @@ def _moving(line: str) -> None:
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
+    """``upgrade --json``'s ``home``: what the mover answered, and whether the home is as it
+    was or its move part-way, both read from the home (its journal), never from the answer."""
     if home is None:
         return None
+    stopped = home.problem is not None
     return {
         **(home.payload or {}),
         "moved": home.moved,
         "problem": home.problem,
-        "rolled_back": home.rolled_back if home.problem is not None else None,
+        "rolled_back": home.rolled_back if stopped else None,
+        "part_way": not home.rolled_back if stopped else None,
     }
 
 
@@ -784,6 +827,39 @@ def upgrade(
             "something failed (rlx's ⬆ Restart & update).",
         ),
     ] = False,
+    restart_daemons: Annotated[
+        bool,
+        typer.Option(
+            "--restart-daemons",
+            help="Stop rlx's daemons (rlxd, watch, serve) before the upgrade, and start them "
+            "again on the new release after it. Windows needs it while any runs.",
+        ),
+    ] = False,
+    end_ptys: Annotated[
+        bool,
+        typer.Option(
+            "--end-ptys", help="With --restart-daemons, end rlxd's live PTYs instead of refusing."
+        ),
+    ] = False,
+    wait_runs: Annotated[
+        float | None,
+        typer.Option(
+            "--wait-runs",
+            metavar="MINUTES",
+            min=0,
+            max=upgrade_daemons.WAIT_RUNS_MAX_MINUTES,
+            callback=_finite_minutes,
+            help="Wait up to MINUTES for rlxd's runs in flight to end, instead of refusing.",
+        ),
+    ] = None,
+    json_lines: Annotated[
+        bool,
+        typer.Option(
+            "--json-lines",
+            help="Say each step as a JSON line on stdout (upgrade.step, then upgrade.done or "
+            "upgrade.error). Needs --yes.",
+        ),
+    ] = False,
 ) -> None:
     """Upgrade rlx in place, then re-connect its Claude Code and Codex hooks.
 
@@ -801,8 +877,24 @@ def upgrade(
     and Linux outside WSL) is reinstalled at the version that runs, with it.
     Asks first at a terminal; off a terminal it is a dry run unless --yes.
     """
+    if end_ptys and not restart_daemons:
+        raise typer.BadParameter(
+            "--end-ptys ends rlxd's PTYs for --restart-daemons, and does nothing without it"
+        )
+    daemons = upgrade_daemons.Options(
+        restart_daemons=restart_daemons, end_ptys=end_ptys, wait_runs=wait_runs
+    )
+    if json_lines:
+        if not yes or check or dry_run or one_click or reopen:
+            raise typer.BadParameter(
+                "--json-lines runs the upgrade, so it needs --yes, and takes no --check, "
+                "--dry-run or --one-click"
+            )
+        raise typer.Exit(_upgrade_json_lines(version, daemons))
     if not one_click:
-        _upgrade(check=check, version=version, yes=yes, dry_run=dry_run, reopen=reopen)
+        _upgrade(
+            check=check, version=version, yes=yes, dry_run=dry_run, reopen=reopen, daemons=daemons
+        )
         return
     # Every way the run can end goes back to asq: a failure the command reports, a Ctrl-C in
     # uv's run and an error nobody expected alike, said first and read before Enter. Left
@@ -817,6 +909,7 @@ def upgrade(
             reopen=True,
             one_click=True,
             started=started,
+            daemons=daemons,
         )
     except typer.Exit as exc:
         if exc.exit_code:
@@ -858,12 +951,16 @@ def _upgrade(
     reopen: bool,
     one_click: bool = False,
     started: datetime | None = None,
+    daemons: upgrade_daemons.Options | None = None,
 ) -> None:
     """:func:`upgrade`, its flags read. ``one_click`` reopens asq at once on success, as the
     run that began at ``started``."""
     json_output = get_state().json_output
     try:
         plan = lifecycle_service.upgrade_plan(version, check=check)
+        plan, wheel = upgrade_daemons.with_package(
+            plan, lifecycle_service, pinned=version is not None
+        )
     except lifecycle_service.InvalidVersion as exc:
         fail(
             # The release that runs: it exists, so a copied example asks uv for nothing
@@ -871,9 +968,19 @@ def _upgrade(
             f"--version takes a version such as {__version__}, not {str(exc)!r}",
             error="invalid_version",
         )
+    except upgrade_daemons.Refused as refused:
+        fail(refused.message, error=refused.code, detail=refused.detail)
+    if wheel is not None:  # CI's second build, as install.sh says it
+        stderr_console().print(
+            f"· installing from {wheel} ({upgrade_daemons.PACKAGE_ENV})",
+            markup=False,
+            highlight=False,
+        )
     if check:
         _emit_check(plan)
         return
+    options = daemons or upgrade_daemons.Options()
+    windows = plan.route.facts.platform == "win32"
     if not plan.runnable and plan.home_move is not None and not plan.backwards:
         # rlx installs nothing here, but the home's move is its own, on any install (#31): it is
         # made, and the way this install upgrades is said after (the reviewer's m6).
@@ -892,6 +999,17 @@ def _upgrade(
         # That command too would replace another program's rlx or relax without a word.
         taken = lifecycle_service.taken_refusal("upgrade", plan.commands_taken, again="run it")
         command += f" {taken}" if taken else ""
+        # 4.2: on Windows the daemons that hold rlx's files too are named, with the command.
+        on_windows = (
+            upgrade_daemons.windows_refusal(options, plan.command or None) if windows else None
+        )
+        if on_windows is not None:
+            fail(
+                on_windows.message,
+                error=on_windows.code,
+                hint=plan.command or None,
+                detail=on_windows.detail,
+            )
         fail(
             f"rlx does not upgrade this install itself ({plan.reason}).{command}",
             error="upgrade_unsupported_route",
@@ -931,6 +1049,9 @@ def _upgrade(
                 f"{release_name(plan.current)} is up to date (PyPI's latest is "
                 f"{plan.latest_version}) — nothing to do"
             )
+        behind = upgrade_daemons.rlxd_lags(plan.current)
+        if behind is not None:  # after a swap that failed, rlx is new and rlxd is not
+            stderr_console().print(f"! {behind}", markup=False, highlight=False)
         _reopen(reopen, one_click=one_click, started=started)
         return
     if plan.asqs_refusal is not None and yes and not dry_run:
@@ -985,56 +1106,87 @@ def _upgrade(
             else f"upgrading {release_name(plan.current)} → {plan.destination}"
         )
         _say(f"{move}: {plan.command}")
+    # The daemons are counted, refused and waited for only now, for an upgrade that runs
+    # (4.2; review M6: after the route, up-to-date, asq and confirm checks).
+    around = _daemons_around(plan, options, windows=windows)
     try:
-        report = lifecycle_service.upgrade(
-            plan, to_stderr=json_output, progress=None if json_output else _moving
-        )
+        # Whatever ends it from here, Ctrl-C and SIGTERM included, what was stopped starts
+        # again (review M2): the guard holds the stop, the install and the restart.
+        with upgrade_daemons.guard_daemons(around, sigterm=options.restart_daemons):
+            report = lifecycle_service.upgrade(
+                plan,
+                to_stderr=json_output,
+                progress=None if json_output else _moving,
+                around=around,
+            )
+            if report.tray_problem is not None:
+                # Only the tray's add failed, and the home moved all the same: what was
+                # stopped starts again first, so nothing waits on the cache's question.
+                around.finish(report.hooks)
+                _the_tray_not_added(report, yes=yes, one_click=one_click)
+            if not report.installed:
+                # A run uv could not resolve (a cutoff in its settings that excludes even the
+                # release that runs) leaves that release in place. The one-liner's own upgrade
+                # asks uv for @latest, which under the same cutoff moves the install BACK
+                # (sweep of #257).
+                kept = report.version is not None and install_route.same_version(
+                    report.version, plan.current
+                )
+                then = (
+                    f"{release_name(plan.current)} is still installed. Run it again by hand: "
+                    f"{plan.command}"
+                    if kept
+                    else _fallback(plan)
+                )
+                failed = (
+                    f"the {_tray_icon(plan)} was not added"
+                    if plan.tray_only
+                    else "the upgrade failed"
+                )
+                fail(
+                    f"{failed}: {report.problem} (its output is above). {then}",
+                    error="upgrade_failed",
+                    hint=plan.command,
+                    detail=report.problem,
+                )
+            if not report.upgraded:
+                unconfirmed = "the upgrade could not be confirmed"
+                then = _fallback(plan)
+                if plan.tray_only and report.version is not None:
+                    # The release that runs answered from the install in place: it works as it
+                    # did, and needs no reinstall from nothing (PL15).
+                    unconfirmed = f"the {_tray_icon(plan)} was not added"
+                    then = (
+                        f"{release_name(report.version)} is still installed. Run it again by "
+                        f"hand: {plan.command}"
+                    )
+                fail(
+                    f"{unconfirmed}: {report.problem}. {then}",
+                    error="upgrade_not_confirmed",
+                    hint=plan.command,
+                    detail=report.problem,
+                )
+            _emit_report(report)
+            around.finish(report.hooks)  # the daemons stopped start again (4.2)
     except lifecycle_service.UpgradeRefused as refused:
         # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
+        # What the daemons' part stopped runs again (guard_daemons).
         _reopen(reopen)
         fail(refused.reason, error="service_running", detail=refused.reason)
-    if report.tray_problem is not None:
-        _the_tray_not_added(report, yes=yes, one_click=one_click)
-    if not report.installed:
-        # A run uv could not resolve (a cutoff in its settings that excludes even the release
-        # that runs) leaves that release in place. The one-liner's own upgrade asks uv for
-        # @latest, which under the same cutoff moves the install BACK (sweep of #257).
-        kept = report.version is not None and install_route.same_version(
-            report.version, plan.current
-        )
-        then = (
-            f"{release_name(plan.current)} is still installed. Run it again by hand: {plan.command}"
-            if kept
-            else _fallback(plan)
-        )
-        failed = f"the {_tray_icon(plan)} was not added" if plan.tray_only else "the upgrade failed"
-        fail(
-            f"{failed}: {report.problem} (its output is above). {then}",
-            error="upgrade_failed",
-            hint=plan.command,
-            detail=report.problem,
-        )
-    if not report.upgraded:
-        unconfirmed = "the upgrade could not be confirmed"
-        then = _fallback(plan)
-        if plan.tray_only and report.version is not None:
-            # The release that runs answered from the install in place: it works as it did, and
-            # needs no reinstall from nothing (PL15).
-            unconfirmed = f"the {_tray_icon(plan)} was not added"
-            then = (
-                f"{release_name(report.version)} is still installed. Run it again by hand: "
-                f"{plan.command}"
-            )
-        fail(
-            f"{unconfirmed}: {report.problem}. {then}",
-            error="upgrade_not_confirmed",
-            hint=plan.command,
-            detail=report.problem,
-        )
-    _emit_report(report)
+    except upgrade_daemons.Refused as stopped:  # a daemon would not stop: nothing installed
+        _reopen(reopen)
+        fail(stopped.message, error=stopped.code, detail=stopped.detail)
+    except upgrade_daemons.Interrupted:
+        # What the guard brought back, as it is: rlxd held for a move that goes on is said
+        # held (#75's MINOR B). rlx.app ends an upgrade this way.
+        _reopen(reopen)
+        fail(f"the upgrade was ended (SIGTERM); {around.said_once_ended()}", error="interrupted")
     moved = report.home is not None and report.home.moved
     if moved and not json_output and not one_click:
-        _offer_the_cache(yes=yes)
+        _offer_the_cache(yes=yes)  # the daemons run again: nothing waits on the question
+    if around.failure is not None:
+        failure = around.failure
+        fail(failure.message, error=failure.code, detail=failure.detail)
     if any(not hook.ok for hook in report.hooks) and not plan.backwards:
         raise _HooksFailed(moved_home=moved)
     if _home_not_moved(report.home):
@@ -1042,6 +1194,169 @@ def _upgrade(
     # An upgrade that moved the home (a newer release's, or the tray's add on a jump from 0.10.1)
     # reopens as the move alone does: its lines read first, the press dropped.
     _reopen(reopen, one_click=one_click, installed=True, started=started, moved_home=moved)
+
+
+def _daemons_around(
+    plan: lifecycle_service.UpgradePlan, options: upgrade_daemons.Options, *, windows: bool
+) -> upgrade_daemons.Around:
+    """The daemons' part of an upgrade about to run (4.2), after every other check and the
+    question: counted, refused as 7.8's check step says (``daemon_running``, ``ptys_live``,
+    ``runs_in_flight``; ``network`` before a restart), after ``--wait-runs``; the
+    mixed-releases warning said."""
+    events = upgrade_daemons.Events(json_lines=False)
+    try:
+        offline = upgrade_daemons.network_refusal(plan) if options.restart_daemons else None
+        if offline is not None:
+            raise offline
+        around = upgrade_daemons.prepare(plan, options, events, windows=windows)
+    except upgrade_daemons.Refused as refused:
+        fail(refused.message, error=refused.code, detail=refused.detail)
+    if around.mixed is not None:
+        stderr_console().print(f"! {around.mixed}", markup=False, highlight=False)
+    return around
+
+
+def _upgrade_json_lines(version: str | None, options: upgrade_daemons.Options) -> int:
+    """``upgrade --yes --json-lines`` (7.8): the upgrade, each step said as a JSON line on
+    stdout and nothing else there (the installer's output and every line for a person go to
+    stderr); its exit code. Refusals come first, in the check step. Whatever ends it, it
+    ends with ``upgrade.done`` or ``upgrade.error``: SIGTERM and Ctrl-C as ``interrupted``,
+    anything unexpected as ``internal``, after what was stopped started again."""
+    events = upgrade_daemons.Events(json_lines=True, out=sys.stdout)
+    events.step("check", "started")
+    ran: list[upgrade_daemons.Around] = []
+    with upgrade_daemons.terminating():
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                plan, wheel = _json_lines_plan(version)
+                report, around = _json_lines_run(plan, options, events, wheel, ran)
+        except upgrade_daemons.Refused as refused:
+            return _json_lines_error(events, refused)
+        except (KeyboardInterrupt, upgrade_daemons.Interrupted) as exc:
+            said = "SIGTERM" if isinstance(exc, upgrade_daemons.Interrupted) else "Ctrl-C"
+            # What the guard brought back, as it is (#75's MINOR B), rlxd held for the move.
+            became = ran[0].said_once_ended() if ran else "it had stopped no daemon"
+            return _json_lines_error(
+                events,
+                upgrade_daemons.Refused("interrupted", f"the upgrade was ended ({said}); {became}"),
+            )
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            return _json_lines_error(
+                events,
+                upgrade_daemons.Refused(
+                    "internal",
+                    f"the upgrade stopped on an error: {type(exc).__name__}: {exc}",
+                    type(exc).__name__,
+                ),
+            )
+    current = plan.current
+    if around is None:  # nothing newer: nothing to do
+        events.done(current, current, [])
+        return 0
+    if report is not None and report.hooks and not report.plan.backwards:
+        failed = [str(hook.config_dir) for hook in report.hooks if not hook.ok]
+        if failed and around.failure is None:
+            around.failure = upgrade_daemons.Refused(
+                "hooks_not_refreshed",
+                f"rlx is upgraded, but its hooks were not re-connected in: {', '.join(failed)}",
+                ", ".join(failed),
+            )
+    ended = upgrade_daemons.done_or_error(around, report, events, from_version=current)
+    return 0 if ended is None else 1
+
+
+def _json_lines_error(events: upgrade_daemons.Events, refused: upgrade_daemons.Refused) -> int:
+    """The end of a ``--json-lines`` upgrade that failed: the step still open, then the
+    error; exit 1."""
+    events.end_open_step(refused.code)
+    events.error(refused)
+    return 1
+
+
+def _json_lines_plan(
+    version: str | None,
+) -> tuple[lifecycle_service.UpgradePlan, Path | None]:
+    """The plan :func:`_upgrade_json_lines` runs, :data:`upgrade_daemons.PACKAGE_ENV`'s wheel
+    in it when set, and that wheel. :class:`upgrade_daemons.Refused` for a version or a
+    package it can't take."""
+    try:
+        plan = lifecycle_service.upgrade_plan(version)
+    except lifecycle_service.InvalidVersion as exc:
+        raise upgrade_daemons.Refused(
+            "invalid_version", f"--version takes a version such as {__version__}, not {exc}"
+        ) from exc
+    return upgrade_daemons.with_package(plan, lifecycle_service, pinned=version is not None)
+
+
+def _json_lines_run(
+    plan: lifecycle_service.UpgradePlan,
+    options: upgrade_daemons.Options,
+    events: upgrade_daemons.Events,
+    wheel: Path | None,
+    ran: list[upgrade_daemons.Around],
+) -> tuple[lifecycle_service.UpgradeReport | None, upgrade_daemons.Around | None]:
+    """:func:`_upgrade_json_lines`' run: ``(report, around)``, ``around`` ``None`` when nothing
+    is newer. The route, up-to-date, asq and network checks first; the daemons only for an
+    upgrade that runs. :class:`upgrade_daemons.Refused` for anything that stops it. ``around``
+    is put in ``ran`` once made, for an end that raised to say what became of its daemons."""
+    windows = plan.route.facts.platform == "win32"
+    if not plan.runnable and not (plan.target is not None and plan.up_to_date):
+        held = upgrade_daemons.windows_refusal(options, plan.command or None) if windows else None
+        if held is not None:
+            raise held
+        command = f" Upgrade it with: {plan.command}" if plan.argv else ""
+        raise upgrade_daemons.Refused(
+            "upgrade_unsupported_route",
+            f"rlx does not upgrade this install itself ({plan.reason}).{command}",
+            plan.route.describe(),
+        )
+    if plan.up_to_date:
+        behind = upgrade_daemons.rlxd_lags(plan.current)
+        said = "; ".join(filter(None, ["nothing newer to install", behind]))
+        events.step("check", "done", said)
+        return None, None
+    if plan.asqs_refusal is not None:
+        raise upgrade_daemons.Refused(
+            "asq_running"
+            if plan.asqs
+            else "launcher_running"
+            if plan.launchers
+            else "command_taken",
+            plan.asqs_refusal,
+            ", ".join((*plan.asqs, *plan.launchers, *map(str, plan.commands_taken))),
+        )
+    offline = upgrade_daemons.network_refusal(plan)
+    if offline is not None:
+        raise offline
+    source = f"installing from {wheel} ({upgrade_daemons.PACKAGE_ENV})" if wheel else None
+    around = upgrade_daemons.prepare(plan, options, events, windows=windows, said=(source,))
+    ran.append(around)
+    with upgrade_daemons.guard_daemons(around, sigterm=False):  # SIGTERM: _upgrade_json_lines'
+        try:
+            report = lifecycle_service.upgrade(plan, to_stderr=True, around=around)
+        except lifecycle_service.UpgradeRefused as exc:
+            if plan.runnable:
+                # 0.10.2's rlx service would not stop (#32): nothing was installed, and what
+                # was stopped runs again. 7.8's code for a stop that failed, the service named.
+                from aisquare.services import service_host
+
+                raise upgrade_daemons.Refused(
+                    "daemon_stop_failed", exc.reason, f"the {service_host.SERVICE}"
+                ) from exc
+            raise upgrade_daemons.Refused("upgrade_unsupported_route", str(exc)) from exc
+        # A tray-only run whose add failed says why in ``tray_problem`` alone (0.10.3, PL15).
+        problem = report.problem if report.tray_problem is None else report.tray_problem
+        if not report.installed:
+            raise upgrade_daemons.Refused(
+                "upgrade_failed", f"the upgrade failed: {problem}", problem
+            )
+        if not report.upgraded:
+            raise upgrade_daemons.Refused(
+                "upgrade_not_confirmed", f"the upgrade could not be confirmed: {problem}", problem
+            )
+        around.finish(report.hooks)
+    return report, around
 
 
 # --- uninstall ---------------------------------------------------------------------------

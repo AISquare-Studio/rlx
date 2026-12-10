@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GatePairReply",
+  "description": "`gate.pair`'s reply, either shape: what `gate-pair-reply.json` holds.",
+  "anyOf": [
+    {
+      "description": "Paired: the credential.",
+      "$ref": "#/$defs/GatePairData"
+    },
+    {
+      "description": "Waiting for a confirm.",
+      "$ref": "#/$defs/GatePairPending"
+    }
+  ],
+  "$defs": {
+    "GateConfirmBy": {
+      "description": "Who may confirm a pairing that waits.",
+      "oneOf": [
+        {
+          "description": "rlx's app on another paired device, by `gate.pair_answer`.",
+          "type": "string",
+          "const": "device"
+        },
+        {
+          "description": "The user on the host, by `rlxd gate approve <request_id>` in a terminal, typing the\nrequest's code.",
+          "type": "string",
+          "const": "host"
+        }
+      ]
+    },
+    "GatePairData": {
+      "title": "GatePairData",
+      "description": "`gate.pair`'s reply when it paired, and `gate.pair_wait`'s: `{status: \"paired\",\ngate_credential, device, route, trust, pin?}`, the credential just minted for\n`device`. It is shown this once: present it as `hello`'s `gate_credential`, and as\n`gate.pair`'s to pair the device again.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "description": "The device it is for, as rlxd keeps its name: NFKC, trimmed, 1 to 64 characters.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "gate_credential": {
+          "description": "The new credential. Any credential the device had before is refused from now on.",
+          "type": "string",
+          "minLength": 1
+        },
+        "pin": {
+          "description": "For `unsigned_user`, the executable's pinned hash: every later `hello` must match\nit.",
+          "$ref": "#/$defs/GatePin"
+        },
+        "route": {
+          "description": "How the device paired: over the socket, always `local`.",
+          "$ref": "#/$defs/GateRoute"
+        },
+        "status": {
+          "description": "`paired`.",
+          "$ref": "#/$defs/GatePairStatus",
+          "const": "paired"
+        },
+        "trust": {
+          "description": "What the peer check that let it pair rests on.",
+          "$ref": "#/$defs/GateTrust"
+        }
+      },
+      "required": [
+        "status",
+        "gate_credential",
+        "device",
+        "route",
+        "trust"
+      ]
+    },
+    "GatePairPending": {
+      "title": "GatePairPending",
+      "description": "`gate.pair`'s reply when the pairing waits for a confirm from outside the asking app\n(#57 part 3): every new device once one is paired, and an `unsigned_user` app's first\npairing and re-pairing after its executable changed. Keep the connection open and call\n`gate.pair_wait {request_id}` on it: it returns [`GatePairData`] once confirmed. Show\n`code`: the user types it at `rlxd gate approve`. It is valid for this request alone,\nonce, until `expires_at`, and three wrong tries end the request.\n\n```json\n{\"status\": \"pending\", \"request_id\": \"3f9a0c1d2e4b5a69\", \"code\": \"7KQ2-M9XA\",\n \"expires_at\": \"2026-11-30T12:02:00.000Z\", \"device\": \"Sam MacBook\",\n \"trust\": \"unsigned_user\", \"pin\": {\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"},\n \"re_pair\": false, \"confirm\": [\"host\"]}\n```",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The request's code, 8 characters of Crockford base32 as `XXXX-XXXX`.",
+          "type": "string",
+          "pattern": "^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$"
+        },
+        "confirm": {
+          "description": "Who may confirm it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateConfirmBy"
+          },
+          "minItems": 1
+        },
+        "device": {
+          "description": "The device, as rlxd keeps its name.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "expires_at": {
+          "description": "When the request ends unconfirmed.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "pin": {
+          "description": "For `unsigned_user`, the hash a confirm pins.",
+          "$ref": "#/$defs/GatePin"
+        },
+        "re_pair": {
+          "description": "Whether a paired device pairs again (its executable changed, or it had no pin).",
+          "type": "boolean"
+        },
+        "request_id": {
+          "description": "The request, for `gate.pair_wait` and the confirm.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "status": {
+          "description": "`pending`.",
+          "$ref": "#/$defs/GatePairStatus",
+          "const": "pending"
+        },
+        "trust": {
+          "description": "What the asking app's peer check rests on now.",
+          "$ref": "#/$defs/GateTrust"
+        }
+      },
+      "required": [
+        "status",
+        "request_id",
+        "code",
+        "expires_at",
+        "device",
+        "trust",
+        "re_pair",
+        "confirm"
+      ]
+    },
+    "GatePairStatus": {
+      "description": "Whether `gate.pair` paired, or waits for a confirm.",
+      "oneOf": [
+        {
+          "description": "Paired: the reply carries the credential.",
+          "type": "string",
+          "const": "paired"
+        },
+        {
+          "description": "Waiting for a confirm from outside the asking app: `gate.pair_wait` collects it.",
+          "type": "string",
+          "const": "pending"
+        }
+      ]
+    },
+    "GatePin": {
+      "title": "GatePin",
+      "description": "An `unsigned_user` device's pin as the wire shows it (#57 part 3): its kind and the\nfirst [`GatePin::SHORT`] hex digits of its hash. The full hash is kept in gate.json\nalone: no reply, event, audit record or log line carries it.\n\n```json\n{\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"}\n```",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What the hash is.",
+          "$ref": "#/$defs/GatePinKind"
+        },
+        "short": {
+          "description": "The hash's first 12 hex digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "kind",
+        "short"
+      ]
+    },
+    "GatePinKind": {
+      "description": "What a pin's hash is (#57 part 3).",
+      "oneOf": [
+        {
+          "description": "macOS: the kernel's code-directory hash of the running code.",
+          "type": "string",
+          "const": "cdhash"
+        },
+        {
+          "description": "Windows and the Linux AppImage: the SHA-256 of the executable file the process\nruns, read through the pinned process.",
+          "type": "string",
+          "const": "sha256"
+        }
+      ]
+    },
+    "GateRoute": {
+      "description": "How a device was paired (5.1).",
+      "oneOf": [
+        {
+          "description": "Over the local socket, from a peer that passed the identity check.",
+          "type": "string",
+          "const": "local"
+        },
+        {
+          "description": "Inside an authenticated SSH session, as the host's user. Its connections' peer is\nsshd, so the credential alone would admit them. SSH pairing isn't built yet, so\nsuch a device is refused.",
+          "type": "string",
+          "const": "ssh"
+        }
+      ]
+    },
+    "GateTrust": {
+      "description": "What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,\nor behind an app connection's `hello`, from the strongest to the weakest.\n\nrlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing\ncertificate. Each is a build-time value of rlxd's: once set, the signature is required\nand no peer passes unsigned.",
+      "oneOf": [
+        {
+          "description": "Built without gate dev mode's check: a test build in gate dev mode, which runs no\nidentity check. Never in a release build.",
+          "type": "string",
+          "const": "dev"
+        },
+        {
+          "description": "Unsigned, installed where the user can write: the Windows per-user install, macOS's\n`/Applications/rlx.app`, the Linux AppImage. The check rests on the user id and the\ncredential, at the app's path: a process of the same user that replaces the app's\nbinary is not kept out.",
+          "type": "string",
+          "const": "unsigned_user"
+        },
+        {
+          "description": "Unsigned, installed where only root or the administrators can write: the Windows\nper-machine install, the Linux `.deb` and `.rpm`. A process of the same user can't\nreplace the binary.",
+          "type": "string",
+          "const": "unsigned_protected"
+        },
+        {
+          "description": "Signed by rlx's app's publisher, as this rlxd was built to require.",
+          "type": "string",
+          "const": "signed"
+        }
+      ]
+    }
+  }
+}

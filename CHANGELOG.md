@@ -6,6 +6,72 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
+  `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
+  capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
+  dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
+  stream. Without it the text is unchanged.
+- **rlxd can report a terminal's modes and the screen under a full-screen program.**
+  `pty.screen` and `pty.subscribe` take `include_modes: true` and then also give the
+  modes the program set (mouse tracking, the scroll region, the keypad and cursor keys,
+  bracketed paste, focus events, extended keys), as tmux reports them, and, while the
+  program uses the alternate screen, the main screen under it. A view opened while such
+  a program runs can then take the mouse and draw as it expects. Without the flag the
+  reply is unchanged.
+
+### Changed
+
+- **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
+  rlxd starts each run with Claude Code's auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`),
+  in the run's environment and in the settings rlxd gives it, so Claude Code's memory
+  folder, its memory store and its memory sync are off for the space's runs. A space keeps
+  it only when the app turns on *Let Claude Code keep its own memory* for it (off by
+  default). Only settings your organization manages can still turn it back on; a memory
+  setting in the space's own Claude Code settings can't, but rlxd then doesn't vouch for
+  the space's memory either, and erasing the space says some data may remain. A run may
+  still read account-level memory when your account's recall is on. rlx's own memory, `rlx remember` and
+  `rlx context`, is the continuity across runs, which rlx can show and erase. Your
+  interactive Claude Code, the TUI's and the fleet's agents are unchanged: they keep their
+  memory.
+- **Erasing a space can now be complete when Claude Code's memory is vouched for.** rlxd
+  reads the space's Claude Code memory before each run starts and after it ends. When every
+  run had memory off on a Claude Code version checked for it (2.1.318 to 2.1.332 on macOS,
+  2.1.332 everywhere), the memory read the same each time, nothing else wrote beside it, no
+  setting could have turned it back on, and no memory folder is left, the erase says it is
+  complete rather than that some data may remain. A space inside a git repository is never
+  complete yet: Claude Code keeps its memory under the repository's root, which rlxd
+  doesn't work out.
+
+### Fixed
+
+- **An app run's first tool call is no longer refused as a tool the run never loaded
+  when it comes fast.** Claude Code names a run's tools as it starts, and rlx checks
+  each call against that list; a call could reach rlx before rlx had read the list, and
+  be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
+  time limit, and still refuses a call whose tool isn't on it.
+- **A run the app stops as it denies a call now always ends waiting for you.** rlx ends
+  Claude Code soon after such a deny. When that came before Claude Code had answered
+  the deny, rlx reported the run as failed instead of as waiting for you.
+- **Turning telemetry off in rlxd's environment now reaches the rlx it runs.** rlxd
+  starts everything from a cleared environment, and `DO_NOT_TRACK` and
+  `AISQUARE_NO_TELEMETRY` were left out, so the rlx it runs for the app never saw them.
+  Both now pass through. A CI run, with `CI` set in rlxd's environment, now turns
+  telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
+  `[sharing]` settings in rlx's config always applied.
+
+### Security
+
+- **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
+  (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
+  values only from JSON text, so it was not exposed; the floor makes every program
+  built on rlxd-client take a fixed serde_json too.
+
+### For contributors
+
+- **rlxd's `Cargo.lock` takes serde 1.0.230,** since 1.0.229 was yanked.
+
 ## [0.10.3] - 2026-12-08
 
 **After upgrading, restart your running agents.** An agent an earlier rlx started cannot
@@ -346,6 +412,20 @@ restart each agent, managers first.
   `astral-sh/setup-uv` 10.3.3 → 10.4.1 in `ci.yml`, still pinned to a commit. `uv.lock` also
   takes av 18.1.1 for the voice extra on Python before 3.12, since 18.1.0 was yanked.
   `pyproject.toml` is unchanged.
+
+### Security
+
+- **An unsigned rlx.app installed where you can write it is pinned to its program.** On the
+  Mac's `/Applications`, the Windows per-user install and a Linux AppImage, rlxd records the
+  hash of the app's program when it pairs, and only a program with that hash holds the
+  gate. It shows as "unsigned (weaker)". After an update of the app it asks to pair again,
+  and you confirm it in a terminal with `rlxd gate approve` and the code the app shows, or
+  on a paired device that isn't the same app: the app never confirms itself. It is the
+  weaker guarantee: a program of yours that asks to pair can send its own code to rlxd,
+  and code injected into the genuine app (a library loaded into it, a DLL planted beside
+  it) keeps its hash. An app paired by an earlier build of this release has no pin, and
+  pairs again once. A signed rlx.app, and one installed where only root or an
+  administrator writes, are never pinned.
 
 ## [0.10.2.1] - 2026-12-03
 
