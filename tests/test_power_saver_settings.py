@@ -268,7 +268,8 @@ def test_power_saver_is_the_first_section_of_user_preferences_and_off_is_one_row
 
     seen = drive(go, size=(120, 40))
     assert seen["first"] == "settings-power-saver"
-    assert seen["shown"] == ["Section", "SettingRow"], "off: the title and the switch's row"
+    linux = ["Note"] if power_saver.before_on_said() else []  # its nice 19, said while off
+    assert seen["shown"] == ["Section", "SettingRow", *linux], "off: the title and the switch"
     assert seen["title"] == "Power saver"
     assert seen["label"] == "Limit rlx's CPU and memory"
     assert seen["switch"] == ("Switch", 1), "the kit's compact, one-line Switch"
@@ -464,18 +465,38 @@ def test_a_clamped_value_in_the_file_is_said_under_the_limits() -> None:
 def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Said before anything is lowered, under the switch, off as on: the manager's decision is
-    that Linux keeps nice 19 for 0.10.4."""
-    linux = power_saver.best_effort_said("linux")
-    monkeypatch.setattr(power_saver, "best_effort_said", lambda: linux)
+    """Said before anything is lowered: under the switch while it is off, in sight (shown, with
+    a height of its own, the limits still hidden), and still there once it is on. The manager's
+    decision is that Linux keeps nice 19 for 0.10.4. The control: macOS shows no such note."""
+    monkeypatch.setattr(power_saver, "before_on_said", lambda: None)
 
-    async def go(pilot: Pilot[None]) -> str:
+    async def none(pilot: Pilot[None]) -> int:
         _, section = await _section(pilot)
-        words = section.query_one(f"#{section_view.NOTE}", Static).render()
-        return words.plain if isinstance(words, Text) else str(words)
+        return len(section.query(f"#{section_view.BEFORE_ON}"))
 
-    said = " ".join(drive(go, size=(120, 40)).split())
-    assert power_saver.LINUX_KEPT_LOW in said and power_saver.BEST_EFFORT in said
+    assert drive(none, size=(120, 40)) == 0
+    monkeypatch.setattr(power_saver, "before_on_said", lambda: power_saver.LINUX_KEPT_LOW)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app, section = await _section(pilot)
+        note = section.query_one(f"#{section_view.BEFORE_ON}", Static)
+        words = note.render()
+        seen: dict[str, object] = {
+            "off": (
+                note.display and note.region.height > 0,
+                _limits_shown(section),
+                " ".join((words.plain if isinstance(words, Text) else str(words)).split()),
+            )
+        }
+        await pilot.click(f"#{section_view.SWITCH}")
+        await settle(app)
+        seen["on"] = (note.display and note.region.height > 0, _limits_shown(section))
+        return seen
+
+    assert drive(go, size=(120, 40)) == {
+        "off": (True, False, power_saver.LINUX_KEPT_LOW),
+        "on": (True, True),
+    }
 
 
 def test_at_80x24_the_limits_fit_inside_the_tab_beside_the_sidebar() -> None:

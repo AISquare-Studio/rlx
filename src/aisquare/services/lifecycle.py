@@ -175,8 +175,9 @@ def initialize(
             from aisquare.services import settings as settings_service
 
             if settings_service.reset_keeps_power_saver():
-                power_saver = loaded.power_saver
                 power_saver_keys = settings_service.power_saver_held(settings_service.held_keys())
+                if power_saver_keys:  # kept, and said, only when the file held some of it
+                    power_saver = loaded.power_saver
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):

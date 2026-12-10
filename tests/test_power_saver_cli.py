@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
@@ -83,16 +84,37 @@ def test_off_saves_the_switch_and_takes_a_tick(ticks: list[bool]) -> None:
 def test_on_linux_on_says_before_anything_is_lowered_that_nice_19_lasts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Printed before the first tick, which is what lowers anything: its stand-in prints a mark,
+    and the note comes first in what the person sees."""
     linux = ps.before_on_said("linux")
     assert linux == ps.LINUX_KEPT_LOW and ps.before_on_said("darwin") is None
+
+    def tick(*, by: str) -> ps.Report:
+        typer.echo("the first tick lowers", err=True)
+        return ps.Report(ps.State(on=True), ("turned on",))
+
+    monkeypatch.setattr(ps, "tick_power_saver", tick)
     monkeypatch.setattr(ps, "before_on_said", lambda: None)
-    assert "note:" not in _rlx("power-saver", "on").stdout, "the control: macOS says nothing"
+    assert "note:" not in _rlx("power-saver", "on").output, "the control: macOS says nothing"
     monkeypatch.setattr(ps, "before_on_said", lambda: linux)
 
-    result = _rlx("power-saver", "on")
-    assert f"note: {ps.LINUX_KEPT_LOW}" in result.stdout
+    seen = _rlx("power-saver", "on").output
+    assert seen.index(f"note: {ps.LINUX_KEPT_LOW}") < seen.index("the first tick lowers")
     assert json.loads(_rlx("--json", "power-saver", "on").stdout)["note"] == ps.LINUX_KEPT_LOW
-    assert "nice 19" not in _rlx("power-saver", "off").stdout, "said before on, not at off"
+    assert "nice 19" not in _rlx("power-saver", "off").output, "said before on, not at off"
+
+
+def test_off_claims_normal_priority_only_when_nothing_keeps_a_lower_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings_service.set_power_saver(True)
+    assert "agents run at normal priority" in _rlx("power-saver", "off").stdout, "the control"
+    left = ps.State(kept_low={5: datetime.now(UTC)})
+    monkeypatch.setattr(ps, "tick_power_saver", lambda *, by: ps.Report(left, ("turned off",)))
+    settings_service.set_power_saver(True)
+    said = _rlx("power-saver", "off").stdout
+    assert said.startswith("Power saver is off: nothing is held for it")
+    assert "agents run at normal priority" not in said and ps.kept_low_said(1) in said
 
 
 def test_on_windows_the_cli_takes_no_tick_to_find_ps_unread(
@@ -317,6 +339,17 @@ def test_power_saver_keys_set_at_the_default_are_yours_and_an_agents_reset_keeps
     assert reset.exit_code == 0, reset.output
     assert f"note: {settings_service.POWER_SAVER_KEPT}" in reset.stdout
     assert keys <= held_keys() and ("ui", "confirm_stop") not in held_keys()
+
+
+def test_an_agents_reinit_says_power_saver_is_kept_only_when_the_file_held_some_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = _rlx("init", "--reinit", "--yes")
+    assert result.exit_code == 0, result.output
+    assert settings_service.POWER_SAVER_KEPT not in result.output, "no key of it: nothing kept"
+    assert settings_service.power_saver_held(held_keys()) == []
 
 
 def test_from_a_fleet_agents_shell_init_reinit_keeps_power_saver_and_says_so(

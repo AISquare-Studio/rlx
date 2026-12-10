@@ -80,6 +80,9 @@ def cli_power_saver_on(
             error="config_unwritable",
             hint=f"check the config with: {prog.word()} config show",
         )
+    before = power_saver.before_on_said()
+    if before is not None:  # said before the tick below lowers anything (Linux's nice 19)
+        notes.append(before)
     for line in notes:
         typer.echo(f"note: {line}", err=True)
     _say_switched(settings, _tick_now())
@@ -87,7 +90,8 @@ def cli_power_saver_on(
 
 @app.command("off")
 def cli_power_saver_off() -> None:
-    """Turn power saver off: agents back at normal priority, the agents it paused resumed, and
+    """Turn power saver off: agents back at normal priority where rlx can give it back (on
+    Linux, what it lowered keeps nice 19 until it ends), the agents it paused resumed, and
     running managers told to carry on. The owner's alone: refused from a fleet agent's
     shell."""
     try:
@@ -148,9 +152,12 @@ def _say_switched(settings: PowerSaverSettings, report: power_saver.Report | Non
             f"Power saver is on: rlx keeps its agents to {settings.cpu_percent}% CPU and "
             f"{settings.memory_percent}% memory, as best it can."
         )
-        before = power_saver.before_on_said()
-        if before is not None:
-            typer.echo(f"note: {before}")
+    elif report is not None and (report.state.kept_low or report.state.lowered):
+        # Not "normal priority": the Now line below says what keeps a lower one (Linux's nice).
+        typer.echo(
+            "Power saver is off: nothing is held for it, and agents are back at normal priority "
+            "but for the processes said below."
+        )
     else:
         typer.echo("Power saver is off: agents run at normal priority, and nothing is held for it.")
     if report is not None:

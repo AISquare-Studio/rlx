@@ -174,10 +174,16 @@ class Fleet:
         """Each process's session id, as ``getsid`` answers it; none listed, none read."""
         self.state_file = tmp_path / "power-saver.json"
         self.lock = tmp_path / "power-saver.lock"
+        self.store_takes = timedelta(0)
+        """How long the store's read takes on the fleet's clock, before each ``ps``."""
+
+    def _rows(self) -> list[FleetAgent]:
+        self.now += self.store_takes
+        return [row for row in self.rows if row.label not in self.paused]
 
     def seams(self, platform: str = "linux") -> ps.Seams:
         return ps.Seams(
-            rows=lambda: [row for row in self.rows if row.label not in self.paused],
+            rows=self._rows,
             roots=lambda rows: {r.id: self.roots[r.id] for r in rows if r.id in self.roots},
             read_ps=lambda: None if self.ps is None else _aged(self.ps, self.now - T0),
             machine=lambda: (TEN, self.pressure),  # type: ignore[arg-type,return-value]
@@ -387,7 +393,10 @@ def test_with_ps_unread_at_turn_off_no_pid_is_touched_and_a_later_off_tick_puts_
     assert fleet.priority.restored == [AGENT_PIDS]
     assert not fleet.state().left_to_undo
     assert fleet.tick(OFF, after=timedelta(minutes=3)).skipped == "off", "nothing left"
-    assert [text for _, text in fleet.notes].count(ps.NOTE_OFF) == 1, "told once, as it turned off"
+    told = [text for _, text in fleet.notes if text.startswith("Power saver is off")]
+    unread = ps.note_off(0, len(AGENT_PIDS), "linux")
+    assert told == [unread], "told once, as it turned off"
+    assert "normal priority back once rlx can read ps" in unread, "no claim it is back"
 
 
 def test_a_lowered_process_that_detached_or_whose_tmux_did_not_answer_is_put_back_on_off(
@@ -507,7 +516,8 @@ def test_a_process_kept_low_at_turn_off_is_kept_said_and_tried_again_until_it_en
     fleet: Fleet,
 ) -> None:
     """Turning off says what it could not put back, and goes on saying it: the Now line, the
-    service's health and every later off tick, which tries again, until each process ends."""
+    service's health and every later off tick, which tries again, until each process ends. The
+    managers' note claims no normal priority then, and says what keeps a lower one."""
     from aisquare.services import service_host
 
     fleet.priority = RestoresNothing()
@@ -515,6 +525,9 @@ def test_a_process_kept_low_at_turn_off_is_kept_said_and_tried_again_until_it_en
     report = fleet.tick(OFF, after=timedelta(seconds=5))
     state = fleet.state()
     assert set(state.kept_low) == set(AGENT_PIDS)
+    told = {text for _, text in fleet.notes if text.startswith("Power saver is off")}
+    assert told == {ps.note_off(len(AGENT_PIDS), 0, "linux")}
+    assert "normal priority" not in next(iter(told)) and "keep nice 19" in next(iter(told))
     assert state.left_to_undo and not state.undo_failed
     kept = ps.kept_low_said(len(AGENT_PIDS))
     assert report.said().count(kept) == 1, "the Now line says it, once"
@@ -605,17 +618,78 @@ def test_the_captains_tree_is_never_lowered_nor_its_session_kept(fleet: Fleet) -
     assert ps.never_lowered(captain) and not ps.never_lowered(_row("coder-1", project_id=home))
 
 
+class EndsDuringRestore(Recorded):
+    """A restore during which ``pid`` ends: its call fails (``ESRCH``, as ``_each`` drops it),
+    and the next ``ps`` no longer lists it. Every other pid goes through."""
+
+    def __init__(self, fleet: Fleet, pid: int) -> None:
+        super().__init__()
+        self.fleet, self.pid = fleet, pid
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        super().restore_priority(pids)
+        assert self.fleet.ps is not None
+        self.fleet.ps = "".join(
+            line + "\n" for line in self.fleet.ps.splitlines() if int(line.split()[0]) != self.pid
+        )
+        return frozenset(pids) - {self.pid}
+
+
+def test_a_process_that_ends_during_the_restore_is_not_kept_low(fleet: Fleet) -> None:
+    """macOS's restore drops a pid that ended under it (ESRCH) as not restored: the second ps no
+    longer lists it, so it is done, not "kept low ... not this user's to change"."""
+    fleet.tick(_on())
+    fleet.priority = EndsDuringRestore(fleet, 211)
+    report = fleet.tick(OFF, after=timedelta(seconds=5))
+    assert fleet.priority.restored[0] == AGENT_PIDS, "211 was tried with the rest"
+    assert fleet.state().kept_low == {} and not fleet.state().left_to_undo
+    assert "keep" not in report.said() and ps.note_off(0, 0) == ps.NOTE_OFF
+
+
+class SlowRestoresNothing(RestoresNothing):
+    """A restore that takes ``took`` on the fleet's clock (Linux's ionice and a setpriority per
+    thread, on a loaded machine) and puts nothing back (``EPERM``)."""
+
+    def __init__(self, fleet: Fleet, took: timedelta) -> None:
+        super().__init__()
+        self.fleet, self.took = fleet, took
+
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        self.fleet.now += self.took
+        return super().restore_priority(pids)
+
+
+def test_each_ps_read_is_stamped_with_the_clock_right_after_it(fleet: Fleet) -> None:
+    """The store's read before ps, and a slow restore before the second ps, each take 10 s, past
+    START_SLACK. Stamped with the tick's own clock read, every start would move by that much and
+    read as another process: kept-low pids forgotten at the next try, lowered ones lost."""
+    true = ps.starts(process_table.parse(PS), T0)
+    fleet.store_takes = timedelta(seconds=10)
+    fleet.tick(_on())
+    assert fleet.state().lowered == {pid: true[pid] for pid in AGENT_PIDS}, "while on"
+    fleet.priority = SlowRestoresNothing(fleet, timedelta(seconds=10))
+    fleet.tick(OFF, after=timedelta(minutes=1))
+    assert fleet.state().kept_low == {pid: true[pid] for pid in AGENT_PIDS}, "at off"
+    tried = len(fleet.priority.restored)
+    fleet.tick(OFF, after=timedelta(minutes=3))
+    assert len(fleet.priority.restored) > tried, "the same processes, tried again"
+    assert fleet.state().kept_low == {pid: true[pid] for pid in AGENT_PIDS}
+
+
 def test_what_was_kept_low_is_said_for_its_platform() -> None:
     assert ps.kept_low_said(6, "linux") == (
         "6 process(es) keep nice 19 until they end (only root raises it here)"
     )
     assert "keep background priority until they end" in ps.kept_low_said(2, "darwin")
+    assert ps.note_off(0, 2, "darwin") == (
+        "Power saver is off: carry on. Spawns and test runs are no longer held for it; "
+        "2 process(es) get normal priority back once rlx can read ps."
+    )
 
 
 def test_linux_says_its_lasting_nice_19_before_on_and_windows_takes_no_tick() -> None:
-    assert ps.best_effort_said("linux") == f"{ps.BEST_EFFORT} {ps.LINUX_KEPT_LOW}"
-    assert ps.best_effort_said("darwin") == ps.best_effort_said("win32") == ps.BEST_EFFORT
-    assert ps.before_on_said("linux") == ps.LINUX_KEPT_LOW and ps.before_on_said("darwin") is None
+    assert ps.before_on_said("linux") == ps.LINUX_KEPT_LOW
+    assert ps.before_on_said("darwin") is None and ps.before_on_said("win32") is None
     assert (ps.ticks_here("win32"), ps.ticks_here("darwin"), ps.ticks_here("linux")) == (
         False,
         True,

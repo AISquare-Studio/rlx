@@ -140,25 +140,20 @@ BEST_EFFORT = (
     "already running finishes its current step, and a running agent's memory can't be taken "
     "back without pausing it."
 )
-"""The design's note, shown under the sliders (:func:`best_effort_said`)."""
+"""The design's note, shown under the sliders."""
 
 LINUX_KEPT_LOW = (
     "On Linux, the agents' processes it lowers keep nice 19 until they end: only root raises "
     "a nice value again."
 )
-"""What Linux's step 1 leaves after off, said before it is turned on (the manager's decision:
-nice 19 stays for 0.10.4), and counted after (:func:`kept_low_said`)."""
-
-
-def best_effort_said(platform: str = sys.platform) -> str:
-    """The section's note: :data:`BEST_EFFORT`, and on Linux :data:`LINUX_KEPT_LOW`."""
-    if platform.startswith("linux"):
-        return f"{BEST_EFFORT} {LINUX_KEPT_LOW}"
-    return BEST_EFFORT
+"""What Linux's step 1 leaves after off, said before anything is lowered (the manager's
+decision: nice 19 stays for 0.10.4), and counted after (:func:`kept_low_said`)."""
 
 
 def before_on_said(platform: str = sys.platform) -> str | None:
-    """What ``rlx power-saver on`` says before anything is lowered: Linux's lasting nice 19."""
+    """What is said before anything is lowered, on and off alike: under App settings' switch,
+    and by ``rlx power-saver on`` before its first tick. Linux's lasting nice 19; elsewhere
+    nothing."""
     return LINUX_KEPT_LOW if platform.startswith("linux") else None
 
 
@@ -820,6 +815,22 @@ NOTE_OFF = (
 )
 
 
+def note_off(kept_low: int, unread: int, platform: str = sys.platform) -> str:
+    """The note managers get as power saver turns off: :data:`NOTE_OFF` when every process it
+    lowered has normal priority back. Otherwise it claims no such thing, and says what keeps a
+    lower priority: ``kept_low`` processes this user may not raise (:func:`kept_low_said`; on
+    Linux, every one it lowered), ``unread`` ones waiting for ``ps`` to read."""
+    if not kept_low and not unread:
+        return NOTE_OFF
+    left = [kept_low_said(kept_low, platform)] if kept_low else []
+    if unread:
+        left.append(f"{unread} process(es) get normal priority back once rlx can read ps")
+    return (
+        "Power saver is off: carry on. Spawns and test runs are no longer held for it; "
+        f"{'; '.join(left)}."
+    )
+
+
 def note_due(state: State, now: datetime, verdict: Verdict) -> bool:
     """Whether the managers get the note again now: rlx over a limit, and none sent in the
     last :data:`NOTE_EVERY` (the one sent as it turned on counts)."""
@@ -1053,6 +1064,17 @@ class Reading:
     roots: dict[str, int]
     table: process_table.Table | None
     usage: Usage | None
+    read_at: datetime | None = None
+    """The clock read right after ``ps`` was: what each start is read back from
+    (:func:`starts`), so the time the store, tmux, a resume or a restore took around it never
+    moves a start past :data:`START_SLACK`."""
+
+    def started(self, fallback: datetime) -> dict[int, datetime]:
+        """When each process in the table started (:func:`starts`), from :attr:`read_at`
+        (``fallback`` for a reading made without one); nothing while ``ps`` is unread."""
+        if self.table is None:
+            return {}
+        return starts(self.table, self.read_at or fallback)
 
     def lowered_roots(self) -> list[int]:
         """The roots of the trees priority acts on: every agent's but the captain's
@@ -1097,8 +1119,9 @@ def read_fleet(seams: Seams) -> Reading:
     rows = seams.rows()
     roots = seams.roots(rows) if rows else {}
     table = process_table.read(seams.read_ps)
+    read_at = seams.clock()  # right after ps: each start is etime back from it
     if table is None:
-        return Reading(rows, roots, None, None)
+        return Reading(rows, roots, None, None, read_at)
     servers = {table.procs[root].ppid for root in roots.values() if root in table.procs}
     machine, pressure = seams.machine()
     usage = share_of_rlx(
@@ -1109,7 +1132,7 @@ def read_fleet(seams: Seams) -> Reading:
         pressure=pressure,
         singles=servers - {0, 1},
     )
-    return Reading(rows, roots, table, usage)
+    return Reading(rows, roots, table, usage, read_at)
 
 
 @dataclass(frozen=True)
@@ -1258,7 +1281,7 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
     lowered = dict(state.lowered)
     sessions = dict(state.sessions)
     if reading.table is not None:  # unread, what it lowered is kept for its turn-off
-        started = starts(reading.table, now)
+        started = reading.started(now)
         lowered = still_ours(state.lowered, started)
         fresh = sorted(pid for pid in reading.agent_pids() if pid in started and pid not in lowered)
         done = seams.priority.lower_priority(fresh) if fresh else frozenset()
@@ -1343,7 +1366,8 @@ def _turn_off(seams: Seams, state: State, now: datetime) -> Report:
     except Exception as exc:  # a hold left lapses at its own time
         problems.append(f"holds: {type(exc).__name__}: {exc}")
     if turning:
-        problems += _tell(seams, reading.rows, NOTE_OFF, did)
+        said = note_off(len(kept_low), len(lowered), seams.platform)
+        problems += _tell(seams, reading.rows, said, did)
     left = bool(lowered or paused or kept_low)
     unread = bool(lowered)  # ps did not read: its sessions wait for the try that reads it
     return Report(
@@ -1390,20 +1414,25 @@ def _put_back(
         detached = in_agent_sessions(started, state.sessions, state.since, seams.session_of)
         return set(lowered_or_under(table, ours)) | set(detached)
 
-    started = starts(reading.table, now)
+    started = reading.started(now)
     back = sorted(found(reading.table, started))
     restored = seams.priority.restore_priority(back) if back else frozenset()
     # A child forked between that ps and its parent's restore took the background priority:
     # one more ps finds it (a later one would only find the restored parent's, which are not).
     again = process_table.read(seams.read_ps)
+    started_again: dict[int, datetime] | None = None
     if again is not None:
-        started_again = starts(again, now)
+        started_again = starts(again, seams.clock())  # the clock right after this ps
         more = sorted(found(again, started_again) - set(back))
         if more:
             restored |= seams.priority.restore_priority(more)
             back += more
         started = {**started, **started_again}
     kept_low = {pid: started[pid] for pid in back if pid not in restored and pid in started}
+    if started_again is not None:
+        # Kept low only while the second ps lists it as that process: one that ended during
+        # the restore failed it (ESRCH) and is gone, not kept at a lower priority.
+        kept_low = still_ours(kept_low, started_again)
     did.append(f"normal priority back for {len(restored)} process(es)")
     return {}, kept_low  # said by State.left_said, once, in the Now line and the health
 
