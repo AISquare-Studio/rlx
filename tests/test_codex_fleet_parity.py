@@ -1771,6 +1771,12 @@ def test_a_codex_hook_with_no_nudge_owed_opens_the_store_no_further_time(
     the tool's own write read it, and the mark's take. The mark is read in the store
     session the hook has open; with one owed, it is sent as before."""
     codex, _ = codex_agent
+    # A coder's Stop arms auto-stop since AS1 (coders are candidates by default), and the arm
+    # reads its row through the fleet, as every candidate's always did: the nudge mark alone
+    # is this test's, so the coder is left out of the roles auto-stop takes.
+    config = load_config()
+    config.fleet.auto_stop_roles = ["tester", "reviewer"]
+    save_config(config)
     codex.become()
     codex.start("thread-c")
     codex.hook("UserPromptSubmit", "thread-c", prompt="work the task", turn_id="turn-1")

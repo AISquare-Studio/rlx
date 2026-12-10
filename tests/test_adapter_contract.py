@@ -2476,9 +2476,11 @@ def test_a_transcripts_records_are_its_lines_newest_first_each_at_its_offset(
     ]
 
 
-def test_the_screen_is_one_optional_reader_of_twelve_parts() -> None:
+def test_the_screen_is_one_optional_reader_of_thirteen_parts() -> None:
     """``AgentAdapter.screen``: the screen-reading capabilities are one ``AgentScreen``, each
-    of its twelve parts optional, and none of them on ``AgentCapabilities`` any more."""
+    of its thirteen parts optional, and none of them on ``AgentCapabilities`` any more.
+    ``suspended_on_screen`` is CZ1's; ``background_on_screen`` is AS1's: what runs in the
+    background of the agent's own, as its screen counts it."""
     from dataclasses import fields
 
     from aisquare.core.agent_adapters.types import AgentCapabilities, AgentScreen
@@ -2496,6 +2498,7 @@ def test_the_screen_is_one_optional_reader_of_twelve_parts() -> None:
         "unhooked_dialog",
         "picker_on_screen",
         "suspended_on_screen",  # CZ1
+        "background_on_screen",  # AS1
     }
     assert {f.name for f in fields(AgentScreen)} == parts
     assert all(f.default is None for f in fields(AgentScreen))

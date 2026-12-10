@@ -280,7 +280,12 @@ names as a need, one it does not know included, RA9b. Claude Code's
 fleet UI's pane shows its Resume bar for, CZ1. Claude Code's `claude_screen.suspended_showing`,
 its line after a ctrl+z with no input box drawn below it, since as its pane's first process the
 kernel discards its own SIGTSTP and `ps` never shows it stopped; `None`, Codex's, leaves that
-to a process `ps` shows stopped).
+to a process `ps` shows stopped),
+`background_on_screen` (what its screen counts running in the background of its own, each as
+it says it, `[]` for none, `None` where the count cannot be read: what auto-stop and the power
+saver ask before they stop or pause it, AS1. Claude Code's `claude_screen.background_tasks`,
+its footer's `1 shell`, `2 monitors`, `1 background agent`, measured on 2.1.340; `None`,
+Codex's, leaves its process tree alone to say what runs).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`
