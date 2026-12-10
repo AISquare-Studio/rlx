@@ -500,7 +500,7 @@ def test_a_process_with_no_task_folder_is_its_one_thread(tmp_path: Path) -> None
 
 class RestoresNothing(Recorded):
     """As :class:`ps.LinuxPriority` restores for an unprivileged user (``EPERM``: only root
-    raises a nice value again): every pid tried, none put back."""
+    lowers a nice value): every pid tried, none put back."""
 
     def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
         super().restore_priority(pids)
@@ -678,7 +678,7 @@ def test_each_ps_read_is_stamped_with_the_clock_right_after_it(fleet: Fleet) -> 
 
 def test_what_was_kept_low_is_said_for_its_platform() -> None:
     assert ps.kept_low_said(6, "linux") == (
-        "6 process(es) keep nice 19 until they end (only root raises it here)"
+        "6 process(es) keep nice 19 until they end (only root can undo it)"
     )
     assert "keep background priority until they end" in ps.kept_low_said(2, "darwin")
     assert ps.note_off(0, 2, "darwin") == (
@@ -693,7 +693,7 @@ def test_linux_says_its_lasting_nice_19_before_on_and_windows_takes_no_tick() ->
     short, whole = ps.before_on_said("linux"), ps.before_on_said("linux", why=True)
     assert (short, whole) == (ps.LINUX_KEPT_LOW, ps.LINUX_KEPT_LOW_WHY)
     assert short is not None and "nice 19 until it ends" in short
-    assert whole is not None and "until they end: only root raises a nice value" in whole
+    assert whole is not None and "until they end: only root can undo it" in whole
     for elsewhere in ("darwin", "win32"):
         assert ps.before_on_said(elsewhere) is None
         assert ps.before_on_said(elsewhere, why=True) is None

@@ -31,7 +31,7 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    ``nohup`` from a tool's shell that exits), which took the background priority before any
    tick saw it in a tree. One that left the session (``setsid``) is the limit: it keeps the
    lower priority until it ends. One whose normal priority this user may not give back
-   (Linux lets only root raise a nice value again; a process another user runs, such as one
+   (Linux lets only root lower a nice value; a process another user runs, such as one
    under ``sudo``) keeps it until it ends too: kept in :attr:`State.kept_low`, tried again
    and said while power saver is off, and forgotten as it ends.
 2. **Hold.** While rlx is over either limit, a spawn an agent asks for is held with the
@@ -145,8 +145,7 @@ LINUX_KEPT_LOW = "Linux: once lowered, nice 19 until it ends."
 decision: nice 19 stays for 0.10.4): that it outlasts off, in one short line under App
 settings' switch (45 cells at 80x24). Counted after, at off (:func:`kept_low_said`)."""
 LINUX_KEPT_LOW_WHY = (
-    "On Linux, the agents' processes it lowers keep nice 19 until they end: only root raises "
-    "a nice value again."
+    "On Linux, the agents' processes it lowers keep nice 19 until they end: only root can undo it."
 )
 """The same, with why, where there is no width to keep to: ``rlx power-saver on``'s note."""
 
@@ -406,10 +405,10 @@ class Paused:
 
 def kept_low_said(count: int, platform: str = sys.platform) -> str:
     """The processes kept at a lower priority, in words: on Linux, nice 19, which only root
-    raises; elsewhere, ones this user may not change (another user's, such as one under
+    can undo; elsewhere, ones this user may not change (another user's, such as one under
     ``sudo``)."""
     if platform.startswith("linux"):
-        return f"{count} process(es) keep nice 19 until they end (only root raises it here)"
+        return f"{count} process(es) keep nice 19 until they end (only root can undo it)"
     return (
         f"{count} process(es) keep background priority until they end (not this user's to change)"
     )
@@ -461,7 +460,7 @@ class State:
     failed, tried again."""
     kept_low: Mapping[int, datetime] = field(default_factory=dict)
     """The processes whose normal priority could not be put back (Linux's nice: only root
-    raises it), by pid, each with its start, as :attr:`lowered`: tried again while off, said
+    can undo it), by pid, each with its start, as :attr:`lowered`: tried again while off, said
     until each ends, then forgotten (:func:`kept_low_said`)."""
     problem: str | None = None
     """What the last tick could not do, said by the status and the CLI, on or off."""

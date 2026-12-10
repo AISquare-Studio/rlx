@@ -9,6 +9,7 @@ adopts it.
 
 from __future__ import annotations
 
+import functools
 import sys
 import threading
 import time
@@ -38,6 +39,10 @@ from aisquare.services import settings as settings_service
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
+
+_BEFORE_ON_SAID = power_saver.before_on_said
+"""The real one, which a test binds to a platform (as the CLI's tests do), so a section that
+asked for ``why=True`` would get the long line and fail on what it shows, not on a TypeError."""
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -473,14 +478,14 @@ def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
     line after it, as every row does (``test_settings_line_up_and_search``, which the Linux CI
     legs run with it shown), so off nothing follows the row in the section, and on the limits
     come one blank line down."""
-    monkeypatch.setattr(power_saver, "before_on_said", lambda: None)
+    monkeypatch.setattr(power_saver, "before_on_said", functools.partial(_BEFORE_ON_SAID, "darwin"))
 
     async def none(pilot: Pilot[None]) -> int:
         _, section = await _section(pilot)
         return len(section.query(f"#{section_view.BEFORE_ON}"))
 
     assert drive(none, size=(120, 40)) == 0
-    monkeypatch.setattr(power_saver, "before_on_said", lambda: power_saver.LINUX_KEPT_LOW)
+    monkeypatch.setattr(power_saver, "before_on_said", functools.partial(_BEFORE_ON_SAID, "linux"))
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app, section = await _section(pilot)
@@ -525,7 +530,7 @@ def test_the_panel_says_what_each_setting_does_and_the_section_draws_only_what_i
     two lines at 80x24. What is drawn is what is so, each one short line there: Linux's nice 19
     until it ends under the switch, what each limit comes to, rlx now (on Windows, that it runs
     no agents there), and best effort."""
-    monkeypatch.setattr(power_saver, "before_on_said", lambda: power_saver.LINUX_KEPT_LOW)
+    monkeypatch.setattr(power_saver, "before_on_said", functools.partial(_BEFORE_ON_SAID, "linux"))
     settings_service.set_power_saver(True)
     abouts = (
         section_view.SWITCH_ABOUT,
