@@ -36,7 +36,15 @@ from aisquare.core import launch_seal, locking, paths
 from aisquare.core import program as prog
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
-from aisquare.services import diagnostics, home_migration, install_route, lifecycle, updates, watch
+from aisquare.services import (
+    diagnostics,
+    home_migration,
+    install_route,
+    lifecycle,
+    updates,
+    upgrade_daemons,
+    watch,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services.install_route import Captured, Facts, InstallRoute, LatestRelease
 from aisquare.services.lifecycle import UpgradePlan
@@ -2044,6 +2052,112 @@ def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_s
     assert "it goes on by itself" in said
     assert f"run {prog.word()} upgrade again to finish it" in said
     assert "it is as it was" not in said
+
+
+def test_the_daemons_the_upgrade_stopped_are_held_while_its_move_goes_on_by_itself(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75: past the wait, the move goes on by itself, so the daemons the upgrade stopped are
+    not started again under it (``Around.hold_for_the_move``); a move that answered in time
+    holds nothing."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+
+    class Running:
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+    clock = iter([0.0, lifecycle.HOME_MOVE_TIMEOUT_SECONDS + 1])
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Running())
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: next(clock))
+    monkeypatch.setattr(lifecycle, "_mover_sleep", lambda seconds: None)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code == 1, result.output
+    assert "is still running after 30 minutes" in result.output.replace("\n", " ")
+    assert held == ["held"]
+
+
+@pytest.mark.parametrize(
+    ("landed", "holds", "wanted"),
+    [
+        ("following", "paused", ["held"]),
+        ("following", None, ["held"]),
+        ("after it ended", "part-way", ["held"]),
+        ("after it ended", None, []),
+        ("before its start", None, []),
+    ],
+)
+def test_an_upgrade_interrupted_as_it_follows_the_move_holds_what_it_stopped_for_it(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    monkeypatch: pytest.MonkeyPatch,
+    landed: str,
+    holds: str | None,
+    wanted: list[str],
+) -> None:
+    """#75's MINOR 2 and MINOR A: Ctrl-C (or SIGTERM) while the upgrade follows the detached
+    mover, which goes on: what the upgrade stopped is held for the move, never started under
+    it, whether or not the mover has written its record yet (in its first second it has not:
+    MINOR A). Once the mover is seen to end, it is held only while a move holds the home (its
+    pause record, its journal); with no mover started, nothing is held."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+
+    class Mover:
+        returncode: int | None = None if landed == "following" else 0
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+    def interrupted(*args: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Mover())
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: 0.0)
+    monkeypatch.setattr(lifecycle, "_mover_sleep", interrupted)
+    if landed == "after it ended":
+        monkeypatch.setattr(lifecycle, "_last_json_object", interrupted)
+    if landed == "before its start":
+        monkeypatch.setattr(home_migration, "mover_log_path", interrupted)
+    monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: holds)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code != 0, result.output
+    assert held == wanted
+
+
+def test_what_the_upgrade_stopped_is_held_when_its_move_is_left_part_way(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75: the mover ended, but left the move part-way (refused with its journal unfinished,
+    which keeps what it paused paused): what the upgrade stopped is held for the move's next
+    run too, never started on the home half moved."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+    part_way = lifecycle.HomeMove(
+        moved=False, problem="its journal could not be written", rolled_back=False
+    )
+    monkeypatch.setattr(lifecycle, "move_home_in", lambda script, **kwargs: part_way)
+    monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: "part-way")
+
+    CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert held == ["held"]
 
 
 def test_after_a_move_at_a_terminal_the_cache_is_offered_and_can_be_dropped(
