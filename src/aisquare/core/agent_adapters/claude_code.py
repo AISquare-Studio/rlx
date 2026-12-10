@@ -11,6 +11,7 @@ from typing import Any
 from aisquare.core import harness, paths, pricing
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters.claude_screen import (
+    background_tasks,
     box_drawn,
     box_idle,
     modal_showing,
@@ -248,6 +249,7 @@ class ClaudeCodeAdapter:
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
         suspended_on_screen=suspended_showing,
+        background_on_screen=background_tasks,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)

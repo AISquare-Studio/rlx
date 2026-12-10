@@ -100,6 +100,32 @@ def test_odd_lines_cost_their_process_and_nothing_else() -> None:
     assert table.procs[951].cpu == 2.5, "a comma as the decimal point reads as a point"
 
 
+def test_the_state_and_a_command_with_spaces_in_its_path_read_together() -> None:
+    """``state`` (CZ1) is one word and ``comm`` (AS1) is the rest of the line, spaces and all: a
+    stopped row whose executable's path holds a space reads both whole, and a line with no
+    command still reads its state."""
+    table = process_table.parse(
+        "  600     1   0.0  1024 01:00 Ss+ /bin/zsh\n"
+        "  601   600   0.0  2048 00:30 T   /Users/u/My Tools/python3.12\n"
+        "  602   600  85.0  4096 00:30 R+  /Library/Frameworks/Python Framework/Python\n"
+        "  603     1   0.0   512 00:10 S\n"
+    )
+
+    shown = {pid: (p.state, p.stopped, p.command, p.name) for pid, p in table.procs.items()}
+    assert shown == {
+        600: ("Ss+", False, "/bin/zsh", "zsh"),
+        601: ("T", True, "/Users/u/My Tools/python3.12", "python3.12"),
+        602: ("R+", False, "/Library/Frameworks/Python Framework/Python", "Python"),
+        603: ("S", False, "", ""),
+    }
+    stopped_shell = process_table.parse(
+        "  600 1 0.0 1024 01:00 Ss+ zsh\n  601 600 0.0 1 00:01 T sh\n"
+    )
+    assert stopped_shell.own_work(600) == [Proc(601, 600, 0.0, 1, 1, "T", "sh")], (
+        "a stopped shell under the agent is still its work"
+    )
+
+
 def test_a_reader_that_reads_nothing_is_no_table() -> None:
     assert process_table.read(lambda: None) is None
     empty = process_table.read(lambda: "")
@@ -109,7 +135,11 @@ def test_a_reader_that_reads_nothing_is_no_table() -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="no ps on Windows: the fleet has no tmux")
 def test_the_real_ps_lists_this_process_under_its_parent() -> None:
     argv = process_table.ps_argv()
-    assert argv is not None and argv[1:] == ["-A", "-o", "pid=,ppid=,pcpu=,rss=,etime=,state="]
+    assert argv is not None and argv[1:] == [
+        "-A",
+        "-o",
+        "pid=,ppid=,pcpu=,rss=,etime=,state=,comm=",
+    ]
 
     table = process_table.read()
 

@@ -649,6 +649,14 @@ class AgentScreen:
     ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
     them. ``None`` for an agent whose screen the fleet does not read for one after its
     start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
+    background_on_screen: Callable[[Sequence[str]], list[str] | None] | None = None
+    """What the agent's screen (its visible rows) counts running in the background of its own,
+    each as it says it (Claude Code's footer under its input box: ``1 shell``, ``2 monitors``,
+    ``1 background agent``…, ``claude_screen.background_tasks``, measured on 2.1.340): ``[]``
+    for none, ``None`` for a screen where the count cannot be read (no box drawn). What
+    auto-stop and the power saver ask before they stop or pause an agent
+    (``services.fleet_top.own_work_running``, AS1). ``None`` here for an agent whose screen
+    shows no such count: its process tree alone is read."""
     picker_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) shows a picker the person opened and is at
     (Claude Code's ``/model``, ``/config``…: ``claude_screen.picker_opened``), which asks

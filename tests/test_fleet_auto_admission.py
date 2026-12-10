@@ -51,6 +51,7 @@ claude_on_path = fleet_suite.claude_on_path
 repo = fleet_suite.repo
 project = fleet_suite.project
 later = autostop_suite.later
+tree = autostop_suite.tree
 
 NOW = datetime(2026, 10, 30, 22, 0, tzinfo=UTC)
 #: The real CPU probe, taken at import, before the suite's ``calm_machine`` replaces it.
@@ -850,7 +851,12 @@ def test_a_restart_of_a_running_agent_at_the_floor_is_never_held(
 
 
 def test_a_held_spawn_stops_the_projects_finished_workers_and_goes_ahead(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, machine: Machine, later: None
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    later: None,
+    tree: list[tuple[int, int, str]],
 ) -> None:
     """P2-W1b's (c), for ``capacity_busy``: a finished reviewer's seat is the room."""
     machine.busy()
