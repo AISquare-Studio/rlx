@@ -45,6 +45,7 @@ from aisquare.cli.ui.views.app_settings import (
     REMOTE_TAB,
     AppSettingsView,
 )
+from aisquare.core import experimental
 from aisquare.core.config import load_config
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -160,7 +161,13 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
 def test_at_80x24_more_settings_show_whole_as_each_tab_opens() -> None:
     """SU2: no help line under a row or a section, so as each tab opens at 80x24, beside the
     sidebar and over the two-line panel, more settings are whole than when each said its help:
-    a setting counts when its control is whole in the tab's body."""
+    a setting counts when its control is whole in the tab's body. :data:`ABOVE_THE_FOLD` is the
+    suite's captain-on run, where the captain's variable decides and its line, what is so, is
+    drawn under the box (``settings_captain.FORCED_LINE``). With no variable, as the captain
+    ships and the captain-off run has it, that line's room shows one more setting (Remote)."""
+    expected = dict(ABOVE_THE_FOLD)
+    if experimental.captain_forced() is None:
+        expected[AGENT_TAB] += 1
 
     async def go(pilot: Pilot[None]) -> dict[str, list[str]]:
         app = fleet_app(pilot)
@@ -181,7 +188,7 @@ def test_at_80x24_more_settings_show_whole_as_each_tab_opens() -> None:
         return seen
 
     seen = drive(go, size=(80, 24))
-    assert {tab: len(rows) for tab, rows in seen.items()} == ABOVE_THE_FOLD, seen
+    assert {tab: len(rows) for tab, rows in seen.items()} == expected, seen
 
 
 def _shown(widget: Widget, body: Widget) -> bool:

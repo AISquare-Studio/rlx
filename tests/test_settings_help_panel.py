@@ -14,6 +14,7 @@ word of its help, and Enter there puts the help in the panel.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -329,7 +330,9 @@ def test_live_status_and_a_refusal_still_show_on_their_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A status is not explanation: Start at login's line, *Detected: <app>* and a service that
-    is not running are drawn under their rows, and a refused value's line under its field."""
+    is not running are drawn under their rows, and a refused value's line under its field. Native
+    Windows has no service of its own, so no service row there (``settings_tray``): its line
+    stays hidden."""
     monkeypatch.setattr(settings_tray, "detected_terminal", lambda: "Detected: Ghostty")
     monkeypatch.setattr(settings_tray, "service_runs", lambda: False)
 
@@ -372,7 +375,7 @@ def test_live_status_and_a_refusal_still_show_on_their_row(
     seen = drive(scenario)
     assert seen["login"][0] is True and seen["login"][1], seen
     assert seen["detected"] == (True, "Detected: Ghostty"), seen
-    assert seen["service"] == (True, settings_tray.NOT_RUNNING), seen
+    assert seen["service"] == (sys.platform != "win32", settings_tray.NOT_RUNNING), seen
     assert seen["refused"][0] is True and seen["refused"][1].startswith("not saved: "), seen
 
 
