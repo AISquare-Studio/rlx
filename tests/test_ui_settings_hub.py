@@ -29,6 +29,7 @@ from textual.widgets import Button, Static, TabbedContent
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.sidebar import (
     GREEN,
     ORANGE_RED,
@@ -53,7 +54,12 @@ from aisquare.cli.ui.views.app_settings import (
 from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.remote import RemotePanel
 from aisquare.cli.ui.views.settings_captain import CaptainToggle, ExperimentalSection
-from aisquare.cli.ui.views.settings_hub import SettingsHubView
+from aisquare.cli.ui.views.settings_hub import (
+    DOCTOR_FOUND,
+    FLEET_ABOUT,
+    LINKS,
+    SettingsHubView,
+)
 from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
@@ -368,18 +374,40 @@ def test_remote_control_opens_the_remote_page_and_captain_app_settings_last_tab(
 
 
 def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
-    async def go(pilot: Pilot[None]) -> tuple[str, list[str], list[str]]:
+    """What each link opens is said in the page's one panel as the link takes the keyboard (SU2),
+    the Fleet's four at once; no line is drawn under a link (nothing is found by the doctor)."""
+
+    async def go(pilot: Pilot[None]) -> tuple[str, list[str], list[str], list[str], list[str]]:
         app = _app(pilot)
         await pilot.click(app.query_one(SettingsRow))
         await settle_page(app)
         hub = app.query_one(SettingsHubView)
+        panel = hub.query_one(HelpPanel)
+        said: list[str] = []
+        for link in hub.query(".hub-link").results(Button):
+            if link.parent is not None and link.parent.display:
+                link.focus()
+                await settle_page(app)
+                said.append(panel.said)
+        # Remote's link shows only while Remote is on (#46).
+        shown = [about for stem, _l, about in LINKS if hub.query_one(f"#hub-{stem}-row").display]
+        drawn = [
+            _shown(line)
+            for line in hub.query(Static).results(Static)
+            if line.display
+            and line.region.area
+            and line.id != "settings-title"
+            and not isinstance(line, HelpPanel)
+        ]
         return (
             _shown(hub.query_one("#settings-title", Static)),
             [str(button.label) for button in hub.query(".hub-link").results(Button)],
-            [_shown(about) for about in hub.query(".hub-about").results(Static)],
+            said,
+            shown,
+            drawn,
         )
 
-    title, links, about = _drive(go)
+    title, links, said, shown, drawn = _drive(go)
     assert title.endswith("Settings")
     assert links == [
         "App settings",
@@ -396,7 +424,9 @@ def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
         "Pause all…",
         "Resume all…",
     ]
-    assert len(about) == 10 and all(about)  # the Fleet section's four share one line
+    assert len(shown) >= 8, shown
+    assert said == shown + [FLEET_ABOUT] * 4, said
+    assert drawn == ["Fleet"], "the Fleet section's title, and no line under any link"
 
 
 def test_the_tmux_link_sits_after_agent_resources_and_opens_its_page_under_settings(
@@ -543,7 +573,6 @@ def test_adopt_still_works_from_the_tmux_page_under_settings(
 def test_the_usage_link_names_no_agent() -> None:
     """Usage & stats and ``metrics stats`` count every agent's sessions (4cc76f2c), so the
     hub's line for the page names none (review r28 of #113, n4)."""
-    from aisquare.cli.ui.views.settings_hub import LINKS
     from aisquare.core.agent_adapters import adapters
 
     [about] = [about for stem, _label, about in LINKS if stem == "usage-stats"]
@@ -612,25 +641,26 @@ def test_what_the_doctor_found_at_start_is_beside_settings_and_on_the_hubs_docto
         badge_style = str(row.visual.spans[-1].style)  # type: ignore[attr-defined]
         await pilot.click(row)
         await settle_page(app)
-        return _shown(row), badge_style, _shown(app.query_one("#hub-doctor-about", Static))
+        found = app.query_one(f"#{DOCTOR_FOUND}", Static)
+        return _shown(row), badge_style, _shown(found) if found.region.area else ""
 
-    row, style, about = _drive(go, doctor=lambda: [FAILING, WARNING, WARNING, PASSING])
+    row, style, found = _drive(go, doctor=lambda: [FAILING, WARNING, WARNING, PASSING])
     assert row == f"{icons.SETTINGS_NAME}  ✗ 1  ⚠ 2"
     assert "dim" in style and "not bold" in style, "a muted badge beside the bold name"
-    assert about == "the checks — they run when the page opens · the last run found ✗ 1  ⚠ 2"
+    assert found == "the last run found ✗ 1  ⚠ 2", "what is so, drawn under Doctor (SU2)"
 
 
 def test_all_clear_puts_nothing_beside_settings() -> None:
-    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+    async def go(pilot: Pilot[None]) -> tuple[str, bool]:
         app = _app(pilot)
         await pilot.click(app.query_one(SettingsRow))
         await settle_page(app)
-        about = app.query_one("#hub-doctor-about", Static)
-        return _shown(app.query_one(SettingsRow)), _shown(about)
+        found = app.query_one(f"#{DOCTOR_FOUND}", Static)
+        return _shown(app.query_one(SettingsRow)), found.display
 
-    row, about = _drive(go, doctor=lambda: [PASSING])
+    row, found = _drive(go, doctor=lambda: [PASSING])
     assert row == f"{icons.SETTINGS_NAME}"
-    assert about == "the checks — they run when the page opens"
+    assert found is False, "nothing found: no line under Doctor"
 
 
 def test_doctor_shows_the_report_from_start_while_it_runs_the_checks_again() -> None:

@@ -2318,6 +2318,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return True
         return focused is sidebar or sidebar in focused.ancestors
 
+    def on_enter(self, event: events.Enter) -> None:
+        self._mouse_moved(event.node)
+
+    def on_leave(self, event: events.Leave) -> None:
+        self._mouse_moved(event.node)
+
+    def _mouse_moved(self, node: DOMNode) -> None:
+        """Each crossing of the mouse, anywhere (``Enter`` and ``Leave`` bubble here), passed on
+        to the settings pages shown (``settings_kit.mouse_moved``, SU2): Textual sends a greyed
+        control neither, so a page hears the mouse reach one from outside it only this way.
+        Until a settings page opens, its kit is not loaded, and there is no page to tell."""
+        kit = sys.modules.get("aisquare.cli.ui.settings_kit")
+        if kit is not None:
+            kit.mouse_moved(self, node)
+
     def on_escape_to_sidebar(self, event: EscapeToSidebar) -> None:
         self.sidebar.focus()
 

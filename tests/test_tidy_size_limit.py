@@ -28,11 +28,13 @@ import pytest
 from pydantic import ValidationError
 from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.widget import Widget
 from textual.widgets import Input, Label, Select, Static, TabbedContent
 from textual.widgets._select import SelectCurrent
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.views.app_settings import (
     PREFERENCES_TAB,
     TIDY_LIMIT,
@@ -601,12 +603,21 @@ def _drive(scenario: Any, size: tuple[int, int] = (120, 50)) -> Any:
     return asyncio.run(run())
 
 
+async def _said_for(pilot: Pilot[None], host: AppHost, control: Widget) -> str:
+    """What the page's panel says with the keyboard on ``control`` (SU2): its row's help."""
+    control.focus()
+    await pilot.pause()
+    return host.query_one(HelpPanel).said
+
+
 def test_the_app_says_the_limit_in_words_and_never_its_key(free: dict[str, int]) -> None:
     async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, Any]:
         pane = host.query_one(f"#{PREFERENCES_TAB}")
         pick = host.query_one(f"#{TIDY_LIMIT}", Select)
         words = [str(label.render()) for label in pane.query(Label)]
         words += [str(line.render()) for line in pane.query(Static)]
+        # What Automatic comes to is the panel's (SU2), said as the pick takes the keyboard.
+        words.append(await _said_for(pilot, host, pick))
         return {
             "options": [str(said) for said, _value in pick._options],
             "value": pick.value,
@@ -644,7 +655,7 @@ def test_on_native_windows_the_disk_section_promises_no_freeing(
     async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[list[str], str]:
         pane = host.query_one(f"#{PREFERENCES_TAB}")
         labels = [str(label.render()) for label in pane.query(".limit-words")]
-        return labels, str(host.query_one("#tidy-limit-about", Static).render())
+        return labels, await _said_for(pilot, host, host.query_one(f"#{TIDY_LIMIT}", Select))
 
     labels, about = _drive(scenario)
 
