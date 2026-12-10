@@ -33,6 +33,7 @@ from aisquare.cli.ui.sidebar import (
     SpawnButton,
     StartCaptain,
 )
+from aisquare.core import experimental
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
 from aisquare.services import settings as settings_service
@@ -163,7 +164,9 @@ def test_a_group_header_not_highlighted_draws_the_ground_of_the_rows_around_it(
 ) -> None:
     """With rlx highlighted, app's header (rlx's own group) and tools' draw the list's own
     ground in every cell, as the action rows above them and the list's empty space below do:
-    no band. (Cards are striped: a header is not a card, and was never drawn as one.)"""
+    no band. (Cards are striped: a header is not a card, and was never drawn as one.) The
+    captain's Start row is one of those rows only while the captain is on: it ships off, and
+    then no Start row is mounted."""
 
     async def go(pilot: Pilot[None]) -> tuple[dict[str, set[str]], dict[str, str], Color]:
         app = fleet_app(pilot)
@@ -173,12 +176,15 @@ def test_a_group_header_not_highlighted_draws_the_ground_of_the_rows_around_it(
         headers = {h.group.name: h.region.y for h in app.sidebar.query(GroupHeader)}
         last = max(card.region.bottom for card in app.sidebar.query(ProjectCard))
         rows = {
-            "Start captain": app.sidebar.query_one(StartCaptain).region.y,
             "Spawn agent": app.sidebar.query_one(SpawnButton).region.y,
             "app": headers["app"],
             "tools": headers["tools"],
             "the empty list": last,
         }
+        if experimental.captain_enabled():
+            rows["Start captain"] = app.sidebar.query_one(StartCaptain).region.y
+        else:  # it ships off (CI's captain-off leg): no captain section, so no Start row
+            assert not app.sidebar.query(StartCaptain), "the captain is off: no Start row"
         grounds = {name: _grounds(_drawn(app, y)) for name, y in rows.items()}
         return grounds, app.get_css_variables(), app.sidebar.background_colors[1]
 

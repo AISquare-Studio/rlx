@@ -11,6 +11,7 @@ the Icons choice like every other mark.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -71,11 +72,21 @@ def pinned(tmp_path: Path, script: Script) -> None:
     with store_session() as store:
         groups_service.create_group(store, "app", ["prj_rlx", "prj_site"])
         groups_service.create_group(store, "tools", ["prj_scripts"])
-        groups_service.pin_group(store, groups_service.resolve_group(store, "app").id)
+        app = groups_service.resolve_group(store, "app").id
+        groups_service.pin_group(store, app)
         groups_service.pin(store, "prj_docs")
         groups_service.pin(store, "prj_long")
         groups_service.create_group(store, LONG_GROUP, ["prj_misc"])
-        groups_service.pin_group(store, groups_service.resolve_group(store, LONG_GROUP).id)
+        long_group = groups_service.resolve_group(store, LONG_GROUP).id
+        groups_service.pin_group(store, long_group)
+        # The list orders pins by their time alone, and Windows' clock ticks about every 16 ms:
+        # pins made back to back can share one there (CI's Windows leg drew docs and the long
+        # name above app). So each pin gets its own second, in the order it was made.
+        first = datetime(2026, 1, 1, tzinfo=UTC)
+        store.update_project_group(app, pinned_at=first)
+        store.update_project_layout("prj_docs", pinned_at=first + timedelta(seconds=1))
+        store.update_project_layout("prj_long", pinned_at=first + timedelta(seconds=2))
+        store.update_project_group(long_group, pinned_at=first + timedelta(seconds=3))
 
 
 def _header(app: FleetApp, name: str) -> GroupHeader:
