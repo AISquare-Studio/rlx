@@ -24,7 +24,7 @@ from textual.widgets import Static, Switch, TabbedContent
 from aisquare.cli.ui import app as ui_app
 from aisquare.cli.ui import settings_kit
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
-from aisquare.cli.ui.settings_kit import Section, SettingRow
+from aisquare.cli.ui.settings_kit import HelpPanel, Section, SettingRow, fit
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views import settings_power_saver as section_view
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
@@ -279,7 +279,7 @@ def test_power_saver_is_the_first_section_of_user_preferences_and_off_is_one_row
 
 def test_on_each_slider_is_a_kit_row_its_percent_on_the_track_what_it_comes_to_under_it() -> None:
     """On, a SettingRow per slider: the 26-cell control column holds the track and its percent,
-    and the help line under it says what that comes to on this machine, again as it moves."""
+    and the status line under it says what that comes to on this machine, again as it moves."""
     settings_service.set_power_saver(True)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
@@ -512,6 +512,74 @@ def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
         "off": (True, False, True, None),
         "words": power_saver.LINUX_KEPT_LOW,
         "on": (True, True, True, 1),
+    }
+
+
+def test_the_panel_says_what_each_setting_does_and_the_section_draws_only_what_is_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SU2: what each setting does is the page's panel's, never drawn in the section. The mouse
+    on the switch says the switch's words; the title, the section's line; the keyboard on a
+    slider (the mouse resting on the panel), that limit's words, with why it is best effort.
+    Each fits the panel's two lines at 80x24. What is drawn is what is so, each one short line
+    there: Linux's nice 19 under the switch, what each limit comes to, rlx now, and best
+    effort."""
+    monkeypatch.setattr(power_saver, "before_on_said", lambda: power_saver.LINUX_KEPT_LOW)
+    settings_service.set_power_saver(True)
+    abouts = (
+        section_view.SWITCH_ABOUT,
+        section_view.CPU_ABOUT,
+        section_view.MEMORY_ABOUT,
+        section_view.TITLE[1],
+    )
+    so = (
+        section_view.BEFORE_ON,
+        section_view.CPU_HELP,
+        section_view.MEMORY_HELP,
+        section_view.NOW_LINE,
+        section_view.NOTE,
+    )
+
+    def words(widget: Widget) -> str:
+        shown = widget.render()
+        return " ".join((shown.plain if isinstance(shown, Text) else str(shown)).split())
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app, section = await _section(pilot)
+        panel = app.query_one(HelpPanel)
+        drawn = " ".join(words(widget) for widget in section.query(Static) if widget.display)
+        seen: dict[str, object] = {
+            "explained": [row.explained for row in section.query(SettingRow)],
+            "drawn": [about for about in abouts if about in drawn],
+            "cut": [fit(about, panel.content_size.width)[1] for about in abouts],
+            "lines": {wid: section.query_one(f"#{wid}").region.height for wid in so},
+            "best effort": words(section.query_one(f"#{section_view.NOTE}")),
+        }
+        said: dict[str, str] = {}
+        for name, where in (("switch", section_view.SWITCH), ("title", section_view.TITLE_ID)):
+            await pilot.hover(f"#{where}")
+            await settle(app)
+            said[name] = panel.said
+        await pilot.hover(panel)
+        await settle(app)
+        for slider in (section_view.CPU, section_view.MEMORY):
+            section.query_one(f"#{slider}").focus()
+            await settle(app)
+            said[slider] = panel.said
+        seen["said"] = said
+        return seen
+
+    seen = drive(go, size=(80, 24))
+    assert seen["explained"] == list(abouts[:3]), "each row's words, for the panel"
+    assert seen["drawn"] == [], "no row's words nor the section's line drawn in the section"
+    assert seen["cut"] == [False] * 4, "each whole in the panel's two lines at 80x24"
+    assert seen["lines"] == {wid: 1 for wid in so}, "what is so: one line each"
+    assert seen["best effort"] == power_saver.BEST_EFFORT
+    assert seen["said"] == {
+        "switch": section_view.SWITCH_ABOUT,
+        "title": section_view.TITLE[1],
+        section_view.CPU: section_view.CPU_ABOUT,
+        section_view.MEMORY: section_view.MEMORY_ABOUT,
     }
 
 

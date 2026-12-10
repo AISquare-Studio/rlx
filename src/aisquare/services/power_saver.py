@@ -135,19 +135,15 @@ ACTOR = "power-saver"
 PRESSURE_OVER: frozenset[Pressure] = frozenset({"warn", "critical"})
 """Memory pressure that counts as over the memory limit, on macOS."""
 
-BEST_EFFORT = (
-    "rlx keeps its agents under these limits as best it can. It can't promise to: work "
-    "already running finishes its current step, and a running agent's memory can't be taken "
-    "back without pausing it."
-)
-"""The design's note, shown under the sliders."""
+BEST_EFFORT = "Best effort: aimed for, not promised."
+"""The design's note, one short line under the sliders (SU2: what stays inline is short). Why,
+the settings' panel says of each limit: work already running finishes its current step, and
+a running agent's memory comes back only by pausing it."""
 
-LINUX_KEPT_LOW = (
-    "On Linux, the agents' processes it lowers keep nice 19 until they end: only root raises "
-    "a nice value again."
-)
-"""What Linux's step 1 leaves after off, said before anything is lowered (the manager's
-decision: nice 19 stays for 0.10.4), and counted after (:func:`kept_low_said`)."""
+LINUX_KEPT_LOW = "On Linux, what it lowers keeps nice 19."
+"""What Linux's step 1 leaves after off, said before anything is lowered, in one short line
+(the manager's decision: nice 19 stays for 0.10.4), and counted after, with why and how long
+(:func:`kept_low_said`: until each ends, as only root raises a nice value)."""
 
 
 def before_on_said(platform: str = sys.platform) -> str | None:

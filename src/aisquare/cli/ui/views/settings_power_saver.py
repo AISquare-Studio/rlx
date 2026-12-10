@@ -4,12 +4,16 @@ memory budget while a person needs the machine (a call, a shared screen).
 Built of the settings' kit (``cli.ui.settings_kit``): its :class:`Section`, a
 :class:`SettingRow` for the switch (``[power_saver] enabled``, the kit's compact Switch) and one
 for each slider. On, the two sliders show under it, the CPU limit and the memory limit, each a
-percentage, with what it comes to on this machine on the help line under it (``about 3.5 of 14
-cores``), said again as the slider moves; then the live line, ``rlx now: 18% CPU · 9%
-memory``, read every few seconds while it shows; and the honest note that it is best effort
-(``services.power_saver.BEST_EFFORT``). On Linux the switch's row says on a line under it, off
-as on, before anything is lowered, that what it lowers keeps nice 19 until it ends
-(``services.power_saver.before_on_said``). What rlx does with them is
+percentage, with what it comes to on this machine on a status line under it (``about 3.5 of
+14 cores``), said again as the slider moves; then the live line, ``rlx now: 18% CPU · 9%
+memory``, read every few seconds while it shows; and the one short line that it is best
+effort (``services.power_saver.BEST_EFFORT``). On Linux the switch's row says on a status line
+under it, off as on, before anything is lowered, that what it lowers keeps nice 19
+(``services.power_saver.before_on_said``).
+
+What each setting does is the page's panel's (SU2, ``settings_kit.HelpPanel``): each row's
+``help`` (:data:`SWITCH_ABOUT`, :data:`CPU_ABOUT`, :data:`MEMORY_ABOUT`: why it is best
+effort) and the section's ``about``. Only what is so now is drawn here. What rlx does with them is
 ``services.power_saver``'s.
 
 Saved as everything here is (M5, ``cli.ui.save_model``): the switch at once; a slider once it
@@ -53,8 +57,19 @@ TITLE = ("Power saver", f"keep {PRODUCT_NAME} light while you need the machine")
 LABEL = f"Limit {PRODUCT_NAME}'s CPU and memory"
 """The switch's words: what it does, under the section's title (the manager's review). Off,
 the section is this one row: its title's words say what it is for."""
+SWITCH_ABOUT = (
+    f"Agents run at background priority; spawns and test runs wait while {PRODUCT_NAME} is "
+    "over a limit."
+)
+"""What the switch does: the settings' panel's words for its row (SU2), as for each slider's."""
 CPU_LABEL = "CPU limit"
 MEMORY_LABEL = "Memory limit"
+CPU_ABOUT = "Over it, spawns and test runs wait. Work already running finishes its current step."
+MEMORY_ABOUT = (
+    "Over it, spawns wait; then an idle agent is paused, the only way to free its memory."
+)
+"""What each limit does, with why it is best effort (:data:`power_saver.BEST_EFFORT`, the
+short line under the sliders): each fits the panel's two lines at 80x24."""
 READING = f"{PRODUCT_NAME} now: reading…"
 NO_FLEET = f"{PRODUCT_NAME} runs no agents on Windows: there is nothing here to hold back."
 
@@ -72,7 +87,7 @@ BEFORE_ON = "power-saver-before-on"
 CLAMPED = "power-saver-clamped"
 CPU_UNREAD = "a share of this machine's cores"
 MEMORY_UNREAD = "a share of this machine's memory"
-"""A help line's words before the machine's size is read."""
+"""A status line's words before the machine's size is read."""
 
 MACHINE_WORKER = "settings-power-saver-machine"
 NOW_WORKER = "settings-power-saver-now"
@@ -91,7 +106,7 @@ SAID = {"cpu_percent": "the CPU limit", "memory_percent": "the memory limit"}
 
 
 def limit_percent(value: int) -> str:
-    """A limit on its slider: ``25%``. What it comes to here is its row's help line."""
+    """A limit on its slider: ``25%``. What it comes to here is its row's status line."""
     return f"{value}%"
 
 
@@ -168,18 +183,20 @@ class PowerSaverSection(Vertical):
         yield SettingRow(
             LABEL,
             Switch(settings.enabled, id=SWITCH),
-            # Linux: said while off, before anything is lowered. The switch row's own line under
-            # it, so the row keeps the kit's one blank line after it, as every row does.
-            help=None if before is None else Static(Text(before), id=BEFORE_ON),
+            help=SWITCH_ABOUT,
+            # Linux: said while off, before anything is lowered: a warning before acting, so
+            # state, drawn under the switch (SU2). The row's own line, so the row keeps the
+            # kit's one blank line after it, as every row does.
+            status=None if before is None else Static(Text(before), id=BEFORE_ON),
             id=SWITCH_ROW,
         )
         limits = Vertical(id=LIMITS)
         limits.display = settings.enabled
         width = _percent_width()
         with limits:
-            for key, label, slider_id, help_id in (
-                ("cpu_percent", CPU_LABEL, CPU, CPU_HELP),
-                ("memory_percent", MEMORY_LABEL, MEMORY, MEMORY_HELP),
+            for key, label, about, slider_id, help_id in (
+                ("cpu_percent", CPU_LABEL, CPU_ABOUT, CPU, CPU_HELP),
+                ("memory_percent", MEMORY_LABEL, MEMORY_ABOUT, MEMORY, MEMORY_HELP),
             ):
                 found = POWER_SAVER_RANGES[key]
                 value = getattr(settings, key)
@@ -194,7 +211,9 @@ class PowerSaverSection(Vertical):
                         value_width=width,
                         id=slider_id,
                     ),
-                    help=Static(Text(self._comes_to(key, value)), id=help_id),
+                    help=about,
+                    # What it comes to on this machine, said again as it moves: state (SU2).
+                    status=Static(Text(self._comes_to(key, value)), id=help_id),
                 )
                 row.display = settings.enabled  # hidden, Search settings lists it not
                 yield row
@@ -205,13 +224,13 @@ class PowerSaverSection(Vertical):
             yield Note(power_saver.BEST_EFFORT, id=NOTE)
 
     def _comes_to(self, key: str, value: int) -> str:
-        """What a limit comes to on this machine, its slider's help line."""
+        """What a limit comes to on this machine, its slider's status line."""
         if key == "cpu_percent":
             return self._machine.cores_of(value) or CPU_UNREAD
         return self._machine.memory_of(value) or MEMORY_UNREAD
 
     def _say_limits(self) -> None:
-        """Each slider's help line, as its value now stands."""
+        """Each slider's status line, as its value now stands."""
         for slider_id, help_id in ((CPU, CPU_HELP), (MEMORY, MEMORY_HELP)):
             value = self.query_one(f"#{slider_id}", Slider).value
             words = self._comes_to(SLIDERS[slider_id], value)
