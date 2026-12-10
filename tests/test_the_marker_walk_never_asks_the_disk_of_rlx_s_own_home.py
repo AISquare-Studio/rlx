@@ -1064,6 +1064,11 @@ def test_a_variable_naming_the_old_home_by_another_spelling_is_it_as_before(
             {"st_mode": stat.S_IFDIR | 0o777, "st_reparse_tag": JUNCTION_TAG}, True, id="a junction"
         ),
         pytest.param(
+            {"st_mode": stat.S_IFDIR | 0o777, "st_reparse_tag": JUNCTION_TAG},
+            True,
+            id="a junction whose target is missing",
+        ),
+        pytest.param(
             {"st_mode": stat.S_IFLNK | 0o777, "st_reparse_tag": 0xA000000C},
             True,
             id="a Windows symbolic link",
@@ -1089,9 +1094,11 @@ def test_a_junction_s_lstat_is_a_link_and_no_other_reparse_point_is(
     """JF1: :func:`paths.is_link_or_junction`, the one test of a link the home rule's call
     sites ask (the variable's own ``lstat``, and the listing of the folder a link is in), says
     a junction is a link by its reparse tag alone, as ``os.path.isjunction`` does on 3.12 and
-    as 3.11's ``lstat`` lets it: ``S_ISLNK`` is ``False`` for one, its mode a folder's. No
-    other reparse point is a link (``os.readlink`` reads none of them), and off Windows, where
-    a ``stat`` has no tag, it is ``S_ISLNK`` alone."""
+    as 3.11's ``lstat`` lets it: ``S_ISLNK`` is ``False`` for one, its mode a folder's. A
+    junction whose target is missing is one too: its ``lstat`` is the junction's own, the same
+    whatever its target, so nothing of the target is asked. No other reparse point is a link
+    (``os.readlink`` reads none of them), and off Windows, where a ``stat`` has no tag, it is
+    ``S_ISLNK`` alone."""
     assert paths.is_link_or_junction(cast(os.stat_result, SimpleNamespace(**info))) is a_link
 
 
@@ -1099,6 +1106,7 @@ def test_a_junction_s_lstat_is_a_link_and_no_other_reparse_point_is(
     "case",
     [
         "a variable naming a junction to ~/.aisquare",
+        "a variable naming a junction to ~/.aisquare while it is not there",
         "~/.rlx once the move left ~/.aisquare a junction to it",
         "a variable naming a junction to that junction",
     ],
@@ -1112,10 +1120,14 @@ def test_a_junction_is_a_link_to_the_home_rule_on_every_os(
     and ``DirEntry.is_symlink``, both ``False`` for a junction, where two ``stat``-s followed
     it before. Each link here is told as Windows tells a junction
     (:func:`_told_as_windows_tells_a_junction`), so both call sites are pinned on every OS:
-    the variable's own ``lstat`` (the first and third cases) and the listing of the folder
-    ``~/.aisquare`` is in (the second)."""
+    the variable's own ``lstat`` (the first, second and fourth cases) and the listing of the
+    folder ``~/.aisquare`` is in (the third). A junction to a ``~/.aisquare`` that is not
+    there names it all the same, by its text: the default home, ``~/.rlx`` with neither
+    there (JF1's addendum)."""
     old = user_home / ".aisquare"
-    if case.startswith("a variable naming a junction to ~/"):
+    if case.endswith("while it is not there"):
+        expected = (user_home / ".rlx", paths.NEW)
+    elif case.startswith("a variable naming a junction to ~/"):
         _lay_out(old)
         expected = (old, paths.OLD)
     else:
@@ -1166,6 +1178,34 @@ def test_a_variable_naming_a_real_junction_to_the_old_home_is_the_default_home(
     assert paths.LinkReader().is_a_link(alias)
     assert paths.LinkReader().leads_to(alias) == Path(os.path.realpath(user_home)) / ".aisquare"
     assert paths.home_of() == expected
+    assert paths.home_of() == paths.home_of(
+        {name: value for name, value in os.environ.items() if name != variable}
+    )
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV, paths.HOME_ENV_VAR])
+def test_a_variable_naming_a_real_junction_to_an_old_home_that_is_not_there_is_the_default(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """JF1's addendum on Windows: a variable naming a real junction to ``~/.aisquare`` while
+    ``~/.aisquare`` is not there (made, linked, then removed: a dangling junction) is the
+    default home, ``~/.rlx`` with neither home there, as a dangling symbolic link to it is.
+    The junction's own ``lstat`` and text name ``~/.aisquare``; nothing of the target is
+    asked. Since 0.10.3 ``home_of`` gave the junction itself."""
+    old = user_home / ".aisquare"
+    old.mkdir()
+    alias = tmp_path / "alias"
+    _junction(alias, old)
+    old.rmdir()
+    monkeypatch.setenv(variable, str(alias))
+    assert getattr(os.lstat(alias), "st_reparse_tag", None) == JUNCTION_TAG, "the premise"
+    assert not os.path.exists(alias), "the premise: a junction to nothing"
+    assert not os.path.lexists(old), "the premise: no ~/.aisquare"
+
+    assert paths.LinkReader().is_a_link(alias)
+    assert paths.LinkReader().leads_to(alias) == Path(os.path.realpath(user_home)) / ".aisquare"
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
     assert paths.home_of() == paths.home_of(
         {name: value for name, value in os.environ.items() if name != variable}
     )
