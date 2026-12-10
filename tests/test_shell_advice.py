@@ -292,9 +292,8 @@ ALLOWED: dict[str, str] = {
     "services/settings.py::_owners_limits": (
         "agent: power saver's refusal to one who is not the owner, who asks the owner (PS1)"
     ),
-    "services/settings.py::set_value": (
-        "agent: power saver's refusal of config set to one who is not the owner (PS1); every "
-        "other key's path names no command"
+    "services/settings.py::_owners_key": (
+        "agent: power saver's refusal of config set or unset to one who is not the owner (PS1)"
     ),
     "services/fleet.py::_refuse_an_agents_opening_command": (
         "agent: the refusal of a spawn an agent makes"

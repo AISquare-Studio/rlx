@@ -457,7 +457,9 @@ class PowerSaverPart:
     The tick runs in a worker of its own, as the TUI's does: a pause waits out its grace and a
     turn-off restarts the agents it paused, which on the host's one thread would hold every
     other part (the nudges, the usage read). A tick is not started while one still runs; the
-    health is the last finished tick's. ``start`` is the seam: how a tick is run."""
+    health is the last finished tick's. ``start`` is the seam: how a tick is run. Its methods
+    have names of their own: the config-write guard follows calls by bare name, and a
+    ``_run`` here chained a hook through ``store_broker._run`` to a config write."""
 
     name = "power-saver"
     first = 0.0
@@ -471,8 +473,8 @@ class PowerSaverPart:
         from aisquare.services import power_saver
 
         self.every = power_saver.TICK_SECONDS
-        self._tick = tick
-        self._start = start
+        self._power_saver_tick = tick
+        self._start_a_tick = start
         self._idle = threading.Event()
         self._idle.set()
         self._health = PartHealth("waiting", "its first tick is running")
@@ -484,25 +486,29 @@ class PowerSaverPart:
         if self._idle.is_set():  # only the host's thread starts one: no race to clear it
             self._idle.clear()
             try:
-                self._start(self._run)
+                self._start_a_tick(self._tick_in_its_worker)
             except Exception:
                 self._idle.set()
                 raise
         return self._health
 
-    def _run(self) -> None:
+    def _tick_in_its_worker(self) -> None:
         try:
-            self._health = self._ticked()
+            self._health = self._power_saver_health()
         except Exception as exc:  # the host's own catch is on its thread, not this one
             _log.exception("the service's power-saver failed")
             self._health = PartHealth("error", _said(exc))
         finally:
             self._idle.set()
 
-    def _ticked(self) -> PartHealth:
+    def _power_saver_health(self) -> PartHealth:
         from aisquare.services import power_saver
 
-        report = self._tick() if self._tick else power_saver.tick_power_saver(by="service")
+        report = (
+            self._power_saver_tick()
+            if self._power_saver_tick
+            else power_saver.tick_power_saver(by="service")
+        )
         if not isinstance(report, power_saver.Report):
             return PartHealth("ok", "ticked")
         if report.skipped == "off":
