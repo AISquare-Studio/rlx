@@ -510,6 +510,21 @@ _LINK_HOPS = 40
 _LONG_PREFIX = "\\\\?\\"
 _LONG_UNC_PREFIX = "\\\\?\\UNC\\"
 
+#: A Windows junction's reparse tag (``IO_REPARSE_TAG_MOUNT_POINT``, ``winnt.h``), which only
+#: Windows' ``stat`` module names: what ``mklink /J`` makes, and what the move leaves at
+#: ``~/.aisquare`` where Windows makes no symbolic link (no Developer Mode).
+_JUNCTION_TAG: int = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_link_or_junction(info: os.stat_result) -> bool:
+    """Whether ``info``, an entry's own ``lstat``, is a link the home rule reads by its text
+    (``os.readlink``, which reads both): a symbolic link, or a Windows junction, its reparse
+    tag a mount point's. ``S_ISLNK`` and ``DirEntry.is_symlink`` say a junction is none, so
+    from 0.10.3 an ``RLX_HOME`` naming one to ``~/.aisquare`` was a home of its own (JF1).
+    The tag is what Python 3.12's ``os.path.isjunction`` asks, and 3.11's ``lstat`` has it
+    too. Off Windows a ``stat`` has no tag, and this is ``S_ISLNK`` alone."""
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
+
 
 def _segments(rest: str) -> list[str]:
     r"""``rest``'s segments, a ``\\?\`` path's after its prefix. A trailing ``\`` is no
@@ -597,10 +612,12 @@ class LinkReader:
         return self._resolved[key]
 
     def is_a_link(self, path: Path) -> bool:
-        """Whether ``path`` is a symbolic link, as the folder it is in lists it. ``False``
-        where that folder cannot be listed or lists no entry spelt so. On a file system that
-        lists no types (``DT_UNKNOWN``) ``DirEntry.is_symlink`` asks ``lstat`` of that entry
-        alone: the one case it is touched."""
+        """Whether ``path`` is a symbolic link, or on Windows a junction, as the folder it is
+        in lists it. ``False`` where that folder cannot be listed or lists no entry spelt so.
+        On a file system that lists no types (``DT_UNKNOWN``) ``DirEntry.is_symlink`` asks
+        ``lstat`` of that entry alone: the one case it is touched. Windows lists each entry's
+        reparse tag with its name, so the ``lstat`` a junction is told by
+        (:func:`is_link_or_junction`) is the listing's, never a read (JF1)."""
         folder = os.fspath(path.parent)
         if folder not in self._listed:
             try:
@@ -609,8 +626,14 @@ class LinkReader:
             except OSError:
                 self._listed[folder] = None
         entry = (self._listed[folder] or {}).get(path.name)
+        if entry is None:
+            return False
         try:
-            return entry is not None and entry.is_symlink()
+            if entry.is_symlink():
+                return True
+            return sys.platform == "win32" and is_link_or_junction(
+                entry.stat(follow_symlinks=False)
+            )
         except OSError:
             return False
 
@@ -762,9 +785,10 @@ def _names_the_old_default(named: Path, base: Path) -> bool:
     ``named`` a link to it (an alias: ``lstat`` of ``named``, the home this process reads
     next, never of ``~/.aisquare``); or ``~/.aisquare`` a link to ``named`` (``~/.rlx`` once
     the move linked it: told a link by the listing of the folder it is in, and its text read
-    only then, :meth:`LinkReader.where_it_links`). Another name for the folder that is no
-    link (a bind mount, macOS's ``/System/Volumes/Data`` firmlink) is not seen, where two
-    ``stat``-s saw it before."""
+    only then, :meth:`LinkReader.where_it_links`). A link here is a Windows junction too
+    (:func:`is_link_or_junction`), as two ``stat``-s followed one before 0.10.3 (JF1).
+    Another name for the folder that is no link (a bind mount, macOS's
+    ``/System/Volumes/Data`` firmlink) is not seen, where two ``stat``-s saw it before."""
     old = base / OLD_HOME_NAME
     reader = LinkReader()
     ones, others = _spellings_of(reader, named), _spellings_of(reader, old)
@@ -784,12 +808,13 @@ def _names_the_old_default(named: Path, base: Path) -> bool:
 
 
 def _where_the_named_home_links(reader: LinkReader, named: Path, old: set[str]) -> tuple[Path, ...]:
-    """Each place ``named``, the home a variable names, leads when it is a link, asked of
-    ``named`` itself (``lstat``: the home this process reads next, or a link to one) and of
-    each link after it, up to one spelt as one of ``old`` (``~/.aisquare``, never read)."""
+    """Each place ``named``, the home a variable names, leads when it is a link or a junction
+    (:func:`is_link_or_junction`), asked of ``named`` itself (``lstat``: the home this process
+    reads next, or a link to one) and of each link after it, up to one spelt as one of ``old``
+    (``~/.aisquare``, never read)."""
     named = _made_absolute(named)
     try:
-        if not stat.S_ISLNK(os.lstat(named).st_mode):
+        if not is_link_or_junction(os.lstat(named)):
             return ()
     except (OSError, ValueError):
         return ()

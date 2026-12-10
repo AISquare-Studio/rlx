@@ -2636,13 +2636,15 @@ def _user_home() -> Path:
 def _is_link(path: Path) -> bool:
     """A symlink, or on Windows a junction — anything a delete could be led through.
 
-    ``os.path``'s, which never raise: ``Path.is_symlink`` raised PermissionError on 3.11
-    to 3.13 under a folder this user cannot enter (round 19 of #257).
+    By its own ``lstat`` (:func:`paths.is_link_or_junction`): a junction by its reparse tag,
+    which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is 3.12's (JF1).
+    Never raises, as ``os.path.islink`` never did: ``Path.is_symlink`` raised
+    PermissionError on 3.11 to 3.13 under a folder this user cannot enter (round 19 of #257).
     """
-    if os.path.islink(path):
-        return True
-    is_junction = getattr(os.path, "isjunction", None)  # Python 3.12+
-    return bool(is_junction(path)) if is_junction is not None else False
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _home_there(home: Path) -> tuple[bool, str | None]:
