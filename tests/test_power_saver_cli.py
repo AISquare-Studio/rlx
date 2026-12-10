@@ -9,6 +9,7 @@ here is a stub; no test reads this machine's processes or changes one's priority
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 import threading
@@ -97,26 +98,29 @@ def test_on_linux_on_says_before_anything_is_lowered_that_nice_19_lasts(
 ) -> None:
     """Printed before the first tick, which is what lowers anything: its stand-in prints a mark,
     and the note comes first in what the person sees. Each platform as it is, on every CI leg:
-    its before-on note and whether the CLI ticks there (``ticks_here``) both."""
+    its before-on note and whether the CLI ticks there (``ticks_here``) both. The CLI has no
+    width to keep to, so its note is the whole sentence, why included, not the section's line."""
     said, ticks_on = ps.before_on_said, ps.ticks_here
-    linux = said("linux")
-    assert linux == ps.LINUX_KEPT_LOW and said("darwin") is None and ticks_on("linux")
+    assert said("linux", why=True) == ps.LINUX_KEPT_LOW_WHY != ps.LINUX_KEPT_LOW
+    assert said("darwin", why=True) is None and ticks_on("linux")
 
     def tick(*, by: str) -> ps.Report:
         typer.echo("the first tick lowers", err=True)
         return ps.Report(ps.State(on=True), ("turned on",))
 
     monkeypatch.setattr(ps, "tick_power_saver", tick)
-    monkeypatch.setattr(ps, "before_on_said", lambda: said("darwin"))
+    monkeypatch.setattr(ps, "before_on_said", functools.partial(said, "darwin"))
     monkeypatch.setattr(ps, "ticks_here", lambda: ticks_on("darwin"))
     mac = _rlx("power-saver", "on").output
     assert "note:" not in mac and "the first tick lowers" in mac, "the control: macOS says nothing"
-    monkeypatch.setattr(ps, "before_on_said", lambda: linux)
+    monkeypatch.setattr(ps, "before_on_said", functools.partial(said, "linux"))
     monkeypatch.setattr(ps, "ticks_here", lambda: ticks_on("linux"))
 
     seen = _rlx("power-saver", "on").output
-    assert seen.index(f"note: {ps.LINUX_KEPT_LOW}") < seen.index("the first tick lowers")
-    assert json.loads(_rlx("--json", "power-saver", "on").stdout)["note"] == ps.LINUX_KEPT_LOW
+    assert seen.index(f"note: {ps.LINUX_KEPT_LOW_WHY}") < seen.index("the first tick lowers")
+    assert ps.LINUX_KEPT_LOW not in seen, "the whole sentence, not the section's short line"
+    on = json.loads(_rlx("--json", "power-saver", "on").stdout)
+    assert on["note"] == ps.LINUX_KEPT_LOW_WHY
     assert "nice 19" not in _rlx("power-saver", "off").output, "said before on, not at off"
 
 

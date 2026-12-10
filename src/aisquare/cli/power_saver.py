@@ -80,7 +80,7 @@ def cli_power_saver_on(
             error="config_unwritable",
             hint=f"check the config with: {prog.word()} config show",
         )
-    before = power_saver.before_on_said()
+    before = power_saver.before_on_said(why=True)
     if before is not None:  # said before the tick below lowers anything (Linux's nice 19)
         notes.append(before)
     for line in notes:
@@ -142,7 +142,7 @@ def _say_switched(settings: PowerSaverSettings, report: power_saver.Report | Non
             "memory_percent": settings.memory_percent,
             "tick": None if report is None else report.said(),
         }
-        before = power_saver.before_on_said() if settings.enabled else None
+        before = power_saver.before_on_said(why=True) if settings.enabled else None
         if before is not None:
             payload["note"] = before
         typer.echo(json.dumps(payload))

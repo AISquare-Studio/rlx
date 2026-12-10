@@ -8,8 +8,8 @@ percentage, with what it comes to on this machine on a status line under it (``a
 14 cores``), said again as the slider moves; then the live line, ``rlx now: 18% CPU · 9%
 memory``, read every few seconds while it shows; and the one short line that it is best
 effort (``services.power_saver.BEST_EFFORT``). On Linux the switch's row says on a status line
-under it, off as on, before anything is lowered, that what it lowers keeps nice 19
-(``services.power_saver.before_on_said``).
+under it, off as on, before anything is lowered, that what it lowers stays at nice 19 until
+it ends (``services.power_saver.before_on_said``).
 
 What each setting does is the page's panel's (SU2, ``settings_kit.HelpPanel``): each row's
 ``help`` (:data:`SWITCH_ABOUT`, :data:`CPU_ABOUT`, :data:`MEMORY_ABOUT`: why it is best
@@ -66,7 +66,7 @@ CPU_LABEL = "CPU limit"
 MEMORY_LABEL = "Memory limit"
 CPU_ABOUT = "Over it, spawns and test runs wait. Work already running finishes its current step."
 MEMORY_ABOUT = (
-    "Over it, spawns wait; then an idle agent is paused, the only way to free its memory."
+    "Over it, spawns and test runs wait; an idle agent is paused, the only way to free memory."
 )
 """What each limit does, with why it is best effort (:data:`power_saver.BEST_EFFORT`, the
 short line under the sliders): each fits the panel's two lines at 80x24."""

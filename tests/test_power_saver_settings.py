@@ -520,10 +520,11 @@ def test_the_panel_says_what_each_setting_does_and_the_section_draws_only_what_i
 ) -> None:
     """SU2: what each setting does is the page's panel's, never drawn in the section. The mouse
     on the switch says the switch's words; the title, the section's line; the keyboard on a
-    slider (the mouse resting on the panel), that limit's words, with why it is best effort.
-    Each fits the panel's two lines at 80x24. What is drawn is what is so, each one short line
-    there: Linux's nice 19 under the switch, what each limit comes to, rlx now (on Windows,
-    that it runs no agents there), and best effort."""
+    slider (the mouse resting on the panel), that limit's words, with why it is best effort:
+    over either limit, spawns and test runs wait (the gate takes both). Each fits the panel's
+    two lines at 80x24. What is drawn is what is so, each one short line there: Linux's nice 19
+    until it ends under the switch, what each limit comes to, rlx now (on Windows, that it runs
+    no agents there), and best effort."""
     monkeypatch.setattr(power_saver, "before_on_said", lambda: power_saver.LINUX_KEPT_LOW)
     settings_service.set_power_saver(True)
     abouts = (
@@ -569,6 +570,8 @@ def test_the_panel_says_what_each_setting_does_and_the_section_draws_only_what_i
         seen["said"] = said
         return seen
 
+    for limit in (section_view.CPU_ABOUT, section_view.MEMORY_ABOUT):
+        assert limit.startswith("Over it, spawns and test runs wait"), "over either, both wait"
     seen = drive(go, size=(80, 24))
     assert seen["explained"] == list(abouts[:3]), "each row's words, for the panel"
     assert seen["drawn"] == [], "no row's words nor the section's line drawn in the section"

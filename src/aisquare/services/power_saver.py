@@ -140,17 +140,24 @@ BEST_EFFORT = "Best effort: aimed for, not promised."
 the settings' panel says of each limit: work already running finishes its current step, and
 a running agent's memory comes back only by pausing it."""
 
-LINUX_KEPT_LOW = "On Linux, what it lowers keeps nice 19."
-"""What Linux's step 1 leaves after off, said before anything is lowered, in one short line
-(the manager's decision: nice 19 stays for 0.10.4), and counted after, with why and how long
-(:func:`kept_low_said`: until each ends, as only root raises a nice value)."""
+LINUX_KEPT_LOW = "Linux: once lowered, nice 19 until it ends."
+"""What Linux's step 1 leaves after off, said before anything is lowered (the manager's
+decision: nice 19 stays for 0.10.4): that it outlasts off, in one short line under App
+settings' switch (45 cells at 80x24). Counted after, at off (:func:`kept_low_said`)."""
+LINUX_KEPT_LOW_WHY = (
+    "On Linux, the agents' processes it lowers keep nice 19 until they end: only root raises "
+    "a nice value again."
+)
+"""The same, with why, where there is no width to keep to: ``rlx power-saver on``'s note."""
 
 
-def before_on_said(platform: str = sys.platform) -> str | None:
+def before_on_said(platform: str = sys.platform, *, why: bool = False) -> str | None:
     """What is said before anything is lowered, on and off alike: under App settings' switch,
-    and by ``rlx power-saver on`` before its first tick. Linux's lasting nice 19; elsewhere
-    nothing."""
-    return LINUX_KEPT_LOW if platform.startswith("linux") else None
+    and, with ``why``, by ``rlx power-saver on`` before its first tick. Linux's lasting nice
+    19; elsewhere nothing."""
+    if not platform.startswith("linux"):
+        return None
+    return LINUX_KEPT_LOW_WHY if why else LINUX_KEPT_LOW
 
 
 # --- the machine -------------------------------------------------------------------------------

@@ -688,8 +688,15 @@ def test_what_was_kept_low_is_said_for_its_platform() -> None:
 
 
 def test_linux_says_its_lasting_nice_19_before_on_and_windows_takes_no_tick() -> None:
-    assert ps.before_on_said("linux") == ps.LINUX_KEPT_LOW
-    assert ps.before_on_said("darwin") is None and ps.before_on_said("win32") is None
+    """Said before on, so it says the lowering outlasts off: the section's one line, and the
+    CLI's note, which has no width to keep to, with why as well."""
+    short, whole = ps.before_on_said("linux"), ps.before_on_said("linux", why=True)
+    assert (short, whole) == (ps.LINUX_KEPT_LOW, ps.LINUX_KEPT_LOW_WHY)
+    assert short is not None and "nice 19 until it ends" in short
+    assert whole is not None and "until they end: only root raises a nice value" in whole
+    for elsewhere in ("darwin", "win32"):
+        assert ps.before_on_said(elsewhere) is None
+        assert ps.before_on_said(elsewhere, why=True) is None
     assert (ps.ticks_here("win32"), ps.ticks_here("darwin"), ps.ticks_here("linux")) == (
         False,
         True,
