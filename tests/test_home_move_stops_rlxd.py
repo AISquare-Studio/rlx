@@ -276,9 +276,12 @@ def _registered(
 
 
 def _end(holder: _Holder) -> None:
-    os.close(holder.fd)
-    for path in (holder.lock, holder.lock.with_suffix(".json")):
-        path.unlink(missing_ok=True)
+    """The daemon ends as a registered one leaves (``Registration.deregister``): its record,
+    its lock let go, then its lock file, each delete tried again while Windows refuses it. A
+    reader polling the registry (the restart helper) holds a record open for its read, and
+    Python opens files without sharing their deletion: a bare ``unlink`` then fails with
+    ``WinError 32``, where rlx's leave and rlxd's (``registry.rs``) wait for the read."""
+    daemons.REGISTRY.leave(holder.record.id, holder.fd)
 
 
 class _Killed(BaseException):
