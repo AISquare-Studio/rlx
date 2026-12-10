@@ -1520,6 +1520,13 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         )
 
     def _compose_preferences(self) -> ComposeResult:
+        # Power saver (PS1) first, in sight as the tab opens: the owner turns it on as a
+        # meeting starts (the design's place for it). Off, it is its title and one row,
+        # so at 80x24 the release check and the fold below still show. Its own module, as the
+        # tray's.
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        yield PowerSaverSection(id="settings-power-saver")
         yield Section(*self.UPDATES_SECTION)
         yield SettingRow(
             "Check for a new release daily",
@@ -1823,6 +1830,9 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         from aisquare.cli.ui.views.settings_tray import TrayToggle  # its own module (#34)
 
         self.query_one(TrayToggle).reread(config)
+        from aisquare.cli.ui.views.settings_power_saver import PowerSaverSection
+
+        self.query_one(PowerSaverSection).reread(config)
         for role in self._roles:
             row = self._role_row(role)
             if row is None:

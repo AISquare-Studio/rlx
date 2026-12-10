@@ -454,6 +454,53 @@ def _account(slot: int | None, labels: dict[int, str]) -> str | None:
     return labels.get(slot) or accounts_core.slot_name(slot)
 
 
+def agent_roots(rows: list[FleetAgent], server_of: ServerOf | None = None) -> dict[str, int]:
+    """Row id → the pid its tmux pane started, for each of ``rows`` its launch record places
+    (``fleet.placed_row``: its server, socket and pane the record's, never the store's, as
+    every act of the fleet's) and whose pane its server holds now: the roots of the trees
+    :func:`sample` charges, read the same way (one ``list-panes`` per server; a row that
+    predates its server holds none of its panes). A row no record places, one rewritten in
+    the store, one whose server did not answer, or whose pane is gone or dead, is left out.
+    What power saver (PS1) measures, lowers and pauses by."""
+    if not rows:
+        return {}
+    if server_of is None:
+        config = fleet_service.settings()
+        server_of = functools.partial(fleet_service.server_of, config=config)
+    placed: list[FleetAgent] = []
+    for row in rows:
+        try:
+            placed.append(fleet_service.placed_row(row))
+        except Exception:  # no record, or the row rewritten: never acted on
+            continue
+    panes, _unanswered = _pane_pids(placed, server_of)
+    roots: dict[str, int] = {}
+    for agent in placed:
+        found = panes.get(agent.id)
+        if found is None or agent.pane_id not in found.pids:
+            continue
+        if fleet_service._outlived(agent, found.server_started):
+            continue
+        pid = found.pids[agent.pane_id]
+        if pid is not None:
+            roots[agent.id] = pid
+    return roots
+
+
+def agent_rss_kb(agent: FleetAgent, table: process_table.Table, root: int) -> int:
+    """The resident memory of the agent itself: its pane's tree (:meth:`process_table.Table.tree`)
+    less its own work's (:meth:`process_table.Table.own_work`, what :func:`own_work_running`
+    reads), which a pause would not free for good. Power saver (PS1) ranks the agents it may
+    pause by it. The whole tree's when the work cannot be told apart; ``0`` for a root ``ps``
+    does not list."""
+    use = table.tree(root)
+    if use is None:
+        return 0
+    names = {Path(agent.binary).name} if agent.binary else set()
+    work = table.own_work(root, agent_names=names) or []
+    return max(0, use.rss_kb - sum(proc.rss_kb for proc in work))
+
+
 def _agent_use(
     row: FleetAgent,
     project: str,

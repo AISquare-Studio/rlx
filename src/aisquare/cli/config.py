@@ -66,12 +66,17 @@ def set_(
             stored = settings_service.set_value(key, value)
     except KeyError:
         fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    except settings_service.NotTheOwners as exc:  # power saver's, from an agent (PS1)
+        fail(str(exc), error="owner_only", ref=key, detail=str(exc))
     except ValueError as exc:
         fail(str(exc), error="invalid_value", ref=key)
     emit_config_value(key, stored)
     note = settings_service.what_it_changes(key, stored)
     if note and not get_state().json_output:
         stdout_console().print(note, style="dim")
+    moved = settings_service.clamped_on_set(key, value, stored)
+    if moved:  # said under --json too, on stderr: stdout's one object holds the stored value
+        typer.echo(f"note: {moved}", err=True)
 
 
 @app.command("unset")
@@ -84,6 +89,8 @@ def config_unset(
             stored = settings_service.unset_value(key)
     except KeyError:
         fail(f"unknown config key: {key}", error="unknown_key", ref=key)
+    except settings_service.NotTheOwners as exc:  # power saver's, from an agent (PS1)
+        fail(str(exc), error="owner_only", ref=key, detail=str(exc))
     except ValueError as exc:
         fail(str(exc), error="written_whole", ref=key)
     emit_config_value(key, stored)
@@ -142,6 +149,7 @@ def config_reset(
         if not typer.confirm(question, default=False):
             stdout_console().print("nothing reset")
             return
+    kept = settings_service.power_saver_kept_by_a_reset()
     with expected_config_write_errors():
         backup = settings_service.reset_settings()
-    emit_config_reset(config, backup)
+    emit_config_reset(config, backup, power_saver_kept=kept and backup is not None)

@@ -18,6 +18,7 @@ import codecs
 import contextlib
 import contextvars
 import errno
+import math
 import os
 import re
 import shutil
@@ -28,10 +29,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 import tomli_w
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from aisquare.core import paths
 from aisquare.core.atomic import write_replacing
@@ -1457,6 +1466,106 @@ class SharingSettings(BaseModel):
     active_ping: bool = True
 
 
+class PercentRange(NamedTuple):
+    """Where a power saver limit may sit: ``low`` to ``high`` percent, in steps of ``step``."""
+
+    low: int
+    high: int
+    step: int
+
+    def kept(self, value: float) -> int:
+        """``value`` on the nearest step, inside the range."""
+        stepped = self.low + round((value - self.low) / self.step) * self.step
+        return int(min(self.high, max(self.low, stepped)))
+
+
+POWER_SAVER_RANGES: Final[dict[str, PercentRange]] = {
+    "cpu_percent": PercentRange(10, 80, 5),
+    "memory_percent": PercentRange(20, 80, 5),
+}
+"""``[power_saver]``'s two limits and where each may sit (PS1)."""
+
+
+class PowerSaverSettings(BaseModel):
+    """``[power_saver]`` — keep rlx to a CPU and memory budget while a person needs the machine
+    (PS1, the owner's ask): App settings ▸ User preferences ▸ *Power saver*, the tray's *Power
+    saver* item and ``rlx power-saver on|off``.
+
+    ``enabled`` off, the default. On, rlx keeps its agents and itself (``services.power_saver``):
+    every agent process at background priority; new spawns held, and ``fleet gate`` one run at
+    a time, while rlx is over either limit; a board note to every running manager; and, while
+    memory stays over its limit, the agents idle at an empty prompt paused, largest first.
+
+    ``cpu_percent`` (10 to 80, in steps of 5, default 25) and ``memory_percent`` (20 to 80,
+    default 35) are shares of the whole machine: the summed CPU of rlx's processes over every
+    logical CPU, and their resident memory over the machine's. A value off its range or its step
+    (a hand edit, ``config set``) is put on the nearest step inside it, and the change is kept
+    in :attr:`clamped`, which every surface says (never silent)."""
+
+    enabled: bool = False
+    cpu_percent: int = 25
+    memory_percent: int = 35
+    _clamped: dict[str, tuple[object, int]] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _onto_a_step(cls, data: Any, handler: Any) -> Any:
+        """Each limit the file gives put on its range's nearest step, and what it said kept
+        beside what is used (:attr:`clamped`). A value that is no number is left for the field
+        to refuse, as any other field's is."""
+        moved: dict[str, tuple[object, int]] = {}
+        if isinstance(data, dict):
+            data = dict(data)
+            for key, span in POWER_SAVER_RANGES.items():
+                said = data.get(key)
+                if isinstance(said, bool):  # a switch's value, not a share: refused, not 1
+                    raise ValueError(f"{key} is a percentage, not {str(said).lower()}")
+                number = _a_number(said)
+                if number is None:
+                    continue
+                kept = span.kept(number)
+                if kept != number:
+                    moved[key] = (said, kept)
+                data[key] = kept
+        model = handler(data)
+        model._clamped = {**model._clamped, **moved} if moved else model._clamped
+        return model
+
+    @property
+    def clamped(self) -> dict[str, tuple[object, int]]:
+        """Each limit whose value was moved onto its range: what was given, and what is used."""
+        return dict(self._clamped)
+
+    def clamp_lines(self) -> list[str]:
+        """What :attr:`clamped` says, one line a limit: ``cpu_percent was 95: it is 10 to 80 in
+        steps of 5, so 80 is used``."""
+        lines = []
+        for key, (said, kept) in self._clamped.items():
+            span = POWER_SAVER_RANGES[key]
+            lines.append(
+                f"{key} was {said}: it is {span.low} to {span.high} in steps of {span.step}, "
+                f"so {kept} is used"
+            )
+        return lines
+
+
+def _a_number(value: object) -> float | None:
+    """``value`` as a number when it is one (an int, a float, or a string of one), else
+    ``None``; never a bool, and never ``nan`` or an infinity."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
 class AppConfig(BaseModel):
     """Root configuration object persisted at ``~/.rlx/config.toml``."""
 
@@ -1482,6 +1591,7 @@ class AppConfig(BaseModel):
     tray: TraySettings = Field(default_factory=TraySettings)
     sharing: SharingSettings = Field(default_factory=SharingSettings)
     service: ServiceSettings = Field(default_factory=ServiceSettings)
+    power_saver: PowerSaverSettings = Field(default_factory=PowerSaverSettings)
 
 
 #: Sections an older build read and this one does not, each with why. An unknown section
@@ -2211,7 +2321,7 @@ def _a_mode_to_keep(written: Path) -> bool:
 _BACKUP_STAMP = "%Y%m%dT%H%M%SZ"
 
 
-def reset_config(path: Path | None = None) -> Path | None:
+def reset_config(path: Path | None = None, *, keep_power_saver: bool = False) -> Path | None:
     """Every setting back to its system default: returns where the user's file went, or ``None``.
 
     The file at ``path`` (default: the standard location) moves aside to
@@ -2231,13 +2341,16 @@ def reset_config(path: Path | None = None) -> Path | None:
     the next ``rlx init`` would add back an item they had turned off (the manager's decision
     on #33). And ``[experimental] remote`` once decided, for the same reason: undecided again,
     a home where Remote was set up would read as on, an off undone behind the person's back
-    (#46). The new file holds those and ``config_version`` alone.
+    (#46). And ``[power_saver]`` as the file holds it, with ``keep_power_saver``: a reset run
+    from a fleet agent's environment leaves the owner's switch and limits alone, as
+    ``rlx power-saver`` and ``config set`` refuse them there (PS1). The new file holds those
+    and ``config_version`` alone.
     """
     target = path or paths.config_path()
     written = Path(os.path.realpath(target))
     if not written.is_file() or not holds_a_setting(target):
         return None
-    kept = _kept_by_a_reset(written)
+    kept = _kept_by_a_reset(written, keep_power_saver=keep_power_saver)
     stamp = datetime.now(UTC).strftime(_BACKUP_STAMP)
     backup = target.with_name(f"{target.name}.bak-{stamp}")
     counter = 1
@@ -2265,24 +2378,29 @@ class _KeptExperimental(BaseModel):
 
 
 class _KeptByAReset(BaseModel):
-    """What a reset leaves in ``config.toml``: its version, ``[service]``, and
-    ``[experimental] remote``, each only when the file held it."""
+    """What a reset leaves in ``config.toml``: its version, ``[service]``,
+    ``[experimental] remote`` and, from an agent's environment, ``[power_saver]``, each only
+    when the file held it."""
 
     config_version: int = CONFIG_VERSION
     service: ServiceSettings | None = None
     experimental: _KeptExperimental | None = None
+    power_saver: dict[str, Any] | None = None
 
 
-def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
+def _kept_by_a_reset(written: Path, *, keep_power_saver: bool = False) -> _KeptByAReset | None:
     """What of the file at ``written`` a reset leaves in place: its ``[service]`` table's
     ``start_at_login`` and its ``[experimental] remote``, when it holds them, read from its
     text when the file does not parse (:func:`salvaged_start_at_login`,
     :func:`salvaged_remote`): the reset rlx recommends for a broken file must not lose an off
-    (tester of #33, round 2). ``None`` when it holds neither."""
+    (tester of #33, round 2). With ``keep_power_saver``, its ``[power_saver]`` table as it
+    holds it, when it parses (one that does not reads as power saver off already). ``None``
+    when it holds none of them."""
     try:
         raw = despite_windows_contention(written.read_bytes)
     except OSError:
         return None
+    saver: dict[str, Any] | None = None
     try:
         data = _parse_toml(raw)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -2290,11 +2408,15 @@ def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
     else:
         login = _a_choice(data, "service", "start_at_login")
         remote = _a_choice(data, "experimental", "remote")
-    if login is None and remote is None:
+        table = data.get("power_saver")
+        if keep_power_saver and isinstance(table, dict) and table:
+            saver = table
+    if login is None and remote is None and saver is None:
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
         experimental=None if remote is None else _KeptExperimental(remote=remote),
+        power_saver=saver,
     )
 
 

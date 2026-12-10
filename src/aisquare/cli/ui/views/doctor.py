@@ -100,7 +100,8 @@ RLX_COMMANDS = (
     "config",
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
-    "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
+    "move-home", "note", "open", "outcomes", "persona", "policy", "power-saver", "project",
+    "remember",
     "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
     "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip

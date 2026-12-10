@@ -611,12 +611,19 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
         typer.echo("# no overrides: every setting is at its system default")
 
 
-def emit_config_reset(config: Path, backup: Path | None) -> None:
-    """Report ``config reset``: where the user's file went, or that there was nothing to reset."""
+def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bool = False) -> None:
+    """Report ``config reset``: where the user's file went, or that there was nothing to reset;
+    and, from a fleet agent's environment, that ``[power_saver]`` stayed as it was (PS1)."""
     if get_state().json_output:
-        payload = {"config": str(config), "reset": backup is not None, "backup": None}
+        payload: dict[str, Any] = {
+            "config": str(config),
+            "reset": backup is not None,
+            "backup": None,
+        }
         if backup is not None:
             payload["backup"] = str(backup)
+        if power_saver_kept:
+            payload["power_saver_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
         stdout_console().print(
@@ -627,6 +634,10 @@ def emit_config_reset(config: Path, backup: Path | None) -> None:
         stdout_console().print(
             f"✓ every setting is back at its system default; your file is kept as {backup}"
         )
+        if power_saver_kept:
+            from aisquare.services.settings import POWER_SAVER_KEPT
+
+            stdout_console().print(f"note: {POWER_SAVER_KEPT}")
 
 
 def emit_config_value(key: str, value: str) -> None:

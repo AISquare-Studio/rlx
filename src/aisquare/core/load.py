@@ -13,6 +13,11 @@ reads busy (``services.fleet``):
   While it is at warn or worse on macOS, the reading also names the file-event service when
   it holds 2 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
   owner's Mac that held 11 GB while every hold said only "memory pressure warn".
+- **Power saver** (PS1): while the person's power saver is on and rlx is over its CPU or
+  memory limit (``services.power_saver``), read there and handed to :func:`evaluate` first
+  by ``fleet capacity``, which names it ahead of the machine's own. A spawn reads it on its
+  own (``fleet._admit_by_power_saver``): it holds an agent's spawn at any count, never the
+  person's.
 - **Thermal**: on macOS, the thermal pressure level the kernel posts
   (``notifyutil -g com.apple.system.thermalpressurelevel``: 0 nominal, 1 moderate,
   2 heavy, 3 trapping, 4 sleeping; no root), busy at ``busy_thermal``. Elsewhere there is
@@ -29,7 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -225,12 +230,18 @@ def evaluate(
     thresholds: Thresholds,
     *,
     file_events: int | None = None,
+    first: Sequence[Signal] = (),
 ) -> Reading:
     """The readings against ``thresholds``: one signal each, in the order a hold names them.
     Linux's CPU pressure is listed only where the kernel has it. ``file_events``: fseventsd's
     resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
-    signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92)."""
-    signals = list(cpu_signals(load, thresholds))
+    signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92).
+
+    ``first``: signals read elsewhere that go before the machine's own, so ``fleet capacity``
+    names them first: power saver's (PS1, ``services.power_saver.busy_signal``), which is the
+    person's own limit on rlx and says why better than a load average would."""
+    signals = list(first)
+    signals.extend(cpu_signals(load, thresholds))
     signals.append(_memory_signal(head, thresholds.memory, file_events))
     signals.append(_thermal_signal(heat, thresholds.thermal))
     return Reading(tuple(signals))
