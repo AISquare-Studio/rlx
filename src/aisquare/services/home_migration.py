@@ -3047,9 +3047,12 @@ def _roll_back_move(journal: Journal | None = None) -> bool:
 
 
 def _undo_link(journal: Journal) -> None:
-    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it."""
+    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it: one the journal
+    says it made, or, after a crash between making it and writing that down, the link or
+    junction (:func:`_a_link`) at ``~/.aisquare`` once the root was renamed. ``os.unlink``
+    removes a junction as it does a link (JF1)."""
     old_root = Path(journal.old_root)
-    if journal.linked or (not journal.named and journal.flipped and old_root.is_symlink()):
+    if journal.linked or (not journal.named and journal.flipped and _a_link(old_root)):
         with contextlib.suppress(FileNotFoundError):
             old_root.unlink()
         journal.linked = False
