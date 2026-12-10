@@ -122,6 +122,7 @@ def config_reset(
         if not typer.confirm(question, default=False):
             stdout_console().print("nothing reset")
             return
+    kept = settings_service.power_saver_kept_by_a_reset()
     with expected_config_write_errors():
         backup = settings_service.reset_settings()
-    emit_config_reset(config, backup)
+    emit_config_reset(config, backup, power_saver_kept=kept and backup is not None)

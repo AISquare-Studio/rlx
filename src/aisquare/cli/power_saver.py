@@ -119,7 +119,10 @@ def cli_power_saver_status() -> None:
 
 
 def _tick_now() -> power_saver.Report | None:
-    """One tick, as the switch now says; ``None`` when it failed (the next one tries)."""
+    """One tick, as the switch now says; ``None`` when it failed (the next one tries), and on
+    Windows, where no step applies (``power_saver.ticks_here``; status's steps line says so)."""
+    if not power_saver.ticks_here():
+        return None
     try:
         return power_saver.tick_power_saver(by=power_saver.CLI_TICK)
     except Exception as exc:  # the switch is saved: a running rlx takes it from there
@@ -135,6 +138,9 @@ def _say_switched(settings: PowerSaverSettings, report: power_saver.Report | Non
             "memory_percent": settings.memory_percent,
             "tick": None if report is None else report.said(),
         }
+        before = power_saver.before_on_said() if settings.enabled else None
+        if before is not None:
+            payload["note"] = before
         typer.echo(json.dumps(payload))
         return
     if settings.enabled:
@@ -142,6 +148,9 @@ def _say_switched(settings: PowerSaverSettings, report: power_saver.Report | Non
             f"Power saver is on: rlx keeps its agents to {settings.cpu_percent}% CPU and "
             f"{settings.memory_percent}% memory, as best it can."
         )
+        before = power_saver.before_on_said()
+        if before is not None:
+            typer.echo(f"note: {before}")
     else:
         typer.echo("Power saver is off: agents run at normal priority, and nothing is held for it.")
     if report is not None:
@@ -229,16 +238,15 @@ def _left_lines(state: power_saver.State) -> list[str]:
     """Off: what turning off left undone, which a running rlx tries again."""
     if not state.left_to_undo:
         return []
-    minutes = int(power_saver.RETRY_EVERY.total_seconds() // 60)
-    lines = [
-        f"  Still paused:  {each.label} (its resume failed; tried again every {minutes} min)"
-        for each in state.paused
-    ]
+    lines = [f"  Still paused:  {each.label} (its resume failed)" for each in state.paused]
     if state.lowered:
         lines.append(
             f"  Still lowered: {len(state.lowered)} process(es) at background priority (put "
             "back once ps reads)"
         )
+    if state.kept_low:
+        lines.append(f"  Kept low:      {power_saver.kept_low_said(len(state.kept_low))}")
+    lines.append(f"  Retried:       {power_saver.retry_said()}")
     return lines
 
 
@@ -257,6 +265,7 @@ def _status_json(now: power_saver.Now, machine: power_saver.Machine | None) -> d
         "over": {"cpu": now.verdict.cpu, "memory": now.verdict.memory_over, "any": now.over},
         "since": state.since.isoformat() if state.on and state.since else None,
         "lowered": len(state.lowered),
+        "kept_low": len(state.kept_low),
         "paused": [each.as_json() for each in state.paused],
         "ticking": _ticking(state),
         "problem": state.problem,

@@ -21,12 +21,19 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    without a process per pid, and undone as ``taskpolicy -B`` undoes it (measured the same on
    macOS 27: a child's ``pri`` 31 to 4 and back, no root); on Linux nice 19 and the idle I/O
    class (``ionice -c3``); on Windows, which runs no fleet, nothing. Nothing outside the
-   agents' trees is lowered. Each pid is kept with its start (``ps``'s ``etime``), so a pid
-   is put back only while it is still the process rlx lowered, never one reused since. Off,
-   they get normal priority back, and the processes started under one since, wherever they
-   run then: still in an agent's tree, detached from it, or in a tree whose tmux did not
-   answer (Linux lets only root raise a nice value again: there those keep nice 19 until
-   they end, said in :attr:`State.kept_low`).
+   agents' trees is lowered, nor the captain's tree (:func:`never_lowered`): it is the owner's
+   own chat. Each pid is kept with its start (``ps``'s ``etime``), so a pid is put back only
+   while it is still the process rlx lowered, never one reused since. Off, they get normal
+   priority back, and the processes started under one since, wherever they run then: still
+   in an agent's tree, detached from it, or in a tree whose tmux did not answer. So does
+   every process still in an agent's session that started while power saver was on
+   (:func:`in_agent_sessions`): what an agent started and detached at once (``cmd &`` or
+   ``nohup`` from a tool's shell that exits), which took the background priority before any
+   tick saw it in a tree. One that left the session (``setsid``) is the limit: it keeps the
+   lower priority until it ends. One whose normal priority this user may not give back
+   (Linux lets only root raise a nice value again; a process another user runs, such as one
+   under ``sudo``) keeps it until it ends too: kept in :attr:`State.kept_low`, tried again
+   and said while power saver is off, and forgotten as it ends.
 2. **Hold.** While rlx is over either limit, a spawn an agent asks for is held with the
    reason "power saver", at any agent count and with a fixed ``max_agents_per_project`` too
    (``fleet._admit_by_power_saver``, on :func:`busy_signal`); the person's own spawn is not
@@ -46,13 +53,18 @@ share, and an idle fleet never reaches 35% of a 48 GB Mac (:func:`judge`).
    running), since a pause would kill it. The largest agent first, by its own memory, never
    its work's (``fleet_top.agent_rss_kb``). Never a manager or the captain, never an agent
    mid-turn.
-   Off, exactly the agents rlx paused are resumed. Nothing is frozen (no ``SIGSTOP`` duty
+   Off, exactly the agents rlx paused are resumed, but one whose project the owner has paused
+   since: it stays paused with its project, and the owner's resume of it brings it back
+   (:class:`StaysPaused`). Nothing is frozen (no ``SIGSTOP`` duty
    cycle): tests stopped and started would fail on timing, and agents would chase failures
    that are not real.
 
-**Off is undone in full.** What turning off could not undo stays in the state: an agent whose
-resume failed, and the processes it lowered while ``ps`` could not be read. A tick tries again
-every :data:`RETRY_EVERY` while the switch stays off, and the CLI says what is left, on or off.
+**Off undoes what it can, and says the rest.** What turning off could not undo stays in the
+state: an agent whose resume failed, the processes it lowered while ``ps`` could not be read,
+and the ones whose priority this user may not raise. A tick tries again every
+:data:`RETRY_EVERY` while the switch stays off and an rlx runs (the service, or an open asq),
+and the CLI's status, its ``--json``, the service's health and the Now line say what is left
+until it is undone or has ended.
 
 **Where it ticks.** In the long-running rlx that is up: the rlx service
 (``service_host.PowerSaverPart``) when it runs, else a TUI, in a worker of its own that its
@@ -103,7 +115,8 @@ CLI_TICK = "cli"
 running rlx keeps to it then."""
 RETRY_EVERY = timedelta(minutes=1)
 """While the switch is off, how often a tick tries again what turning off could not undo: a
-resume that failed, or processes put back once ``ps`` reads again."""
+resume that failed, processes put back once ``ps`` reads again, and the ones kept low (which
+it forgets as each ends)."""
 START_SLACK = timedelta(seconds=3)
 """How far apart two reads of one process's start may be and still be that process: ``etime``
 is whole seconds, read a moment after the tick's clock. Further apart, the pid is another
@@ -127,7 +140,26 @@ BEST_EFFORT = (
     "already running finishes its current step, and a running agent's memory can't be taken "
     "back without pausing it."
 )
-"""The design's note, shown under the sliders and by ``rlx power-saver status``."""
+"""The design's note, shown under the sliders (:func:`best_effort_said`)."""
+
+LINUX_KEPT_LOW = (
+    "On Linux, the agents' processes it lowers keep nice 19 until they end: only root raises "
+    "a nice value again."
+)
+"""What Linux's step 1 leaves after off, said before it is turned on (the manager's decision:
+nice 19 stays for 0.10.4), and counted after (:func:`kept_low_said`)."""
+
+
+def best_effort_said(platform: str = sys.platform) -> str:
+    """The section's note: :data:`BEST_EFFORT`, and on Linux :data:`LINUX_KEPT_LOW`."""
+    if platform.startswith("linux"):
+        return f"{BEST_EFFORT} {LINUX_KEPT_LOW}"
+    return BEST_EFFORT
+
+
+def before_on_said(platform: str = sys.platform) -> str | None:
+    """What ``rlx power-saver on`` says before anything is lowered: Linux's lasting nice 19."""
+    return LINUX_KEPT_LOW if platform.startswith("linux") else None
 
 
 # --- the machine -------------------------------------------------------------------------------
@@ -374,6 +406,23 @@ class Paused:
             return None
 
 
+def kept_low_said(count: int, platform: str = sys.platform) -> str:
+    """The processes kept at a lower priority, in words: on Linux, nice 19, which only root
+    raises; elsewhere, ones this user may not change (another user's, such as one under
+    ``sudo``)."""
+    if platform.startswith("linux"):
+        return f"{count} process(es) keep nice 19 until they end (only root raises it here)"
+    return (
+        f"{count} process(es) keep background priority until they end (not this user's to change)"
+    )
+
+
+def retry_said() -> str:
+    """How what is left is tried again: only a running rlx ticks."""
+    minutes = int(RETRY_EVERY.total_seconds() // 60)
+    return f"tried again every {minutes} min while rlx runs (the service, or an open asq)"
+
+
 @dataclass(frozen=True)
 class State:
     """What power saver last found and did, kept between ticks (:data:`STATE_NAME`)."""
@@ -394,11 +443,17 @@ class State:
     read it (:func:`starts`): put back as it turns off while the pid is still that process.
     Forgotten once ``ps`` no longer lists it so (ended, or the pid reused), never only because
     it left an agent's tree."""
+    sessions: Mapping[int, datetime] = field(default_factory=dict)
+    """The agents' sessions while on: each lowered tree's root's session id (its pane's process
+    leads it), with its leader's start, as :attr:`lowered` keeps a pid's. At off, what is still
+    in one is put back (:func:`in_agent_sessions`)."""
     paused: tuple[Paused, ...] = ()
     """The agents rlx paused, which it resumes as it turns off; off, the ones whose resume
     failed, tried again."""
-    kept_low: int = 0
-    """Processes whose priority could not be put back (Linux's nice: only root raises it)."""
+    kept_low: Mapping[int, datetime] = field(default_factory=dict)
+    """The processes whose normal priority could not be put back (Linux's nice: only root
+    raises it), by pid, each with its start, as :attr:`lowered`: tried again while off, said
+    until each ends, then forgotten (:func:`kept_low_said`)."""
     problem: str | None = None
     """What the last tick could not do, said by the status and the CLI, on or off."""
     tried_at: datetime | None = None
@@ -415,7 +470,15 @@ class State:
 
     @property
     def left_to_undo(self) -> bool:
-        """Off, with agents it paused or processes it lowered that it could not put back yet."""
+        """Off, with agents it paused or processes it lowered that it could not put back yet,
+        kept low ones included."""
+        return not self.on and bool(self.lowered or self.paused or self.kept_low)
+
+    @property
+    def undo_failed(self) -> bool:
+        """Off, with something a try could still undo: an agent whose resume failed, or what it
+        lowered while ``ps`` could not be read. Not the processes kept low, which only their
+        end undoes."""
         return not self.on and bool(self.lowered or self.paused)
 
     def retry_due(self, now: datetime) -> bool:
@@ -431,8 +494,9 @@ class State:
             parts.append("still paused: " + ", ".join(each.label for each in self.paused))
         if self.lowered:
             parts.append(f"{len(self.lowered)} process(es) still at background priority")
-        minutes = int(RETRY_EVERY.total_seconds() // 60)
-        return "; ".join(parts) + f" (tried again every {minutes} min while off)"
+        if self.kept_low:
+            parts.append(kept_low_said(len(self.kept_low)))
+        return "; ".join([*parts, retry_said()])
 
     def fresh(self, now: datetime, within: float = FRESH_SECONDS) -> bool:
         """Whether its reading is recent enough to stand for now."""
@@ -455,8 +519,13 @@ class State:
             "lowered": [
                 {"pid": pid, "started": at.isoformat()} for pid, at in sorted(self.lowered.items())
             ],
+            "sessions": [
+                {"pid": sid, "started": at.isoformat()} for sid, at in sorted(self.sessions.items())
+            ],
             "paused": [each.as_json() for each in self.paused],
-            "kept_low": self.kept_low,
+            "kept_low": [
+                {"pid": pid, "started": at.isoformat()} for pid, at in sorted(self.kept_low.items())
+            ],
             "problem": self.problem,
             "tried_at": _iso(self.tried_at),
             "last_pause_at": _iso(self.last_pause_at),
@@ -484,6 +553,7 @@ class State:
             memory_over_since=_when(data.get("memory_over_since")),
             last_note_at=_when(data.get("last_note_at")),
             lowered=_lowered_from(lowered),
+            sessions=_lowered_from(data.get("sessions")),
             paused=tuple(
                 each
                 for each in (Paused.from_saved(item) for item in paused or [])
@@ -491,7 +561,7 @@ class State:
             )
             if isinstance(paused, list)
             else (),
-            kept_low=_whole(data.get("kept_low")) or 0,
+            kept_low=_lowered_from(data.get("kept_low")),
             problem=problem if isinstance(problem, str) else None,
             tried_at=_when(data.get("tried_at")),
             last_pause_at=_when(data.get("last_pause_at")),
@@ -718,6 +788,12 @@ def steps_here(platform: str = sys.platform) -> str:
     )
 
 
+def ticks_here(platform: str = sys.platform) -> bool:
+    """Whether a tick has anything to do on ``platform``: not on Windows, where rlx runs no
+    agents (:data:`PLATFORM_STEPS`) and a tick would only find ``ps`` unread."""
+    return platform != "win32"
+
+
 # --- step 3: the managers' note -------------------------------------------------------------------
 
 
@@ -775,6 +851,14 @@ def never_paused(row: FleetAgent) -> bool:
     return row.role == "manager" or fleet_service.is_the_captains_row(row)
 
 
+def never_lowered(row: FleetAgent) -> bool:
+    """The captain, by its row as :func:`never_paused` knows it: the owner's own chat, so never
+    at background priority, nor its session recorded. Every other agent's tree is lowered."""
+    from aisquare.services import fleet as fleet_service
+
+    return fleet_service.is_the_captains_row(row)
+
+
 def pick_to_pause(
     candidates: Iterable[Candidate], idle: Callable[[FleetAgent], bool]
 ) -> FleetAgent | None:
@@ -817,6 +901,21 @@ class Seams:
     when it could not be."""
     clock: Callable[[], datetime] = _now
     platform: str = sys.platform
+    session_of: Callable[[int], int | None] = field(default=lambda pid: _session_of(pid))
+    """A process's session id (``getsid``), or ``None`` where it cannot be read."""
+
+
+def _session_of(pid: int) -> int | None:
+    """``pid``'s session id: ``getsid``, which macOS and Linux answer for any process (no
+    privilege); ``None`` for one that ended, and on Windows, which has none."""
+    getsid = getattr(os, "getsid", None)
+    if getsid is None:
+        return None
+    try:
+        sid = getsid(pid)
+    except OSError:
+        return None
+    return sid if isinstance(sid, int) else None
 
 
 def default_seams() -> Seams:
@@ -894,10 +993,18 @@ def _pause(row: FleetAgent) -> None:
     fleet_service.pause_agent(project, row.label, agent_id=row.id, actor=ACTOR)
 
 
+class StaysPaused(Exception):
+    """An agent power saver paused that turning off leaves paused, and forgets: its project
+    is paused by the owner since (``fleet.is_paused``), and the owner's resume of the project
+    brings it back with the rest. Its text is what the report says."""
+
+
 def _resume(paused: Paused) -> bool:
     """``paused``'s agent started again, as ``fleet resume`` starts it, if it is still the pause
     power saver made (its label's newest row, ended by that pause); ``False`` when another hand
-    resumed or stopped it meanwhile, which is left as it is."""
+    resumed or stopped it meanwhile, which is left as it is. :class:`StaysPaused` while its
+    project is paused: the owner's pause of the whole project leaves an agent already paused
+    alone, so a restart here would run it alone in a project the owner paused."""
     from aisquare.core.store import store_session
     from aisquare.services import fleet as fleet_service
 
@@ -909,6 +1016,8 @@ def _resume(paused: Paused) -> bool:
         return False
     if row.ended_at is None or row.paused_at is None:
         return False
+    if fleet_service.is_paused(project):
+        raise StaysPaused(f"{paused.label} stays paused with its project")
     fleet_service.restart(
         project, paused.label, agent_id=paused.agent_id, spawned_by="user", verb="resume"
     )
@@ -945,12 +1054,21 @@ class Reading:
     table: process_table.Table | None
     usage: Usage | None
 
+    def lowered_roots(self) -> list[int]:
+        """The roots of the trees priority acts on: every agent's but the captain's
+        (:func:`never_lowered`)."""
+        return [
+            self.roots[row.id]
+            for row in self.rows
+            if row.id in self.roots and not never_lowered(row)
+        ]
+
     def agent_pids(self) -> frozenset[int]:
-        """Every process in every agent tree: what priority acts on."""
+        """Every process in every agent tree priority acts on (:meth:`lowered_roots`)."""
         if self.table is None:
             return frozenset()
         pids: set[int] = set()
-        for root in self.roots.values():
+        for root in self.lowered_roots():
             pids |= _tree_pids(self.table, root)
         return frozenset(pids)
 
@@ -1138,6 +1256,7 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
     # lowered is kept while ps lists that process (detached from its tree or not), forgotten
     # once it ended or its pid is another's.
     lowered = dict(state.lowered)
+    sessions = dict(state.sessions)
     if reading.table is not None:  # unread, what it lowered is kept for its turn-off
         started = starts(reading.table, now)
         lowered = still_ours(state.lowered, started)
@@ -1146,6 +1265,7 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
         lowered.update((pid, started[pid]) for pid in done)
         if done:
             did.append(f"lowered {len(done)} new process(es)")
+        sessions = _agent_sessions(seams, reading.lowered_roots(), started, state.sessions)
     # Step 4: memory over for PAUSE_AFTER, one agent with nothing of its own running at a
     # time, PAUSE_EVERY apart, the largest (its own memory) first.
     over_since = (state.memory_over_since or now) if verdict.memory_over else None
@@ -1190,6 +1310,7 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
         memory_over_since=over_since,
         last_note_at=last_note,
         lowered=lowered,
+        sessions=sessions,
         paused=tuple(paused),
         kept_low=state.kept_low,
         problem="; ".join(problems) or None,
@@ -1223,13 +1344,16 @@ def _turn_off(seams: Seams, state: State, now: datetime) -> Report:
         problems.append(f"holds: {type(exc).__name__}: {exc}")
     if turning:
         problems += _tell(seams, reading.rows, NOTE_OFF, did)
-    left = bool(lowered or paused)
+    left = bool(lowered or paused or kept_low)
+    unread = bool(lowered)  # ps did not read: its sessions wait for the try that reads it
     return Report(
         State(
             on=False,
+            since=state.since if unread else None,
             measured_at=now,
             usage=reading.usage,
             lowered=lowered,
+            sessions=dict(state.sessions) if unread else {},
             paused=paused,
             kept_low=kept_low,
             problem="; ".join(problems) or None,
@@ -1246,45 +1370,102 @@ def _put_back(
     now: datetime,
     did: list[str],
     problems: list[str],
-) -> tuple[dict[int, datetime], int]:
-    """Normal priority back for what rlx lowered that ``ps`` still lists as that process,
-    and what was started under one since: what is left (all of it while ``ps`` is unread),
-    and how many kept their lower priority."""
-    if not state.lowered:
-        return {}, state.kept_low
+) -> tuple[dict[int, datetime], dict[int, datetime]]:
+    """Normal priority back for what rlx lowered that ``ps`` still lists as that process, what
+    an earlier try kept low, what was started under either since, and what is still in an
+    agent's session from while it was on (:func:`in_agent_sessions`): what is left to put back
+    once ``ps`` reads (all of it while it is unread), and what kept its lower priority, each by
+    pid with its start, so a later try (and the status) goes on from it while it runs."""
+    if not state.lowered and not state.kept_low and not state.sessions:
+        return {}, {}
     if reading.table is None:
         problems.append(
             f"ps could not be read: {len(state.lowered)} process(es) stay at background "
             "priority until it reads"
         )
-        return dict(state.lowered), state.kept_low
-    ours = still_ours(state.lowered, starts(reading.table, now))
-    back = sorted(lowered_or_under(reading.table, ours))
+        return dict(state.lowered), dict(state.kept_low)
+
+    def found(table: process_table.Table, started: Mapping[int, datetime]) -> set[int]:
+        ours = still_ours({**state.lowered, **state.kept_low}, started)
+        detached = in_agent_sessions(started, state.sessions, state.since, seams.session_of)
+        return set(lowered_or_under(table, ours)) | set(detached)
+
+    started = starts(reading.table, now)
+    back = sorted(found(reading.table, started))
     restored = seams.priority.restore_priority(back) if back else frozenset()
     # A child forked between that ps and its parent's restore took the background priority:
     # one more ps finds it (a later one would only find the restored parent's, which are not).
     again = process_table.read(seams.read_ps)
     if again is not None:
-        more = sorted(lowered_or_under(again, still_ours(ours, starts(again, now))) - set(back))
+        started_again = starts(again, now)
+        more = sorted(found(again, started_again) - set(back))
         if more:
             restored |= seams.priority.restore_priority(more)
             back += more
-    kept_low = len(back) - len(restored)
+        started = {**started, **started_again}
+    kept_low = {pid: started[pid] for pid in back if pid not in restored and pid in started}
     did.append(f"normal priority back for {len(restored)} process(es)")
-    if kept_low:
-        did.append(f"{kept_low} kept their lower priority (only root may raise it here)")
-    return {}, kept_low
+    return {}, kept_low  # said by State.left_said, once, in the Now line and the health
+
+
+def _agent_sessions(
+    seams: Seams,
+    roots: Iterable[int],
+    started: Mapping[int, datetime],
+    known: Mapping[int, datetime],
+) -> dict[int, datetime]:
+    """The agents' sessions: each lowered root's session id with its leader's start, added to
+    the ones already known. One whose leader's pid is another process now is dropped: that
+    session has ended, as a pid is not given again while a session holds it. One whose leader
+    ended is kept, for what it started and detached may still run in it."""
+    sessions = {
+        sid: at
+        for sid, at in known.items()
+        if sid not in started or abs(started[sid] - at) <= START_SLACK
+    }
+    for root in roots:
+        sid = seams.session_of(root)
+        if sid is not None and sid not in sessions and sid in started:
+            sessions[sid] = started[sid]
+    return sessions
+
+
+def in_agent_sessions(
+    started: Mapping[int, datetime],
+    sessions: Mapping[int, datetime],
+    since: datetime | None,
+    session_of: Callable[[int], int | None],
+) -> frozenset[int]:
+    """The processes still in one of the agents' ``sessions`` that started while power saver
+    was on (from ``since``): what an agent started and detached at once (``cmd &`` or ``nohup``
+    from a tool's shell that exits at once, a double fork), which took the background priority
+    before any tick saw it in a tree, wherever it runs now. A session whose leader's pid is
+    another process now is not the agent's any more. One that left its session (``setsid``)
+    is not found: the limit, said in this module's docs."""
+    if not sessions or since is None:
+        return frozenset()
+    ours = {
+        sid
+        for sid, at in sessions.items()
+        if sid not in started or abs(started[sid] - at) <= START_SLACK
+    }
+    return frozenset(
+        pid for pid, at in started.items() if at >= since - START_SLACK and session_of(pid) in ours
+    )
 
 
 def _resume_paused(
     seams: Seams, paused: Sequence[Paused], did: list[str], problems: list[str]
 ) -> tuple[Paused, ...]:
-    """Each agent power saver paused, resumed; the ones whose resume failed, kept."""
+    """Each agent power saver paused, resumed; the ones whose resume failed, kept. One whose
+    project the owner paused since stays paused and is forgotten, said (:class:`StaysPaused`)."""
     kept: list[Paused] = []
     resumed = 0
     for each in paused:
         try:
             resumed += bool(seams.resume(each))
+        except StaysPaused as left:  # the project's resume is the owner's, and brings it back
+            did.append(str(left))
         except Exception as exc:  # said and kept; the others are resumed all the same
             problems.append(f"resume {each.label}: {type(exc).__name__}: {exc}")
             kept.append(each)

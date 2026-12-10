@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -76,6 +78,32 @@ def test_off_saves_the_switch_and_takes_a_tick(ticks: list[bool]) -> None:
     assert load_config().power_saver.enabled is False
     assert ticks == [False]
     assert result.stdout.startswith("Power saver is off")
+
+
+def test_on_linux_on_says_before_anything_is_lowered_that_nice_19_lasts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    linux = ps.before_on_said("linux")
+    assert linux == ps.LINUX_KEPT_LOW and ps.before_on_said("darwin") is None
+    monkeypatch.setattr(ps, "before_on_said", lambda: None)
+    assert "note:" not in _rlx("power-saver", "on").stdout, "the control: macOS says nothing"
+    monkeypatch.setattr(ps, "before_on_said", lambda: linux)
+
+    result = _rlx("power-saver", "on")
+    assert f"note: {ps.LINUX_KEPT_LOW}" in result.stdout
+    assert json.loads(_rlx("--json", "power-saver", "on").stdout)["note"] == ps.LINUX_KEPT_LOW
+    assert "nice 19" not in _rlx("power-saver", "off").stdout, "said before on, not at off"
+
+
+def test_on_windows_the_cli_takes_no_tick_to_find_ps_unread(
+    monkeypatch: pytest.MonkeyPatch, ticks: list[bool]
+) -> None:
+    monkeypatch.setattr(ps, "ticks_here", lambda: False)
+    on = _rlx("power-saver", "on")
+    off = _rlx("power-saver", "off")
+    assert on.exit_code == off.exit_code == 0, on.output + off.output
+    assert ticks == [], "no step applies there: status's steps line says so"
+    assert "Now:" not in on.stdout + off.stdout and "first tick failed" not in on.stderr
 
 
 def test_on_with_a_config_that_will_not_read_fails_and_turns_nothing_on(
@@ -164,11 +192,28 @@ def test_off_with_a_resume_that_failed_status_and_json_say_what_is_left() -> Non
     )
     lines = _rlx("power-saver", "status").stdout.splitlines()
     assert lines[0] == "Power saver is off, with some of it not yet undone."
-    assert "  Still paused:  coder-2 (its resume failed; tried again every 1 min)" in lines
+    assert "  Still paused:  coder-2 (its resume failed)" in lines
+    assert (
+        "  Retried:       tried again every 1 min while rlx runs (the service, or an open asq)"
+        in lines
+    ), "only a running rlx tries again"
     assert any(line.startswith("  Still lowered: 1 process(es)") for line in lines)
     assert "  Last problem:  resume coder-2: FleetError: coder-2 would not start" in lines
     found = json.loads(_rlx("--json", "power-saver", "status").stdout)
     assert found["left_to_undo"] is True and found["problem"].startswith("resume coder-2")
+
+
+def test_off_with_processes_kept_low_status_and_json_say_them_until_they_end() -> None:
+    """Off with processes this user may not raise again: not a bare "off", in words or in
+    ``--json``."""
+    now = datetime.now(UTC)
+    ps.write_state(ps.State(measured_at=now, kept_low={5: now, 6: now}, tried_at=now))
+    lines = _rlx("power-saver", "status").stdout.splitlines()
+    assert lines[0] == "Power saver is off, with some of it not yet undone."
+    assert f"  Kept low:      {ps.kept_low_said(2)}" in lines
+    assert f"  Retried:       {ps.retry_said()}" in lines
+    found = json.loads(_rlx("--json", "power-saver", "status").stdout)
+    assert found["kept_low"] == 2 and found["left_to_undo"] is True
 
 
 def test_off_says_on_its_now_line_what_it_could_not_undo(
@@ -184,7 +229,7 @@ def test_off_says_on_its_now_line_what_it_could_not_undo(
     monkeypatch.setattr(ps, "tick_power_saver", lambda **_: ps.Report(left, ("turned off",)))
     said = _rlx("power-saver", "off").stdout
     assert "Now: turned off; rlx not measured; not done: resume coder-2: FleetError" in said
-    assert "still paused: coder-2 (tried again every 1 min while off)." in said
+    assert f"still paused: coder-2; {ps.retry_said()}." in said
 
 
 @pytest.mark.parametrize(
@@ -212,6 +257,49 @@ def test_from_a_fleet_agents_shell_the_switch_and_its_limits_are_refused(
     assert "power saver is the owner's switch, and only the owner" in said["detail"]
     assert said["detail"].endswith("nothing was changed")
     assert paths.config_path().read_bytes() == before and ticks == []
+
+
+def test_from_a_fleet_agents_shell_a_config_reset_keeps_power_saver_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reset run from an agent's environment puts every other setting back and leaves the
+    owner's switch and limits; the owner's own reset resets them too (the control)."""
+    settings_service.set_power_saver(True)
+    settings_service.set_power_saver_limit("cpu_percent", 40)
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = _rlx("config", "reset", "--yes")
+    assert result.exit_code == 0, result.output
+    assert f"note: {settings_service.POWER_SAVER_KEPT}" in result.stdout
+    after = load_config()
+    assert (after.power_saver.enabled, after.power_saver.cpu_percent) == (True, 40)
+    assert after.ui.confirm_stop is True, "every other setting is reset"
+
+    assert _rlx("config", "set", "ui.confirm_stop", "false").exit_code == 0
+    said = json.loads(_rlx("--json", "config", "reset", "--yes").stdout)
+    assert said["reset"] is True and said["power_saver_kept"] is True
+
+    monkeypatch.delenv(FLEET_AGENT_ENV_VAR)
+    owners = _rlx("config", "reset", "--yes")
+    assert settings_service.POWER_SAVER_KEPT not in owners.stdout
+    assert load_config().power_saver.enabled is False, "the owner's reset resets it"
+
+
+def test_from_a_fleet_agents_shell_init_reinit_keeps_power_saver_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings_service.set_power_saver(True)
+    settings_service.set_power_saver_limit("memory_percent", 50)
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    result = _rlx("init", "--reinit", "--yes")
+    assert result.exit_code == 0, result.output
+    assert settings_service.POWER_SAVER_KEPT in result.output
+    after = load_config().power_saver
+    assert (after.enabled, after.memory_percent) == (True, 50)
+
+    monkeypatch.delenv(FLEET_AGENT_ENV_VAR)
+    assert _rlx("init", "--reinit", "--yes").exit_code == 0
+    assert load_config().power_saver.enabled is False, "the owner's reinit resets it"
 
 
 def test_from_a_fleet_agents_shell_status_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -329,9 +417,77 @@ def test_on_macos_the_item_is_a_menu_item_with_its_state() -> None:
 # --- the service -------------------------------------------------------------------------------
 
 
+def _inline(run: Callable[[], None]) -> None:
+    """A part's tick run on the caller's thread: its health is the tick's at once."""
+    run()
+
+
 def test_the_service_hosts_a_power_saver_part_every_five_seconds() -> None:
     parts = [part for part in service_host.default_parts() if part.name == "power-saver"]
     assert len(parts) == 1 and parts[0].every == ps.TICK_SECONDS == 5.0
+
+
+def test_the_service_ticks_power_saver_in_a_worker_that_never_holds_its_other_parts() -> None:
+    """A tick held mid-way (a pause's grace, a turn-off's restarts): the host's loop still
+    returns and ticks the other part; no second tick starts while it runs; once it ends, the
+    health is its own; and the service's stop waits for a tick still running."""
+    release, entered = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def held() -> ps.Report:
+        calls.append("tick")
+        entered.set()
+        assert release.wait(30), "the test released it"
+        return ps.Report(ps.State(on=True), ("lowered 3 new process(es)",))
+
+    class Other:
+        name, first, every = "other", 0.0, 5.0
+        ticked = 0
+
+        def start_part(self) -> None: ...
+        def stop_part(self) -> None: ...
+
+        def tick_part(self) -> service_host.PartHealth:
+            Other.ticked += 1
+            return service_host.PartHealth("ok")
+
+    part = service_host.PowerSaverPart(tick=held)
+    now = [0.0]
+    host = service_host.ServiceHost([part, Other()], clock=lambda: now[0])
+    host.start_parts()
+    host.tick_parts()
+    assert entered.wait(30) and Other.ticked == 1, "the other part ticked with the tick held"
+    assert host.health()["power-saver"].state == "waiting"
+    now[0] += ps.TICK_SECONDS
+    host.tick_parts()
+    assert calls == ["tick"] and Other.ticked == 2, "no second tick while one runs"
+
+    stopped = threading.Thread(target=part.stop_part)
+    stopped.start()
+    stopped.join(0.2)
+    assert stopped.is_alive(), "the stop waits for the tick still running"
+    release.set()
+    stopped.join(30)
+    assert not stopped.is_alive()
+    health = part.tick_part()
+    assert health.state == "ok" and "lowered 3 new process(es)" in (health.detail or "")
+    assert calls == ["tick", "tick"], "the next tick starts once the held one ended"
+    release.set()
+    part.stop_part()
+
+
+def test_a_tick_that_raises_in_the_worker_is_the_parts_error() -> None:
+    calls: list[int] = []
+
+    def tick() -> ps.Report:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("store locked")
+        return ps.Report(ps.State(on=True))
+
+    part = service_host.PowerSaverPart(tick=tick, start=_inline)
+    assert part.tick_part() == service_host.PartHealth("error", "RuntimeError: store locked")
+    assert part.tick_part().state == "ok", "the next tick runs: one that raised never sticks"
 
 
 @pytest.mark.parametrize(
@@ -346,12 +502,17 @@ def test_the_service_hosts_a_power_saver_part_every_five_seconds() -> None:
             None,
         ),
         (ps.Report(ps.State(), skipped="another rlx enforces power saver"), "ok", None),
+        (
+            ps.Report(ps.State(kept_low={5: datetime.now(UTC)}), ("tried again",)),
+            "off",
+            f"tried again; rlx not measured; {ps.kept_low_said(1)}; {ps.retry_said()}",
+        ),
     ],
 )
 def test_the_parts_health_says_what_the_tick_did(
     report: ps.Report, state: str, detail: str | None
 ) -> None:
-    health = service_host.PowerSaverPart(tick=lambda: report).tick_part()
+    health = service_host.PowerSaverPart(tick=lambda: report, start=_inline).tick_part()
     assert health.state == state
     if detail is not None:
         assert health.detail == detail

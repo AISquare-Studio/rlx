@@ -438,26 +438,68 @@ class NudgePart:
         return None
 
 
+POWER_SAVER_STOP_WAIT = 20.0
+"""How long the service's stop waits for a power saver tick still running (a turn-off resuming
+agents, a pause in its grace): past it the service ends, and the next one takes it up."""
+
+
+def _in_a_worker(run: Callable[[], None]) -> None:
+    threading.Thread(target=run, name="power-saver-tick", daemon=True).start()
+
+
 class PowerSaverPart:
     """Power saver (PS1), every :data:`~aisquare.services.power_saver.TICK_SECONDS`:
     ``power_saver.tick_power_saver``, which reads the switch, measures rlx with one ``ps`` and
     takes its steps while it is on, and does nothing more than read the config while it is
     off. A TUI leaves it to the service while one runs (``cli.ui.app``); the tick's lock keeps
-    any two from both acting."""
+    any two from both acting.
+
+    The tick runs in a worker of its own, as the TUI's does: a pause waits out its grace and a
+    turn-off restarts the agents it paused, which on the host's one thread would hold every
+    other part (the nudges, the usage read). A tick is not started while one still runs; the
+    health is the last finished tick's. ``start`` is the seam: how a tick is run."""
 
     name = "power-saver"
     first = 0.0
 
-    def __init__(self, tick: Callable[[], object] | None = None) -> None:
+    def __init__(
+        self,
+        tick: Callable[[], object] | None = None,
+        *,
+        start: Callable[[Callable[[], None]], None] = _in_a_worker,
+    ) -> None:
         from aisquare.services import power_saver
 
         self.every = power_saver.TICK_SECONDS
         self._tick = tick
+        self._start = start
+        self._idle = threading.Event()
+        self._idle.set()
+        self._health = PartHealth("waiting", "its first tick is running")
 
     def start_part(self) -> None:
         return None
 
     def tick_part(self) -> PartHealth:
+        if self._idle.is_set():  # only the host's thread starts one: no race to clear it
+            self._idle.clear()
+            try:
+                self._start(self._run)
+            except Exception:
+                self._idle.set()
+                raise
+        return self._health
+
+    def _run(self) -> None:
+        try:
+            self._health = self._ticked()
+        except Exception as exc:  # the host's own catch is on its thread, not this one
+            _log.exception("the service's power-saver failed")
+            self._health = PartHealth("error", _said(exc))
+        finally:
+            self._idle.set()
+
+    def _ticked(self) -> PartHealth:
         from aisquare.services import power_saver
 
         report = self._tick() if self._tick else power_saver.tick_power_saver(by="service")
@@ -467,12 +509,16 @@ class PowerSaverPart:
             return PartHealth("off", "power saver is off")
         state = report.state
         extra: dict[str, Any] = {"over": state.over, "paused": len(state.paused)}
-        if state.problem or state.left_to_undo:  # said by report.said(), as the CLI's Now line
+        if state.problem or state.undo_failed:  # said by report.said(), as the CLI's Now line
             return PartHealth("error", report.said(), extra=extra)
+        if state.left_to_undo:  # off, with processes kept low until they end: said, no error
+            return PartHealth("off", report.said(), extra=extra)
         return PartHealth("ok", report.said(), extra=extra)
 
     def stop_part(self) -> None:
-        return None
+        """Waits for a tick still running, at most :data:`POWER_SAVER_STOP_WAIT`."""
+        if not self._idle.wait(POWER_SAVER_STOP_WAIT):
+            _log.warning("the service stopped with a power saver tick still running")
 
 
 SWEEP_COMMAND = ("service", "sweep")

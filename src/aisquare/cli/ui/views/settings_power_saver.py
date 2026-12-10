@@ -6,8 +6,9 @@ Built of the settings' kit (``cli.ui.settings_kit``): its :class:`Section`, a
 for each slider. On, the two sliders show under it, the CPU limit and the memory limit, each a
 percentage, with what it comes to on this machine on the help line under it (``about 3.5 of 14
 cores``), said again as the slider moves; then the live line, ``rlx now: 18% CPU · 9%
-memory``, read every few seconds while it shows; and the honest note that it is best effort
-(``services.power_saver.BEST_EFFORT``). What rlx does with them is ``services.power_saver``'s.
+memory``, read every few seconds while it shows; and the honest note that it is best effort,
+with Linux's lasting nice 19 said there too (``services.power_saver.best_effort_said``). What
+rlx does with them is ``services.power_saver``'s.
 
 Saved as everything here is (M5, ``cli.ui.save_model``): the switch at once; a slider once it
 rests, :data:`SAVE_AFTER` seconds after its last step, so holding → keeps one change, not one a
@@ -189,7 +190,7 @@ class PowerSaverSection(Vertical):
             clamped.display = bool(settings.clamped)
             yield clamped
             yield Note(NO_FLEET if sys.platform == "win32" else READING, id=NOW_LINE)
-            yield Note(power_saver.BEST_EFFORT, id=NOTE)
+            yield Note(power_saver.best_effort_said(), id=NOTE)
 
     def _comes_to(self, key: str, value: int) -> str:
         """What a limit comes to on this machine, its slider's help line."""

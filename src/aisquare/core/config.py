@@ -2146,7 +2146,7 @@ def _a_mode_to_keep(written: Path) -> bool:
 _BACKUP_STAMP = "%Y%m%dT%H%M%SZ"
 
 
-def reset_config(path: Path | None = None) -> Path | None:
+def reset_config(path: Path | None = None, *, keep_power_saver: bool = False) -> Path | None:
     """Every setting back to its system default: returns where the user's file went, or ``None``.
 
     The file at ``path`` (default: the standard location) moves aside to
@@ -2166,13 +2166,16 @@ def reset_config(path: Path | None = None) -> Path | None:
     the next ``rlx init`` would add back an item they had turned off (the manager's decision
     on #33). And ``[experimental] remote`` once decided, for the same reason: undecided again,
     a home where Remote was set up would read as on, an off undone behind the person's back
-    (#46). The new file holds those and ``config_version`` alone.
+    (#46). And ``[power_saver]`` as the file holds it, with ``keep_power_saver``: a reset run
+    from a fleet agent's environment leaves the owner's switch and limits alone, as
+    ``rlx power-saver`` and ``config set`` refuse them there (PS1). The new file holds those
+    and ``config_version`` alone.
     """
     target = path or paths.config_path()
     written = Path(os.path.realpath(target))
     if not written.is_file() or not holds_a_setting(target):
         return None
-    kept = _kept_by_a_reset(written)
+    kept = _kept_by_a_reset(written, keep_power_saver=keep_power_saver)
     stamp = datetime.now(UTC).strftime(_BACKUP_STAMP)
     backup = target.with_name(f"{target.name}.bak-{stamp}")
     counter = 1
@@ -2200,24 +2203,29 @@ class _KeptExperimental(BaseModel):
 
 
 class _KeptByAReset(BaseModel):
-    """What a reset leaves in ``config.toml``: its version, ``[service]``, and
-    ``[experimental] remote``, each only when the file held it."""
+    """What a reset leaves in ``config.toml``: its version, ``[service]``,
+    ``[experimental] remote`` and, from an agent's environment, ``[power_saver]``, each only
+    when the file held it."""
 
     config_version: int = CONFIG_VERSION
     service: ServiceSettings | None = None
     experimental: _KeptExperimental | None = None
+    power_saver: dict[str, Any] | None = None
 
 
-def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
+def _kept_by_a_reset(written: Path, *, keep_power_saver: bool = False) -> _KeptByAReset | None:
     """What of the file at ``written`` a reset leaves in place: its ``[service]`` table's
     ``start_at_login`` and its ``[experimental] remote``, when it holds them, read from its
     text when the file does not parse (:func:`salvaged_start_at_login`,
     :func:`salvaged_remote`): the reset rlx recommends for a broken file must not lose an off
-    (tester of #33, round 2). ``None`` when it holds neither."""
+    (tester of #33, round 2). With ``keep_power_saver``, its ``[power_saver]`` table as it
+    holds it, when it parses (one that does not reads as power saver off already). ``None``
+    when it holds none of them."""
     try:
         raw = despite_windows_contention(written.read_bytes)
     except OSError:
         return None
+    saver: dict[str, Any] | None = None
     try:
         data = _parse_toml(raw)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -2225,11 +2233,15 @@ def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
     else:
         login = _a_choice(data, "service", "start_at_login")
         remote = _a_choice(data, "experimental", "remote")
-    if login is None and remote is None:
+        table = data.get("power_saver")
+        if keep_power_saver and isinstance(table, dict) and table:
+            saver = table
+    if login is None and remote is None and saver is None:
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
         experimental=None if remote is None else _KeptExperimental(remote=remote),
+        power_saver=saver,
     )
 
 

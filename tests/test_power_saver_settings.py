@@ -416,6 +416,23 @@ def test_a_clamped_value_in_the_file_is_said_under_the_limits() -> None:
     assert "cpu_percent was 95: it is 10 to 80 in steps of 5, so 80 is used" in said
 
 
+def test_on_linux_the_note_says_before_on_that_nice_19_lasts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Said before anything is lowered, under the switch, off as on: the manager's decision is
+    that Linux keeps nice 19 for 0.10.4."""
+    linux = power_saver.best_effort_said("linux")
+    monkeypatch.setattr(power_saver, "best_effort_said", lambda: linux)
+
+    async def go(pilot: Pilot[None]) -> str:
+        _, section = await _section(pilot)
+        words = section.query_one(f"#{section_view.NOTE}", Static).render()
+        return words.plain if isinstance(words, Text) else str(words)
+
+    said = " ".join(drive(go, size=(120, 40)).split())
+    assert power_saver.LINUX_KEPT_LOW in said and power_saver.BEST_EFFORT in said
+
+
 def test_at_80x24_the_limits_fit_inside_the_tab_beside_the_sidebar() -> None:
     settings_service.set_power_saver(True)
 

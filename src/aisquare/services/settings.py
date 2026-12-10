@@ -58,12 +58,40 @@ def reset_settings() -> Path | None:
         unreadable = False
     except Exception:  # what reset_config is the repair of
         unreadable = True
-    backup = core_config.reset_config()
+    backup = core_config.reset_config(keep_power_saver=reset_keeps_power_saver())
     if backup is not None and unreadable:
         from aisquare.services import service_login
 
         service_login.record_from_the_item()
     return backup
+
+
+POWER_SAVER_KEPT = (
+    "[power_saver] is kept as it was: power saver is the owner's switch, and this ran from a "
+    "fleet agent's environment"
+)
+"""What a reset or ``init --reinit`` from an agent's environment says it left alone."""
+
+
+def reset_keeps_power_saver() -> bool:
+    """Whether a reset here leaves ``[power_saver]`` as it is: run from a fleet agent's
+    environment, where the switch and its limits are not this process's to change
+    (``fleet.from_the_owner``), as ``rlx power-saver`` and ``config set`` refuse them (PS1)."""
+    from aisquare.services import fleet as fleet_service
+
+    return not fleet_service.from_the_owner()
+
+
+def power_saver_kept_by_a_reset() -> bool:
+    """Whether a reset here keeps a ``[power_saver]`` that changes something: from an agent's
+    environment (:func:`reset_keeps_power_saver`), with the file read. One that will not read
+    keeps nothing: power saver reads as off there already."""
+    if not reset_keeps_power_saver():
+        return False
+    try:
+        return bool(core_config.overrides(load_config()).get("power_saver"))
+    except Exception:  # unreadable: what a reset repairs, power saver off
+        return False
 
 
 def ui_settings() -> UiSettings:

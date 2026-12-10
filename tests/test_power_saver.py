@@ -19,7 +19,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -166,8 +166,12 @@ class Fleet:
         self.paused: list[str] = []
         self.resumed: list[str] = []
         self.resume_fails = False
+        self.projects_paused: set[str] = set()
+        """Labels whose project the owner paused since, as ``fleet.is_paused`` reads it."""
         self.holds_released = 0
         self.screens: dict[str, list[str] | None] = {}
+        self.sessions: dict[int, int] = {}
+        """Each process's session id, as ``getsid`` answers it; none listed, none read."""
         self.state_file = tmp_path / "power-saver.json"
         self.lock = tmp_path / "power-saver.lock"
 
@@ -187,9 +191,12 @@ class Fleet:
             screen=lambda row: self.screens.get(row.label, IDLE_SCREEN),
             clock=lambda: self.now,
             platform=platform,
+            session_of=self.sessions.get,
         )
 
     def _resume(self, paused: ps.Paused) -> bool:
+        if paused.label in self.projects_paused:
+            raise ps.StaysPaused(f"{paused.label} stays paused with its project")
         if self.resume_fails:
             raise fleet_service.FleetError(f"{paused.label} would not start")
         self.resumed.append(paused.label)
@@ -482,17 +489,138 @@ def test_a_process_with_no_task_folder_is_its_one_thread(tmp_path: Path) -> None
     assert ps._threads(10**9) == [10**9], "no such /proc folder: the pid alone"
 
 
-def test_a_nice_kept_low_is_counted_and_said_at_turn_off(fleet: Fleet) -> None:
-    class KeepsSome(Recorded):
-        def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
-            super().restore_priority(pids)
-            return frozenset(pids[1:])
+class RestoresNothing(Recorded):
+    """As :class:`ps.LinuxPriority` restores for an unprivileged user (``EPERM``: only root
+    raises a nice value again): every pid tried, none put back."""
 
-    fleet.priority = KeepsSome()
+    def restore_priority(self, pids: Sequence[int]) -> frozenset[int]:
+        super().restore_priority(pids)
+        return frozenset()
+
+
+def _inline(run: Callable[[], None]) -> None:
+    """The service part's tick run on the caller's thread: its health at once."""
+    run()
+
+
+def test_a_process_kept_low_at_turn_off_is_kept_said_and_tried_again_until_it_ends(
+    fleet: Fleet,
+) -> None:
+    """Turning off says what it could not put back, and goes on saying it: the Now line, the
+    service's health and every later off tick, which tries again, until each process ends."""
+    from aisquare.services import service_host
+
+    fleet.priority = RestoresNothing()
     fleet.tick(_on())
     report = fleet.tick(OFF, after=timedelta(seconds=5))
-    assert report.state.kept_low == 1
-    assert "1 kept their lower priority (only root may raise it here)" in report.did
+    state = fleet.state()
+    assert set(state.kept_low) == set(AGENT_PIDS)
+    assert state.left_to_undo and not state.undo_failed
+    kept = ps.kept_low_said(len(AGENT_PIDS))
+    assert report.said().count(kept) == 1, "the Now line says it, once"
+    health = service_host.PowerSaverPart(tick=lambda: report, start=_inline).tick_part()
+    assert health.state == "off" and kept in (health.detail or ""), "said, not an error"
+
+    tried = len(fleet.priority.restored)
+    waiting = fleet.tick(OFF, after=timedelta(seconds=30))
+    assert waiting.skipped == f"off; {kept}; {ps.retry_said()}", "never a bare off"
+    later = fleet.tick(OFF, after=timedelta(minutes=3))
+    assert later.skipped is None and len(fleet.priority.restored) > tried, "tried again"
+    assert set(fleet.state().kept_low) == set(AGENT_PIDS)
+
+    fleet.ps = PS.replace("  211   210  40.0   800000       01:00 S node\n", "")
+    fleet.tick(OFF, after=timedelta(minutes=5))
+    assert set(fleet.state().kept_low) == set(AGENT_PIDS) - {211}, "one ended: forgotten"
+    fleet.ps = "".join(
+        line + "\n" for line in PS.splitlines() if int(line.split()[0]) not in AGENT_PIDS
+    )
+    fleet.tick(OFF, after=timedelta(minutes=7))
+    assert fleet.state().kept_low == {} and not fleet.state().left_to_undo
+    assert fleet.tick(OFF, after=timedelta(minutes=9)).skipped == "off", "all ended: off"
+
+
+def test_what_an_agent_detached_at_once_is_put_back_at_off_by_its_session(fleet: Fleet) -> None:
+    """A tool's ``cmd &`` whose shell exits at once: the process took coder-1's background
+    priority, and launchd had it before any tick saw it in a tree. It is still in coder-1's
+    pane's session, so off puts it back. Not one that left the session (``setsid``), nor one
+    in it from before power saver turned on, which never took the lower priority."""
+    fleet.sessions = {200: 200, 201: 200, 210: 210, 211: 210, 300: 300, 301: 300}
+    fleet.tick(_on())
+    assert set(fleet.state().sessions) == {200, 210, 300}, "each lowered root leads its own"
+    assert fleet.ps is not None
+    fleet.ps += (
+        "  777     1   0.0     1000      -01:00 S sleep\n"  # coder-1's, detached at once
+        "  778     1   0.0     1000      -01:00 S sleep\n"  # left the session: setsid
+        "  779     1   0.0     1000       05:00 S sleep\n"  # in it from before power saver
+    )
+    fleet.sessions |= {777: 200, 778: 778, 779: 200}
+    fleet.tick(OFF, after=timedelta(minutes=3))
+    restored = {pid for call in fleet.priority.restored for pid in call}
+    assert set(AGENT_PIDS) | {777} <= restored
+    assert not restored & {778, 779}
+    assert fleet.state().sessions == {} and not fleet.state().left_to_undo
+
+
+def test_a_session_whose_leader_pid_is_another_process_now_is_not_the_agents(
+    fleet: Fleet,
+) -> None:
+    """coder-1's pane ended and its pid is another process's since: a process of that other
+    session is never touched, however its session id reads."""
+    fleet.sessions = {200: 200, 201: 200}
+    fleet.tick(_on())
+    assert fleet.ps is not None
+    fleet.ps = fleet.ps.replace(
+        "  200   100  10.0   300000       01:00 S claude\n",
+        "  200     1   1.0     1000      -02:00 S other\n"
+        "  777   200   0.0     1000      -02:30 S sleep\n",
+    )
+    fleet.sessions |= {777: 200}
+    fleet.tick(OFF, after=timedelta(minutes=3))
+    restored = {pid for call in fleet.priority.restored for pid in call}
+    assert 201 in restored, "control: coder-1's own child, still the one lowered, goes back"
+    assert not restored & {200, 777}
+
+
+def test_the_captains_tree_is_never_lowered_nor_its_session_kept(fleet: Fleet) -> None:
+    """The owner's own chat stays at normal priority while every other agent's tree, the
+    managers' included, is lowered (``never_lowered``, by its row as the pause knows it)."""
+    from aisquare.core.workspace import project_id_for
+    from aisquare.services.captain import brain
+
+    home = project_id_for(paths.aisquare_home().resolve())
+    captain = _row("captain-1", project_id=home).model_copy(update={"cwd": brain.brain_dir()})
+    fleet.rows.append(captain)
+    fleet.roots[captain.id] = 500
+    assert fleet.ps is not None
+    fleet.ps += (
+        "  500   100   1.0   400000       01:00 S claude\n"
+        "  501   500   0.0   100000       01:00 S node\n"
+    )
+    fleet.sessions = {200: 200, 210: 210, 300: 300, 500: 500}
+    fleet.tick(_on())
+    lowered = {pid for call in fleet.priority.lowered for pid in call}
+    assert set(AGENT_PIDS) <= lowered, "control: every other agent's tree, the manager's too"
+    assert not lowered & {500, 501}
+    assert set(fleet.state().sessions) == {200, 210, 300}
+    assert ps.never_lowered(captain) and not ps.never_lowered(_row("coder-1", project_id=home))
+
+
+def test_what_was_kept_low_is_said_for_its_platform() -> None:
+    assert ps.kept_low_said(6, "linux") == (
+        "6 process(es) keep nice 19 until they end (only root raises it here)"
+    )
+    assert "keep background priority until they end" in ps.kept_low_said(2, "darwin")
+
+
+def test_linux_says_its_lasting_nice_19_before_on_and_windows_takes_no_tick() -> None:
+    assert ps.best_effort_said("linux") == f"{ps.BEST_EFFORT} {ps.LINUX_KEPT_LOW}"
+    assert ps.best_effort_said("darwin") == ps.best_effort_said("win32") == ps.BEST_EFFORT
+    assert ps.before_on_said("linux") == ps.LINUX_KEPT_LOW and ps.before_on_said("darwin") is None
+    assert (ps.ticks_here("win32"), ps.ticks_here("darwin"), ps.ticks_here("linux")) == (
+        False,
+        True,
+        True,
+    )
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="PRIO_DARWIN_BG is macOS's")
@@ -815,6 +943,20 @@ def test_macos_memory_pressure_alone_counts_as_memory_over_for_the_pause(fleet: 
     assert fleet.paused == ["coder-1"]
 
 
+def test_off_leaves_an_agent_paused_with_its_project_and_forgets_it(fleet: Fleet) -> None:
+    """The owner paused coder-1's whole project after power saver paused it: turning off starts
+    nothing, says so, and keeps no record to try again (the project's resume is the owner's)."""
+    over = _on(memory_percent=35)
+    fleet.tick(over)
+    fleet.tick(over, after=timedelta(minutes=2))
+    assert fleet.paused == ["coder-1"]
+    fleet.projects_paused = {"coder-1"}
+    report = fleet.tick(OFF, after=timedelta(minutes=3))
+    assert fleet.resumed == [] and fleet.state().paused == ()
+    assert "coder-1 stays paused with its project" in report.did
+    assert not fleet.state().left_to_undo and report.state.problem is None
+
+
 def test_a_resume_that_fails_is_kept_said_and_tried_again_by_a_later_off_tick(
     fleet: Fleet,
 ) -> None:
@@ -829,10 +971,10 @@ def test_a_resume_that_fails_is_kept_said_and_tried_again_by_a_later_off_tick(
     assert [each.label for each in fleet.state().paused] == ["coder-1"]
     said = report.said()
     assert "not done: resume coder-1: FleetError: coder-1 would not start" in said
-    assert "still paused: coder-1 (tried again every 1 min while off)" in said
+    assert f"still paused: coder-1; {ps.retry_said()}" in said
 
     waiting = fleet.tick(OFF, after=timedelta(minutes=3, seconds=30))
-    assert waiting.skipped == "off; still paused: coder-1 (tried again every 1 min while off)"
+    assert waiting.skipped == f"off; still paused: coder-1; {ps.retry_said()}"
     fleet.resume_fails = False
     fleet.tick(OFF, after=timedelta(minutes=4))
     assert fleet.resumed == ["coder-1"] and fleet.state().paused == ()

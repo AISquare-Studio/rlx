@@ -39,6 +39,7 @@ from aisquare.core.config import (
     LAST_ARGS_ONLY_DENY,
     AppConfig,
     ExplainabilitySettings,
+    PowerSaverSettings,
     defaults_a_whole_file_reader_lacks,
     load_config,
     salvaged_remote,
@@ -160,12 +161,19 @@ def initialize(
     # And Remote's switch once decided (#46): undecided again, a home with Remote set up would
     # read as on, an off undone.
     remote: bool | None = None
+    # And power saver's switch and limits from a fleet agent's environment: they are the
+    # owner's, as `rlx power-saver` and `config set` refuse them there (PS1).
+    power_saver: PowerSaverSettings | None = None
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
             existing: ExplainabilitySettings | None = loaded.explainability
             start_at_login = loaded.service.start_at_login
             remote = loaded.experimental.remote
+            from aisquare.services import settings as settings_service
+
+            if settings_service.reset_keeps_power_saver():
+                power_saver = loaded.power_saver
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):
@@ -185,6 +193,8 @@ def initialize(
         fresh = AppConfig()
         fresh.service.start_at_login = start_at_login
         fresh.experimental.remote = remote
+        if power_saver is not None:
+            fresh.power_saver = power_saver
         save_config(fresh, discard_unreadable=unreadable is not None)
 
     project: ProjectInfo | None = None
@@ -205,6 +215,10 @@ def initialize(
         notes.append(f"Warning: {warning}.")
     if unreadable is not None:
         notes.append(f"reset replaced a config.toml it could not read ({unreadable})")
+    if power_saver is not None:
+        from aisquare.services.settings import POWER_SAVER_KEPT
+
+        notes.append(POWER_SAVER_KEPT)
     if discarded:
         # Consent was given, so the reset happened — but say what went, because
         # nothing downstream reports a missing targets table.
