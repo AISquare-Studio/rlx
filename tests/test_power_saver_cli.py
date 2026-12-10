@@ -139,6 +139,31 @@ def test_off_claims_normal_priority_only_when_nothing_keeps_a_lower_one(
         assert "Now:" not in said
 
 
+def test_off_while_another_rlx_holds_the_tick_says_that_rlx_puts_agents_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lock held elsewhere, the CLI's tick puts nothing back, and the state it reads is still
+    the running rlx's, on, with what it lowered. So the off line never says agents are back at
+    normal priority: the running rlx puts them back at its next tick, and on Linux what it
+    lowered keeps nice 19. On Windows no tick is taken: the plain line, as the control says."""
+    started = datetime.now(UTC)
+    held = ps.State(on=True, lowered={5: started, 6: started})
+    monkeypatch.setattr(
+        ps, "tick_power_saver", lambda *, by: ps.Report(held, skipped=ps.ENFORCED_ELSEWHERE)
+    )
+    settings_service.set_power_saver(True)
+    said = _rlx("power-saver", "off").stdout
+    if ps.ticks_here():
+        assert said.splitlines()[0] == ps.off_elsewhere_said()
+        assert "normal priority" not in said and "said below" not in said
+        assert f"Now: {ps.ENFORCED_ELSEWHERE}." in said
+    else:
+        assert said.startswith("Power saver is off: agents run at normal priority")
+    linux, mac = ps.off_elsewhere_said("linux"), ps.off_elsewhere_said("darwin")
+    assert "puts agents back at its next tick" in mac and "nice 19" not in mac
+    assert linux.startswith(mac[:-1]) and "keeps nice 19 until it ends" in linux
+
+
 def test_on_windows_the_cli_takes_no_tick_to_find_ps_unread(
     monkeypatch: pytest.MonkeyPatch, ticks: list[bool]
 ) -> None:

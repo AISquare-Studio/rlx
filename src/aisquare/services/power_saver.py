@@ -412,6 +412,17 @@ def kept_low_said(count: int, platform: str = sys.platform) -> str:
     )
 
 
+def off_elsewhere_said(platform: str = sys.platform) -> str:
+    """The CLI's off line when another rlx holds the tick (:data:`ENFORCED_ELSEWHERE`): its tick
+    put nothing back, so not "back at normal priority". The rlx that holds it does at its next
+    tick; on Linux, what it lowered keeps nice 19 until it ends (:data:`LINUX_KEPT_LOW`)."""
+    linux = " (on Linux, what it lowered keeps nice 19 until it ends)"
+    return (
+        "Power saver is off: the running rlx puts agents back at its next tick"
+        f"{linux if platform.startswith('linux') else ''}."
+    )
+
+
 def retry_said() -> str:
     """How what is left is tried again: only a running rlx ticks."""
     minutes = int(RETRY_EVERY.total_seconds() // 60)
@@ -1135,6 +1146,11 @@ def read_fleet(seams: Seams) -> Reading:
     return Reading(rows, roots, table, usage, read_at)
 
 
+ENFORCED_ELSEWHERE = "another rlx enforces power saver"
+""":attr:`Report.skipped` when another rlx holds the tick (:data:`LOCK_NAME`): this tick did
+nothing, and that rlx does what the switch says at its own next one."""
+
+
 @dataclass(frozen=True)
 class Report:
     """What one tick did, for the service's health and the logs."""
@@ -1183,7 +1199,7 @@ def tick_power_saver(
         with locking.holding(lock, wait_s=0):
             return _tick_held(seams, settings, state_file, by)
     except TimeoutError:
-        return Report(read_state(state_file), skipped="another rlx enforces power saver")
+        return Report(read_state(state_file), skipped=ENFORCED_ELSEWHERE)
 
 
 _tui_ticked: float | None = None

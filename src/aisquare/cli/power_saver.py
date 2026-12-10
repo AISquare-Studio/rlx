@@ -152,6 +152,9 @@ def _say_switched(settings: PowerSaverSettings, report: power_saver.Report | Non
             f"Power saver is on: rlx keeps its agents to {settings.cpu_percent}% CPU and "
             f"{settings.memory_percent}% memory, as best it can."
         )
+    elif report is not None and report.skipped == power_saver.ENFORCED_ELSEWHERE:
+        # Its tick put nothing back: the state is still what the running rlx left, on.
+        typer.echo(power_saver.off_elsewhere_said())
     elif report is not None and (report.state.kept_low or report.state.lowered):
         # Not "normal priority": the Now line below says what keeps a lower one (Linux's nice).
         typer.echo(
