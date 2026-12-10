@@ -329,9 +329,11 @@ EXPORTS: dict[str, str] = {
     "PAUSED_ICON": "paused",
     "SUSPENDED_ICON": "suspended",
     "NOT_MOVED_ICON": "not_moved",
+    "DONE_ICON": "done",
     "SETTINGS_ICON": "settings",
     "SOUND_ON_ICON": "sound_on",
     "SOUND_OFF_ICON": "sound_off",
+    "PINNED_ICON": "pinned",
 }
 """Each mark ``icons`` exports, by its :class:`icons.IconSet` field."""
 

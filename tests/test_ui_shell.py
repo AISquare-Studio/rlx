@@ -77,6 +77,7 @@ from aisquare.cli.ui.divider import WIDEST_ASK, Divider, cells
 from aisquare.cli.ui.groups import DropProject, GroupPicker
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.sidebar import (
+    HOLDS_HIGHLIGHT,
     MENU_GLYPH,
     RESIZE_STEP,
     STATE_CHIP,
@@ -90,7 +91,6 @@ from aisquare.cli.ui.sidebar import (
     ProjectCard,
     ProjectSelected,
     ProjectTitle,
-    SectionLabel,
     SettingsRow,
     ordered_agents,
     short_path,
@@ -5059,6 +5059,11 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
         def named(node: DOMNode) -> str:
             if isinstance(node, Activatable) and node.has_class("selected"):
                 return "highlighted row"
+            if node.has_class(HOLDS_HIGHLIGHT):
+                return "its line"
+            line = node.parent
+            if isinstance(node, Widget) and line is not None and line.has_class(HOLDS_HIGHLIGHT):
+                return f"its line's {type(node).__name__}"
             return f"{type(node).__name__} {getattr(node, 'variant', '')}".strip()
 
         return (
@@ -5070,10 +5075,16 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
     assert sides == {"Sidebar", "ContentSwitcher", "Divider"}, "each flip restyles the sides"
     # And under them only the primary and error buttons, whose label under rlx is light on
     # the faded side (#139's RLX_CSS), and the sidebar's highlighted row, a coloured bar while
-    # the sidebar holds the keyboard (R16): a handful, where the rows are the fleet's size.
+    # the sidebar holds the keyboard (R16), with the card header it is drawn across and what
+    # that line draws beside the row, its ▾, chips and ⋯ (SB1): a handful, where the rows are
+    # the fleet's size.
     assert below, "Welcome's primary buttons are on the content side"
-    assert set(below) <= {"Button primary", "Button error", "highlighted row"}, "nothing else"
+    line = ["its line", *(f"its line's {kind}" for kind in ("Disclosure", "CardChips"))]
+    line.append("its line's CardMenuButton")
+    allowed = {"Button primary", "Button error", "highlighted row", *line}
+    assert set(below) <= allowed, "nothing else"
     assert below.count("highlighted row") == 3, "the row, once a flip, as the keyboard moves"
+    assert [below.count(name) for name in line] == [3] * 4, "and its line's own, once a flip"
 
 
 def _painted(widget: Widget) -> list[tuple[str, str, str]]:
@@ -6558,8 +6569,6 @@ def _cards(app: FleetApp) -> list[str]:
             out.append(child.project.id)
         elif isinstance(child, GroupHeader):
             out.append(f"group:{child.group.name}")
-        elif isinstance(child, SectionLabel):
-            out.append("pinned")
     return out
 
 
@@ -6608,7 +6617,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
     # p moved it into the Pinned section; u put it back where it was.
     assert initial == ["group:tools", "prj_b", "prj_c", "prj_a"]
     assert moved == ["group:tools", "prj_c", "prj_b", "prj_a"]
-    assert pinned == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
+    assert pinned == ["prj_c", "group:tools", "prj_b", "prj_a"]
     assert undone == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert folded == ["group:tools", "prj_a"], "a folded group hides its members"
     assert rollup.startswith(f"▸ {icons.with_icon(icons.GROUP_ICON, 'tools')}"), rollup
@@ -6636,7 +6645,7 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
         return shown(app.query_one(GroupHeader)), _cards(app)
 
     header, cards = drive(go)
-    assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
+    assert cards == ["prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
     assert icons.with_icon(icons.GROUP_ICON, "all") in header and header.rstrip().endswith(
         "2 · ●"
     ), header
@@ -7125,10 +7134,10 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
         return seen, abandoned, moved.group_id if moved is not None else "gone"
 
     seen, abandoned, group_id = drive(go)
-    arranged = ["pinned", "prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
+    arranged = ["prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
     assert seen[:4] == [arranged] * 4, seen
     assert abandoned == 0, "an abandoned drag is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
+    assert seen[4] == ["prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
     assert group_id is None
 
 
@@ -7192,11 +7201,11 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
         return seen, lifted, depth, group_id, view.id if view is not None else None
 
     seen, lifted, depth, group_id, opened = drive(go)
-    arranged = ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
+    arranged = ["prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
     assert seen[:4] == [arranged] * 4, seen
     assert not lifted, "a press on a pinned card is no drag"
     assert depth == 0, "a drag from a pinned row is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
+    assert seen[4] == ["prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
     assert group_id == tools.id, "the pinned member is still the group's"
     assert opened == "project-prj_b", "a click on a pinned title opens it"
 
@@ -7398,9 +7407,9 @@ def test_a_step_with_nowhere_to_go_leaves_nothing_to_undo(
         return stepped, depth, _cards(app)
 
     stepped, depth, undone = drive(go)
-    assert stepped == ["pinned", "prj_c", "prj_b", "prj_a"]
+    assert stepped == ["prj_c", "prj_b", "prj_a"]
     assert depth == 1
-    assert undone == ["pinned", "prj_c", "prj_a", "prj_b"], "u undid the real step"
+    assert undone == ["prj_c", "prj_a", "prj_b"], "u undid the real step"
 
 
 def test_a_handle_removed_mid_press_lets_the_mouse_go(

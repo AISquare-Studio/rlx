@@ -280,11 +280,13 @@ def test_the_bottom_bar_fits_the_toggle_at_the_end_of_the_settings_row(
         await settle(app)
         row, toggle = app.query_one(SettingsRow), app.query_one(sidebar_mod.SilenceToggle)
         line = app.query_one(StatusLine)
-        others = app.query_one(OthersSection)
+        # The section's lines each keep their own one-cell padding (SB1: a highlighted line's
+        # band is its ground, edge to edge): the Settings bar's content is the section's.
+        others = app.query_one(OthersSection).query_one("#settings-bar")
         return {
             "row": row.region,
             "toggle": toggle.region,
-            "line": line.region,
+            "line": line.content_region,
             "others": others.content_region,
             "drawn": composited_text(app, toggle),
             "words": composited_text(app, row).rstrip(),

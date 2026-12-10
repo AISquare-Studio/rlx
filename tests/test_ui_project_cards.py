@@ -647,7 +647,7 @@ def test_the_menu_opens_from_its_button_the_dot_key_and_a_right_click(
     # greyed Pause holds the row, and no greyed Resume beside it), then starting over.
     assert seen["labels"] == [
         "✎ Rename",
-        "📌 Pin",
+        f"{icons.PINNED_ICON} Pin",
         f"{icons.SETTINGS_ICON} Open settings",  # the sidebar's monotone gear, not the emoji
         f"{icons.PAUSED_ICON} Pause agents…",
         "↺ Start fresh…",
@@ -687,7 +687,7 @@ def test_the_menu_renames_pins_and_opens_the_settings_tab(tmp_path: Path, script
     assert seen["renaming"]
     stored = _stored("prj_b")
     assert stored is not None and stored.nickname == "web" and stored.pinned_at is not None
-    assert seen["unpin"] == "📌 Unpin"
+    assert seen["unpin"] == f"{icons.PINNED_ICON} Unpin"
     assert (seen["view"], seen["tab"]) == ("project-prj_b", "tab-settings")
 
 

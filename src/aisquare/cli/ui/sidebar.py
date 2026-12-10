@@ -76,7 +76,14 @@ from aisquare.cli.ui.groups import (
 from aisquare.cli.ui.instances_chip import InstancesChip
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import (
+    BAND_ACCENT_MARKED_VARIABLE,
+    BAND_ACCENT_VARIABLE,
+    BAND_VARIABLE,
+    HIGHLIGHT_TEXT_VARIABLE,
+    HIGHLIGHT_VARIABLE,
+    KEYBOARD_CLASS,
     MARK_STYLE,
+    MARKED_SHARE,
     NEEDS_YOU_FALLBACK,
     MarkStatic,
     icon_ink,
@@ -725,19 +732,55 @@ def relabel_preview(typed: str, agent: FleetAgent, taken: Collection[str] = ()) 
 
 
 def project_title_text(project: ProjectInfo, icon_style: str | None = None) -> Text:
-    """``▢ Auth rewrite`` — the name a person gave it (else the folder's), and nothing else.
+    """``▢ Auth rewrite`` — the name a person gave it (else the folder's), and nothing else
+    but a pinned project's mark after it (``▢ Auth rewrite ★``, PN1).
 
     The codename is not on the card (Q3), only in the title's tooltip. The chips are their own
     widget (:func:`project_chips_text`), so a long name is cut before them, not them. The icon
-    (``icons.PROJECT_ICON``, one cell; none where the set draws none) in ``icon_style``: the
-    muted ink (:func:`icon_ink`), the bar's text colour on the highlight bar.
+    (``icons.PROJECT_ICON``, one cell; none where the set draws none) and the mark
+    (:func:`pinned_mark`) in ``icon_style``: the muted ink (:func:`icon_ink`), the bar's text
+    colour on the highlight bar.
     """
+    return keep_the_mark(*project_title_parts(project, icon_style))
+
+
+def project_title_parts(project: ProjectInfo, icon_style: str | None = None) -> tuple[Text, Text]:
+    """:func:`project_title_text` in two: the icon and the name, and the pinned mark, so that a
+    title cut to its width cuts the name and keeps the mark (:func:`keep_the_mark`)."""
     text = Text(no_wrap=True, overflow="ellipsis")
     if icons.PROJECT_ICON:
         text.append(icons.PROJECT_ICON, style=icon_style or "")
         text.append(" ")
     text.append(project_name(project))
-    return text
+    return text, pinned_mark(project.pinned_at is not None, icon_style)
+
+
+def pinned_mark(pinned: bool, style: str | None = None) -> Text:
+    """`` ★`` after a pinned group's or project's name (``icons.PINNED_ICON``, PN1), one space
+    before it, in ``style``: the muted ink its icon takes (:func:`icon_ink`), else ``dim``.
+    Nothing for a row that is not pinned. It took the place of a "Pinned" heading line."""
+    if not pinned or not icons.PINNED_ICON:
+        return Text()
+    return Text.assemble(" ", (icons.PINNED_ICON, "dim" if style is None else style))
+
+
+def keep_the_mark(head: Text, mark: Text, tail: Text | None = None, width: int = 0) -> Text:
+    """``head``, ``mark`` and ``tail`` on one line, for a row ``width`` cells wide. A row with
+    no mark, or one that fits, is the whole line: the row's own ellipsis cuts it, at its end.
+    A pinned row too long for its width is cut here, so the mark is never what is cut (PN1):
+    the tail goes first, as the ellipsis at the end has always cut it (with no cell left for
+    that ellipsis, the name and the mark fill the row, the tail gone); then the head (a name)
+    gives up its cells, an ellipsis where it was cut, and the mark stays after it."""
+    line = Text.assemble(head, mark, tail or Text(), no_wrap=True, overflow="ellipsis")
+    if not mark or width <= mark.cell_len or line.cell_len <= width:
+        return line
+    if head.cell_len + mark.cell_len < width:
+        # The tail's first cell, at least, is the ellipsis's: the mark keeps its own.
+        line.truncate(width, overflow="ellipsis")
+        return line
+    cut = head.copy()
+    cut.truncate(width - mark.cell_len, overflow="ellipsis")
+    return Text.assemble(cut, mark, no_wrap=True, overflow="ellipsis")
 
 
 def rings_the_bell(status: FleetAgentStatus) -> bool:
@@ -781,6 +824,7 @@ def project_chips_text(
     *,
     quiet: bool = False,
     heard: Collection[str] | None = None,
+    on_bar: bool = False,
 ) -> Text:
     """``  captured  3 · ● · ◔2`` — what follows the name: captured, agents alive, the needs-you
     mark while an agent or the project needs the person (:func:`bells_of`; one dot, however
@@ -792,11 +836,14 @@ def project_chips_text(
     limited agent's row draws it, its count bold (it was all bold, in the text's colour:
     tester of IC1, #8998). ``quiet``: silence mode (OA2), no mark. ``heard``: the kinds whose
     need draws it (:func:`bells_of`): in silence's critical-only choice the critical ones alone
-    (SM1)."""
+    (SM1). ``on_bar``: the card's header is the highlight (SB1), and every chip takes the line's
+    own text colour, which reads on it, as an agent's row does (:func:`agent_row_text`): a
+    tone read on the sidebar's ground fell to 1.00:1 for the ● on catppuccin-macchiato's bar."""
     text = Text(no_wrap=True)
+    faint = "" if on_bar else "dim"
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
-        text.append("  captured", style="dim italic")
+        text.append("  captured", style=f"{faint} italic".strip())
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     bells = 0 if quiet else bells_of(statuses, heard)
     limited = sum(1 for s in statuses if row_mark(s)[1] == "limited")
@@ -804,14 +851,15 @@ def project_chips_text(
     if alive:
         counts.append(Text(str(alive), style="bold"))
     if bells:
-        counts.append(Text(*_needs_you_mark(styles)))
+        dot, style = _needs_you_mark(styles)
+        counts.append(Text(dot, style="" if on_bar else style))
     if limited:
         mark, fallback = STATE_CHIP["limited"]
-        chip = Text(mark, style=(styles or {}).get("limited", fallback))
+        chip = Text(mark, style="" if on_bar else (styles or {}).get("limited", fallback))
         chip.append(str(limited), style="bold")
         counts.append(chip)
     for place, count in enumerate(counts):
-        text.append("  " if place == 0 else " · ", style=None if place == 0 else "dim")
+        text.append("  " if place == 0 else " · ", style=None if place == 0 else faint)
         text.append_text(count)
     return text
 
@@ -1028,6 +1076,34 @@ def update_row_text(
 # --- rows -------------------------------------------------------------------------
 
 
+HOLDS_HIGHLIGHT = "-holds-highlight"
+"""The class of the line a highlighted row is one widget of (a card's header, the *Settings*
+bar): the line draws the band and its accent, edge to edge (SB1). Not a marked card's header
+(:data:`HIGHLIGHT_IN_TINT`)."""
+
+HIGHLIGHT_IN_TINT = "-highlight-in-tint"
+"""The class of a marked card's header while its title is the highlight (SB1): the tint stays
+the line's ground, the title draws the band, or the keyboard's bar, on its own cells, and the
+line draws the band's accent made to read on the tint (``theme.BAND_ACCENT_MARKED_VARIABLE``).
+Drawn across the line, the band or the bar hid the tint, or the tint them, and ``m`` on the
+highlighted card showed no change, or no highlight (:meth:`ProjectCard.show_marked`)."""
+
+MARKED = "marked"
+"""The class of a card in the multi-selection (shift+click, ``m``): its header's tint."""
+
+KEYBOARD_STYLED = (
+    f"Activatable.selected, .{HOLDS_HIGHLIGHT}, .{HOLDS_HIGHLIGHT} > Static, .{HIGHLIGHT_IN_TINT}"
+)
+"""What a side restyles when the keyboard comes or goes (``app.Panes``): the highlighted row
+and its line are a coloured bar while the sidebar holds the keyboard (R16), the band otherwise
+(SB1), and so is all the line draws. A widget draws its ground from its parents' through a style
+it caches until its own restyle (Textual's ``Widget.visual_style``): a card's ▾ and chips, left
+out, kept the band's ground inside the bar after the card was marked and unmarked. The ⋯ and
+♪, in their own colours, take the bar's text colour on it. Not the card's name field, hidden
+but while it is open (an ``Input``, not drawn on the line). A marked card's header changes its
+accent (:data:`HIGHLIGHT_IN_TINT`)."""
+
+
 class Activatable(Static):
     """A sidebar line the user can click or press Enter on.
 
@@ -1053,12 +1129,33 @@ class Activatable(Static):
     # store: a 27-cell basename in the 25-cell title composited as
     # ``'🗂                        '`` while ``visual.plain`` held the whole title,
     # in textual-dark, textual-light, nord and gruvbox alike.
+    #
+    # The highlight is the band (SB1, ``theme.BAND_VARIABLE``), edge to edge: the band, the
+    # accent, the lines and the keyboard's bar are ``Sidebar``'s rules (a widget's own CSS is
+    # scoped to it), as the band's variables are the shell's. A row drawn by another app (a
+    # test's host) takes Textual's own ``$primary``: an undefined variable raises.
     DEFAULT_CSS = """
     Activatable { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     Activatable.selected { text-style: bold; background: $primary 35%; }
     """
 
     selection_key: str = ""
+
+    IN_A_LINE: ClassVar[bool] = False
+    """Whether the row is one widget of a line (its parent): the line then draws the highlight's
+    band and accent, edge to edge (:data:`HOLDS_HIGHLIGHT`), not the row alone."""
+
+    def show_selected(self, selected: bool) -> None:
+        """Take the sidebar's one highlight, or leave it: the class, and its line's band, whose
+        chips take the line's own colour while it is the highlight (:class:`CardChips`)."""
+        self.set_class(selected, "selected")
+        line = self.parent
+        if self.IN_A_LINE and isinstance(line, Widget):
+            marked = isinstance(line.parent, ProjectCard) and line.parent.has_class(MARKED)
+            line.set_class(selected and not marked, HOLDS_HIGHLIGHT)
+            line.set_class(selected and marked, HIGHLIGHT_IN_TINT)
+            for chips in line.query_children(CardChips):
+                chips.paint(layout=False)
 
     def message(self) -> Message:  # pragma: no cover - every subclass overrides
         """The message this line stands for."""
@@ -1111,7 +1208,7 @@ class Activatable(Static):
     def on_mount(self) -> None:
         sidebar = self._sidebar()
         if sidebar is not None:
-            self.set_class(self.selection_key == sidebar.selected_key, "selected")
+            self.show_selected(self.selection_key == sidebar.selected_key)
 
     def _sidebar(self) -> Sidebar | None:
         for node in self.ancestors:
@@ -1331,13 +1428,15 @@ class ProjectTitle(DragHandle):
     ProjectTitle { width: 1fr; }
     """
 
+    IN_A_LINE = True  # the card's header, its fold mark, chips and ⋯ beside it
+
     def __init__(self, project: ProjectInfo) -> None:
         super().__init__(project_title_text(project))
         self.project_id = project.id
         self.selection_key = f"project:{project.id}"
         self.tooltip = project_title_tooltip(project)
         self._project = project
-        self._painted: tuple[ProjectInfo, str, str, bool] | None = None
+        self._painted: tuple[ProjectInfo, str, str, bool, int] | None = None
 
     def show(self, project: ProjectInfo) -> None:
         """Say ``project``'s name now: its icon in the theme's ink (:func:`icon_ink`)."""
@@ -1345,15 +1444,18 @@ class ProjectTitle(DragHandle):
         self.paint(layout=True)
 
     def paint(self, *, layout: bool = False) -> None:
-        """The name, its icon in the muted ink, or the bar's colour while highlighted; nothing
-        when neither the name, the theme nor the highlight changed."""
+        """The name, its icon and a pinned one's mark in the muted ink, or the bar's colour while
+        highlighted, cut to the title's width with the mark kept (:func:`keep_the_mark`); nothing
+        when neither the name, the theme, the highlight nor the width changed."""
         selected = self.has_class("selected")
-        wanted = (self._project, self.app.theme, icons.drawn(), selected)
+        width = self.content_size.width
+        wanted = (self._project, self.app.theme, icons.drawn(), selected, width)
         if wanted == self._painted:
             return
         self._painted = wanted
         ink = icon_ink(self.app.current_theme, selected=selected)
-        self.update(project_title_text(self._project, ink), layout=layout)
+        head, mark = project_title_parts(self._project, ink)
+        self.update(keep_the_mark(head, mark, width=width), layout=layout)
 
     def render(self) -> RenderResult:
         """Painted here, as an agent's row is: a theme change and the highlight (a class)
@@ -1369,7 +1471,7 @@ class ProjectTitle(DragHandle):
 
         A pinned card's place is the pin order, which is ``p``'s: ``step`` calls
         it "nothing to move", and no card or empty space is a place for it.
-        Dragged, it left its group with its card still under Pinned — nothing on
+        Dragged, it left its group with its card still with the pinned rows — nothing on
         screen changed, and ``u`` had a step to undo (review of #171, round 1).
         """
         pinned = sidebar.pinned_ids()
@@ -1479,16 +1581,20 @@ class CardChips(Static):
         self.paint()
 
     def paint(self, *, layout: bool = True) -> None:
-        """Draw the chips in the theme now; nothing when neither they nor the theme changed."""
+        """Draw the chips in the theme now, in the line's own colour while the card's header is
+        the highlight (SB1); nothing when neither they, the theme nor the highlight changed."""
         level = silence_level(self)
-        wanted = (*self._shown, self.app.theme, icons.drawn(), level)
+        line = self.parent
+        on_bar = isinstance(line, Widget) and line.has_class(HOLDS_HIGHLIGHT)
+        wanted = (*self._shown, self.app.theme, icons.drawn(), level, on_bar)
         if wanted == self._painted:
             return
         self._painted = wanted
         project, statuses = self._shown
         heard = needs_model.heard_kinds(level)
         styles = state_styles(self.app.current_theme, self.app.ansi_theme)
-        self.update(project_chips_text(project, statuses, styles, heard=heard), layout=layout)
+        chips = project_chips_text(project, statuses, styles, heard=heard, on_bar=on_bar)
+        self.update(chips, layout=layout)
         needs = bells_of(statuses, heard) > 0
         self.tooltip = NEEDS_YOU_TIP if needs else None
 
@@ -1577,7 +1683,7 @@ class AgentRow(Activatable):
     """
 
     DEFAULT_CSS = """
-    AgentRow { padding-left: 3; }
+    AgentRow { padding: 0 1 0 4; }
     AgentRow.-renaming { height: 2; }
     AgentRow AgentLabelInput { width: 1fr; height: 1; }
     AgentRow .agent-label-preview {
@@ -1877,7 +1983,7 @@ def group_header_text(
     """``▾ ▤ frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
     The roll-up sums ``ALIVE_STATES`` over EVERY member, the pinned ones included (they
-    are listed under Pinned but they are still the group's), so a collapsed group still
+    are listed with the pinned rows but they are still the group's), so a collapsed group still
     says something is running in it, and shows the needs-you mark, one dot with no count
     (OA3), while any member needs the person. A member folded away is not read on the tick
     (#83): it counts its live rows from ``live`` instead, and rings no bell until it is
@@ -1887,29 +1993,52 @@ def group_header_text(
     (``icons.GROUP_ICON``, one cell; none where the set draws none) in ``icon_style``: the muted
     ink (:func:`icon_ink`).
     """
-    text = Text(no_wrap=True, overflow="ellipsis")
-    text.append("▸ " if entry.group.collapsed else "▾ ")
+    return keep_the_mark(
+        *group_header_parts(
+            entry, agents, live, styles, quiet=quiet, heard=heard, icon_style=icon_style
+        )
+    )
+
+
+def group_header_parts(
+    entry: GroupEntry,
+    agents: Mapping[str, list[FleetAgentStatus]],
+    live: Mapping[str, int] | None = None,
+    styles: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
+    heard: Collection[str] | None = None,
+    icon_style: str | None = None,
+    on_bar: bool = False,
+) -> tuple[Text, Text, Text]:
+    """:func:`group_header_text` in three: the disclosure, the icon and the name; a pinned
+    group's mark (:func:`pinned_mark`, PN1); the roll-up. A header cut to its width cuts the
+    roll-up, then the name, and keeps the mark (:func:`keep_the_mark`). ``on_bar``: the header
+    is the highlight, and the roll-up's dot takes the line's own colour, as a card's chips do
+    (:func:`project_chips_text`)."""
+    head = Text(no_wrap=True, overflow="ellipsis")
+    head.append("▸ " if entry.group.collapsed else "▾ ")
     if icons.GROUP_ICON:
-        text.append(icons.GROUP_ICON, style=icon_style or "")
-        text.append(" ")
-    text.append(entry.group.name, style="bold")
-    if entry.group.pinned_at is not None:
-        text.append(" 📌", style="dim")
+        head.append(icons.GROUP_ICON, style=icon_style or "")
+        head.append(" ")
+    head.append(entry.group.name, style="bold")
+    mark = pinned_mark(entry.group.pinned_at is not None, icon_style)
+    tail = Text(no_wrap=True, overflow="ellipsis")
     members = [*entry.members, *entry.pinned_members]
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
     bells = 0 if quiet else bells_of(statuses, heard)
     if alive or bells:
-        text.append("  ")
+        tail.append("  ")
     if alive:
-        text.append(str(alive), style="bold")
+        tail.append(str(alive), style="bold")
     if bells:
         if alive:
-            text.append(" · ", style="dim")
-        mark, style = _needs_you_mark(styles)
-        text.append(mark, style=style)
-    return text
+            tail.append(" · ", style="" if on_bar else "dim")
+        dot, style = _needs_you_mark(styles)
+        tail.append(dot, style="" if on_bar else style)
+    return head, mark, tail
 
 
 def agent_kind(status: FleetAgentStatus) -> str:
@@ -1972,7 +2101,7 @@ class GroupHeader(DragHandle):
     # Two rows while it is the drop target: the accent line takes one, and on a
     # one-row header it took the only row — the name went blank under the pointer.
     DEFAULT_CSS = """
-    GroupHeader { padding: 0 1; color: $text; background: $boost; }
+    GroupHeader { padding: 0 1; color: $text; }
     GroupHeader.-dragging { opacity: 60%; }
     GroupHeader.-drop-before { height: 2; border-top: solid $accent; }
     GroupHeader GroupNameInput { width: 1fr; height: 1; }
@@ -1984,7 +2113,9 @@ class GroupHeader(DragHandle):
         agents: Mapping[str, list[FleetAgentStatus]],
         live: Mapping[str, int] | None = None,
     ) -> None:
-        text = group_header_text(entry, agents, live)
+        self._parts = group_header_parts(entry, agents, live)
+        """The line in three (:func:`group_header_parts`), for a cut that keeps the pin mark."""
+        text = keep_the_mark(*self._parts)
         super().__init__(text, id=f"group-{entry.group.id}")
         self.group: ProjectGroup = entry.group
         self.count = len(entry.members) + len(entry.pinned_members)
@@ -2041,7 +2172,10 @@ class GroupHeader(DragHandle):
             heard = needs_model.heard_kinds(level)
             styles = state_styles(self.app.current_theme, self.app.ansi_theme)
             ink = icon_ink(self.app.current_theme, selected=selected)
-            self._text = group_header_text(entry, agents, live, styles, heard=heard, icon_style=ink)
+            self._parts = group_header_parts(
+                entry, agents, live, styles, heard=heard, icon_style=ink, on_bar=selected
+            )
+            self._text = keep_the_mark(*self._parts)
             members = [*entry.members, *entry.pinned_members]
             needs = bells_of((s for m in members for s in agents.get(m.id, [])), heard) > 0
             self.tooltip = f"{GROUP_NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
@@ -2051,10 +2185,12 @@ class GroupHeader(DragHandle):
         if wanted == self._painted:
             return
         self._painted = wanted
-        text = self._text.copy()
         if menu and width > len(MENU_GLYPH):
+            text = keep_the_mark(*self._parts, width=width - len(MENU_GLYPH))
             text.truncate(width - len(MENU_GLYPH), overflow="ellipsis", pad=True)
             text.append(MENU_GLYPH, style="bold")
+        else:
+            text = keep_the_mark(*self._parts, width=width)
         self.update(text, layout=False)
 
     @property
@@ -2201,14 +2337,6 @@ class GroupEmptyLine(Static):
         self.group_id = group_id
 
 
-class SectionLabel(Static):
-    """``📌 Pinned`` — a heading that is not a row (the arrows skip it)."""
-
-    DEFAULT_CSS = """
-    SectionLabel { height: 1; padding: 0 1; color: $text-muted; text-style: italic; }
-    """
-
-
 class ProjectCard(Vertical):
     """One project: header row, optional path subtitle, agent rows.
 
@@ -2224,30 +2352,44 @@ class ProjectCard(Vertical):
     it and says so if the store refused, reopening the field with what was typed.
     """
 
-    # A group's member: its guide line (OA8) in the first of its two indent cells, so the indent
-    # keeps its width, in its stripe's colour (``theme.guide_colours``); the members' lines join
-    # into one from under the header to the last member shown, and it stops by itself at the
-    # next header or loose card.
-    DEFAULT_CSS = """
-    ProjectCard { height: auto; padding: 0 1; }
+    # Each line keeps its own indent (a cell each side, the agents' and the dim lines' three more):
+    # a highlighted row's band is then its own ground, edge to edge (SB1). A group's member: its
+    # guide line (OA8) on each of its lines, in the first of the member's two indent cells, so
+    # the indent keeps its width, in its stripe's colour (``theme.guide_colours``); the lines
+    # join into one from under the header to the last member shown, and it stops by itself at
+    # the next header or loose card. The highlighted line's accent is drawn over it.
+    DEFAULT_CSS = (
+        """
+    ProjectCard { height: auto; }
     ProjectCard.even { background: $surface; }
     ProjectCard.odd { background: $panel; }
-    ProjectCard.grouped { padding-left: 1; border-left: solid $rlx-guide-surface; }
-    ProjectCard.grouped.odd { border-left: solid $rlx-guide-panel; }
-    ProjectCard.marked #card-header { background: $secondary 30%; }
+    ProjectCard.grouped > #card-header, ProjectCard.grouped > .card-subtitle,
+    ProjectCard.grouped AgentRow, ProjectCard.grouped .card-notice {
+        border-left: solid $rlx-guide-surface;
+    }
+    ProjectCard.grouped.odd > #card-header, ProjectCard.grouped.odd > .card-subtitle,
+    ProjectCard.grouped.odd AgentRow, ProjectCard.grouped.odd .card-notice {
+        border-left: solid $rlx-guide-panel;
+    }
+    """
+        + f"ProjectCard.marked #card-header {{ background: $secondary {MARKED_SHARE}%; }}"
+        + """
     ProjectCard.-dragging { opacity: 60%; }
-    ProjectCard.-drop-before { border-top: solid $accent; }
-    ProjectCard #card-header { height: 1; }
+    ProjectCard #card-header { height: 1; padding: 0 1; }
+    /* The drop mark on the header, two rows while it shows: a member's meets its guide line in
+       a corner, as a group header's mark does. */
+    ProjectCard.-drop-before > #card-header { height: 2; border-top: solid $accent; }
     ProjectCard NicknameInput { width: 1fr; height: 1; }
     ProjectCard .card-menu { visibility: hidden; }
     ProjectCard:hover .card-menu, ProjectCard.-active .card-menu { visibility: visible; }
     ProjectCard .card-subtitle {
-        height: 1; padding-left: 3; color: $text-muted;
+        height: 1; padding: 0 1 0 4; color: $text-muted;
         text-wrap: nowrap; text-overflow: ellipsis;
     }
-    ProjectCard .card-notice { height: auto; padding-left: 3; color: $text-muted; }
+    ProjectCard .card-notice { height: auto; padding: 0 1 0 4; color: $text-muted; }
     ProjectCard #agents { height: auto; }
     """
+    )
 
     def __init__(
         self,
@@ -2265,7 +2407,7 @@ class ProjectCard(Vertical):
         self.notice = notice
         self.collapsed = False
         self.scope: str | None = None
-        """The group this card is shown under, or ``None`` at the top level / under Pinned."""
+        """The group this card is shown under, or ``None`` at the top level or pinned."""
         self.prefill = ""
         """What the name field said when it opened: leaving it so is no change."""
         self._painted: tuple[object, ...] | None = None
@@ -2334,6 +2476,17 @@ class ProjectCard(Vertical):
             stale.remove()
         self._paint_decorations()
         self._painted = painting
+
+    def show_marked(self, marked: bool) -> None:
+        """Into the multi-selection or out of it (:data:`MARKED`): the header's tint. A
+        highlighted title then draws the highlight on its own cells, inside the tint, and its
+        line the accent (:data:`HIGHLIGHT_IN_TINT`), not the band (:data:`HOLDS_HIGHLIGHT`)."""
+        if self.has_class(MARKED) is marked:
+            return
+        self.set_class(marked, MARKED)
+        for title in self.query(ProjectTitle):
+            if title.has_class("selected"):
+                title.show_selected(True)
 
     def show_subtitle(self, subtitle: str | None) -> None:
         """The dim line under the name alone, the rest of the card as it is."""
@@ -2434,6 +2587,8 @@ class SettingsRow(Activatable):
     DEFAULT_CSS = """
     SettingsRow { text-style: bold; }
     """
+
+    IN_A_LINE = True  # the Settings bar, silence's toggle at its end
 
     def __init__(self) -> None:
         super().__init__(Text(icons.SETTINGS_NAME), id="settings-row")
@@ -2536,7 +2691,7 @@ class ActionRow(Activatable):
     """
 
     DEFAULT_CSS = """
-    ActionRow { color: $accent; text-style: bold; background: $boost; }
+    ActionRow { color: $accent; text-style: bold; padding: 0 1; }
     """
 
 
@@ -2580,7 +2735,7 @@ class CaptainSection(Vertical):
 
     DEFAULT_CSS = """
     CaptainSection { height: auto; }
-    CaptainSection #captain-notice { height: auto; color: $text-muted; }
+    CaptainSection #captain-notice { height: auto; padding: 0 1; color: $text-muted; }
     """
 
     def __init__(self, *, notice: str | None = None, id: str | None = None) -> None:
@@ -2637,8 +2792,8 @@ class ActionsSection(Vertical):
     """
 
     DEFAULT_CSS = """
-    ActionsSection { height: auto; padding: 0 1; border-bottom: solid $primary; }
-    ActionsSection AgentRow { padding-left: 0; background: $boost; }
+    ActionsSection { height: auto; border-bottom: solid $primary; }
+    ActionsSection AgentRow { padding: 0 1; }
     """
 
     def __init__(self, *, captain: bool, id: str | None = None) -> None:
@@ -2790,7 +2945,8 @@ class OthersSection(Vertical):
     chip while more than one asq runs (#20)."""
 
     DEFAULT_CSS = """
-    OthersSection { height: auto; border-top: solid $primary; padding: 0 1; }
+    OthersSection { height: auto; border-top: solid $primary; }
+    OthersSection > * { padding: 0 1; }
     OthersSection #settings-bar { height: auto; }
     OthersSection #settings-bar SettingsRow { width: 1fr; }
     """
@@ -2846,7 +3002,45 @@ class Sidebar(Vertical):
     pane lands here.
     """
 
-    DEFAULT_CSS = """
+    # The highlight (SB1) is a band across the sidebar's whole width: a row's padding and a
+    # group member's guide line are the row's own (``ProjectCard``, the two sections), so its
+    # ground is the band edge to edge, under a one-cell accent at its left edge (``outline``:
+    # drawn over the row's first cell, the layout unchanged; ``theme.BAND_ACCENT_VARIABLE``). A
+    # row that is one widget of a line (a card's title, *Settings*) leaves both to the line,
+    # which spans the width (:data:`HOLDS_HIGHLIGHT`, :attr:`Activatable.IN_A_LINE`). The
+    # header's ``+`` is a button on the product mark's line, not a row: the band on its own
+    # cells, no accent. While the sidebar holds the keyboard the line is the coloured bar its
+    # row is (R16: ``app.Panes``), with no accent: the bar is the signal. What a line holds
+    # beside its row takes the bar's text colour too: a muted ⋯ or ♪ read 2.26:1 there. A
+    # marked card's header keeps its tint, its title draws the highlight on its own cells, and
+    # the line the accent, in a colour that reads on the tint (:data:`HIGHLIGHT_IN_TINT`).
+    DEFAULT_CSS = (
+        f"""
+    Sidebar Activatable.selected, Sidebar .{HOLDS_HIGHLIGHT} {{ background: ${BAND_VARIABLE}; }}
+    Sidebar AgentRow.selected, Sidebar GroupHeader.selected, Sidebar ActionRow.selected,
+    Sidebar UpdateRow.selected, Sidebar .{HOLDS_HIGHLIGHT} {{
+        outline-left: wide ${BAND_ACCENT_VARIABLE};
+    }}
+    Sidebar .{HIGHLIGHT_IN_TINT} {{ outline-left: wide ${BAND_ACCENT_MARKED_VARIABLE}; }}
+    Sidebar.{KEYBOARD_CLASS} AgentRow.selected, Sidebar.{KEYBOARD_CLASS} GroupHeader.selected,
+    Sidebar.{KEYBOARD_CLASS} ActionRow.selected, Sidebar.{KEYBOARD_CLASS} UpdateRow.selected,
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT}, Sidebar.{KEYBOARD_CLASS} .{HIGHLIGHT_IN_TINT} {{
+        outline-left: none;
+    }}
+    Sidebar #card-header.{HOLDS_HIGHLIGHT} > Activatable.selected,
+    Sidebar #settings-bar.{HOLDS_HIGHLIGHT} > Activatable.selected {{
+        background: transparent;
+    }}
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} {{
+        background: ${HIGHLIGHT_VARIABLE};
+        color: ${HIGHLIGHT_TEXT_VARIABLE};
+    }}
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} CardMenuButton,
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} SilenceToggle.-on {{
+        color: ${HIGHLIGHT_TEXT_VARIABLE};
+    }}
+    """
+        + """
     Sidebar { width: 30; min-width: 24; }
     Sidebar #fleet-header { height: 1; padding: 0 1; }
     Sidebar #fleet-title { width: 1fr; text-style: bold; }
@@ -2854,6 +3048,7 @@ class Sidebar(Vertical):
     Sidebar #projects-notice { height: auto; padding: 0 1; color: $warning; }
     Sidebar #projects-empty { height: auto; padding: 0 1; color: $text-muted; }
     """
+    )
 
     BINDINGS: ClassVar = [
         # One footer entry, "↓↑ move": two took the room "R remote" needs at 80 columns (#33).
@@ -3061,7 +3256,8 @@ class Sidebar(Vertical):
         idle fleet. ``always_show_paths`` is ``[ui] always_show_project_path``, which
         the app holds (:func:`project_subtitle`).
 
-        The ORDER is the arrangement's (#140): a **Pinned** section, then each
+        The ORDER is the arrangement's (#140): the pinned groups and projects, each marked
+        (:func:`pinned_mark`, PN1), then each
         group's header with its members indented under it (hidden while the
         group is collapsed), then the loose projects — pins and manual order
         from the store, nothing sorted behind the user's back. Children are
@@ -3069,9 +3265,8 @@ class Sidebar(Vertical):
 
         While :attr:`active_only` is on, a project with no live agent
         (:func:`has_live_agent`) keeps its card, hidden, and so does a group header
-        none of whose members passes, and the Pinned label with no pinned entry
-        shown: the cursor walks only what is on screen, and the arrangement, the
-        Spawn dialog's projects and the open view are the whole fleet's still. A
+        none of whose members passes: the cursor walks only what is on screen, and the
+        arrangement, the Spawn dialog's projects and the open view are the whole fleet's still. A
         project whose agents could not be read (``notices``) is not known to be idle,
         and stays. The Captain section is not a project, and is never filtered.
         """
@@ -3109,7 +3304,6 @@ class Sidebar(Vertical):
         shown = holder.children
         existing_cards = {c.project.id: c for c in shown if isinstance(c, ProjectCard)}
         existing_headers = {h.group.id: h for h in shown if isinstance(h, GroupHeader)}
-        existing_labels = {label.id: label for label in shown if isinstance(label, SectionLabel)}
         existing_empty = {line.group_id: line for line in shown if isinstance(line, GroupEmptyLine)}
         names = Counter(project_name(p) for p in projects)
         ordered: list[Widget] = []
@@ -3129,7 +3323,7 @@ class Sidebar(Vertical):
                 card.show(project, statuses, subtitle=subtitle, notice=notice)
             card.scope = scope
             card.set_class(scope is not None, "grouped")
-            card.set_class(project.id in self._marked, "marked")
+            card.show_marked(project.id in self._marked)
             card.set_class(stripe % 2 == 0, "even")
             card.set_class(stripe % 2 == 1, "odd")
             card.display = not hidden and project.id in passing
@@ -3163,19 +3357,12 @@ class Sidebar(Vertical):
                 card_for(member, scope=entry.group.id, hidden=entry.group.collapsed)
             return header.display
 
-        if arrangement.pinned:
-            label = existing_labels.pop("pinned-label", None) or SectionLabel(
-                Text("📌 Pinned"), id="pinned-label"
-            )
-            ordered.append(label)
-            pinned_shown = False
-            for entry in arrangement.pinned:
-                if isinstance(entry, GroupEntry):
-                    pinned_shown |= header_for(entry)
-                else:
-                    card_for(entry, scope=None, hidden=False)
-                    pinned_shown |= entry.id in passing
-            label.display = pinned_shown
+        # First, in their pin order, each with its mark (PN1): no heading line above them.
+        for entry in arrangement.pinned:
+            if isinstance(entry, GroupEntry):
+                header_for(entry)
+            else:
+                card_for(entry, scope=None, hidden=False)
         for entry in arrangement.groups:
             header_for(entry)
         for project in arrangement.loose:
@@ -3185,7 +3372,6 @@ class Sidebar(Vertical):
         stale: list[Widget] = [
             *existing_cards.values(),
             *existing_headers.values(),
-            *existing_labels.values(),
             *existing_empty.values(),
         ]
         for widget in stale:
@@ -3265,7 +3451,7 @@ class Sidebar(Vertical):
         return list(self._marked)
 
     def pinned_ids(self) -> set[str]:
-        """The projects the frame on screen lists under Pinned."""
+        """The pinned projects in the frame on screen: listed first, each with its mark."""
         pinned = self.arrangement.pinned if self.arrangement is not None else []
         return {entry.id for entry in pinned if isinstance(entry, ProjectInfo)}
 
@@ -3276,7 +3462,7 @@ class Sidebar(Vertical):
         else:
             self._marked.append(project_id)
         for card in self.query(ProjectCard):
-            card.set_class(card.project.id in self._marked, "marked")
+            card.show_marked(card.project.id in self._marked)
 
     def action_toggle_mark(self) -> None:
         """``m``: shift+click's twin, on the highlighted card (or the highlighted row's card).
@@ -3311,7 +3497,7 @@ class Sidebar(Vertical):
     def action_clear_marks(self) -> None:
         self._marked.clear()
         for card in self.query(ProjectCard):
-            card.remove_class("marked")
+            card.show_marked(False)
 
     def _cursor_target(self) -> tuple[str, str] | None:
         """``("project", id)`` or ``("group", id)`` for the highlighted row."""
@@ -3613,7 +3799,7 @@ class Sidebar(Vertical):
         (into that group, last); the list's own empty space below the last row is
         the top level's end. A group lands anywhere in the list (OA1,
         :meth:`_place_for_a_group`). Nothing else is a place — the main pane, the
-        header, Settings and its status, the Pinned label, a pinned card (pin
+        header, Settings and its status, a pinned card (pin
         order is ``p``'s), the rows being dragged — and a release there changes
         nothing. Read as "below the list", a drag abandoned over the main pane
         ungrouped its project and moved it last, and one onto a pinned card took a
@@ -3654,7 +3840,7 @@ class Sidebar(Vertical):
         projects start (groups are listed before them, ``project_groups.arrange``). The mark
         is on the row it lands before: the group's header, or the first loose card shown (none
         while no loose card shows). It snaps back where it would land where it is (onto its
-        own rows, or before the group after it), and anywhere in the Pinned section: a pinned
+        own rows, or before the group after it), and anywhere among the pinned rows: a pinned
         group's place, and a pinned card's, is the pin order, which is ``p``'s, and a pinned
         group is not dragged (:meth:`GroupHeader.drag_state`).
 
@@ -3885,7 +4071,7 @@ class Sidebar(Vertical):
         # Over EVERY row, the ones hidden in a folded card or group too: a row that kept
         # the class while hidden was a second highlight the moment it came back.
         for row in self.query(Activatable):
-            row.set_class(row.selection_key == self.selected_key, "selected")
+            row.show_selected(row.selection_key == self.selected_key)
             if isinstance(row, AgentRow):
                 row.paint()  # its ⋯ follows the highlight (R17)
         self._show_active_menus()

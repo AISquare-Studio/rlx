@@ -461,6 +461,7 @@ PROBE = icons.IconSet(
     settings="ω",
     sound_on="τ",
     sound_off="ϑ",
+    pinned="ϗ",
 )
 
 
