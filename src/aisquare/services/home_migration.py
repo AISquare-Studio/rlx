@@ -492,7 +492,9 @@ def planned_move() -> Plan | None:
         )
     if layout == paths.NEW:
         old = Path.home() / paths.OLD_HOME_NAME
-        if not named and root.is_dir() and old.is_dir() and not old.is_symlink():
+        # ~/.aisquare the move's link to ~/.rlx is no second home: a junction on Windows
+        # without Developer Mode, which is_symlink says is none (JF1).
+        if not named and root.is_dir() and old.is_dir() and not _a_link(old):
             raise MigrationRefused(
                 f"both {paths.shown(old)} and {paths.shown(root)} are here: rlx uses "
                 f"{paths.shown(root)}, and {paths.shown(old)} is left as it is"
@@ -2886,7 +2888,7 @@ def _link_old_home(journal: Journal) -> None:
     if journal.named:
         return
     old, new = Path(journal.old_root), Path(journal.new_root)
-    if os.path.lexists(old) and (old.is_symlink() or _a_junction(old)):
+    if os.path.lexists(old) and _a_link(old):
         journal.linked = True
         return
     if os.path.lexists(old):
@@ -2910,9 +2912,16 @@ def _link_old_home(journal: Journal) -> None:
     journal.linked = True
 
 
-def _a_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return bool(is_junction(path)) if is_junction is not None else False
+def _a_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (:func:`paths.is_link_or_junction`): what :func:`_link_old_home` leaves at ``~/.aisquare``,
+    a junction where Windows makes no symbolic link (no Developer Mode). A junction is told by
+    its reparse tag, which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is
+    3.12's (JF1). ``False`` where it cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _make_junction(target: Path, link: Path) -> bool:

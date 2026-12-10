@@ -49,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from aisquare.core import atomic
+from aisquare.core import atomic, paths
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
@@ -1072,11 +1072,14 @@ def _written_target(link: Path) -> str:
 
 
 def _is_link(path: Path) -> bool:
-    """A symlink, or on Windows a junction (which ``islink`` does not see)."""
-    if os.path.islink(path):
-        return True
-    is_junction = getattr(os.path, "isjunction", None)  # 3.12+
-    return bool(is_junction is not None and is_junction(path))
+    """A symlink, or on Windows a junction (which ``islink`` does not see), by its own
+    ``lstat`` (:func:`paths.is_link_or_junction`): a junction by its reparse tag, which Python
+    3.11's ``lstat`` has too, where ``os.path.isjunction`` is 3.12's (JF1). ``False`` where it
+    cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def link_part(
