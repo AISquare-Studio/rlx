@@ -260,15 +260,20 @@ chip's tone (catppuccin-macchiato's ● 1.00:1 on the bar, gruvbox's ◔ 1.06:1)
 (solarized-dark 2.26:1), and a stale ⋯ left in the bar's text colour on the band (rlx 1.54:1)."""
 
 
-@pytest.mark.parametrize("silence", [False, True], ids=["sound on", "silenced"])
+@pytest.mark.parametrize(
+    ("silence", "power_saver"),
+    [(False, False), (True, False), (False, True)],
+    ids=["sound on", "silenced", "power saver on"],
+)
 def test_everything_on_a_highlighted_line_reads(
-    silence: bool, tmp_path: Path, script: Script
+    silence: bool, power_saver: bool, tmp_path: Path, script: Script
 ) -> None:
     """A card's header and the Settings bar are lines: highlighted, every cell on them is on the
-    band or the keyboard's bar, the chips, the ⋯ and silence's ♪ beside the row included. Each
-    takes the line's own text colour there, as an agent's row does: 4.5:1 or more on the bar
-    (text, where the keyboard is), 3:1 on the band (the faded side; the manager's call on #6).
-    Read band, bar, band: the keyboard moving back leaves no cell in the bar's colours."""
+    band or the keyboard's bar, the chips, the ⋯, power saver's ↯ (muted, or lit in the accent:
+    QT1) and silence's ♪ beside the row included. Each takes the line's own text colour there,
+    as an agent's row does: 4.5:1 or more on the bar (text, where the keyboard is), 3:1 on the
+    band (the faded side; the manager's call on #6). Read band, bar, band: the keyboard moving
+    back leaves no cell in the bar's colours."""
     seed(tmp_path, ("prj_a", "proj", None), ("prj_b", "other", None))
     script["prj_a"] = [
         status("prj_a", "c1", "coder", "working"),
@@ -277,6 +282,8 @@ def test_everything_on_a_highlighted_line_reads(
     ]
     if silence:
         settings_service.set_display_choice("bell", False)
+    if power_saver:
+        settings_service.set_power_saver(True)
 
     async def go(pilot: Pilot[None]) -> list[tuple[str, str, bool, str, float]]:
         app = fleet_app(pilot)

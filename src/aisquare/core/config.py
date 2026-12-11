@@ -1368,7 +1368,8 @@ class UiSettings(BaseModel):
     :attr:`silence`), ``board_autoscroll`` (the board follows its live feed when it opens;
     ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
-    about it).
+    about it) and ``show_power_saver_toggle`` (QT1: power saver's quick toggle at the end of the
+    sidebar's *Settings* row; off hides it, and power saver itself is left as it is).
 
     ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, Solid,
     Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
@@ -1395,6 +1396,7 @@ class UiSettings(BaseModel):
     critical_while_silenced: bool = False
     board_autoscroll: bool = True
     ask_for_star: bool = True
+    show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
     @property

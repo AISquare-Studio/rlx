@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import math
+import sys
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -142,8 +143,9 @@ def test_the_sidebar_has_the_projects_then_settings_and_its_status_and_nothing_e
         sections = [child.id or type(child).__name__ for child in sidebar.children]
         others = app.query_one(OthersSection)
         # Remote's chip (#33) is there too, and shows only while Remote is on: off, as here,
-        # it takes no row. The ⚙ Settings row shares its line with silence mode's toggle (OA2):
-        # the two are read in that line's order.
+        # it takes no row. The ⚙ Settings row shares its line with the quick toggles, power
+        # saver's (QT1; never shown on native Windows) and silence mode's (OA2): they are read in
+        # that line's order.
         rows = [
             row
             for child in others.children
@@ -162,7 +164,8 @@ def test_the_sidebar_has_the_projects_then_settings_and_its_status_and_nothing_e
 
     sections, inside, order, settings, focusable, offered = _drive(go)
     assert sections == ["fleet-header", "actions", "projects-notice", "projects", "others"]
-    assert inside == ["SettingsRow", "SilenceToggle", "StatusLine"]
+    power = [] if sys.platform == "win32" else ["PowerSaverToggle"]
+    assert inside == ["SettingsRow", *power, "SilenceToggle", "StatusLine"]
     # The ⬆ row (tests/test_ui_update_row.py) sits between the two, and shows only while a
     # newer release is offered: never here, as the suite runs from a checkout, which the
     # release check never checks (services.updates.route_is_checked).

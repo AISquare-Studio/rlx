@@ -4,12 +4,15 @@ Four tabs. *Agent settings* (shown first) is everything ``~/.rlx/config.toml``
 holds that is not about one project: the user's coding agent, then the agent,
 permission, worktree, persona and account per role, the fleet's escape key, agent cap,
 worktree root and native-teams switch, how launches pick an account, what a usage limit
-does, what the accounts share and each role's binding (``team bind``). *User preferences*
+does, whether finished agents are stopped and after how long idle (``[fleet]
+auto_stop_finished`` and ``auto_stop_idle_minutes``, QT1), what the accounts share and each
+role's binding (``team bind``). *User preferences*
 holds ``[updates]``, *Check for a new release daily* (``updates.check``), and in its
 *Advanced*, *Confirmations*: the actions whose box was ticked *Don't ask again*
 (``ui.dont_ask``, R17), and *Ask again before every action*, which empties it at once.
 *Display* (R17) is ``[ui]``'s on/off switches for what ``asq`` shows (account usage, agent
-marks, the live count, the fade, the bell, the board's autoscroll, the project directory):
+marks, the live count, the fade, the bell, power saver's quick toggle, the board's autoscroll,
+the project directory):
 each applies and is saved as it is ticked (``settings.set_display_choice``). *Remote* is a
 way into Remote control, one page that ``R`` opens too (``views.remote``, Q17). Save, Reload
 and Reset all sit under the tabs and act on the first two; they hide on *Display* and
@@ -103,6 +106,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import sys
 from collections.abc import Collection, Iterable
 from typing import Any, ClassVar, Literal, NamedTuple, get_args
 
@@ -139,6 +143,7 @@ from aisquare.cli.ui.dont_ask import ASK_AGAIN, EVERY_ACTION_ASKS, said_not_aski
 from aisquare.cli.ui.save_model import UNDO_BINDING, UNDO_SAID, CommitInput, SavesAsYouGo
 from aisquare.cli.ui.settings_kit import (
     ButtonRow,
+    DurationInput,
     ExplainsSettings,
     HelpPanel,
     Note,
@@ -146,6 +151,7 @@ from aisquare.cli.ui.settings_kit import (
     Section,
     SettingRow,
     SettingsSearch,
+    duration_text,
 )
 from aisquare.cli.ui.sidebar import short_path
 from aisquare.cli.ui.theme import rich_ink, role_ink
@@ -255,6 +261,7 @@ ROLE_SELECTS = ("family", "intent", "sandbox", "approval", "afm")
 their :func:`role_widget_id`: the role's agent, its one permission, and each agent's own
 (Codex's sandbox, approval policy and ``approve_for_me``)."""
 _INPUTS = (
+    "auto-stop-idle",
     "escape-key",
     "max-agents",
     "worktree-dir",
@@ -272,6 +279,8 @@ _SELECTS = (
 )
 _SAID = {
     "default-agent": "the fallback coding agent",
+    "auto-stop": "auto-stop",
+    "auto-stop-idle": "the idle time before a stop",
     "escape-key": "the escape key",
     "max-agents": "max agents per project",
     "worktree-dir": "the worktree root",
@@ -407,6 +416,7 @@ DISPLAY_CHOICES = {
     "ui-fade-unfocused": "fade_unfocused",
     "ui-bell": "bell",
     "ui-critical-while-silenced": "critical_while_silenced",
+    "ui-show-power-saver-toggle": "show_power_saver_toggle",
     "ui-board-autoscroll": "board_autoscroll",
     "ui-always-show-path": "always_show_project_path",
     "ui-ask-for-star": "ask_for_star",
@@ -419,6 +429,7 @@ DISPLAY_LABELS = {
     "ui-fade-unfocused": "Fade the side without the keyboard",
     "ui-bell": "Bell and needs-you dots",
     "ui-critical-while-silenced": "Critical needs still show while silenced",
+    "ui-show-power-saver-toggle": "Show the power saver toggle",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
     "ui-ask-for-star": "Ask for a GitHub star now and then",
@@ -427,7 +438,8 @@ DISPLAY_LABELS = {
 themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
 mode's too (OA2): off, the bottom bar's toggle shows its muted ♪, and a click there turns this
 switch. The one under it is silence's critical-only choice (SM1), off by default: silence as it
-was."""
+was. Then power saver's quick toggle beside silence's (QT1), on by default: off hides it, and power
+saver is left as it is."""
 
 CRITICAL_WHILE_SILENCED_TIP = (
     "Silenced: failures you must act on still show, most ring once; waiting agents don't."
@@ -436,6 +448,47 @@ CRITICAL_WHILE_SILENCED_TIP = (
 said as its tooltip. No square bracket: a tooltip is markup to Textual."""
 DISPLAY_TIPS = {"ui-critical-while-silenced": CRITICAL_WHILE_SILENCED_TIP}
 """The *Display* switches whose label needs a word more, by id: said as their tooltip."""
+
+
+def power_saver_toggle_about() -> str:
+    """*Show the power saver toggle*'s words in the panel (SU2): what it shows, with its mark as
+    the sidebar draws it (``icons.POWER_SAVER_ICON``, read as it is said), and that off leaves
+    power saver alone; on native Windows, where the toggle never shows, that it does not."""
+    if sys.platform == "win32":
+        return "Not shown on native Windows, where power saver does nothing."
+    mark = icons.POWER_SAVER_ICON
+    return (
+        f"The {mark} on the Settings row: a click turns power saver on or off. "
+        f"Off hides only the {mark}."
+    )
+
+
+AUTO_STOP = "auto-stop"
+"""``[fleet] auto_stop_finished``'s switch (QT1): stop each agent whose work is done."""
+AUTO_STOP_IDLE = "auto-stop-idle"
+"""``[fleet] auto_stop_idle_minutes``'s field: how long a finished agent sits idle first."""
+AUTO_STOP_IDLE_ROW = "auto-stop-idle-row"
+"""The field's row, shown only while the switch is on, as power saver's limits are."""
+AUTO_STOP_LABEL = "stop when done"
+AUTO_STOP_IDLE_LABEL = "after idle for"
+"""Auto-stop's two labels, short and lower case as their neighbours are, each one line in the
+label column at 80x24 (16 cells there) and wider: the panel says what done means."""
+AUTO_STOP_ABOUT = (
+    "Auto-stop: a coder whose PR is in review, a tester that has posted its verdict, a reviewer "
+    "once no task waits in review. Never a manager or the captain."
+)
+AUTO_STOP_IDLE_ABOUT = (
+    "Stopped, it keeps its session and wakes when told. Nothing it still runs is cut off."
+)
+"""What auto-stop does, in the panel (SU2), over its two rows: which agents and which never
+(``core.config.FleetSettings``, ``services.autostop``); then, under the idle time its label
+names, what a stop keeps and that it waits on what the agent still runs. The switch's words
+name more than the panel's two lines hold at 80x24 (45 cells there): cut with an ellipsis,
+whole in its tooltip and on a wider terminal, as *hand off across agents*' are; the idle
+time's fit. The idle time is 1 min to 24 h (:data:`AUTO_STOP_RANGE`): a slider was too coarse
+over it, so a duration field (``settings_kit.DurationInput``)."""
+AUTO_STOP_RANGE = (1.0, 24 * 60.0)
+"""The idle time's range in App settings, in minutes: a minute to a day."""
 
 
 def display_label(wid: str) -> str:
@@ -944,7 +997,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     )
     FLEET_SECTION: ClassVar[tuple[str, str]] = (
         "Fleet",
-        "the escape key, the agent cap, where worktrees go",
+        "when finished agents stop, the escape key, the agent cap, where worktrees go",
     )
     ACCOUNTS_SECTION: ClassVar[tuple[str, str]] = (
         "Accounts",
@@ -1351,6 +1404,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
     def _compose_fleet(self) -> ComposeResult:
         yield Section(*self.FLEET_SECTION)
+        yield from self._compose_auto_stop()
         yield SettingRow(
             "escape key",
             CommitInput(
@@ -1376,6 +1430,38 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             "native agent teams off",
             Switch(self.fleet.disable_native_agent_teams, id="native-teams"),
         )
+
+    def _compose_auto_stop(self) -> ComposeResult:
+        """Auto-stop (QT1; AS1, AS1b): its switch, and under it, while it is on, the idle time,
+        a duration field (``settings_kit.DurationInput``), as power saver's limits show only
+        while it is on. Off, the row is hidden, and *Search settings* lists it not."""
+        yield SettingRow(
+            AUTO_STOP_LABEL,
+            Switch(self.fleet.auto_stop_finished, id=AUTO_STOP),
+            help=AUTO_STOP_ABOUT,
+        )
+        low, high = AUTO_STOP_RANGE
+        idle = SettingRow(
+            AUTO_STOP_IDLE_LABEL,
+            DurationInput(
+                self.fleet.auto_stop_idle_minutes,
+                low=low,
+                high=high,
+                what="the idle time",
+                id=AUTO_STOP_IDLE,
+            ),
+            help=AUTO_STOP_IDLE_ABOUT,
+            nested=True,
+            id=AUTO_STOP_IDLE_ROW,
+        )
+        idle.display = self.fleet.auto_stop_finished
+        yield idle
+
+    def _show_auto_stop(self) -> None:
+        """The idle time's row shown while auto-stop's switch is on, as it shows now (the
+        file's, a re-read's, or a refusal's put back)."""
+        on = self.query_one(f"#{AUTO_STOP}", Switch).value
+        self.query_one(f"#{AUTO_STOP_IDLE_ROW}", SettingRow).display = on
 
     def _compose_accounts(self) -> ComposeResult:
         yield Section(*self.ACCOUNTS_SECTION)
@@ -1600,7 +1686,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 display_label(wid), getattr(self.ui, key), id=wid, classes="display-choice"
             )
             box.tooltip = DISPLAY_TIPS.get(wid)
-            hint = self.ALWAYS_SHOW_PATH_ABOUT if wid == "ui-always-show-path" else None
+            hint = {
+                "ui-always-show-path": self.ALWAYS_SHOW_PATH_ABOUT,
+                "ui-show-power-saver-toggle": power_saver_toggle_about(),
+            }.get(wid)
             rows.append(SettingRow(None, box, help=hint, id=f"{wid}-row"))
         return rows
 
@@ -1751,6 +1840,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         for wid in _SELECTS:
             values[wid] = self.query_one(f"#{wid}", Select).value
         values["native-teams"] = self.query_one("#native-teams", Switch).value
+        values[AUTO_STOP] = self.query_one(f"#{AUTO_STOP}", Switch).value
         for wid in (*_ACCOUNT_SWITCHES, *_UI_SWITCHES):
             values[wid] = self.query_one(f"#{wid}", Switch).value
         values[UPDATES_CHECK] = self.query_one(f"#{UPDATES_CHECK}", Switch).value
@@ -1806,6 +1896,11 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self.query_one("#max-agents", Input).value = str(self.fleet.max_agents_per_project)
         self.query_one("#worktree-dir", Input).value = self.fleet.worktree_dir
         self.query_one("#native-teams", Switch).value = self.fleet.disable_native_agent_teams
+        self.query_one(f"#{AUTO_STOP}", Switch).value = self.fleet.auto_stop_finished
+        self.query_one(f"#{AUTO_STOP_IDLE}", Input).value = duration_text(
+            self.fleet.auto_stop_idle_minutes
+        )
+        self._show_auto_stop()
         self.accounts = config.accounts
         self.query_one("#accounts-pick", Select).value = self.accounts.pick
         self.query_one("#accounts-switch-at", Input).value = str(self.accounts.switch_at)
@@ -2054,6 +2149,14 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             update["worktree_dir"] = root or DEFAULT_WORKTREE_DIR
         if "native-teams" in changed:
             update["disable_native_agent_teams"] = self.query_one("#native-teams", Switch).value
+        if AUTO_STOP in changed:
+            update["auto_stop_finished"] = self.query_one(f"#{AUTO_STOP}", Switch).value
+        if AUTO_STOP_IDLE in changed:
+            try:
+                idle = self.query_one(f"#{AUTO_STOP_IDLE}", DurationInput).minutes
+            except ValueError as exc:  # words it cannot read, or off 1 min to 24 h
+                return str(exc)
+            update["auto_stop_idle_minutes"] = idle
         return current.model_copy(update=update)
 
     def _changed_pick(self, kind: str, role: str, changed: set[str]) -> str | None:
@@ -2240,6 +2343,8 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
     @on(Switch.Changed)
     def _switch_moved(self, event: Switch.Changed) -> None:
         self._keep_control(event.switch)
+        if event.switch.id == AUTO_STOP:
+            self._show_auto_stop()  # as kept: a switch the file refused is back as it was
 
     @on(CommitInput.Committed)
     def _field_committed(self, event: CommitInput.Committed) -> None:
@@ -2280,6 +2385,11 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             return  # not one of the form's fields: the Captain box's, a binding row's
         now, before = getattr(control, "value", None), self._shown_value(wid)
         if now == before:
+            return
+        if isinstance(control, DurationInput) and control.holds(before):
+            # ``90`` typed over ``1 h 30 min``: the same time, nothing to save; shown as kept.
+            control.keep(str(before), over_typing=True)
+            self.accept(control)
             return
         # What the file held before: an Undo of the first change ever made to a setting takes
         # it back to not set, so it follows the system default again (CF1).
