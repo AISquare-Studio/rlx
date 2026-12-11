@@ -131,6 +131,7 @@ from aisquare.cli.ui.sidebar import (
     OpenAgentMenu,
     OpenProjectMenu,
     PersonasSelected,
+    PowerSaverToggled,
     ProjectCard,
     ProjectRenamed,
     ProjectSelected,
@@ -150,6 +151,7 @@ from aisquare.cli.ui.sidebar import (
     ViewSelected,
     agent_name,
     group_name_refusal,
+    power_saver_said,
     rename_refusal_words,
 )
 from aisquare.cli.ui.star_ask import STAR_WORKER, StarAsk, read_done
@@ -674,6 +676,11 @@ class _FleetRead:
     power_saver_due: bool = False
     """Whether this asq takes power saver's tick now (:func:`_power_saver_frame`), in a worker
     of its own the paint starts (``FleetApp._tick_power_saver``)."""
+    power_saver_saves: int | None = None
+    """How many times this asq had saved power saver's switch (``FleetApp._power_saver_saves``:
+    the bottom bar's toggle, App settings' switch) when the read began: a save after it is newer
+    than :attr:`power_saver`, which the frame then leaves alone, as :attr:`ui_saves` does
+    silence. ``None`` for a read on the UI thread, which no save can land inside."""
     board_seq: int | None = None
     """The newest board event on any board, read in the fleet's session when the star engine
     asked (``star_ask.read_done``); ``None`` when it did not, or the read failed."""
@@ -1153,6 +1160,18 @@ class HelpScreen(ModalScreen[None]):
         text.append(" struck\n")
         text.append("              through: no bell and no needs-you dots; another click, off\n")
         text.append("              (App settings ▸ Display can keep critical needs showing)\n")
+        # Power saver's quick toggle (QT1), just before silence's: muted while off, lit in the
+        # theme's accent (and bold) while on, as drawn there. Not on native Windows, where rlx
+        # runs no agents and the toggle is not shown.
+        if sys.platform != "win32":
+            power = icons.POWER_SAVER_ICON
+            text.append(f"  {power}", style="bold cyan")
+            text.append(" " * max(1, 11 - cell_len(power)))
+            text.append(f" power saver, just before {icons.SOUND_ON_ICON}: one click turns it on, ")
+            text.append(power, style="bold")
+            text.append(" lit:\n")
+            text.append("              agents kept under its limits; another click, off\n")
+            text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -1902,6 +1921,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
         icons.draw_style(ui.icons)  # the person's set of marks (IC1), before anything is drawn
+        self._power_saver_saves = 0
+        """How many times this asq has saved power saver's switch (QT1: the bottom bar's toggle,
+        App settings' switch): a fleet read begun before is older than the save
+        (:attr:`_FleetRead.power_saver_saves`), and its frame shows nothing of power saver."""
         self._ui_saves = 0
         """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
         silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
@@ -2111,8 +2134,41 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         return self._remote
 
     def on_power_saver_shown(self, event: PowerSaverShown) -> None:
-        """App settings' power saver switch (PS1): the sidebar's mark follows it at once."""
+        """App settings' power saver switch (PS1): the sidebar's mark and the bottom bar's
+        toggle (QT1) follow it at once. Counted (:attr:`_power_saver_saves`): a fleet read begun
+        before it is older than it."""
+        self._power_saver_saves += 1
         self.sidebar.show_power_saver(event.settings)
+
+    def on_power_saver_toggled(self, event: PowerSaverToggled) -> None:
+        """The bottom bar's power saver toggle (QT1): power saver turned the way the click asks,
+        through the switch App settings' and the tray's turn (``settings.set_power_saver``), with
+        the limits App settings holds, and said for a moment. Whichever rlx holds power saver's
+        tick (this asq, another, the rlx service) acts on it at its next one. Refused, from a
+        fleet agent's environment (the switch is the owner's) or by a config that will not read
+        or be written, nothing changes, a toast says why, and the toggle shows the file again."""
+        event.stop()
+        try:
+            settings = settings_service.set_power_saver(event.on)
+        except settings_service.NotTheOwners as exc:  # an asq in an agent's shell (PS1)
+            self._power_saver_refused(str(exc))
+        except OSError as exc:  # the person's filesystem saying no
+            self._power_saver_refused(
+                f"could not write the config — power saver is left as it was: {exc}"
+            )
+        except Exception as exc:  # a config.toml that will not read: nothing written
+            self._power_saver_refused(f"config unreadable — power saver is left as it was: {exc}")
+        else:
+            self._power_saver_saves += 1
+            self.sidebar.show_power_saver(settings)
+            self.notify(power_saver_said(settings), timeout=4, markup=False)
+
+    def _power_saver_refused(self, why: str) -> None:
+        """The toggle's click changed nothing: said, and the toggle shows the file again."""
+        self.notify(why, severity="warning", timeout=8, markup=False)
+        shown = settings_service.power_saver_setting()
+        if shown is not None:
+            self.sidebar.show_power_saver(shown)
 
     def _tick_power_saver(self, settings: PowerSaverSettings) -> None:
         """Power saver's tick, where no rlx service hosts it (PS1), in a thread worker of its
@@ -2655,6 +2711,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._fleet_viewed = self._viewed_projects()  # asked here, on the UI thread
         sweep = self._fleet_since - self._folded_swept_at >= FOLDED_SWEEP_SECONDS
         saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
+        power_saves = self._power_saver_saves  # and power saver's switch (QT1)
         done_after = None if self._star is None else self._star.done_after()  # ST1's win
         self._fleet_worker = self.run_worker(
             lambda: replace(
@@ -2667,6 +2724,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                     done_after=done_after,
                 ),
                 ui_saves=saves,
+                power_saver_saves=power_saves,
             ),
             name=FLEET_WORKER,
             group=FLEET_WORKER,
@@ -2746,7 +2804,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         sidebar = self.sidebar
         self.capturing = read.capturing
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
-        if read.power_saver is not None:  # PS1: its mark, read beside the store
+        stale = read.power_saver_saves not in (None, self._power_saver_saves)  # QT1
+        if read.power_saver is not None and not stale:  # PS1: its mark, read beside the store
             sidebar.show_power_saver(read.power_saver)
             if read.power_saver_due:
                 self._tick_power_saver(read.power_saver)
@@ -5467,6 +5526,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             live_count=ui.show_live_count,
             silence=ui.silenced,
             critical=ui.critical_while_silenced,
+            power_toggle=ui.show_power_saver_toggle,
         )
 
     def _show_display(self, ui: UiSettings) -> None:

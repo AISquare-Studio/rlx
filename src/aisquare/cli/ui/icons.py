@@ -4,7 +4,8 @@ Every mark the app drew as an emoji is here, one table per kind, and every drawe
 here: a role's icon (its row in the sidebar, the agent view's header, the project view's team
 line, the Board's team block and Stream), a group's and a project's, the four state marks that
 were emoji (an agent at its usage limit, one that exited, one paused, one that could not be
-moved) and done's (an agent that finished and was stopped, AS1), Settings' and silence's. The
+moved) and done's (an agent that finished and was stopped, AS1), Settings', silence's and power
+saver's quick toggle's (QT1). The
 owner's model is waiting's ``◦``: one cell, a text glyph, in the theme's ink, the same on
 macOS, Linux and Windows. An emoji took two cells, or one or two by terminal and font, and
 painted its own colours over the theme's.
@@ -74,6 +75,9 @@ class IconSet(NamedTuple):
     sound_off: str
     """The toggle while silence is on, struck through in the muted ink (``sidebar.SilenceToggle``):
     where it is :attr:`sound_on`'s glyph, the stroke says silence is on."""
+    power_saver: str
+    """Power saver's quick toggle (QT1, ``sidebar.PowerSaverToggle``), beside silence's: muted
+    while power saver is off, lit in the theme's accent while it is on."""
     pinned: str
     """A pinned group's or project's mark (PN1): after its name on its sidebar row, in the muted
     ink, and on the Pin / Unpin entries of its menu. It took the place of a "Pinned" heading
@@ -116,6 +120,10 @@ _GEAR = "\u2699\ufe0e"
 """⚙ in its text presentation (VS15): a monotone gear, never the coloured emoji."""
 _SOUND = {"sound_on": "♪", "sound_off": "♪"}
 """Silence's toggle in every set: one glyph, muted while silence is on."""
+_POWER = {"power_saver": "\u21af"}
+"""↯ (U+21AF, a downward zigzag arrow), power saver's quick toggle in every set (QT1), until the
+owner picks one: one cell, a text glyph in the theme's ink. Never ⚡, an emoji: two cells, and
+a colour of its own."""
 _PIN = {"pinned": "\u2605"}
 """★, the pinned mark in every set (the owner's pick, PN1): read as "kept at the top". Its
 East-Asian width is ambiguous, as the sets' ◇, □ and ♪ are."""
@@ -130,6 +138,7 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_POWER,
         **_PIN,
     ),
     "B": IconSet(
@@ -141,6 +150,7 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_POWER,
         **_PIN,
     ),
     "C": IconSet(
@@ -152,6 +162,7 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_POWER,
         **_PIN,
     ),
     "D": IconSet(
@@ -163,6 +174,7 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_POWER,
         **_PIN,
     ),
 }
@@ -202,6 +214,7 @@ DONE_ICON = ACTIVE.done
 SETTINGS_ICON = ACTIVE.settings
 SOUND_ON_ICON = ACTIVE.sound_on
 SOUND_OFF_ICON = ACTIVE.sound_off
+POWER_SAVER_ICON = ACTIVE.power_saver
 PINNED_ICON = ACTIVE.pinned
 SETTINGS_NAME = f"{SETTINGS_ICON} Settings"
 """*Settings* as the sidebar draws it, for the words that name it ("Restart all… under
@@ -216,7 +229,7 @@ def draw_style(style: object) -> bool:
     repaints, as for a theme change."""
     global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
     global LIMITED_ICON, PAUSED_ICON, SUSPENDED_ICON, NOT_MOVED_ICON, DONE_ICON, SETTINGS_ICON
-    global SOUND_ON_ICON, SOUND_OFF_ICON, PINNED_ICON, SETTINGS_NAME, _applied
+    global SOUND_ON_ICON, SOUND_OFF_ICON, POWER_SAVER_ICON, PINNED_ICON, SETTINGS_NAME, _applied
     _applied = True
     chosen = SETS[STYLES[icon_style_of(style)]]
     if chosen is ACTIVE:
@@ -235,6 +248,7 @@ def draw_style(style: object) -> bool:
     SETTINGS_ICON = chosen.settings
     SOUND_ON_ICON = chosen.sound_on
     SOUND_OFF_ICON = chosen.sound_off
+    POWER_SAVER_ICON = chosen.power_saver
     PINNED_ICON = chosen.pinned
     SETTINGS_NAME = f"{chosen.settings} Settings"
     return True

@@ -27,10 +27,13 @@ and a control column, where every control starts at the same x, on its label's l
   as a game's description panel does. A keyboard never hovers: a tooltip would leave it out.
 - :class:`SettingsSearch`: *Search settings*, over every :class:`SettingRow` of a page: its
   index is the rows themselves, read as it is typed in, so a new setting is found with no work.
+- :class:`DurationInput`: a length of time, typed as a person says it (``5``, ``90 min``,
+  ``1h30m``), shown as it is kept (``1 h 30 min``), refused off its range (QT1).
 """
 
 from __future__ import annotations
 
+import re
 import weakref
 from collections.abc import Iterable
 from typing import Any, ClassVar, NamedTuple
@@ -56,6 +59,8 @@ from textual.widgets import (
     TabPane,
 )
 from textual.widgets.option_list import Option
+
+from aisquare.cli.ui.save_model import CommitInput
 
 CONTROL_WIDTH = 26
 """Every Select's and Input's width, in cells, but a ``wide`` row's."""
@@ -674,3 +679,98 @@ class SettingsSearch(Vertical):
             raise SkipAction()
         at = listed.highlighted if listed.highlighted is not None else -1
         listed.highlighted = max(0, min(len(self._results) - 1, at + delta))
+
+
+# --- A length of time (QT1) ----------------------------------------------------------------
+
+MINUTES_AN_HOUR = 60
+DURATION_UNITS: dict[str, int] = {
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), MINUTES_AN_HOUR),
+    **dict.fromkeys(("m", "min", "mins", "minute", "minutes"), 1),
+}
+"""The units a :class:`DurationInput` takes, in minutes each; a bare number is minutes."""
+_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)"
+_BARE = re.compile(rf"{_NUMBER}")
+_PART = re.compile(rf"\s*({_NUMBER})\s*([a-z]*)\s*")
+DURATION_EXAMPLES = "5, 90 min, 2h or 1h30m"
+"""How a refusal of words it cannot read says what it takes."""
+
+
+def duration_text(minutes: float) -> str:
+    """``minutes`` as a :class:`DurationInput` shows it: ``5 min``, ``2 h``, ``1 h 30 min``
+    (``2.5 min`` for a part of a minute a file holds)."""
+    whole = round(minutes * 60) / 60  # to the second: 1.1 h is 66 min, not 66.00000000000001
+    hours, rest = divmod(whole, MINUTES_AN_HOUR)
+    parts = [f"{int(hours)} h"] if hours else []
+    if rest or not hours:
+        parts.append(f"{rest:g} min")
+    return " ".join(parts)
+
+
+def parse_duration(words: str) -> float:
+    """``words`` in minutes: ``5`` (a bare number is minutes), ``5m``, ``90 min``, ``2h``,
+    ``1h30m``, ``1 h 30`` (minutes after the hours), any case. ``ValueError`` saying what it
+    takes, for words it cannot read; each unit once."""
+    said = words.strip().lower()
+    if _BARE.fullmatch(said):
+        return round(float(said) * 60) / 60
+    total, at, units = 0.0, 0, set[int]()
+    for part in _PART.finditer(said):
+        if part.start() != at or not part.group(0).strip():
+            break
+        unit = DURATION_UNITS.get(part.group(2)) if part.group(2) else None
+        if unit is None and not (part.group(2) == "" and units == {MINUTES_AN_HOUR}):
+            break  # no unit is minutes only after the hours, as 1h30
+        unit = unit or 1
+        if unit in units:
+            break
+        units.add(unit)
+        total += float(part.group(1)) * unit
+        at = part.end()
+    if not said or not units or at != len(said):
+        typed = f'"{words.strip()}" is not' if said else "nothing typed is"
+        raise ValueError(f"{typed} a length of time; try {DURATION_EXAMPLES}")
+    return round(total * 60) / 60
+
+
+def duration_minutes(words: str, low: float, high: float, what: str = "the time") -> float:
+    """``words`` in minutes (:func:`parse_duration`), from ``low`` to ``high`` minutes; else
+    ``ValueError`` saying why, naming the setting as ``what``."""
+    minutes = parse_duration(words)
+    if not low <= minutes <= high:
+        raise ValueError(f"{what} is {duration_text(low)} to {duration_text(high)}")
+    return minutes
+
+
+class DurationInput(CommitInput):
+    """A length of time (QT1): typed as a person says it, ``5`` (minutes), ``5m``, ``90 min``,
+    ``2h``, ``1h30m``, ``24h``, and shown as it is kept, ``5 min``, ``1 h 30 min``. Kept as any
+    of the kit's text fields is (``save_model.CommitInput``: on Enter or on leaving it, with
+    Undo); its page reads :attr:`minutes`, whose ``ValueError`` (words it cannot read, or a
+    time off ``low`` to ``high`` minutes) is the refusal the page says under it. ``what``
+    names the setting in a refusal."""
+
+    def __init__(
+        self,
+        minutes: float,
+        *,
+        low: float = 1,
+        high: float = 24 * MINUTES_AN_HOUR,
+        what: str = "the time",
+        id: str | None = None,
+    ) -> None:
+        self.low, self.high, self.what = low, high, what
+        super().__init__(duration_text(minutes), placeholder=f"e.g. {DURATION_EXAMPLES}", id=id)
+
+    @property
+    def minutes(self) -> float:
+        """What it holds, in minutes; ``ValueError`` saying why it is refused."""
+        return duration_minutes(self.value, self.low, self.high, self.what)
+
+    def holds(self, words: object) -> bool:
+        """Whether what it holds now is the same length of time as ``words`` (what it showed,
+        say): ``90`` and ``1 h 30 min`` are one."""
+        try:
+            return parse_duration(self.value) == parse_duration(str(words))
+        except ValueError:
+            return False

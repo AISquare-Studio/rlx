@@ -25,7 +25,8 @@ Two rules shape the code more than the layout does:
   vanished mounts or unmounts a widget.
 - **Rows post messages; the app decides.** ``AddProject``, ``ProjectSelected``,
   ``AgentSelected``, ``SpawnAgent``, ``SettingsSelected``, ``AccountsSelected``,
-  ``UpdateSelected``, ``RenameProject``, ``RenameAgent`` and ``OpenProjectMenu`` are the whole
+  ``UpdateSelected``, ``RenameProject``, ``RenameAgent``, ``OpenProjectMenu`` and the bottom
+  bar's quick toggles' (``SilenceToggled``, ``PowerSaverToggled``) are the whole
   contract between this pane and the shell, with the groups' gestures (``ui.groups``, a group
   header's ``OpenGroupMenu`` and ``RenameGroup`` among them; the Settings hub posts
   ``AppSettingsSelected``, ``AccountsSelected`` and ``DoctorSelected``). Nothing here opens
@@ -39,6 +40,7 @@ markup in data).
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -77,6 +79,7 @@ from aisquare.cli.ui.instances_chip import InstancesChip
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
 from aisquare.cli.ui.terminal import InPlaceField
 from aisquare.cli.ui.theme import (
+    ACTION_VARIABLE,
     BAND_ACCENT_MARKED_VARIABLE,
     BAND_ACCENT_VARIABLE,
     BAND_VARIABLE,
@@ -86,6 +89,7 @@ from aisquare.cli.ui.theme import (
     MARK_STYLE,
     MARKED_SHARE,
     NEEDS_YOU_FALLBACK,
+    SELECTED_TEXT_VARIABLE,
     MarkStatic,
     icon_ink,
     needs_you_colour,
@@ -99,6 +103,7 @@ from aisquare.cli.ui.theme import (
 )
 from aisquare.cli.ui.views.accounts import agent_mark
 from aisquare.core.agent_adapters import default_binary, recorded_adapter
+from aisquare.core.config import PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
 from aisquare.models import (
     FleetAgent,
@@ -115,7 +120,6 @@ from aisquare.services.project_groups import Arrangement, GroupEntry, arrange
 
 if TYPE_CHECKING:
     from aisquare.cli.ui.attach import ReturnTo
-    from aisquare.core.config import PowerSaverSettings
     from aisquare.core.instances import Instance
 
 
@@ -418,6 +422,16 @@ class UpdateSelected(Message):
 class SilenceToggled(Message):
     """The bottom bar's silence toggle was clicked (OA2): silence mode on if it was off, off if
     it was on. The app saves it (``[ui] bell``) and applies it everywhere."""
+
+
+class PowerSaverToggled(Message):
+    """The bottom bar's power saver toggle was clicked (QT1): power saver on if the toggle showed
+    it off, off if on (``on``). The app turns it through the switch App settings' and the tray's
+    turn (``services.settings.set_power_saver``), with the limits App settings holds."""
+
+    def __init__(self, on: bool) -> None:
+        self.on = on
+        super().__init__()
 
 
 class RenameProject(Message):
@@ -2899,7 +2913,44 @@ SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 """What a click on the toggle says, for a moment (OA2; SM1's critical-only choice)."""
 
 
-class SilenceToggle(Static):
+class QuickToggle(Static):
+    """A quick toggle (QT1): one glyph at the end of the *Settings* row that turns one thing on or
+    off with a click, as silence's did first (OA2). Its state is drawn by ink (the ``-on`` class:
+    each toggle's own rule says how), its words are its tooltip, and a click posts the toggle's
+    :meth:`clicked` message to the app, which saves the change and shows it here again
+    (:meth:`show_toggle`). Not a row: the arrows never reach it, and it is never the highlighted
+    row. What the next quick toggle needs is a subclass: its glyph and words in
+    :meth:`show_toggle`, its message in :meth:`clicked`, and its ``-on`` ink."""
+
+    DEFAULT_CSS = """
+    QuickToggle { width: auto; height: 1; padding-left: 1; }
+    """
+
+    ALLOW_SELECT = False
+
+    def __init__(self, glyph: str, tip: str, *, id: str | None = None) -> None:
+        super().__init__(glyph, id=id)
+        self.on = False
+        """Whether what it toggles is on, as the toggle shows it."""
+        self.tooltip = tip
+
+    def show_toggle(self, on: bool, glyph: str, tip: str) -> None:
+        """Show it ``on`` or off: ``glyph``, its ``-on`` ink, and ``tip`` its words."""
+        self.on = on
+        self.set_class(on, "-on")
+        self.update(glyph)
+        self.tooltip = tip
+
+    def clicked(self) -> Message:
+        """What a click asks the app for."""
+        raise NotImplementedError
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        self.post_message(self.clicked())
+
+
+class SilenceToggle(QuickToggle):
     """Silence mode's one-click toggle, at the end of the *Settings* row, beside the doctor's
     ✗/⚠ (OA2): ``icons.SOUND_ON_ICON`` in the text colour while silence is off,
     ``icons.SOUND_OFF_ICON`` struck through in the muted ink while it is on (the ``-on`` class:
@@ -2907,44 +2958,112 @@ class SilenceToggle(Static):
     the muted ink may barely differ; WCAG 1.4.1). There it costs
     no cell of the status line under it, whose figures a narrow sidebar sheds first. A click
     posts :class:`SilenceToggled`; the app saves ``[ui] bell``, the switch App settings ▸
-    Display turns too, and repaints the marks. Not a row: the arrows never reach it, and it is
-    never the highlighted row."""
+    Display turns too, and repaints the marks. A :class:`QuickToggle`, the last of the row."""
 
     DEFAULT_CSS = """
-    SilenceToggle { width: auto; height: 1; padding-left: 1; }
     SilenceToggle.-on { color: $text-muted; text-style: strike; }
     """
 
-    ALLOW_SELECT = False
-
     def __init__(self, *, id: str | None = None) -> None:
-        super().__init__(icons.SOUND_ON_ICON, id=id)
-        self.on = False
-        """Whether silence is on, as the toggle shows it."""
+        super().__init__(icons.SOUND_ON_ICON, SILENCE_OFF_TIP, id=id)
         self.critical = False
         """Whether silence lets critical needs through (SM1), as its words say."""
-        self.tooltip = SILENCE_OFF_TIP
 
     def show(self, on: bool, critical: bool = False) -> None:
         """Show silence ``on`` or off: the icon and the words, which say whether it lets
         critical needs through (``critical``, SM1); the icon is the same either way."""
-        self.on, self.critical = on, critical
-        self.set_class(on, "-on")
-        self.update(icons.SOUND_OFF_ICON if on else icons.SOUND_ON_ICON)
+        self.critical = critical
         if on:
-            self.tooltip = SILENCE_CRITICAL_TIP if critical else SILENCE_ON_TIP
+            tip = SILENCE_CRITICAL_TIP if critical else SILENCE_ON_TIP
         else:
-            self.tooltip = SILENCE_OFF_CRITICAL_TIP if critical else SILENCE_OFF_TIP
+            tip = SILENCE_OFF_CRITICAL_TIP if critical else SILENCE_OFF_TIP
+        self.show_toggle(on, icons.SOUND_OFF_ICON if on else icons.SOUND_ON_ICON, tip)
 
-    def on_click(self, event: events.Click) -> None:
-        event.stop()
-        self.post_message(SilenceToggled())
+    def clicked(self) -> Message:
+        return SilenceToggled()
+
+
+def power_saver_limits(settings: PowerSaverSettings) -> str:
+    """Power saver's limits in words: ``25% CPU, 35% memory``."""
+    return f"{settings.cpu_percent}% CPU, {settings.memory_percent}% memory"
+
+
+def _linux_kept_low() -> str:
+    """`` · `` and Linux's line on nice 19 lasting past off (``power_saver.before_on_said``),
+    said before a click lowers anything, as App settings' switch says it; elsewhere nothing."""
+    from aisquare.services import power_saver  # lazy: the sidebar's import stays light
+
+    said = power_saver.before_on_said()
+    return "" if said is None else f" · {said}"
+
+
+def power_saver_toggle_tip(settings: PowerSaverSettings) -> str:
+    """The power saver toggle's words (QT1), its tooltip: whether it is on, the limits App
+    settings holds, and what a click does. On Linux, that what it lowers keeps nice 19 until it
+    ends (said before a click lowers anything, as App settings' switch says it)."""
+    limits = power_saver_limits(settings)
+    if settings.enabled:
+        tip = f"Power saver: on · {limits} · click to turn off"
+    else:
+        tip = f"Power saver: off · click to keep agents under {limits}"
+    return tip + _linux_kept_low()
+
+
+def power_saver_said(settings: PowerSaverSettings) -> str:
+    """What a click on the power saver toggle says, for a moment, once the switch is saved: the
+    limits it keeps to, or that the agents go back. Whichever rlx holds power saver's tick (this
+    asq, another, or the rlx service) does it at its next tick, a few seconds away."""
+    if settings.enabled:
+        said = f"Power saver on: agents kept under {power_saver_limits(settings)}, as best rlx can"
+    else:
+        said = "Power saver off: agents go back to normal at rlx's next tick"
+    return said + _linux_kept_low()
+
+
+def power_saver_toggle_shown(ui_shown: bool) -> bool:
+    """Whether the power saver toggle shows (QT1): App settings ▸ Display's *Show the power saver
+    toggle* (``[ui] show_power_saver_toggle``) is on, and this is not native Windows, where rlx
+    runs no agents and power saver does nothing (``sys.platform``, read as it is asked)."""
+    return ui_shown and sys.platform != "win32"
+
+
+class PowerSaverToggle(QuickToggle):
+    """Power saver's one-click toggle (QT1), the first :class:`QuickToggle` after silence's,
+    just before it on the *Settings* row: ``icons.POWER_SAVER_ICON`` muted while power saver
+    is off, as the row's other idle marks, and lit in the theme's accent while it is on (the
+    sidebar's rule for ``-on``, ``$rlx-action``: the accent made to read on the sidebar), bold
+    too, so it is said without colour alone. Its tooltip says the state and the limits
+    (:func:`power_saver_toggle_tip`). It shows what the app last read or saved
+    (:meth:`show_power_saver`): App settings' switch, the tray and ``rlx power-saver on|off``
+    reach it with the next frame. A click posts :class:`PowerSaverToggled`. Hidden by Display's
+    *Show the power saver toggle*, and on native Windows (:func:`power_saver_toggle_shown`).
+    The sidebar's ``power saver`` mark under the status line is its own, as before."""
+
+    DEFAULT_CSS = """
+    PowerSaverToggle { color: $text-muted; }
+    PowerSaverToggle.-on { text-style: bold; }
+    """
+
+    def __init__(self, *, id: str | None = None) -> None:
+        settings = PowerSaverSettings()
+        super().__init__(icons.POWER_SAVER_ICON, power_saver_toggle_tip(settings), id=id)
+        self.settings = settings
+        """Power saver as the toggle shows it: the switch and the limits."""
+        self.display = power_saver_toggle_shown(True)  # never on native Windows
+
+    def show_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Show power saver as ``settings`` say: on or off, and its limits in the words."""
+        self.settings = settings
+        self.show_toggle(settings.enabled, icons.POWER_SAVER_ICON, power_saver_toggle_tip(settings))
+
+    def clicked(self) -> Message:
+        return PowerSaverToggled(not self.on)
 
 
 class OthersSection(Vertical):
-    """Everything that is not a project, under the separator: *⚙ Settings* with silence mode's
-    toggle at its end (OA2), the ⬆ row while a release is offered, the status line, and the
-    chip while more than one asq runs (#20)."""
+    """Everything that is not a project, under the separator: *⚙ Settings* with the quick
+    toggles at its end, power saver's (QT1) and silence mode's last (OA2), the ⬆ row while a
+    release is offered, the status line, and the chip while more than one asq runs (#20)."""
 
     DEFAULT_CSS = """
     OthersSection { height: auto; border-top: solid $primary; }
@@ -2956,6 +3075,7 @@ class OthersSection(Vertical):
     def compose(self) -> ComposeResult:
         with Horizontal(id="settings-bar"):
             yield SettingsRow()
+            yield PowerSaverToggle(id="power-saver-toggle")
             yield SilenceToggle(id="silence-toggle")
         yield UpdateRow()
         yield StatusLine(id="status-line")
@@ -3014,7 +3134,9 @@ class Sidebar(Vertical):
     # header's ``+`` is a button on the product mark's line, not a row: the band on its own
     # cells, no accent. While the sidebar holds the keyboard the line is the coloured bar its
     # row is (R16: ``app.Panes``), with no accent: the bar is the signal. What a line holds
-    # beside its row takes the bar's text colour too: a muted ⋯ or ♪ read 2.26:1 there. A
+    # beside its row takes the bar's text colour too: a muted ⋯ or ♪ read 2.26:1 there. Power
+    # saver's lit ↯ (QT1) takes the band's text colour on the band, its bold still saying on:
+    # the accent read 2.12:1 on atom-one-dark's band. A
     # marked card's header keeps its tint, its title draws the highlight on its own cells, and
     # the line the accent, in a colour that reads on the tint (:data:`HIGHLIGHT_IN_TINT`).
     DEFAULT_CSS = (
@@ -3038,8 +3160,11 @@ class Sidebar(Vertical):
         background: ${HIGHLIGHT_VARIABLE};
         color: ${HIGHLIGHT_TEXT_VARIABLE};
     }}
+    Sidebar PowerSaverToggle.-on {{ color: ${ACTION_VARIABLE}; }}
+    Sidebar .{HOLDS_HIGHLIGHT} PowerSaverToggle.-on {{ color: ${SELECTED_TEXT_VARIABLE}; }}
     Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} CardMenuButton,
-    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} SilenceToggle.-on {{
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} SilenceToggle.-on,
+    Sidebar.{KEYBOARD_CLASS} .{HOLDS_HIGHLIGHT} PowerSaverToggle {{
         color: ${HIGHLIGHT_TEXT_VARIABLE};
     }}
     """
@@ -3932,8 +4057,10 @@ class Sidebar(Vertical):
         notice.display = bool(text)
 
     def show_power_saver(self, settings: PowerSaverSettings) -> None:
-        """Power saver's mark under the status line (PS1): shown while it is on."""
+        """Power saver's mark under the status line (PS1), shown while it is on, and its quick
+        toggle at the end of the *Settings* row (QT1), on or off."""
         self.query_one(PowerSaverMark).show_power_saver(settings)
+        self.query_one(PowerSaverToggle).show_power_saver(settings)
 
     def show_instances(self, live: Sequence[Instance], this_id: str | None) -> None:
         """The asqs live on this home (#20): the chip under the status line, while there are
@@ -3978,13 +4105,18 @@ class Sidebar(Vertical):
         live_count: bool,
         silence: bool = False,
         critical: bool = False,
+        power_toggle: bool = True,
     ) -> None:
         """Display's switches for the sidebar (``[ui]``, R17), applied now: the rows'
         ``#N·NN%``, their agent marks, the title's live count, and silence mode (OA2,
         ``[ui] bell`` off) with its critical-only choice (SM1, ``critical``): the bottom bar's
         toggle shows it, and every needs-you mark here is drawn again, or taken away. The
         mark's gate is the app's (``theme.silenced``, ``theme.silence_level``), which says so
-        before this is called."""
+        before this is called. ``power_toggle``: *Show the power saver toggle* (QT1, ``[ui]
+        show_power_saver_toggle``), never shown on native Windows
+        (:func:`power_saver_toggle_shown`)."""
+        with contextlib.suppress(NoMatches):  # not composed yet
+            self.query_one(PowerSaverToggle).display = power_saver_toggle_shown(power_toggle)
         changed = (usage, marks) != (self.usage_shown, self.marks_shown)
         self.usage_shown, self.marks_shown = usage, marks
         self.agents_marked = self._mixed and marks
