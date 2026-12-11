@@ -1543,10 +1543,11 @@ def attach(project: ProjectRef = None) -> None:
 
 def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
     """``fleet reap --finished``: every auto-stoppable worker, stopped when it has finished
-    (P2-W1b, #283)."""
+    (P2-W1b, #283). A person asked, so it stops them with ``[fleet] auto_stop_finished``
+    off too, which only turns off the stops nobody asked for (AS1b)."""
     projects = [target] if target is not None else autostop.every_project()
     try:
-        looked = autostop.reap_finished(projects, dry_run=dry_run)
+        looked = autostop.reap_finished(projects, dry_run=dry_run, asked=True)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:

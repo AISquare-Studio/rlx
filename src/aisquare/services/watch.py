@@ -28,8 +28,9 @@ under its lock). Per project with new items, the full items go to
 (``watch: 3 new (2 permission, 1 pr_approved): aisquare watch show <path>``); then the
 manager's guarded nudge (``fleet.nudge_manager``, P0-W2). A working manager gets the
 event at its turn's end: an event addressed to it is a wake (P1 WS-2's ``wake_class``).
-With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b), and wakes each
-one it parked that has something addressed to it waiting on the board (AS1).
+With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b), unless
+``[fleet] auto_stop_finished`` is off (AS1b: ``autostop.reap_finished`` reads it), and wakes
+each one it parked that has something addressed to it waiting on the board (AS1).
 """
 
 from __future__ import annotations
@@ -388,8 +389,9 @@ class Watcher:
 
     def tick(self, now: datetime | None = None) -> TickReport:
         """Scan, then for each project with new items: the detail file, one ``watch`` event
-        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers, and
-        the parked ones something addressed to them wakes (AS1).
+        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers (none
+        with ``[fleet] auto_stop_finished`` off, AS1b), and the parked ones something
+        addressed to them wakes (AS1).
 
         An item is marked seen only once its project's delivery went through: a delivery
         that raises (a busy store, say) is a note, and its items are new again next tick
