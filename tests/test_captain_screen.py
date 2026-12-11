@@ -69,6 +69,9 @@ def _codex(what: str) -> list[str]:
             "a numbered choice",
         ),
         ("a working pane quoting dialog words", shots.WORKING_QUOTING, None, None),
+        # CC1, the review of #924 (MINOR 1): 2.1.341's lower-case words, quoted, are no dialog.
+        ("a working pane quoting 2.1.341's words", shots.WORKING_QUOTING_2_1_341, None, None),
+        ("a reply quoting 2.1.341's words over the box", shots.REPLY_QUOTING_2_1_341, None, None),
         ("the trust sentence quoted mid-turn, no footer", shots.TRUST_QUOTED_MID_TURN, None, None),
         (
             "the rating survey above the box",
@@ -319,26 +322,44 @@ def _chooser(*options: str) -> list[str]:
 
 
 AUTO = "Yes, and switch to auto mode · auto mode handles these prompts for you"
+ALWAYS = "Yes, and always allow access to /var/tmp/asq-native/w from this project"
+READ = "Yes, allow reading from /var/tmp/asq-native/notes/"
 
 
 @pytest.mark.parametrize(
     ("options", "yes"),
     [
-        ([f" {MARK} 1. Yes", f"   2. {AUTO}", "   3. No"], "1"),
+        ([f" {MARK} 1. Yes", f"   2. {ALWAYS}", f"   3. {AUTO}", "   4. No"], "1"),
         ([f" {MARK} 1. {AUTO}", "   2. Yes", "   3. No"], "2"),
         (
             [
                 f" {MARK} 1. Yes, and switch to auto",
                 "      mode · auto mode handles these prompts for you",
-                "   2. Yes, and always allow access to /w from this project",
+                "   2. Yes",
                 "   3. No",
             ],
             "2",
         ),
+        (
+            [
+                f" {MARK} 1. Yes, and switch to",
+                "      auto mode · auto mode handles these prompts for you",
+                "   2. Yes",
+                "   3. No",
+            ],
+            "2",
+        ),
+        ([f" {MARK} 1. {READ}", "      during this session", "   2. Yes", "   3. No"], "2"),
+        ([f" {MARK} 1. {READ}", "   2. No"], "1"),
         ([f" {MARK} 1. {AUTO}", "   2. No"], None),
         (
-            [f" {MARK} 1. Yes, and use auto mode", "   2. Yes, manually approve edits", "   3. No"],
-            "2",
+            [
+                f" {MARK} 1. Yes, and use auto mode",
+                "   2. Yes, auto-accept edits",
+                "   3. Yes, manually approve edits",
+                "   4. No, keep planning",
+            ],
+            None,
         ),
         (
             [
@@ -356,25 +377,113 @@ AUTO = "Yes, and switch to auto mode · auto mode handles these prompts for you"
                 " file commands) for this session (shift+tab)",
                 "   2. No",
             ],
-            "1",
+            None,
         ),
+        (
+            [
+                f" {MARK} 1. Yes, allow all edits during this session (shift+tab)",
+                "   2. No, and tell Claude what to do differently (esc)",
+            ],
+            None,
+        ),
+        ([f" {MARK} 1. {ALWAYS}", "   2. Yes", "   3. No"], "2"),
+        ([f" {MARK} 1. Yes, and don't ask again for git push commands in /w", "   2. No"], None),
+        ([f" {MARK} 1. Yes, clear context and auto-accept edits", "   2. No"], None),
     ],
     ids=[
-        "2-1-341-as-drawn", "auto-mode-first", "auto-mode-wrapped", "only-auto-mode",
-        "a-plans-auto-mode", "auto-and-bypass-by-their-mode-names", "accept-edits-as-before",
+        "2-1-341-as-drawn", "auto-mode-first", "auto-mode-wrapped-after-auto",
+        "auto-mode-wrapped-before-auto", "a-one-call-yes-wrapped-onto-this-session",
+        "a-one-call-yes-with-its-target", "only-auto-mode", "a-plans-choices",
+        "auto-and-bypass-by-their-mode-names", "accept-edits", "allow-all-edits",
+        "always-allow-first", "dont-ask-again", "clear-context",
     ],
 )  # fmt: skip
-def test_the_captains_yes_never_switches_the_session_to_auto_mode(
+def test_the_captains_yes_is_only_ever_a_plain_one_time_yes(
     options: list[str], yes: str | None
 ) -> None:
-    """CC1: the captain's ``press yes`` sends the chooser's yes, the digit of its first option
-    that says Yes, read by its text and never by its number. 2.1.341's chooser draws ``3. Yes,
-    and switch to auto mode`` over ``4. No``: should it come first, the yes is the next plain
-    Yes, wrapped onto two rows or not, and with none, there is no yes to press (``press``
-    refuses). Nor bypass permissions. Accept edits, which still asks, reads as it did."""
+    """CC1, and the ruling on the review of #924 (NIT 4): the captain's ``press yes`` sends the
+    digit of the chooser's first plain one-time Yes, ``Yes`` or a Yes that names what it allows
+    for this one call (``Yes, allow reading from <folder>``), read by its whole text, the rows
+    a narrow pane wraps it onto joined, never by its number. Never one that changes the
+    session's mode or lasts past this call: auto mode, bypass permissions, accept edits, a
+    plan's choices of how the session goes on, ``always allow``, ``don't ask again``. With none
+    there is no yes (``press yes`` refuses) and the chooser is the person's. 2.1.341 draws
+    ``3. Yes, and switch to auto mode`` over ``4. No``; a wrap before or after ``auto`` reads
+    the same, and a one-call Yes wrapped onto ``during this session`` is no yes: only the
+    joined rows say so (MINOR 2)."""
     got = screen.prompt_showing(CLAUDE, _chooser(*options))
     assert got is not None and got.shape == "chooser"
     assert (got.yes_key, got.no_key) == (yes, "Escape")
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "auto mode", "auto-mode", "auto-approve", "auto-accept edits", "auto-approve file edits",
+        "auto (no routine prompts; a reviewer model screens actions)",
+        "BYPASS PERMISSIONS (no further prompts)", "I accept", "accept edits",
+        "allow all edits", "manually approve edits", "plan mode", "for this session",
+        "during this session", "from this project", "always allow", "don't ask again",
+        "remember this directory", "all future MCP servers", "as my default permission mode",
+    ],
+)  # fmt: skip
+def test_every_way_a_yes_says_more_than_this_call_is_read_as_more(words: str) -> None:
+    """The words :data:`claude_screen.BEYOND_THIS_CALL` reads, each after a one-call Yes, so
+    only those words can make it no yes: Claude Code 2.1.341's own (its options and its mode
+    names), and ``auto`` hyphenated (the review of #924, NIT 3): ``auto-approve`` alone, its
+    second word none of them, is read by ``auto`` only."""
+    text = f"{READ} {words}"
+    assert claude_screen.ONE_CALL_YES.fullmatch(text), "the premise: a one-call Yes's form"
+    assert claude_screen.BEYOND_THIS_CALL.search(text), words
+    assert not claude_screen.BEYOND_THIS_CALL.search(READ), "the one-call Yes alone"
+
+
+@pytest.mark.parametrize(
+    ("text", "plain"),
+    [
+        ("Yes", True), ("yes", True), (READ, True),
+        ("Yes, I accept", False), ("Yes, and allow access to /w/", False),
+        ("Yes, and remember this directory", False), ("Yes, clear context", False),
+        ("Yes, for this session", False), ("Yes, always read this server", False),
+        ("Yes, buy usage credits", False), ("Yes, enter plan mode", False),
+        ("Yes, allow external imports", False), ("No", False),
+    ],
+)  # fmt: skip
+def test_a_one_call_yes_is_yes_or_a_yes_that_names_what_it_allows(text: str, plain: bool) -> None:
+    """:data:`claude_screen.ONE_CALL_YES`, the whole of an option's text: ``Yes``, or ``Yes,
+    allow <doing> <from, to, in…> <what>``. Every other Yes 2.1.341 draws reads as more than the
+    call, a Yes it has never drawn too: the person answers it."""
+    assert bool(claude_screen.ONE_CALL_YES.fullmatch(text)) is plain
+
+
+CAPTURED_CHOOSERS = {
+    "(made up) a chooser with a Yes under a panel's edge": (shots.A_YES_CHOOSER_UNDER_AN_EDGE, "1"),
+    "(reconstructed) the API key question": (shots.API_KEY_QUESTION, "1"),
+    "(reconstructed) 'Yes, allow all edits during this session'": (shots.ALLOW_ALL_EDITS, None),
+    "(reconstructed) the Bypass Permissions warning, 'Yes, I accept'": (shots.BYPASS_WARNING, None),
+    **{
+        shown["what"]: (shown["rows"], shown["prompt"][1])
+        for shown in CLAUDE_SCREENS["dialogs"]
+        if shown.get("prompt", [None])[0] == "chooser"
+    },
+}
+"""Every chooser the suite holds (``fixtures/agent_screens``, and the captain's shots), and its
+yes under the plain one-time Yes: each real capture's as before (the real permission chooser,
+2.1.318's three and 2.1.341's two, all ``1. Yes``; the No-first chooser's ``2. Yes``). Two
+reconstructed ones lose theirs: an edit's ``Yes, allow all edits during this session``, and
+the warning at a start in bypass permissions, whose ``Yes, I accept`` was the yes before."""
+
+
+@pytest.mark.parametrize("what", sorted(CAPTURED_CHOOSERS))
+def test_every_captured_chooser_keeps_its_yes_and_only_a_broader_one_loses_it(what: str) -> None:
+    """The ruling on the review of #924 (NIT 4) over every chooser the suite holds: today's
+    answers are unchanged on each real capture (its fixture's yes, ``1. Yes``), and a chooser
+    whose only Yes says more is still a chooser, its yes none."""
+    rows, yes = CAPTURED_CHOOSERS[what]
+    got = screen.prompt_showing(CLAUDE, rows)
+    assert got is not None and got.shape == "chooser", what
+    assert got.yes_key == yes, what
+    assert screen.modal_showing(CLAUDE, rows) == "a numbered choice", what
 
 
 # --- a Codex row: Codex's own reading of its pane (fixture 4b, 0.162.1) ----------------------

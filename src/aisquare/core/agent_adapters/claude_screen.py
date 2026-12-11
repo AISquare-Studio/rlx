@@ -20,9 +20,10 @@ carries the agent's ``--name``, on the pane's last row under a dialog drawn over
 
 - a **numbered chooser**: options ``1.``, ``2.``… with exactly one highlighted by the mark,
   and a footer naming Esc or Enter on the last two lines, in any case (2.1.341 writes them
-  lower case); *yes* is the digit of the first option that says Yes (``1`` on the real
-  permission chooser, never a blind ``1``), never one that switches the session to auto
-  mode or bypass permissions (:data:`MODE_SWITCH`), and *no* is Esc;
+  lower case); *yes* is the digit of its first option that is a plain one-time Yes
+  (:data:`ONE_CALL_YES`: ``1`` on the real permission chooser, never a blind ``1``), never
+  one that answers more than this call (:data:`BEYOND_THIS_CALL`: a mode, this session,
+  always, don't ask again), and with none there is no yes; *no* is Esc;
 - the **trust dialog** (``Quick safety check …``, and 2.1.326's question about an
   ``--add-dir`` folder, ``Adding a new directory: …`` over ``Yes, add it``, or on a pane
   too short for it, cut off over ``Adding: <folder>`` under its footer): its own shape,
@@ -76,18 +77,30 @@ dialog ends ``enter to confirm · esc to cancel``, its question about an ``--add
 cancel`` (CC1, CI run 48809590229), and the next case change reads as this one. Whole words
 only, and read only where a dialog would be (the pane's last rows, under the last rule drawn,
 with no input box drawn): a reply that says them sits above the box."""
-MODE_SWITCH = re.compile(r"\bauto\b(?!-)|\bbypass\b", re.IGNORECASE)
-"""What an option that says Yes also says when it puts the session into a mode where no person
-is asked: auto mode, where a model answers the prompts, and bypass permissions, where nothing
-does. The permission chooser's ``Yes, and switch to auto mode · auto mode handles these
-prompts for you`` (option 3 on 2.1.318 in a fleet window and on 2.1.341, over ``4. No``), a
-plan's ``Yes, and use auto mode``, and the names 2.1.341 gives those modes (``auto (no routine
-prompts; …)``, ``BYPASS PERMISSIONS (no further prompts)``). Not ``auto-approve``: the accept
-edits mode's ``Yes, and switch to accept edits (auto-approve file edits …)`` still asks before
-anything else, and is read as it was. A yes the captain presses approves the one call, as a
-person's ``1`` does, and never moves the session out of asking: such an option is never the
-chooser's yes (:func:`prompt_showing`), wherever Claude Code puts it, its words wrapped onto
-the next row or not."""
+ONE_CALL_YES = re.compile(r"yes\.?|yes, allow \w+ (?:from|to|in|into|on|at) \S.*", re.IGNORECASE)
+"""The whole text of an option that is a plain one-time Yes: ``Yes``, or a Yes that names what
+it allows for this one call (``Yes, allow reading from <folder>``). The only option the
+captain's yes presses (the ruling on the review of #924, NIT 4), as a person's ``1`` approves
+the one call. Any other Yes is the person's, one Claude Code has not drawn yet too: no yes
+(``press yes`` refuses). Of 2.1.341's (its binary's strings), its ``Yes, and …`` adds a grant
+to the call (``Yes, and always allow access to …``, ``Yes, and don't ask again for …``,
+``Yes, and switch to auto mode``, ``Yes, and remember this directory``); its plan's ``Yes,
+auto-accept edits``, ``Yes, manually approve edits`` and ``Yes, clear context`` set how the
+session goes on; and its warning at a start in bypass permissions, ``Yes, I accept``, says
+nothing of the mode it accepts."""
+BEYOND_THIS_CALL = re.compile(
+    r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default)\b"
+    r"|\bthis (?:session|project)\b",
+    re.IGNORECASE,
+)
+"""Words that say an option answers more than this one call, read in its whole text, its rows a
+narrow pane wraps it onto joined (:func:`_option_text`), so a one-call Yes that goes on past
+the edge (``Yes, allow reading from <folder>`` over ``during this session``) is no yes: a mode
+(auto mode, ``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the
+mode names 2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no
+further prompts)``), a grant that lasts (``for this session``, ``from this project``,
+``always``, ``don't ask again``, ``remember``, ``all future``, ``as my default``). Whole words,
+so a folder named with one reads as more too: the person answers it."""
 YES_NO = re.compile(r"[\[(]\s*[yY](?:es)?\s*/\s*[nN](?:o)?\s*[\])]\s*[:?]?\s*$")
 TRUST = re.compile(r"Quick safety check|Yes, I trust this folder|Yes, add it\b")
 """A folder-trust question's words: the folder Claude Code starts in, and (2.1.326) an
@@ -380,19 +393,19 @@ def dialog_region(rows: Sequence[str]) -> list[str]:
     return shown[rules[-1] + 1 :] if rules else shown
 
 
-def _says_yes(text: str) -> bool:
-    """Whether an option's ``text`` says Yes and nothing more than Yes: never one that puts the
-    session into a mode where nobody is asked (:data:`MODE_SWITCH`)."""
-    return text.lower().startswith("yes") and not MODE_SWITCH.search(text)
+def _one_call_yes(text: str) -> bool:
+    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) that
+    says nothing more (:data:`BEYOND_THIS_CALL`)."""
+    return bool(ONE_CALL_YES.fullmatch(text.strip())) and not BEYOND_THIS_CALL.search(text)
 
 
 def _yes_option(region: Sequence[str]) -> str | None:
-    """The first of ``region``'s options that says Yes (:func:`_says_yes`), numbered (``1. Yes,
-    …``) or not, the highlight dropped (``ScreenPrompt.yes_option``)."""
+    """The first of ``region``'s options that says Yes, numbered (``1. Yes, …``) or not, the
+    highlight dropped (``ScreenPrompt.yes_option``)."""
     for row in region:
         match = OPTION.match(row)
         text = match.group(3).strip() if match else row.replace(PROMPT_MARK, " ").strip()
-        if _says_yes(text):
+        if text.lower().startswith("yes"):
             return text
     return None
 
@@ -453,11 +466,12 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
                 (row.strip() for row in reversed(region[:first]) if row.strip()),
                 "a numbered choice",
             )
-            yes = next(
-                (m.group(2) for at, m in numbered if _says_yes(_option_text(region, at, m))),
-                None,
-            )
-            return ScreenPrompt("chooser", question, yes, "Escape", whole)
+            options = [(m.group(2), _option_text(region, at, m)) for at, m in numbered]
+            yes = next((digit for digit, text in options if _one_call_yes(text)), None)
+            # Its first option that says Yes, as drawn, a plain one or not: what makes it a
+            # question asked of the person (fleet's ``_asked_of_the_person``, #7996).
+            said = next((text for _, text in options if text.lower().startswith("yes")), None)
+            return ScreenPrompt("chooser", question, yes, "Escape", whole, said)
     if YES_NO.search(region[-1]):
         return ScreenPrompt("yn", region[-1].strip(), "y", "n", whole)
     return None

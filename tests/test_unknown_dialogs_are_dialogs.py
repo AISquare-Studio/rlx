@@ -73,6 +73,8 @@ BUSY = {
     "working-mid-turn": shots.REAL_WORKING,
     "a-list-mid-turn": shots.MID_TURN_LIST,
     "working-quoting-a-chooser": shots.WORKING_QUOTING,
+    "working-quoting-2-1-341s-lower-case-words": shots.WORKING_QUOTING_2_1_341,
+    "a-reply-quoting-2-1-341s-lower-case-words-over-the-box": shots.REPLY_QUOTING_2_1_341,
     "idle": shots.REAL_IDLE,
 }
 """Screens that are no dialog, however much they look like one."""
@@ -452,8 +454,12 @@ def test_a_picker_the_person_opened_is_no_need_and_rings_no_bell(
 
 
 def _asks_with_a_yes(rows: Sequence[str]) -> bool:
+    """A chooser with a Yes among its options, as the fleet reads one (``_asked_of_the_person``):
+    the yes the captain may press, or (CC1) a first Yes that says more than this one call."""
     asked = claude_screen.prompt_showing(rows)
-    return asked is not None and asked.shape == "chooser" and asked.yes_key is not None
+    if asked is None or asked.shape != "chooser":
+        return False
+    return asked.yes_key is not None or asked.yes_option is not None
 
 
 PERMISSION_CHOOSERS = {what: rows for what, rows in _captures().items() if _asks_with_a_yes(rows)}
@@ -467,7 +473,13 @@ A_YES_WORDED_ANEW = [
     " Esc to cancel",
 ]
 """A chooser whose one Yes says more than "Yes": a Yes is read by its first word, so no wording
-of it the suite has not seen yet turns a question into no need (the manager on #7996)."""
+of it the suite has not seen yet turns a question into no need (the manager on #7996). It is
+none the captain presses (CC1): it is the person's, a need all the same."""
+A_YES_WORDED_ANEW_UNDER_AN_EDGE = [shots.A_YES_CHOOSER_UNDER_AN_EDGE[0], *A_YES_WORDED_ANEW]
+"""Made up (CC1): :data:`A_YES_WORDED_ANEW` under a panel's edge, as
+``shots.A_YES_CHOOSER_UNDER_AN_EDGE`` is drawn (#7998). No yes the captain may press, and a
+question all the same, read by its first Yes as drawn (``ScreenPrompt.yes_option``): never a
+picker the person opened."""
 
 MCP = claude_screen.MCP_SERVERS_SAID
 THEME = claude_screen.FIRST_RUN_THEME_SAID
@@ -590,6 +602,9 @@ ASKED_BEFORE_ANY_HOOK = {
     "(reconstructed) 'Yes, allow all edits during this session'": shots.ALLOW_ALL_EDITS,
     "(made up) a dialog rlx knows nothing of": shots.A_DIALOG_NOBODY_KNOWS,
     "(made up) a chooser with a Yes under a panel's edge": shots.A_YES_CHOOSER_UNDER_AN_EDGE,
+    "(made up) a chooser whose one Yes says more, under a panel's edge": (
+        A_YES_WORDED_ANEW_UNDER_AN_EDGE
+    ),
     "(made up) a dialog rlx knows nothing of under a stray edge": (
         shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE
     ),
@@ -619,6 +634,10 @@ def test_the_choosers_with_a_yes_are_its_seven_permission_choosers_and_no_picker
     for picker, rows in PICKERS.items():
         assert not _asks_with_a_yes(rows), picker
     assert _asks_with_a_yes(A_YES_WORDED_ANEW), "a Yes worded anew is still one"
+    for rows in (A_YES_WORDED_ANEW, A_YES_WORDED_ANEW_UNDER_AN_EDGE):
+        asked = claude_screen.prompt_showing(rows)
+        assert asked is not None and asked.yes_key is None, "none the captain presses (CC1)"
+        assert _asks_with_a_yes(rows)
 
 
 def test_a_picker_is_told_by_its_panel_edge_or_one_of_the_two_shapes_with_none() -> None:

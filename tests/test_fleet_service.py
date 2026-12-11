@@ -5963,7 +5963,31 @@ def test_tell_types_into_a_started_agent_whose_session_has_since_ended(
     ]
 
 
+def _quoting(hint: str) -> list[str]:
+    """An idle pane whose output quotes the trust dialog's last row, ``hint``."""
+    return [
+        "⏺ Read(tests/test_fleet_service.py)",
+        f'    " {hint}",',
+        f" {hint}   (the trust dialog's last row, quoted)",
+        "",
+        "> ",
+        "  ? for shortcuts",
+        "",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output", "dialog"),
+    [
+        (_quoting("Enter to confirm · Esc to cancel"), TRUST_DIALOG),
+        (_quoting("enter to confirm · esc to cancel"), TRUST_DIALOG_2_1_341),
+        (captain_screens.REPLY_QUOTING_2_1_341, TRUST_DIALOG_2_1_341),
+    ],
+    ids=["as-2-1-300-writes-it", "as-2-1-341-writes-it", "a-reply-over-the-box-2-1-341"],
+)
 def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
+    output: list[str],
+    dialog: list[str],
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
@@ -5971,24 +5995,18 @@ def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
 ) -> None:
     """Review r5 of #113, finding 8: the dialog's phrase anywhere on the screen read as the
     dialog — an agent the board cannot see start (``--continue``) that opened this repo's
-    tests or docs was never typed into. The dialog's own row is its last line."""
+    tests or docs was never typed into. The dialog's own row is its last line. And in any case
+    (CC1, the review of #924, MINOR 1): 2.1.341's lower-case words, quoted in the output or
+    said in a reply over the idle box, are typed past, while its dialog itself is not."""
     agent = _coder(project, agent_args=["--continue"])
     tmux.set_command(agent.pane_id, "claude")
     tmux.printed(agent.pane_id, ago=timedelta(minutes=1))
-    tmux.screens[agent.pane_id] = [
-        "⏺ Read(tests/test_fleet_service.py)",
-        '    " Enter to confirm · Esc to cancel",',
-        " Enter to confirm · Esc to cancel   (the trust dialog's last row, quoted)",
-        "",
-        "> ",
-        "  ? for shortcuts",
-        "",
-    ]
+    tmux.screens[agent.pane_id] = output
 
     told = fleet_service.tell(project, agent.label, "please rebase")
 
     assert told.delivered, told.how
-    tmux.screens[agent.pane_id] = [*TRUST_DIALOG, "", ""]
+    tmux.screens[agent.pane_id] = [*dialog, "", ""]
     assert not fleet_service.tell(project, agent.label, "please rebase").delivered
 
 

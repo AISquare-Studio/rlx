@@ -98,13 +98,15 @@ class ScreenPrompt:
 
     shape: ScreenShape
     """``chooser`` (a numbered menu: its yes is the digit of its first option that says Yes,
-    never a blind ``1``), ``yn`` (a ``[y/N]`` line), ``trust`` (the agent's folder-trust
-    question: trusting a folder is the owner's, so no keys) or ``dialog`` (any other of the
-    agent's own, whose keys mean something new each time: the owner's too, no keys)."""
+    never a blind ``1``; Claude Code's, of its first plain one-time Yes, CC1), ``yn`` (a
+    ``[y/N]`` line), ``trust`` (the agent's folder-trust question: trusting a folder is the
+    owner's, so no keys) or ``dialog`` (any other of the agent's own, whose keys mean
+    something new each time: the owner's too, no keys)."""
     question: str
     yes_key: str | None
     """The tmux key that answers yes; ``None`` where none may (``trust``, ``dialog``) or the
-    options hold no Yes."""
+    options hold no Yes (Claude Code's: none that answers only this one call,
+    ``claude_screen.ONE_CALL_YES``)."""
     no_key: str | None
     whole: str
     """Everything the prompt shows (what its question is about, the question, the options,
@@ -114,7 +116,9 @@ class ScreenPrompt:
     yes_option: str | None = None
     """Its first option that says Yes, in the words the screen draws it (Claude Code's
     trust dialog: ``Yes, I trust this folder``): what the owner is told to choose where the
-    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release)."""
+    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release). On Claude
+    Code's ``chooser``, its first Yes whether or not :attr:`yes_key` may press it (CC1): a
+    question asked of the person all the same."""
 
 
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
