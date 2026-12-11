@@ -33,6 +33,7 @@ and a control column, where every control starts at the same x, on its label's l
 
 from __future__ import annotations
 
+import math
 import re
 import weakref
 from collections.abc import Iterable
@@ -696,10 +697,24 @@ DURATION_EXAMPLES = "5, 90 min, 2h or 1h30m"
 """How a refusal of words it cannot read says what it takes."""
 
 
+def _to_the_second(minutes: float) -> float:
+    """``minutes`` to the second (1.1 h is 66 min, not 66.00000000000001); ``math.inf`` for a
+    time no float of seconds holds (a pasted number of 308 digits, ``inf`` in a file): longer
+    than any range, so a field refuses it in its range's words. ``round`` of an infinity raises
+    ``OverflowError``, which no page's ``ValueError`` catches: asq exited with a traceback."""
+    seconds = minutes * 60
+    if not math.isfinite(seconds):
+        return math.inf
+    return round(seconds) / 60
+
+
 def duration_text(minutes: float) -> str:
     """``minutes`` as a :class:`DurationInput` shows it: ``5 min``, ``2 h``, ``1 h 30 min``
-    (``2.5 min`` for a part of a minute a file holds)."""
-    whole = round(minutes * 60) / 60  # to the second: 1.1 h is 66 min, not 66.00000000000001
+    (``2.5 min`` for a part of a minute a file holds; ``inf min`` for a time past any float, as
+    such a file holds it, which the field then refuses)."""
+    whole = _to_the_second(minutes)
+    if not math.isfinite(whole):
+        return f"{minutes:g} min"
     hours, rest = divmod(whole, MINUTES_AN_HOUR)
     parts = [f"{int(hours)} h"] if hours else []
     if rest or not hours:
@@ -710,10 +725,11 @@ def duration_text(minutes: float) -> str:
 def parse_duration(words: str) -> float:
     """``words`` in minutes: ``5`` (a bare number is minutes), ``5m``, ``90 min``, ``2h``,
     ``1h30m``, ``1 h 30`` (minutes after the hours), any case. ``ValueError`` saying what it
-    takes, for words it cannot read; each unit once."""
+    takes, for words it cannot read; each unit once. A number too long for a float is
+    ``math.inf`` (:func:`_to_the_second`), never an ``OverflowError``: off every range."""
     said = words.strip().lower()
     if _BARE.fullmatch(said):
-        return round(float(said) * 60) / 60
+        return _to_the_second(float(said))
     total, at, units = 0.0, 0, set[int]()
     for part in _PART.finditer(said):
         if part.start() != at or not part.group(0).strip():
@@ -730,7 +746,7 @@ def parse_duration(words: str) -> float:
     if not said or not units or at != len(said):
         typed = f'"{words.strip()}" is not' if said else "nothing typed is"
         raise ValueError(f"{typed} a length of time; try {DURATION_EXAMPLES}")
-    return round(total * 60) / 60
+    return _to_the_second(total)
 
 
 def duration_minutes(words: str, low: float, high: float, what: str = "the time") -> float:

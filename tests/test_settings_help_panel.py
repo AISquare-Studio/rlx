@@ -531,8 +531,9 @@ def test_every_setting_s_words_fit_the_panel_at_80x24(
     the mouse's alone). Two are cut, whole in their tooltips: *hand off across agents*, whose
     words on what leaves for another agent's vendor are pinned whole
     (tests/test_ui_app_settings.py), and auto-stop's switch (QT1), which names the agents it
-    stops and the two it never does (tests/test_app_settings_auto_stop.py pins them whole at
-    120x40). The disk row's words on native Windows fit too."""
+    stops and the two it never does (tests/test_quick_toggles.py::
+    test_the_panel_says_which_agents_stop_and_what_a_stop_keeps pins them whole at 120x40). The
+    disk row's words on native Windows fit too."""
     tmux_sessions_as(monkeypatch)
     seed(tmp_path, ("prj_a", "alpha", None))
 

@@ -2804,7 +2804,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         sidebar = self.sidebar
         self.capturing = read.capturing
         self._follow_bell(read.silence, read.ui_saves)  # before the frame's rows can ring (OA2)
-        stale = read.power_saver_saves not in (None, self._power_saver_saves)  # QT1
+        # A read begun before this asq's own save of power saver's switch (QT1: the toggle, App
+        # settings' switch) is older than the save: its frame shows nothing of power saver, and
+        # skips a tick it found due too, which then comes at most power_saver.TICK_SECONDS (5 s)
+        # later (tui_tick_due spent its slot on the stale read), never with the stale switch.
+        stale = read.power_saver_saves not in (None, self._power_saver_saves)
         if read.power_saver is not None and not stale:  # PS1: its mark, read beside the store
             sidebar.show_power_saver(read.power_saver)
             if read.power_saver_due:

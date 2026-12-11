@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import sys
 import threading
 import tomllib
@@ -76,7 +77,9 @@ takes each platform's view on any runner)."""
 
 
 def _config_toml() -> dict[str, Any]:
-    return tomllib.loads(paths.config_path().read_text(encoding="utf-8"))
+    """What the config file holds; nothing when nothing was ever written."""
+    path = paths.config_path()
+    return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 # --- the duration field (the settings kit) ---------------------------------------------------
@@ -118,8 +121,14 @@ def test_the_duration_field_reads_a_time_as_a_person_types_it_and_shows_it_norma
         ("1h 1h", '"1h 1h" is not a length of time'),
         ("-5", '"-5" is not a length of time'),
         ("nan", '"nan" is not a length of time'),
+        ("inf", '"inf" is not a length of time'),
+        ("1e400", '"1e400" is not a length of time'),
+        ("9" * 400, "the idle time is 1 min to 24 h"),
+        ("9" * 400 + "h", "the idle time is 1 min to 24 h"),
+        ("1h " + "9" * 400 + "m", "the idle time is 1 min to 24 h"),
         ("", "nothing typed is a length of time"),
     ],
+    ids=lambda value: value[:12] + ("..." if len(value) > 12 else ""),
 )
 def test_the_duration_field_refuses_a_time_off_its_range_and_words_it_cannot_read(
     typed: str, why: str
@@ -244,6 +253,57 @@ def test_the_switch_saves_off_hides_the_idle_time_and_ctrl_z_brings_both_back() 
     assert "auto_stop_finished" not in seen["file back"], "a first change undone: not set"
     assert seen["back"] == (True, True, True), seen["back"]
     assert "after idle for" in seen["listed back"]
+
+
+def test_a_time_no_float_holds_is_refused_and_shown_never_an_overflow() -> None:
+    """A pasted number of 400 digits is ``inf`` to ``float``, and ``round`` of an infinity raises
+    ``OverflowError``, which no page catches: off every range, and refused so. A file's ``inf``
+    is shown as it is, and refused when kept."""
+    huge = "9" * 400
+    assert settings_kit.parse_duration(huge) == math.inf
+    assert settings_kit.parse_duration(huge + "h") == math.inf
+    assert settings_kit.duration_text(math.inf) == "inf min"
+    assert settings_kit.duration_text(1e308) == "1e+308 min"
+    for words, why in ((huge, "the idle time is 1 min to 24 h"), ("inf min", "not a length")):
+        with pytest.raises(ValueError, match=why):
+            settings_kit.duration_minutes(words, 1, 1440, "the idle time")
+
+
+@pytest.mark.parametrize(
+    "typed", ["9" * 400, "inf", "1e400", "nan"], ids=["400 nines", "inf", "1e400", "nan"]
+)
+def test_the_page_stays_up_and_refuses_a_time_too_long_for_a_float_or_no_number(typed: str) -> None:
+    """Committed in the field: refused under the row in the field's words, nothing written, and
+    the page still answers (a second, good time is then kept)."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, Any]:
+        await _advanced(pilot, host)
+        page = host.query_one(AppSettingsView)
+        field = host.query_one(f"#{settings_mod.AUTO_STOP_IDLE}", Input)
+        field.focus()
+        await settle_settings(pilot)
+        field.value = typed
+        await pilot.press("enter")
+        await settle_settings(pilot)
+        seen: dict[str, Any] = {
+            "refused": page.problem(field),
+            "file": "auto_stop_idle_minutes" in _config_toml().get("fleet", {}),
+        }
+        field.value = "10"
+        await pilot.press("enter")
+        await settle_settings(pilot)
+        seen["then"] = (
+            load_config().fleet.auto_stop_idle_minutes,
+            field.value,
+            page.problem(field),
+        )
+        return seen
+
+    seen = drive_settings(scenario)
+    assert seen["refused"].startswith("not saved: "), seen
+    assert ("1 min to 24 h" in seen["refused"]) is (typed == "9" * 400), seen
+    assert seen["file"] is False, "nothing written"
+    assert seen["then"] == (10, "10 min", ""), seen
 
 
 def test_the_idle_time_saves_normalised_refuses_30h_under_its_row_and_ctrl_z_puts_it_back() -> None:
