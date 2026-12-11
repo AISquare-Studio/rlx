@@ -89,8 +89,8 @@ auto-accept edits``, ``Yes, manually approve edits`` and ``Yes, clear context`` 
 session goes on; and its warning at a start in bypass permissions, ``Yes, I accept``, says
 nothing of the mode it accepts."""
 BEYOND_THIS_CALL = re.compile(
-    r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default)\b"
-    r"|\bthis (?:session|project)\b",
+    r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default|session"
+    r"|conversation|permanently|everything)\b|\bthis project\b|\bfrom now on\b",
     re.IGNORECASE,
 )
 """Words that say an option answers more than this one call, read in its whole text, its rows a
@@ -98,9 +98,22 @@ narrow pane wraps it onto joined (:func:`_option_text`), so a one-call Yes that 
 the edge (``Yes, allow reading from <folder>`` over ``during this session``) is no yes: a mode
 (auto mode, ``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the
 mode names 2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no
-further prompts)``), a grant that lasts (``for this session``, ``from this project``,
-``always``, ``don't ask again``, ``remember``, ``all future``, ``as my default``). Whole words,
-so a folder named with one reads as more too: the person answers it."""
+further prompts)``), a grant that lasts (``for this session``, ``for the rest of the
+session``, ``this conversation``, ``from this project``, ``always``, ``permanently``, ``from
+now on``, ``don't ask again``, ``remember``, ``all future``, ``as my default``), or one as wide
+as ``Yes, allow everything in /`` (the review of #924, NIT 3). Whole words, so a folder named
+with one reads as more too: the person answers it, the safe way round."""
+API_KEY_QUESTION = re.compile(r"\bcustom API key\b|\buse this API key\b", re.IGNORECASE)
+"""Claude Code's question at its start about an API key in its environment (``Detected a custom
+API key in your environment`` over ``Do you want to use this API key?``, 2.1.341's strings),
+read above its options. Its ``1. Yes`` is plain, and never the yes the captain approves with
+all the same (``press yes``, ``approve_prompt``, ``unblock``; the ruling on the review of #924,
+NIT 4): Claude Code remembers the answer, and the agent then bills to that key. Spending is the
+owner's: no yes, a need that rings as before. A ``1`` the captain presses by name still goes:
+it has full control of the agent's CLI (the owner's decision on #240, R1-F3)."""
+CUT_OFF = ("…", "...")
+"""How an option ends when the pane cut its words short: what follows is unread, so it is no
+plain one-time Yes (the review of #924, NIT 3)."""
 YES_NO = re.compile(r"[\[(]\s*[yY](?:es)?\s*/\s*[nN](?:o)?\s*[\])]\s*[:?]?\s*$")
 TRUST = re.compile(r"Quick safety check|Yes, I trust this folder|Yes, add it\b")
 """A folder-trust question's words: the folder Claude Code starts in, and (2.1.326) an
@@ -395,8 +408,13 @@ def dialog_region(rows: Sequence[str]) -> list[str]:
 
 def _one_call_yes(text: str) -> bool:
     """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) that
-    says nothing more (:data:`BEYOND_THIS_CALL`)."""
-    return bool(ONE_CALL_YES.fullmatch(text.strip())) and not BEYOND_THIS_CALL.search(text)
+    says nothing more (:data:`BEYOND_THIS_CALL`), and none cut short (:data:`CUT_OFF`)."""
+    text = text.strip()
+    return (
+        bool(ONE_CALL_YES.fullmatch(text))
+        and not BEYOND_THIS_CALL.search(text)
+        and not text.endswith(CUT_OFF)
+    )
 
 
 def _yes_option(region: Sequence[str]) -> str | None:
@@ -468,6 +486,8 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
             )
             options = [(m.group(2), _option_text(region, at, m)) for at, m in numbered]
             yes = next((digit for digit, text in options if _one_call_yes(text)), None)
+            if any(API_KEY_QUESTION.search(row) for row in region[:first]):
+                yes = None  # the owner's: it is remembered, and bills the agent to the key
             # Its first option that says Yes, as drawn, a plain one or not: what makes it a
             # question asked of the person (fleet's ``_asked_of_the_person``, #7996).
             said = next((text for _, text in options if text.lower().startswith("yes")), None)

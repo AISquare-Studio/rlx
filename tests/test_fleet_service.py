@@ -2135,7 +2135,12 @@ MCP_QUESTION_2_1_341 = [
 
 
 @pytest.mark.parametrize(
-    "screen", [TRUST_DIALOG_2_1_341, MCP_QUESTION_2_1_341], ids=["folder-trust", "mcp-servers"]
+    "screen",
+    [TRUST_DIALOG_2_1_341, MCP_QUESTION_2_1_341, captain_screens.MCP_SERVER_QUESTION_2_1_326],
+    # The last in its older, capitalised form (``Enter to confirm``; RECONSTRUCTED in 2.1.326's
+    # layout): the mark is read in any case, that one too, which no trust reader reads (the
+    # tester of #924, MINOR 1).
+    ids=["folder-trust", "mcp-servers", "mcp-servers-capitalised"],
 )
 def test_a_claude_spawn_at_2_1_341s_lower_case_start_dialog_is_held_there_and_says_so(
     screen: list[str],

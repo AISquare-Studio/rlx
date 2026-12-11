@@ -389,13 +389,19 @@ READ = "Yes, allow reading from /var/tmp/asq-native/notes/"
         ([f" {MARK} 1. {ALWAYS}", "   2. Yes", "   3. No"], "2"),
         ([f" {MARK} 1. Yes, and don't ask again for git push commands in /w", "   2. No"], None),
         ([f" {MARK} 1. Yes, clear context and auto-accept edits", "   2. No"], None),
+        ([f" {MARK} 1. Yes, clear context", "   2. No"], None),
+        ([f" {MARK} 1. Yes, allow everything in /", "   2. No"], None),
+        ([f" {MARK} 1. {READ[:-8]}…", "   2. Yes", "   3. No"], "2"),
+        ([f" {MARK} 1. {READ[:-8]}...", "   2. No"], None),
     ],
     ids=[
         "2-1-341-as-drawn", "auto-mode-first", "auto-mode-wrapped-after-auto",
         "auto-mode-wrapped-before-auto", "a-one-call-yes-wrapped-onto-this-session",
         "a-one-call-yes-with-its-target", "only-auto-mode", "a-plans-choices",
         "auto-and-bypass-by-their-mode-names", "accept-edits", "allow-all-edits",
-        "always-allow-first", "dont-ask-again", "clear-context",
+        "always-allow-first", "dont-ask-again", "clear-context", "clear-context-alone",
+        "allow-everything",
+        "a-one-call-yes-cut-off-by-an-ellipsis", "a-one-call-yes-cut-off-by-three-dots",
     ],
 )  # fmt: skip
 def test_the_captains_yes_is_only_ever_a_plain_one_time_yes(
@@ -425,6 +431,8 @@ def test_the_captains_yes_is_only_ever_a_plain_one_time_yes(
         "allow all edits", "manually approve edits", "plan mode", "for this session",
         "during this session", "from this project", "always allow", "don't ask again",
         "remember this directory", "all future MCP servers", "as my default permission mode",
+        "for the rest of the session", "for this conversation", "permanently", "from now on",
+        "everything",
     ],
 )  # fmt: skip
 def test_every_way_a_yes_says_more_than_this_call_is_read_as_more(words: str) -> None:
@@ -458,7 +466,7 @@ def test_a_one_call_yes_is_yes_or_a_yes_that_names_what_it_allows(text: str, pla
 
 CAPTURED_CHOOSERS = {
     "(made up) a chooser with a Yes under a panel's edge": (shots.A_YES_CHOOSER_UNDER_AN_EDGE, "1"),
-    "(reconstructed) the API key question": (shots.API_KEY_QUESTION, "1"),
+    "(reconstructed) the API key question": (shots.API_KEY_QUESTION, None),
     "(reconstructed) 'Yes, allow all edits during this session'": (shots.ALLOW_ALL_EDITS, None),
     "(reconstructed) the Bypass Permissions warning, 'Yes, I accept'": (shots.BYPASS_WARNING, None),
     **{
@@ -469,9 +477,11 @@ CAPTURED_CHOOSERS = {
 }
 """Every chooser the suite holds (``fixtures/agent_screens``, and the captain's shots), and its
 yes under the plain one-time Yes: each real capture's as before (the real permission chooser,
-2.1.318's three and 2.1.341's two, all ``1. Yes``; the No-first chooser's ``2. Yes``). Two
-reconstructed ones lose theirs: an edit's ``Yes, allow all edits during this session``, and
-the warning at a start in bypass permissions, whose ``Yes, I accept`` was the yes before."""
+2.1.318's three and 2.1.341's two, all ``1. Yes``; the No-first chooser's ``2. Yes``). Three
+reconstructed ones lose theirs: an edit's ``Yes, allow all edits during this session``, the
+warning at a start in bypass permissions, whose ``Yes, I accept`` was the yes before, and the
+API key question's plain ``1. Yes`` (the review of #924, NIT 4: remembered, and the agent
+bills to that key)."""
 
 
 @pytest.mark.parametrize("what", sorted(CAPTURED_CHOOSERS))
@@ -484,6 +494,21 @@ def test_every_captured_chooser_keeps_its_yes_and_only_a_broader_one_loses_it(wh
     assert got is not None and got.shape == "chooser", what
     assert got.yes_key == yes, what
     assert screen.modal_showing(CLAUDE, rows) == "a numbered choice", what
+
+
+def test_the_api_key_question_has_no_yes_for_the_captain_and_still_asks() -> None:
+    """The review of #924, NIT 4: Claude Code's question about an API key in its environment
+    (2.1.341's words: ``Detected a custom API key in your environment``, ``Do you want to use
+    this API key?``) offers a plain ``1. Yes``, and it is never the yes the captain approves
+    with: Claude Code remembers it, and the agent then bills to that key. No yes; its Yes as
+    drawn still makes it a question asked of the person, a need that rings."""
+    got = claude_screen.prompt_showing(shots.API_KEY_QUESTION)
+    assert got is not None and got.shape == "chooser"
+    assert (got.yes_key, got.yes_option) == (None, "Yes")
+    unasked = claude_screen.prompt_showing(
+        [r.replace("API key", "key") for r in shots.API_KEY_QUESTION]
+    )
+    assert unasked is not None and unasked.yes_key == "1", "read by the question's words"
 
 
 # --- a Codex row: Codex's own reading of its pane (fixture 4b, 0.162.1) ----------------------
