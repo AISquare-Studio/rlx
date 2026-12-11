@@ -774,11 +774,13 @@ def until_result(native: Native, words: str, seconds: float = 40) -> Turn:
 
 def _at_the_trust_dialog(native: Native, pane: str) -> None:
     """The pane shows Claude Code's folder-trust dialog, and its screen reader reads it as
-    one: the start dialog's mark, a ``trust`` prompt no key answers, a modal, not ready."""
+    one: the start dialog's mark, in any case (2.1.341 writes it ``enter to confirm``, 2.1.318
+    ``Enter to confirm``; CC1), a ``trust`` prompt no key answers, a modal, not ready."""
     reader = screen_of(get_adapter(AGENT))
     native.until(lambda: "trust this folder" in native.screen(pane), 30, "the dialog", pane)
     rows = native.rows(pane)
-    assert reader.start_dialog_mark and reader.start_dialog_mark in native.screen(pane)
+    assert reader.start_dialog_mark
+    assert reader.start_dialog_mark.casefold() in native.screen(pane).casefold()
     assert reader.screen_prompt is not None and reader.modal_on_screen is not None
     shown = reader.screen_prompt(rows)
     assert shown is not None and shown.shape == "trust", native.screen(pane)
@@ -940,7 +942,9 @@ def test_real_claude_code_asks_about_an_added_folder_no_trust_covers_and_the_fle
             if any("added and asked" in turn.said for turn in native.stub.turns):
                 return "heard"
         screen = native.screen(pane)
-        return "asked" if "Adding a new directory" in screen and "Esc to" in screen else None
+        # Its key hint in any case: 2.1.341 writes it lower case (CC1).
+        asked = "Adding a new directory" in screen and "esc to" in screen.casefold()
+        return "asked" if asked else None
 
     seen = native.until(asked_or_heard, 40, "its question, or the turn", pane)
     if claude_version(native.binary) >= ASKS_ABOUT_ADDED_FOLDERS:

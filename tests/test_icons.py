@@ -333,6 +333,7 @@ EXPORTS: dict[str, str] = {
     "SETTINGS_ICON": "settings",
     "SOUND_ON_ICON": "sound_on",
     "SOUND_OFF_ICON": "sound_off",
+    "POWER_SAVER_ICON": "power_saver",
     "PINNED_ICON": "pinned",
 }
 """Each mark ``icons`` exports, by its :class:`icons.IconSet` field."""

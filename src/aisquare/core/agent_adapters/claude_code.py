@@ -241,7 +241,8 @@ class ClaudeCodeAdapter:
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
     screen: AgentScreen | None = AgentScreen(
-        start_dialog_mark="Enter to confirm",
+        # Read in any case: 2.1.341 wrote its dialogs' key hints lower case (CC1).
+        start_dialog_mark="enter to confirm",
         screen_prompt=prompt_showing,
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,

@@ -38,6 +38,7 @@ from aisquare.cli.ui.views import settings_captain, settings_tray, start_at_logi
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
+    AUTO_STOP_ABOUT,
     CROSS_AGENT_TIP,
     DISPLAY_TAB,
     FALLBACK_AGENT_TIP,
@@ -527,9 +528,12 @@ def test_every_setting_s_words_fit_the_panel_at_80x24(
 ) -> None:
     """At 80x24, beside the sidebar, each page's panel is at its narrowest: what every setting
     and section says fits its two lines there, so the keyboard reads all of it (a tooltip is
-    the mouse's alone). One is cut, whole in its tooltip: *hand off across agents*, whose words
-    on what leaves for another agent's vendor are pinned whole
-    (tests/test_ui_app_settings.py). The disk row's words on native Windows fit too."""
+    the mouse's alone). Two are cut, whole in their tooltips: *hand off across agents*, whose
+    words on what leaves for another agent's vendor are pinned whole
+    (tests/test_ui_app_settings.py), and auto-stop's switch (QT1), which names the agents it
+    stops and the two it never does (tests/test_quick_toggles.py::
+    test_the_panel_says_which_agents_stop_and_what_a_stop_keeps pins them whole at 120x40). The
+    disk row's words on native Windows fit too."""
     tmux_sessions_as(monkeypatch)
     seed(tmp_path, ("prj_a", "alpha", None))
 
@@ -567,5 +571,9 @@ def test_every_setting_s_words_fit_the_panel_at_80x24(
     cut = {
         page: sorted(w for w in said if fit(w, width)[1]) for page, (width, said) in seen.items()
     }
-    assert cut == {"App settings": [CROSS_AGENT_TIP], "hub": [], "project": []}, cut
+    assert cut == {
+        "App settings": sorted([CROSS_AGENT_TIP, AUTO_STOP_ABOUT]),
+        "hub": [],
+        "project": [],
+    }, cut
     assert fit(AppSettingsView.LIMIT_ABOUT_REPORTS, width)[1] is False

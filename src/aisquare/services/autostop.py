@@ -53,6 +53,14 @@ Three triggers stop one, no daemon:
   (``services.fleet.spawn``); one auto admission would hold (``capacity_busy``: the machine
   busy, the project at ``busy_floor``) stops that project's finished workers and counts
   again before it holds.
+
+**Off is off** (AS1b). With ``[fleet] auto_stop_finished = false`` nothing stops a finished
+agent on its own: :func:`arm` arms nothing, :func:`check` (a worker an earlier Stop armed)
+stops nothing, and :func:`reap_finished` stops and lists nothing unless a person asked
+(``asked``, ``fleet reap --finished``), so the watcher's tick, a refused spawn and a busy
+project's count, which call it as it is, stop nothing either. ``[watch] auto_stop = false``
+still turns the watcher's stops (and its wakes) off by itself. A parked agent is still woken
+when told: waking it stops nothing.
 """
 
 from __future__ import annotations
@@ -84,6 +92,9 @@ _NEVER = frozenset({"manager", "captain"})
 _REVIEW_ROLES = frozenset({"tester", "runner", "reviewer", "ui-tester"})
 _SETTLE = 5.0
 """Seconds the worker waits past the idle window, so the idle clause holds when it asks."""
+OFF = "auto_stop_finished is off"
+"""Why :func:`arm` and :func:`check` stop nothing with ``[fleet] auto_stop_finished = false``
+(AS1b)."""
 _VERDICT_KINDS = frozenset({"result", "task_reopened"})
 """A checking agent's last word on a task (AS1): its ``result`` (PASS or FAIL), or the ``task
 reopen`` its FAIL sends the task back with."""
@@ -357,7 +368,7 @@ def arm(session_id: str, *, detach: Callable[[list[str]], None]) -> str | None:
     worker an earlier turn started stands down."""
     settings = _settings()
     if not settings.auto_stop_finished:
-        return "auto_stop_finished is off"
+        return OFF
     from aisquare.services import fleet
 
     with store_session() as store:
@@ -384,10 +395,16 @@ def arm(session_id: str, *, detach: Callable[[list[str]], None]) -> str | None:
 
 def check(session_id: str, *, after: float, token: str) -> str:
     """The worker (``aisquare hook auto-stop``): sleep ``after`` seconds, then stop the agent
-    if its Stop's token is still the latest and it has finished. Returns what happened."""
+    if its Stop's token is still the latest and it has finished. Returns what happened.
+
+    ``[fleet] auto_stop_finished`` is read again when it wakes: turned off while it slept,
+    it stops nothing (AS1b)."""
     from aisquare.services import fleet
 
     _sleep(after)
+    settings = _settings()
+    if not settings.auto_stop_finished:
+        return f"kept: {OFF}"
     with store_session() as store:
         if store.get_meta(arm_key(session_id)) != token:
             return "a later turn ended since it was armed"
@@ -395,7 +412,7 @@ def check(session_id: str, *, after: float, token: str) -> str:
         project = store.get_project(agent.project_id) if agent is not None else None
     if agent is None or project is None or agent.ended_at is not None:
         return "it has ended"
-    verdict = _decide(fleet.status_of(agent), _settings())
+    verdict = _decide(fleet.status_of(agent), settings)
     if not verdict.finished:
         return f"kept: {verdict.blocked}"
     return "stopped" if _stop(project, verdict) else "it was gone"
@@ -413,12 +430,22 @@ class Finished:
     stopped: bool
 
 
-def reap_finished(projects: Sequence[ProjectInfo], *, dry_run: bool = False) -> list[Finished]:
+def reap_finished(
+    projects: Sequence[ProjectInfo], *, dry_run: bool = False, asked: bool = False
+) -> list[Finished]:
     """Every live agent of ``projects`` that has finished, stopped unless ``dry_run``. The
-    ones kept are listed too, with the condition that keeps them, for ``--dry-run``."""
+    ones kept are listed too, with the condition that keeps them, for ``--dry-run``.
+
+    With ``[fleet] auto_stop_finished = false`` it returns nothing at once, reading no pane
+    (AS1b): every automatic caller (the watcher's tick, a refused spawn, a busy project's
+    count) calls it as it is, so the flag is read here, where a new caller cannot miss it.
+    ``asked`` is a person's own ``fleet reap --finished``, which stops (or lists) what has
+    finished whatever the flag says, since they asked for it."""
     from aisquare.services import fleet
 
     settings = _settings()
+    if not (asked or settings.auto_stop_finished):
+        return []
     out: list[Finished] = []
     for project in projects:
         with store_session() as store:
