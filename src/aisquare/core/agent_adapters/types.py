@@ -598,9 +598,10 @@ class AgentScreen:
     screen is not read for one."""
     start_dialog_mark: str | None = None
     """What starts the last line of the agent's screen while a dialog it puts up before its
-    start holds it for the human, where an Enter answers it: Claude Code's ``Enter to
-    confirm``, the row under its folder-trust and MCP-server dialogs alike, the folder's
-    defaulting to ``No, exit`` (measured on 2.1.300); the phrase elsewhere on the screen is
+    start holds it for the human, where an Enter answers it, in any case: Claude Code's
+    ``enter to confirm``, the row under its folder-trust and MCP-server dialogs alike, the
+    folder's defaulting to ``No, exit`` (measured on 2.1.300, where it read ``Enter to
+    confirm``; 2.1.341 wrote it lower case); the phrase elsewhere on the screen is
     the agent's output. A spawn's prompt for an agent whose start the board sees
     (:attr:`starts_at_its_prompt`) waits past ``PROMPT_TIMEOUT`` while none is on screen;
     one the board cannot see start (``--continue``, the board off) is not typed while one

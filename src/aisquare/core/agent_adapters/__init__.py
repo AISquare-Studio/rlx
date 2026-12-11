@@ -240,7 +240,7 @@ folder trust and hook review before its first prompt, and its *Switch to gpt-6-l
 *Implement this plan?* after a turn's `Stop`, fire no hook. An agent whose every dialog reaches the board through a hook
 leaves it `None`, and its screen is not read for one),
 `start_dialog_mark` (what its screen shows at a dialog before its start,
-where an Enter answers it: Claude Code's `Enter to confirm`, which keeps a prompt out
+where an Enter answers it, read in any case: Claude Code's `enter to confirm`, which keeps a prompt out
 and stops the wait for its start),
 `screen_prompt` (the prompt at the bottom of its screen and the keys that answer it, a
 `types.ScreenPrompt`, with `whole`, all it shows as one line, which reads the same for the

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import ntpath
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -766,6 +767,85 @@ def test_the_question_names_its_folder_in_its_compact_and_cut_off_layouts(tmp_pa
         assert sharing.trust_prompt_folder(screen, start, is_dir=is_dir) == Path(SPACES)
         assert len(asked) <= 2, f"its two rows, joined both ways, and no more: {asked}"
         assert sharing.trust_prompt_folder(screen, start, is_dir=lambda _: False) is None
+
+
+ADDED_2_1_341 = _rows("added_folder_trust_2.1.341.txt")
+"""Claude Code 2.1.341 at its start, asking about an ``--add-dir`` folder no trust covers, a
+fleet window at 120 columns, as CI's failing native test printed it (``capture-pane -p``, run
+48809590229, CC1): 2.1.326's words, its key hint lower case, ``enter to confirm · esc to
+exit``. Its temp path masked."""
+SPACES_2_1_341 = "/var/tmp/asq-native/extra dir with spaces"
+"""The folder that capture names, masked."""
+_HINT_ROW = re.compile(r"\b(?:Enter|Esc) to\b")
+
+
+def _as_2_1_341(rows: list[str]) -> list[str]:
+    """``rows`` with their key hints' keys written lower case, as 2.1.341 writes them (its
+    CHANGELOG: "Changed key hints in dialogs to lower case, such as ``enter to confirm``"):
+    Enter and Esc on each key hint row (read with its escapes aside; each word of it is
+    coloured on its own, so an escape's ``m`` runs into the word)."""
+    return [
+        row.replace("Enter", "enter").replace("Esc", "esc")
+        if _HINT_ROW.search(claude_screen.PANE_ESCAPES.sub("", row))
+        else row
+        for row in rows
+    ]
+
+
+def test_claude_code_2_1_341s_question_about_an_added_folder_reads_as_2_1_326s() -> None:
+    """CC1: 2.1.341 asks 2.1.326's question in its words, its key hint lower case. Both readers
+    read it as the question, named by its title, its folder the one it names: CI's capture,
+    plain as ``capture-pane -p`` gives it."""
+    screen = ADDED_2_1_341
+    assert screen[-1] == " enter to confirm · esc to exit"
+    assert sharing.shows_trust_prompt(screen)
+    read = claude_screen.prompt_showing(screen)
+    assert read is not None and (read.shape, read.yes_key, read.no_key) == ("trust", None, None)
+    assert read.question == "Adding a new directory:" and read.yes_option == "Yes, add it"
+    assert claude_screen.modal_showing(screen) == "the trust dialog"
+    assert sharing.trust_prompt_folder(screen, Path("/w"), is_dir=lambda _: False) == Path(
+        SPACES_2_1_341
+    )
+
+
+@pytest.mark.parametrize("size", list(LAYOUTS))
+def test_each_layout_of_the_question_with_2_1_341s_lower_case_key_hint_is_the_question(
+    size: str,
+) -> None:
+    """CC1: each of 2.1.326's layouts, its key hint lower case as 2.1.341 writes it. Cut off on
+    a pane too short for it (50x14, 50x8, and held), the folder line under the key hint is all
+    that says it is the question, and read case-sensitively it was no question: the fleet
+    listed the agent ``working``, and its note named no folder for ``accounts trust``. Both
+    readers read each one as they read 2.1.326's, the same folder named."""
+    screen = _as_2_1_341(LAYOUTS[size])
+    assert screen != LAYOUTS[size], "its key hint was rewritten"
+    assert sharing.shows_trust_prompt(screen)
+    assert not sharing.shows_trust_prompt([*screen, "─" * 40, f"{CURSOR} ", "─" * 40])
+    read = claude_screen.prompt_showing(screen)
+    was = claude_screen.prompt_showing(LAYOUTS[size])
+    assert read is not None and was is not None
+    assert (read.shape, read.question, read.yes_option) == (was.shape, was.question, was.yes_option)
+    for is_dir in (lambda _: False, lambda spelling: spelling in (SPACES, ALONE)):
+        start = Path("/w")
+        assert sharing.trust_prompt_folder(screen, start, is_dir=is_dir) == (
+            sharing.trust_prompt_folder(LAYOUTS[size], start, is_dir=is_dir)
+        )
+
+
+def test_the_security_notes_continue_hint_is_read_in_any_case() -> None:
+    """CC1: the first-run Security notes' only key hint, ``Press Enter to continue…`` on
+    2.1.309, as 2.1.341 may write it, lower case, with or without its ``Press``: still the
+    notes, whose Enter the spawn presses past. A row that merely says the words above the
+    title, or the title with no hint under it, is not."""
+    notes = _rows("security_notes_2.1.309.txt")
+    plain = claude_screen.strip_escapes(notes)
+    hint = next(at for at, row in enumerate(plain) if "Enter to continue" in row)
+    for words in ("press enter to continue…", "enter to continue…", "PRESS ENTER TO CONTINUE"):
+        shown = [*notes[:hint], f" {words}", *notes[hint + 1 :]]
+        assert sharing.shows_security_notes(shown), words
+    title = next(at for at, row in enumerate(plain) if "Security notes:" in row)
+    assert not sharing.shows_security_notes(notes[:hint])
+    assert not sharing.shows_security_notes([" enter to continue…", *notes[: title + 1]])
 
 
 def test_the_question_names_no_folder_it_cannot_see_and_reads_rows_it_cannot_end() -> None:

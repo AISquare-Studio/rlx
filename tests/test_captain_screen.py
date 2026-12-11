@@ -10,6 +10,7 @@ measured on 0.162.1), and nothing for an agent this install does not know."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -229,6 +230,151 @@ def test_escapes_are_stripped_before_anything_is_read() -> None:
     got = screen.prompt_showing(CLAUDE, raw)
     assert got is not None and (got.shape, got.yes_key) == ("chooser", "1")
     assert screen.modal_showing(CLAUDE, raw) == "a numbered choice"
+
+
+# --- Claude Code 2.1.341: its key hints lower case (CC1) -------------------------------------
+
+CLAUDE_SCREENS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "agent_screens" / "claude-code.json").read_text("utf-8")
+)
+NEW_CASE: dict[str, dict[str, Any]] = {
+    shown["what"]: shown
+    for kind in ("dialogs", "not_dialogs")
+    for shown in CLAUDE_SCREENS[kind]
+    if shown["what"].startswith("Claude Code 2.1.341")
+}
+"""CI's captures of Claude Code 2.1.341 (run 48809590229), which wrote its dialogs' key hints
+lower case: its folder-trust dialog (its top as 2.1.299's), its question about an
+``--add-dir`` folder, its permission chooser by hand and in a fleet window, ``/config`` and
+``/hooks``."""
+KEY_HINT = re.compile(r"\b(?:esc|enter|tab) to\b", re.IGNORECASE)
+"""A dialog's key hint row, for this module to rewrite in another case: the test's own words,
+not the reader's."""
+
+
+def test_every_screen_2_1_341_drew_where_the_native_suite_failed_is_pinned() -> None:
+    whats = " | ".join(sorted(NEW_CASE))
+    for words in ("folder-trust", "--add-dir", "chooser started by hand", "chooser in a fleet"):
+        assert words in whats, words
+    assert "/config" in whats and "/hooks" in whats
+    assert len(NEW_CASE) == 6
+
+
+@pytest.mark.parametrize("what", sorted(NEW_CASE))
+def test_claude_code_2_1_341s_lower_case_dialogs_are_read_as_its_older_ones_were(
+    what: str,
+) -> None:
+    """CC1: read case-sensitively, 2.1.341's folder-trust dialog, its question about an
+    ``--add-dir`` folder and its permission chooser were no prompt, so a typed line could land
+    in them. Each reads as before now, the chooser's yes its ``1. Yes``; a picker is a dialog,
+    never ready."""
+    shown = NEW_CASE[what]
+    rows: list[str] = shown["rows"]
+    got = screen.prompt_showing(CLAUDE, rows)
+    read = (got.shape, got.yes_key, got.no_key) if got is not None else None
+    assert read == (tuple(shown["prompt"]) if "prompt" in shown else None), what
+    assert screen.modal_showing(CLAUDE, rows) == shown["modal"], what
+    assert not screen.ready(CLAUDE, rows) and not screen.drawn(CLAUDE, rows), what
+    if got is not None and got.shape == "chooser":
+        assert got.question == "Do you want to proceed?"
+
+
+HINTED = {
+    shown["what"]: shown["rows"]
+    for shown in CLAUDE_SCREENS["dialogs"]
+    if any(KEY_HINT.search(row) for row in shown["rows"])
+}
+"""Each captured dialog with a key hint row: all but the ``[y/N]`` line."""
+
+
+@pytest.mark.parametrize("case", [str.lower, str.upper, str.title], ids=["lower", "upper", "title"])
+@pytest.mark.parametrize("what", sorted(HINTED))
+def test_every_captured_dialog_reads_the_same_whatever_the_case_of_its_key_hints(
+    what: str, case: Any
+) -> None:
+    """CC1: "Prefer matching that does not break on the next case change." Each captured
+    dialog, 2.1.282's to 2.1.341's, its key hint rows rewritten in another case, reads as the
+    capture does: the same prompt, keys and question, the same name for what it is."""
+    assert len(HINTED) == len(CLAUDE_SCREENS["dialogs"]) - 1, "all but the [y/N] line"
+    rows = HINTED[what]
+    recased = [case(row) if KEY_HINT.search(row) else row for row in rows]
+    before, after = claude_screen.prompt_showing(rows), claude_screen.prompt_showing(recased)
+    assert before is not None and after is not None, what
+    assert (after.shape, after.yes_key, after.no_key, after.question) == (
+        before.shape,
+        before.yes_key,
+        before.no_key,
+        before.question,
+    ), what
+    assert claude_screen.modal_showing(recased) == claude_screen.modal_showing(rows), what
+
+
+def _chooser(*options: str) -> list[str]:
+    """2.1.341's permission chooser started by hand, its options ``options``."""
+    rows: list[str] = next(
+        shown["rows"] for what, shown in NEW_CASE.items() if "chooser started by hand" in what
+    )
+    asked = rows.index(" Do you want to proceed?")
+    return [*rows[: asked + 1], *options, "", " tab to amend · esc to cancel"]
+
+
+AUTO = "Yes, and switch to auto mode · auto mode handles these prompts for you"
+
+
+@pytest.mark.parametrize(
+    ("options", "yes"),
+    [
+        ([f" {MARK} 1. Yes", f"   2. {AUTO}", "   3. No"], "1"),
+        ([f" {MARK} 1. {AUTO}", "   2. Yes", "   3. No"], "2"),
+        (
+            [
+                f" {MARK} 1. Yes, and switch to auto",
+                "      mode · auto mode handles these prompts for you",
+                "   2. Yes, and always allow access to /w from this project",
+                "   3. No",
+            ],
+            "2",
+        ),
+        ([f" {MARK} 1. {AUTO}", "   2. No"], None),
+        (
+            [f" {MARK} 1. Yes, and use auto mode", "   2. Yes, manually approve edits", "   3. No"],
+            "2",
+        ),
+        (
+            [
+                f" {MARK} 1. Yes, and switch to auto (no routine prompts; a reviewer model"
+                " screens actions)",
+                "   2. Yes, and switch to BYPASS PERMISSIONS (no further prompts)",
+                "   3. Yes",
+                "   4. No",
+            ],
+            "3",
+        ),
+        (
+            [
+                f" {MARK} 1. Yes, and switch to accept edits (auto-approve file edits and common"
+                " file commands) for this session (shift+tab)",
+                "   2. No",
+            ],
+            "1",
+        ),
+    ],
+    ids=[
+        "2-1-341-as-drawn", "auto-mode-first", "auto-mode-wrapped", "only-auto-mode",
+        "a-plans-auto-mode", "auto-and-bypass-by-their-mode-names", "accept-edits-as-before",
+    ],
+)  # fmt: skip
+def test_the_captains_yes_never_switches_the_session_to_auto_mode(
+    options: list[str], yes: str | None
+) -> None:
+    """CC1: the captain's ``press yes`` sends the chooser's yes, the digit of its first option
+    that says Yes, read by its text and never by its number. 2.1.341's chooser draws ``3. Yes,
+    and switch to auto mode`` over ``4. No``: should it come first, the yes is the next plain
+    Yes, wrapped onto two rows or not, and with none, there is no yes to press (``press``
+    refuses). Nor bypass permissions. Accept edits, which still asks, reads as it did."""
+    got = screen.prompt_showing(CLAUDE, _chooser(*options))
+    assert got is not None and got.shape == "chooser"
+    assert (got.yes_key, got.no_key) == (yes, "Escape")
 
 
 # --- a Codex row: Codex's own reading of its pane (fixture 4b, 0.162.1) ----------------------

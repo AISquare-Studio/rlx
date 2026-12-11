@@ -10217,16 +10217,18 @@ _PYTEST_VALUE_OPTIONS = frozenset(
         "--log-file-format", "--log-file-level", "--log-file-mode", "--log-format",
         "--log-level", "--max-warnings", "--max-worker-restart", "--maxfail",
         "--maxprocesses", "--maxschedchunk", "--override-ini", "--pastebin", "--pdbcls", "--px",
-        "--pythonwarnings", "--report-chars", "--rootdir", "--rsyncdir", "--rsyncignore",
-        "--shard-manifest", "--show-capture", "--splits", "--splitting-algorithm", "--tb",
-        "--testrunuid", "--tx", "--verbosity",
+        "--pythonwarnings", "--ramp", "--report-chars", "--rootdir", "--rsyncdir",
+        "--rsyncignore", "--shard-manifest", "--show-capture", "--splits",
+        "--splitting-algorithm", "--tb", "--testrunuid", "--tx", "--verbosity",
     }
 )  # fmt: skip
 """pytest's options that take their value as the next word, so that word is never read as
 ``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
 parser with this repository's plugins (cacheprovider, xdist, pytest-cov, pytest-split,
 anyio) and its own ``--shard-manifest`` (tests/shards.py): every action with a required
-value, ``-n`` / ``--numprocesses`` aside.
+value, ``-n`` / ``--numprocesses`` aside. And pytest-xdist 3.9.0's ``--ramp DURATION``
+(released 2026-12-11: ``action="store"``, its value parsed as seconds or with an ``s``, ``m``
+or ``h`` suffix), the one option it adds to 3.8.0's (CC1).
 ``tests/test_fleet_gate_cpu.py`` pins it to the parser the suite runs under, so a pytest or
 plugin that adds one fails there (review of #765, NIT 3). ``--cov``, ``--debug`` and
 ``--cache-show`` take an optional one, which argparse never fills with an option such as
@@ -11058,8 +11060,10 @@ def _started_by_its_hook(record: launch_seal.LaunchRecord) -> bool:
 def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     """Whether the screen of ``pane`` shows a dialog its agent puts up before its start,
     where an Enter answers it for the human (``AgentScreen.start_dialog_mark``): the
-    dialog's own row, its last line on the screen, starts with the mark (Claude Code's
-    ``Enter to confirm · Esc to cancel``). Not the phrase anywhere on the screen: the agent's
+    dialog's own row, its last line on the screen, starts with the mark, in any case (Claude
+    Code's ``Enter to confirm · Esc to cancel``, which 2.1.341 writes ``enter to confirm · esc
+    to cancel``: read case-sensitively, the dialog went unseen, CC1). Not the phrase anywhere
+    on the screen: the agent's
     own output shows it as soon as it opens a file or a conversation that does — this
     repository's tests and docs, a ``--continue`` — and every ``tell`` became a note, a
     spawn's prompt held back (review r5 of #113, finding 8). Or its own reader's ``trust``
@@ -11077,7 +11081,7 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     except TmuxError:
         return False
     last = next((row.strip() for row in reversed(screen) if row.strip()), "")
-    if last.startswith(mark):
+    if last.casefold().startswith(mark.casefold()):
         return True
     asked = reader.screen_prompt(screen) if reader.screen_prompt is not None else None
     return asked is not None and asked.shape == "trust"

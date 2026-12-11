@@ -390,7 +390,8 @@ def test_a_pane_still_printing_is_not_read_and_one_read_holds_until_it_prints_ag
 def _pickers() -> dict[str, list[str]]:
     """Every real capture of a Claude Code picker the suite holds (``fixtures/agent_screens``:
     ``/model``, ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``,
-    ``/status``, ``/theme`` and ``/help``, 2.1.318 and 2.1.327, 50x12 to 120x40), by a short
+    ``/status``, ``/theme`` and ``/help``, 2.1.318 and 2.1.327, 50x12 to 120x40; and CI's
+    ``/config`` and ``/hooks`` of 2.1.341, whose key hints are lower case, CC1), by a short
     id: what the person opens with a slash command."""
     found: dict[str, list[str]] = {}
     for n, (what, rows) in enumerate(_captures().items(), start=1):
@@ -403,10 +404,11 @@ def _pickers() -> dict[str, list[str]]:
 PICKERS = _pickers()
 
 
-def test_the_suite_holds_29_real_picker_captures_and_the_reader_names_each() -> None:
-    """The premise of the two below (review of #774: 29 of 29 flipped): each picker is a
-    dialog a typed line must not go into, and none is one Claude Code put up by itself."""
-    assert len(PICKERS) == 29
+def test_the_suite_holds_31_real_picker_captures_and_the_reader_names_each() -> None:
+    """The premise of the two below (review of #774: 29 of 29 flipped; 2.1.341's two since,
+    CC1): each picker is a dialog a typed line must not go into, and none is one Claude Code
+    put up by itself."""
+    assert len(PICKERS) == 31
     for rows in PICKERS.values():
         assert claude_screen.modal_showing(rows) is not None
         assert claude_screen.raised_dialog(rows) is None
@@ -601,17 +603,17 @@ ASKED_BEFORE_ANY_HOOK = {
 }
 """What still needs the person before an agent's first hook (``fleet._start_dialog``): any
 dialog its screen names but a picker the person opened (RA9b). A question Claude Code asks (its
-5 permission choosers, and one whose Yes is worded anew), the RA9 dialogs it puts up by itself,
+7 permission choosers, and one whose Yes is worded anew), the RA9 dialogs it puts up by itself,
 its folder-trust question, its questions at its start (:data:`START_QUESTIONS`), and a dialog
 rlx knows nothing of: unknown defaults to a need. The screens marked so are RECONSTRUCTED (the
 tester of #805's) or made up, not captured."""
 
 
-def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker() -> None:
+def test_the_choosers_with_a_yes_are_its_seven_permission_choosers_and_no_picker() -> None:
     """The premise of the two below (RA9b): the captures that ask with a Yes are the suite's
-    five permission choosers, and no picker asks so (``/model``'s models say no Yes; the rest
-    are no chooser at all)."""
-    assert len(PERMISSION_CHOOSERS) == 5, list(PERMISSION_CHOOSERS)
+    seven permission choosers (2.1.341's two since, CC1), and no picker asks so (``/model``'s
+    models say no Yes; the rest are no chooser at all)."""
+    assert len(PERMISSION_CHOOSERS) == 7, list(PERMISSION_CHOOSERS)
     for what in PERMISSION_CHOOSERS:
         assert "permission chooser" in what or "first option is No" in what, what
     for picker, rows in PICKERS.items():
@@ -621,16 +623,16 @@ def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker(
 
 def test_a_picker_is_told_by_its_panel_edge_or_one_of_the_two_shapes_with_none() -> None:
     """RA9b (MAJOR 1, ruled on #8169): before an agent's first hook, any dialog the reader names
-    is a need but a picker the person opened (``claude_screen.picker_opened``). 27 of the 29
+    is a need but a picker the person opened (``claude_screen.picker_opened``). 29 of the 31
     real picker captures show the panel's edge; the other two are 2.1.318's ``/config``
     scrolled past it and the model picker's ``Select a model``. Every capture is a picker for
-    it exactly when it is one of the 29, and none is a question at Claude Code's start."""
+    it exactly when it is one of the 31, and none is a question at Claude Code's start."""
     edged = [
         what
         for what, rows in PICKERS.items()
         if any(claude_screen.PANEL_EDGE.match(row) for row in claude_screen.strip_escapes(rows))
     ]
-    assert len(edged) == 27, edged
+    assert len(edged) == 29, edged
     edgeless = {what: PICKERS[what] for what in PICKERS if what not in edged}
     assert any(rows == shots.MODEL_PICKER for rows in edgeless.values()), edgeless
     assert any("↑ to tabs" in rows[-1] for rows in edgeless.values()), edgeless
@@ -682,7 +684,7 @@ def test_a_dialog_under_a_stray_edge_or_title_in_the_transcript_is_no_picker(scr
 
 
 def test_every_real_picker_stays_one_under_a_stray_row_and_over_a_rule_left_under_it() -> None:
-    """RA9c: each of the 29 real picker captures is still a picker under a transcript holding a
+    """RA9c: each of the 31 real picker captures is still a picker under a transcript holding a
     stray edge or a lone ``Select model`` row and a reply (a picker's panel holds no transcript
     row, so the reply is above it). NIT 2 (the tester of #805, seq 8337): and over a rule left on
     its last row, as 2.1.318 leaves the top rule of the box a dialog was drawn over (its
@@ -721,10 +723,11 @@ def test_every_real_picker_stays_one_with_a_row_wrapped_before_one_of_its_dots()
     status line, the transcript's, and the panel's edge above it as the transcript's too: 13 of
     the 29 real pickers, re-wrapped at the widths that do so, read no picker, a need before the
     first hook, where RA9b read them right. A ``·`` is the transcript's only as a live spinner,
-    so each real picker stays one, any one of its rows wrapped before any one of its dots: 61
-    wraps of 24 pickers (the other five have no dot off their edge)."""
+    so each real picker stays one, any one of its rows wrapped before any one of its dots: 66
+    wraps of 26 pickers (the other five have no dot off their edge; 2.1.341's ``/config`` and
+    ``/hooks`` added five, CC1)."""
     wrapped = {what: _wrapped_before_a_dot(rows) for what, rows in PICKERS.items()}
-    assert (sum(map(len, wrapped.values())), sum(map(bool, wrapped.values()))) == (61, 24)
+    assert (sum(map(len, wrapped.values())), sum(map(bool, wrapped.values()))) == (66, 26)
     for what, screens in wrapped.items():
         for rows in screens:
             assert claude_screen.picker_opened(rows), (what, rows)

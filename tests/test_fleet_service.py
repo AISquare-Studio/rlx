@@ -2123,6 +2123,54 @@ def test_a_claude_spawn_whose_session_never_starts_types_nothing_and_files_the_n
     assert "start on tsk_1" in team_service.hook_prompt_heartbeat(session, project.root)
 
 
+#: Claude Code 2.1.341's start dialogs, whose key hints it writes lower case (its CHANGELOG;
+#: CI run 48809590229, CC1): its folder-trust dialog, and its question about a project's
+#: ``.mcp.json`` servers (RECONSTRUCTED, ``captain_screens.MCP_SERVER_QUESTION_2_1_326``), which
+#: no trust reader reads: only the mark on its last line.
+TRUST_DIALOG_2_1_341 = [*TRUST_DIALOG[:-1], " enter to confirm · esc to cancel"]
+MCP_QUESTION_2_1_341 = [
+    *captain_screens.MCP_SERVER_QUESTION_2_1_326[:-1],
+    " enter to confirm · esc to cancel",
+]
+
+
+@pytest.mark.parametrize(
+    "screen", [TRUST_DIALOG_2_1_341, MCP_QUESTION_2_1_341], ids=["folder-trust", "mcp-servers"]
+)
+def test_a_claude_spawn_at_2_1_341s_lower_case_start_dialog_is_held_there_and_says_so(
+    screen: list[str],
+    tmux: FakeTmux,
+    session_start_for_real: None,
+    typed_first_lines: FakeTmux,
+    clock: FakeClock,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CC1: 2.1.341 ends its start dialogs ``enter to confirm · esc to cancel``, and the mark
+    and the trust reader read ``Enter to confirm`` alone. The dialog went unseen: the spawn
+    waited out ``START_TIMEOUT`` as for a slow start, and its note said to send the prompt
+    once the agent is at its prompt. Read in any case, it is the dialog at ``PROMPT_TIMEOUT``,
+    nothing typed, and the note says a dialog of its own holds it."""
+    monkeypatch.setenv("AISQUARE_ROLE", "coder")
+    original = tmux.pane_facts
+
+    def at_the_dialog(pane_id: str) -> PaneFacts | None:
+        tmux.set_command(pane_id, "claude")
+        tmux.screens[pane_id] = screen
+        return original(pane_id)
+
+    monkeypatch.setattr(tmux, "pane_facts", at_the_dialog)
+    receipt = fleet_service.spawn(project, "coder", worktree=False, prompt="start on tsk_1")
+
+    assert tmux.typed == [], "no Enter for the dialog to take"
+    assert receipt.prompt_typed == "no"
+    [said] = [note for note in receipt.failures if "did not start" in note]
+    assert f"did not start within {PROMPT_TIMEOUT:.0f} s" in said, said
+    assert "It is at" in said and "NOT typed" in said, said
+    assert PROMPT_TIMEOUT <= clock.now < PROMPT_TIMEOUT + 5
+
+
 def test_the_first_note_to_a_new_agent_reaches_it_however_busy_the_board_was(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
