@@ -186,8 +186,8 @@ jobs:
     # tests take 95-165 s, and one test's time varies up to sixfold between runs, so a
     # shard lands 15-30% off its leg's mean whatever the split (#47). Linux gets 25, as
     # Windows has. The coverage leg had 35 until 0.10.4, whose suite takes 22-32 minutes a
-    # green py3.12 shard, and 35 cut shard 2/4 99% through with no failure, twice (runs
-    # 48817457855 and 48847733638): it gets 50.
+    # green py3.12 shard, and 35 cut shard 2/4 99% through, twice (runs 48817457855 and
+    # 48847733638): it gets 50.
     timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 25 }}
     strategy:
       fail-fast: false

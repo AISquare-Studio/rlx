@@ -82,14 +82,15 @@ Code's "This session belongs to another account" prompt needs a restart.
   repository to pick. "Install Homebrew?" says why (rlx's fleet needs tmux, which comes from
   it) and defaults to yes at a terminal (no under `--yes` or with no terminal), and a re-run
   over an install says it upgrades in place and keeps your home.
-- **Settings line up, explain themselves in one panel, and can be searched.** App settings,
-  a project's Settings tab and the Settings hub are one grid: labels in one column, every
-  control one line tall in the next, rows a blank line apart (related rows packed together),
-  and the dropdowns under Agent settings' *Advanced* are drawn as fields like the text
-  fields beside them. What a setting does is said in one panel near the bottom of the page,
-  for the setting under the mouse or the keyboard, instead of a help line under every row.
-  App settings has a *Search settings* field that lists the settings whose name matches what
-  you type (up to eight) and goes to the one you pick, even one folded under *Advanced*.
+- **Settings line up, explain themselves in one panel, and can be searched.** App settings
+  and a project's Settings tab are one grid: labels in one column, every control one line
+  tall in the next, rows a blank line apart (related rows packed together), and the
+  dropdowns under Agent settings' *Advanced* are drawn as fields like the text fields beside
+  them. What a setting does is said in one panel near the bottom of the page, for the
+  setting under the mouse or the keyboard, instead of a help line under every row; the
+  Settings hub has the same panel. App settings has a *Search settings* field that lists the
+  settings whose name matches what you type (up to eight) and goes to the one you pick, even
+  one folded under *Advanced*.
 - **A setting you set stays yours, even at the default's value,** so a later release's new
   default no longer moves it. `rlx config unset <key>` puts one back to following the
   default, and in App settings, ctrl+z of the first change you ever made to most settings
