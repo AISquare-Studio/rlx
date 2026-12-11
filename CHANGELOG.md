@@ -6,6 +6,150 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-11
+
+**After upgrading:** a finished agent now stops itself after 5 idle minutes, a coder whose
+pull request is in review included, and wakes when you tell it
+(`[fleet] auto_stop_finished = false` turns this off). Unless your settings name an icon
+set, the app now draws *Symbols*. An agent already held at Claude Code's "This session
+belongs to another account" prompt needs a restart.
+
+### Added
+
+- **Power saver keeps rlx's agents to a CPU and memory budget while you need the machine**
+  (a call, a shared screen). Turn it on in App settings ▸ User preferences ▸ *Power saver*,
+  from the tray's *Power saver* item, or with `rlx power-saver on`, and set its *CPU limit*
+  and *Memory limit*, each a share of the machine (25% and 35% by default). While it is on,
+  every agent's processes but the captain's run at background priority, and each running
+  manager is told as it turns on, and again at most every 10 minutes while rlx stays over a
+  limit. While rlx is over a limit (on macOS, memory also while the machine's memory
+  pressure reads warn or worse), a spawn an agent asks for is held (yours is not) and
+  `rlx fleet gate` lets one test run through at a time; after memory stays over for two
+  minutes, rlx pauses idle agents one at a time, largest first, never one with work of its
+  own running, a manager or the captain. It is best effort: work already running finishes
+  its current step. A small *power saver* mark shows in the sidebar while it is on, and
+  `rlx power-saver status` says what it holds, lowered and paused. Turning it off puts back
+  what it can, resumes the agents it paused, tells the managers to carry on, and says what
+  it could not undo. On Linux, a process it lowered keeps nice 19 until it ends: only root
+  can undo it, and the settings say so before anything is lowered. Only you turn it on or
+  off: an agent's `rlx power-saver on` or `off`, or its `config set power_saver.*`, is
+  refused. Off by default.
+- **Silence mode can let critical needs through.** With App settings ▸ Display ▸ *Critical
+  needs still show while silenced* ticked, a silenced rlx still shows the project's dot when
+  rlx failed and you must act: a turn that failed, a usage-limit hand-over that failed, an
+  agent lost, crashed or not restarted, a manager down, tmux not answering. Each but the
+  failed hand-over rings once. Agents waiting on you stay silent. Off by default, so silence
+  stays as it was.
+- **App settings sets what an agent does before its account reaches a usage limit:** under
+  Agent settings' *Advanced*, *before a usage limit* picks *do nothing until the limit*,
+  *say so on the board* or *switch to an account under the line*
+  (`[accounts] before_limit`). The row beside it, which read *switch at (% used)*, now reads
+  *new agents pick under (% used)*: the line every pick, a hand-over's included, counts an
+  account full at, and the one *before a usage limit* acts at.
+- **Claude Fable 5.2 and Claude Mythos 5.2 are priced** at Anthropic's list rates, so their
+  tokens count in the cost figures instead of showing as unpriced.
+
+### Changed
+
+- **Agents that are done now stop by themselves, and come back when you talk to them.** A
+  coder whose pull request is in review, and a tester or reviewer that has posted its
+  verdict, stops after 5 idle minutes (`[fleet] auto_stop_idle_minutes`), as a tester whose
+  task closed already did: coders and runners join `[fleet] auto_stop_roles`, and a manager
+  or the captain is never stopped. It never stops while a background shell, a monitor or a
+  gated test run of its own still runs. It is parked, not ended: its claims, worktree and
+  session are kept, the sidebar shows it as `✓ done · wakes when told` (`rlx fleet ls` as
+  `✓ done … wakes when told`), and *Resume all…* leaves it be. A `rlx fleet tell`, a board
+  note to it or its role, or a task it held reopened brings it back with its session (a
+  tell's text is its first message); if that start is refused, the text waits on the board
+  as a note to it. One whose task has closed is never woken by itself: its *Resume* still
+  brings it back. `[fleet] auto_stop_finished = false` turns it off.
+- **A new install ends in rlx, and the first repository you pick starts its manager.** On a
+  new machine (an rlx home with no project or agent yet), the one-line install run at a
+  terminal opens rlx without asking "Open rlx now?" first, and rlx asks for the first git
+  repository to work on; run outside a repository, the install registers nothing. On
+  Welcome, picking a repository starts its manager alone, with no Start fleet button and no
+  coders first: the manager starts coders, testers and reviewers itself when there is work.
+  Only git repositories are listed to pick. A machine short of memory is told so plainly,
+  with *Try again*, and back from a sign-in started on Welcome, the keyboard is on the
+  repository to pick. "Install Homebrew?" says why (rlx's fleet needs tmux, which comes from
+  it) and defaults to yes at a terminal (no under `--yes` or with no terminal), and a re-run
+  over an install says it upgrades in place and keeps your home.
+- **Settings line up, explain themselves in one panel, and can be searched.** Every settings
+  page is one grid: labels in one column, every control one line tall in the next, rows a
+  blank line apart (related rows packed together), and the dropdowns under Agent settings'
+  *Advanced* are drawn as fields like the text fields beside them. What a setting does is
+  said in one panel near the bottom of the page, for the setting under the mouse or the
+  keyboard, instead of a help line under every row. App settings has a *Search settings*
+  field that lists the settings whose name or description matches what you type (up to
+  eight) and goes to the one you pick, even one folded under *Advanced*.
+- **A setting you set stays yours, even at the default's value,** so a later release's new
+  default no longer moves it. `rlx config unset <key>` puts one back to following the
+  default, and in App settings, ctrl+z of the first change you ever made to a setting does
+  too. *Symbols* is now the default icon set, and a home whose settings name no icon set
+  draws it. That includes a home that picked *Outline* in 0.10.3, where it was the default:
+  0.10.3 kept no record of such a pick. App settings ▸ Display ▸ *Icons* picks another.
+- **The sidebar's selected row is one full-width band,** with a small accent while the
+  keyboard is elsewhere; group headers no longer look selected, and pinned groups and
+  projects show a ★ after their name instead of sitting under a "Pinned" heading.
+- **ctrl+z in an agent's pane no longer suspends the agent:** in Claude Code it undoes your
+  last edit in its prompt, and in Codex it sends nothing. An agent suspended anyway (from a
+  terminal attached outside rlx) shows "This agent is suspended." over its pane and a
+  *Resume* button under it.
+- **What rlx types into an agent now starts with "rlx:"** instead of "aisquare:": the line
+  that wakes a manager, and the notes rlx adds to an agent's session (a reassign, an
+  attached persona, released tasks, a contract missing a block). A transcript that carries
+  the old wake line is still read as a wake.
+- **Ended pytest runs in your system temp folder count toward rlx's size limit, and rlx's
+  own tidy pass frees them while it is over** (never a live run or one used in the last 10
+  minutes, the newest three, or another user's); `rlx tidy` by hand frees none. The Doctor's
+  disk row shows them. Not on native Windows.
+
+### Fixed
+
+- **An agent moved to another account resumes its session without stopping at Claude Code's
+  "This session belongs to another account" prompt:** `rlx fleet switch`, the usage-limit
+  hand-over and a restart onto another account. Its session and transcript stay the same.
+- **An agent whose model is not known no longer lands on an account whose Opus (or any
+  model's) week is spent:** not by the usage-limit hand-over, the Move offered for a limited
+  agent, or a new spawn with no model named. Such an agent now counts every model's week, so
+  it may move early because of another model's high week. The Spawn dialog names the account
+  the agent will really use. `rlx fleet switch --to` refuses a spent or limit-hit account
+  unless `--force`, which then says the account is spent and when it resets.
+- **In an agent's pane, Option+Enter adds a new line instead of sending the prompt** (macOS
+  Terminal.app with "Use Option as Meta key" on, and Alt+Enter on Linux terminals that send
+  Alt as Esc, such as GNOME Terminal), and Option+Left/Right move by a word. On a Mac, the
+  help (`?`) names ctrl+j and ⌥⏎ as the new-line keys, with the Terminal.app setting ⌥⏎
+  needs.
+- **`rlx persona import` refuses a folder that is or holds a home (yours or rlx's), never
+  copies a folder into itself, caps a skill's copy at 5,000 files and folders and 100 MB,
+  and cleans up a copy that fails;** `rlx tidy` frees a persona copy left behind for an hour
+  (one that holds a git repository is named, not deleted). Ctrl+C while the import starts
+  its engine no longer leaves Claude Code running in the background.
+- **Windows: a junction to `~/.aisquare` counts as `~/.aisquare` again** (a regression in
+  0.10.3): an `RLX_HOME` or `AISQUARE_HOME` naming one (what `mklink /J` makes) is that
+  home, not one of its own, and `~/.rlx` is the default home again when the move left
+  `~/.aisquare` as a junction to it, as it does without Developer Mode. A home rlx moved
+  that way is no longer refused afterwards as "both ~/.aisquare and ~/.rlx are here".
+- **On macOS, lines like "MallocStackLogging: can't turn off malloc stack logging" no longer
+  print over the fleet view on every refresh.**
+
+### For contributors
+
+- **`rlx init --first-run-if-new` marks a new home's first run, and `--no-project` sets up
+  the machine without registering a project;** the installer passes them, and an older init
+  that lacks them gets `--no-onboard` as before.
+- **Every Claude Code fleet window, and `rlx launch` or `rlx accounts run` on an account,
+  gets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`** through a new adapter part,
+  `account_move_env()` (Codex's is empty). A value `--env` or a role binding sets wins, and
+  so does the shell's for an `rlx launch` or `accounts run` typed by hand.
+- **Test hardening:** CI timing flakes now wait on what the code does, not the clock; tests
+  that read toasts after several actions record them as they are posted, so a toast that
+  expired on a slow runner no longer fails them; the board-lines test waits for every save
+  to land, as the fleet UI's quit does; and a highlight over several rows is pinned as
+  painted on every row.
+- **The phone page's size-budget test allows 160 KiB** (was 150 KiB), the new room given to
+  `app.js`.
+
 ## [0.10.3] - 2026-12-08
 
 **After upgrading, restart your running agents.** An agent an earlier rlx started cannot
@@ -7877,7 +8021,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...HEAD
+[0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
 [0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1
 [0.10.2]: https://github.com/AISquare-Studio/rlx/compare/v0.10.1...v0.10.2
