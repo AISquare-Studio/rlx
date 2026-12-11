@@ -19,9 +19,11 @@ carries the agent's ``--name``, on the pane's last row under a dialog drawn over
 (every fleet window; measured, SMOKE R6 F2), so the lines read are those above it:
 
 - a **numbered chooser**: options ``1.``, ``2.``… with exactly one highlighted by the mark,
-  and a footer naming Esc or Enter on the last two lines; *yes* is the digit of the first
-  option that says Yes (``1`` on the real permission chooser, never a blind ``1``), *no* is
-  Esc;
+  and a footer naming Esc or Enter on the last two lines, in any case (2.1.341 writes them
+  lower case); *yes* is the digit of its first option that is a plain one-time Yes
+  (:data:`ONE_CALL_YES`: ``1`` on the real permission chooser, never a blind ``1``), never
+  one that answers more than this call (:data:`BEYOND_THIS_CALL`: a mode, this session,
+  always, don't ask again), and with none there is no yes; *no* is Esc;
 - the **trust dialog** (``Quick safety check …``, and 2.1.326's question about an
   ``--add-dir`` folder, ``Adding a new directory: …`` over ``Yes, add it``, or on a pane
   too short for it, cut off over ``Adding: <folder>`` under its footer): its own shape,
@@ -61,12 +63,57 @@ name (T2b, 13383): the fleet launches every agent with --name, and Claude Code d
 there — a long rule, one space, the name, one space, a short closing run, nothing else."""
 INPUT_LINE = re.compile(r"^\s*" + PROMPT_MARK)
 OPTION = re.compile(r"^\s*(" + PROMPT_MARK + r"\s*)?(\d)[.)]\s+(\S.*)$")
-MODAL_FOOTER = re.compile(r"Esc to (?:cancel|clear|exit)|Enter to confirm")
+MODAL_FOOTER = re.compile(r"\b(?:esc to (?:cancel|clear|exit)|enter to confirm)\b", re.IGNORECASE)
 """A dialog's footer: ``Esc to cancel``, ``Enter to confirm`` and, on 2.1.318's ``/config``
 (``Type to filter · Enter/↓ to select · ↑ to tabs · Esc to clear``), ``Esc to clear``. And
 ``Esc to exit``: 2.1.326's question at its start about an ``--add-dir`` folder, once it
 refused a key there (text typed into it, an Enter right after), says ``Esc to exit · To add
-it, press ↓ to Yes, then Enter (your text is kept)``, which a narrow pane wraps (R19)."""
+it, press ↓ to Yes, then Enter (your text is kept)``, which a narrow pane wraps (R19).
+
+In any case: 2.1.341 wrote every dialog's key hints in lower case (its CHANGELOG: "Changed
+key hints in dialogs to lower case, such as ``enter to confirm``"), so its folder-trust
+dialog ends ``enter to confirm · esc to cancel``, its question about an ``--add-dir`` folder
+``enter to confirm · esc to exit`` and its permission chooser ``tab to amend · esc to
+cancel`` (CC1, CI run 48809590229), and the next case change reads as this one. Whole words
+only, and read only where a dialog would be (the pane's last rows, under the last rule drawn,
+with no input box drawn): a reply that says them sits above the box."""
+ONE_CALL_YES = re.compile(r"yes\.?|yes, allow \w+ (?:from|to|in|into|on|at) \S.*", re.IGNORECASE)
+"""The whole text of an option that is a plain one-time Yes: ``Yes``, or a Yes that names what
+it allows for this one call (``Yes, allow reading from <folder>``). The only option the
+captain's yes presses (the ruling on the review of #924, NIT 4), as a person's ``1`` approves
+the one call. Any other Yes is the person's, one Claude Code has not drawn yet too: no yes
+(``press yes`` refuses). Of 2.1.341's (its binary's strings), its ``Yes, and …`` adds a grant
+to the call (``Yes, and always allow access to …``, ``Yes, and don't ask again for …``,
+``Yes, and switch to auto mode``, ``Yes, and remember this directory``); its plan's ``Yes,
+auto-accept edits``, ``Yes, manually approve edits`` and ``Yes, clear context`` set how the
+session goes on; and its warning at a start in bypass permissions, ``Yes, I accept``, says
+nothing of the mode it accepts."""
+BEYOND_THIS_CALL = re.compile(
+    r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default|session"
+    r"|conversation|permanently|everything)\b|\bthis project\b|\bfrom now on\b",
+    re.IGNORECASE,
+)
+"""Words that say an option answers more than this one call, read in its whole text, its rows a
+narrow pane wraps it onto joined (:func:`_option_text`), so a one-call Yes that goes on past
+the edge (``Yes, allow reading from <folder>`` over ``during this session``) is no yes: a mode
+(auto mode, ``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the
+mode names 2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no
+further prompts)``), a grant that lasts (``for this session``, ``for the rest of the
+session``, ``this conversation``, ``from this project``, ``always``, ``permanently``, ``from
+now on``, ``don't ask again``, ``remember``, ``all future``, ``as my default``), or one as wide
+as ``Yes, allow everything in /`` (the review of #924, NIT 3). Whole words, so a folder named
+with one reads as more too: the person answers it, the safe way round."""
+API_KEY_QUESTION = re.compile(r"\bcustom API key\b|\buse this API key\b", re.IGNORECASE)
+"""Claude Code's question at its start about an API key in its environment (``Detected a custom
+API key in your environment`` over ``Do you want to use this API key?``, 2.1.341's strings),
+read above its options. Its ``1. Yes`` is plain, and never the yes the captain approves with
+all the same (``press yes``, ``approve_prompt``, ``unblock``; the ruling on the review of #924,
+NIT 4): Claude Code remembers the answer, and the agent then bills to that key. Spending is the
+owner's: no yes, a need that rings as before. A ``1`` the captain presses by name still goes:
+it has full control of the agent's CLI (the owner's decision on #240, R1-F3)."""
+CUT_OFF = ("…", "...")
+"""How an option ends when the pane cut its words short: what follows is unread, so it is no
+plain one-time Yes (the review of #924, NIT 3)."""
 YES_NO = re.compile(r"[\[(]\s*[yY](?:es)?\s*/\s*[nN](?:o)?\s*[\])]\s*[:?]?\s*$")
 TRUST = re.compile(r"Quick safety check|Yes, I trust this folder|Yes, add it\b")
 """A folder-trust question's words: the folder Claude Code starts in, and (2.1.326) an
@@ -359,6 +406,17 @@ def dialog_region(rows: Sequence[str]) -> list[str]:
     return shown[rules[-1] + 1 :] if rules else shown
 
 
+def _one_call_yes(text: str) -> bool:
+    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) that
+    says nothing more (:data:`BEYOND_THIS_CALL`), and none cut short (:data:`CUT_OFF`)."""
+    text = text.strip()
+    return (
+        bool(ONE_CALL_YES.fullmatch(text))
+        and not BEYOND_THIS_CALL.search(text)
+        and not text.endswith(CUT_OFF)
+    )
+
+
 def _yes_option(region: Sequence[str]) -> str | None:
     """The first of ``region``'s options that says Yes, numbered (``1. Yes, …``) or not, the
     highlight dropped (``ScreenPrompt.yes_option``)."""
@@ -368,6 +426,20 @@ def _yes_option(region: Sequence[str]) -> str | None:
         if text.lower().startswith("yes"):
             return text
     return None
+
+
+def _option_text(region: Sequence[str], at: int, match: re.Match[str]) -> str:
+    """The whole text of the option ``match`` reads on ``region[at]``: its row's, and the rows
+    under it a narrow pane wraps it onto, each indented to where its text starts (2.1.318 at
+    72 columns: ``3. Yes, and switch to auto mode · auto mode handles these prompts for`` over
+    ``you``), up to the next option or the footer, joined with a space."""
+    start = match.span(3)[0]  # not `.start()`: a command's function of that name
+    text = [match.group(3).strip()]
+    for row in region[at + 1 :]:
+        if OPTION.match(row) or MODAL_FOOTER.search(row) or not row[:start].isspace():
+            break
+        text.append(row.strip())
+    return " ".join(text)
 
 
 def _folder_line_at(region: Sequence[str]) -> int | None:
@@ -412,10 +484,14 @@ def prompt_showing(lines: Sequence[str]) -> ScreenPrompt | None:
                 (row.strip() for row in reversed(region[:first]) if row.strip()),
                 "a numbered choice",
             )
-            yes = next(
-                (m.group(2) for _, m in numbered if m.group(3).lower().startswith("yes")), None
-            )
-            return ScreenPrompt("chooser", question, yes, "Escape", whole)
+            options = [(m.group(2), _option_text(region, at, m)) for at, m in numbered]
+            yes = next((digit for digit, text in options if _one_call_yes(text)), None)
+            if any(API_KEY_QUESTION.search(row) for row in region[:first]):
+                yes = None  # the owner's: it is remembered, and bills the agent to the key
+            # Its first option that says Yes, as drawn, a plain one or not: what makes it a
+            # question asked of the person (fleet's ``_asked_of_the_person``, #7996).
+            said = next((text for _, text in options if text.lower().startswith("yes")), None)
+            return ScreenPrompt("chooser", question, yes, "Escape", whole, said)
     if YES_NO.search(region[-1]):
         return ScreenPrompt("yn", region[-1].strip(), "y", "n", whole)
     return None
@@ -523,9 +599,9 @@ def start_question(lines: Sequence[str]) -> str | None:
 MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")
 """The title of Claude Code's model picker (``/model``'s ``Select model``; the suite's own
 ``Select a model``), a row of its own."""
-TABS_FOOTER = re.compile(r"↑ to (?:switch )?tabs\b")
+TABS_FOOTER = re.compile(r"↑ to (?:switch )?tabs\b", re.IGNORECASE)
 """The footer of Claude Code's tabbed settings panel (``/config``, ``/status``): ``↑ to tabs``
-(2.1.318), ``↑ to switch tabs`` (2.1.327)."""
+(2.1.318), ``↑ to switch tabs`` (2.1.327 to 2.1.341), in any case, as :data:`MODAL_FOOTER`."""
 TRANSCRIPT_ROW = re.compile(r"^\s*(?:[●⏺✻✳✶✢✽]\s|⎿)|" + LIVE_SPINNER.pattern)
 """A row of the transcript, never of a picker's panel: a reply's bullet (``● Done.``), a turn's
 status line (``✻ Cogitated for 1s · done``), a tool's result (``⎿``) or a turn's live spinner

@@ -904,6 +904,18 @@ def _asking_or_idle(agent: FleetAgent, lines: Sequence[str]) -> bool:
     return screen.prompt_showing(agent, lines) is not None or screen.ready(agent, lines)
 
 
+MORE_THAN_THIS_CALL = (
+    "its other Yes options answer more than this one call (they switch the session's mode, "
+    "remember the answer or bill to an API key), so they are the owner's to choose: answer one "
+    "only when the owner has asked for that option, otherwise leave it for the owner, who sees "
+    "it as a need"
+)
+"""Why ``press yes`` takes only a chooser's plain one-time Yes (CC1, the manager's ruling on the
+review of #924), in the person's words, with no command (R13). A literal key is still the
+captain's to press: it has full control of the agent's CLI (the owner's decision on #240,
+R1-F3)."""
+
+
 def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
     if key not in KEYS and key not in ANSWERS:
         raise Refused(f"key {key!r} is not one of {', '.join((*ANSWERS, *KEYS))}")
@@ -913,6 +925,11 @@ def _press(target: ProjectInfo, label: str, key: str) -> Outcome:
         if before is None:
             raise Refused(f"no prompt is showing on {label} — nothing pressed")
         sent = before.yes_key if key == "yes" else before.no_key
+        if sent is None and key == "yes" and before.yes_option is not None:
+            raise Refused(
+                f"the prompt on {label} has no plain one-time Yes: {before.question} — "
+                f"{MORE_THAN_THIS_CALL} — nothing pressed"
+            )
         if sent is None:
             raise Refused(f"the prompt on {label} offers no {key}: {before.question}")
     else:
@@ -2027,12 +2044,16 @@ def press(project: str, label: str, key: str, utterance: str = "") -> str:
     """Press one key in an agent's pane: yes or no to the prompt showing, or a literal key.
 
     ``yes``/``no`` are read off the pane by its own agent: on a numbered chooser (Claude
-    Code's, Codex's approval view) yes is the digit of its Yes option and no is Esc; on a
-    [y/N] line, y and n; refused when no prompt shows. Every key is refused on the trust
-    dialog and on any other dialog of the agent's own (the owner's to answer). Literal
-    keys: 1-9 y n enter esc up down left right tab space ctrl-c. After a key that answers,
-    the pane is read back: the same prompt still showing is an error, never a success. Only
-    into an agent that is waiting or asking — never a busy one.
+    Code's, Codex's approval view) yes is its plain one-time Yes, the one that approves only
+    this call, and no is Esc; on a [y/N] line, y and n; refused when no prompt shows. A
+    chooser's other Yes options answer more than this one call (they switch the session's
+    mode, remember the answer or bill to an API key), so they are the owner's to choose:
+    answer one only when the owner has asked for that option, otherwise leave it for the
+    owner, who sees it as a need; with no plain Yes, yes is refused. Every key is refused on
+    the trust dialog and on any other dialog of the agent's own (the owner's to answer).
+    Literal keys: 1-9 y n enter esc up down left right tab space ctrl-c. After a key that
+    answers, the pane is read back: the same prompt still showing is an error, never a
+    success. Only into an agent that is waiting or asking — never a busy one.
     """
     return _run(
         "press",

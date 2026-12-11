@@ -98,13 +98,15 @@ class ScreenPrompt:
 
     shape: ScreenShape
     """``chooser`` (a numbered menu: its yes is the digit of its first option that says Yes,
-    never a blind ``1``), ``yn`` (a ``[y/N]`` line), ``trust`` (the agent's folder-trust
-    question: trusting a folder is the owner's, so no keys) or ``dialog`` (any other of the
-    agent's own, whose keys mean something new each time: the owner's too, no keys)."""
+    never a blind ``1``; Claude Code's, of its first plain one-time Yes, CC1), ``yn`` (a
+    ``[y/N]`` line), ``trust`` (the agent's folder-trust question: trusting a folder is the
+    owner's, so no keys) or ``dialog`` (any other of the agent's own, whose keys mean
+    something new each time: the owner's too, no keys)."""
     question: str
     yes_key: str | None
     """The tmux key that answers yes; ``None`` where none may (``trust``, ``dialog``) or the
-    options hold no Yes."""
+    options hold no Yes (Claude Code's: none that answers only this one call,
+    ``claude_screen.ONE_CALL_YES``)."""
     no_key: str | None
     whole: str
     """Everything the prompt shows (what its question is about, the question, the options,
@@ -114,7 +116,9 @@ class ScreenPrompt:
     yes_option: str | None = None
     """Its first option that says Yes, in the words the screen draws it (Claude Code's
     trust dialog: ``Yes, I trust this folder``): what the owner is told to choose where the
-    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release)."""
+    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release). On Claude
+    Code's ``chooser``, its first Yes whether or not :attr:`yes_key` may press it (CC1): a
+    question asked of the person all the same."""
 
 
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
@@ -598,9 +602,10 @@ class AgentScreen:
     screen is not read for one."""
     start_dialog_mark: str | None = None
     """What starts the last line of the agent's screen while a dialog it puts up before its
-    start holds it for the human, where an Enter answers it: Claude Code's ``Enter to
-    confirm``, the row under its folder-trust and MCP-server dialogs alike, the folder's
-    defaulting to ``No, exit`` (measured on 2.1.300); the phrase elsewhere on the screen is
+    start holds it for the human, where an Enter answers it, in any case: Claude Code's
+    ``enter to confirm``, the row under its folder-trust and MCP-server dialogs alike, the
+    folder's defaulting to ``No, exit`` (measured on 2.1.300, where it read ``Enter to
+    confirm``; 2.1.341 wrote it lower case); the phrase elsewhere on the screen is
     the agent's output. A spawn's prompt for an agent whose start the board sees
     (:attr:`starts_at_its_prompt`) waits past ``PROMPT_TIMEOUT`` while none is on screen;
     one the board cannot see start (``--continue``, the board off) is not typed while one
