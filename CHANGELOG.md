@@ -9,16 +9,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle
-minutes, as a tester whose task closed already did, and wakes when you tell it
-(`[fleet] auto_stop_finished = false` turns auto-stop off). Unless your settings name an
-icon set, the app now draws *Symbols*. An agent already held at Claude Code's "This session
-belongs to another account" prompt needs a restart.
+minutes, as a tester whose task closed already did, and wakes when you tell it: App settings
+▸ Agent settings ▸ *Advanced* ▸ Fleet ▸ *stop when done* turns auto-stop off. Unless your
+settings name an icon set, the app now draws *Symbols*. An agent already held at Claude
+Code's "This session belongs to another account" prompt needs a restart.
 
 ### Added
 
 - **Power saver keeps rlx's agents to a CPU and memory budget while you need the machine**
   (a call, a shared screen). Turn it on with *Limit rlx's CPU and memory* under App settings
-  ▸ User preferences ▸ *Power saver*, from the tray's *Power saver* item, or with
+  ▸ User preferences ▸ *Power saver*, with one click on ↯ beside silence's ♪ at the end of
+  the sidebar's *Settings* row, from the tray's *Power saver* item, or with
   `rlx power-saver on`, and set its *CPU limit* and *Memory limit*, each a share of the
   machine (25% and 35% by default). While it is on, every agent's processes but the
   captain's run at background priority, and each running manager is told as it turns on, and
@@ -33,9 +34,9 @@ belongs to another account" prompt needs a restart.
   tells the managers to carry on, and says what it could not undo. On Linux, a process it
   lowered keeps nice 19 until it ends, as the settings say before anything is lowered
   ("Linux: once lowered, nice 19 until it ends."), since only root can undo it. Only you
-  turn it on or off: an agent's `rlx power-saver on` or `off`, or its
-  `config set power_saver.*`, is refused. Off by default. Not on native Windows, where rlx
-  runs no agents.
+  turn it on or off: from a fleet agent's environment, a click on ↯, `rlx power-saver on` or
+  `off`, or `config set power_saver.*` is refused. App settings ▸ Display ▸ *Show the power
+  saver toggle* hides ↯. Off by default. Not on native Windows, where rlx runs no agents.
 - **Silence mode can let critical needs through.** With App settings ▸ Display ▸ *Critical
   needs still show while silenced* ticked, a silenced rlx still shows the project's dot when
   rlx failed and you must act: a turn that failed, a usage-limit hand-over that failed, an
@@ -55,17 +56,21 @@ belongs to another account" prompt needs a restart.
 
 - **Agents that are done now stop by themselves, and come back when you talk to them.** A
   coder whose pull request is in review, a tester that has posted its verdict, and a
-  reviewer once no task waits in review each stop after 5 idle minutes
-  (`[fleet] auto_stop_idle_minutes`), as a tester whose task closed already did: coders and
-  runners join `[fleet] auto_stop_roles`, and a manager or the captain is never stopped. It
-  never stops while a background shell, a monitor or a gated test run of its own still runs.
-  It is parked, not ended: its claims, worktree and session are kept, the sidebar shows it
-  as `✓ done · wakes when told` (`rlx fleet ls` as `✓ done … wakes when told`), and *Resume
-  all…* leaves it be. A `rlx fleet tell`, a board note to it or its role, or a task it held
-  reopened brings it back with its session (a tell's text is its first message); if that
-  start is refused, the text waits on the board as a note to it. One whose task has closed
-  is not woken: a tell to it is refused, and only its *Resume* brings it back.
-  `[fleet] auto_stop_finished = false` turns it off.
+  reviewer once no task waits in review each stop after 5 idle minutes, as a tester whose
+  task closed already did: coders and runners join `[fleet] auto_stop_roles`, and a manager
+  or the captain is never stopped. It never stops while a background shell, a monitor or a
+  gated test run of its own still runs. It is parked, not ended: its claims, worktree and
+  session are kept, the sidebar shows it as `✓ done · wakes when told` (`rlx fleet ls` as
+  `✓ done … wakes when told`), and *Resume all…* leaves it be. A `rlx fleet tell`, a board
+  note to it or its role, or a task it held reopened brings it back with its session (a
+  tell's text is its first message); if that start is refused, the text waits on the board
+  as a note to it. One whose task has closed is not woken: a tell to it is refused, and only
+  its *Resume* brings it back. App settings ▸ Agent settings ▸ *Advanced* ▸ Fleet ▸ *stop
+  when done* turns auto-stop off everywhere, the watcher's tick included
+  (`[fleet] auto_stop_finished = false`), and *after idle for*, under it while it is on,
+  sets the idle time: 5 min by default, 1 min to 24 h, typed as `5`, `90 min` or `1h30m`
+  (`[fleet] auto_stop_idle_minutes`). `rlx fleet reap --finished` still stops finished
+  agents when you ask.
 - **A new install ends in rlx, and the first repository you pick starts its manager.** On a
   new machine (an rlx home with no project or agent yet), the one-line install run at a
   terminal opens rlx without asking "Open rlx now?" first, and rlx asks for the first git
@@ -109,6 +114,13 @@ belongs to another account" prompt needs a restart.
 
 ### Fixed
 
+- **rlx reads Claude Code 2.1.341's dialogs again.** Claude Code 2.1.341 writes their key
+  hints in lower case, and rlx had stopped reading them: a spawn held at its folder-trust or
+  start question waited as if Claude Code were slow to start, and the permission chooser
+  read as no prompt. A spawn held at its folder-trust or start question says so again, and
+  an added folder's trust question on a short pane names that folder. When the captain
+  approves a permission prompt on its own, it picks only a plain one-time Yes, never one
+  that switches mode, remembers the answer or uses an API key.
 - **An agent moved to another account resumes its session without stopping at Claude Code's
   "This session belongs to another account" prompt:** `rlx fleet switch`, the usage-limit
   hand-over and a restart onto another account. Its session and transcript stay the same.
@@ -153,6 +165,8 @@ belongs to another account" prompt needs a restart.
   expired on a slow runner no longer fails them; the board-lines test waits for every save
   to land, as the fleet UI's quit does; and a highlight over several rows is pinned as
   painted on every row.
+- **`rlx fleet gate` knows pytest-xdist 3.9.0's new `--ramp` option takes a value,** so its
+  worker cap never reads that value as `-n`.
 - **The phone page's size-budget test allows 160 KiB** (was 150 KiB), the new room given to
   `app.js`.
 
