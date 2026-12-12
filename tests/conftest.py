@@ -2393,6 +2393,13 @@ def no_real_llm_import(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(persona_import, "draft_with_manager", unavailable)
     monkeypatch.setattr(persona_import, "draft_with_api", unavailable)
 
+    from aisquare.services.share import writer
+
+    def no_turn(*_args: object, **_kwargs: object) -> NoReturn:
+        raise writer.WriterFailed("tests never run a model")
+
+    monkeypatch.setattr(writer, "_turn", no_turn)  # the share card's writer: the same engine
+
 
 @pytest.fixture
 def runner() -> CliRunner:

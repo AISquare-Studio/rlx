@@ -108,17 +108,15 @@ class CardPreview(Widget):
     CardPreview { width: 100%; height: auto; }
     """
 
+    week: reactive[Highlight | None] = reactive(None, layout=True)
+    shape: reactive[Shape] = reactive[Shape]("portrait", layout=True)
+    choices: reactive[CardChoices] = reactive(CardChoices(), layout=True)
+    most_rows: reactive[int] = reactive(22, layout=True)
+    """The most rows it takes: what the page has room for."""
+
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
-        self.week: Highlight | None = None
-        self.shape: Shape = "portrait"
-        self.choices = CardChoices()
-        self.most_rows = 22
         self._drawn: tuple[object, Text] | None = None
-
-    def show_card(self, week: Highlight, shape: Shape, choices: CardChoices) -> None:
-        self.week, self.shape, self.choices = week, shape, choices
-        self.refresh(layout=True)
 
     def cells(self, width: int) -> tuple[int, int]:
         """The columns and rows the card takes in ``width`` columns, its proportions kept."""
@@ -363,7 +361,7 @@ class HighlightView(VerticalScroll):
         self._body_shown(False)
 
     def on_show(self) -> None:
-        self.load()
+        self.load_the_period()
 
     def on_resize(self, event: events.Resize) -> None:
         self.set_class(event.size.width >= WIDE_AT, "-wide")
@@ -373,11 +371,7 @@ class HighlightView(VerticalScroll):
             for stem, label, _, _ in WHEN:
                 said = SHORT_WHEN.get(stem, label) if narrow else label
                 self.query_one(f"#highlight-{stem}", Button).label = said
-        preview = self.query_one(CardPreview)
-        rows = max(12, min(26, event.size.height - 7))
-        if preview.most_rows != rows:
-            preview.most_rows = rows
-            preview.refresh(layout=True)
+        self.query_one(CardPreview).most_rows = max(12, min(26, event.size.height - 7))
 
     def _body_shown(self, shown: bool) -> None:
         self.query_one("#highlight-body").display = shown
@@ -391,9 +385,9 @@ class HighlightView(VerticalScroll):
     def watch_when(self) -> None:
         if self.is_mounted:
             self._paint_buttons()
-            self.load()
+            self.load_the_period()
 
-    def load(self) -> None:
+    def load_the_period(self) -> None:
         """Read the period's figures: first without the pull requests, so the card is there at
         once; then with them, which asks GitHub and may take a while."""
         _, _, period, back = next(one for one in WHEN if one[0] == self.when)
@@ -402,31 +396,35 @@ class HighlightView(VerticalScroll):
         self._say_status("Reading your " + period + "…")
         loader = self._loader
 
-        def read() -> None:
+        def read_the_period() -> None:
             for use_gh in (False, True):
                 try:
                     week = loader(period, back, use_gh)
                 except Exception as exc:
                     if not use_gh:
-                        self._on_ui(self._not_loaded, asked, f"{type(exc).__name__}: {exc}")
+                        self._on_ui(
+                            self._highlight_not_loaded, asked, f"{type(exc).__name__}: {exc}"
+                        )
                     return
                 kept = tuple(writer.kept_drafts(week))
-                self._on_ui(self._loaded, asked, week, state.load_state().answer, kept)
+                self._on_ui(self._highlight_loaded, asked, week, state.load_state().answer, kept)
                 if week.empty:
                     return
 
-        self.run_worker(read, name=LOAD_WORKER, group=LOAD_WORKER, thread=True, exit_on_error=False)
+        self.run_worker(
+            read_the_period, name=LOAD_WORKER, group=LOAD_WORKER, thread=True, exit_on_error=False
+        )
 
     def _on_ui(self, then: Callable[..., object], *args: object) -> None:
         """``then`` on the UI thread; nothing once the app has gone."""
         with contextlib.suppress(RuntimeError):
             self.app.call_from_thread(then, *args)
 
-    def _not_loaded(self, asked: int, why: str) -> None:
+    def _highlight_not_loaded(self, asked: int, why: str) -> None:
         if asked == self._asked and self.is_attached:
             self._say_status(f"Your figures could not be read ({why}).")
 
-    def _loaded(
+    def _highlight_loaded(
         self, asked: int, week: Highlight, before: str = "", drafts: tuple[writer.Draft, ...] = ()
     ) -> None:
         """The figures came; ``before``, your line the last time, in the box to start from."""
@@ -459,7 +457,7 @@ class HighlightView(VerticalScroll):
             angles.set_options([(angle.name, angle.key) for angle in offered])
             angles.value = keep or offered[0].key
         self.choices = replace(self.choices, angle=keep)
-        self._paint()
+        self._paint_highlight()
 
     def _say_status(self, said: str) -> None:
         line = self.query_one("#highlight-status", Static)
@@ -490,11 +488,12 @@ class HighlightView(VerticalScroll):
             angle=self._angle(self.week), names=self.choices.names, hours=self.choices.hours,
         )  # fmt: skip
 
-    def _paint(self) -> None:
+    def _paint_highlight(self) -> None:
         """The card, the words and the buttons, as the choices are now."""
         if self.week is None:
             return
-        self.query_one(CardPreview).show_card(self.week, self.shape, self.choices)
+        preview = self.query_one(CardPreview)
+        preview.week, preview.shape, preview.choices = self.week, self.shape, self.choices
         self._written = self.words_for()
         box = self.query_one("#highlight-post", TextArea)
         if box.text != self._written:
@@ -564,7 +563,7 @@ class HighlightView(VerticalScroll):
 
     def _choose(self, **changed: object) -> None:
         self.choices = replace(self.choices, **changed)  # type: ignore[arg-type]
-        self._paint()
+        self._paint_highlight()
 
     @on(Select.Changed, "#highlight-angle")
     def _angle_chosen(self, event: Select.Changed) -> None:
@@ -582,7 +581,7 @@ class HighlightView(VerticalScroll):
         event.stop()
         wanted = (event.button.id or "").removeprefix("highlight-shape-")
         self.shape = next((shape for shape in card.SIZES if shape == wanted), self.shape)
-        self._paint()
+        self._paint_highlight()
 
     @on(Checkbox.Changed)
     def _ticked(self, event: Checkbox.Changed) -> None:
@@ -598,7 +597,7 @@ class HighlightView(VerticalScroll):
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
         self.shape = places.NETWORKS[self.network].shape
         self._say_next("")
-        self._paint()
+        self._paint_highlight()
 
     @on(Button.Pressed, ".highlight-voice")
     def _voice_pressed(self, event: Button.Pressed) -> None:
@@ -607,7 +606,7 @@ class HighlightView(VerticalScroll):
         draft = self.draft()
         if draft is not None and draft.line:
             self.query_one("#highlight-answer", Input).value = draft.line
-        self._paint()
+        self._paint_highlight()
 
     @on(TextArea.Changed, "#highlight-post")
     def _typed(self, event: TextArea.Changed) -> None:
@@ -691,7 +690,7 @@ class HighlightView(VerticalScroll):
             return
         self._say_next("Drawing the picture…")
 
-        def draw() -> None:
+        def draw_the_card() -> None:
             try:
                 png = card.draw_card(week, shape, choices)
                 result: object = use(png, places.picture_name(week, shape))
@@ -700,7 +699,11 @@ class HighlightView(VerticalScroll):
             self._on_ui(then, result, after)
 
         self.run_worker(
-            draw, name=PICTURE_WORKER, group=PICTURE_WORKER, thread=True, exit_on_error=False
+            draw_the_card,
+            name=PICTURE_WORKER,
+            group=PICTURE_WORKER,
+            thread=True,
+            exit_on_error=False,
         )
 
     def _copied(self, result: object, after: str) -> None:
@@ -743,7 +746,7 @@ class HighlightView(VerticalScroll):
         line = written.drafts[0].line or written.meanwhile
         if line:
             self.query_one("#highlight-answer", Input).value = line[: words.LINE_LIMIT]
-        self._paint()
+        self._paint_highlight()
 
 
 class WriteMineScreen(ModalScreen[Written | None]):
@@ -835,7 +838,7 @@ class WriteMineScreen(ModalScreen[Written | None]):
         self.query_one("#write-cancel", Button).label = "Stop"
         self._say_note("Writing… you can stop it at any time.")
 
-        def run() -> None:
+        def write_mine() -> None:
             try:
                 drafts = writer.write(self.week, answers, names=self.names, cancel=cancel)
             except writer.WriterStopped:
@@ -846,7 +849,7 @@ class WriteMineScreen(ModalScreen[Written | None]):
             self._on_ui(self._wrote, Written(tuple(drafts), answers.meanwhile.strip()))
 
         self.run_worker(
-            run, name=WRITE_WORKER, group=WRITE_WORKER, thread=True, exit_on_error=False
+            write_mine, name=WRITE_WORKER, group=WRITE_WORKER, thread=True, exit_on_error=False
         )
 
     def _on_ui(self, then: Callable[..., object], *args: object) -> None:

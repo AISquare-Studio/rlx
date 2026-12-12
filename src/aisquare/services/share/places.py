@@ -10,19 +10,14 @@ composer's link may stop filling them in any day, and then they are one paste aw
 - **Instagram** and **TikTok** have no composer a link can open: the words are copied, the picture
   saved, and the post is made on the phone.
 
-:func:`copy_picture` puts the PNG itself on this machine's clipboard with the platform's own tool
-(``osascript``, PowerShell, ``wl-copy``, ``xclip``), off the UI thread; over SSH, or with no such
-tool, it says so and the person saves it instead. :func:`save_picture` writes it to the Downloads
-folder, never over another file.
+:func:`copy_picture` puts the PNG itself on this machine's clipboard (``core.clipboard``), off the
+UI thread; over SSH, or with no tool that can, it says so and the person saves it instead.
+:func:`save_picture` writes it to the Downloads folder, never over another file.
 """
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
-import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -32,9 +27,6 @@ from aisquare.services.share import words
 from aisquare.services.share.card import Shape
 from aisquare.services.share.highlight import Highlight
 from aisquare.services.share.words import Network
-
-COPY_SECONDS = 8.0
-"""How long the platform's tool gets to take the picture."""
 
 
 @dataclass(frozen=True)
@@ -138,68 +130,13 @@ def save_picture(png: bytes, name: str, folder: Path | None = None) -> Path:
     return target
 
 
-def _run_copy(argv: Sequence[str], png: bytes | None) -> bool:
-    try:
-        done = subprocess.run(
-            list(argv), input=png, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=COPY_SECONDS, check=False,
-        )  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
-
-
-_copy: Callable[[Sequence[str], bytes | None], bool] = _run_copy
-"""How the platform's tool is run. Tests replace it: no test writes the clipboard."""
-
-_APPLE = (
-    "on run argv",
-    "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)",
-    "end run",
-)
-_WINDOWS = (
-    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-    "$picture = [System.Drawing.Image]::FromFile($args[0]); "
-    "[System.Windows.Forms.Clipboard]::SetImage($picture)"
-)
-
-
-def copy_command(
-    picture: Path,
-    *,
-    platform: str,
-    env: Mapping[str, str],
-    which: Callable[[str], str | None] = shutil.which,
-) -> tuple[tuple[str, ...], bool] | None:
-    """What puts ``picture`` on the clipboard here, and whether it reads the PNG on its stdin;
-    ``None`` when nothing here can."""
-    if platform == "darwin":
-        lines = [part for line in _APPLE for part in ("-e", line)]
-        return ("osascript", *lines, str(picture)), False
-    if platform == "win32":
-        shell = which("powershell") or "powershell"
-        command = f"& {{ {_WINDOWS} }} '{str(picture).replace(chr(39), chr(39) * 2)}'"
-        return (shell, "-NoProfile", "-STA", "-Command", command), False
-    if env.get("WAYLAND_DISPLAY") and which("wl-copy"):
-        return ("wl-copy", "--type", "image/png"), True
-    if env.get("DISPLAY") and which("xclip"):
-        return ("xclip", "-selection", "clipboard", "-t", "image/png", "-i", str(picture)), False
-    return None
-
-
 def copy_picture(png: bytes, name: str) -> bool:
     """Put the picture on this machine's clipboard: whether it is there. Not over SSH, where the
     clipboard would be the wrong machine's. Off the UI thread only."""
-    if clipboard.session_is_remote(os.environ):
-        return False
     kept = paths.share_dir() / name
     try:
         kept.parent.mkdir(parents=True, exist_ok=True)
         atomic.write_replacing(kept, png, durable=False)
     except OSError:
         return False
-    command = copy_command(kept, platform=sys.platform, env=os.environ)
-    if command is None:
-        return False
-    argv, piped = command
-    return _copy(argv, png if piped else None)
+    return clipboard.write_picture(kept, png)

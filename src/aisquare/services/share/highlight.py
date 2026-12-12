@@ -119,7 +119,7 @@ class Worked:
     yours: bool
 
     @property
-    def end(self) -> datetime:
+    def worked_until(self) -> datetime:
         return self.start + timedelta(seconds=self.seconds)
 
 
@@ -252,7 +252,7 @@ def side_by_side(turns: Sequence[Worked]) -> int:
         (moment, step)
         for turn in turns
         if turn.seconds > 0
-        for moment, step in ((turn.start, 1), (turn.end, -1))
+        for moment, step in ((turn.start, 1), (turn.worked_until, -1))
     )
     now = most = 0
     for _, step in edges:
@@ -269,12 +269,12 @@ def hands_off(turns: Sequence[Worked]) -> timedelta:
     end = datetime.min.replace(tzinfo=UTC)
     for turn in sorted(turns, key=lambda turn: turn.start):
         if start is None:
-            start, end = turn.start, turn.end
+            start, end = turn.start, turn.worked_until
         elif turn.yours or turn.start - end > GAP:
             best = max(best, min(end, turn.start) - start)
             # yours beside others still at work: their stretch starts over from your prompt
-            end = max(end, turn.end) if end > turn.start else turn.end
+            end = max(end, turn.worked_until) if end > turn.start else turn.worked_until
             start = turn.start
         else:
-            end = max(end, turn.end)
+            end = max(end, turn.worked_until)
     return best if start is None else max(best, end - start)

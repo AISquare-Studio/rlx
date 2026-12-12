@@ -13,11 +13,12 @@ import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aisquare.core import atomic, paths
+from aisquare.core import atomic, clipboard, paths
 from aisquare.services import persona_import, star
 from aisquare.services.share import card, highlight, places, state, words, writer
 from aisquare.services.share.card import CardChoices
@@ -341,27 +342,28 @@ def test_a_month_just_over_is_the_months_own_card() -> None:
     assert state.milestone(now=first + timedelta(days=5), tz=IST) is None
 
 
-def _allowed(**moment: object) -> list[str]:
+def _allowed(**moment: Any) -> list[str]:
     starred = star.StarState(first_seen=state._now() - timedelta(days=60))
-    fields = {"since_start": timedelta(minutes=5), **moment}
+    fields: dict[str, Any] = {"since_start": timedelta(minutes=5), **moment}
     return state.why_not(
         state.load_state(),
         starred,
         setting_on=True,
         silenced=False,
-        moment=state.AppMoment(**fields),  # type: ignore[arg-type]
+        moment=state.AppMoment(**fields),
     )
 
 
 def test_it_is_offered_rarely_and_each_rule_says_why(clock: list[datetime]) -> None:
     assert _allowed() == []
-    for reason, moment in {
+    blocked: dict[str, dict[str, Any]] = {
         "already asked since rlx opened": {"asked_this_run": True},
         "something needs you": {"needs_you": True},
         "a dialog is open": {"dialog_open": True},
         "power saver is on": {"power_saver": True},
         "rlx opened less than 2 minutes ago": {"since_start": timedelta(seconds=30)},
-    }.items():
+    }
+    for reason, moment in blocked.items():
         assert _allowed(**moment) == [reason]
     old = star.StarState(first_seen=clock[0] - timedelta(days=60))
     new = star.StarState(first_seen=clock[0] - timedelta(days=3))
@@ -369,10 +371,11 @@ def test_it_is_offered_rarely_and_each_rule_says_why(clock: list[datetime]) -> N
         first_seen=clock[0] - timedelta(days=60), last_ask_at=clock[0] - timedelta(days=2)
     )
 
-    def why(starred: star.StarState, **rules: bool) -> list[str]:
-        switches = {"setting_on": True, "silenced": False, **rules}
+    def why(starred: star.StarState, *, setting_on: bool = True, silenced: bool = False) -> Any:
         ready = state.AppMoment(since_start=timedelta(hours=1))
-        return state.why_not(state.ShareState(), starred, moment=ready, **switches)
+        return state.why_not(
+            state.ShareState(), starred, setting_on=setting_on, silenced=silenced, moment=ready
+        )
 
     assert why(old, setting_on=False) == ["turned off in App settings"]
     assert why(old, silenced=True) == ["silence mode is on"]
@@ -435,7 +438,12 @@ def test_a_state_that_cannot_be_read_is_a_fresh_one() -> None:
 
 def test_a_composer_is_opened_with_the_words_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[str] = []
-    monkeypatch.setattr(places, "_open_url", lambda url: opened.append(url) or True)
+
+    def opener(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(places, "_open_url", opener)
     text = "96 hours & a nap?\n\n#ThenRelax 100% é"
     assert places.open_composer("linkedin", text)
     assert places.open_composer("x", text)
@@ -476,7 +484,7 @@ def test_a_picture_is_saved_beside_one_already_there_never_over_it(tmp_path: Pat
 def test_the_platforms_own_tool_takes_the_picture(
     platform: str, env: dict[str, str], tools: tuple[str, ...], starts: str | None, piped: bool
 ) -> None:
-    found = places.copy_command(
+    found = clipboard.picture_command(
         Path("/p/it's.png"),
         platform=platform,
         env=env,
@@ -491,17 +499,25 @@ def test_the_platforms_own_tool_takes_the_picture(
 
 def test_over_ssh_no_clipboard_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
     ran: list[object] = []
-    monkeypatch.setattr(places, "_copy", lambda *args: ran.append(args) or True)
-    monkeypatch.setattr(places.clipboard, "session_is_remote", lambda _env: True)
+
+    def tool(*args: object) -> bool:
+        ran.append(args)
+        return True
+
+    monkeypatch.setattr(clipboard, "_picture_tool", tool)
+    monkeypatch.setattr(clipboard, "session_is_remote", lambda _env: True)
     assert not places.copy_picture(b"png", "a.png")
     assert ran == []
-    monkeypatch.setattr(places.clipboard, "session_is_remote", lambda _env: False)
-    monkeypatch.setattr(places, "copy_command", lambda *_a, **_k: (("tool",), True))
+    monkeypatch.setattr(clipboard, "session_is_remote", lambda _env: False)
+    monkeypatch.setattr(clipboard, "picture_command", lambda *_a, **_k: (("tool",), True))
     assert places.copy_picture(b"png", "a.png")
     assert ran == [(("tool",), b"png")]
 
 
 # --- the writer -------------------------------------------------------------------------------
+
+REAL_TURN = writer._turn
+"""The writer's own, taken before ``tests/conftest.py`` replaces it: no test runs a model."""
 
 DRAFT = {
     "idea": "moment",
@@ -583,6 +599,7 @@ def test_the_engines_failure_and_stop_are_the_writers(monkeypatch: pytest.Monkey
     def failing(*_args: object, **_kwargs: object) -> object:
         raise persona_import.EngineUnavailable("manager engine: 'claude' is not on PATH")
 
+    monkeypatch.setattr(writer, "_turn", REAL_TURN)
     monkeypatch.setattr(persona_import, "headless_turn", failing)
     with pytest.raises(writer.WriterFailed, match=r"^'claude' is not on PATH$"):
         writer.write(week(), writer.Answers())

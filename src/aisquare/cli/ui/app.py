@@ -107,7 +107,12 @@ from aisquare.cli.ui.project_menu import (
 from aisquare.cli.ui.receiver import listen_for_ui, stop_listening_for_ui
 from aisquare.cli.ui.save_model import UNDO_SAID
 from aisquare.cli.ui.service_client import ServiceClient
-from aisquare.cli.ui.share_ask import ANSWER_WORKER, SHARE_WORKER, ShareAsk
+from aisquare.cli.ui.share_ask import (
+    ANSWER_WORKER,
+    SHARE_WORKER,
+    ShareAsk,
+    ShareOfferOff,
+)
 from aisquare.cli.ui.sidebar import (
     ALIVE_STATES,
     CAPTAIN_READING,
@@ -5662,6 +5667,20 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         else:
             said = SILENCE_CRITICAL_SAID if ui.critical_while_silenced else SILENCE_ON_SAID
         self.notify(said, timeout=4, markup=False)
+
+    def on_share_offer_off(self, event: ShareOfferOff) -> None:
+        """The share card's *Don't ask again* (SHR1): ``[ui] ask_to_share`` saved off and applied
+        as its Display switch is, which then shows it off too; said in the card itself."""
+        event.stop()
+        problem = None
+        try:
+            self.post_message(
+                UiSettingsChanged(settings_service.set_display_choice("ask_to_share", False))
+            )
+        except Exception as exc:
+            problem = str(exc)
+        if self._share is not None:
+            self._share.offer_is_off(problem)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the

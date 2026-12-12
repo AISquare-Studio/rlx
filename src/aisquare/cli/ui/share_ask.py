@@ -30,6 +30,7 @@ from textual.app import ComposeResult
 from textual.color import Color
 from textual.containers import Horizontal
 from textual.content import Content
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
@@ -52,7 +53,13 @@ SHARE_WORKER = "share-ask"
 """The thread worker that looks for a milestone and reads its figures."""
 
 ANSWER_WORKER = "share-ask-answer"
-"""The thread worker that writes an answer down: ``share.json``, or the setting turned off."""
+"""The thread worker that writes an answer down in ``share.json``."""
+
+
+class ShareOfferOff(Message):
+    """*Don't ask again*: the app turns ``[ui] ask_to_share`` off, as a Display switch is saved
+    and applied, and tells the offer it did (:meth:`ShareAsk.offer_is_off`)."""
+
 
 PICTURE_ROWS = 6
 """The picture's rows on the card."""
@@ -414,25 +421,13 @@ class ShareAsk:
         self.app.post_message(HighlightSelected(when))
 
     def _never(self) -> None:
-        self._keep(self._turn_off)
+        self.app.post_message(ShareOfferOff())
 
-    def _turn_off(self) -> None:
-        from aisquare.services import settings
+    def offer_is_off(self, problem: str | None = None) -> None:
+        """The app turned the setting off, or could not (``problem``): said in the card."""
+        self._say_on_the_card(NEVER_SAID if problem is None else f"Not saved: {problem}")
 
-        try:
-            ui = settings.set_display_choice("ask_to_share", False)
-        except Exception as exc:  # an unreadable settings file: nothing changed
-            self._on_ui(self._said, f"Your settings could not be saved ({exc}).")
-            return
-        self._on_ui(self._turned_off, ui)
-
-    def _turned_off(self, ui: object) -> None:
-        shown = getattr(self.app, "ui_shown", None)
-        if shown is not None:
-            shown.ask_to_share = False
-        self._said(NEVER_SAID)
-
-    def _said(self, said: str) -> None:
+    def _say_on_the_card(self, said: str) -> None:
         if self.card is not None and self.card.is_attached and not self.card.gone:
             self.card.show_card_outcome(said, 6.0)
             return
