@@ -33,7 +33,8 @@ until `rlx upgrade` moves it ([Moving a home from before 0.10.2](#moving-a-home-
 ```
 
 Some folders are the same in both layouts and not listed above: `briefs/`, `reports/`,
-`captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`. The plain
+`captain/`, `personas/`, `explainability/`, `launchers/`, `handoffs/`, `screenshots/`, `share/`
+(the share card's: when rlx may offer it, and the drafts an agent wrote for you). The plain
 Claude Code login stays in `~/.claude`, and the plain Codex login in `~/.codex`. rlx never moves
 either.
 

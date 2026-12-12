@@ -1031,6 +1031,12 @@ def star_state_path() -> Path:
     return aisquare_home() / "star.json"
 
 
+def share_dir() -> Path:
+    """The share card's folder (``services.share``): when rlx may offer it (``share.json``), the
+    last picture copied, and each period's drafts from *Write mine*. Kept on this machine alone."""
+    return aisquare_home() / "share"
+
+
 def remote_state_path() -> Path:
     """``remote.json`` — the Remote Control server's token, password, switches and devices."""
     return _in_layout(("remote", "remote.json"), ("remote.json",))

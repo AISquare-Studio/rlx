@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -244,13 +244,40 @@ def draft_with_manager(
     ``KeyboardInterrupt`` in this thread) ends it, and the processes it started, within
     :data:`STOP_GRACE_SECONDS` (#211): it ran on to the 180-second timeout before.
     """
-    limit = MANAGER_TIMEOUT_SECONDS if timeout is None else timeout
     size = len(source_text.encode("utf-8"))
     if size > MANAGER_SOURCE_MAX_BYTES:
         raise EngineUnavailable(
             f"manager engine: the source is {size:,} bytes, over the "
             f"{MANAGER_SOURCE_MAX_BYTES:,}-byte cap for stdin"
         )
+    answer = headless_turn(
+        f"{instructions(condense=condense, feedback=feedback)}\n\n{framed(source_text)}\n",
+        DRAFT_SCHEMA,
+        timeout=timeout,
+        selected=selected,
+        cancel=cancel,
+    )
+    try:
+        return PersonaDraft.model_validate(answer)
+    except ValidationError:
+        raise EngineUnavailable("manager engine: the answer carried no persona draft") from None
+
+
+def headless_turn(
+    stdin: str,
+    answer_schema: Mapping[str, object],
+    *,
+    timeout: float | None = None,
+    selected: ResolvedAgent | None = None,
+    cancel: threading.Event | None = None,
+    cwd: Path | None = None,
+) -> object:
+    """One headless turn of the manager role's agent on ``stdin``, its answer as JSON in
+    ``answer_schema``'s shape: what :func:`draft_with_manager` runs, isolated as it says, and what
+    the share card's writer runs (``services.share.writer``) from a folder of its own (``cwd``,
+    the aisquare home by default). :class:`EngineUnavailable` when there is no such answer;
+    :class:`ImportCancelled` when ``cancel`` is set."""
+    limit = MANAGER_TIMEOUT_SECONDS if timeout is None else timeout
     selected = selected or manager()
     adapter = selected.adapter
     binary = selected.binary.binary
@@ -261,19 +288,18 @@ def draft_with_manager(
         # On a Kimi Code-backed slot the slot's own model, never the ladder's: the rewrite
         # below names it (`--model`, the slot's pin).
         model = None
-    home = aisquare_home()
+    home = aisquare_home() if cwd is None else cwd
     try:
         home.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise EngineUnavailable(
             f"manager engine: cannot use {home} as its working directory ({exc.strerror or exc})"
         ) from None
-    stdin = f"{instructions(condense=condense, feedback=feedback)}\n\n{framed(source_text)}\n"
     with tempfile.TemporaryDirectory(prefix="persona-import-") as scratch:
         schema = Path(scratch) / "schema.json"
         out = Path(scratch) / "answer.json"
         try:
-            schema.write_text(json.dumps(DRAFT_SCHEMA), encoding="utf-8")
+            schema.write_text(json.dumps(answer_schema), encoding="utf-8")
             call = adapter.headless_call(schema, out, model, home=config_dir, cwd=home)
         except OSError as exc:
             raise EngineUnavailable(
@@ -357,10 +383,7 @@ def draft_with_manager(
         detail = _envelope_result(stdout)
         tail = f" — {detail}" if detail else ""
         raise EngineUnavailable(f"manager engine: {adapter.label} gave no JSON answer{on}{tail}")
-    try:
-        return PersonaDraft.model_validate(answer)
-    except ValidationError:
-        raise EngineUnavailable("manager engine: the answer carried no persona draft") from None
+    return answer
 
 
 @contextlib.contextmanager

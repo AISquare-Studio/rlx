@@ -1,0 +1,304 @@
+"""The highlight's words: the card's headline and the post's text.
+
+**The headline is two lines.** The first is measured: what your agents did (:func:`angles`, the
+ones this period's figures bear out, the strongest first). The second is yours: ``I`` and what you
+did meanwhile (:data:`MEANWHILE` to start from, or your own). It answers the question every card
+ends on, :data:`QUESTION`, and is what makes each card its owner's. Left empty it is a true line of
+its own (:func:`typed_line`); nothing is ever made up for you.
+
+**The post** (:func:`post`) is a start, yours to change before anything is opened: three voices
+(:data:`VOICES`), each for the network it is going to, within that network's length. It says
+nothing the figures do not, names no project unless you turned the names on, and claims nothing
+of yours but the line you wrote.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Literal
+
+from aisquare.services.share.highlight import Highlight
+
+Network = Literal["linkedin", "x", "instagram", "tiktok"]
+Voice = Literal["calm", "playful", "numbers"]
+
+VOICES: tuple[Voice, ...] = ("calm", "playful", "numbers")
+VOICE_LABELS: dict[Voice, str] = {"calm": "Calm", "playful": "Playful", "numbers": "Numbers"}
+
+QUESTION = "How do you relax at work?"
+"""What every card and every post asks back."""
+
+LINK = "aisquare.studio/rlx"
+"""Where a reader finds rlx, as the post says it."""
+
+TAG = "#ThenRelax"
+"""The one tag every post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so
+they can be found together; the person can delete it."""
+
+X_LIMIT = 280
+"""The most an X post holds."""
+
+MEANWHILE: tuple[str, ...] = (
+    "made ramen",
+    "went for a walk",
+    "took a nap",
+    "read a book",
+    "hit the gym",
+    "played with the dog",
+    "watched the sunset",
+    "had dinner with my family",
+)
+"""What you did meanwhile, to start from: each follows ``I``."""
+
+LINE_LIMIT = 44
+"""The most of your line the card has room for."""
+
+
+@dataclass(frozen=True)
+class Angle:
+    """One measured headline: ``lines`` as the card breaks it, ``said`` as a sentence."""
+
+    key: str
+    name: str
+    """What the app calls it."""
+    lines: tuple[str, ...]
+    said: str
+
+
+def count(number: int, one: str, many: str | None = None) -> str:
+    """``1 task``, ``23 tasks``, ``1,204 tasks``."""
+    return f"{number:,} {one if number == 1 else many or one + 's'}"
+
+
+def hours_said(hours: float) -> str:
+    """``96 hours``, ``1 hour``, ``40 minutes``: never more than was measured (rounded down)."""
+    if hours < 1:
+        return count(max(1, int(hours * 60)), "minute")
+    return count(int(hours), "hour")
+
+
+def stretch_said(stretch: timedelta) -> str:
+    return hours_said(stretch.total_seconds() / 3600)
+
+
+def minutes_said(minutes: float) -> str:
+    """What one prompt bought: ``47 min``, ``2 h 5 min``."""
+    whole = int(minutes)
+    if whole < 60:
+        return f"{max(whole, 1)} min"
+    hours, rest = divmod(whole, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def angles(week: Highlight) -> list[Angle]:
+    """The headlines ``week`` bears out, the one the card opens on first."""
+    found: list[Angle] = []
+
+    def add(key: str, name: str, *lines: str) -> None:
+        found.append(Angle(key, name, lines, " ".join(lines)))
+
+    hours = hours_said(week.agent_hours)
+    add("hours", "Hours worked", "My agents", f"worked {hours}.")
+    if week.hands_off >= timedelta(hours=2):
+        add(
+            "hands-off", "Hands off", f"{stretch_said(week.hands_off)} without", "a prompt from me."
+        )
+    if week.night_hours >= 2:
+        add("night", "Overnight", "My agents worked", f"{hours_said(week.night_hours)} overnight.")
+    if week.minutes_per_prompt is not None and week.minutes_per_prompt >= 5:
+        add(
+            "prompt",
+            "One prompt",
+            "One prompt.",
+            f"{minutes_said(week.minutes_per_prompt)} of work.",
+        )
+    if week.tasks_done >= 3:
+        add("tasks", "Tasks done", "My agents finished", f"{count(week.tasks_done, 'task')}.")
+    if week.prs_merged is not None and week.prs_merged >= 2:
+        add("merged", "Merged", f"{week.prs_merged:,} pull requests", "merged.")
+    return found
+
+
+def typed_line(week: Highlight, angle: str = "hours") -> str:
+    """The second line with none of yours: how often you typed; beside the hours you did not
+    prompt in, that they went on."""
+    if angle == "hands-off":
+        return "They kept going."
+    if week.prompts <= 0:
+        return "I relaxed."
+    return f"I typed {count(week.prompts, 'prompt')}."
+
+
+def your_line(answer: str, week: Highlight, angle: str = "hours") -> str:
+    """``answer`` as the second line: ``I made ramen.``; :func:`typed_line` for none. A line that
+    starts with ``I`` already, or ends in a mark of its own, is left as it is."""
+    said = " ".join(answer.split())
+    if not said:
+        return typed_line(week, angle)
+    if said.split()[0] not in ("I", "I'm", "I\u2019m", "We"):
+        said = f"I {said}"
+    return said if said[-1] in ".!?…" else f"{said}."
+
+
+def small_line(week: Highlight, angle: str = "hours") -> str:
+    """The card's one small figure, never the headline's own again."""
+    if angle != "prompt" and week.minutes_per_prompt is not None and week.minutes_per_prompt >= 5:
+        return f"1 prompt = {minutes_said(week.minutes_per_prompt)} of work"
+    if angle != "tasks" and week.tasks_done:
+        return f"{count(week.tasks_done, 'task')} done"
+    if angle != "hours":
+        return f"{hours_said(week.agent_hours)} of agent work"
+    return f"{count(week.sessions, 'session')}" if week.sessions else ""
+
+
+# --- the style, and the picture in words ------------------------------------------------------
+
+
+def style_of(week: Highlight) -> str:
+    """One true label for how the period went, by a rule anyone can check: what a month's card
+    says beside its name. Never a rank: rlx has nobody to compare you with."""
+    weekend = sum(hour.work for day in week.hours[5:] for hour in day)
+    all_days = sum(hour.work for day in week.hours for hour in day)
+    if week.night_share > 0.5:
+        return "Night shift"
+    if week.side_by_side >= 8:
+        return "Conductor"
+    if week.minutes_per_prompt is not None and week.minutes_per_prompt >= 60:
+        return "Long leash"
+    if all_days and weekend / all_days > 1 / 3:
+        return "Weekender"
+    if week.minutes_per_prompt is not None and week.minutes_per_prompt < 10:
+        return "Close collaborator"
+    return "Steady hand"
+
+
+def alt_text(
+    week: Highlight, *, answer: str = "", angle: Angle | None = None, hours: bool = True
+) -> str:
+    """The card in words, for people who hear it: what it says, then what its picture shows."""
+    chosen = angle if angle is not None else angles(week)[0]
+    parts = [f"A card from rlx for {week.label}.", chosen.said, your_line(answer, week, chosen.key)]
+    if hours:
+        worked = sum(1 for day in week.hours for hour in day if hour.work > 0.02)
+        typed = sum(1 for day in week.hours for hour in day if hour.typed)
+        parts.append(
+            "The picture is a low sun over water. The lights on the water are the week, hour by "
+            f"hour: agents were at work in {worked} of its 168 hours, and I typed in {typed}."
+        )
+    else:
+        parts.append("The picture is a low sun over water.")
+    small = small_line(week, chosen.key)
+    if small:
+        parts.append(f"{small}.")
+    return " ".join(parts)
+
+
+# --- the post -------------------------------------------------------------------------------
+
+
+def _facts(week: Highlight, angle: str) -> list[str]:
+    """What was measured, each a phrase, the most telling first; not what the headline
+    (``angle``) says already."""
+    facts = []
+    if (
+        angle != "prompt"
+        and week.minutes_per_prompt is not None
+        and week.minutes_per_prompt >= 5
+        and week.prompts
+    ):
+        each = minutes_said(week.minutes_per_prompt)
+        facts.append(f"{count(week.prompts, 'prompt')} from me, so {each} of work for each")
+    if angle != "hands-off" and week.hands_off >= timedelta(hours=2):
+        facts.append(f"longest stretch without a prompt from me: {stretch_said(week.hands_off)}")
+    if week.side_by_side > 1:
+        facts.append(f"{week.side_by_side} agents at once at the busiest")
+    if angle != "tasks" and week.tasks_done:
+        facts.append(f"{count(week.tasks_done, 'task')} done")
+    if angle != "merged" and week.prs_merged:
+        facts.append(f"{count(week.prs_merged, 'pull request')} merged")
+    return facts
+
+
+def _opening(week: Highlight, angle: Angle, yours: str) -> str:
+    """The headline as a post opens on it: it carries the post, as feeds cut the rest."""
+    said = angle.said
+    if angle.key == "hours":
+        said = f"My coding agents worked {hours_said(week.agent_hours)} {week.this}."
+    return f"{said} {yours}"
+
+
+def post(
+    week: Highlight,
+    network: Network = "linkedin",
+    voice: Voice = "playful",
+    *,
+    answer: str = "",
+    angle: Angle | None = None,
+    names: bool = False,
+    hours: bool = True,
+) -> str:
+    """The post's text to start from. ``names``: say which projects (you turned it on);
+    ``hours``: the picture shows your hours, so the words may say what its lights are."""
+    chosen = angle if angle is not None else angles(week)[0]
+    opening = _opening(week, chosen, your_line(answer, week, chosen.key))
+    where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
+    prompts = f"I typed {count(week.prompts, 'prompt')}." if answer.strip() and week.prompts else ""
+    lights = "Every light on the water is an hour they worked. White is me, typing."
+    if network == "x":
+        more = {
+            "calm": lights if hours else prompts,
+            "playful": "One of us is getting promoted and it's not clear who.",
+            "numbers": "\n".join(
+                fact[0].upper() + fact[1:] for fact in _facts(week, chosen.key)[:3]
+            ),
+        }[voice]
+        return _that_fits(opening, more, f"{TAG} {LINK}")
+    if network in ("instagram", "tiktok"):
+        more = {
+            "calm": lights if hours else prompts,
+            "playful": "The agents are at work. I am also at work. This is work.",
+            "numbers": "\n".join(
+                fact[0].upper() + fact[1:] for fact in _facts(week, chosen.key)[:4]
+            ),
+        }[voice]
+        return _paragraphs(opening, more, QUESTION, TAG)
+    if voice == "calm":
+        body = _paragraphs(
+            f"{prompts} The strange part is learning what to do with the time in between.".strip(),
+            lights if hours else "",
+            where,
+        )
+    elif voice == "playful":
+        body = _paragraphs(
+            "One of us is getting promoted and it's not clear who.",
+            "The picture is my "
+            f"{week.period}: every light on the water is an hour an agent was working. The white "
+            "ones are me, typing. The dark is everyone resting."
+            if hours
+            else "",
+            where,
+        )
+    else:
+        body = _paragraphs("\n".join(f"→ {fact}" for fact in _facts(week, chosen.key)), where)
+    return _paragraphs(opening, body, QUESTION, f"Made with rlx: {LINK}\n{TAG}")
+
+
+def x_weight(text: str) -> int:
+    """How long X counts ``text``: a link as 23, an emoji or a CJK letter as 2."""
+    total = 0
+    for index, word in enumerate(text.replace("\n", " ").split(" ")):
+        total += 1 if index else 0
+        is_link = "." in word.strip(".") and "/" in word
+        total += 23 if is_link else sum(2 if ord(letter) > 0x2FFF else 1 for letter in word)
+    return total
+
+
+def _that_fits(opening: str, more: str, ending: str) -> str:
+    """X's: all of it, or without the middle when that is too long."""
+    full = _paragraphs(opening, more, f"{QUESTION}\n{ending}")
+    return full if x_weight(full) <= X_LIMIT else _paragraphs(opening, f"{QUESTION}\n{ending}")
+
+
+def _paragraphs(*parts: str) -> str:
+    return "\n\n".join(part for part in parts if part)
