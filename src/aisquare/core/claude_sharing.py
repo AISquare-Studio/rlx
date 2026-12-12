@@ -49,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from aisquare.core import atomic
+from aisquare.core import atomic, paths
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
@@ -341,11 +341,12 @@ question's words too, where the foot of the question is all a pane shows of it."
 _TRUST_EXIT = re.compile(r"(?:\u276f ?|> ?)?(?:\d+\. ?)?No, exit")
 """The dialog's "No, exit" option, a row of its own: its pointer when highlighted, its
 number on the 1.x builds."""
-_KEY_HINT = re.compile(r"Enter to confirm\b|\bEsc to (?:cancel|exit)\b")
+_KEY_HINT = re.compile(r"\benter to confirm\b|\besc to (?:cancel|exit)\b", re.IGNORECASE)
 """The question's key hint, ``Enter to confirm \u00b7 Esc to cancel``; or, once 2.1.326 refused
 a key at its question at its start (text typed there, an Enter right after it), ``Esc to
 exit \u00b7 To add it, press \u2193 to Yes, then Enter (your text is kept)``, wrapped onto rows
-of its own."""
+of its own. In any case: 2.1.341 writes its key hints lower case, ``enter to confirm \u00b7 esc
+to exit`` under its question about an ``--add-dir`` folder (CC1)."""
 _FOLDER_LINE = re.compile(r"Adding:(?: (\S.*))?")
 """The row 2.1.326 draws under the key hint of its question about an ``--add-dir`` folder
 when the question is cut off: on a pane too short for even its compact layout (under 30
@@ -514,7 +515,12 @@ def _longest_folder(rows: list[str], is_dir: Callable[[str], bool]) -> Path | No
 
 
 _SECURITY_TITLE = re.compile(r"Security notes:")
-_CONTINUE = re.compile(r"Press Enter to continue")
+_CONTINUE = re.compile(r"(?:press )?enter to continue\b", re.IGNORECASE)
+"""The Security notes screen's only key hint, ``Press Enter to continue…`` on 2.1.309: read in
+any case and with or without its ``Press``. 2.1.341 writes its dialogs' key hints lower case
+(its CHANGELOG's ``enter to confirm``, CC1); no capture of its notes exists, so either form is
+read. Matched at the start of its own row only, under the title
+(:func:`shows_security_notes`)."""
 
 
 def shows_security_notes(lines: Iterable[str]) -> bool:
@@ -1072,11 +1078,14 @@ def _written_target(link: Path) -> str:
 
 
 def _is_link(path: Path) -> bool:
-    """A symlink, or on Windows a junction (which ``islink`` does not see)."""
-    if os.path.islink(path):
-        return True
-    is_junction = getattr(os.path, "isjunction", None)  # 3.12+
-    return bool(is_junction is not None and is_junction(path))
+    """A symlink, or on Windows a junction (which ``islink`` does not see), by its own
+    ``lstat`` (:func:`paths.is_link_or_junction`): a junction by its reparse tag, which Python
+    3.11's ``lstat`` has too, where ``os.path.isjunction`` is 3.12's (JF1). ``False`` where it
+    cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def link_part(

@@ -39,6 +39,8 @@ from aisquare.core.config import (
     LAST_ARGS_ONLY_DENY,
     AppConfig,
     ExplainabilitySettings,
+    Key,
+    PowerSaverSettings,
     defaults_a_whole_file_reader_lacks,
     load_config,
     salvaged_remote,
@@ -60,7 +62,7 @@ from aisquare.core.workspace import project_id_for
 from aisquare.models import ProjectInfo, SetupReport
 from aisquare.services import agents as agents_service
 from aisquare.services import explainability as explainability_service
-from aisquare.services import install_route, onboarding
+from aisquare.services import first_run_mark, install_route, onboarding
 from aisquare.services import project as project_service
 
 
@@ -125,6 +127,8 @@ def initialize(
     reinit: bool,
     assume_yes: bool,
     explainability: bool | None = None,
+    register: bool = True,
+    first_run_if_new: bool = False,
 ) -> SetupReport:
     """Set up ``~/.rlx``, register the project, and connect agents.
 
@@ -136,8 +140,16 @@ def initialize(
     ``path`` is refused unless it is a folder (``project.NotAFolder``), before anything is
     written: a file or a mistyped folder was registered as a project of its own (review of
     #259, round 43, 3/7).
+
+    ``register`` False (``--no-project``, the installer's run outside a git repository)
+    registers nothing and onboards nothing: with no ``path`` the working directory was
+    registered, and an install from ``~`` listed ``~`` as a project (ON1, G2).
+    ``first_run_if_new`` (``--first-run-if-new``, the installer's alone) marks a home that
+    holds nothing to resume, BEFORE anything is registered, so its first open asks for a repo
+    (``services.first_run_mark``); the report's ``first_run`` says whether it does, after
+    this run.
     """
-    root = project_service.typed_root(path)
+    root = project_service.typed_root(path) if register else None
     home = paths.aisquare_home()
     already_initialized = paths.config_path().exists() or paths.db_path().exists()
     paths.ensure_home()
@@ -150,12 +162,22 @@ def initialize(
     # And Remote's switch once decided (#46): undecided again, a home with Remote set up would
     # read as on, an off undone.
     remote: bool | None = None
+    # And power saver's switch and limits from a fleet agent's environment: they are the
+    # owner's, as `rlx power-saver` and `config set` refuse them there (PS1).
+    power_saver: PowerSaverSettings | None = None
+    power_saver_keys: list[Key] = []  # each the person's, at the default too (CF1)
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
             existing: ExplainabilitySettings | None = loaded.explainability
             start_at_login = loaded.service.start_at_login
             remote = loaded.experimental.remote
+            from aisquare.services import settings as settings_service
+
+            if settings_service.reset_keeps_power_saver():
+                power_saver_keys = settings_service.power_saver_held(settings_service.held_keys())
+                if power_saver_keys:  # kept, and said, only when the file held some of it
+                    power_saver = loaded.power_saver
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):
@@ -175,17 +197,39 @@ def initialize(
         fresh = AppConfig()
         fresh.service.start_at_login = start_at_login
         fresh.experimental.remote = remote
-        save_config(fresh, discard_unreadable=unreadable is not None)
+        if power_saver is not None:
+            fresh.power_saver = power_saver
+        # A start over: what the file held is not kept at the default (CF1's save keeps a
+        # key the file holds), so no setting the person had reads as theirs after a reset.
+        save_config(
+            fresh,
+            discard_unreadable=unreadable is not None,
+            keep_held=False,
+            chosen=power_saver_keys,
+        )
 
-    project = ProjectInfo(id=project_id_for(root), root=root, linked_repos=[])
+    project: ProjectInfo | None = None
+    warning: str | None = None
     with store_session() as store:
-        _, warning = project_service.onboard_on_purpose(store, project)  # deliberate (#139)
+        # The mark first: a run stopped after it and before the registration still opens on
+        # the pick, where a registration first would read as a home holding something.
+        if first_run_if_new:
+            first_run = first_run_mark.mark_if_new(store)
+        else:
+            first_run = first_run_mark.is_pending(store)
+        if root is not None:
+            project = ProjectInfo(id=project_id_for(root), root=root, linked_repos=[])
+            _, warning = project_service.onboard_on_purpose(store, project)  # deliberate (#139)
 
     notes: list[str] = []
     if warning is not None:
         notes.append(f"Warning: {warning}.")
     if unreadable is not None:
         notes.append(f"reset replaced a config.toml it could not read ({unreadable})")
+    if power_saver is not None:
+        from aisquare.services.settings import POWER_SAVER_KEPT
+
+        notes.append(POWER_SAVER_KEPT)
     if discarded:
         # Consent was given, so the reset happened — but say what went, because
         # nothing downstream reports a missing targets table.
@@ -217,7 +261,7 @@ def initialize(
     notes.extend(_explainability_step(explainability))
 
     onboarded = 0
-    if onboard:
+    if onboard and register:
         report = project_service.onboard(path, refresh=False)
         onboarded = len(report.seeded)
         if report.code_index is not None:
@@ -254,6 +298,7 @@ def initialize(
         project=project,
         onboarded=onboarded,
         notes=notes,
+        first_run=first_run,
     )
 
 
@@ -2614,13 +2659,15 @@ def _user_home() -> Path:
 def _is_link(path: Path) -> bool:
     """A symlink, or on Windows a junction — anything a delete could be led through.
 
-    ``os.path``'s, which never raise: ``Path.is_symlink`` raised PermissionError on 3.11
-    to 3.13 under a folder this user cannot enter (round 19 of #257).
+    By its own ``lstat`` (:func:`paths.is_link_or_junction`): a junction by its reparse tag,
+    which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is 3.12's (JF1).
+    Never raises, as ``os.path.islink`` never did: ``Path.is_symlink`` raised
+    PermissionError on 3.11 to 3.13 under a folder this user cannot enter (round 19 of #257).
     """
-    if os.path.islink(path):
-        return True
-    is_junction = getattr(os.path, "isjunction", None)  # Python 3.12+
-    return bool(is_junction(path)) if is_junction is not None else False
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _home_there(home: Path) -> tuple[bool, str | None]:

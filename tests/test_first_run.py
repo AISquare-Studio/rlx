@@ -51,6 +51,11 @@ from tests.test_fleet_service import FakeClock, FakeTmux
 
 T0 = datetime(2026, 10, 7, 9, 0, tzinfo=UTC)
 
+CODERS = 2
+"""The coders these tests ask ``start_fleet`` to top up to. Welcome asks none since ON1 (the
+manager starts its own), and the service still tops up, restarts and labels whatever it is
+asked for."""
+
 
 # --------------------------------------------------------------------------- fakes
 
@@ -591,7 +596,11 @@ def test_the_fleet_starts_manager_then_two_coders_and_types_nothing(tmp_path: Pa
     spawns = Spawns()
     heard: list[str] = []
     started = first_run.start_fleet(
-        project, spawn=spawns, live=lambda p: [], on_step=lambda step: heard.append(step.label)
+        project,
+        coders=CODERS,
+        spawn=spawns,
+        live=lambda p: [],
+        on_step=lambda step: heard.append(step.label),
     )
     assert [(role, kwargs.get("label")) for role, kwargs in spawns.calls] == [
         ("manager", None),
@@ -623,7 +632,9 @@ def test_coders_are_topped_up_not_added(tmp_path: Path) -> None:
     project = ProjectInfo(id="prj_demo", root=_repo(tmp_path / "demo"))
     spawns = Spawns()
     running = _seen(_agent("manager", "manager"), _agent("coder-1", "coder"))
-    started = first_run.start_fleet(project, manager=False, spawn=spawns, live=lambda p: running)
+    started = first_run.start_fleet(
+        project, coders=CODERS, manager=False, spawn=spawns, live=lambda p: running
+    )
     assert [kwargs["label"] for _, kwargs in spawns.calls] == ["coder-2"]
     assert [(s.label, s.outcome) for s in started.steps] == [
         ("coder-1", "running"),
@@ -631,7 +642,7 @@ def test_coders_are_topped_up_not_added(tmp_path: Path) -> None:
     ]
     both = [*running, *_seen(_agent("coder-2", "coder"))]
     again = Spawns()
-    first_run.start_fleet(project, manager=False, spawn=again, live=lambda p: both)
+    first_run.start_fleet(project, coders=CODERS, manager=False, spawn=again, live=lambda p: both)
     assert again.calls == []
 
 
@@ -639,7 +650,9 @@ def test_a_coder_label_held_by_a_live_agent_is_skipped(tmp_path: Path) -> None:
     project = ProjectInfo(id="prj_demo", root=_repo(tmp_path / "demo"))
     spawns = Spawns()
     running = _seen(_agent("coder-1", "reviewer"))  # someone else holds the label
-    first_run.start_fleet(project, manager=False, spawn=spawns, live=lambda p: running)
+    first_run.start_fleet(
+        project, coders=CODERS, manager=False, spawn=spawns, live=lambda p: running
+    )
     assert [kwargs["label"] for _, kwargs in spawns.calls] == ["coder-2", "coder-3"]
 
 
@@ -649,14 +662,22 @@ def test_a_folder_that_is_not_git_gets_coders_without_worktrees(tmp_path: Path) 
     repo = _repo(tmp_path / "repo")
     spawns = Spawns()
     started = first_run.start_fleet(
-        ProjectInfo(id="prj_plain", root=plain), manager=False, spawn=spawns, live=lambda p: []
+        ProjectInfo(id="prj_plain", root=plain),
+        coders=CODERS,
+        manager=False,
+        spawn=spawns,
+        live=lambda p: [],
     )
     assert [kwargs["worktree"] for _, kwargs in spawns.calls] == [False, False]
     assert all(first_run.NOT_GIT_NOTE in step.notes for step in started.steps)
     # Control: in a repository the role's own default stands (None).
     git = Spawns()
     first_run.start_fleet(
-        ProjectInfo(id="prj_repo", root=repo), manager=False, spawn=git, live=lambda p: []
+        ProjectInfo(id="prj_repo", root=repo),
+        coders=CODERS,
+        manager=False,
+        spawn=git,
+        live=lambda p: [],
     )
     assert [kwargs["worktree"] for _, kwargs in git.calls] == [None, None]
 
@@ -664,7 +685,7 @@ def test_a_folder_that_is_not_git_gets_coders_without_worktrees(tmp_path: Path) 
 def test_a_refusal_lands_on_its_step_and_stops_the_rest(tmp_path: Path) -> None:
     project = ProjectInfo(id="prj_demo", root=_repo(tmp_path / "demo"))
     no_tmux = Spawns(refuse={"manager": "tmux is not installed"})
-    started = first_run.start_fleet(project, spawn=no_tmux, live=lambda p: [])
+    started = first_run.start_fleet(project, coders=CODERS, spawn=no_tmux, live=lambda p: [])
     assert [role for role, _ in no_tmux.calls] == ["manager"]
     refused = started.refused
     assert refused is not None and (refused.label, refused.detail) == (
@@ -672,7 +693,9 @@ def test_a_refusal_lands_on_its_step_and_stops_the_rest(tmp_path: Path) -> None:
         "tmux is not installed",
     )
     capped = Spawns(refuse={"coder-1": "already runs 4 agents"})
-    later = first_run.start_fleet(project, manager=False, spawn=capped, live=lambda p: [])
+    later = first_run.start_fleet(
+        project, coders=CODERS, manager=False, spawn=capped, live=lambda p: []
+    )
     assert [kwargs["label"] for _, kwargs in capped.calls] == ["coder-1"]  # coder-2 not tried
     assert [(s.label, s.outcome) for s in later.steps] == [("coder-1", "refused")]
 
@@ -699,7 +722,7 @@ def _starter(
 ) -> tuple[Callable[[], first_run.FleetStart], Spawns, Restarts]:
     """Start the manager (``the-manager``), or the coders beside a lost coder-1."""
     listed = [] if before == "the-manager" else _lost_coder_listing()
-    manager, coders = (True, 0) if before == "the-manager" else (False, first_run.CODERS)
+    manager, coders = (True, 0) if before == "the-manager" else (False, CODERS)
     spawns, restarts = Spawns(), Restarts()
 
     def start() -> first_run.FleetStart:
@@ -813,7 +836,7 @@ def test_a_git_dir_that_cannot_be_looked_into_is_a_refusal_after_the_steps_befor
     spawns, restarts = Spawns(), Restarts()
     try:
         looped = first_run.start_fleet(
-            project, spawn=spawns, restart=restarts, live=lambda p: listed
+            project, coders=CODERS, spawn=spawns, restart=restarts, live=lambda p: listed
         )
     finally:
         git.unlink()
@@ -826,7 +849,9 @@ def test_a_git_dir_that_cannot_be_looked_into_is_a_refusal_after_the_steps_befor
     assert looped.steps[-1].detail.startswith(f"could not look into {git}: "), looped.steps
     assert spawns.calls == [], "no coder started as if the folder were not a repository"
     # Control: with its .git back, the coder is started, in a worktree (the role's default).
-    again = first_run.start_fleet(project, spawn=spawns, restart=Restarts(), live=lambda p: listed)
+    again = first_run.start_fleet(
+        project, coders=CODERS, spawn=spawns, restart=Restarts(), live=lambda p: listed
+    )
     assert [(s.label, s.outcome) for s in again.steps][-1] == ("coder-2", "started")
     assert [kwargs["worktree"] for _, kwargs in spawns.calls] == [None]
 
@@ -856,7 +881,12 @@ def test_the_three_steps_agree_on_a_git_dir_that_cannot_be_looked_into(tmp_path:
             [c.root for c in listed.items],
             first_run.coder_folder(root),
             first_run.start_fleet(
-                project, manager=False, spawn=spawns, restart=Restarts(), live=lambda p: []
+                project,
+                coders=CODERS,
+                manager=False,
+                spawn=spawns,
+                restart=Restarts(),
+                live=lambda p: [],
             ),
             spawns,
         )
@@ -903,8 +933,8 @@ def test_a_crash_in_the_fleet_path_is_a_refusal_not_a_raise(tmp_path: Path) -> N
     def unreadable(project: ProjectInfo) -> list[FleetAgentStatus]:
         raise RuntimeError("database is locked")
 
-    crashed = first_run.start_fleet(project, spawn=crash, live=lambda p: [])
-    blind = first_run.start_fleet(project, spawn=Spawns(), live=unreadable)
+    crashed = first_run.start_fleet(project, coders=CODERS, spawn=crash, live=lambda p: [])
+    blind = first_run.start_fleet(project, coders=CODERS, spawn=Spawns(), live=unreadable)
     assert crashed.refused is not None and "KeyError" in crashed.refused.detail
     assert blind.refused is not None and "database is locked" in blind.refused.detail
     assert [step.outcome for step in blind.steps] == ["refused"]
@@ -943,7 +973,7 @@ def test_the_real_spawn_starts_three_windows_and_types_into_none(
     in their own worktrees, and that no pane is typed into.
     """
     tmux, project = _real_fleet(tmp_path, monkeypatch)
-    started = first_run.start_fleet(project)
+    started = first_run.start_fleet(project, coders=CODERS)
     assert [(s.label, s.outcome) for s in started.steps] == [
         ("manager", "started"),
         ("coder-1", "started"),
@@ -953,7 +983,7 @@ def test_the_real_spawn_starts_three_windows_and_types_into_none(
     coders = [s.agent for s in started.steps if s.role == "coder"]
     assert all(agent is not None and agent.worktree for agent in coders)
     # Idempotent through the real service too: nothing new on a second call.
-    again = first_run.start_fleet(project)
+    again = first_run.start_fleet(project, coders=CODERS)
     assert [s.outcome for s in again.steps] == ["running"] * 3 and len(tmux.spawned) == 3
 
 
@@ -976,7 +1006,7 @@ def test_a_coder_that_is_not_running_is_restarted_or_replaced(
         *_seen(_agent("coder-1", "coder"), state=state),
     ]
     started = first_run.start_fleet(
-        project, manager=False, spawn=spawns, restart=restarts, live=lambda p: listed
+        project, coders=CODERS, manager=False, spawn=spawns, restart=restarts, live=lambda p: listed
     )
     assert restarts.calls == [(label, f"agt_{label}") for label in restarted]
     assert [kwargs["label"] for _, kwargs in spawns.calls] == spawned
@@ -1001,7 +1031,7 @@ def test_two_lost_coders_are_restarted_and_a_refusal_stops_the_rest(tmp_path: Pa
     ]
     spawns, restarts = Spawns(), Restarts()
     started = first_run.start_fleet(
-        project, manager=False, spawn=spawns, restart=restarts, live=lambda p: listed
+        project, coders=CODERS, manager=False, spawn=spawns, restart=restarts, live=lambda p: listed
     )
     assert restarts.calls == [("coder-1", "agt_coder-1"), ("coder-2", "agt_coder-2")]
     assert spawns.calls == [] and started.refused is None
@@ -1013,7 +1043,7 @@ def test_two_lost_coders_are_restarted_and_a_refusal_stops_the_rest(tmp_path: Pa
     reason = "cannot restart 'coder-1': no account 3 on this machine"
     refusing = Restarts(refuse={"coder-1": reason})
     later = first_run.start_fleet(
-        project, manager=False, spawn=spawns, restart=refusing, live=lambda p: listed
+        project, coders=CODERS, manager=False, spawn=spawns, restart=refusing, live=lambda p: listed
     )
     assert refusing.calls == [("coder-1", "agt_coder-1")] and spawns.calls == []
     assert [(s.label, s.outcome, s.detail) for s in later.steps] == [("coder-1", "refused", reason)]
@@ -1040,7 +1070,7 @@ def test_the_coders_start_in_the_folder_step_two_asks_about(
     """Step 2 asks the shared check about ``coder_folder`` for the coders: it is the folder
     ``fleet.spawn`` makes their worktrees in, or the answer would be about another one."""
     _, project = _real_fleet(tmp_path, monkeypatch)
-    started = first_run.start_fleet(project)
+    started = first_run.start_fleet(project, coders=CODERS)
     folder = first_run.coder_folder(project.root)
     coders = [step.agent for step in started.steps if step.role == "coder"]
     assert len(coders) == 2 and folder != project.root
@@ -1061,12 +1091,12 @@ def test_through_the_real_listing_a_coder_whose_window_closed_is_restarted(
     running and started nothing; the top-up restarts it under its own label and row place,
     in its own worktree, rather than starting coder-3 beside it."""
     tmux, project = _real_fleet(tmp_path, monkeypatch)
-    first = first_run.start_fleet(project)
+    first = first_run.start_fleet(project, coders=CODERS)
     coder = next(step.agent for step in first.steps if step.label == "coder-1")
     assert coder is not None
     tmux.vanish(coder.pane_id)
     states = _unended(project)
-    again = first_run.start_fleet(project, manager=False)
+    again = first_run.start_fleet(project, coders=CODERS, manager=False)
     assert states == {"manager": "waiting", "coder-1": "lost", "coder-2": "waiting"}, states
     assert [(s.label, s.outcome) for s in again.steps] == [
         ("coder-2", "running"),
@@ -1088,12 +1118,12 @@ def test_through_the_real_listing_the_coders_come_back_after_a_reboot(
     tmux, project = _real_fleet(tmp_path, monkeypatch)
     capped = FleetSettings(tmux_socket="asq-test", max_agents_per_project=4)
     monkeypatch.setattr(fleet_service, "settings", lambda: capped)
-    first_run.start_fleet(project)
+    first_run.start_fleet(project, coders=CODERS)
     tmux.kill_server()
     fleet_service.restart(project, "manager")  # Welcome's Open, then the Restart there
     states = _unended(project)
-    press = first_run.start_fleet(project, manager=False)
-    again = first_run.start_fleet(project, manager=False)
+    press = first_run.start_fleet(project, coders=CODERS, manager=False)
+    again = first_run.start_fleet(project, coders=CODERS, manager=False)
     assert states == {"manager": "waiting", "coder-1": "lost", "coder-2": "lost"}, states
     assert fleet_service.settings().max_agents_per_project == 4
     assert [(s.label, s.outcome) for s in press.steps] == [
@@ -1113,10 +1143,10 @@ def test_through_the_real_listing_a_fleet_whose_server_is_gone_is_not_called_run
     """After a reboot (or kill-server) every row reads ``unknown``: it was reported as
     running, all three, and Welcome said the fleet was up. ``fleet.spawn`` now answers."""
     tmux, project = _real_fleet(tmp_path, monkeypatch)
-    first_run.start_fleet(project)
+    first_run.start_fleet(project, coders=CODERS)
     tmux.running = False  # the server is gone; the rows are not ended
     states = {s.agent.label: s.state for s in fleet_service.list_agents(project)}
-    after = first_run.start_fleet(project)
+    after = first_run.start_fleet(project, coders=CODERS)
     assert set(states.values()) == {"unknown"}, states
     assert [(s.label, s.outcome) for s in after.steps] == [("manager", "refused")]
     assert "already has a manager" in after.steps[0].detail
@@ -1143,18 +1173,18 @@ def test_no_tmux_server_is_addressed_by_a_probe(monkeypatch: pytest.MonkeyPatch)
     assert [argv[1:] for argv in ran] == [["-V"]]
 
 
-# --------------------------------------------------------------- the coders, after trust (M4/L3)
+# --------------------------------------------- the manager's trust answer (M4/L3; ON1: no coders)
 
 
-def test_start_fleet_starts_the_manager_alone_and_the_coders_only_once_trust_is_answered(
+def test_the_default_start_is_the_manager_alone_and_its_trust_answer_starts_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Welcome's *Start fleet*: the manager, whose step carries the row the page opens in place,
-    then nothing until its folder-trust question is answered, then the coders. On a tmux kept
-    in memory, through ``fleet.spawn`` itself: every coder started earlier would ask the same
-    question in a pane nobody watches."""
+    """Welcome's pick (ON1): the manager alone, whose step carries the row the page opens in
+    place. The wait on its folder-trust answer only keeps the sharing question off its pane,
+    and nothing is spawned on the answer: the manager starts the others itself. On a tmux kept
+    in memory, through ``fleet.spawn`` itself."""
     tmux, project = _real_fleet(tmp_path, monkeypatch)
-    started = first_run.start_fleet(project, manager=True, coders=0)
+    started = first_run.start_fleet(project)
     [step] = started.steps
     assert (step.label, step.outcome) == ("manager", "started") and step.agent is not None
     manager = step.agent
@@ -1167,26 +1197,20 @@ def test_start_fleet_starts_the_manager_alone_and_the_coders_only_once_trust_is_
         return next(answers)
 
     naps: list[float] = []
-    # What Welcome runs, as its two workers: the wait (its ``trust`` seam), then on its True
-    # the start *Start the coders* makes (its ``start`` seam: ``start_on_agent``, no manager).
+    # What Welcome runs as its ``trust`` seam, while the manager's pane is open.
     trusted = first_run.wait_for_trust(
         manager, answered=answered, sleep=naps.append, ended=lambda agent: False
     )
-    assert spawned_by_then == [1, 1, 1, 1], "no coder before the answer"
+    assert spawned_by_then == [1, 1, 1, 1], "nothing beside the manager while it waits"
     assert naps == [first_run.TRUST_POLL] * 3
     assert trusted is True
-    coders = first_run.start_on_agent(project, manager=False, coders=first_run.CODERS)
-    assert [(s.label, s.outcome) for s in coders.steps] == [
-        ("coder-1", "started"),
-        ("coder-2", "started"),
-    ], [s.detail for s in coders.steps]
-    assert len(tmux.spawned) == 3 and tmux.typed == [], "nothing typed into any of them"
+    assert len(tmux.spawned) == 1 and tmux.typed == [], "the manager alone, nothing typed"
 
 
 def test_no_answer_ends_the_wait_and_hands_the_start_back(tmp_path: Path) -> None:
     """The wait ends without the answer: the manager's row ended, the page's worker was
-    cancelled, or the wait ran out. ``False``, and Welcome starts no coder: *Start the coders*
-    is the user's then."""
+    cancelled, or the wait ran out. ``False``, and Welcome stops holding the sharing question
+    back."""
     manager = _agent("manager", "manager")
 
     def never(agent: FleetAgent) -> bool:

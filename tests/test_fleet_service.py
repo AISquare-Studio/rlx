@@ -1084,6 +1084,8 @@ def test_spawn_manager_builds_the_launch_command_and_records_the_row(
         "AISQUARE_FLEET_AGENT": agent.id,
         "AISQUARE_LAUNCH_ID": "",
         "AISQUARE_LAUNCH_AGENT": "claude-code",
+        # Its account prompt off: a resume after a move goes on as the same session (AW1).
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
         "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0",
         "AISQUARE_TEAM_HUB": "",  # no hub here, so none from the server either
         "AISQUARE_EXPLAINABILITY_TARGET": "",  # nor a deployment override
@@ -2121,6 +2123,59 @@ def test_a_claude_spawn_whose_session_never_starts_types_nothing_and_files_the_n
     assert "start on tsk_1" in team_service.hook_prompt_heartbeat(session, project.root)
 
 
+#: Claude Code 2.1.341's start dialogs, whose key hints it writes lower case (its CHANGELOG;
+#: CI run 48809590229, CC1): its folder-trust dialog, and its question about a project's
+#: ``.mcp.json`` servers (RECONSTRUCTED, ``captain_screens.MCP_SERVER_QUESTION_2_1_326``), which
+#: no trust reader reads: only the mark on its last line.
+TRUST_DIALOG_2_1_341 = [*TRUST_DIALOG[:-1], " enter to confirm · esc to cancel"]
+MCP_QUESTION_2_1_341 = [
+    *captain_screens.MCP_SERVER_QUESTION_2_1_326[:-1],
+    " enter to confirm · esc to cancel",
+]
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [TRUST_DIALOG_2_1_341, MCP_QUESTION_2_1_341, captain_screens.MCP_SERVER_QUESTION_2_1_326],
+    # The last in its older, capitalised form (``Enter to confirm``; RECONSTRUCTED in 2.1.326's
+    # layout): the mark is read in any case, that one too, which no trust reader reads (the
+    # tester of #924, MINOR 1).
+    ids=["folder-trust", "mcp-servers", "mcp-servers-capitalised"],
+)
+def test_a_claude_spawn_at_2_1_341s_lower_case_start_dialog_is_held_there_and_says_so(
+    screen: list[str],
+    tmux: FakeTmux,
+    session_start_for_real: None,
+    typed_first_lines: FakeTmux,
+    clock: FakeClock,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CC1: 2.1.341 ends its start dialogs ``enter to confirm · esc to cancel``, and the mark
+    and the trust reader read ``Enter to confirm`` alone. The dialog went unseen: the spawn
+    waited out ``START_TIMEOUT`` as for a slow start, and its note said to send the prompt
+    once the agent is at its prompt. Read in any case, it is the dialog at ``PROMPT_TIMEOUT``,
+    nothing typed, and the note says a dialog of its own holds it."""
+    monkeypatch.setenv("AISQUARE_ROLE", "coder")
+    original = tmux.pane_facts
+
+    def at_the_dialog(pane_id: str) -> PaneFacts | None:
+        tmux.set_command(pane_id, "claude")
+        tmux.screens[pane_id] = screen
+        return original(pane_id)
+
+    monkeypatch.setattr(tmux, "pane_facts", at_the_dialog)
+    receipt = fleet_service.spawn(project, "coder", worktree=False, prompt="start on tsk_1")
+
+    assert tmux.typed == [], "no Enter for the dialog to take"
+    assert receipt.prompt_typed == "no"
+    [said] = [note for note in receipt.failures if "did not start" in note]
+    assert f"did not start within {PROMPT_TIMEOUT:.0f} s" in said, said
+    assert "It is at" in said and "NOT typed" in said, said
+    assert PROMPT_TIMEOUT <= clock.now < PROMPT_TIMEOUT + 5
+
+
 def test_the_first_note_to_a_new_agent_reaches_it_however_busy_the_board_was(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2549,6 +2604,7 @@ def test_spawn_can_keep_native_agent_teams_on(
         "AISQUARE_FLEET_AGENT": agent.id,
         "AISQUARE_LAUNCH_ID": "",
         "AISQUARE_LAUNCH_AGENT": "claude-code",
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",  # every window's (AW1)
         "AISQUARE_TEAM_HUB": "",
         "AISQUARE_EXPLAINABILITY_TARGET": "",
         "AISQUARE_PERSONA": "",
@@ -3086,7 +3142,8 @@ def test_the_dialog_and_the_spawn_read_one_family(
 ) -> None:
     """Round 2 review (minor 1): the account label and the spawn worked the family out in
     two places, which disagreed for a cleared field over a pin. Both ask
-    :func:`fleet.spawn_runs`, the spawn's own precedence."""
+    :func:`fleet.spawn_runs`, the spawn's own precedence. A cleared field with nothing under
+    it runs the account's default, which may be Opus: every family counts (SL-2b)."""
     from aisquare.cli.ui import spawn as spawn_module
 
     _settings(
@@ -3110,9 +3167,18 @@ def test_the_dialog_and_the_spawn_read_one_family(
     ]
     for role, args, model in cases:
         spawn_module.read_launch_default(project, role, args, model)
-    assert families == ["haiku", "haiku", "sonnet", "fable", "opus", None]
+    assert families == [
+        "haiku",
+        "haiku",
+        "sonnet",
+        "fable",
+        "opus",
+        accounts_service.UNKNOWN_FAMILY,
+    ]
     assert [
-        harness.model_family(fleet_service.spawn_runs(role, args, model=model).model)
+        accounts_service.session_family(
+            None, fleet_service.spawn_runs(role, args, model=model).model
+        )
         for role, args, model in cases
     ] == families
 
@@ -5902,7 +5968,31 @@ def test_tell_types_into_a_started_agent_whose_session_has_since_ended(
     ]
 
 
+def _quoting(hint: str) -> list[str]:
+    """An idle pane whose output quotes the trust dialog's last row, ``hint``."""
+    return [
+        "⏺ Read(tests/test_fleet_service.py)",
+        f'    " {hint}",',
+        f" {hint}   (the trust dialog's last row, quoted)",
+        "",
+        "> ",
+        "  ? for shortcuts",
+        "",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output", "dialog"),
+    [
+        (_quoting("Enter to confirm · Esc to cancel"), TRUST_DIALOG),
+        (_quoting("enter to confirm · esc to cancel"), TRUST_DIALOG_2_1_341),
+        (captain_screens.REPLY_QUOTING_2_1_341, TRUST_DIALOG_2_1_341),
+    ],
+    ids=["as-2-1-300-writes-it", "as-2-1-341-writes-it", "a-reply-over-the-box-2-1-341"],
+)
 def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
+    output: list[str],
+    dialog: list[str],
     tmux: FakeTmux,
     claude_on_path: Path,
     project: ProjectInfo,
@@ -5910,24 +6000,18 @@ def test_tell_types_past_the_dialogs_words_in_the_agents_own_output(
 ) -> None:
     """Review r5 of #113, finding 8: the dialog's phrase anywhere on the screen read as the
     dialog — an agent the board cannot see start (``--continue``) that opened this repo's
-    tests or docs was never typed into. The dialog's own row is its last line."""
+    tests or docs was never typed into. The dialog's own row is its last line. And in any case
+    (CC1, the review of #924, MINOR 1): 2.1.341's lower-case words, quoted in the output or
+    said in a reply over the idle box, are typed past, while its dialog itself is not."""
     agent = _coder(project, agent_args=["--continue"])
     tmux.set_command(agent.pane_id, "claude")
     tmux.printed(agent.pane_id, ago=timedelta(minutes=1))
-    tmux.screens[agent.pane_id] = [
-        "⏺ Read(tests/test_fleet_service.py)",
-        '    " Enter to confirm · Esc to cancel",',
-        " Enter to confirm · Esc to cancel   (the trust dialog's last row, quoted)",
-        "",
-        "> ",
-        "  ? for shortcuts",
-        "",
-    ]
+    tmux.screens[agent.pane_id] = output
 
     told = fleet_service.tell(project, agent.label, "please rebase")
 
     assert told.delivered, told.how
-    tmux.screens[agent.pane_id] = [*TRUST_DIALOG, "", ""]
+    tmux.screens[agent.pane_id] = [*dialog, "", ""]
     assert not fleet_service.tell(project, agent.label, "please rebase").delivered
 
 
@@ -5994,7 +6078,7 @@ def test_tell_an_unknown_label_is_no_such_agent(tmux: FakeTmux, project: Project
 
 def _preface(name: str, *, replaces: str | None = None) -> str:
     tail = f"; it replaces {replaces}" if replaces else ""
-    return f"aisquare: the operator attached persona {name} to you — it applies from now on{tail}"
+    return f"rlx: the operator attached persona {name} to you — it applies from now on{tail}"
 
 
 def test_attaching_to_a_waiting_agent_records_it_and_types_the_briefing(
@@ -12723,6 +12807,7 @@ def test_a_clean_exit_that_cannot_announce_its_release_says_so_on_stderr(
     assert _task_now(mine.id).status == "todo" and _task_now(mine.id).claimed_by is None
     err = capsys.readouterr().err
     assert "could not announce" in err and mine.id in err and "locked" in err, err
+    assert "rlx: session " in err and "aisquare: session" not in err, "said as rlx (WK1)"
 
 
 def test_the_briefing_falls_back_to_the_sessions_own_row_when_the_named_one_is_refused(
@@ -16205,6 +16290,18 @@ def test_nudge_types_one_fixed_line_into_a_waiting_manager(
     ]
     assert not NUDGE_TEXT.startswith(("/", "!")), "Claude Code's command prefixes"
     assert "task_review" not in NUDGE_TEXT, "the nudge carries nothing; the delta does"
+
+
+def test_the_nudge_a_manager_reads_names_rlx(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """The line typed into the manager says the product's name, plain ``rlx:`` (not the
+    ``r\\x`` logo, whose backslash could continue the line), never ``aisquare:`` (WK1)."""
+    manager = _waiting_manager(tmux, project)
+    assert fleet_service.nudge_manager(project.id, reason="task_review") is True
+    pasted = [text for _, kind, text in tmux.typed if kind == "paste"]
+    assert pasted == ["rlx: board update — read the delta above."]
+    assert tmux.typed[-1] == (manager.pane_id, "key", "Enter")
 
 
 def test_nudge_is_debounced_through_team_meta(
@@ -25445,3 +25542,49 @@ def test_a_spawn_for_a_task_with_no_prompt_is_told_to_read_it_and_follow_its_bri
 
     bare = fleet_service.spawn(project, "coder", worktree=False, label="coder-bare")
     assert _first_lines(tmux, bare.agent.pane_id) == [] and bare.prompt_typed is None
+
+
+def test_a_live_row_whose_panes_tree_holds_a_stopped_process_lists_suspended(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CZ1: the listing reads each live pane's pid off its one ``list-panes`` (``WindowInfo.pid``)
+    and the process table off one ``ps``, and flags a row whose tree holds a process in state
+    ``T``: ``suspended`` when that is the pane's root, the agent itself, and only
+    ``program_stopped`` for a program under it (review of #914); its own state kept either
+    way, and out of every dump. No ``ps`` runs while no pane has a pid, and the read is kept
+    (``suspended.READ_EVERY``)."""
+    from aisquare.core import process_table
+    from aisquare.services import suspended
+
+    coder = _coder(project)
+    reads: list[str] = []
+    # The agent (4242) runs, its test (4243) runs, and that test's child (4244) is stopped.
+    table = [
+        "  4242     1 0.0 100 01:00 Ss+\n  4243  4242 0.0 100 00:30 S\n"
+        "  4244  4243 0.0 100 00:20 T\n  4300 1 0.0 1 00:01 T\n"
+    ]
+
+    def ps() -> str:
+        reads.append(table[0])
+        return table[0]
+
+    monkeypatch.setattr(process_table, "ps_text", ps)
+    suspended.forget()
+    [plain] = fleet_service.list_agents(project)
+    assert not plain.suspended and reads == []  # the fake's panes have no pid: no ps
+    for windows in tmux.sessions.values():
+        windows[:] = [replace(w, pid=4242) if w.pane_id == coder.pane_id else w for w in windows]
+    [held] = fleet_service.list_agents(project)
+    # A program it runs, not the agent: the agent reads its keys, its row is not suspended.
+    assert held.program_stopped and not held.suspended and held.state == plain.state
+    assert not {"suspended", "program_stopped"} & set(held.model_dump())
+    table[0] = table[0].replace("00:20 T", "00:20 S")  # 4300 is no process of its tree
+    [kept] = fleet_service.list_agents(project)
+    assert kept.program_stopped and len(reads) == 1  # the kept read
+    suspended.forget()
+    [resumed] = fleet_service.list_agents(project)
+    assert not resumed.program_stopped and len(reads) == 2
+    table[0] = table[0].replace("01:00 Ss+", "01:00 T")  # the agent itself, the pane's root
+    suspended.forget()
+    [stopped] = fleet_service.list_agents(project)
+    assert stopped.suspended and not stopped.program_stopped

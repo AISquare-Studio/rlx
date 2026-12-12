@@ -57,10 +57,13 @@ from textual.widgets import (
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui import autosave as autosave_module
 from aisquare.cli.ui import icons
+from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board import COLUMN_WIDTH_KEY, DETAIL_HEIGHT_KEY, EMPTY_ROW, BoardPanel
 from aisquare.cli.ui.divider import Divider
 from aisquare.cli.ui.save_model import CommitInput
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.sidebar import agent_name, project_name
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views import personas_tab
@@ -71,9 +74,11 @@ from aisquare.cli.ui.views.explainability import ExplainabilityView
 from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.project import ManagerTab, ProjectView
 from aisquare.cli.ui.views.settings import SettingsView
-from aisquare.core import paths
+from aisquare.core import paths, state_file
 from aisquare.core import tmux as tmux_core
+from aisquare.core.atomic import write_replacing
 from aisquare.core.config import ExplainabilityTarget, load_config, save_config
+from aisquare.core.state_file import StateUnwritableError, update_state
 from aisquare.core.store import SqliteStore, store_session
 from aisquare.core.tmux import Capture, Completed, PaneFacts, SizeOwner, TmuxServer
 from aisquare.core.workspace import project_id_for
@@ -90,6 +95,7 @@ from aisquare.services import explainability as explainability_service
 from aisquare.services import explainability_ops as ops
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from tests.budgets import budget
 from tests.ci_support import git
 from tests.ui_workers import pause_until, settle_page
 
@@ -1228,16 +1234,51 @@ class TwoProjects(App[None]):
                 yield ProjectView(project, id=view_id, refresh_seconds=60.0)
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["at-rest", "the-side-write-holds-the-lock"])
 def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
-    project: ProjectInfo, tmp_path: Path, isolated_home: Path
+    project: ProjectInfo,
+    tmp_path: Path,
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: bool,
 ) -> None:
     """Each line finds what it sizes beside itself. Looked up across the screen, the shown
-    board's line sized the FIRST project's hidden ``#board-side`` and left its own alone."""
+    board's line sized the FIRST project's hidden ``#board-side`` and left its own alone.
+
+    Both sizes reach the file, whatever the saves met on the way (DV1). On a slow Windows
+    runner the file had the width and no height (CI run 47451227956, windows-py3.12 shard
+    7). The detail's save had been refused. ``Autosave.settled`` is true of a refused save,
+    which stays dirty until the next change or the quit retries it. The test waited on
+    ``settled`` alone, and its bare app retries nothing at quit, so it read the file first.
+    ``held`` makes that refusal certain: the side's write keeps ``state.json.lock`` until
+    the detail's first save has given up on it (``LOCK_WAIT_S`` 0, so it asks once), as a
+    write slowed past the lock's wait on a loaded runner does."""
     other_dir = tmp_path / "other"
     other_dir.mkdir()
     other = team_service.activate(other_dir)
     isolated_home.mkdir(parents=True, exist_ok=True)
     (isolated_home / "state.json").write_text(json.dumps({COLUMN_WIDTH_KEY: 60}))
+    holding = threading.Event()  # the side's write is inside state.json.lock, held there
+    gave_up = threading.Event()  # the detail's save was refused the lock: the side's goes on
+    if held:
+        monkeypatch.setattr(state_file, "LOCK_WAIT_S", 0.0)
+
+        def write_held(target: Path, body: str | bytes, **options: bool) -> bool:
+            if isinstance(body, str) and f'"{COLUMN_WIDTH_KEY}": 70' in body:
+                holding.set()
+                gave_up.wait(30)  # bounded: if it never comes, the "refused" check below says so
+            return write_replacing(target, body, **options)
+
+        def save_noting_refusals(key: str, value: object) -> None:
+            try:
+                update_state(key, value)
+            except StateUnwritableError:
+                if key == DETAIL_HEIGHT_KEY:
+                    gave_up.set()
+                raise
+
+        monkeypatch.setattr(state_file, "write_replacing", write_held)
+        monkeypatch.setattr(autosave_module, "update_state", save_noting_refusals)
 
     async def run() -> dict[str, object]:
         host = TwoProjects(project, other)
@@ -1261,17 +1302,22 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
                 "restored": second.query_one("#board-side").outer_size.width,
                 "first_before": sizes(first),
             }
-            for kind, x, y in (
-                (events.MouseDown, second.query_one("#side-divider").region.x, 10),
-                (events.MouseMove, 70, 10),
-                (events.MouseUp, 70, 10),
-                (events.MouseDown, 40, second.query_one("#detail-divider").region.y),
-                (events.MouseMove, 40, 30),
-                (events.MouseUp, 40, 30),
-            ):
-                host.post_message(kind(None, x, y, 0, 0, 1, False, False, False))
-                await host.wait_for_refresh()
-                await settle(pilot)
+            gestures = (
+                ("side", (second.query_one("#side-divider").region.x, 10), (70, 10)),
+                ("detail", (40, second.query_one("#detail-divider").region.y), (40, 30)),
+            )
+            for line, (from_x, from_y), (to_x, to_y) in gestures:
+                if held and line == "detail":
+                    # The detail's save comes while the side's write holds the lock.
+                    assert await asyncio.to_thread(holding.wait, 10), "the side never wrote"
+                for kind, x, y in (
+                    (events.MouseDown, from_x, from_y),
+                    (events.MouseMove, to_x, to_y),
+                    (events.MouseUp, to_x, to_y),
+                ):
+                    host.post_message(kind(None, x, y, 0, 0, 1, False, False, False))
+                    await host.wait_for_refresh()
+                    await settle(pilot)
             side = second.query_one("#board-side")
             seen["second"] = (
                 side.outer_size.width + side.region.x,
@@ -1279,9 +1325,15 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
             )
             seen["first_after"] = sizes(first)
             for divider in second.query(Divider):
-                # This bare app joins no saver at quit, as the fleet UI's does: wait here.
+                # Each drain done: landed, or refused.
                 saver = divider._autosave
                 assert saver is not None and await asyncio.to_thread(saver.settled, 5.0)
+            # Settled is not saved: a refused save settles too, still dirty. The fleet UI's
+            # quit tries it again and waits for it (``FleetApp.on_unmount``); this bare app
+            # has no such quit, so the test does what that quit does, and every save lands.
+            assert Autosave.flush_all(host, timeout=budget(Autosave.JOIN_S)) == []
+            seen["refused"] = gave_up.is_set()
+            seen["state"] = json.loads((isolated_home / "state.json").read_text())
             return seen
 
     seen = asyncio.run(run())
@@ -1290,7 +1342,9 @@ def test_a_board_line_resizes_its_own_project_board_and_restores_in_the_tab(
     # and its detail pane runs from row 31 to the bottom of the 50-row terminal.
     assert seen["second"] == (70, 50 - 31)
     assert seen["first_after"] == seen["first_before"], "the hidden project's board is untouched"
-    state = json.loads((isolated_home / "state.json").read_text())
+    assert seen["refused"] is held, "held, the detail's first save was refused the lock"
+    state = seen["state"]
+    assert isinstance(state, dict)
     assert DETAIL_HEIGHT_KEY in state and state[COLUMN_WIDTH_KEY] != 60
 
 
@@ -1462,7 +1516,10 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
             for wid in ("#codename", "#rename-codename", "#role-perm-coder", "#accounts-pick")
             if form.query(wid)
         ]
-        note = shown(form.query_one("#settings-note", Static))
+        # The nickname's words are the panel's now (SU2), said as the field takes the keyboard.
+        field.focus()
+        await pilot.pause()
+        note = form.query_one(HelpPanel).said
         return field.value, str(field.placeholder), line, machine, note
 
     value, placeholder, line, machine_fields, note = drive(project, scenario)
@@ -1471,7 +1528,7 @@ def test_settings_holds_the_nickname_and_shows_the_codename_without_a_rename(
         "fleet id: amber-otter — branches fleet/amber-otter/…; renaming the project renames it"
     ), "no tmux session and no --project: asq names no command (R13)"
     assert machine_fields == [], "no codename field of its own, and nothing machine-wide"
-    assert "The fleet id follows it." in note
+    assert "the fleet id follows" in note, "the codename follows the nickname"
     assert "project rename" not in note, "asq names no command (R13)"
     assert "`" not in note, "the note is a Text: backticks would show as they are"
 

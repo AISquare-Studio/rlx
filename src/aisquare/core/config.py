@@ -2,10 +2,13 @@
 
 Two layers. The SYSTEM defaults are the field defaults of the models below and
 live nowhere else (:func:`system_defaults` dumps them). The USER's file,
-``config.toml``, holds only what the user changed: :func:`save_config` writes the
-keys that differ from the system defaults, and :func:`load_config` lays the file
-over them, so a key nobody set follows the system default even after it changes,
-and :func:`reset_config` moving the file aside is a reset of every setting.
+``config.toml``, holds only what the user set: :func:`save_config` writes the keys
+that differ from the system defaults, every key the file holds already, and the keys
+a setter names, even at today's default (CF1: what the person set is theirs), and
+:func:`load_config` lays the file over the defaults, so a key nobody set follows the
+system default even after it changes, and one somebody set keeps their value. A key
+leaves the file only when it is unset (``unset`` on :func:`save_config`), and
+:func:`reset_config` moving the file aside is a reset of every setting.
 Unknown keys in the file are ignored so old configs keep loading.
 """
 
@@ -15,20 +18,29 @@ import codecs
 import contextlib
 import contextvars
 import errno
+import math
 import os
 import re
 import shutil
 import stat
 import tomllib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 import tomli_w
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from aisquare.core import paths
 from aisquare.core.atomic import write_replacing
@@ -709,11 +721,6 @@ _MIGRATIONS: tuple[Callable[[dict[str, Any]], None], ...] = (
 )
 
 
-#: The top-level keys every release up to 0.8.0 wrote into the file whatever their value,
-#: and that this build writes only when changed: a file written whole holds all three.
-_WRITTEN_WHOLE_BY = ("profile", "api_url", "default_pool")
-
-
 def _written_whole(data: dict[str, Any]) -> bool:
     """Whether ``data`` is a file a release before the layers saved, every setting written out.
 
@@ -722,19 +729,28 @@ def _written_whole(data: dict[str, Any]) -> bool:
     — an older install sharing ``~/.rlx``, or a move back and forth — says 2 while
     holding every value that release's defaults gave it. A version cannot record that, nor
     can a marker this build writes: those releases keep a key they do not know. The
-    file's values can. Those releases always wrote ``profile``, ``api_url`` and
-    ``default_pool``, and every setting the user left alone at version 1's default. This
-    build never writes a value at its own default, outside the role tables it writes whole
+    file's keys can. Each of those releases (0.5.0 to 0.8.0: the first to keep a key it does
+    not know, and so a version, through its save) wrote every setting it had, whatever its
+    value (``model_dump(exclude_none=True)``), and this build writes a key only where the
+    person set it (CF1) or in the role tables it writes whole
     (:func:`_with_whole_role_tables`).
 
-    Both, then: the three keys, and a value at a default version 1 had and this build
-    keeps. The three keys alone were not enough: a user who set all three away from their
-    defaults had every save of theirs read as whole, and an ``accounts.pick = "default"``
-    or ``on_limit = "wait"`` they chose dropped on every load (review of #259, round 13).
-    Compared with version 1's defaults as well as this build's, a later build that moves a
-    default does not read this build's choice of the new one as a sign of a whole file.
+    Both, then: every setting all of those releases wrote (:data:`_WRITTEN_BY_EVERY_WHOLE_SAVE`),
+    and a value at a default version 1 had and this build keeps. ``profile``, ``api_url``
+    and ``default_pool``, the first test, were not enough. A user who set all three away
+    from their defaults had every save of theirs read as whole, and an ``accounts.pick =
+    "default"`` or ``on_limit = "wait"`` they chose dropped on every load (review of #259,
+    round 13). With CF1 a save keeps a key the person set at its default, so the three plus
+    one such key (``accounts.switch_at = 85``) misread the same way (review of CF1). Every
+    setting version 1 had was too many: 0.5.0 and 0.6.0 wrote 14 and 20 of its 29 (no
+    ``[accounts]``, ``[snapshot]`` or ``[experiment]``), and their whole save of a version-3
+    file read as this build's own, each of its values the person's from then on (tester of
+    CF1). No setup flow writes all of those 14: ``explainability``'s ``agent_name_template``,
+    ``roles`` and ``proxy_url`` are set by hand, a target's own going in its table. Compared
+    with version 1's defaults as well as this build's, a later build that moves a default
+    does not read this build's choice of the new one as a sign of a whole file.
     """
-    if not all(key in data for key in _WRITTEN_WHOLE_BY):
+    if not all(_holds_path(data, key) for key in _WRITTEN_BY_EVERY_WHOLE_SAVE):
         return False
     then, today = _flat(_V1_DEFAULTS), _flat(system_defaults())
     return any(
@@ -742,6 +758,39 @@ def _written_whole(data: dict[str, Any]) -> bool:
         for key, value in _flat(data).items()
         if not key.startswith("fleet.roles.")
     )
+
+
+#: The settings every release that saved a file whole and kept its ``config_version`` wrote:
+#: 0.5.0's, each in 0.6.0's 20 and in 0.7.0's and 0.8.0's 29 (:data:`_V1_DEFAULTS` outside
+#: the role tables), read off each tag's models. Frozen, as :data:`_V1_DEFAULTS` is. An
+#: empty table counts as one setting, as ``[team.profiles]`` was written.
+_WRITTEN_BY_EVERY_WHOLE_SAVE = (
+    "profile",
+    "api_url",
+    "default_pool",
+    "capture.enabled",
+    "redaction.level",
+    "explainability.enabled",
+    "explainability.proxy_url",
+    "explainability.agent_name_template",
+    "explainability.target",
+    "explainability.roles",
+    "explainability.targets",
+    "explainability.ship",
+    "explainability.gateway_url",
+    "team.profiles",
+)
+
+
+def _holds_path(data: dict[str, Any], dotted: str) -> bool:
+    """Whether ``data`` holds the key at ``dotted``, whatever its value: a table with entries
+    in it holds the table's own key too."""
+    node: Any = data
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
 
 
 def _migrate(data: dict[str, Any]) -> None:
@@ -869,11 +918,17 @@ class FleetSettings(BaseModel):
     Unbounded, ``busy_hold_minutes = inf`` saved, and every held spawn then crashed
     computing its retry time instead of refusing.
 
-    Auto-stop (P2-W1b, #283): with ``auto_stop_finished`` a worker of a role in
-    ``auto_stop_roles`` that has finished — its task closed (or a ``result`` posted),
-    nothing claimed, nothing addressed to it unread, nothing queued for it, an empty input
-    box — and has sat idle ``auto_stop_idle_minutes`` is stopped, ``actor=auto-stop``.
-    Coders are not in the default list: a coder in review may be reopened.
+    Auto-stop (P2-W1b, #283; AS1): with ``auto_stop_finished`` a worker of a role in
+    ``auto_stop_roles`` that has finished — its work handed off (its task closed, in review
+    as its coder's, or its verdict posted), no claim but on a task in review, nothing
+    addressed to it unread, nothing queued for it, an empty input box, nothing of its own
+    running — and has sat idle ``auto_stop_idle_minutes`` is stopped, ``actor=auto-stop``,
+    and parked: its claims, worktree and session kept, and woken when something is
+    addressed to it (by a ``fleet tell``, or a ``note`` or ``task reopen`` command, at once;
+    else by the watcher's tick, which wakes nothing with ``[watch] auto_stop`` off). The
+    default covers every worker role, coders included (a coder in
+    review that is reopened wakes); a manager or the captain is never stopped. Narrow the
+    list to keep a role running.
 
     ``first_prompt`` is how an agent's first message reaches it (P0-W1a, #122):
     ``argv``, Claude Code's own command line (``claude -- "<prompt>"``), for a Claude
@@ -940,7 +995,7 @@ class FleetSettings(BaseModel):
     auto_stop_finished: bool = True
     auto_stop_idle_minutes: float = Field(default=5.0, ge=0)
     auto_stop_roles: list[str] = Field(
-        default_factory=lambda: ["tester", "reviewer", "validator", "ui-tester"]
+        default_factory=lambda: ["coder", "runner", "tester", "reviewer", "validator", "ui-tester"]
     )
     pane_clipboard: Literal["off", "on"] = "off"
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's
@@ -978,7 +1033,10 @@ class WatchSettings(BaseModel):
     ``interval_seconds`` is one tick. ``github`` (off by default: it leaves the machine)
     asks GitHub for each project's open pull requests every ``github_every_seconds``,
     with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs P2-W1b's
-    ``reap --finished`` each tick. ``sources`` are the operator's own commands.
+    ``reap --finished`` each tick, then wakes each agent it parked that something is now
+    addressed to (AS1); off, the tick does neither, and a parked agent wakes only when told
+    (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command line.
+    ``sources`` are the operator's own commands.
     """
 
     interval_seconds: int = Field(default=60, ge=1)
@@ -1238,12 +1296,35 @@ class TraySettings(BaseModel):
         return data
 
 
+SILENCE_OFF: Final = "off"
+"""Silence mode off (``[ui] bell`` on): every need rings and draws its needs-you dot."""
+SILENCE_CRITICAL: Final = "critical"
+"""Silence mode on with *Critical needs still show while silenced* ticked (SM1, ``[ui]
+critical_while_silenced``): only a critical need (``services.needs.CRITICAL``) rings and draws
+the project's dot; an agent waiting on the person stays silent."""
+SILENCE_ALL: Final = "all"
+"""Silence mode on, as 0.10.3 had it (OA2): no bell, and no needs-you dot anywhere."""
+Silence = Literal["off", "critical", "all"]
+"""How silent rlx is (:attr:`UiSettings.silence`): :data:`SILENCE_OFF`,
+:data:`SILENCE_CRITICAL` or :data:`SILENCE_ALL`."""
+
+
+def silence_of(bell: bool, critical_while_silenced: bool) -> Silence:
+    """How silent ``[ui] bell`` and ``[ui] critical_while_silenced`` make rlx: off while the
+    bell is on, whatever the other says; silenced, critical-only with it ticked (SM1), else
+    silence (OA2, the default)."""
+    if bell:
+        return SILENCE_OFF
+    return SILENCE_CRITICAL if critical_while_silenced else SILENCE_ALL
+
+
 ICON_STYLES: tuple[str, ...] = ("outline", "solid", "symbols", "bar")
 """``[ui] icons``' values: the app's four sets of marks (IC1, ``cli.ui.icons.STYLES``), in App
 settings ▸ Display's order."""
-DEFAULT_ICON_STYLE = "outline"
-"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: the
-owner's pick (2026-12-07). The team's poll picks this one word."""
+DEFAULT_ICON_STYLE = "symbols"
+"""The set a fresh home draws, and the one a missing or unknown ``[ui] icons`` reads as: Symbols,
+the owner's pick (2026-12-09; Outline was, from 2026-12-07). A file that sets ``icons`` keeps its
+own set (CF1). The team's poll picks this one word."""
 
 
 def icon_style_of(value: object) -> str:
@@ -1282,22 +1363,26 @@ class UiSettings(BaseModel):
     ``fade_unfocused`` (the side without the keyboard drawn faded), ``bell`` (the terminal
     bell when an agent needs its person, and the needs-you mark wherever rlx draws one; off is
     silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
-    :attr:`silenced`), ``board_autoscroll`` (the board follows its live feed when it opens;
+    :attr:`silenced`), ``critical_while_silenced`` (off by default: while silenced, what rlx
+    failed at and a person must act on still rings and draws the project's dot, SM1;
+    :attr:`silence`), ``board_autoscroll`` (the board follows its live feed when it opens;
     ``a`` still toggles it) and ``ask_for_star`` (now and then, at a good moment, a calm toast
     asks for a GitHub star on rlx, ``services.star``; off, it never asks and never asks ``gh``
-    about it).
+    about it) and ``show_power_saver_toggle`` (QT1: power saver's quick toggle at the end of the
+    sidebar's *Settings* row; off hides it, and power saver itself is left as it is).
 
-    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, the
-    default, Solid, Symbols, a colour bar), chosen under Display and drawn at once, as a theme
+    ``icons`` (IC1): the look of the app's own marks, one of :data:`ICON_STYLES` (Outline, Solid,
+    Symbols, the default, a colour bar), chosen under Display and drawn at once, as a theme
     is; a value it does not know reads as :data:`DEFAULT_ICON_STYLE`.
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
     action asks is read from the file at each press (``settings.asks_first``), so two asqs
-    on one home agree at once. ``bell`` alone is read again with each fleet frame
-    (``settings.bell_setting``): silence turned on in one asq is the other's, and ``board
-    -w``'s, within a tick, before that frame can ring.
+    on one home agree at once. ``bell`` and ``critical_while_silenced`` alone are read again
+    with each fleet frame (``settings.silence_setting``): silence, or its critical-only
+    choice, turned on in one asq is the other's, and ``board -w``'s, within a tick, before
+    that frame can ring.
     """
 
     always_show_project_path: bool = False
@@ -1308,14 +1393,25 @@ class UiSettings(BaseModel):
     show_live_count: bool = True
     fade_unfocused: bool = True
     bell: bool = True
+    critical_while_silenced: bool = False
     board_autoscroll: bool = True
     ask_for_star: bool = True
+    show_power_saver_toggle: bool = True
     icons: Annotated[str, BeforeValidator(icon_style_of)] = DEFAULT_ICON_STYLE
 
     @property
     def silenced(self) -> bool:
-        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark."""
+        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark on
+        an agent waiting on the person; with ``critical_while_silenced`` (SM1), a critical need
+        still rings and draws the project's dot (:attr:`silence`)."""
         return not self.bell
+
+    @property
+    def silence(self) -> Silence:
+        """How silent rlx is: :data:`SILENCE_OFF` while ``bell`` is on, whatever
+        ``critical_while_silenced`` says; silenced, :data:`SILENCE_CRITICAL` with it ticked,
+        else :data:`SILENCE_ALL` (0.10.3's silence, the default)."""
+        return silence_of(self.bell, self.critical_while_silenced)
 
     @model_validator(mode="after")
     def _stop_kept_in_step(self) -> UiSettings:
@@ -1372,6 +1468,106 @@ class SharingSettings(BaseModel):
     active_ping: bool = True
 
 
+class PercentRange(NamedTuple):
+    """Where a power saver limit may sit: ``low`` to ``high`` percent, in steps of ``step``."""
+
+    low: int
+    high: int
+    step: int
+
+    def kept(self, value: float) -> int:
+        """``value`` on the nearest step, inside the range."""
+        stepped = self.low + round((value - self.low) / self.step) * self.step
+        return int(min(self.high, max(self.low, stepped)))
+
+
+POWER_SAVER_RANGES: Final[dict[str, PercentRange]] = {
+    "cpu_percent": PercentRange(10, 80, 5),
+    "memory_percent": PercentRange(20, 80, 5),
+}
+"""``[power_saver]``'s two limits and where each may sit (PS1)."""
+
+
+class PowerSaverSettings(BaseModel):
+    """``[power_saver]`` — keep rlx to a CPU and memory budget while a person needs the machine
+    (PS1, the owner's ask): App settings ▸ User preferences ▸ *Power saver*, the tray's *Power
+    saver* item and ``rlx power-saver on|off``.
+
+    ``enabled`` off, the default. On, rlx keeps its agents and itself (``services.power_saver``):
+    every agent process at background priority; new spawns held, and ``fleet gate`` one run at
+    a time, while rlx is over either limit; a board note to every running manager; and, while
+    memory stays over its limit, the agents idle at an empty prompt paused, largest first.
+
+    ``cpu_percent`` (10 to 80, in steps of 5, default 25) and ``memory_percent`` (20 to 80,
+    default 35) are shares of the whole machine: the summed CPU of rlx's processes over every
+    logical CPU, and their resident memory over the machine's. A value off its range or its step
+    (a hand edit, ``config set``) is put on the nearest step inside it, and the change is kept
+    in :attr:`clamped`, which every surface says (never silent)."""
+
+    enabled: bool = False
+    cpu_percent: int = 25
+    memory_percent: int = 35
+    _clamped: dict[str, tuple[object, int]] = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _onto_a_step(cls, data: Any, handler: Any) -> Any:
+        """Each limit the file gives put on its range's nearest step, and what it said kept
+        beside what is used (:attr:`clamped`). A value that is no number is left for the field
+        to refuse, as any other field's is."""
+        moved: dict[str, tuple[object, int]] = {}
+        if isinstance(data, dict):
+            data = dict(data)
+            for key, span in POWER_SAVER_RANGES.items():
+                said = data.get(key)
+                if isinstance(said, bool):  # a switch's value, not a share: refused, not 1
+                    raise ValueError(f"{key} is a percentage, not {str(said).lower()}")
+                number = _a_number(said)
+                if number is None:
+                    continue
+                kept = span.kept(number)
+                if kept != number:
+                    moved[key] = (said, kept)
+                data[key] = kept
+        model = handler(data)
+        model._clamped = {**model._clamped, **moved} if moved else model._clamped
+        return model
+
+    @property
+    def clamped(self) -> dict[str, tuple[object, int]]:
+        """Each limit whose value was moved onto its range: what was given, and what is used."""
+        return dict(self._clamped)
+
+    def clamp_lines(self) -> list[str]:
+        """What :attr:`clamped` says, one line a limit: ``cpu_percent was 95: it is 10 to 80 in
+        steps of 5, so 80 is used``."""
+        lines = []
+        for key, (said, kept) in self._clamped.items():
+            span = POWER_SAVER_RANGES[key]
+            lines.append(
+                f"{key} was {said}: it is {span.low} to {span.high} in steps of {span.step}, "
+                f"so {kept} is used"
+            )
+        return lines
+
+
+def _a_number(value: object) -> float | None:
+    """``value`` as a number when it is one (an int, a float, or a string of one), else
+    ``None``; never a bool, and never ``nan`` or an infinity."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
+
+
 class AppConfig(BaseModel):
     """Root configuration object persisted at ``~/.rlx/config.toml``."""
 
@@ -1397,6 +1593,7 @@ class AppConfig(BaseModel):
     tray: TraySettings = Field(default_factory=TraySettings)
     sharing: SharingSettings = Field(default_factory=SharingSettings)
     service: ServiceSettings = Field(default_factory=ServiceSettings)
+    power_saver: PowerSaverSettings = Field(default_factory=PowerSaverSettings)
 
 
 #: Sections an older build read and this one does not, each with why. An unknown section
@@ -1436,23 +1633,105 @@ def system_defaults() -> dict[str, Any]:
 
 
 def overrides(config: AppConfig) -> dict[str, Any]:
-    """What of ``config`` differs from the system defaults: what a save writes of it."""
+    """What of ``config`` differs from the system defaults. A save writes this, and the keys
+    the file holds already or the setter names (:func:`save_config`); :func:`yours` is that."""
     return _overrides(_dumped(config), system_defaults(), config)
 
 
+Key = tuple[str, ...]
+"""A setting by its path through the file's tables: ``("ui", "icons")``. A tuple, not a dotted
+string, so a role or a target whose name holds a dot is still one step."""
+
+
+def key_path(key: str | Sequence[str]) -> Key:
+    """``key`` as a :data:`Key`: a dotted string (``"ui.icons"``, as ``config set`` takes it)
+    split at its dots; a path already, as it is."""
+    return tuple(key.split(".")) if isinstance(key, str) else tuple(key)
+
+
+def _held(data: dict[str, Any], at: Key = ()) -> frozenset[Key]:
+    """Every value ``data`` (a parsed file) holds, by its path. A table is never a setting
+    itself, so an empty one holds none."""
+    found: set[Key] = set()
+    for key, value in data.items():
+        if isinstance(value, dict):
+            found |= _held(value, (*at, key))
+        else:
+            found.add((*at, key))
+    return frozenset(found)
+
+
+def _unset_key(data: dict[str, Any], key: Key) -> None:
+    """``key`` out of ``data`` (what a save writes), and every table it leaves empty with it:
+    an empty ``[team.profiles.<role>]`` would read as a declared role."""
+    if not key:
+        return
+    head, *rest = key
+    if not rest:
+        data.pop(head, None)
+        return
+    node = data.get(head)
+    if isinstance(node, dict):
+        _unset_key(node, tuple(rest))
+        if not node:
+            del data[head]
+
+
+def held_keys(path: Path | None = None) -> frozenset[Key]:
+    """The settings the user's file at ``path`` (default: the standard location) holds, by
+    their path: what the person set, which a save keeps even at today's default (CF1).
+
+    Read as :func:`load_config` reads the file, its steps (:data:`_MIGRATIONS`) taken first: a
+    version-1 file holds only what differed from version 1's defaults. Empty for no file;
+    raises what reading or parsing it raises."""
+    target = Path(os.path.realpath(path or paths.config_path()))
+    try:
+        raw = despite_windows_contention(target.read_bytes)
+    except FileNotFoundError:
+        return frozenset()
+    data = _parse_toml(raw)
+    _migrate(data)
+    return _held(data)
+
+
+def yours(path: Path | None = None) -> dict[str, Any]:
+    """What the user's file at ``path`` sets, nested as it holds it, each at the value it
+    loads as: every value that differs from the system default, and a key the file holds at
+    one (a choice, CF1). Not the role tables a save writes whole for older releases, but what
+    of them differs. What ``config list --overrides`` prints."""
+    config = load_config(path)
+    chosen = frozenset(key for key in held_keys(path) if not written_whole_for_old_builds(key))
+    return _overrides(_dumped(config), system_defaults(), config, keep=chosen)
+
+
+def written_whole_for_old_builds(key: Key) -> bool:
+    """Whether ``key`` is in a role table, which every save writes whole whatever the person
+    set (:func:`_with_whole_role_tables`): its being in the file says no one chose it."""
+    return key[:2] == ("fleet", "roles")
+
+
 def _overrides(
-    values: dict[str, Any], defaults: dict[str, Any], model: Any = None
+    values: dict[str, Any],
+    defaults: dict[str, Any],
+    model: Any = None,
+    *,
+    keep: frozenset[Key] = frozenset(),
+    at: Key = (),
 ) -> dict[str, Any]:
-    """What of ``values`` differs from ``defaults``, table by table.
+    """What of ``values`` differs from ``defaults``, table by table, and what ``keep`` names.
 
     A key at its default is left out, at any depth, and a table left with nothing is
-    left out with it; a list is one value, compared whole. A key ``defaults`` has no
+    left out with it; a list is one value, compared whole. But a key at its default that
+    ``keep`` names by its path (``at`` is the path to ``values``) stays: one the person set
+    (:func:`save_config`, CF1). A key ``defaults`` has no
     entry for stays: a key this build does not know, or an entry the user added to a
     mapping (``[team.profiles.<role>]``, ``[explainability.targets.<name>]``), whose
     being there is itself a setting. Such an entry is kept even when empty, holding
     only what differs from its model's defaults when ``model`` (what ``values`` was
     dumped from) says which model that is; without one, as for a file's own data
-    (:func:`_keep_only_what_v1_did_not_write_by_default`), it is kept whole.
+    (:func:`_keep_only_what_v1_did_not_write_by_default`), it is kept whole. ``keep``
+    does not reach inside such an entry: it has no system default to follow, and a field
+    at its model's default there binds nothing (a version-1 file's ``env = {}``).
     """
     kept: dict[str, Any] = {}
     for key, value in values.items():
@@ -1460,10 +1739,10 @@ def _overrides(
         if key in defaults:
             default = defaults[key]
             if isinstance(value, dict) and isinstance(default, dict):
-                nested = _overrides(value, default, sub)
+                nested = _overrides(value, default, sub, keep=keep, at=(*at, key))
                 if nested:
                     kept[key] = nested
-            elif value != default:
+            elif value != default or (*at, key) in keep:
                 kept[key] = value
         elif isinstance(value, dict) and isinstance(sub, BaseModel):
             try:
@@ -1538,12 +1817,14 @@ def defaults_a_whole_file_reader_lacks(config: AppConfig) -> list[tuple[str, Any
 
 def holds_a_setting(path: Path | None = None) -> bool:
     """Whether the file at ``path`` (default: the standard location) holds anything a reset
-    would undo: a value that is not the system default, or a key this build does not know.
+    would undo: a value that is not the system default, a key this build does not know, or a
+    key the person set at its default (CF1: theirs, which the reset takes back to not set).
 
     Not whether a file is there: every save leaves one, holding at least its
     ``config_version`` and the whole role tables, and a reset of that kept a backup of
-    nothing and said the user's settings were in it (review of #261, m8). A file that
-    cannot be read holds something, and resetting it is the repair.
+    nothing and said the user's settings were in it (review of #261, m8). So the role tables
+    count only for what of them differs. A file that cannot be read holds something, and
+    resetting it is the repair.
     """
     target = Path(os.path.realpath(path or paths.config_path()))
     try:
@@ -1560,7 +1841,9 @@ def holds_a_setting(path: Path | None = None) -> bool:
     experimental = data.get("experimental")
     if isinstance(experimental, dict) and isinstance(experimental.get("remote"), bool):
         del experimental["remote"]
-    return bool(_overrides(data, system_defaults()))
+    return bool(_overrides(data, system_defaults())) or any(
+        not written_whole_for_old_builds(key) for key in _held(data)
+    )
 
 
 def _overlay(defaults: Any, layer: Any) -> Any:
@@ -1808,17 +2091,44 @@ def _parsed(target: Path, raw: bytes, *, copy: bool = True) -> AppConfig:
 
 
 def save_config(
-    config: AppConfig, path: Path | None = None, *, discard_unreadable: bool = False
+    config: AppConfig,
+    path: Path | None = None,
+    *,
+    discard_unreadable: bool = False,
+    chosen: Iterable[str | Sequence[str]] = (),
+    unset: Iterable[str | Sequence[str]] = (),
+    keep_held: bool = True,
 ) -> Path:
     """Write ``config`` as TOML to ``path`` (default: the standard location).
 
     Parent directories are created on demand. Returns the written path.
 
-    **Only what differs from the system defaults is written** (:func:`overrides`): the
-    file is the user's layer over the defaults, so a value nobody changed is not in it
-    and follows the default when that changes, and a config at every default writes a
-    file with nothing but its ``config_version``. Up to version 1 every setting was
-    written out, and nothing could tell a user's choice from a default afterwards.
+    **Only what the user set is written**: the file is the user's layer over the defaults,
+    so a value nobody set is not in it and follows the default when that changes, and a
+    config at every default writes a file with nothing but its ``config_version``. Up to
+    version 1 every setting was written out, and nothing could tell a user's choice from a
+    default afterwards. What the user set is, each at ``config``'s value for it:
+
+    - a value that differs from the system default (:func:`overrides`);
+    - a key the file holds already (:func:`held_keys`), even at today's default: it was
+      someone's choice, and pruned, it moved the next time a release changed that default
+      (CF1, the owner's rule: what the person set is theirs);
+    - a key ``chosen`` names (a dotted ``"ui.icons"`` or a :data:`Key`), even at today's
+      default: one the person set in this save, ``config set`` of the default's own value
+      among them.
+
+    So a save of one setting writes no untouched default. A key leaves the file only when
+    ``unset`` names it, whatever ``config`` holds for it (it then loads as the default):
+    ``config unset``, and ctrl+z of the first change ever made to it. :func:`reset_config`
+    takes every key out. A key of an entry the user added to a mapping (a role binding)
+    follows that entry's own rule (:func:`_overrides`).
+
+    ``keep_held`` off: a start over, ``init --reinit`` writing the defaults over the file.
+    The keys the file holds are not kept, so only what differs from the defaults (what the
+    reset carries over: the login item's choice, Remote's switch) and what ``chosen`` names
+    are written, and nothing the person had set reads as theirs afterwards. Kept, each came
+    back at today's default and stayed pinned there (tester of CF1). Keys this build does not
+    know are still kept, as they always were.
 
     **A file already there that cannot be read is not written over** unless
     ``discard_unreadable`` says to: its read error is raised and the file is
@@ -1902,6 +2212,8 @@ def save_config(
     written.parent.mkdir(parents=True, exist_ok=True)
 
     dumped = _dumped(config)
+    gone = {key_path(key) for key in unset}
+    keep = {key_path(key) for key in chosen}
     if written.exists():
         # Keys this build has never heard of belong to whoever wrote them; see
         # _keep_unknown. A file this read cannot parse or decode is written over
@@ -1922,7 +2234,8 @@ def save_config(
         # fail-open the result is a green-looking machine with no tracing".
         # A file that is busy for 40 microseconds is not one we cannot read.
         try:
-            existing = _parse_toml(despite_windows_contention(written.read_bytes))
+            raw = despite_windows_contention(written.read_bytes)
+            existing = _parse_toml(raw)
         except FileNotFoundError:
             pass  # gone since `exists()`: nothing is left to keep
         except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -1932,9 +2245,18 @@ def save_config(
             dumped = _keep_unknown(existing, dumped, config)
             for name in RETIRED_SECTIONS:
                 dumped.pop(name, None)
+            # What the person set, as a load reads it: after the steps, so a version-1
+            # file's values at version 1's defaults are no one's choice (unchanged).
+            if keep_held:
+                held = _parse_toml(raw)
+                _migrate(held)
+                keep |= _held(held)
     # Kept in full until here: _keep_unknown follows the model into every section, and
     # a section at its defaults may still hold keys this build does not know.
-    dumped = _with_whole_role_tables(_overrides(dumped, system_defaults(), config), dumped)
+    sparse = _overrides(dumped, system_defaults(), config, keep=frozenset(keep - gone))
+    for key in gone:
+        _unset_key(sparse, key)
+    dumped = _with_whole_role_tables(sparse, dumped)
     # What this writes is this build's, at the version every step has reached (_migrate).
     payload = tomli_w.dumps(_versioned(dumped))
 
@@ -2001,7 +2323,7 @@ def _a_mode_to_keep(written: Path) -> bool:
 _BACKUP_STAMP = "%Y%m%dT%H%M%SZ"
 
 
-def reset_config(path: Path | None = None) -> Path | None:
+def reset_config(path: Path | None = None, *, keep_power_saver: bool = False) -> Path | None:
     """Every setting back to its system default: returns where the user's file went, or ``None``.
 
     The file at ``path`` (default: the standard location) moves aside to
@@ -2021,13 +2343,16 @@ def reset_config(path: Path | None = None) -> Path | None:
     the next ``rlx init`` would add back an item they had turned off (the manager's decision
     on #33). And ``[experimental] remote`` once decided, for the same reason: undecided again,
     a home where Remote was set up would read as on, an off undone behind the person's back
-    (#46). The new file holds those and ``config_version`` alone.
+    (#46). And ``[power_saver]`` as the file holds it, with ``keep_power_saver``: a reset run
+    from a fleet agent's environment leaves the owner's switch and limits alone, as
+    ``rlx power-saver`` and ``config set`` refuse them there (PS1). The new file holds those
+    and ``config_version`` alone.
     """
     target = path or paths.config_path()
     written = Path(os.path.realpath(target))
     if not written.is_file() or not holds_a_setting(target):
         return None
-    kept = _kept_by_a_reset(written)
+    kept = _kept_by_a_reset(written, keep_power_saver=keep_power_saver)
     stamp = datetime.now(UTC).strftime(_BACKUP_STAMP)
     backup = target.with_name(f"{target.name}.bak-{stamp}")
     counter = 1
@@ -2055,24 +2380,29 @@ class _KeptExperimental(BaseModel):
 
 
 class _KeptByAReset(BaseModel):
-    """What a reset leaves in ``config.toml``: its version, ``[service]``, and
-    ``[experimental] remote``, each only when the file held it."""
+    """What a reset leaves in ``config.toml``: its version, ``[service]``,
+    ``[experimental] remote`` and, from an agent's environment, ``[power_saver]``, each only
+    when the file held it."""
 
     config_version: int = CONFIG_VERSION
     service: ServiceSettings | None = None
     experimental: _KeptExperimental | None = None
+    power_saver: dict[str, Any] | None = None
 
 
-def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
+def _kept_by_a_reset(written: Path, *, keep_power_saver: bool = False) -> _KeptByAReset | None:
     """What of the file at ``written`` a reset leaves in place: its ``[service]`` table's
     ``start_at_login`` and its ``[experimental] remote``, when it holds them, read from its
     text when the file does not parse (:func:`salvaged_start_at_login`,
     :func:`salvaged_remote`): the reset rlx recommends for a broken file must not lose an off
-    (tester of #33, round 2). ``None`` when it holds neither."""
+    (tester of #33, round 2). With ``keep_power_saver``, its ``[power_saver]`` table as it
+    holds it, when it parses (one that does not reads as power saver off already). ``None``
+    when it holds none of them."""
     try:
         raw = despite_windows_contention(written.read_bytes)
     except OSError:
         return None
+    saver: dict[str, Any] | None = None
     try:
         data = _parse_toml(raw)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -2080,11 +2410,15 @@ def _kept_by_a_reset(written: Path) -> _KeptByAReset | None:
     else:
         login = _a_choice(data, "service", "start_at_login")
         remote = _a_choice(data, "experimental", "remote")
-    if login is None and remote is None:
+        table = data.get("power_saver")
+        if keep_power_saver and isinstance(table, dict) and table:
+            saver = table
+    if login is None and remote is None and saver is None:
         return None
     return _KeptByAReset(
         service=None if login is None else ServiceSettings(start_at_login=login),
         experimental=None if remote is None else _KeptExperimental(remote=remote),
+        power_saver=saver,
     )
 
 

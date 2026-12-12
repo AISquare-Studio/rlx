@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import math
+import sys
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -29,6 +30,7 @@ from textual.widgets import Button, Static, TabbedContent
 
 from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen
+from aisquare.cli.ui.settings_kit import HelpPanel
 from aisquare.cli.ui.sidebar import (
     GREEN,
     ORANGE_RED,
@@ -53,7 +55,12 @@ from aisquare.cli.ui.views.app_settings import (
 from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.remote import RemotePanel
 from aisquare.cli.ui.views.settings_captain import CaptainToggle, ExperimentalSection
-from aisquare.cli.ui.views.settings_hub import SettingsHubView
+from aisquare.cli.ui.views.settings_hub import (
+    DOCTOR_FOUND,
+    FLEET_ABOUT,
+    LINKS,
+    SettingsHubView,
+)
 from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
@@ -77,7 +84,7 @@ from tests import toast_log
 from tests.fleet_fakes import list_agents_as
 from tests.test_claude_accounts import _sign_in
 from tests.test_ui_accounts import _overview, _status
-from tests.test_ui_shell import composited, to_the_sidebar
+from tests.test_ui_shell import composited, composited_text, to_the_sidebar
 from tests.ui_workers import settle_page, settle_until
 
 T = TypeVar("T")
@@ -136,8 +143,9 @@ def test_the_sidebar_has_the_projects_then_settings_and_its_status_and_nothing_e
         sections = [child.id or type(child).__name__ for child in sidebar.children]
         others = app.query_one(OthersSection)
         # Remote's chip (#33) is there too, and shows only while Remote is on: off, as here,
-        # it takes no row. The ⚙ Settings row shares its line with silence mode's toggle (OA2):
-        # the two are read in that line's order.
+        # it takes no row. The ⚙ Settings row shares its line with the quick toggles, power
+        # saver's (QT1; never shown on native Windows) and silence mode's (OA2): they are read in
+        # that line's order.
         rows = [
             row
             for child in others.children
@@ -156,7 +164,8 @@ def test_the_sidebar_has_the_projects_then_settings_and_its_status_and_nothing_e
 
     sections, inside, order, settings, focusable, offered = _drive(go)
     assert sections == ["fleet-header", "actions", "projects-notice", "projects", "others"]
-    assert inside == ["SettingsRow", "SilenceToggle", "StatusLine"]
+    power = [] if sys.platform == "win32" else ["PowerSaverToggle"]
+    assert inside == ["SettingsRow", *power, "SilenceToggle", "StatusLine"]
     # The ⬆ row (tests/test_ui_update_row.py) sits between the two, and shows only while a
     # newer release is offered: never here, as the suite runs from a checkout, which the
     # release check never checks (services.updates.route_is_checked).
@@ -368,18 +377,40 @@ def test_remote_control_opens_the_remote_page_and_captain_app_settings_last_tab(
 
 
 def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
-    async def go(pilot: Pilot[None]) -> tuple[str, list[str], list[str]]:
+    """What each link opens is said in the page's one panel as the link takes the keyboard (SU2),
+    the Fleet's four at once; no line is drawn under a link (nothing is found by the doctor)."""
+
+    async def go(pilot: Pilot[None]) -> tuple[str, list[str], list[str], list[str], list[str]]:
         app = _app(pilot)
         await pilot.click(app.query_one(SettingsRow))
         await settle_page(app)
         hub = app.query_one(SettingsHubView)
+        panel = hub.query_one(HelpPanel)
+        said: list[str] = []
+        for link in hub.query(".hub-link").results(Button):
+            if link.parent is not None and link.parent.display:
+                link.focus()
+                await settle_page(app)
+                said.append(panel.said)
+        # Remote's link shows only while Remote is on (#46).
+        shown = [about for stem, _l, about in LINKS if hub.query_one(f"#hub-{stem}-row").display]
+        drawn = [
+            _shown(line)
+            for line in hub.query(Static).results(Static)
+            if line.display
+            and line.region.area
+            and line.id != "settings-title"
+            and not isinstance(line, HelpPanel)
+        ]
         return (
             _shown(hub.query_one("#settings-title", Static)),
             [str(button.label) for button in hub.query(".hub-link").results(Button)],
-            [_shown(about) for about in hub.query(".hub-about").results(Static)],
+            said,
+            shown,
+            drawn,
         )
 
-    title, links, about = _drive(go)
+    title, links, said, shown, drawn = _drive(go)
     assert title.endswith("Settings")
     assert links == [
         "App settings",
@@ -396,7 +427,9 @@ def test_the_hub_is_titled_settings_and_says_what_each_link_opens() -> None:
         "Pause all…",
         "Resume all…",
     ]
-    assert len(about) == 10 and all(about)  # the Fleet section's four share one line
+    assert len(shown) >= 8, shown
+    assert said == shown + [FLEET_ABOUT] * 4, said
+    assert drawn == ["Fleet"], "the Fleet section's title, and no line under any link"
 
 
 def test_the_tmux_link_sits_after_agent_resources_and_opens_its_page_under_settings(
@@ -543,7 +576,6 @@ def test_adopt_still_works_from_the_tmux_page_under_settings(
 def test_the_usage_link_names_no_agent() -> None:
     """Usage & stats and ``metrics stats`` count every agent's sessions (4cc76f2c), so the
     hub's line for the page names none (review r28 of #113, n4)."""
-    from aisquare.cli.ui.views.settings_hub import LINKS
     from aisquare.core.agent_adapters import adapters
 
     [about] = [about for stem, _label, about in LINKS if stem == "usage-stats"]
@@ -612,25 +644,26 @@ def test_what_the_doctor_found_at_start_is_beside_settings_and_on_the_hubs_docto
         badge_style = str(row.visual.spans[-1].style)  # type: ignore[attr-defined]
         await pilot.click(row)
         await settle_page(app)
-        return _shown(row), badge_style, _shown(app.query_one("#hub-doctor-about", Static))
+        found = app.query_one(f"#{DOCTOR_FOUND}", Static)
+        return _shown(row), badge_style, _shown(found) if found.region.area else ""
 
-    row, style, about = _drive(go, doctor=lambda: [FAILING, WARNING, WARNING, PASSING])
+    row, style, found = _drive(go, doctor=lambda: [FAILING, WARNING, WARNING, PASSING])
     assert row == f"{icons.SETTINGS_NAME}  ✗ 1  ⚠ 2"
     assert "dim" in style and "not bold" in style, "a muted badge beside the bold name"
-    assert about == "the checks — they run when the page opens · the last run found ✗ 1  ⚠ 2"
+    assert found == "the last run found ✗ 1  ⚠ 2", "what is so, drawn under Doctor (SU2)"
 
 
 def test_all_clear_puts_nothing_beside_settings() -> None:
-    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+    async def go(pilot: Pilot[None]) -> tuple[str, bool]:
         app = _app(pilot)
         await pilot.click(app.query_one(SettingsRow))
         await settle_page(app)
-        about = app.query_one("#hub-doctor-about", Static)
-        return _shown(app.query_one(SettingsRow)), _shown(about)
+        found = app.query_one(f"#{DOCTOR_FOUND}", Static)
+        return _shown(app.query_one(SettingsRow)), found.display
 
-    row, about = _drive(go, doctor=lambda: [PASSING])
+    row, found = _drive(go, doctor=lambda: [PASSING])
     assert row == f"{icons.SETTINGS_NAME}"
-    assert about == "the checks — they run when the page opens"
+    assert found is False, "nothing found: no line under Doctor"
 
 
 def test_doctor_shows_the_report_from_start_while_it_runs_the_checks_again() -> None:
@@ -851,7 +884,8 @@ def test_a_login_due_keeps_its_warning_in_the_cells_the_line_has() -> None:
         ):
             app.sidebar.show_headroom(headroom)
             await pilot.pause()
-            painted.append(composited(line).rstrip())
+            # From its first cell of content: its padding is its own (SB1).
+            painted.append(composited_text(app, line)[line.gutter.left :].rstrip())
         return painted
 
     # The sidebar's 28 cells: " left" gives way, the figure and the ⚠ stay (Q8's words).

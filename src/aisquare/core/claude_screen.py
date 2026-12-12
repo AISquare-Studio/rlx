@@ -6,6 +6,7 @@ A reader of Claude Code's screen only: a writer into any agent asks the pane's o
 (``AgentAdapter.screen``), as ``services.captain.screen`` does.
 """
 
+from aisquare.core.agent_adapters.claude_screen import BACKGROUND_WORK as BACKGROUND_WORK
 from aisquare.core.agent_adapters.claude_screen import BOX_BODY_LINES as BOX_BODY_LINES
 from aisquare.core.agent_adapters.claude_screen import FOOTER_LINES as FOOTER_LINES
 from aisquare.core.agent_adapters.claude_screen import INPUT_LINE as INPUT_LINE
@@ -21,6 +22,7 @@ from aisquare.core.agent_adapters.claude_screen import TAIL_LINES as TAIL_LINES
 from aisquare.core.agent_adapters.claude_screen import TRUST as TRUST
 from aisquare.core.agent_adapters.claude_screen import WORKING as WORKING
 from aisquare.core.agent_adapters.claude_screen import YES_NO as YES_NO
+from aisquare.core.agent_adapters.claude_screen import background_tasks as background_tasks
 from aisquare.core.agent_adapters.claude_screen import box_drawn as box_drawn
 from aisquare.core.agent_adapters.claude_screen import box_idle as box_idle
 from aisquare.core.agent_adapters.claude_screen import composer_text as composer_text
@@ -33,6 +35,7 @@ from aisquare.core.agent_adapters.claude_screen import tail as tail
 from aisquare.core.agent_adapters.types import ScreenPrompt as Prompt
 
 __all__ = [
+    "BACKGROUND_WORK",
     "BOX_BODY_LINES",
     "FOOTER_LINES",
     "INPUT_LINE",
@@ -49,6 +52,7 @@ __all__ = [
     "WORKING",
     "YES_NO",
     "Prompt",
+    "background_tasks",
     "box_drawn",
     "box_idle",
     "composer_text",

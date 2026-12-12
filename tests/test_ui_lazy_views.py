@@ -176,7 +176,7 @@ _OPENED = textwrap.dedent(
             app.run_doctor()
             await until(pilot, lambda: app.doctor_checks, "the doctor's second run")
             await page("hub again", SettingsSelected(), "settings-hub")
-            about = str(app.query_one("#hub-doctor-about").render())
+            about = str(app.query_one("#hub-doctor-found").render())
             report["hub kept"] = app.content.get_child_by_id("settings-hub") is hub
             report["hub found"] = "the last run found" in about
             from tests.pane_harness import asks_a_server, socket_of  # last: it imports views

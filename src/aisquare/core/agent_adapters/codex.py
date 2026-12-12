@@ -846,8 +846,14 @@ class CodexAdapter:
     dismiss_key = "Escape"
     #: Measured on 0.162.1 under tmux 3.7c: shift+enter submits the prompt (it arrives
     #: as Enter), ctrl+J inserts the newline. Esc interrupts a turn and shift+tab cycles
-    #: Default/Plan mode, as their names are sent.
-    key_spellings: Mapping[str, str] = MappingProxyType({"S-Enter": "C-j"})
+    #: Default/Plan mode, as their names are sent. Alt+enter (macOS Option+Enter) is sent
+    #: as that measured newline too, never as ``ESC CR``, which was not. Its word moves
+    #: take ctrl and alt on an arrow as they are.
+    key_spellings: Mapping[str, str] = MappingProxyType({"S-Enter": "C-j", "M-Enter": "C-j"})
+    #: None measured: its source binds an undo to alt+z and F7 off Windows, a binding no
+    #: release measured here has, and it keeps ctrl+z for suspending itself. So the fleet
+    #: UI's pane sends nothing for ctrl+z (CZ1), never the byte that would suspend it.
+    undo_key: str | None = None
     accounts = CodexAccounts(SHARE_PARTS)
     plugin = CodexPlugin()
     hook_trust = CodexHookTrust()
@@ -1995,6 +2001,11 @@ class CodexAdapter:
     def unattended_env(self) -> Mapping[str, str]:
         """None: the dialogs Codex opens in a running pane are kept out by
         :meth:`fleet_settings` (its model-switch offer and update notice)."""
+        return MappingProxyType({})
+
+    def account_move_env(self) -> Mapping[str, str]:
+        """None: a Codex thread is resumed only under the ``CODEX_HOME`` it ran under
+        (``capabilities.resumes_across_homes``), so no login it began on is asked about."""
         return MappingProxyType({})
 
     def system_prompt_args(

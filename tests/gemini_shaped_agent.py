@@ -788,6 +788,7 @@ class GeminiShapedAdapter:
     exit_command = "/quit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = {}
+    undo_key: str | None = None
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()
@@ -1132,6 +1133,9 @@ class GeminiShapedAdapter:
         return LaunchPart(env={SYSTEM_SETTINGS_ENV: str(file)}, notes=notes)
 
     def unattended_env(self) -> Mapping[str, str]:
+        return {}
+
+    def account_move_env(self) -> Mapping[str, str]:
         return {}
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:

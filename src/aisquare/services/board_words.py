@@ -190,7 +190,8 @@ RLX_COMMANDS = (
     "config",
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
-    "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
+    "move-home", "note", "open", "outcomes", "persona", "policy", "power-saver", "project",
+    "remember",
     "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
     "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
@@ -211,7 +212,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "captain serve", "captain since", "captain snooze", "captain uav", "captain voice",
     "captain wololo", "capture pause", "capture resume", "capture start", "capture status",
     "capture stop", "code find", "code index", "code refs", "code similar", "config get",
-    "config list", "config redaction", "config reset", "config set", "connectors add",
+    "config list", "config redaction", "config reset", "config set", "config unset",
+    "connectors add",
     "connectors list", "connectors remove", "connectors status", "context add", "context edit",
     "context export", "context import", "context list", "context preview", "context promote",
     "context remove", "context search", "context show", "ctx add", "ctx edit", "ctx export",
@@ -232,7 +234,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics ping",
     "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
     "persona edit", "persona export", "persona import", "persona list", "persona new",
-    "persona rm", "persona show", "persona validate", "policy list", "project forget",
+    "persona rm", "persona show", "persona validate", "policy list", "power-saver off",
+    "power-saver on", "power-saver status", "project forget",
     "project fresh", "project info", "project link", "project list", "project move",
     "project onboard", "project pin", "project prune", "project rename", "project reset",
     "project switch", "project unpin", "remote allow-write", "remote install-page", "remote needs",
@@ -258,7 +261,8 @@ this to the CLI (``tests/test_remote_board_words.py``)."""
 
 HYPHENATED_COMMANDS = (
     "allow-write", "app-entry", "auto-stop", "before-limit", "compact-check", "hand-over",
-    "install-page", "manager-policy", "move-home", "post-root", "read-env-file", "refresh-hooks",
+    "install-page", "manager-policy", "move-home", "post-root", "power-saver", "read-env-file",
+    "refresh-hooks",
     "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
     "user-prompt-submit",
 )  # fmt: skip

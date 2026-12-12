@@ -98,13 +98,15 @@ class ScreenPrompt:
 
     shape: ScreenShape
     """``chooser`` (a numbered menu: its yes is the digit of its first option that says Yes,
-    never a blind ``1``), ``yn`` (a ``[y/N]`` line), ``trust`` (the agent's folder-trust
-    question: trusting a folder is the owner's, so no keys) or ``dialog`` (any other of the
-    agent's own, whose keys mean something new each time: the owner's too, no keys)."""
+    never a blind ``1``; Claude Code's, of its first plain one-time Yes, CC1), ``yn`` (a
+    ``[y/N]`` line), ``trust`` (the agent's folder-trust question: trusting a folder is the
+    owner's, so no keys) or ``dialog`` (any other of the agent's own, whose keys mean
+    something new each time: the owner's too, no keys)."""
     question: str
     yes_key: str | None
     """The tmux key that answers yes; ``None`` where none may (``trust``, ``dialog``) or the
-    options hold no Yes."""
+    options hold no Yes (Claude Code's: none that answers only this one call,
+    ``claude_screen.ONE_CALL_YES``)."""
     no_key: str | None
     whole: str
     """Everything the prompt shows (what its question is about, the question, the options,
@@ -114,7 +116,9 @@ class ScreenPrompt:
     yes_option: str | None = None
     """Its first option that says Yes, in the words the screen draws it (Claude Code's
     trust dialog: ``Yes, I trust this folder``): what the owner is told to choose where the
-    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release)."""
+    answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release). On Claude
+    Code's ``chooser``, its first Yes whether or not :attr:`yes_key` may press it (CC1): a
+    question asked of the person all the same."""
 
 
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
@@ -598,9 +602,10 @@ class AgentScreen:
     screen is not read for one."""
     start_dialog_mark: str | None = None
     """What starts the last line of the agent's screen while a dialog it puts up before its
-    start holds it for the human, where an Enter answers it: Claude Code's ``Enter to
-    confirm``, the row under its folder-trust and MCP-server dialogs alike, the folder's
-    defaulting to ``No, exit`` (measured on 2.1.300); the phrase elsewhere on the screen is
+    start holds it for the human, where an Enter answers it, in any case: Claude Code's
+    ``enter to confirm``, the row under its folder-trust and MCP-server dialogs alike, the
+    folder's defaulting to ``No, exit`` (measured on 2.1.300, where it read ``Enter to
+    confirm``; 2.1.341 wrote it lower case); the phrase elsewhere on the screen is
     the agent's output. A spawn's prompt for an agent whose start the board sees
     (:attr:`starts_at_its_prompt`) waits past ``PROMPT_TIMEOUT`` while none is on screen;
     one the board cannot see start (``--continue``, the board off) is not typed while one
@@ -649,6 +654,14 @@ class AgentScreen:
     ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
     them. ``None`` for an agent whose screen the fleet does not read for one after its
     start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
+    background_on_screen: Callable[[Sequence[str]], list[str] | None] | None = None
+    """What the agent's screen (its visible rows) counts running in the background of its own,
+    each as it says it (Claude Code's footer under its input box: ``1 shell``, ``2 monitors``,
+    ``1 background agent``…, ``claude_screen.background_tasks``, measured on 2.1.340): ``[]``
+    for none, ``None`` for a screen where the count cannot be read (no box drawn). What
+    auto-stop and the power saver ask before they stop or pause an agent
+    (``services.fleet_top.own_work_running``, AS1). ``None`` here for an agent whose screen
+    shows no such count: its process tree alone is read."""
     picker_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) shows a picker the person opened and is at
     (Claude Code's ``/model``, ``/config``…: ``claude_screen.picker_opened``), which asks
@@ -656,6 +669,13 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
+    continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process
+    that signals itself ``SIGTSTP`` is not stopped (the kernel discards the signal: its group
+    has no parent in its session), so ``ps`` cannot tell it; it reads nothing until a
+    ``SIGCONT``. asq's pane offers Resume while it shows (``services.suspended``). ``None``:
+    the screen is not read for it, and only a process ``ps`` shows stopped is."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
@@ -1612,7 +1632,7 @@ class AgentAdapter(Protocol):
     ``exit_command``, ``dismiss_key``, :meth:`queue_args`,
     :meth:`mcp_args`, :meth:`tools_only_args`, :meth:`instruction_files`,
     :meth:`disable_native_teams`, :meth:`fleet_settings`, :meth:`settings_layer`,
-    :meth:`unattended_env`, ``mcp_registration``,
+    :meth:`unattended_env`, :meth:`account_move_env`, ``mcp_registration``,
     :meth:`telemetry_args` with ``telemetry_reader``. Personas: :meth:`system_prompt_args`,
     :meth:`skill_dirs`, :meth:`headless_call` with :meth:`headless_answer`. Accounts:
     ``accounts``.
@@ -1663,6 +1683,12 @@ class AgentAdapter(Protocol):
     Remote's key pad send instead (``core.keys.translate``, ``services.remote_server.
     remote_keys_spelled``): Codex submits on ``S-Enter`` and takes ``C-j`` as its newline.
     Empty where every key means what tmux names it."""
+    undo_key: str | None
+    """The tmux key that undoes the last edit in the agent's prompt, which the fleet UI's
+    pane sends for ctrl+z (CZ1): Claude Code's ``C-_`` (its ``chat:undo``, measured on
+    2.1.340). ``None`` where no such key was measured, and ctrl+z then sends nothing. Never
+    a key that carries ``0x1a`` (``core.keys.carries_suspend``): that byte suspends the
+    agent, and a pane in rlx has no shell to bring it back from."""
     screen: AgentScreen | None
     """How its screen is read (:class:`AgentScreen`); ``None`` for an agent whose screen is
     not read, which the shared code reads as :data:`NO_SCREEN` (:func:`screen_of`)."""
@@ -2048,6 +2074,15 @@ class AgentAdapter(Protocol):
         answered from a phone), which keeps out a prompt of the agent's own that would hold
         its pane for the human and is no work's (Claude Code's session-rating survey);
         empty where none is kept out this way."""
+        ...
+
+    def account_move_env(self) -> Mapping[str, str]:
+        """Environment for every fleet window, whose session rlx may resume on another of the
+        agent's accounts than the one it began on (``fleet switch``, the usage-limit
+        hand-over, a restart onto another slot): what lets the agent go on in that same
+        session, its id and transcript as they were, where it would otherwise stop to ask
+        whose session it is (Claude Code's account prompt, 2.1.339 on); empty for an agent
+        that does not ask."""
         ...
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:

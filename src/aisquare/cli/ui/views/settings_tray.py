@@ -32,23 +32,24 @@ from collections.abc import Callable
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.widgets import Button, Label, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
+from aisquare.cli.ui.settings_kit import Section, SettingRow
 from aisquare.core import terminal_app
-from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
+from aisquare.core.config import AppConfig, Key, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
+from aisquare.services import settings as settings_service
 
 _log = logging.getLogger(__name__)
 
 TITLE = ("Tray", f"the {PRODUCT_NAME} service's icon")
 ABOUT = (
-    f"The {PRODUCT_NAME} service shows it while it runs, within half a minute of switching it "
-    f"on: its menu opens {PRODUCT_NAME}, restarts it or quits it. macOS: the menu bar; Linux: "
-    "the tray, where the desktop has one. A new icon or colour shows at once."
+    f"Shown by {PRODUCT_NAME}'s service within half a minute; on Linux, where the desktop has "
+    "a tray."
 )
 ICON_OPTIONS = (
     ("Backslash", "backslash"),
@@ -75,6 +76,8 @@ DETECTED_LINE = "tray-terminal-detected"
 DETECT_WORKER = "settings-tray-detect"
 """The read of the person's terminal app: one Update and Uninstall wait out
 (``ui.app._waited_reads``)."""
+SHOW_ROW = "tray-enabled-row"
+"""*Show rlx's icon*'s row: its help is :data:`ABOUT`, what the icon is and does."""
 SERVICE_ROW = "tray-service"
 SERVICE_LINE = "tray-service-line"
 START_BUTTON = "tray-service-start"
@@ -157,65 +160,54 @@ class TrayToggle(Vertical):
 
     DEFAULT_CSS = """
     TrayToggle { height: auto; }
-    TrayToggle #tray-service { height: auto; }
-    TrayToggle #tray-service-line { width: 1fr; }
-    TrayToggle #tray-service-start { min-width: 0; }
     """
 
     _shown: TraySettings = TraySettings()
     """What the file held as the rows were last set: what ctrl+z puts back."""
 
     def compose(self) -> ComposeResult:
-        # Here, not at the top: App settings, which holds the form's format, mounts this.
-        from aisquare.cli.ui.views.app_settings import section_title
-
         try:
             settings = load_config().tray
         except Exception:  # a broken config.toml: the form says so; the rows show defaults
             settings = TraySettings()
         self._shown = settings
-        yield Static(section_title(*TITLE), id="tray-title", classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label(SHOW_LABEL, classes="preference-label")
-            yield Switch(settings.enabled, id="tray-enabled")
-        service = Horizontal(id=SERVICE_ROW, classes="row")
+        yield Section(*TITLE, id="tray-title")
+        # What the icon is and does, the section's note before SU2: the panel's, on its switch.
+        yield SettingRow(
+            SHOW_LABEL, Switch(settings.enabled, id="tray-enabled"), help=ABOUT, id=SHOW_ROW
+        )
+        service = SettingRow(
+            Label(NOT_RUNNING, id=SERVICE_LINE, markup=False),
+            GuardedButton(START_LABEL, id=START_BUTTON),
+            id=SERVICE_ROW,
+        )
         service.display = False  # until the read says it is not running
-        with service:
-            yield Static(Text(NOT_RUNNING), id=SERVICE_LINE, classes="about")
-            yield GuardedButton(START_LABEL, id=START_BUTTON, compact=True)
-        with Horizontal(classes="row preference"):
-            # A row's plain label, as the captain's agent's: it gives the select its 26 columns
-            # in the tab's 45 at 80x24, which a preference label's 32 would not.
-            yield Label("Icon", id="tray-icon-label")
-            yield Select(
-                list(ICON_OPTIONS),
-                value=settings.icon,
-                allow_blank=False,
-                id="tray-icon",
-                compact=True,
-            )
-        with Horizontal(classes="row preference"):
-            yield Label("Colour", id="tray-colour-label")
-            yield Select(
+        yield service
+        yield SettingRow(
+            Label("Icon", id="tray-icon-label"),
+            Select(list(ICON_OPTIONS), value=settings.icon, allow_blank=False, id="tray-icon"),
+        )
+        yield SettingRow(
+            Label("Colour", id="tray-colour-label"),
+            Select(
                 colour_options(settings.colour),
                 value=settings.colour,
                 allow_blank=False,
                 id="tray-colour",
-                compact=True,
-            )
-        with Horizontal(classes="row preference"):
-            yield Label(f"Open {PRODUCT_NAME} in", id="tray-terminal-label")
-            yield Select(
+            ),
+        )
+        detected = Static("", id=DETECTED_LINE)
+        detected.display = False  # until the read says, and for nothing found
+        yield SettingRow(
+            Label(f"Open {PRODUCT_NAME} in", id="tray-terminal-label"),
+            Select(
                 terminal_options(settings.terminal),
                 value=settings.terminal,
                 allow_blank=False,
                 id="tray-terminal",
-                compact=True,
-            )
-        detected = Static("", id=DETECTED_LINE, classes="about")
-        detected.display = False  # until the read says, and for nothing found
-        yield detected
-        yield Static(Text(ABOUT), id="tray-about", classes="about")
+            ),
+            status=detected,
+        )
 
     def on_show(self) -> None:
         self.run_worker(
@@ -254,7 +246,7 @@ class TrayToggle(Vertical):
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
             return
         result = worker.result if event.state is WorkerState.SUCCESS else str(worker.error)
-        row = self.query_one(f"#{SERVICE_ROW}", Horizontal)
+        row = self.query_one(f"#{SERVICE_ROW}", SettingRow)
         line = self.query_one(f"#{SERVICE_LINE}", Static)
         self.query_one(f"#{START_BUTTON}", Button).disabled = False
         if result is True:
@@ -322,18 +314,22 @@ class TrayToggle(Vertical):
 
     def _keep_tray(self, what: str, change: Callable[[TraySettings], TraySettings]) -> None:
         before = self._shown
+        held = settings_service.held_keys()
         problem = self._save_tray(change(before))
         if problem is not None:
             self.notify(problem, severity="error", timeout=8, markup=False)
             self._show_tray(before)
             return
+        added = settings_service.added_since(held)
         page = page_of(self)
         if page is not None:
-            page.kept(what, lambda: self._put_tray_back(before))
+            page.kept(what, lambda: self._put_tray_back(before, added))
 
-    def _put_tray_back(self, settings: TraySettings) -> bool:
-        """ctrl+z: the tray's settings as the file held them before, shown and saved."""
-        problem = self._save_tray(settings)
+    def _put_tray_back(self, settings: TraySettings, unset: frozenset[Key] = frozenset()) -> bool:
+        """ctrl+z: the tray's settings as the file held them before, shown and saved; a key the
+        change set for the first time ever (``unset``) not set again, so it follows the system
+        default (CF1)."""
+        problem = self._save_tray(settings, unset=unset)
         if problem is not None:
             self.notify(problem, severity="error", timeout=8, markup=False)
             return False
@@ -347,15 +343,18 @@ class TrayToggle(Vertical):
             self.query_one("#tray-colour", Select).value = settings.colour
             self.query_one("#tray-terminal", Select).value = settings.terminal
 
-    def _save_tray(self, settings: TraySettings) -> str | None:
-        """Write ``[tray]``; why not, when the config would not take it."""
+    def _save_tray(
+        self, settings: TraySettings, *, unset: frozenset[Key] = frozenset()
+    ) -> str | None:
+        """Write ``[tray]``, taking the keys ``unset`` names out of the file; why not, when the
+        config would not take it."""
         try:
             config = load_config()
         except Exception as exc:  # a broken config.toml: say so, change nothing
             return f"config unreadable — the tray is left as it was: {exc}"
         config.tray = settings
         try:
-            save_config(config)
+            save_config(config, unset=unset)
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — the tray is left as it was: {exc}"
         self._shown = settings

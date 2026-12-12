@@ -205,7 +205,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "group",
         )
     ),
-    *(("config", command) for command in ("list", "get", "set", "redaction", "reset")),
+    *(("config", command) for command in ("list", "get", "set", "unset", "redaction", "reset")),
     *(
         ("agents", command)
         for command in ("list", "scan", "status", "connect", "disconnect", "use", "refresh-hooks")
@@ -235,6 +235,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
         for command in ("show", "list", "tokens", "ledger", "stats", "backfill", "ship", "ping")
     ),
     *(("metrics", "share", command) for command in ("on", "off", "status", "preview", "reset-id")),
+    *(("power-saver", command) for command in ("on", "off", "status")),  # PS1
     *(
         ("persona", command)
         for command in (

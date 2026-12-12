@@ -158,9 +158,17 @@ def _sysctl(name: str) -> str | None:
     )
     if sysctl is None:
         return None
+    from aisquare.core.spawn import spawn_close_fds
+
+    argv = [sysctl, "-n", name]
     try:
         completed = subprocess.run(
-            [sysctl, "-n", name], capture_output=True, text=True, timeout=5, check=False
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            close_fds=spawn_close_fds(argv),  # asked while asq draws: no fork on macOS
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -183,6 +191,7 @@ def _vm_stat() -> str | None:
             timeout=5,
             check=False,
             env=spawn.untraced_env(),
+            close_fds=spawn.spawn_close_fds([binary]),  # as _sysctl's
         )
     except (OSError, subprocess.SubprocessError):
         return None

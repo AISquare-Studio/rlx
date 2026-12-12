@@ -650,6 +650,8 @@ class FakeAgentAdapter:
     exit_command = "/quit"
     dismiss_key = "C-g"
     key_spellings: Mapping[str, str] = {"M-Enter": "C-o"}
+    #: Its own, unlike Claude Code's: the pane sends what the adapter says (CZ1).
+    undo_key: str | None = "M-u"
     accounts = FakeAccounts()
     plugin = None
     mcp_registration = None
@@ -995,6 +997,9 @@ class FakeAgentAdapter:
 
     def unattended_env(self) -> Mapping[str, str]:
         return {"FAKE_AGENT_NO_TIPS": "1"}  # its tip of the day waits for a key
+
+    def account_move_env(self) -> Mapping[str, str]:
+        return {}
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()

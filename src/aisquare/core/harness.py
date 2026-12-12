@@ -1477,7 +1477,8 @@ def _auto_stop_line() -> list[str]:
         return []
     return [
         f"Finished workers of these roles stop by themselves ({', '.join(roles)}; the exit "
-        "says auto-stop): stop the others, coders included, yourself."
+        "says auto-stop) and wake with their session when you tell them or note them, or "
+        "reopen their task: stop the others yourself."
     ]
 
 

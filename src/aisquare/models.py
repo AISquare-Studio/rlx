@@ -174,9 +174,13 @@ class SetupReport(BaseModel):
 
     home: Path
     already_initialized: bool
-    project: ProjectInfo
+    project: ProjectInfo | None = None
+    """The project registered; ``None`` under ``--no-project``, which registers nothing."""
     onboarded: int = 0
     notes: list[str] = Field(default_factory=list)
+    first_run: bool = False
+    """Whether the home's first open asks for its first repo (``services.first_run_mark``),
+    after this run: the installer opens rlx without asking first then (ON1)."""
 
 
 class ShippingStatus(BaseModel):
@@ -2341,6 +2345,11 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    done: bool = Field(default=False, exclude=True)
+    """A ``paused`` row auto-stop parked because its agent had finished (AS1,
+    ``services.fleet.auto_parked``): shown dim, ``✓ done · wakes when told`` (its ``detail``),
+    not as a pause the owner asked for. Left out of every dump, as :attr:`handover_failed`
+    is: its ``detail`` says it in ``fleet ls --json`` and Remote's payload."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
@@ -2370,6 +2379,19 @@ class FleetAgentStatus(BaseModel):
     (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
     open and no live manager takes it. The live listing keeps it while that holds (an hour at
     most), so Restart has a row (RA6). Left out of every dump, as above."""
+    suspended: bool = Field(default=False, exclude=True)
+    """A live row whose agent itself is stopped: its pane's first process (``aisquare launch``
+    execs it) in ``ps`` state ``T``, and nothing in a pane with no shell continues it
+    (``services.suspended``, CZ1). It reads no key: the sidebar marks it suspended, its header
+    says so, asq's pane offers Resume and takes Enter for it, and the watcher says it is
+    suspended rather than quiet. Its state is kept beside, and it is never a reason to restart
+    it. Left out of every dump, as above."""
+    program_stopped: bool = Field(default=False, exclude=True)
+    """A live row whose agent runs, but a program under it is stopped (``ps`` state ``T``: a job
+    stopped on ``SIGTTIN``, a test that stopped its own child). The agent still reads its keys
+    and its state is its own, needs-you first: no row, header or watcher says suspended for
+    it. asq's pane says it in a bar of its own and offers to continue that program; Enter
+    stays the agent's (review of #914). Left out of every dump, as above."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------

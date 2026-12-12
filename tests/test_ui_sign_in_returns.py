@@ -46,9 +46,10 @@ from aisquare.models import (
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import iam
+from aisquare.services.first_run import Candidate, Candidates
 from tests.test_ui_accounts import _script_claude_sign_in
 from tests.test_ui_spawn import register
-from tests.test_ui_welcome import READY, _ready_machine
+from tests.test_ui_welcome import READY, _ready_machine, here
 from tests.ui_workers import settle_page, settle_until
 
 T = TypeVar("T")
@@ -140,11 +141,12 @@ async def sign_in_lands(pilot: Pilot[None], app: Shell, accounts: dict[str, Any]
     await settle_page(app)
 
 
-def test_welcomes_sign_in_comes_back_to_step_three(
+def test_welcomes_sign_in_comes_back_to_the_pick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline: dict[str, Any]
 ) -> None:
     """On b26dd140 the content stayed on Accounts. Now Welcome is shown again, looks again,
-    and the keyboard is on step 3; from there the manager's pane is two keys away.
+    and the keyboard is on the next thing to do: step 1's repo, since ON1 asks for the sign-in
+    before the pick. From there the manager's pane is two keys away: the pick, then Open.
 
     Step 2's *Sign in* starts Claude Code's login itself, on the account the manager will use,
     as Codex's does (Q7): the Accounts page opens with its pane already up, no *Add* to press."""
@@ -164,7 +166,7 @@ def test_welcomes_sign_in_comes_back_to_step_three(
         machine.claude = [READY]  # signed in now: the next look reads it
         await sign_in_lands(pilot, app, offline)
         seen["back_on"] = app.content.current
-        seen["focused"] = app.focused.id if app.focused is not None else None
+        seen["focused"] = str(getattr(app.focused, "label", None))
         presses = 0
         while page.opened is None and presses < 5:
             await pilot.press("enter")
@@ -178,8 +180,181 @@ def test_welcomes_sign_in_comes_back_to_step_three(
     assert seen["asked"] == [signed_out.agent], "the manager's account, as Codex's is asked"
     assert seen["begun"] == 2 and len(seen["windows"]) == 1, "its login started, once, by itself"
     assert seen["back_on"] == "welcome"
-    assert seen["focused"] == "fleet-manager", "step 3's next button"
+    assert seen["focused"] == "Use demo-app", "step 1's repo: the pick, the next thing to do"
     assert seen["opened"] is not None and seen["presses"] <= 3, seen
+
+
+LOOK_THEN_LISTING_UNHEARD = "the look's hand-off, then the listing: the row has not heard it"
+LOOK_THEN_LISTING = "the look's hand-off, then the listing"
+LISTING_THEN_LOOK = "the listing, then the look's hand-off"
+
+
+def _the_looks_hand_off(page: WelcomeView) -> None:
+    """The look back from the sign-in lands: the page hands the keyboard on (``_looked``)."""
+    page._hand_to_next = True
+    page.paint()
+
+
+def _the_listing_lands(page: WelcomeView) -> None:
+    """The return's own listing lands (the ``candidates`` worker's end): the rows are replaced."""
+    assert page.candidates is not None
+    page._found(page.candidates, None)
+
+
+@pytest.mark.parametrize("order", [LOOK_THEN_LISTING_UNHEARD, LOOK_THEN_LISTING, LISTING_THEN_LOOK])
+def test_a_listing_landing_beside_the_hand_off_leaves_the_keyboard_on_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    """Back from a sign-in, Welcome's look hands the keyboard to step 1's row, and the return's
+    own listing replaces the rows. The two land in either order, both in one pass when the UI is
+    busy (a slow runner), and each order lost the keyboard. windows-py3.12 hit it on two rc runs
+    (15aadfa1, 12c3a0b7), whose 'None' is any widget with no label: the sidebar, the path box,
+    or nothing at all.
+
+    - The look first, the row not yet having handled its Focus event: the row's ``has_focus``
+      still read False, the page did not know the row held the keyboard, and Textual gave it to
+      the widget before the row, the sidebar.
+    - The look first: the page's ``focus()`` only queued it, and it was applied after the rows
+      were replaced, to a removed row that no key reaches.
+    - The listing first: the new rows were not mounted yet, so Tab's first stop on the page was
+      the path box, and the hand-off went there. It is now owed to the row and given once the row
+      is in.
+
+    Both landings are made here in one turn."""
+    machine, _project = _ready_machine(tmp_path)
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        assert app.content.current == "welcome" and page.candidates is not None
+        app.screen.set_focus(app.sidebar)  # the keyboard comes back from Accounts
+        await settle_page(app)
+        if order == LOOK_THEN_LISTING_UNHEARD:
+            app.screen.set_focus(page.query(".use-candidate").first(Button))
+            _the_listing_lands(page)
+        elif order == LOOK_THEN_LISTING:
+            _the_looks_hand_off(page)
+            _the_listing_lands(page)
+        else:
+            _the_listing_lands(page)
+            _the_looks_hand_off(page)
+        await settle_page(app)
+        focused = app.focused
+        seen: dict[str, Any] = {
+            "focused": str(getattr(focused, "label", None)),
+            "a row on the page": focused in list(page.query(".use-candidate").results(Button)),
+        }
+        await pilot.press("enter")
+        await settle_page(app)
+        seen["picked"] = page.project is not None
+        return seen
+
+    seen = drive(go)
+    assert seen == {"focused": "Use demo-app", "a row on the page": True, "picked": True}, seen
+
+
+@pytest.mark.parametrize("moved_to", ["the path box", "away and back"])
+def test_a_hand_off_owed_to_a_mounting_row_never_takes_back_a_keyboard_moved_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved_to: str
+) -> None:
+    """The hand-off owed while step 1's new rows mount is given once, and only if the keyboard
+    is still where it was when owed. A move in between, the person's own (a Tab, a click, Escape),
+    stands: the row arriving never takes it back, and nothing is left owed to take it later."""
+    machine, _project = _ready_machine(tmp_path)
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        path_box = page.query_one("#welcome-path", Input)
+        app.screen.set_focus(path_box)
+        await settle_page(app)
+        app.screen.set_focus(app.sidebar)  # the keyboard comes back from Accounts
+        await settle_page(app)
+        _the_listing_lands(page)
+        _the_looks_hand_off(page)  # owed to the row still mounting, from the sidebar
+        app.screen.set_focus(path_box)  # the person moves the keyboard...
+        if moved_to == "away and back":
+            app.screen.set_focus(app.sidebar)  # ...and back: it is where it was, as owed
+        await settle_page(app)
+        await settle_page(app)  # a second round: nothing owed is still waiting to land
+        return {"focused": app.focused, "owed": page._owed, "row": page._row_for(None)}
+
+    seen = drive(go)
+    assert seen["owed"] is None, "given or dropped once: nothing waits to take the keyboard later"
+    if moved_to == "away and back":
+        assert seen["focused"] is seen["row"], "where it was when owed: the row takes it"
+    else:
+        assert getattr(seen["focused"], "id", None) == "welcome-path", seen["focused"]
+
+
+@pytest.mark.parametrize("listing", ["no repository is left", "the listing failed"])
+def test_a_listing_that_keeps_no_repository_hands_the_keyboard_on_to_the_path_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str
+) -> None:
+    """The keyboard is on step 1's row, and a re-listing (``w`` back, the tick, a sign-in's
+    return) keeps no repository: none is left, or the listing failed, which ``_found`` turns into
+    an empty list with its reason. The row goes, and the keyboard goes on to the next thing to do,
+    the path box, attached, with nothing left owed.
+
+    It never goes to the row being removed. Textual's focus chain still holds that row while it
+    is pruned, and a keyboard given to it is left on a widget that is gone, where no key reaches
+    anything (review of #910)."""
+    machine, _project = _ready_machine(tmp_path)
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        app.screen.set_focus(page.query(".use-candidate").first(Button))
+        await settle_page(app)  # the person is on the row
+        failed = listing == "the listing failed"
+        machine.found = RuntimeError("the store is locked") if failed else Candidates(items=())
+        page.find_candidates()
+        await settle_page(app)
+        focused = app.focused
+        return {
+            "focused": getattr(focused, "id", None),
+            "attached": focused is not None and focused.is_attached,
+            "owed": page._owed,
+            "rows": [str(b.label) for b in page.query(".use-candidate").results(Button)],
+        }
+
+    seen = drive(go)
+    assert seen == {"focused": "welcome-path", "attached": True, "owed": None, "rows": []}, seen
+
+
+def test_a_re_listing_gives_the_keyboard_back_to_the_row_it_was_on_not_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each listing replaces step 1's rows. With the keyboard on the second row, its new second
+    row takes it back, not the first (the next thing to do), so Enter picks the repository the
+    person was on."""
+    machine, project = _ready_machine(tmp_path)
+    blog = tmp_path / "blog"
+    blog.mkdir()
+    machine.found = Candidates(
+        items=(here(project.root, project), Candidate(root=blog, is_git=True))
+    )
+    monkeypatch.setattr(welcome, "DEFAULT_SEAMS", machine.seams())
+
+    async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
+        page = app.query_one(WelcomeView)
+        app.screen.set_focus(list(page.query(".use-candidate").results(Button))[1])
+        await settle_page(app)  # the person is on the second row
+        page.find_candidates()  # a re-listing with the same repositories
+        await settle_page(app)
+        focused = app.focused
+        rows = list(page.query(".use-candidate").results(Button))
+        seen: dict[str, Any] = {
+            "focused": str(getattr(focused, "label", None)),
+            "a row on the page": focused in rows,
+        }
+        await pilot.press("enter")
+        await settle_page(app)
+        seen["picked"] = page.project.root.name if page.project is not None else None
+        return seen
+
+    seen = drive(go)
+    assert seen == {"focused": "Use blog", "a row on the page": True, "picked": "blog"}, seen
 
 
 def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
@@ -194,7 +369,6 @@ def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
     it is open, and the question comes at the page change that brings Welcome back."""
     from aisquare.cli.ui.views.usage_sharing import ConsentDialog
     from aisquare.models import FleetAgent, FleetAgentStatus
-    from aisquare.services import first_run
     from tests.fleet_fakes import list_agents_as
     from tests.projects import add_project
     from tests.test_ui_usage_share import FakeSharing
@@ -226,8 +400,7 @@ def test_welcomes_sign_in_holds_the_sharing_question_until_it_is_back(
     async def go(pilot: Pilot[None], app: Shell) -> dict[str, Any]:
         await app.action_welcome()  # `w`: Welcome, no fleet up yet, nothing asked
         await settle_page(app)
-        coders = [running(f"coder-{n}", "coder") for n in range(1, first_run.CODERS + 1)]
-        rows[listed.id] = [running("manager", "manager"), *coders]
+        rows[listed.id] = [running("manager", "manager")]  # up: its manager runs (ON1)
         app.refresh_data()
         await settle_page(app, group=app_mod.FLEET_WORKER)
         seen: dict[str, Any] = {"before": type(app.screen).__name__}

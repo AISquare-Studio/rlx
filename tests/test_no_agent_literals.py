@@ -72,11 +72,12 @@ def _home_variables(adapter: AgentAdapter) -> set[str]:
 
 
 def _slot_variables(adapter: AgentAdapter) -> set[str]:
-    """The variables its launch slots set: its label's, its unattended session's, its
-    telemetry's."""
+    """The variables its launch slots set: its label's, its unattended session's, every fleet
+    window's for a session moved between its accounts, its telemetry's."""
     return {
         *adapter.label_args("label").env,
         *adapter.unattended_env(),
+        *adapter.account_move_env(),
         *adapter.telemetry_args("http://127.0.0.1:9/v1/logs").env,
     }
 

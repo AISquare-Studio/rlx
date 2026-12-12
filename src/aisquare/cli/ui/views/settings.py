@@ -33,9 +33,9 @@ from typing import ClassVar
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, Input, Label, Static
+from textual.widgets import Button, Input, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import icons
@@ -47,12 +47,21 @@ from aisquare.cli.ui.save_model import (
     CommitInput,
     SavesAsYouGo,
 )
+from aisquare.cli.ui.settings_kit import ButtonRow, ExplainsSettings, HelpPanel, Note, SettingRow
 from aisquare.cli.ui.sidebar import ProjectRenamed
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked, applicable
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
 
+NICKNAME_ABOUT = (
+    "Shown in every list (blank: the folder's); the fleet id follows. Roles: App settings."
+)
+"""The nickname's words, the tab's last line before SU2: the panel's now."""
+PAUSE_ABOUT = (
+    "Pause exits agents, keeping claim, worktree and session; Resume starts exactly those."
+)
+FRESH_ABOUT = "Clear board and fleet for a new blank manager. It shows what goes and asks first."
 NICKNAME_WORKER = "settings-nickname"
 """The worker the nickname and the codename it gives are written in: it writes the store and
 renames the tmux session."""
@@ -73,7 +82,7 @@ def fleet_id_line(project: ProjectInfo) -> Text:
     )
 
 
-class SettingsView(SavesAsYouGo, VerticalScroll):
+class SettingsView(SavesAsYouGo, ExplainsSettings, VerticalScroll):
     """One project's own settings: its nickname and its codename shown. How to attach to its
     tmux session from a terminal is the shell's (``fleet attach``): asq names no command (R13).
 
@@ -82,18 +91,8 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
 
     DEFAULT_CSS = """
     SettingsView { padding: 1 2; }
-    SettingsView .row { height: auto; margin-bottom: 1; }
-    SettingsView .row Label { width: 12; padding-top: 1; }
-    SettingsView .row Input { width: 1fr; max-width: 60; }
-    SettingsView .row Button { margin-left: 1; }
-    SettingsView #fleet-id { height: auto; }
-    SettingsView #attach-line { height: auto; margin-top: 1; }
-    SettingsView #fresh-row, SettingsView #pause-row { margin-top: 1; }
-    SettingsView #fresh-row Button, SettingsView #pause-row #pause-agents { margin-left: 0; }
-    SettingsView #fresh-about, SettingsView #pause-about {
-        width: 1fr; padding: 1 0 0 2; color: $text-muted;
-    }
-    SettingsView #settings-note { color: $text-muted; margin-top: 1; height: auto; }
+    SettingsView #settings-title { margin-bottom: 1; }
+    SettingsView #settings-help { dock: bottom; }
     """
     BINDINGS: ClassVar = [UNDO_BINDING]
 
@@ -159,45 +158,45 @@ class SettingsView(SavesAsYouGo, VerticalScroll):
 
     def compose(self) -> ComposeResult:
         yield Static(self._title(), id="settings-title")
-        with Horizontal(classes="row"):
-            yield Label("nickname")
-            yield CommitInput(
+        yield SettingRow(
+            "nickname",
+            CommitInput(
                 value=self.project.nickname or "",
                 placeholder=self.project.root.name or self.project.id,
                 max_length=project_service.NICKNAME_MAX,
                 id="nickname",
-            )
-        yield Static(fleet_id_line(self.project), id="fleet-id")
-        can = applicable(self.agents, fleet_paused=self.fleet_paused)
-        with Horizontal(classes="row", id="pause-row"):
-            yield Button(
-                f"{icons.PAUSED_ICON} Pause agents…", id="pause-agents", disabled=not can["pause"]
-            )
-            yield Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"])
-            yield Static(
-                Text(
-                    "Pause exits its running agents and keeps each one's claim, worktree and "
-                    "session; Resume starts exactly those again. Each asks first."
-                ),
-                id="pause-about",
-            )
-        with Horizontal(classes="row", id="fresh-row"):
-            yield Button("↺ Start fresh…", id="start-fresh", variant="warning")
-            yield Static(
-                Text(
-                    "Clear its board and fleet for the next piece of work: a new blank "
-                    "manager starts. It shows what goes and asks first."
-                ),
-                id="fresh-about",
-            )
-        yield Static(
-            Text(
-                "The nickname is the name every list shows; blank shows the folder name. "
-                "The fleet id follows it. The settings for every project — roles, the fleet, "
-                "accounts — are in App settings ▸ Agent settings."
             ),
-            id="settings-note",
+            wide=True,
+            help=NICKNAME_ABOUT,
+            # The codename it gives, so now: drawn under the field, not the panel's (SU2).
+            status=Note(fleet_id_line(self.project), id="fleet-id"),
+            id="nickname-row",
         )
+        can = applicable(self.agents, fleet_paused=self.fleet_paused)
+        # Each action as the Settings hub's links: its buttons, and what they do under them,
+        # the page's width.
+        yield SettingRow(
+            None,
+            ButtonRow(
+                Button(
+                    f"{icons.PAUSED_ICON} Pause agents…",
+                    id="pause-agents",
+                    disabled=not can["pause"],
+                ),
+                Button("▶ Resume agents…", id="resume-agents", disabled=not can["resume"]),
+                id="pause-buttons",
+            ),
+            help=PAUSE_ABOUT,
+            id="pause-row",
+        )
+        yield SettingRow(
+            None,
+            Button("↺ Start fresh…", id="start-fresh", variant="warning"),
+            help=FRESH_ABOUT,
+            id="fresh-row",
+        )
+        # What the row under the mouse, or the keyboard, does (SU2): fixed at the bottom.
+        yield HelpPanel(id="settings-help")
 
     def _paint_pause(self) -> None:
         """Pause and Resume greyed where they would act on nothing (``applicable``)."""

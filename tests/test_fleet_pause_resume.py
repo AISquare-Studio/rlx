@@ -563,6 +563,30 @@ def test_restart_of_a_paused_label_resumes_it(fleet: Fleet) -> None:
     assert _task(fleet.tasks["alpha"]).claimed_by == receipt.started.session_id
 
 
+def test_power_saver_off_never_resumes_an_agent_into_a_project_the_owner_paused(
+    fleet: Fleet,
+) -> None:
+    """Power saver paused the coder; then the owner paused its whole project, which leaves an
+    agent already paused alone. Turning power saver off restarts nothing (a restart would run
+    it alone in a paused project), and the project's resume brings it back with the rest."""
+    from aisquare.services import power_saver
+
+    coder = fleet.agents[_coder_label(fleet, "alpha")]
+    power_saver._pause(coder)
+    fleet_service.bulk("pause", projects=[fleet.alpha])
+    left = power_saver.Paused(coder.id, fleet.alpha.id, coder.label, datetime.now(UTC))
+    with pytest.raises(power_saver.StaysPaused, match=f"{coder.label} stays paused with its"):
+        power_saver._resume(left)
+    with store_session() as store:
+        head = store.fleet_agent_by_label(fleet.alpha.id, coder.label, live_only=False)
+    assert head is not None and head.id == coder.id and head.ended_at is not None
+
+    fleet_service.bulk("resume", projects=[fleet.alpha])
+    with store_session() as store:
+        back = store.fleet_agent_by_label(fleet.alpha.id, coder.label)
+    assert back is not None and back.id != coder.id, "the owner's resume brings it back"
+
+
 # --- A7: shutdown still clears the signal -----------------------------------------------
 
 

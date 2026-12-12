@@ -542,16 +542,18 @@ def emit_setup(report: SetupReport) -> None:
     console = stdout_console()
     verb = "already initialized" if report.already_initialized else "initialized"
     console.print(f"✓ rlx {verb} at {report.home}")
-    console.print(
-        f"  project: {report.project.root.name or report.project.id} ({report.project.id})"
-    )
+    project = report.project
+    if project is None:
+        console.print("  no project registered")
+    else:
+        console.print(f"  project: {project.root.name or project.id} ({project.id})")
     if report.onboarded:
         console.print(f"  onboarded {report.onboarded} context entries")
     for note in report.notes:
         console.print(f"  note: {note}")
 
 
-def emit_config(config: AppConfig) -> None:
+def emit_config(config: AppConfig, *, yours: Mapping[str, Any] | None = None) -> None:
     """Render the full config — JSON under ``--json``, TOML otherwise.
 
     ``exclude_none`` on the TOML side for the reason ``save_config`` states:
@@ -564,11 +566,34 @@ def emit_config(config: AppConfig) -> None:
 
     JSON keeps its nulls: it can express them, and a consumer indexing a key
     would rather read ``null`` than a ``KeyError``.
+
+    ``yours``, what the user's file sets (``settings.overrides``): named in TOML comments
+    after the values, so the output still parses and each value reads as yours or the
+    system default's (CF1). The JSON keeps its shape: ``config list --overrides`` is yours.
     """
     if get_state().json_output:
         typer.echo(config.model_dump_json())
+        return
+    typer.echo(tomli_w.dumps(config.model_dump(mode="json", exclude_none=True)), nl=False)
+    if yours is None:
+        return
+    keys = _dotted_keys(yours)
+    if keys:
+        typer.echo(f"\n# yours, set in your config file: {', '.join(keys)}")
+        typer.echo("# every other value is the system default")
     else:
-        typer.echo(tomli_w.dumps(config.model_dump(mode="json", exclude_none=True)), nl=False)
+        typer.echo("\n# every value is the system default: your config file sets none")
+
+
+def _dotted_keys(values: Mapping[str, Any], prefix: str = "") -> list[str]:
+    """Every value in ``values`` by its dotted key, in order; an empty table by its own."""
+    keys: list[str] = []
+    for key, value in values.items():
+        if isinstance(value, Mapping) and value:
+            keys.extend(_dotted_keys(value, f"{prefix}{key}."))
+        else:
+            keys.append(f"{prefix}{key}")
+    return keys
 
 
 def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
@@ -586,12 +611,19 @@ def emit_config_overrides(overrides: Mapping[str, Any]) -> None:
         typer.echo("# no overrides: every setting is at its system default")
 
 
-def emit_config_reset(config: Path, backup: Path | None) -> None:
-    """Report ``config reset``: where the user's file went, or that there was nothing to reset."""
+def emit_config_reset(config: Path, backup: Path | None, *, power_saver_kept: bool = False) -> None:
+    """Report ``config reset``: where the user's file went, or that there was nothing to reset;
+    and, from a fleet agent's environment, that ``[power_saver]`` stayed as it was (PS1)."""
     if get_state().json_output:
-        payload = {"config": str(config), "reset": backup is not None, "backup": None}
+        payload: dict[str, Any] = {
+            "config": str(config),
+            "reset": backup is not None,
+            "backup": None,
+        }
         if backup is not None:
             payload["backup"] = str(backup)
+        if power_saver_kept:
+            payload["power_saver_kept"] = True
         typer.echo(json.dumps(payload))
     elif backup is None:
         stdout_console().print(
@@ -602,6 +634,10 @@ def emit_config_reset(config: Path, backup: Path | None) -> None:
         stdout_console().print(
             f"✓ every setting is back at its system default; your file is kept as {backup}"
         )
+        if power_saver_kept:
+            from aisquare.services.settings import POWER_SAVER_KEPT
+
+            stdout_console().print(f"note: {POWER_SAVER_KEPT}")
 
 
 def emit_config_value(key: str, value: str) -> None:

@@ -35,6 +35,7 @@ from aisquare.cli.ui.views.usage_stats import UsageStatsView
 from aisquare.core import sharing as sharing_core
 from aisquare.core import tmux as tmux_core
 from aisquare.core.tmux import Completed, TmuxServer
+from aisquare.core.workspace import project_id_for
 from aisquare.models import (
     FleetAgent,
     FleetAgentStatus,
@@ -45,7 +46,7 @@ from aisquare.models import (
 from aisquare.services import first_run, usage_share
 from aisquare.services import fleet as fleet_service
 from aisquare.services.active_ping import PingStatus
-from tests import guard_paint
+from tests import guard_paint, toast_log
 from tests.fleet_fakes import list_agents_as
 from tests.projects import add_project
 from tests.test_ui_settings_hub import GOOD
@@ -897,8 +898,8 @@ def test_the_question_waits_for_a_fleet_that_is_up_whichever_page_rlx_opens_on(
     """Q6 (the round-2 tester of #570): since #580 rlx opens on the last project's Manager tab
     whenever one is listed, so with a project and no fleet the question came at start,
     mid-setup, and Welcome being shown held nothing. It waits for a listed project's manager
-    and coders to be running (``first_run.fleet_is_up``), whatever page is open; the next page
-    change then asks, once."""
+    to be running (``first_run.fleet_is_up``; ON1: it starts the coders itself), whatever page
+    is open; the next page change then asks, once."""
     project = add_project(tmp_path / "work")
     (tmp_path / "work").mkdir(exist_ok=True)
     fake = FakeSharing()
@@ -909,10 +910,11 @@ def test_the_question_waits_for_a_fleet_that_is_up_whichever_page_rlx_opens_on(
             await settle_page(app)
             seen: dict[str, Any] = {"start": (app.content.current, type(app.screen).__name__)}
             seen["settings"] = await _page_change(app, pilot)
-            listed[project.id] = _fleet_of(project, first_run.CODERS - 1)  # one coder short
+            [manager] = _fleet_of(project, 0)
+            listed[project.id] = [manager.model_copy(update={"state": "lost"})]  # window gone
             await _listed_again(app)
             seen["short"] = await _page_change(app, pilot)
-            listed[project.id] = _fleet_of(project, first_run.CODERS)
+            listed[project.id] = _fleet_of(project, 0)  # its manager alone, running
             await _listed_again(app)
             seen["listed"] = type(app.screen).__name__  # no page change yet
             seen["up"] = await _page_change(app, pilot)
@@ -926,24 +928,26 @@ def test_the_question_waits_for_a_fleet_that_is_up_whichever_page_rlx_opens_on(
     assert fake.calls.count("consent_due") == 1
 
 
-def test_the_fleet_is_up_with_a_manager_and_the_coders_running_and_not_before() -> None:
+def test_the_fleet_is_up_with_its_manager_running_and_not_before() -> None:
+    """ON1: a running manager is an up fleet; it starts coders itself when there is work."""
     project = ProjectInfo(id="prj_q6", root=Path("work"))
-    up = _fleet_of(project, first_run.CODERS)
-    assert first_run.fleet_is_up(up)
-    assert not first_run.fleet_is_up(up[1:]), "no manager"
-    assert not first_run.fleet_is_up(up[:-1]), "a coder short"
-    lost = [*up[:-1], up[-1].model_copy(update={"state": "lost"})]
-    assert not first_run.fleet_is_up(lost), "a coder whose window is gone"
-    ended = up[-1].agent.model_copy(update={"ended_at": datetime(2026, 11, 25, tzinfo=UTC)})
-    assert not first_run.fleet_is_up([*up[:-1], up[-1].model_copy(update={"agent": ended})])
+    [manager] = _fleet_of(project, 0)
+    with_coders = _fleet_of(project, 2)
+    assert first_run.fleet_is_up([manager])
+    assert first_run.fleet_is_up(with_coders), "coders beside it change nothing"
+    assert not first_run.fleet_is_up(with_coders[1:]), "coders and no manager"
+    assert not first_run.fleet_is_up([manager.model_copy(update={"state": "lost"})])
+    ended = manager.agent.model_copy(update={"ended_at": datetime(2026, 11, 25, tzinfo=UTC)})
+    assert not first_run.fleet_is_up([manager.model_copy(update={"agent": ended})])
 
 
 def test_welcome_holds_the_question_while_it_sets_a_fleet_up_or_waits_on_its_trust_answer(
     tmp_path: Path, sharing_allowed: None, listed: Rows
 ) -> None:
-    """Q6 with a fleet up already: Welcome setting another project's up holds the question (its
-    manager started, its coders not yet), and so does its wait on the manager's trust answer,
-    the coders up or not (started by hand before it). Then the next page change asks."""
+    """Q6 with a fleet up already: Welcome starting another project's manager holds the
+    question, and so does its wait on that manager's trust answer, the manager running: the
+    question must never cover the manager's pane while its trust question is open (ON1).
+    Then the next page change asks."""
     from aisquare.cli.ui.views.welcome import WelcomeView
     from aisquare.services.first_run import FleetStep
 
@@ -961,16 +965,15 @@ def test_welcome_holds_the_question_while_it_sets_a_fleet_up_or_waits_on_its_tru
             await settle_page(app)
             page = app.query_one(WelcomeView)
             page.project = new
-            manager = _running(new, "manager", "manager").agent
-            page.steps = {"manager": FleetStep("manager", "manager", "started", agent=manager)}
-            listed[up.id] = _fleet_of(up, first_run.CODERS)
+            listed[up.id] = _fleet_of(up, 0)
+            page.busy.add("manager")  # its start is in flight
             await _listed_again(app)
             seen: dict[str, Any] = {"setting_up": page.setting_up}
             seen["setting up"] = await _page_change(app, pilot)
-            for n in range(1, first_run.CODERS + 1):
-                coder = _running(new, f"coder-{n}", "coder").agent
-                page.steps[coder.label] = FleetStep(coder.label, "coder", "started", agent=coder)
-            page.busy.add("trust")  # its wait on the trust answer still runs
+            page.busy.discard("manager")
+            manager = _running(new, "manager", "manager").agent
+            page.steps = {"manager": FleetStep("manager", "manager", "started", agent=manager)}
+            page.busy.add("trust")  # its wait on the trust answer runs, the manager up
             seen["fleet_up"] = page.fleet_up
             seen["trust"] = await _page_change(app, pilot)
             page.busy.discard("trust")
@@ -979,7 +982,7 @@ def test_welcome_holds_the_question_while_it_sets_a_fleet_up_or_waits_on_its_tru
 
     seen = asyncio.run(go())
     assert seen["setting_up"] and seen["fleet_up"], seen
-    assert seen["setting up"] != "ConsentDialog", "not while Welcome sets a fleet up"
+    assert seen["setting up"] != "ConsentDialog", "not while Welcome starts a manager"
     assert seen["trust"] != "ConsentDialog", "not while the manager's trust answer is awaited"
     assert seen["answered"] == "ConsentDialog", seen
     assert fake.calls.count("consent_due") == 1
@@ -988,10 +991,10 @@ def test_welcome_holds_the_question_while_it_sets_a_fleet_up_or_waits_on_its_tru
 def test_a_fresh_home_is_asked_once_welcome_has_its_fleet_up_and_never_before(
     tmp_path: Path, sharing_allowed: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Q6 from a fresh home (the reviewer of #570): no project, so rlx opens on Welcome. Step 1
-    sets a folder up, *Start fleet* opens the manager's pane in place for its trust question,
-    and the coders follow the answer. Nothing is asked on the way, the pages it opens
-    included; once the fleet is up, the next page change asks, once."""
+    """Q6 from a fresh home (the reviewer of #570): no project, so rlx opens on Welcome. The
+    pick sets the folder up and starts its manager (ON1), whose pane opens in place for its
+    trust question. Nothing is asked on the way, the pages it opens included, nor while that
+    question is open; once it is answered, the next page change asks, once."""
     import threading
 
     from aisquare.cli.ui.views import welcome
@@ -1039,27 +1042,19 @@ def test_a_fresh_home_is_asked_once_welcome_has_its_fleet_up_and_never_before(
             def look() -> None:
                 seen["screens"].append((app.content.current, type(app.screen).__name__))
 
-            screens.first_candidate(page).press()
-            await settle_until(
-                app,
-                lambda: (
-                    app.snapshot is not None
-                    and bool(app.snapshot.projects)
-                    and screens.visible(page, "fleet-manager")
-                ),
-                group=group,
-            )
             look()
-            page.query_one("#fleet-manager", Button).press()
+            screens.first_candidate(page).press()  # the pick: set up, then its manager
             await settle_until(
                 app, lambda: machine.waited and app.content.current != "welcome", group=group
             )
             await settle_page(app, group=group)
             look()  # the manager's pane, its trust question unanswered
-            machine.trust.set()  # type: ignore[union-attr]  # answered there
-            await settle_until(app, lambda: len(machine.starts) > 1)
             await _listed_again(app)
-            look()  # the fleet is up: no page change yet
+            seen["asked_on_the_pane"] = fake.calls.count("consent_due")
+            machine.trust.set()  # type: ignore[union-attr]  # answered there
+            await settle_until(app, lambda: "trust" not in page.busy)
+            await _listed_again(app)
+            look()  # the manager is up and answered: no page change yet
             seen["asked_before"] = fake.calls.count("consent_due")
             app.sidebar.focus()
             await pilot.press("w")  # Welcome again: a page change
@@ -1072,7 +1067,9 @@ def test_a_fresh_home_is_asked_once_welcome_has_its_fleet_up_and_never_before(
     [(set_up, on_it), (manager, over_it), (_up, then)] = seen["screens"]
     assert set_up == "welcome" and manager.startswith("agent-"), seen
     assert "ConsentDialog" not in (on_it, over_it, then), seen
+    assert seen["asked_on_the_pane"] == 0, "not over the manager's pane, its question open"
     assert seen["asked_before"] == 0, "not asked while it was set up"
+    assert machine.starts == [(project_id_for(folder), True, 0)], "its manager, no coders"
     assert seen["after"] == ("welcome", "ConsentDialog"), seen
     assert fake.calls.count("consent_due") == 1
 
@@ -1086,6 +1083,7 @@ def test_each_switch_is_kept_as_it_is_pressed_and_ctrl_z_flips_it_back() -> None
     fake = FakeSharing(signed_in=True)
 
     async def go(pilot: Pilot[None], box: SharingBox) -> dict[str, Any]:
+        said = toast_log.record(box.app)  # the first switch's toast, kept past three actions
         seen: dict[str, Any] = {}
         await pilot.click("#usage-share-toggle")
         await settle_page(box.app)
@@ -1100,7 +1098,7 @@ def test_each_switch_is_kept_as_it_is_pressed_and_ctrl_z_flips_it_back() -> None
         await pilot.press("ctrl+z")
         await settle_page(box.app)
         seen["ping_back"] = fake.ping_now.switch
-        seen["toasts"] = [n.message for n in box.app._notifications]
+        seen["toasts"] = list(said)
         return seen
 
     seen = _drive_page(fake, go)

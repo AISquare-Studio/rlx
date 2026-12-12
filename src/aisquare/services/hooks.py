@@ -1019,7 +1019,8 @@ def _before_limit_agent(
         agent,
         project,
         slot,
-        harness.model_family(session.model),
+        # Its model not on record, every family's week counts (``UNKNOWN_FAMILY``).
+        claude_accounts_service.session_family(agent.agent, session.model),
         _transcript_of(session, transcript_path),
         reader,
     )

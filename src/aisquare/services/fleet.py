@@ -64,6 +64,7 @@ from aisquare.core import (
     orchestrator,
     paths,
     personas,
+    procs,
     prompt_origin,
     sandbox_roots,
     selfcli,
@@ -173,6 +174,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
 from aisquare.services import explainability as explainability_service
@@ -215,7 +217,7 @@ TASK_SHORT = 8
 """Characters of a task id (after ``tsk_``) that name it in a branch — the same
 width ``services.team.short_id`` uses for sessions."""
 
-NUDGE_TEXT = "aisquare: board update — read the delta above."
+NUDGE_TEXT = "rlx: board update — read the delta above."
 """The one line a nudge types (§7.3). It carries nothing — the existing delta
 injection on ``UserPromptSubmit`` delivers the details — and never starts with
 ``/`` or ``!``, Claude Code's command prefixes."""
@@ -1044,12 +1046,14 @@ class PlacedPane:
         last_wait: float = delivery.LAST_WAIT,
         origin: str | None = None,
         gap: float = _KEY_GAP,
+        ours: tuple[str, ...] = (),
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
-        recorded by (``core.prompt_origin``), whichever agent runs here."""
+        recorded by (``core.prompt_origin``), whichever agent runs here. ``ours``, the other
+        words the same delivery was typed as, sent and not typed again when left in the box."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1067,6 +1071,7 @@ class PlacedPane:
             last_wait=last_wait,
             gap=gap,
             origin=origin,
+            ours=tuple(_typeable(one) for one in ours),
         )
 
     def type_line(self, text: str, *, command: bool = False) -> None:
@@ -4115,6 +4120,9 @@ class _PaneView:
     last_output: datetime | None
     """When the window last produced output, from ``#{window_activity}``; ``None``
     when tmux did not say."""
+    pid: int | None = None
+    """The pid tmux started in the pane (``WindowInfo.pid``), where the window listing said
+    it; ``None`` from a pane's own facts, which do not ask (:func:`_with_suspended`)."""
 
 
 class _Held:
@@ -4430,6 +4438,7 @@ def _observe(
                     window.dead_status,
                     window.current_command,
                     output_at.get(pane_id),
+                    window.pid,
                 )
                 continue
             if placement.row.ended_at is not None and placement.row.id not in also:
@@ -4985,9 +4994,14 @@ def _asked_of_the_person(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     among its options (``ScreenPrompt.yes_key``), or ``None``: a question ``agent``'s agent
     asks, as Claude Code's permission chooser is (:func:`_start_dialog`, RA9b). Its pickers ask
     nothing: ``/model``'s models say no Yes, and the rest are no chooser at all. Read before
-    :func:`_not_a_picker`, so a chooser with a Yes is a need wherever it is drawn (#7998)."""
+    :func:`_not_a_picker`, so a chooser with a Yes is a need wherever it is drawn (#7998).
+    Claude Code's yes is only a plain one-time Yes (CC1); its first Yes as drawn
+    (``ScreenPrompt.yes_option``) asks all the same, so a chooser whose every Yes says more
+    (``Yes, and don't ask again …``) is still one, wherever it is drawn."""
     asked = pane_screen.prompt_showing(agent, lines)
-    if asked is None or asked.shape != "chooser" or asked.yes_key is None:
+    if asked is None or asked.shape != "chooser":
+        return None
+    if asked.yes_key is None and asked.yes_option is None:
         return None
     return pane_screen.modal_showing(agent, lines)
 
@@ -6423,11 +6437,14 @@ def spawn(
     seats = _Seats(cap if isinstance(cap, int) else None)
     if admit and not experimental.captain_role(role):
         notes.extend(_admit_or_make_room(config))
-        # Auto admission, after the hard floors above: they refuse below its floor too.
-        # Never the manager's: it runs the others, and held, a project had nobody left to
-        # retry what auto held, nor to come back after a resume. Nor a paused agent's resume
-        # (`auto_admit`): it brings back what the pause stopped, no new agent (review of
-        # RC092-MI, round 2, M1).
+        # Power saver's hold and auto admission, after the hard floors above: they refuse
+        # below its floor too. Never the manager's: it runs the others, and held, a project
+        # had nobody left to retry what auto held, nor to come back after a resume. Nor a
+        # paused agent's resume (`auto_admit`): it brings back what the pause stopped, no new
+        # agent (review of RC092-MI, round 2, M1). Power saver's holds an agent's spawn at
+        # any count, in either mode (PS1).
+        if auto_admit and role != "manager":
+            _admit_by_power_saver(project, counted, spawned_by, config, notes)
         # By the fixed cap's count above, the one count (`_counted_agents`).
         if not isinstance(cap, int) and auto_admit and role != "manager":
             seats = _admit_by_load(project, counted, config, notes)
@@ -6526,12 +6543,10 @@ def spawn(
         # The model family the agent will run, for the pick's per-family weeks (#277): the
         # one answer the dialog's label reads too (`spawn_runs`). A family is AISquare's model
         # ladder's (``capabilities.model_ladders``), so an agent that keeps its own models
-        # runs none.
-        family = (
-            harness.model_family(models.runs.model)
-            if selected.adapter.capabilities.model_ladders
-            else None
-        )
+        # runs none. One that names no model runs the account's own default, which may be
+        # Opus: every family's week counts (``claude_accounts.UNKNOWN_FAMILY``), as for a
+        # session whose model is not on record, or it started on a spent Opus week.
+        family = claude_accounts_service.session_family(selected.adapter.id, models.runs.model)
         try:
             choice = claude_accounts_service.choose(
                 account,
@@ -6762,6 +6777,14 @@ def spawn(
         "AISQUARE_LAUNCH_ID": "",
         agent_launch.LAUNCH_AGENT_ENV: selected.adapter.id,
     }
+    # Any window may resume a session on another of the agent's accounts than it began on:
+    # `fleet switch`, the usage-limit hand-over, a restart onto another slot. Claude Code
+    # 2.1.339 on stops such a resume at its account prompt, whose highlighted answer is
+    # "Exit Claude Code", until a person answers; the agent's own switch lets the session go
+    # on as itself, its id and transcript unchanged, so the row and its launch record still
+    # name it (AW1). Every window, not only a move's: a resume on the slot a session was
+    # moved to is asked again, as that slot never records itself as the session's owner.
+    env.update(selected.adapter.account_move_env())
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,
@@ -8991,6 +9014,28 @@ def busy_thresholds(config: FleetSettings) -> load_core.Thresholds:
     )
 
 
+def power_saver_signals() -> tuple[load_core.Signal, ...]:
+    """Power saver's busy signal while it is on (PS1, ``services.power_saver.busy_signal``):
+    busy while rlx is over the person's CPU or memory limit; none while it is off. Read on its
+    own by a spawn (:func:`_admit_by_power_saver`), the gate (:func:`wait_for_room`) and the
+    watcher (:func:`freed_holds`), and first among ``fleet capacity``'s signals, which it goes
+    ahead of. Never in auto admission's machine reading: the person's own spawn is not held
+    by it."""
+    from aisquare.services import power_saver
+
+    signal = power_saver.busy_signal()
+    return (signal,) if signal is not None else ()
+
+
+def _power_saver_busy() -> load_core.Signal | None:
+    """Power saver's signal while it reads rlx over a limit; else ``None``."""
+    return next((each for each in power_saver_signals() if each.busy), None)
+
+
+HOLD_POWER_SAVER = "power-saver"
+"""A power saver hold's kind (:attr:`Hold.saver`)."""
+
+
 @dataclass(frozen=True)
 class Hold:
     """A project auto admission held (``capacity_busy``): the signal that read busy, and
@@ -9012,6 +9057,16 @@ class Hold:
     burst: bool = False
     """Held by ``busy_burst`` rather than by a busy machine: a retry inside it is answered by
     the admits it counts, read again, never by the hold alone (:func:`_burst_retry`)."""
+    saver: bool = False
+    """Held by power saver (PS1, :func:`_admit_by_power_saver`): a spawn an agent asked for
+    while rlx was over the person's limit. A retry reads power saver again, never the hold
+    alone; the person's own spawn is never held by it, and turning power saver off releases
+    it (:func:`release_power_saver_holds`)."""
+
+    @property
+    def kind(self) -> str:
+        """The hold's kind as the store and ``admission.jsonl`` keep it."""
+        return "burst" if self.burst else HOLD_POWER_SAVER if self.saver else "busy"
 
     def as_meta(self) -> str:
         return json.dumps(
@@ -9020,7 +9075,7 @@ class Hold:
                 "until": self.until.isoformat(),
                 "signal": self.signal,
                 "project": self.project_name,
-                "kind": "burst" if self.burst else "busy",
+                "kind": self.kind,
             }
         )
 
@@ -9045,6 +9100,7 @@ class Hold:
             signal = str(said["signal"])
             name = said.get("project")
             burst = said.get("kind") == "burst"
+            saver = said.get("kind") == HOLD_POWER_SAVER
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         if held_at.utcoffset() is None or until.utcoffset() is None:
@@ -9058,7 +9114,7 @@ class Hold:
         except (OverflowError, ValueError, OSError):
             return None
         name = name if isinstance(name, str) else ""
-        return cls(project_id, held_at, until, signal, name, burst=burst)
+        return cls(project_id, held_at, until, signal, name, burst=burst, saver=saver)
 
 
 def holds() -> list[Hold]:
@@ -9095,6 +9151,60 @@ def release_hold(project_id: str, held_at: datetime | None = None) -> None:
         store.delete_meta(key)
 
 
+def release_power_saver_holds() -> int:
+    """Forget every hold power saver made (:attr:`Hold.saver`), as it turns off (PS1), so the
+    "carry on" its managers are told is true at once rather than once ``busy_hold_minutes``
+    pass; every other hold stays. How many were; never fails."""
+    released = 0
+    for hold in holds():
+        if hold.saver:
+            release_hold(hold.project_id, hold.held_at)
+            released += 1
+    return released
+
+
+def _admit_by_power_saver(
+    project: ProjectInfo,
+    live: int,
+    spawned_by: str,
+    config: FleetSettings,
+    notes: list[str],
+) -> None:
+    """Power saver's hold on one spawn into ``project`` (PS1), in auto admission and with a
+    fixed ``max_agents_per_project`` alike: while it reads rlx over the person's limit, a spawn
+    an agent asks for is held at any agent count (``capacity_busy``, a hold with its retry and
+    the watcher's wake); the person's own spawn (:func:`_the_owners_spawn`) is started, and
+    its receipt says power saver is on. Read again at every spawn, never answered by a hold
+    alone: one rlx is no longer over is released."""
+    signal = _power_saver_busy()
+    if signal is None:
+        kept = _hold_of(project.id)
+        if kept is not None and kept.saver:
+            release_hold(project.id, kept.held_at)
+        return
+    if _the_owners_spawn(spawned_by):
+        notes.append(
+            f"power saver is on and rlx is over its limit ({signal.value}) — started, as "
+            "yours: a spawn an agent asks for is held until rlx is under it"
+        )
+        return
+    now = _now()
+    until = now + timedelta(minutes=_hold_minutes(config))
+    fresh = Hold(project.id, now, until, signal.said(), _name(project), saver=True)
+    try:
+        with store_session() as store:
+            hold = _hold_project(store, fresh, live=live, floor=_busy_floor(config))
+    except Exception:  # a hold that cannot be written still refuses, unremembered
+        hold = fresh
+    raise CapacityRefused(
+        "capacity_busy",
+        f"{_name(project)} is held, nothing started: power saver is on and rlx is over the "
+        f"owner's limit — {signal.said()}; a spawn an agent asks for waits while it is, "
+        f"whatever the count; {_retry(hold, now)}",
+        retry_at=hold.until,
+    )
+
+
 def _admit_by_load(
     project: ProjectInfo, live: int, config: FleetSettings, notes: list[str]
 ) -> _Seats:
@@ -9115,6 +9225,8 @@ def _admit_by_load(
     """
     now = _now()
     hold = _hold_of(project.id)
+    if hold is not None and hold.saver:
+        hold = None  # power saver's own: read and released by its check alone
     if hold is not None and now < hold.until and not hold.burst:
         busy: str | None = hold.signal
     else:
@@ -9328,7 +9440,7 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
     wakes the manager when it frees up."""
     text = store.get_meta(_BUSY_HOLD_META + fresh.project_id)
     kept = Hold.from_meta(fresh.project_id, text) if text else None
-    if kept is not None and kept.burst == fresh.burst and fresh.held_at < kept.until:
+    if kept is not None and kept.kind == fresh.kind and fresh.held_at < kept.until:
         return kept
     store.set_meta(_BUSY_HOLD_META + fresh.project_id, fresh.as_meta())
     _log_admission(
@@ -9338,7 +9450,7 @@ def _hold_project(store: ContextStore, fresh: Hold, *, live: int, floor: int) ->
             "live": live,
             "busy_floor": floor,
             "signal": fresh.signal,
-            "kind": "burst" if fresh.burst else "busy",
+            "kind": fresh.kind,
         },
     )
     return fresh
@@ -9428,6 +9540,7 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
     config = settings()
     cap = config.max_agents_per_project
     reading: load_core.Reading | None = None
+    saver: list[load_core.Signal | None] = []  # power saver's reading, asked once
     out: list[Freed] = []
     for hold in found:
         try:
@@ -9439,7 +9552,13 @@ def freed_holds(now: datetime | None = None) -> list[Freed]:
         if project is None:
             release_hold(hold.project_id, hold.held_at)
             continue
-        if isinstance(cap, int):
+        if hold.saver:
+            if not saver:
+                saver.append(_power_saver_busy())
+            if saver[0] is not None:
+                continue
+            why = "power saver no longer reads rlx over its limit"
+        elif isinstance(cap, int):
             why = f"max_agents_per_project = {cap}: auto admission holds nothing now"
         elif live < _busy_floor(config):
             why = f"{live} live agents, below busy_floor = {_busy_floor(config)}"
@@ -9725,10 +9844,11 @@ def capacity() -> CapacityReport:
         load_core.thermal(),
         busy_thresholds(config),
         file_events=load_core.file_events_held(head),  # names fseventsd's GBs (#92)
+        first=power_saver_signals(),  # PS1: the person's limit on rlx, named first
     ).signals
     now = _now()
     auto = config.max_agents_per_project == "auto"
-    in_force = [hold for hold in holds() if now < hold.until] if auto else []
+    in_force = [hold for hold in holds() if now < hold.until and (auto or hold.saver)]
     for hold in in_force:
         if hold.project_id not in rows:
             rows[hold.project_id] = _project_row(hold.project_id)
@@ -9824,6 +9944,13 @@ class GateResult:
     """The CPU at the last reading (PL9): the signal that read busy, else the load per CPU."""
     cpu_busy_at_the_bound: bool = False
     """Passed at the bound with the CPU still busy: the run goes ahead anyway, said once."""
+    run: Path | None = None
+    """This gate's mark among the gated runs going on (:func:`gate_runs`), which the caller
+    takes away when its command ends (:func:`end_gate_run`); ``None`` for no command, or a
+    folder that could not be written."""
+    another_run_at_the_bound: load_core.Signal | None = None
+    """Passed at the bound while power saver held it for another gated run still going: its
+    signal, said once (PS1)."""
 
 
 def gate_floor(min_free_mb: int | None = None) -> int:
@@ -9868,7 +9995,13 @@ def wait_for_room(
 
     ``said`` hears what the gate waits for, once each: memory, the CPU, or its turn. With
     memory and the CPU both short at once it hears one line, and memory decides (review of
-    #765, 4). Every pause is one sleep up to the next reading, never past the bound."""
+    #765, 4). Every pause is one sleep up to the next reading, never past the bound.
+
+    **One run at a time under power saver** (PS1): while power saver is on and rlx is over a
+    limit (``services.power_saver.busy_signal``), a gate with room starts only when no other
+    gated run on this home is going: each one that starts keeps a mark among them for as long
+    as its command runs (:func:`gate_runs`, the caller's :func:`end_gate_run`). At the bound it
+    runs anyway, as it does for the CPU, and says so once."""
     thresholds = busy_thresholds(settings())
     started = _monotonic()
     told: set[str] = set()
@@ -9881,15 +10014,28 @@ def wait_for_room(
         memory_ok = enough and head.pressure != "critical"
         waited = _monotonic() - started
         turn = 0.0
+        saver: load_core.Signal | None = None
         if memory_ok and busy is None:
-            turn = _take_the_start_slot(cpu) if starts else 0.0
+            if starts:
+                saver = next((each for each in power_saver_signals() if each.busy), None)
+            if saver is not None and _another_gated_run():
+                turn = GATE_POLL_SECONDS  # power saver's one at a time: no start slot taken
+            else:
+                turn = _take_the_start_slot(cpu) if starts else 0.0
             if turn <= 0:
-                return GateResult(
-                    True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown
-                )
+                run = _join_the_gated_runs(alone=saver is not None) if starts else None
+                if run is not False:
+                    return GateResult(
+                        True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown,
+                        run=run,
+                    )  # fmt: skip
+                turn = GATE_POLL_SECONDS  # one joined the runs since the look above
         if waited >= wait_seconds:
+            run = None
             if memory_ok and starts:
                 _take_the_start_slot(cpu, at_the_bound=True)
+                joined = _join_the_gated_runs(alone=False)
+                run = joined if joined is not False else None
             return GateResult(
                 memory_ok,
                 head.available_mb,
@@ -9898,6 +10044,8 @@ def wait_for_room(
                 head.pressure,
                 cpu=shown,
                 cpu_busy_at_the_bound=memory_ok and busy is not None,
+                run=run,
+                another_run_at_the_bound=saver if memory_ok else None,
             )
         if said is not None:
             if not memory_ok and "memory" not in told:
@@ -9919,7 +10067,13 @@ def wait_for_room(
                 said(
                     f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway"
                 )
-            elif turn > 0 and "turn" not in told:
+            elif saver is not None and "power saver" not in told:
+                told.add("power saver")
+                said(
+                    f"waiting for the gated run already going: {saver.said()}, so the gate"
+                    f" runs one at a time; it waits up to {bound}, then runs anyway"
+                )
+            elif turn > 0 and saver is None and "turn" not in told:
                 told.add("turn")
                 said(
                     f"waiting its turn: another gated run started under {GATE_POLL_SECONDS:g} s"
@@ -9965,6 +10119,69 @@ def _take_the_start_slot(cpu: Sequence[load_core.Signal], *, at_the_bound: bool 
         return 0.0
 
 
+GATE_RUNS = "fleet-gate-runs"
+"""Under ``<home>/run/locks``: one file a gated run going on, named by its gate's pid, there
+for as long as its command runs (PS1: power saver's one run at a time)."""
+
+
+def _gate_runs_folder() -> Path:
+    return paths.run_dir() / "locks" / GATE_RUNS
+
+
+def gate_runs(folder: Path | None = None) -> list[int]:
+    """The pids of the gates whose command runs now on this home; a mark whose gate is gone (a
+    killed gate leaves its file) is taken away as it is found. Never raises: a folder that
+    cannot be read lists none."""
+    folder = folder or _gate_runs_folder()
+    try:
+        names = sorted(path.name for path in folder.iterdir())
+    except OSError:
+        return []
+    running = []
+    for name in names:
+        if not name.isdecimal():
+            continue
+        if procs.alive(int(name)):
+            running.append(int(name))
+        else:
+            with contextlib.suppress(OSError):
+                (folder / name).unlink()
+    return running
+
+
+def _join_the_gated_runs(*, alone: bool) -> Path | Literal[False] | None:
+    """This gate's mark among the gated runs, made now: what :func:`end_gate_run` takes away.
+    ``alone`` (power saver over a limit): ``False``, and no mark, while another runs. Read and
+    made under the start lock, so two gates never both find none; ``None`` when the folder or
+    the lock cannot be had, and the run starts unmarked (the gate never holds a run on
+    itself)."""
+    folder = _gate_runs_folder()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with holding(folder.parent / GATE_START_LOCK, wait_s=_GATE_START_LOCK_WAIT):
+            me = os.getpid()
+            if alone and any(pid != me for pid in gate_runs(folder)):
+                return False
+            mark = folder / str(me)
+            mark.write_text(f"{_wall():.3f}\n", encoding="ascii")
+            return mark
+    except OSError:  # TimeoutError too: a lock another gate keeps past its wait
+        return None
+
+
+def _another_gated_run() -> bool:
+    """Whether a gated run other than this gate's is going (:func:`gate_runs`)."""
+    me = os.getpid()
+    return any(pid != me for pid in gate_runs())
+
+
+def end_gate_run(mark: Path | None) -> None:
+    """A gated run's command ended: its mark taken away. Never raises."""
+    if mark is not None:
+        with contextlib.suppress(OSError):
+            mark.unlink()
+
+
 def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:
     """``900 MB available, 2048 MB needed``: what memory holds a gated run on."""
     available = f"{head.available_mb} MB" if head.available_mb is not None else "unknown"
@@ -10005,16 +10222,18 @@ _PYTEST_VALUE_OPTIONS = frozenset(
         "--log-file-format", "--log-file-level", "--log-file-mode", "--log-format",
         "--log-level", "--max-warnings", "--max-worker-restart", "--maxfail",
         "--maxprocesses", "--maxschedchunk", "--override-ini", "--pastebin", "--pdbcls", "--px",
-        "--pythonwarnings", "--report-chars", "--rootdir", "--rsyncdir", "--rsyncignore",
-        "--shard-manifest", "--show-capture", "--splits", "--splitting-algorithm", "--tb",
-        "--testrunuid", "--tx", "--verbosity",
+        "--pythonwarnings", "--ramp", "--report-chars", "--rootdir", "--rsyncdir",
+        "--rsyncignore", "--shard-manifest", "--show-capture", "--splits",
+        "--splitting-algorithm", "--tb", "--testrunuid", "--tx", "--verbosity",
     }
 )  # fmt: skip
 """pytest's options that take their value as the next word, so that word is never read as
 ``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
 parser with this repository's plugins (cacheprovider, xdist, pytest-cov, pytest-split,
 anyio) and its own ``--shard-manifest`` (tests/shards.py): every action with a required
-value, ``-n`` / ``--numprocesses`` aside.
+value, ``-n`` / ``--numprocesses`` aside. And pytest-xdist 3.9.0's ``--ramp DURATION``
+(released 2026-12-11: ``action="store"``, its value parsed as seconds or with an ``s``, ``m``
+or ``h`` suffix), the one option it adds to 3.8.0's (CC1).
 ``tests/test_fleet_gate_cpu.py`` pins it to the parser the suite runs under, so a pytest or
 plugin that adds one fails there (review of #765, NIT 3). ``--cov``, ``--debug`` and
 ``--cache-show`` take an optional one, which argparse never fills with an option such as
@@ -10846,16 +11065,17 @@ def _started_by_its_hook(record: launch_seal.LaunchRecord) -> bool:
 def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     """Whether the screen of ``pane`` shows a dialog its agent puts up before its start,
     where an Enter answers it for the human (``AgentScreen.start_dialog_mark``): the
-    dialog's own row, its last line on the screen, starts with the mark (Claude Code's
-    ``Enter to confirm · Esc to cancel``). Not the phrase anywhere on the screen: the agent's
-    own output shows it as soon as it opens a file or a conversation that does — this
-    repository's tests and docs, a ``--continue`` — and every ``tell`` became a note, a
-    spawn's prompt held back (review r5 of #113, finding 8). Or its own reader's ``trust``
-    prompt (``AgentScreen.screen_prompt``), whose last line may be another: Claude Code
-    2.1.326, on a pane too short for its question about an ``--add-dir`` folder, cuts the
-    question off and names the folder under the mark (R19), where the start waited out
-    :data:`START_TIMEOUT` and its note did not say how past it. A screen tmux will not give
-    shows none; never raises."""
+    dialog's own row, its last line on the screen, starts with the mark, in any case (Claude
+    Code's ``Enter to confirm · Esc to cancel``, which 2.1.341 writes ``enter to confirm · esc
+    to cancel``: read case-sensitively, the dialog went unseen, CC1). Not the phrase anywhere
+    on the screen: the agent's own output shows it as soon as it opens a file or a
+    conversation that does — this repository's tests and docs, a ``--continue`` — and every
+    ``tell`` became a note, a spawn's prompt held back (review r5 of #113, finding 8). Or its
+    own reader's ``trust`` prompt (``AgentScreen.screen_prompt``), whose last line may be
+    another: Claude Code 2.1.326, on a pane too short for its question about an ``--add-dir``
+    folder, cuts the question off and names the folder under the mark (R19), where the start
+    waited out :data:`START_TIMEOUT` and its note did not say how past it. A screen tmux will
+    not give shows none; never raises."""
     reader = screen_of(adapter) if adapter is not None else None
     mark = reader.start_dialog_mark if reader is not None else None
     if reader is None or not mark:
@@ -10865,7 +11085,7 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     except TmuxError:
         return False
     last = next((row.strip() for row in reversed(screen) if row.strip()), "")
-    if last.startswith(mark):
+    if last.casefold().startswith(mark.casefold()):
         return True
     asked = reader.screen_prompt(screen) if reader.screen_prompt is not None else None
     return asked is not None and asked.shape == "trust"
@@ -10940,6 +11160,119 @@ def _paused_heads(rows: Iterable[FleetAgent]) -> dict[str, FleetAgent]:
     for row in rows:
         newest[(row.project_id, row.label)] = row
     return {row.id: row for row in newest.values() if _paused_row(row)}
+
+
+PARKED_SAID = "its claims, worktree and session are kept, and it wakes when told"
+"""What an auto-stop's ``agent_exited`` says after why it finished (AS1)."""
+AUTO_PARKED = "autostop:parked:"
+"""The prefix of the store meta key that marks a row auto-stop parked (AS1), by row id: its
+value is the park's JSON, ``{"at", "reason", "tasks"}``. Read with the row's pause: a row is
+auto-parked while it is paused (:func:`_paused_row`) and marked, and the mark of a row that is
+no longer paused (resumed, stopped, reaped) says nothing."""
+DONE_DETAIL = "done · wakes when told"
+"""What ``fleet ls`` and the sidebar say of an auto-parked agent (AS1)."""
+DONE_CLOSED_DETAIL = "done"
+"""What they say of one whose task has closed since: nothing wakes it (:func:`wake_refusal`)."""
+
+
+def auto_parked_key(agent_id: str) -> str:
+    """The meta key of an auto-parked row (:data:`AUTO_PARKED`)."""
+    return f"{AUTO_PARKED}{agent_id}"
+
+
+def auto_parked(store: ContextStore, agent: FleetAgent) -> dict[str, Any] | None:
+    """The park auto-stop recorded for ``agent`` (AS1), or ``None``: a row a person or a
+    manager stopped or paused on purpose, one that died, one that runs, or one that a stop or
+    a resume ended the pause of. Only an auto-parked agent wakes when told."""
+    if not _paused_row(agent):
+        return None
+    raw = store.get_meta(auto_parked_key(agent.id))
+    if raw is None:
+        return None
+    try:
+        park = json.loads(raw)
+    except ValueError:
+        park = None
+    return park if isinstance(park, dict) else {}
+
+
+def auto_parked_ids(store: ContextStore) -> frozenset[str]:
+    """The row ids that carry a park mark, in one read: a listing asks each paused row's id
+    in it rather than read a mark per row. A mark alone is no park (:func:`auto_parked`)."""
+    return frozenset(key.removeprefix(AUTO_PARKED) for key in store.list_meta(AUTO_PARKED))
+
+
+def parked_rows(store: ContextStore, project_id: str | None = None) -> list[FleetAgent]:
+    """The agents auto-stop parked (AS1, :func:`auto_parked`), of ``project_id`` or of every
+    project: each label's newest row, paused and marked."""
+    marked = auto_parked_ids(store)
+    if not marked:
+        return []
+    heads = _paused_heads(store.fleet_label_heads(project_id))
+    return [row for row in heads.values() if row.id in marked]
+
+
+def _forget_park(store: ContextStore, agent_id: str) -> None:
+    """The park mark of ``agent_id`` gone, as its pause ends (a wake, a stop, a reap)."""
+    with suppress(sqlite3.Error):
+        store.delete_meta(auto_parked_key(agent_id))
+
+
+def wake_refusal(store: ContextStore, agent: FleetAgent) -> str | None:
+    """Why the auto-parked ``agent`` may not be woken, or ``None``: its task closed since it
+    was parked (AS1: never one whose task is closed). A task it held is read from the park,
+    the task it was spawned for from its row."""
+    park = auto_parked(store, agent) or {}
+    ids = [agent.task_id] if agent.task_id else []
+    ids += [each for each in park.get("tasks") or () if isinstance(each, str) and each not in ids]
+    if not ids:
+        return None
+    tasks = []
+    for task_id in ids:
+        try:
+            task = store.get_task(task_id)
+        except AmbiguousIdError:
+            task = None
+        if task is not None:
+            tasks.append(task)
+    if tasks and all(task.status in CLOSED_STATUSES for task in tasks):
+        first = tasks[0]
+        return f"its task #{first.number} is {first.status}"
+    return None
+
+
+def _woken_for(store: ContextStore, agent: FleetAgent, *, parked: bool) -> str | None:
+    """The task a restart of ``agent`` is for: its row's, except that an agent auto-stop parked
+    (AS1) whose own task has closed since comes back with none. It is woken for what is
+    addressed to it, or for a task it still holds (its session keeps those claims), or brought
+    back by the owner's own Resume; a closed task given as its assignment refused every such
+    wake (``spawn for a task that still needs work``)."""
+    if not parked or agent.task_id is None:
+        return agent.task_id
+    try:
+        own = store.get_task(agent.task_id)
+    except AmbiguousIdError:
+        return agent.task_id
+    return None if own is not None and own.status in CLOSED_STATUSES else agent.task_id
+
+
+FLEET_PAUSED_WAIT = "its fleet is paused (fleet pause), so it wakes when the fleet resumes"
+"""Why a wake of an agent auto-stop parked waits (:func:`wake_held`)."""
+
+
+def wake_held(store: ContextStore, agent: FleetAgent) -> str | None:
+    """Why a wake of the auto-parked ``agent`` waits for now, or ``None``: the owner's ``fleet
+    pause`` holds its project (``team.fleet_paused``), and rlx restarts nothing the owner
+    paused. What is addressed to it stays on the board; the watcher's tick wakes it once the
+    fleet resumes. A signal that cannot be read holds it too: a wake nobody can check is not
+    made."""
+    if not orchestrator.team_enabled():
+        return None
+    try:
+        paused = _team().fleet_paused(store, agent)
+    except Exception:
+        paused = True
+    return FLEET_PAUSED_WAIT if paused else None
 
 
 #: How long a hand-over's ``team.HANDOVER_STATE`` mark keeps the row it is moving out
@@ -11041,6 +11374,10 @@ class _Listing:
     not_restarted: frozenset[str] = frozenset()
     """The ended rows a hand-over stopped and could not replace, by row id
     (:func:`_not_restarted`)."""
+    parked: Mapping[str, str] = field(default_factory=dict)
+    """The paused rows auto-stop parked (AS1, :func:`auto_parked`), by row id, each with what
+    the listing says of it: :data:`DONE_DETAIL`, or :data:`DONE_CLOSED_DETAIL` once its task
+    closed (:func:`_parked_rows`)."""
 
 
 NOT_RESTARTED_WINDOW = timedelta(hours=1)
@@ -11160,7 +11497,21 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         _team().handover_failures(store, live),
         _failed_turns(store, agents, {**by_id, **sessions}),
         _not_restarted(store, agents, _now()),
+        _parked_rows(store, agents),
     )
+
+
+def _parked_rows(store: ContextStore, agents: Sequence[FleetAgent]) -> dict[str, str]:
+    """The paused heads among ``agents`` that auto-stop parked (AS1), by row id, each with its
+    detail (:attr:`_Listing.parked`). One read of the marks, then the parked rows' tasks."""
+    paused = _paused_heads(agents)
+    if not paused:
+        return {}
+    marked = auto_parked_ids(store) & paused.keys()
+    return {
+        row_id: DONE_DETAIL if wake_refusal(store, paused[row_id]) is None else DONE_CLOSED_DETAIL
+        for row_id in marked
+    }
 
 
 def _statuses(
@@ -11251,6 +11602,13 @@ def _statuses(
         else status
         for status in statuses
     ]
+    # A paused row auto-stop parked is an agent that finished, waiting to be told (AS1).
+    statuses = [
+        status.model_copy(update={"detail": listing.parked[status.agent.id], "done": True})
+        if status.state == "paused" and status.agent.id in listing.parked
+        else status
+        for status in statuses
+    ]
     # By the board's word (its session ``limited``), not the derived state: a limit with no
     # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
     # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
@@ -11263,9 +11621,46 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
+    statuses = _with_suspended(statuses, placements, views)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+def _with_suspended(
+    statuses: list[FleetAgentStatus],
+    placements: Sequence[Placement],
+    views: Mapping[_Address, _Observed | None],
+) -> list[FleetAgentStatus]:
+    """``statuses``, each live row whose pane's tree holds a stopped process flagged
+    (``services.suspended``, CZ1): ``suspended`` when that is the agent itself, the pane's
+    root, and ``program_stopped`` when it is only a program the agent runs, which keeps its
+    row's word to its state (review of #914). Its state stays its own either way, and nothing
+    restarts it for that. The pane's pid is the window listing's (``_PaneView.pid``); with
+    none known for any row no ``ps`` runs at all, and the read is kept for
+    ``suspended.READ_EVERY``."""
+    roots: dict[str, int] = {}
+    for placement in placements:
+        if placement.row.ended_at is not None:
+            continue
+        observed = _view(placement, views)
+        pane = _pane_in(placement.agent, observed) if observed is not None else None
+        if pane is not None and not pane.dead and pane.pid is not None:
+            roots[placement.row.id] = pane.pid
+    stopped = suspended.stopped_rows(roots)
+    if not stopped:
+        return statuses
+    return [
+        status.model_copy(
+            update={
+                "suspended": stopped[status.agent.id],
+                "program_stopped": not stopped[status.agent.id],
+            }
+        )
+        if status.agent.id in stopped and status.state in PROCESS_STATES
+        else status
+        for status in statuses
+    ]
 
 
 def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
@@ -11275,11 +11670,8 @@ def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
     failed hand-over reads no account. ``leaving`` and ``family`` are read as asq's *Move*
     offer reads them (``views.agent.move_offer``)."""
     agent, session = status.agent, status.session
-    adapter = recorded_adapter(agent.agent)
-    family = (
-        harness.model_family(session.model if session is not None else None)
-        if adapter is not None and adapter.capabilities.model_ladders
-        else None
+    family = claude_accounts_service.session_family(
+        agent.agent, session.model if session is not None else None
     )
     leaving = claude_accounts_service.leaving_slot(
         agent.account_slot, session.account if session is not None else None
@@ -11869,6 +12261,10 @@ def tell(
     note at its next prompt, and the text left in its input box went out with whatever was
     typed there next (review of #259, round 10, 4/9).
 
+    An agent auto-stop parked because it had finished (AS1) is woken first, with its session,
+    and the text is its first message (:func:`_tell_a_parked_agent`); one stopped on purpose is
+    refused as before.
+
     ``note=False`` types or says why not and files nothing: what becomes of a message that
     was not typed is then the caller's to decide. :func:`attach_persona` asks so, because
     its message is a persona's body, which the board never carries (review of #240,
@@ -11883,6 +12279,9 @@ def tell(
     at the end of its turn (``team.hook_stop``, ``[fleet] deliver_notes_at_turn_end``).
     """
     _refuse_an_agents_setting_command(project, label, text, sender)
+    woken = _tell_a_parked_agent(project, label, text, sender=sender, agent_id=agent_id, note=note)
+    if woken is not None:
+        return woken
 
     def noted(why: str, to: FleetAgent) -> str:
         """``why``, and the board note filed in the message's place, when there is one."""
@@ -12885,6 +13284,14 @@ def _the_owners_spawn(spawned_by: str, store: ContextStore | None = None) -> boo
     return _the_captains_row(own, store)
 
 
+def from_the_owner() -> bool:
+    """Whether this process acts for the owner, as :func:`_the_owners_spawn` decides for
+    ``user``: no fleet agent's environment, or the captain's own call path. What is the
+    owner's alone asks it: power saver's switch and limits (PS1, ``services.settings``), as
+    ending a pause asks :func:`_the_owners`."""
+    return _the_owners_spawn("user")
+
+
 def _spawn_author(spawned_by: str) -> str:
     """Who authored a spawn's first message, for the turn it starts (``core.prompt_origin``): a
     person (``human``) when a person ran the spawn, from their shell, asq or the phone
@@ -12998,13 +13405,15 @@ def ladder_family(
     """The model family a new spawn of ``role`` runs on an agent of AISquare's model ladders
     (``capabilities.model_ladders``: Claude Code), by :func:`spawn_runs` on it: what a spawn's
     agent rung weighs, which picks the agent before it is known (``agent_launch.resolve``,
-    ``claude_accounts.agent_pick``, #277). ``None`` for no model (the account's own default)
-    or no such agent."""
+    ``claude_accounts.agent_pick``, #277). For no model (the account's own default, which may
+    be Opus) ``claude_accounts.UNKNOWN_FAMILY``, every family's week counting, as
+    ``claude_accounts.session_family`` says for a session whose model is not on record;
+    ``None`` for no such agent."""
     ladder = next((kind for kind in adapters() if kind.capabilities.model_ladders), None)
     if ladder is None:
         return None
     runs = spawn_runs(role, agent_args, model=model, effort=effort, config=config, agent=ladder.id)
-    return harness.model_family(runs.model)
+    return claude_accounts_service.session_family(ladder.id, runs.model)
 
 
 def named_model(agent_args: Sequence[str] = (), model: str | None = None) -> str | None:
@@ -13100,7 +13509,8 @@ def launch_default(
     return claude_accounts_service.launch_default(
         role,
         project=project,
-        family=harness.model_family(runs.model) if kind.capabilities.model_ladders else None,
+        # As the spawn weighs it: no model, every family's week (``UNKNOWN_FAMILY``).
+        family=claude_accounts_service.session_family(kind.id, runs.model),
         agent=kind.id,
         pick=pick,
     )
@@ -13874,8 +14284,11 @@ def _stop_a_paused_agent(
         head = store.fleet_agent_by_label(project.id, row.label, live_only=False)
         if head is None or head.id != row.id:
             return None
-        if not _the_owners(actor, store):
+        # Auto-stop's park is rlx's, not the owner's pause (AS1): a manager's stop of a
+        # finished worker ends it on purpose, its claims released, as a stop of it running did.
+        if auto_parked(store, row) is None and not _the_owners(actor, store):
             raise _paused_by_the_owner(project, row.label)
+        _forget_park(store, row.id)
         stopped = store.mark_fleet_agent_stopped(row.id)
         released, failed = _release_or_say(store, stopped, why="agent stopped")
         wakes = _emit_exit(
@@ -15654,7 +16067,8 @@ def switch(
     ``hooks.HANDOVER_COOLDOWN`` ago is refused without ``force`` — the hand-over has
     just moved it, and a manager woken by the same limit moved the replacement again.
     The pick knows the agent's model family (its session's model), so an account
-    whose week for that family is spent is no target.
+    whose week for that family is spent is no target; with no model on record, an account
+    with any family's week spent is none (``claude_accounts.UNKNOWN_FAMILY``).
 
     The target is ``to`` (a slot, alias or email) or, without it, HEADROOM
     FIRST among the enabled, signed-in accounts that are NOT the one the agent
@@ -15665,7 +16079,10 @@ def switch(
     refuses — the least-bad answer, applied twice, moved an agent between two
     exhausted accounts for the whole window (review of #205, second round). A
     manual switch keeps the least-bad answer and falls back to the ladder
-    (minus the account being left) when no usage can be read.
+    (minus the account being left) when no usage can be read. A ``to`` that is spent
+    for the agent by what is on record (a limit mark in force, a window read 100 % used
+    that has not reset since: ``claude_accounts.spent_on_record``) is refused without
+    ``force``; with it, the receipt says so and when it resets.
 
     The agent is stopped the way ``fleet stop`` stops it (``/exit``, a grace,
     then the kill) and started again under the same label, role, task and
@@ -15810,6 +16227,12 @@ def switch(
     failures: list[str] = []  # the notes that say what did not happen (`SwitchReceipt`)
     kind = record.agent
     adapter = recorded_adapter(kind)
+    # The family is AISquare's model ladder's (``capabilities.model_ladders``): the session's
+    # model names one only for an agent whose models it picks (#277), and one whose model is
+    # not on record weighs every family's week (``claude_accounts.UNKNOWN_FAMILY``).
+    family = claude_accounts_service.session_family(
+        kind, session.model if session is not None else None
+    )
     # The accounts service decides, as for every launch
     # (tests/test_one_account_resolver.py): `--to` is the flag rung; without it
     # headroom decides first, with the account the agent is leaving excluded. The agent
@@ -15824,13 +16247,7 @@ def switch(
             project=project,
             current=current,
             automatic=automatic,
-            # The family is AISquare's model ladder's (``capabilities.model_ladders``): the
-            # session's model names one only for an agent whose models it picks (#277).
-            family=(
-                harness.model_family(session.model if session is not None else None)
-                if adapter is not None and adapter.capabilities.model_ladders
-                else None
-            ),
+            family=family,
             max_age=max_age,
             ran_on=account_provider.ran_on(record.spec),
         )
@@ -15873,6 +16290,17 @@ def switch(
             + said
         )
     target = choice.account
+    if to is not None and target is not None and (crossing or target.slot != current):
+        # Named by hand, an account is taken as named (``choose``'s flag rung reads no usage):
+        # one that is spent, or at a limit it named, refuses the agent's first request.
+        _refuse_a_spent_target(
+            label,
+            target,
+            # Onto another agent it starts fresh, on a model not on record yet.
+            family if onto == kind else claude_accounts_service.session_family(onto, None),
+            force=force,
+            notes=notes,
+        )
     if crossing:
         # No conversation moves between agents: the replacement starts fresh on `onto` with
         # a brief of the work (`services.handoff`), and every refusal its start would give
@@ -16175,6 +16603,35 @@ def _handover_target(
     later = among(None, kind, strict=False)
     notes = [*later.notes, *across]
     return claude_accounts_service.AccountChoice(later.account, later.source, notes), kind
+
+
+def _refuse_a_spent_target(
+    label: str,
+    target: ClaudeAccount,
+    family: str | None,
+    *,
+    force: bool,
+    notes: list[str],
+) -> None:
+    """Refuse a switch of ``label`` onto ``target``, an account named by hand (``--to``, asq's
+    *Move*, the phone's Switch), that is spent for an agent of ``family`` by what is on record
+    (``claude_accounts.spent_on_record``: a limit mark in force, or a window read 100 % used
+    that has not reset since), before anything is stopped. With ``force`` (``fleet switch
+    --force``) it goes ahead, and the receipt says the account is spent and when it resets
+    (``notes``). Taken as named, it was accepted without a word, and the agent's first request
+    was refused there."""
+    spent = claude_accounts_service.spent_on_record(target, family)
+    if spent is None:
+        return
+    name = f"{claude_accounts_core.label(target)} (slot {target.slot})"
+    if force:
+        # The flag is the CLI's alone: asq and the phone never force a move.
+        notes.append("moved anyway" + prog.shell_advice(" (--force)") + f": {name} {spent}")
+        return
+    raise FleetError(
+        f"cannot switch {label!r}: {name} {spent}; nothing was changed"
+        + prog.shell_advice(" (`--force` moves it there anyway)")
+    )
 
 
 def _crossing_note(source: str, target: str) -> str:
@@ -17337,6 +17794,11 @@ def restart(
     resumes it (:func:`_the_owners`): an agent's restart is refused, from its own window with
     no ``--as`` and with any ``--as`` alike, its ``fleet resume`` included
     (:func:`_paused_by_the_owner`).
+
+    A row auto-stop PARKED once it finished (AS1, :func:`auto_parked`) is woken this way by
+    anyone who addresses it (:func:`wake_parked`), except while the owner's ``fleet pause``
+    holds its project (:func:`wake_held`) or once its task has closed (:func:`wake_refusal`):
+    then only the owner's own restart or Resume brings it back.
     """
     for flag, value in ((harness.MODEL_FLAG, model), (harness.EFFORT_FLAG, effort)):
         if value is not None and not value.strip():
@@ -17363,9 +17825,22 @@ def restart(
             )
         if agent_id is not None and agent.id != agent_id:
             raise _replaced(project, label, agent, agent_id)
-        if _paused_row(agent) and not _the_owners(spawned_by, store):
-            # An agent may not resume a paused teammate: the pause is the owner's.
+        parked = auto_parked(store, agent) is not None
+        owners = _the_owners(spawned_by, store)
+        if _paused_row(agent) and not parked and not owners:
+            # An agent may not resume a paused teammate: the pause is the owner's. Auto-stop's
+            # park is rlx's own (AS1): anyone who addresses the agent may wake it.
             raise _paused_by_the_owner(project, label)
+        if parked and not owners:
+            # The owner's own Resume brings back even one whose task has closed, and wakes one
+            # while their `fleet pause` holds the project; no one else's wake does (AS1).
+            closed = wake_refusal(store, agent)
+            why = closed if closed is not None else wake_held(store, agent)
+            if why is not None:
+                raise FleetError(
+                    f"cannot {verb} {label!r}: it had finished and was stopped, and {why} "
+                    "— nothing was restarted"
+                )
         # First: every refusal after this one reads the role, the agent and the account,
         # and they are the launch record's (`core.launch_seal`), never the row's.
         record = _launch_record(project, agent, "restart")
@@ -17382,7 +17857,7 @@ def restart(
             # `spawn`'s refusal for the task (done, dropped, gone from the board), on the
             # board the replacement will read, as `switch` asks it.
             board_and_hub = _board_and_hub(store, current, agent, session)
-            task = _task_for(store, board_and_hub[0], agent.task_id)
+            task = _task_for(store, board_and_hub[0], _woken_for(store, agent, parked=parked))
         except FleetError as exc:
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
@@ -17613,26 +18088,41 @@ def restart(
         if runs_as == "manager" and not experimental.captain_role(agent.role)
         else None
     )
+    # A parked agent whose own task closed comes back for none (`_woken_for`): spawn refuses
+    # a closed task as an assignment.
+    returning = (
+        agent.model_copy(update={"task_id": None})
+        if parked and task is None and agent.task_id is not None
+        else agent
+    )
     try:
         receipt, resumed, more = _respawn(
             project,
-            agent,
+            returning,
             session,
             task,
             recent,
             account=account,
             fresh=fresh,
             team_line=team_line,
-            reason="resumed after a pause" if paused else "restarted",
+            reason=(
+                "woken: it had finished and was stopped"
+                if parked
+                else "resumed after a pause"
+                if paused
+                else "restarted"
+            ),
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=first_line or _restart_prompt(agent),
+            resume_prompt=first_line or _restart_prompt(agent, woken=parked),
             told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
-            # and it is what the pause stopped, so auto admission never holds it.
+            # and it is what the pause stopped, so auto admission never holds it. A finished
+            # agent auto-stop parked is woken as any agent is started (AS1): the machine's
+            # load may hold it, and the message waits on the board.
             admit=True if paused else None,
-            auto_admit=not paused,
+            auto_admit=parked or not paused,
             permission_mode=permission_mode,
             role=role,
             persona=persona,
@@ -17672,6 +18162,14 @@ def restart(
         # `paused` existed knows (moving back to 0.9.1 reads every row a project has).
         with contextlib.suppress(Exception), store_session() as store:
             store.mark_fleet_agent_stopped(agent.id)
+            _forget_park(store, agent.id)
+    started = (
+        "woken (it had finished and was stopped)"
+        if parked
+        else "resumed after a pause"
+        if paused
+        else "restarted"
+    )
     # The suppression is entered FIRST, as in `switch`: a store that cannot be opened
     # costs the courtesy, never a restarted agent reported as not restarted.
     with contextlib.suppress(Exception), store_session() as store:  # the courtesy, not the record
@@ -17679,7 +18177,7 @@ def restart(
             store,
             _board_of_row(receipt.agent),
             "restarted",
-            f"{label} {'resumed after a pause' if paused else 'restarted'}{onto_named} — {how}",
+            f"{label} {started}{onto_named} — {how}",
             session_id=receipt.agent.session_id,
         )
     return RestartReceipt(
@@ -17696,6 +18194,137 @@ def restart(
         from_agent=record.agent,
         to_agent=onto or record.agent,
     )
+
+
+def parked_head(
+    store: ContextStore, project: ProjectInfo, label: str, *, agent_id: str | None = None
+) -> FleetAgent | None:
+    """The auto-parked agent ``label`` names (AS1), or ``None``: nothing runs under the label,
+    and its newest row is one auto-stop parked (:func:`auto_parked`). ``agent_id`` pins the
+    row, as for :func:`stop`."""
+    if store.fleet_agent_by_label(project.id, label) is not None:
+        return None  # a live row: told as any agent is
+    row = (
+        store.fleet_agent_by_label(project.id, label, live_only=False)
+        if agent_id is None
+        else store.get_fleet_agent(agent_id)
+    )
+    if row is None or row.project_id != project.id or auto_parked(store, row) is None:
+        return None
+    head = store.fleet_agent_by_label(project.id, row.label, live_only=False)
+    return row if head is not None and head.id == row.id else None
+
+
+def wake_prompt(agent: FleetAgent) -> str:
+    """The first message of an agent auto-stop parked, woken with nothing to type (AS1): for what
+    waits for it on the board, or a Resume in asq. :func:`_restart_prompt`'s, ``woken``."""
+    return _restart_prompt(agent, woken=True)
+
+
+def wake_parked(
+    project: ProjectInfo,
+    label: str,
+    *,
+    first_line: str | None = None,
+    spawned_by: str = "user",
+    agent_id: str | None = None,
+) -> RestartReceipt:
+    """Wake the agent auto-stop parked under ``label`` (AS1): :func:`restart`'s, the same
+    label, worktree, account and claims, its session resumed from its transcript, and
+    ``first_line`` its first message (a tell's text, delivered once), else :func:`wake_prompt`.
+
+    Refused as a restart is (:class:`FleetError`): the machine's capacity, its memory, a load
+    hold or power saver's, a spent account; when its task has closed since
+    (:func:`wake_refusal`); and while the owner's ``fleet pause`` holds its project
+    (:func:`wake_held`), unless the owner is the one asking. Whatever addressed it stays on
+    the board, and a later wake (the watcher's tick) tries again."""
+    with store_session() as store:
+        row = parked_head(store, project, label, agent_id=agent_id)
+        if row is None:
+            raise NoSuchAgent(f"{label!r} is no finished agent rlx stopped — nothing was woken")
+    return restart(
+        project,
+        row.label,
+        agent_id=row.id,
+        spawned_by=spawned_by,
+        first_line=first_line if first_line is not None else wake_prompt(row),
+        verb="wake",
+    )
+
+
+def _tell_a_parked_agent(
+    project: ProjectInfo,
+    label: str,
+    text: str,
+    *,
+    sender: str | None,
+    agent_id: str | None,
+    note: bool,
+) -> TellResult | None:
+    """:func:`tell` of an agent auto-stop parked (AS1): woken with its session, ``text`` its
+    first message, and the receipt says so; ``None`` when ``label`` names no such agent, which
+    is told as before (a stopped one refused, as a stop on purpose stays stopped).
+
+    A wake that is refused (capacity, power saver, a spent account) or fails for any other
+    reason, or is held while the owner's ``fleet pause`` holds its project (:func:`wake_held`),
+    files ``text`` on the board, addressed to the agent, unless ``note`` is off, and says why:
+    nothing is lost, and the watcher's tick wakes it for that note once it may
+    (``autostop.wake_waiting``). So does a wake whose first message was not typed, may not
+    have arrived (``maybe``) or waits unsent at its prompt: the note is its copy."""
+    with store_session() as store:
+        row = parked_head(store, project, label, agent_id=agent_id)
+        if row is None:
+            return None
+        closed = wake_refusal(store, row)
+        held = wake_held(store, row) if closed is None else None
+    said = f"{row.label} had finished and was stopped"
+    if closed is not None:
+        raise NoSuchAgent(f"{said}, and {closed}: nothing wakes it, and nothing was told")
+
+    def filed(why: str, to: FleetAgent, typed: Typed = "no") -> TellResult:
+        """``why``, and the board note filed with ``text`` in the wake's place, addressed to
+        the agent, which its next prompt or the watcher's next wake brings it. Whatever the
+        note raised is said: a store locked past its busy timeout is no ``FleetError``."""
+        if not note:
+            return TellResult(typed, why)
+        try:
+            how = _file_note(project, label, text, sender, agent=to)
+        except Exception as exc:
+            return TellResult(typed, f"{why}. It was not filed as a board note: {exc}")
+        return TellResult(typed, f"{why} — {how}")
+
+    if held is not None:
+        return filed(f"{said}; {held}", row)
+    try:
+        receipt = wake_parked(
+            project, row.label, first_line=text, spawned_by=sender or "user", agent_id=row.id
+        )
+    except Exception as exc:
+        # Any error, not only a refusal: a busy store or a tmux that failed mid-start left the
+        # text neither delivered nor filed (review of #916, nit 1).
+        return filed(f"{said}; restarting it was refused ({exc})", row)
+    how = (
+        "restarted with its session and told"
+        if receipt.resumed
+        else "restarted fresh (no transcript to resume) and told"
+    )
+    if receipt.prompt_typed == "no":
+        return filed(f"{said}; restarted, but the message was not typed", receipt.started)
+    if receipt.prompt_typed == "maybe":
+        return filed(
+            f"{said}; restarted, but tmux did not answer as the message was typed, so it may "
+            "not have arrived",
+            receipt.started,
+            "maybe",
+        )
+    if receipt.prompt_typed == "unsent":
+        return filed(
+            f"{said}; restarted, and the message waits at its prompt, unsent (its Enter did "
+            "not go through)",
+            receipt.started,
+            "unsent",
+        )
+    return TellResult(receipt.prompt_typed, f"{said}; {how}")
 
 
 def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: str) -> str | None:
@@ -18477,8 +19106,11 @@ def _how_started(resumed: bool, *, typed: Typed, brief: bool = False) -> str:
     return f"{began}, but {line} was NOT typed"
 
 
-def _restart_prompt(agent: FleetAgent) -> str:
+def _restart_prompt(agent: FleetAgent, *, woken: bool = False) -> str:
     """The first message of a RESUMED restart — one line, for :func:`_resume_prompt`'s reasons.
+    ``woken``: an agent auto-stop parked once it finished, woken (AS1, :func:`wake_prompt`). Its
+    resumed session's prompt hands it the board's lines addressed to it, the note or the
+    reopen that woke it among them.
 
     Without it the replacement sat at the idle prompt ``claude --resume`` opens
     at: a running agent's holding its task's claim the while, and a manager —
@@ -18490,6 +19122,12 @@ def _restart_prompt(agent: FleetAgent) -> str:
         return (
             "You are the captain, restarted and resumed mid-session: call attention() to see "
             "what needs the owner now, then carry on from where you left off."
+        )
+    if woken:
+        return (
+            f"You are {agent.label}, woken with your session: you had finished and were "
+            "stopped. Re-read `aisquare board` and `git status`, act on whatever is addressed "
+            "to you, then carry on."
         )
     if _paused_row(agent):
         # `fleet resume`: the owner paused it, and nothing of its work went anywhere.
@@ -18656,6 +19294,8 @@ def pause_agent(
     actor: str | None = None,
     grace: float = 5.0,
     force: bool = False,
+    finished: str | None = None,
+    tasks: Sequence[str] = (),
 ) -> StopReceipt:
     """Pause the RUNNING agent ``label``: ``/exit`` it as :func:`stop` does, and keep the rest.
 
@@ -18682,13 +19322,38 @@ def pause_agent(
     screen is not its idle, empty prompt (:func:`quiet_prompt_refusal`), where ``/exit`` and
     its Enter would answer a question the person never answered, or send their draft
     (``services.home_migration``, review of #758).
+
+    ``finished`` is auto-stop's (AS1, ``services.autostop``): why the agent has finished. Its
+    stop is this pause, so its claims, label, worktree, account and session wait as a pause's
+    do, marked parked (:func:`auto_parked`, with ``tasks``, the claims it held), which a pause
+    the owner asked for is not: a ``fleet tell``, a board note to it or its task reopened wakes
+    it (:func:`wake_parked`), and an agent's stop of it is no owner's pause to refuse. Its
+    board line is the ``agent_exited`` auto-stop has always written (actor ``auto-stop``,
+    waking nobody), saying it wakes when told, not ``agent_paused``. A pause without
+    ``finished`` drops any such mark the row has: it is the owner's pause, never a park.
     """
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
         session = store.get_session(agent.session_id) if agent.session_id else None
+        if finished is not None:
+            # Marked before the stop: the row reads paused the moment it ends, and a listing
+            # between the two must not read a pause the owner asked for.
+            park = {"at": _now().isoformat(), "reason": finished, "tasks": list(tasks)}
+            store.set_meta(auto_parked_key(agent.id), json.dumps(park))
+        else:
+            # Any other pause is no park: a mark an auto-stop that died between its mark and
+            # its stop left on the live row made this pause read done, woken by a tell
+            # (tester-b's E2 on #916).
+            _forget_park(store, agent.id)
     if session is not None:
         # Refused when a hand-over holds it already (the mark is a compare-and-set).
-        _mark_handing_over(project, agent, session, "pause", label)
+        try:
+            _mark_handing_over(project, agent, session, "pause", label)
+        except BaseException:
+            if finished is not None:
+                with store_session() as store:
+                    _forget_park(store, agent.id)
+            raise
     try:
         receipt = stop(
             project,
@@ -18699,6 +19364,13 @@ def pause_agent(
             paused=True,
             force=force,
         )
+    except BaseException:
+        if finished is not None:
+            with store_session() as store:
+                row = store.get_fleet_agent(agent.id)
+                if row is None or row.ended_at is None:
+                    _forget_park(store, agent.id)  # still running: no park to keep
+        raise
     finally:
         # Taken back however the stop ends, as `restart` takes its own: the mark's one
         # reader, the old process's SessionEnd, has run by then or never will. A mark left on
@@ -18727,7 +19399,10 @@ def pause_agent(
                         f"({type(exc).__name__}: {exc}) — they lapse when their lease does, "
                         "and another session may claim them then"
                     ) from exc
-        if _paused_row(ended):
+        if _paused_row(ended) and finished is not None:
+            with suppress(Exception):  # the courtesy, not the record
+                _emit_exit(store, ended, actor=actor, reason=finished, parked=True)
+        elif _paused_row(ended):
             resume = project_service.fleet_command("resume", project)
             with suppress(Exception):  # the courtesy, not the record
                 _team()._emit(
@@ -18780,6 +19455,9 @@ its replacement is a deliberate add, and would bring the project back to every l
 NOT_PAUSED = "not paused"
 """Why a resume by :func:`bulk` leaves a row: running, or exited (💤) without a pause — only
 the agents a ``fleet pause`` stopped come back."""
+DONE_LEFT = "done — it wakes when told"
+"""Why a resume by :func:`bulk` leaves an agent auto-stop parked because it had finished (AS1):
+no pause of the owner's to end. Something addressed to it wakes it (:func:`wake_parked`)."""
 NOT_CHOSEN = "unticked in the pick-list"
 """Why :func:`bulk` leaves a row the plan it was shown would have acted on: the person
 unticked it in asq's dialog (R17, its pick-list). A pause that leaves one of a project's
@@ -19057,7 +19735,9 @@ def bulk_plan(
                 dead_teams[project.id] = tuple(_dead_of(statuses, label_heads))
             if action == "resume":  # every paused agent, whatever `managers_only` draws (m2)
                 paused_of[project.id] = frozenset(
-                    status.agent.id for status in statuses if status.state == "paused"
+                    status.agent.id
+                    for status in statuses
+                    if status.state == "paused" and not status.done
                 )
             if managers_only:  # before the board is asked about any coder's task
                 statuses = [status for status in statuses if status.agent.role == "manager"]
@@ -19085,7 +19765,9 @@ def bulk_plan(
             if agent.id in own or (own_session is not None and agent.session_id == own_session):
                 skip = THIS_SESSION
             elif action == "resume":
-                skip = None if status.state == "paused" else NOT_PAUSED
+                skip = (
+                    DONE_LEFT if status.done else None if status.state == "paused" else NOT_PAUSED
+                )
                 if skip is None and not owners:
                     why = closed.get(agent.id) if agent.label != MANAGER_LABEL else None
                     refused = str(_paused_by_the_owner(project, agent.label, closes=why))
@@ -19514,7 +20196,9 @@ def _pause_again_where_left(
     still: list[ProjectInfo] = []
     for project in cleared:
         with store_session() as store:
-            left = len(_paused_heads(store.fleet_label_heads(project.id)))
+            # Not one auto-stop parked (AS1): finished, it is no part of the owner's pause.
+            paused = _paused_heads(store.fleet_label_heads(project.id))
+            left = len(paused.keys() - auto_parked_ids(store))
         if left and orchestrator.team_enabled():
             with suppress(FleetError):
                 pause(project, session_ref=session_ref)
@@ -19765,8 +20449,15 @@ def restart_leaves(project: ProjectInfo, status: FleetAgentStatus) -> str | None
     return None
 
 
-def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> ReapReport:
+def reap(
+    project: ProjectInfo | None = None, *, server_down: bool = False, end_parks: bool = False
+) -> ReapReport:
     """Record dead panes as ended, mark vanished panes lost, remove finished worktrees.
+
+    ``end_parks`` ends each park auto-stop made (AS1, :func:`_end_parks`): the ``fleet reap``
+    command's alone, the person's explicit word. Off for every reap that runs by itself (the
+    captain's recovery of its own row), so a finished agent waiting to be told keeps its
+    claims, worktree and branch until someone reaps or stops it.
 
     When tmux cannot be asked nothing is marked: absence of evidence is not a
     dead pane, and an unreachable tmux must not end rows whose processes may
@@ -19811,6 +20502,11 @@ def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> Re
         else:
             projects = store.list_projects(all=True)  # a captured directory can hold agents
         for current in projects:
+            # An explicit reap removes a finished agent auto-stop parked (AS1), as it removed
+            # one auto-stop stopped before parks: its pause ended as a stop ends it, its claims
+            # released, and its tree and branch then the sweep's to judge as any ended row's.
+            if end_parks:
+                _end_parks(store, current, report)
             # Observed and ended where their launch records place them (`resolve_place`); a
             # row no record places is asked about nowhere, and marked nothing.
             live = _placed_only(
@@ -20012,6 +20708,29 @@ def _actor_name(store: ContextStore, actor: str) -> str:
     return row.label if row is not None else actor
 
 
+def _end_parks(store: ContextStore, project: ProjectInfo, report: ReapReport) -> None:
+    """End the park of each agent auto-stop parked in ``project`` (AS1), for :func:`reap`: the
+    row recorded stopped (its pause over), the claims the park kept released and named on the
+    report, the mark gone. Never raises: a park that cannot be ended is named among
+    ``release_failures`` and the sweep goes on."""
+    marked = auto_parked_ids(store)
+    if not marked:
+        return
+    for row in _paused_heads(store.fleet_label_heads(project.id)).values():
+        if row.id not in marked:
+            continue
+        try:
+            stopped = store.mark_fleet_agent_stopped(row.id)
+            _forget_park(store, row.id)
+        except sqlite3.Error as exc:
+            report.release_failures.append(f"{row.label}: its park was not ended ({exc})")
+            continue
+        released, failed = _release_or_say(store, stopped, why="finished agent reaped")
+        report.claims_released.extend(task.id for task in released)
+        if failed is not None:
+            report.release_failures.append(f"{row.label}: {failed}")
+
+
 def _emit_exit(
     store: ContextStore,
     agent: FleetAgent,
@@ -20021,11 +20740,14 @@ def _emit_exit(
     force: bool = False,
     released: int = 0,
     reason: str | None = None,
+    parked: bool = False,
 ) -> bool:
     """The ``agent_exited`` board event (§7.3), with ``why`` after the status when the
     status does not say it all; whether it wakes the manager (``team.exit_wakes``).
     ``reason`` is why its stopper stopped it (``auto-stop``'s finished verdict, P2-W1b):
     said after the actor and kept as ``meta.reason``, it is not a ``why`` and wakes nobody.
+    ``parked``: auto-stop parked it (AS1, :func:`pause_agent`'s ``finished``), said after the
+    rest (:data:`PARKED_SAID`) and kept as ``meta.parked``; it wakes nobody either.
 
     P1 WS-2 (#279): ``actor`` is who stopped it (a session id, ``user``, ``usage-limit``;
     ``None`` for its own exit or a death found), named in the text — ``coder-auth exited
@@ -20042,8 +20764,11 @@ def _emit_exit(
     }
     if reason is not None:
         meta["reason"] = reason
+    if parked:
+        meta["parked"] = True
     by = f" — stopped by {_actor_name(store, actor)}" if actor is not None else ""
     by += f" ({reason})" if reason else ""
+    by += f" — {PARKED_SAID}" if parked else ""
     text = (
         f"{agent.label} exited ({status})"
         + (f": {why}" if why else "")
@@ -21039,6 +21764,9 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 last_wait=_NUDGE_LAST_WAIT,
                 origin=prompt_origin.WAKE,
                 gap=_enter_gap(recorded_adapter(manager.agent)),
+                # An older rlx's nudge whose Enter was dropped before the upgrade is ours too:
+                # sent with an Enter, as today's is, never read as a person's draft (WK1).
+                ours=prompt_origin.WAKE_TEXTS,
             )
             if done.refused is not None:
                 if not store.get_meta(deferred):

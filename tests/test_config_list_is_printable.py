@@ -157,7 +157,7 @@ _RESOLVED_ELSEWHERE = {
         "unknown keys into it; its docstring states the invariant"
     ),
     "cli/common.py:emit_config_overrides": (
-        "its mapping is `core.config.overrides`, a diff of two `_dumped` "
+        "its mapping is `core.config.yours`, a diff of two `_dumped` "
         "(exclude_none=True) dumps, which adds no value of its own"
     ),
 }

@@ -11,12 +11,14 @@ from typing import Any
 from aisquare.core import harness, paths, pricing
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters.claude_screen import (
+    background_tasks,
     box_drawn,
     box_idle,
     modal_showing,
     picker_opened,
     prompt_showing,
     raised_dialog,
+    suspended_showing,
 )
 from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
@@ -221,19 +223,34 @@ class ClaudeCodeAdapter:
     #: Esc answers its permission prompt No and closes its selectors.
     dismiss_key = "Escape"
     #: Every key means what tmux names it: shift+tab cycles the permission mode, alt+p
-    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it).
-    key_spellings: Mapping[str, str] = MappingProxyType({})
+    #: switches the model, shift+enter is a newline (``C-j`` on a tmux too old for it), and
+    #: so is alt+enter (``M-Enter``, ``ESC CR``: macOS Option+Enter). Bar the word moves: it
+    #: moves by a word on ``M-b`` / ``M-f`` (its Alt+B / Alt+F), and ctrl or alt on an arrow
+    #: is sent as those. macOS Terminal.app's Option+←/→ are ``ESC b`` / ``ESC f``, which
+    #: Textual reads as ctrl+left / ctrl+right, so they reached it as ``C-Left`` / ``C-Right``
+    #: and the cursor stayed put.
+    key_spellings: Mapping[str, str] = MappingProxyType(
+        {"C-Left": "M-b", "C-Right": "M-f", "M-Left": "M-b", "M-Right": "M-f"}
+    )
+    #: Its ``chat:undo`` (Ctrl+_; its keybindings docs list Ctrl+Shift+- too), which the
+    #: fleet UI's pane sends for ctrl+z (CZ1). Measured on 2.1.340 in a scratch tmux:
+    #: ``C-_`` took back the text just typed, and ``C-z`` printed "Claude Code is
+    #: suspended" and stopped reading its prompt until a ``SIGCONT``.
+    undo_key: str | None = "C-_"
     accounts = ClaudeCodeAccounts(SHARE_PARTS, ClaudeSharedMemory())
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
     screen: AgentScreen | None = AgentScreen(
-        start_dialog_mark="Enter to confirm",
+        # Read in any case: 2.1.341 wrote its dialogs' key hints lower case (CC1).
+        start_dialog_mark="enter to confirm",
         screen_prompt=prompt_showing,
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,
         modal_on_screen=modal_showing,
         unhooked_dialog=raised_dialog,
         picker_on_screen=picker_opened,
+        suspended_on_screen=suspended_showing,
+        background_on_screen=background_tasks,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
@@ -833,6 +850,26 @@ class ClaudeCodeAdapter:
         """No session-rating survey (``How is Claude doing this session?``), which drew in the
         captain's pane mid-conversation, where nothing may type and no phone can answer."""
         return MappingProxyType({"CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"})
+
+    def account_move_env(self) -> Mapping[str, str]:
+        """``CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1``: its own switch for its account prompt, on
+        every fleet window, a switched agent's among them.
+
+        Each session's transcript records who began it, ``{"type": "session-owner",
+        "accountUuid", "organizationUuid", "sessionId"}``, copied from the ``oauthAccount`` of
+        the config dir's ``.claude.json``. From 2.1.339, a resume under another login (rlx's
+        ``fleet switch`` and the usage-limit hand-over run ``--resume <transcript>`` with
+        another slot's ``CLAUDE_CONFIG_DIR``) stops at "This session belongs to another
+        account", ``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted
+        answer), Change login and a copy under the new login, until a person answers. The
+        variable turns that prompt off, and the session goes on as itself: its id, and its
+        transcript, which the new slot keeps appending to where it is (measured on 2.1.341
+        with two scratch logins: the resume wrote no owner of its own, so every later resume
+        of it is asked again, and the variable is on every window, not only a move's). 2.1.341
+        stops ``-p`` the same way, for which the variable or ``--allow-account-switch`` lets it
+        go on. Read from the process environment (a project's ``.claude/settings.json`` cannot
+        set it); a version before the prompt ignores it."""
+        return MappingProxyType({"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"})
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
         return LaunchPart()  # no native telemetry: its traffic goes through the proxy
