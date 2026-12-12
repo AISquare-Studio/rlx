@@ -1,8 +1,9 @@
 //! #97: what rlxd starts as an agent is bound by rlx 0.10.3's board rule, as every agent rlx
 //! starts is ("an agent's board commands read files only in its own tree, and act only as
-//! itself"): a run's Claude Code (`runs.start`) and a `connectors.call`'s each get a launch
-//! id of their own and their working folder as their tree (`rlxd::marks`). A person's PTY
-//! through rlxd keeps a person's rights.
+//! itself"): every Claude Code session rlxd starts, a run's (`runs.start`), a
+//! `connectors.call`'s, the connectors' one-turn probe's and a no-turn read's, gets a launch
+//! id of its own and its working folder as its tree (`rlxd::marks`). A person's PTY through
+//! rlxd keeps a person's rights.
 //!
 //! The board commands are the checkout's real `rlx` ([`common::real_rlx`]: rlxd.yml requires
 //! it), in the test's home, on a board a person set up: a project with its board on, and
@@ -18,7 +19,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use common::TestHome;
-use common::runs::{fixture_log, gated_start, home_with, run_id};
+use common::runs::{fixture_log, gated_start, home_in, home_with, run_id};
 use serde_json::{Value, json};
 
 /// fake-claude's first steps, in the home (fake-claude's `FIRST_FILE`).
@@ -302,6 +303,66 @@ fn a_connectors_calls_board_commands_read_only_in_its_folder_and_act_only_as_its
     // No app answers: the call is denied, after its Claude Code started.
     let call = home.rlxd(&["call", "connectors.call", &params.to_string()]);
     assert_eq!(call.error_code(), "denied", "{call:?}");
+    board.assert_bound(&start_in(&home, &folder), &folder);
+}
+
+#[test]
+fn the_connectors_probes_board_commands_read_only_in_its_folder_and_act_only_as_its_own() {
+    let Some(rlx) = common::real_rlx() else {
+        return;
+    };
+    // A test build has no route with no turn: a refresh that allows one is the probe.
+    let home = home_with("init-connectors", &[]);
+    let board = Board::new(&home, rlx);
+    let folder = resolved(home.root()).join("rlxd").join("connectors-probe");
+    board.first_steps(&home, &folder);
+    let probed = home.rlxd(&[
+        "call",
+        "connectors.list",
+        r#"{"refresh":true,"allow_turn":true}"#,
+    ]);
+    assert_eq!(probed.code(), Some(0), "{probed:?}");
+    assert_eq!(probed.data()["model_turns"], 1, "{probed:?}");
+    board.assert_bound(&start_in(&home, &folder), &folder);
+}
+
+#[test]
+fn a_no_turn_reads_board_commands_read_only_in_its_folder_and_act_only_as_its_own() {
+    let Some(rlx) = common::real_rlx() else {
+        return;
+    };
+    // One account, the default one, its Claude Code listing Slack connected (fake-claude's
+    // `mcp-accounts` reads its rows from `<HOME>/.claude`).
+    let root = TestHome::new();
+    let listed = root.root().join("accounts.json");
+    let accounts = json!([{"slot": 1, "label": "main", "login": "mark-of-slot-1"}]);
+    std::fs::write(&listed, accounts.to_string()).unwrap();
+    let config = root.root().join("user-home").join(".claude");
+    std::fs::create_dir_all(&config).unwrap();
+    let rows = json!([{"name": "claude.ai Slack", "status": "connected", "source": "claudeai"}]);
+    std::fs::write(config.join("fake-connectors.json"), rows.to_string()).unwrap();
+    let listed = listed.display().to_string();
+    // No background read, and the read's Claude Code may take its time with rlx before it
+    // answers `initialize`.
+    let home = home_in(
+        root,
+        "mcp-accounts",
+        &[
+            ("RLXD_TEST_ACCOUNTS", listed.as_str()),
+            ("RLXD_TEST_CONNECTORS_NO_TURN", "1"),
+            ("RLXD_TEST_CONNECTOR_MAP_MS", "off"),
+            ("RLXD_TEST_READ_INIT_MS", "120000"),
+        ],
+    );
+    let board = Board::new(&home, rlx);
+    let folder = resolved(home.root())
+        .join("rlxd")
+        .join("connectors-read")
+        .join("1");
+    board.first_steps(&home, &folder);
+    let read = home.rlxd(&["call", "connectors.list", r#"{"refresh":true}"#]);
+    assert_eq!(read.code(), Some(0), "{read:?}");
+    assert_eq!(read.data()["model_turns"], 0, "{read:?}");
     board.assert_bound(&start_in(&home, &folder), &folder);
 }
 

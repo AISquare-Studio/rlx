@@ -13,16 +13,19 @@
 //! rlx's MCP server binds its tools by the same marks (`services.mcp_server._launch_board`),
 //! so a local MCP server a run mounts serves it as an agent, never as a person.
 //!
-//! Every Claude Code rlxd starts as an agent gets both ([`mark`]), set last, over anything
-//! before them: a run's (`runs.start`) and a `connectors.call`'s. Its tree is its working
-//! folder, resolved: a run's space, a call's own empty folder. rlx names the same for an
-//! agent launched there, as a space has no `.git` and no project marker (`crate::spaces`),
-//! and rlxd's is never wider. A folder that can't be resolved names none, as rlx's own
-//! launch does: the agent's board commands then read no file. Its launch id is its run's,
-//! the same for each of its attempts in this rlxd. No rlx hook runs under rlxd (a run has
-//! `--setting-sources project` and rlxd's own settings), so nothing binds it to a session.
-//! [`MANAGER_DIR_ENV`] is taken away, as rlx's launch takes it from every agent but a
-//! manager's.
+//! Every Claude Code session rlxd starts gets both ([`mark`]), set last, over anything
+//! before them: a run's (`runs.start`), a `connectors.call`'s (an identity read's too), the
+//! connectors' one-turn probe's (`crate::runner::probe`) and a no-turn read's
+//! (`crate::runner::discover`). Its tree is its working folder, resolved: a run's space, a
+//! call's own empty folder, the probe's `<home>/rlxd/connectors-probe/`, a read's
+//! `<home>/rlxd/connectors-read/<slot>/`. rlx names the same for an agent launched there,
+//! as a space has no `.git` and no project marker (`crate::spaces`), and rlxd's is never
+//! wider. A folder that can't be resolved names none, as rlx's own launch does: the agent's
+//! board commands then read no file. A run's launch id is its run's, the same for each of
+//! its attempts in this rlxd; a probe's and a read's is fresh for each start. No rlx hook
+//! runs under rlxd (each has `--setting-sources project` and rlxd's own settings), so
+//! nothing binds it to a session. [`MANAGER_DIR_ENV`] is taken away, as rlx's launch takes
+//! it from every agent but a manager's.
 //!
 //! What a person starts through rlxd is a person's: a PTY (`pty.spawn`) gets neither mark,
 //! and no child gets rlxd's own, as it passes on only its allowlist (`crate::child_env`).
