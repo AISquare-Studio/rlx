@@ -19,6 +19,15 @@ showed no prompt at all, and a paste's Enter there picked "Trust and continue".
 
 An agent this install does not know, or one that reads none of these off its screen, shows
 no prompt and is never ready: nothing is typed on its screen's word.
+
+And one guard for every write of text and an Enter into an agent's pane (TL1):
+:func:`typing_refused`, what is on the screen that the Enter would answer. It is the agent's
+own ``modal``, and, wherever the agent's own prompt is not drawn, any menu of numbered or
+highlighted choices it cannot name (:func:`menu_showing`). An Enter at a menu picks its
+highlighted choice: at Claude Code's account prompt that was Exit Claude Code, which no reader
+named until then. ``fleet tell``, the manager's nudge, a spawn's typed prompt, the quiet
+compaction's line and the remote's typing modes all ask it right before the paste
+(``delivery.deliver_typed``'s ``dialog``).
 """
 
 from __future__ import annotations
@@ -34,6 +43,23 @@ PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
 included), OSC (hyperlinks, ended by BEL or by ST, which is ESC and ONE backslash) and the
 bare two-byte sequences. T1's pattern, character for character (coderp's S1 on #219)."""
+
+POINTERS = "\u276f\u203a\u25b6\u27a4>"
+"""The marks a terminal menu highlights its current choice with: U+276F (Claude Code's, and most
+prompt libraries'), U+203A (Codex's), U+25B6, U+27A4 and a plain ``>``."""
+NUMBERED_CHOICE = re.compile(r"^\s*(?:[" + POINTERS + r"]\s*)?(\d{1,2})[.)]\s+\S")
+"""A numbered choice's row, highlighted by a mark or not: ``1. Exit Claude Code`` under the mark,
+``2. Change login`` under none."""
+POINTED_ROW = re.compile(r"^(\s*[" + POINTERS[:-1] + r"]\s*)(?=\S)")
+"""A row a menu highlights by a mark (never a plain ``>``, a shell's prompt), and where its text
+starts (the match's end)."""
+MENU_LINES = 14
+"""How many non-blank rows at the bottom of the screen a menu is read in."""
+MENU_TAIL = 4
+"""How many rows a menu's last choice may sit above the bottom of the screen: its footer and
+key hints."""
+MENU_SAID = "a menu of choices rlx can't name"
+""":func:`typing_refused`'s words for a menu only :func:`menu_showing` reads."""
 
 
 def strip_escapes(lines: Sequence[str]) -> list[str]:
@@ -124,3 +150,81 @@ def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
     screen = _screen(agent)
     read = screen.picker_on_screen if screen is not None else None
     return read is not None and read(strip_escapes(lines))
+
+
+def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """What ``agent``'s pane (``lines``, as captured) shows that a typed line and its Enter must
+    not go into, in the owner's words, or ``None`` (TL1): every write of text and an Enter asks
+    it right before its paste.
+
+    The agent's own ``modal`` first (:func:`modal_showing`: Claude Code's choosers, trust
+    dialog, pickers, account prompt, its questions at its start). Then, where the agent's own
+    prompt is not drawn (``AgentScreen.drawn``), any menu it cannot name (:func:`menu_showing`),
+    for an agent this install does not know as well: an Enter there picks the highlighted choice
+    for the person. With its prompt drawn, what sits above it is its transcript, which may quote
+    a menu, and nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
+    """
+    rows = strip_escapes(lines)
+    screen = _screen(agent)
+    if screen is not None:
+        said = screen.modal(rows)
+        if said is not None:
+            return said
+        if screen.drawn(rows):
+            return None
+    return MENU_SAID if menu_showing(rows) else None
+
+
+def menu_showing(rows: Sequence[str]) -> bool:
+    """Whether ``rows`` (escapes stripped) end on a menu of choices, whatever draws it: two or more
+    choices numbered from ``1`` in order, or one row highlighted by a mark (:data:`POINTED_ROW`)
+    with another choice under or over it whose text starts where its text does; either way the
+    last choice within :data:`MENU_TAIL` rows of the bottom, under which only a footer or key
+    hints sit. A choice's words start with a letter or a digit, so a transcript's rows under a
+    bullet or a tool result's elbow are none. Read without any footer's words: Claude Code's
+    account prompt is known by none (the module's docstring)."""
+    shown = [row for row in rows if row.strip()][-MENU_LINES:]
+    return _numbered_menu(shown) or _pointed_menu(shown)
+
+
+def _numbered_menu(shown: Sequence[str]) -> bool:
+    numbered = [
+        (at, int(match.group(1)))
+        for at, match in ((at, NUMBERED_CHOICE.match(row)) for at, row in enumerate(shown))
+        if match is not None
+    ]
+    if not numbered or len(shown) - 1 - numbered[-1][0] > MENU_TAIL:
+        return False
+    expected = numbered[-1][1]
+    if expected < 2:
+        return False
+    for _, number in reversed(numbered):
+        if number != expected:
+            return False
+        expected -= 1
+        if expected == 0:
+            return True
+    return False
+
+
+def _pointed_menu(shown: Sequence[str]) -> bool:
+    pointed = [(at, match) for at, row in enumerate(shown) if (match := POINTED_ROW.match(row))]
+    if len(pointed) != 1:
+        return False
+    at, match = pointed[0]
+    column = match.span()[1]  # where its text starts (not `.end()`: a remote module's name)
+
+    def choice(row: str) -> bool:
+        return (
+            len(row) - len(row.lstrip()) == column
+            and row.lstrip()[:1].isalnum()
+            and not POINTED_ROW.match(row)
+        )
+
+    first = at
+    while first > 0 and choice(shown[first - 1]):
+        first -= 1
+    last = at
+    while last + 1 < len(shown) and choice(shown[last + 1]):
+        last += 1
+    return last > first and len(shown) - 1 - last <= MENU_TAIL

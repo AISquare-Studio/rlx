@@ -6,6 +6,7 @@ A reader of Claude Code's screen only: a writer into any agent asks the pane's o
 (``AgentAdapter.screen``), as ``services.captain.screen`` does.
 """
 
+from aisquare.core.agent_adapters.claude_screen import ACCOUNT_PROMPT_SAID as ACCOUNT_PROMPT_SAID
 from aisquare.core.agent_adapters.claude_screen import BACKGROUND_WORK as BACKGROUND_WORK
 from aisquare.core.agent_adapters.claude_screen import BOX_BODY_LINES as BOX_BODY_LINES
 from aisquare.core.agent_adapters.claude_screen import FOOTER_LINES as FOOTER_LINES
@@ -35,6 +36,7 @@ from aisquare.core.agent_adapters.claude_screen import tail as tail
 from aisquare.core.agent_adapters.types import ScreenPrompt as Prompt
 
 __all__ = [
+    "ACCOUNT_PROMPT_SAID",
     "BACKGROUND_WORK",
     "BOX_BODY_LINES",
     "FOOTER_LINES",

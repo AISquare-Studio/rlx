@@ -170,6 +170,19 @@ FIRST_RUN = re.compile(r"Let's get started|To change this later")
 started.``, ``To change this later, run /theme``): ``/theme``'s picker says neither (2.1.327,
 50x22 and 120x40). RECONSTRUCTED: no capture of the first run exists
 (``tests/captain_screens.FIRST_RUN_THEME_CHOICE``)."""
+ACCOUNT_PROMPT = re.compile(
+    r"\bbelongs to another account\b|^\s*(?:" + PROMPT_MARK + r"\s*)?(?:\d[.)]\s+)?"
+    r"Exit Claude Code\s*$",
+    re.IGNORECASE,
+)
+"""Claude Code's account prompt (2.1.339 on), read by its words: its title, ``This session
+belongs to another account``, or its option ``Exit Claude Code``, highlighted, numbered or
+neither. A resume under another login than the one that began the session stops there, its
+``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted answer), Change login
+and a copy under the new login (``ClaudeCode.account_move_env``, AW1). An Enter there picks
+Exit Claude Code: a tell typed into it and its Enter ended the agent. RECONSTRUCTED: no capture
+of it exists, so it is read by its words alone, wherever its options and any footer sit, and
+only with no input box drawn, below the last rule (:func:`account_prompt`)."""
 BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
 BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
 BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
@@ -513,7 +526,9 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
     the mark (:func:`boxed_chooser`): a dialog rlx does not know is still no place to type.
     And Claude Code's own questions at its start, by their words (:func:`start_question`,
-    RA9b): the ``.mcp.json`` servers question and the first-run theme choice.
+    RA9b): the ``.mcp.json`` servers question and the first-run theme choice. And its account
+    prompt, by its words (:func:`account_prompt`, TL1), named before a chooser it may also read
+    as: its highlighted answer is Exit Claude Code, so it is no chooser to close with Esc.
     """
     rows = tail(lines)
     if not rows:
@@ -531,6 +546,8 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     asked = start_question(lines)
     if asked is not None:
         return asked
+    if account_prompt(lines):
+        return ACCOUNT_PROMPT_SAID
     prompt = prompt_showing(rows)
     if prompt is not None:
         if prompt.shape == "trust":
@@ -558,6 +575,10 @@ MCP_SERVERS_SAID = "the question about the servers in .mcp.json"
 """:func:`modal_showing`'s words for :data:`MCP_SERVERS_QUESTION`."""
 FIRST_RUN_THEME_SAID = "the first-run theme choice"
 """:func:`modal_showing`'s words for the first-run theme choice (:data:`FIRST_RUN_THEME`)."""
+ACCOUNT_PROMPT_SAID = "Claude Code's account prompt"
+""":func:`modal_showing`'s words for :data:`ACCOUNT_PROMPT`. Not one of :data:`RAISED_ITSELF`:
+it holds a resumed session, not one at work, and AW1's variable turns it off in every fleet
+window."""
 RAISED_ITSELF = frozenset(
     {TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID, MCP_SERVERS_SAID, FIRST_RUN_THEME_SAID}
 )
@@ -594,6 +615,21 @@ def start_question(lines: Sequence[str]) -> str | None:
     if FIRST_RUN_THEME.search(shown) and FIRST_RUN.search(shown):
         return FIRST_RUN_THEME_SAID
     return None
+
+
+def account_prompt(lines: Sequence[str]) -> bool:
+    """Whether the pane shows Claude Code's account prompt (:data:`ACCOUNT_PROMPT`): its title or
+    its Exit Claude Code option, read below the last rule or panel edge with no input box drawn,
+    as :func:`start_question` reads. The transcript above a box may quote either, and is never
+    read for it."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if input_box_at(tail(rows)) is not None:
+        return False
+    while rows and (RULE.match(rows[-1]) or PANEL_EDGE.match(rows[-1])):
+        rows.pop()
+    edges = [at for at, row in enumerate(rows) if RULE.match(row) or PANEL_EDGE.match(row)]
+    shown = rows[edges[-1] + 1 :] if edges else rows
+    return any(ACCOUNT_PROMPT.search(row) for row in shown[-TAIL_LINES:])
 
 
 MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")

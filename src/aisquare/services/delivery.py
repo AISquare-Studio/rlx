@@ -40,7 +40,7 @@ import hashlib
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -243,6 +243,10 @@ class Delivered:
     """``refused`` came after the paste: a draft appeared beside it, so the text sits in the
     input box with the human's, unsent, and ``refused`` says so. Nothing typed over a draft
     then, but the text was typed, and a caller says that, not "nothing types over" (#337)."""
+    dialog: str | None = None
+    """What was on the pane's screen, in the owner's words, when ``refused`` is a dialog's: the
+    one its Enter would have answered (``deliver_typed``'s ``dialog``, TL1). Nothing was typed;
+    a caller says what is open, never "nothing types over"."""
 
 
 def holds(composer: str | None, text: str) -> bool:
@@ -296,9 +300,19 @@ def deliver_typed(
     gap: float = ENTER_GAP,
     origin: str | None = None,
     ours: tuple[str, ...] = (),
+    dialog: Callable[[Sequence[str]], str | None] | None = None,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
+
+    ``dialog``, when given, reads the pane's screen as its own agent reads it (the captured
+    rows, escapes kept: ``services.captain.screen.typing_refused``) for what an Enter there
+    would answer, in the owner's words. It is asked last before the paste: anything named, and
+    nothing is typed (``Delivered.refused`` and ``Delivered.dialog``), as at a draft. At a
+    dialog an Enter picks its highlighted choice, which at Claude Code's account prompt was
+    Exit Claude Code (TL1). And it is what stops a press again (step 5); without it, Claude
+    Code's own reader (:func:`screen.modal_showing`) does, as before. A screen tmux will not
+    show names nothing, as the draft guard reads it: the paste meets that tmux next.
 
     ``guard``, when given, is ``[fleet] draft_quiet_seconds``, and :func:`draft_guard` is
     asked first: a human's draft in the box, or a human typing, and nothing is typed
@@ -344,6 +358,12 @@ def deliver_typed(
         why = draft_guard(server, pane_id, ours=owned, quiet=guard)
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
+    if dialog is not None:
+        showing = dialog_up(server, pane_id, dialog)
+        if showing is not None:
+            why = f"its pane shows {showing}, where an Enter would answer it"
+            return Delivered(TellResult("no", why), None, 0, refused=why, dialog=showing)
+    shown_by = dialog if dialog is not None else screen.modal_showing
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
     # past its wait): nothing can prove the text still waits there, so one Enter, as before.
     box = _composer(server, pane_id) if reads_box else None
@@ -398,9 +418,9 @@ def deliver_typed(
         if lines is None:
             stopped = "tmux would not show its screen"
             break
-        dialog = screen.modal_showing(lines)
-        if dialog is not None:
-            stopped = f"{dialog} came up"
+        came_up = shown_by(lines)
+        if came_up is not None:
+            stopped = f"{came_up} came up"
             break
         if not holds(screen.composer_text(lines), text):
             if acked is None:  # no hook to ask: the box let go of it
@@ -424,6 +444,16 @@ def deliver_typed(
         False,
         presses,
     )
+
+
+def dialog_up(
+    server: TmuxServer, pane_id: str, read: Callable[[Sequence[str]], str | None]
+) -> str | None:
+    """What ``read`` names on ``pane_id``'s screen now (the captured rows, escapes kept), that an
+    Enter typed there would answer: ``deliver_typed``'s ``dialog``, asked before its paste. A
+    screen tmux will not show names nothing, as :func:`draft_guard` reads it."""
+    lines = _box(server, pane_id)
+    return read(lines) if lines is not None else None
 
 
 def _composer(server: TmuxServer, pane_id: str) -> str | None:

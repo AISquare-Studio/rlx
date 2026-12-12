@@ -3338,6 +3338,91 @@ def test_send_keys_with_the_dialog_guard_types_at_a_prompt_that_shows_none(
     assert (needs.scans, needs.reads) == (0, 1)
 
 
+ACCOUNT_PROMPT_SCREEN = [
+    " This session belongs to another account",
+    "",
+    " Started as    one@example.com",
+    " Logged in as  two@example.com",
+    "",
+    " \u276f 1. Exit Claude Code",
+    "   2. Change login",
+    "   3. Copy to two@example.com and continue",
+]
+"""Claude Code's account prompt, RECONSTRUCTED from its words as
+``tests/test_nothing_rlx_types_goes_into_a_dialog.py`` reads it: no hook and no transcript tells
+of it, so needs-you reads the agent as one at its prompt (TL1)."""
+ACCOUNT_PROMPT_UP = (
+    "coder-1 is showing Claude Code's account prompt; typing now would answer it — answer it "
+    "or dismiss it first"
+)
+
+
+@pytest.mark.parametrize("mode", ["prompt", "interrupt"])
+def test_a_tell_that_types_reads_the_screen_and_types_nothing_into_the_account_prompt(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo, mode: str
+) -> None:
+    """TL1: needs-you reads no Claude Code screen, and at its account prompt the agent sits at
+    rest, at its prompt by every other word. Its Enter picks Exit Claude Code, and the
+    interrupt's Escape answers it too: the screen is read first, and nothing is sent."""
+    _row(project)
+    if mode == "prompt":
+        needs.state, needs.at_prompt = "waiting", True
+    pane.screens["%7"] = ACCOUNT_PROMPT_SCREEN
+    response = phone.post("agent/tell", agent=LABEL, text="hi", mode=mode)
+    assert response.status_code == 409
+    assert response.json() == {"error": "dialog_open", "message": ACCOUNT_PROMPT_UP}
+    assert pane.sent == [], "no paste, no Enter, and no Escape"
+    assert phone.audit() == [], "nothing reached the agent"
+
+
+def test_an_interrupt_whose_escape_leaves_a_dialog_types_nothing_and_audits_the_escape(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """The paste reads the screen last, the Escape already in: a dialog drawn by then is not
+    typed into, and the trail says the Escape went."""
+    _row(project)
+    needs.state = "working"
+    escape = pane.send_keys
+
+    def escape_then_a_dialog(pane_id: str, *keys: str) -> None:
+        escape(pane_id, *keys)
+        pane.screens[pane_id] = ACCOUNT_PROMPT_SCREEN
+
+    pane.send_keys = escape_then_a_dialog  # type: ignore[method-assign]
+    response = phone.post("agent/tell", agent=LABEL, text="hi", mode="interrupt")
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": "dialog_open",
+        "message": f"Escape was sent, but {ACCOUNT_PROMPT_UP}",
+    }
+    assert pane.keys() == ["Escape"] and [kind for _p, kind, _w in pane.sent] == ["key"]
+    assert phone.audit() == [
+        (
+            "agent/tell",
+            f"tell coder-1@{project.id} mode=interrupt delivered=no escape=sent "
+            'failed=dialog_open text=2ch "hi"',
+        )
+    ]
+
+
+def test_send_keys_with_the_dialog_guard_types_nothing_into_the_account_prompt(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """The Transcript tab's Send, which shows no pane: refused. The Live tab's, which shows the
+    prompt, is the person's own key and goes as before."""
+    _row(project)
+    needs.state = "waiting"
+    pane.screens["%7"] = ACCOUNT_PROMPT_SCREEN
+    body = {"agent": LABEL, "text": "carry on", "enter": True}
+    refused = phone.post("send-keys", **body, dialog_guard=True)
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "dialog_open", "message": ACCOUNT_PROMPT_UP}
+    assert pane.sent == []
+    sent = phone.post("send-keys", **body)
+    assert sent.status_code == 200, sent.text
+    assert pane.sent == [("%7", "literal", "carry on"), ("%7", "key", "Enter")]
+
+
 @pytest.mark.parametrize(
     ("state", "message"),
     [("working", "coder-1 is working — use Interrupt & tell"), ("waiting", NOT_YET)],
