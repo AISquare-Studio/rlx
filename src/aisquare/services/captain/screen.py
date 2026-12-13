@@ -38,6 +38,7 @@ from collections.abc import Sequence
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
 from aisquare.models import FleetAgent
+from aisquare.services.delivery import holds
 
 PANE_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 """Every escape a captured pane row can carry — CSI with any parameters (colon ones
@@ -56,9 +57,15 @@ starts (the match's end)."""
 CHOICE_ROWS = 4
 """How far under the one before it a numbered choice may sit: its row, and up to three rows of
 description under that."""
-TURN_RUNNING = re.compile(r"^(?!.*\benter\b).*\besc to interrupt\b", re.IGNORECASE)
-"""A turn running, as an agent says it under its transcript: ``esc to interrupt``, with no
-Enter named on its row (a dialog's key hint names both: Codex's question view)."""
+TURN_RUNNING = re.compile(r"\([^()]*\besc to interrupt\b[^()]*\)(?:\s+\u00b7\s.*)?$", re.IGNORECASE)
+"""A turn running, as an agent's status row says it under its transcript: ``esc to interrupt``
+inside the row's closing parentheses, after its words and their time, then at most the
+status's own `` · `` tail. Claude Code's spinner row (``✻ Thinking… (esc to interrupt)``),
+Codex's status line (``• Working (7s • esc to interrupt) · Running hook``). Never the bare
+words: a key hint names them too (``tab to amend · esc to interrupt``), and Codex wraps its
+question view's hint so that they stand alone on a row in a pane 63 columns wide or narrower
+(review of #940, round 3). A command an approval quotes, ``(9s • esc to interrupt)`` inside
+backquotes, ends otherwise."""
 MENU_TAIL = 4
 """How many rows a menu's last choice may sit above the bottom of the screen: its footer and
 key hints."""
@@ -156,19 +163,25 @@ def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
     return read is not None and read(strip_escapes(lines))
 
 
-def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = None) -> str | None:
     """What ``agent``'s pane (``lines``, as captured) shows that a typed line and its Enter must
     not go into, in the owner's words, or ``None`` (TL1): every write of text and an Enter asks
-    it right before its paste, and the one door again right before its Enter.
+    it right before its paste, and the one door again right before its Enter, with ``typed``,
+    the text it just pasted.
 
     The agent's own ``modal`` first (:func:`modal_showing`: Claude Code's choosers, trust
-    dialog, pickers, account prompt, its questions at its start). Then its own input: its
-    prompt drawn (``AgentScreen.drawn``), or its input holding text however tall
-    (``AgentScreen.input_on_screen``: Claude Code's box grown past a few rows by a long message,
-    Codex's composer holding a draft), is no dialog, whoever's text is in it; read as no input,
-    its mark row and the rows under it had a highlighted menu's shape, and rlx's own message was
-    held back as "a menu" (review of #940, round 2). Then, with neither, the prompt its own
-    reader names
+    dialog, pickers, account prompt, its questions at its start): named, it is refused
+    whatever else the screen shows. Then its prompt drawn (``AgentScreen.drawn``) is no dialog,
+    nor its input read empty (``AgentScreen.input_on_screen``: Codex's placeholder under a
+    footer :meth:`drawn` does not know, ``--no-alt-screen``'s). Then, given ``typed``, its own
+    input holding that text and nothing else (``holds``: Claude Code's box at any height,
+    Codex's composer, either one's chip for a long paste) is no dialog: the text just pasted,
+    where it went (review of #940, round 2, where a box or composer holding it read as "a
+    menu"). Nothing else counts as the agent's input: a composer's shape alone took some of
+    Codex's own dialogs for one, its key hint wrapped in a narrow pane or never drawn, and the
+    Enter went into them (round 3). Before a paste (no ``typed``), a draft there counts for
+    nothing: it is no place to type.
+    Then the prompt its own reader names
     (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), and
     any menu it cannot name (:func:`menu_showing`), for an agent this install does not know as
     well: an Enter there picks the highlighted choice, or the default answer, for the person.
@@ -183,7 +196,8 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
             return said
         if screen.drawn(rows):
             return None
-        if screen.input_on_screen is not None and screen.input_on_screen(lines) is not None:
+        held = screen.input_on_screen(lines) if screen.input_on_screen is not None else None
+        if held == "" or (typed is not None and holds(held, typed)):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:

@@ -240,9 +240,11 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
     """Over the 4b fixtures' real captures, every dialog, not only those a ``modal`` names: the
     guard refuses each (in the reader's words where it names one; a ``[y/N]`` line by its
     question, which Claude Code's ``modal`` leaves to its prompt reader), and none reads as a
-    drawn prompt. And every other capture, not only those ready for a line, is refused by
-    nothing but its ``modal``: Codex's draft (round 2 read its composer as a menu), Claude
-    Code's highlighted list over a running turn."""
+    drawn prompt; nor with any message as the text just pasted (round 3 took a composer shape
+    for its input). And every other capture, not only those ready for a line, is refused by
+    nothing but its ``modal``: Claude Code's highlighted list over a running turn among them.
+    A draft is checked as the text just pasted, before its Enter (round 2 read Codex's composer
+    holding it as a menu): before a paste a draft is no place to type (round 4)."""
     row = _row(None if agent == "claude-code" else agent)
     screen = screen_of(get_adapter(agent))
     dialogs = _fixture("dialogs", agent)
@@ -253,11 +255,21 @@ def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) ->
         assert not screen.drawn(pane_screen.strip_escapes(shown["rows"])), shown["what"]
         if shown.get("modal"):
             assert refused == shown["modal"], shown["what"]
+        for message in MESSAGES.values():
+            assert pane_screen.typing_refused(row, shown["rows"], message) == refused
     others = _fixture("not_dialogs", agent)
     assert others
-    for shown in others:  # every one, a draft and a list above a running turn among them
+    drafts = 0
+    for shown in others:  # every one: a draft, and a list above a running turn among them
         expected = shown.get("modal")  # the rating survey over a ready box, named as before
-        assert pane_screen.typing_refused(row, shown["rows"]) == expected, shown["what"]
+        held = screen.input_on_screen(shown["rows"]) if screen.input_on_screen else None
+        if "draft" in shown["what"]:
+            assert held, shown["what"]
+            drafts += 1
+            assert pane_screen.typing_refused(row, shown["rows"], held) == expected, shown["what"]
+        else:
+            assert pane_screen.typing_refused(row, shown["rows"]) == expected, shown["what"]
+    assert drafts == (3 if agent == "codex" else 1)
 
 
 def test_a_y_n_question_is_refused_by_its_own_words() -> None:
@@ -341,7 +353,7 @@ def test_the_door_types_nothing_into_a_dialog_and_says_which(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
-        dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+        dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
     assert tmux.typed == [] and done.presses == 0
@@ -418,7 +430,7 @@ def test_an_input_box_gone_at_the_enter_gets_no_enter_either(
         reads_box=True,
         sleep=lambda seconds: None,
         monotonic=iter(range(1000)).__next__,
-        dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+        dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
     assert tmux.typed == [(agent.pane_id, "paste", "please rebase")]
@@ -461,7 +473,7 @@ def test_the_phones_paste_reads_the_screen_before_its_enter(
         agent.label,
         press="press Enter on the pad",
         sleep=lambda seconds: None,
-        dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+        dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
     )
 
     assert tmux.typed == [(agent.pane_id, "paste", "please rebase")]
@@ -562,14 +574,17 @@ def test_the_codex_drafts_are_three() -> None:
 @pytest.mark.parametrize("message", sorted(MESSAGES))
 def test_our_text_in_codexs_composer_is_its_input_and_no_menu(message: str, earlier: str) -> None:
     """Round 2 read Codex's composer holding rlx's text as "a menu": the mark row and the rows
-    under it, indented alike. On every real draft capture, read as its input."""
+    under it, indented alike. On every real draft capture, read as its input holding the text
+    just pasted. Before a paste the same screen is no place to type: that is a draft."""
     for shown in CODEX_DRAFTS:
         rows = shown["rows"] if earlier.startswith("an earlier") else _scrolled_off(shown["rows"])
         screen = _in_codexs_composer(rows, MESSAGES[message])
-        assert pane_screen.typing_refused(_row("codex"), screen) is None, shown["what"]
+        refused = pane_screen.typing_refused(_row("codex"), screen, MESSAGES[message])
+        assert refused is None, shown["what"]
         assert CODEX.input_on_screen is not None
-        held = CODEX.input_on_screen(screen)
-        assert held is not None and "".join(held.split()) == "".join(MESSAGES[message].split())
+        assert delivery.holds(CODEX.input_on_screen(screen), MESSAGES[message])
+        others = [text for text in MESSAGES.values() if text != MESSAGES[message]]
+        assert not any(delivery.holds(CODEX.input_on_screen(screen), text) for text in others)
 
 
 def test_claude_codes_input_reader_reads_no_dialog_as_its_input() -> None:
@@ -585,13 +600,19 @@ def test_claude_codes_input_reader_reads_no_dialog_as_its_input() -> None:
         assert pane_screen.typing_refused(_row(), boxed) is not None
 
 
-def test_codexs_input_reader_reads_no_dialog_and_no_overlay_as_its_input() -> None:
+def test_no_codex_dialog_or_overlay_holds_the_text_just_pasted() -> None:
+    """A dialog's chosen option has a composer's shape (round 3): only the text it holds tells
+    them apart, and no dialog or overlay, captured or Codex's own snapshot, holds ours."""
     assert CODEX.input_on_screen is not None
-    for shown in _fixture("dialogs", "codex"):
-        assert CODEX.input_on_screen(shown["rows"]) is None, shown["what"]
-    for shown in _fixture("not_dialogs", "codex"):
-        if "transcript" in shown["what"] or "command center" in shown["what"]:
-            assert CODEX.input_on_screen(shown["rows"]) is None, shown["what"]
+    screens = [
+        *(shown["rows"] for shown in _fixture("dialogs", "codex")),
+        *(s["rows"] for s in _fixture("not_dialogs", "codex") if "draft" not in s["what"]),
+        *CODEX_SNAPSHOTS.values(),
+        *(_with_a_prompt_above(rows) for rows in CODEX_SNAPSHOTS.values()),
+    ]
+    for rows in screens:
+        for message in MESSAGES.values():
+            assert not delivery.holds(CODEX.input_on_screen(rows), message), rows
 
 
 @pytest.mark.parametrize("message", sorted(MESSAGES))
@@ -621,11 +642,252 @@ def test_the_door_sends_our_text_from_codexs_composer(
         reads_box=False,
         sleep=lambda seconds: None,
         monotonic=lambda: 0.0,
-        dialog=lambda lines: pane_screen.typing_refused(_row("codex"), lines),
+        dialog=fleet_service._dialog_reader(_row("codex")),
     )
 
     assert (agent.pane_id, "key", "Enter") in tmux.typed, done.told
     assert done.refused is None and done.told.typed == "yes", done.told
+
+
+# --- round 4: only our own text in the input is no dialog (re-review of #940, round 3) -------
+
+CODEX_SNAPSHOTS = {
+    "an approval at 40x10": [
+        "",
+        "  Would you like to run the following",
+        "  command?",
+        "",
+        "  [\u2026 43 lines] \u2303g view all",
+        "\u203a 1. Yes, proceed (y)",
+        "  2. No, and tell Codex what to do",
+        "     differently (esc)",
+        "  Press enter to confirm or esc to",
+        "  cancel",
+    ],
+    "two questions at 52 wide": [
+        "",
+        "  Question 1/2 (2 unanswered)",
+        "  Choose an option.",
+        "",
+        "    1. Option 1  First choice.",
+        "  \u203a 2. Option 2  Second choice.",
+        "    3. Option 3  Third choice.",
+        "",
+        "  tab to add notes | enter to submit answer",
+        "  \u2190/\u2192 to navigate questions | esc to interrupt",
+    ],
+    "the working-directory picker at 40x16": [
+        "",
+        "  Working directory \u00b7 resume",
+        "  Session = latest cwd recorded in the",
+        "  resumed session",
+        "  Current = your current working",
+        "  directory",
+        "\u2191",
+        "  3. Always use session directory",
+        "\u203a 4. Always use current directory (/",
+        "     Users/example/current)",
+        "",
+        "",
+        "",
+        "  enter continue \u00b7 esc use session \u00b7",
+        "  \u2303c quit",
+    ],
+    "chat stopped as a precaution": [
+        "  Chat stopped as a precaution",
+        "  We couldn\u2019t confirm the agent was acting safely and following your",
+        "  instructions. To continue working, start or resume another chat.",
+        "",
+        "",
+        "\u203a 1. New chat",
+        "  2. Agent command center",
+        "  3. Resume another chat",
+    ],
+    "retry with a faster model": [
+        "  Giving this request a little extra thought",
+        "  If you'd rather not wait, retry with a faster model. It may be less capable",
+        "  of handling complex requests.",
+        "",
+        "",
+        "\u203a 1. Retry with a faster model",
+        "  2. Dismiss and keep waiting",
+        "  3. Learn more",
+        "",
+        "  No action is required. Codex will keep waiting, and this menu will close when",
+        "  the response is ready.",
+    ],
+}
+"""Codex 0.174.0's own rendered snapshots of five dialogs (``codex-rs/tui`` at ``rust-v0.174.0``:
+``clipped_exec_approval_opens_the_complete_command`` at 40x10, ``request_user_input_footer_wrap``,
+``cwd_picker_selected_40x16``, ``misalignment_policy_violation``,
+``safety_buffering_retry_prompt``), rows as they stand there. Each chosen option is a chevron row
+with indented rows under it, and none ends on a key hint naming Esc: wrapped in a narrow pane, or
+never drawn. Round 3 read each as Codex's composer or a running turn, and pressed Enter in it."""
+
+
+def _with_a_prompt_above(rows: list[str]) -> list[str]:
+    """The dialog under the person's earlier prompt in the transcript above it, as Codex draws it
+    in a session: a chevron row above the dialog's own."""
+    return ["\u203a deploy the release", "", "\u2022 Running the deploy.", *rows]
+
+
+@pytest.mark.parametrize("above", ["bare", "under a prompt"])
+@pytest.mark.parametrize("name", sorted(CODEX_SNAPSHOTS))
+def test_a_dialog_codex_drew_as_the_text_went_in_gets_no_enter(
+    name: str,
+    above: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the one door, as tell, the nudge and the phone reach it: Codex's empty prompt
+    before the paste, the dialog right after it. Round 3 pressed Enter in all five."""
+    pane = _coder(project).pane_id
+    dialog = CODEX_SNAPSHOTS[name]
+    if above == "under a prompt":
+        dialog = _with_a_prompt_above(dialog)
+    tmux.screens[pane] = _scrolled_off(CODEX_IDLE["rows"])
+    _opens_at_the_paste(tmux, monkeypatch, dialog)
+
+    done = delivery.deliver_typed(
+        tmux,
+        pane,
+        "please rebase",
+        "codex-1",
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=False,
+        sleep=lambda seconds: None,
+        monotonic=lambda: 0.0,
+        dialog=fleet_service._dialog_reader(_row("codex")),
+    )
+
+    assert (pane, "paste", "please rebase") in tmux.typed, "the premise: it went in"
+    assert (pane, "key", "Enter") not in tmux.typed, done.told
+    assert done.refused is not None and done.in_box and done.dialog is not None, done
+
+
+@pytest.mark.parametrize("name", sorted(CODEX_SNAPSHOTS))
+def test_a_typed_first_prompt_at_a_dialog_codex_drew_types_nothing(
+    name: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """``first_prompt = "type"``: nothing but the guard reads Codex's screen before its paste,
+    so a dialog already up when the prompt goes in is met there, not raced."""
+    pane = _coder(project).pane_id
+    tmux.screens[pane] = CODEX_SNAPSHOTS[name]
+
+    done = delivery.deliver_typed(
+        tmux,
+        pane,
+        "fix the build",
+        "the agent",
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=False,
+        sleep=lambda seconds: None,
+        monotonic=lambda: 0.0,
+        dialog=fleet_service._dialog_reader(_row("codex")),
+    )
+
+    assert not [write for write in tmux.typed if write[0] == pane], done.told
+    assert done.refused is not None and not done.in_box, done
+
+
+FOOTERS = {
+    "plain": "  local-fixture default \u00b7 /work/repo",
+    "a chat titled with esc": (
+        "  local-fixture default \u00b7 /work/w \u00b7 Fix the esc key in the pager"
+    ),
+    "a folder named esc-tools": "  local-fixture default \u00b7 /work/esc-tools",
+}
+
+
+@pytest.mark.parametrize("footer", sorted(FOOTERS))
+@pytest.mark.parametrize("message", ["two lines", "a numbered list"])
+def test_our_text_is_sent_whatever_codexs_footer_names(
+    footer: str,
+    message: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 3 took a footer naming "esc" (0.174.0 draws a chat's title there) for a dialog's
+    key hint, and our text above it for a menu: held back."""
+    text = MESSAGES[message]
+    body = [part for line in text.split("\n") for part in textwrap.wrap(line, 76)]
+    composer = ["\u2022 ok", "", f"\u203a {body[0]}", *(f"  {b}" for b in body[1:])]
+    pane = _coder(project).pane_id
+    tmux.screens[pane] = _scrolled_off(CODEX_IDLE["rows"])
+    _opens_at_the_paste(tmux, monkeypatch, [*composer, "", FOOTERS[footer]])
+
+    done = delivery.deliver_typed(
+        tmux,
+        pane,
+        text,
+        "codex-1",
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=False,
+        sleep=lambda seconds: None,
+        monotonic=lambda: 0.0,
+        dialog=fleet_service._dialog_reader(_row("codex")),
+    )
+
+    assert (pane, "key", "Enter") in tmux.typed, done.told
+    assert done.refused is None and done.told.typed == "yes", done.told
+
+
+def test_a_long_paste_codex_folds_into_its_chip_is_sent() -> None:
+    """Codex draws a paste of more than 1000 characters as ``[Pasted Content N chars]``: that
+    is the text just pasted when N is its length, and no other."""
+    text = "please rebase on the newest rc and run the gates again. " * 20
+    assert len(text) > 1000
+
+    def folded(chip: str) -> list[str]:
+        return ["\u2022 ok", "", f"\u203a {chip}", "", FOOTERS["plain"]]
+
+    assert CODEX.input_on_screen is not None
+    for chip in (f"[Pasted Content {len(text)} chars]", f"[Pasted Content {len(text)} chars] #2"):
+        assert delivery.holds(CODEX.input_on_screen(folded(chip)), text), chip
+        assert pane_screen.typing_refused(_row("codex"), folded(chip), text) is None, chip
+    for chip in (
+        f"[Pasted Content {len(text) + 1} chars]",
+        f"[Pasted Content {len(text)} chars] x",
+    ):
+        assert not delivery.holds(CODEX.input_on_screen(folded(chip)), text), chip
+
+
+@pytest.mark.parametrize(
+    "under",
+    [
+        "  esc to interrupt",
+        "     Press esc to interrupt it at any time",
+        "  tab to amend \u00b7 esc to interrupt",
+        "  \u2190/\u2192 to navigate questions | esc to interrupt",
+    ],
+    ids=["a wrapped key hint", "a description", "a key hint", "codex's question view wrapped"],
+)
+def test_a_menu_with_esc_to_interrupt_under_it_is_still_a_menu(under: str) -> None:
+    """Round 3 took the bare words under a menu for a running turn, and Codex wraps its question
+    view's hint so that they stand on a row alone in a pane 63 columns wide or narrower."""
+    rows = ["\u25cf Pick one.", f"  {MARK} 1. Keep going", "    2. Stop", under]
+    assert pane_screen.typing_refused(_row(), rows) == pane_screen.MENU_SAID
+    assert pane_screen.typing_refused(_row("codex"), rows) is not None
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "\u273b Thinking\u2026 (esc to interrupt)",
+        "\u2722 Cogitating\u2026 (12s \u00b7 \u2191 1.2k tokens \u00b7 esc to interrupt)",
+        "\u2022 Working (7s \u2022 esc to interrupt) \u00b7 Running hook",
+    ],
+)
+def test_a_list_above_a_running_turns_status_row_is_no_menu(status: str) -> None:
+    rows = ["Here are the options:", f" {MARK} 1. Yes", "   2. No", status]
+    assert not pane_screen.menu_showing(rows)
 
 
 def _tall_box(rows: int, width: int) -> tuple[str, list[str]]:

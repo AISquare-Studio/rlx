@@ -1192,7 +1192,7 @@ def action_paste(
             origin=prompt_origin.TELL,
             # Read again right before the Enter: a dialog that came up as the text went in
             # takes no Enter either (TL1).
-            dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+            dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
         )
     if not isinstance(told, fleet_service.PaneWrite) and told.dialog is not None:
         raise RequestError(

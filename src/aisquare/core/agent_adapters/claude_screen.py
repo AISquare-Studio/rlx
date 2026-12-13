@@ -384,7 +384,8 @@ def composer_text(lines: Sequence[str]) -> str | None:
 
 def input_text(lines: Sequence[str]) -> str | None:
     """What sits in Claude Code's input box however tall it has grown, as typed
-    (``AgentScreen.input_on_screen``, TL1), or ``None`` when no box is drawn: :func:`composer_text`,
+    (``AgentScreen.input_on_screen``, TL1: the dialog guard asks whether it holds the text just
+    pasted), or ``None`` when no box is drawn: :func:`composer_text`,
     and past it a box taller than :data:`BOX_BODY_LINES` or than :data:`TAIL_LINES` leaves room
     for, read over the whole screen. A long message rlx pasted grows the box past both (a
     400-character line at 50 columns takes nine rows), and read as no box its rows, the mark's

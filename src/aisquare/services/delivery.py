@@ -83,6 +83,16 @@ LAST_WAIT = 10.0
 
 _PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+\d+ lines?)?\]")
 """What Claude Code draws in the box for a long paste, in place of its text."""
+_FOLDED_PASTE = re.compile(r"\[Pasted Content (\d+) chars\](?: #\d+)?")
+"""What Codex draws in its composer for a paste of more than 1000 characters, in place of its
+text: ``[Pasted Content N chars]``, ``N`` the paste's characters, `` #2`` on for a second
+pending paste of the same size (its ``next_large_paste_placeholder``, 0.174.0)."""
+
+DialogRead = Callable[[Sequence[str], str | None], str | None]
+"""An agent's dialog guard, as the one door asks it (``services.captain.screen.typing_refused``,
+TL1): the pane's captured rows, escapes kept, and the text just pasted (``None`` before the
+paste), to what is open there that an Enter would answer, in the owner's words, or ``None``.
+Given the text, the agent's own input holding it is no dialog; nothing else is."""
 
 
 # --- the first message on the command line ---------------------------------------------------
@@ -252,9 +262,9 @@ class Delivered:
 
 def holds(composer: str | None, text: str) -> bool:
     """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
-    was pasted and nothing else: all of it, a part of it a wrapped box shows, or Claude
-    Code's chip for a long paste. A box a human cleared, or typed into, holds something
-    else, and is never pressed again.
+    was pasted and nothing else: all of it, a part of it a wrapped box shows, Claude Code's
+    chip for a long paste, or Codex's (:data:`_FOLDED_PASTE`, its count this text's). A box a
+    human cleared, or typed into, holds something else, and is never pressed again.
 
     Compared with the whitespace out, as the box can show it neither way: its rows are read
     joined with a space, and Claude Code wraps a word that is wider than its box inside the
@@ -266,6 +276,9 @@ def holds(composer: str | None, text: str) -> bool:
         return False
     if _PASTE_CHIP.match(composer):
         return not _PASTE_CHIP.sub("", composer, count=1).strip()
+    folded = _FOLDED_PASTE.fullmatch(composer.strip())
+    if folded is not None:
+        return int(folded[1]) == len(text)
     shown, ours = _squashed(composer), _squashed(text)
     return shown == ours or (len(shown) >= min(len(ours), 40) and shown in ours)
 
@@ -301,15 +314,17 @@ def deliver_typed(
     gap: float = ENTER_GAP,
     origin: str | None = None,
     ours: tuple[str, ...] = (),
-    dialog: Callable[[Sequence[str]], str | None] | None = None,
+    dialog: DialogRead | None = None,
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
 
     ``dialog``, when given, reads the pane's screen as its own agent reads it (the captured
-    rows, escapes kept: ``services.captain.screen.typing_refused``) for what an Enter there
-    would answer, in the owner's words. It is asked last before the paste: anything named, and
-    nothing is typed (``Delivered.refused`` and ``Delivered.dialog``), as at a draft; and again
+    rows, escapes kept: ``services.captain.screen.typing_refused``, a :data:`DialogRead`) for
+    what an Enter there would answer, in the owner's words. It is asked last before the paste:
+    anything named, and nothing is typed (``Delivered.refused`` and ``Delivered.dialog``), as at
+    a draft; and with the text pasted before each Enter, where the agent's own input holding
+    that text is no dialog. Again
     right before the first Enter (step 3), and nothing is pressed. At a
     dialog an Enter picks its highlighted choice, which at Claude Code's account prompt was
     Exit Claude Code (TL1). And it is what stops a press again (step 5); without it, Claude
@@ -369,7 +384,6 @@ def deliver_typed(
         if showing is not None:
             why = f"its pane shows {showing}, where an Enter would answer it"
             return Delivered(TellResult("no", why), None, 0, refused=why, dialog=showing)
-    shown_by = dialog if dialog is not None else screen.modal_showing
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
     # past its wait): nothing can prove the text still waits there, so one Enter, as before.
     box = _composer(server, pane_id) if reads_box else None
@@ -411,7 +425,7 @@ def deliver_typed(
         # takes the Enter for its highlighted choice, and a box no longer drawn was replaced by
         # something (TL1, review of #940). Each Enter after it is pressed straight after the
         # same reading of the screen (step 5).
-        held = held_at_the_enter(server, pane_id, dialog, what, reads_box=reads_box)
+        held = held_at_the_enter(server, pane_id, dialog, text, what, reads_box=reads_box)
         if held is not None:
             showing, why = held
             return Delivered(
@@ -436,7 +450,7 @@ def deliver_typed(
         if lines is None:
             stopped = "tmux would not show its screen"
             break
-        came_up = shown_by(lines)
+        came_up = dialog(lines, text) if dialog is not None else screen.modal_showing(lines)
         if came_up is not None:
             stopped = f"{came_up} came up"
             break
@@ -464,27 +478,28 @@ def deliver_typed(
     )
 
 
-def dialog_up(
-    server: TmuxServer, pane_id: str, read: Callable[[Sequence[str]], str | None]
-) -> str | None:
+def dialog_up(server: TmuxServer, pane_id: str, read: DialogRead) -> str | None:
     """What ``read`` names on ``pane_id``'s screen now (the captured rows, escapes kept), that an
-    Enter typed there would answer: ``deliver_typed``'s ``dialog``, asked before its paste. A
-    screen tmux will not show names nothing, as :func:`draft_guard` reads it."""
+    Enter typed there would answer: ``deliver_typed``'s ``dialog``, asked before its paste, so
+    with no text (a draft is no place to type). A screen tmux will not show names nothing, as
+    :func:`draft_guard` reads it."""
     lines = _box(server, pane_id)
-    return read(lines) if lines is not None else None
+    return read(lines, None) if lines is not None else None
 
 
 def held_at_the_enter(
     server: TmuxServer,
     pane_id: str,
-    read: Callable[[Sequence[str]], str | None],
+    read: DialogRead,
+    text: str,
     what: str,
     *,
     reads_box: bool = False,
 ) -> tuple[str | None, str] | None:
-    """Why no Enter may follow a paste into ``pane_id``, read off its screen right before the
-    Enter, or ``None``: ``(what read names, why)`` for a dialog ``read`` names (an Enter there
-    answers it), or ``(None, why)`` where the pane's input box is one this module reads
+    """Why no Enter may follow the paste of ``text`` into ``pane_id``, read off its screen right
+    before the Enter, or ``None``: ``(what read names, why)`` for a dialog ``read`` names, asked
+    with ``text`` (the agent's own input holding it is no dialog; an Enter at anything else it
+    names answers that), or ``(None, why)`` where the pane's input box is one this module reads
     (``reads_box``, drawn before the paste) and none is drawn now: something no reader names
     took its place. Either way the text went in and may sit unsent behind it, and ``why`` says
     so. A box still drawn, empty, is a paste not drawn yet, and its Enter is pressed as before:
@@ -493,7 +508,7 @@ def held_at_the_enter(
     lines = _box(server, pane_id)
     if lines is None:
         return None
-    showing = read(lines)
+    showing = read(lines, text)
     if showing is not None:
         return showing, (
             f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
@@ -761,7 +776,7 @@ def type_then_enter(
     gap: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
     origin: str | None = None,
-    dialog: Callable[[Sequence[str]], str | None],
+    dialog: DialogRead,
 ) -> TellResult | PaneWrite:
     """Paste ``text`` (``what``) at the prompt in ``label``'s pane, then press Enter, ``gap``
     seconds later as a key of its own (``services.fleet._KEY_GAP``: Codex takes keys that
@@ -788,7 +803,7 @@ def type_then_enter(
             prompt_origin.unmark_origin(marker)
         return pasted
     sleep(gap)
-    held = held_at_the_enter(server, pane_id, dialog, what)
+    held = held_at_the_enter(server, pane_id, dialog, text, what)
     if held is not None:
         showing, why = held
         return TellResult("no", why, dialog=showing)

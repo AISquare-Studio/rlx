@@ -508,7 +508,7 @@ def type_then_enter(
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
-    dialog: Callable[[Sequence[str]], str | None],
+    dialog: delivery.DialogRead,
 ) -> TellResult | PaneWrite:
     """:func:`delivery.type_then_enter`, how a message is typed into an agent outside the one
     door's acknowledged way (the remote's paste, ``remote_actions.action_paste``, which keeps
@@ -1035,7 +1035,7 @@ class PlacedPane:
         origin: str | None = None,
         gap: float = _KEY_GAP,
         ours: tuple[str, ...] = (),
-        dialog: Callable[[Sequence[str]], str | None] | None,
+        dialog: delivery.DialogRead | None,
     ) -> delivery.Delivered:
         """``delivery.deliver_typed`` into this pane, the one door's acknowledged way: ``text``
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
@@ -1046,7 +1046,8 @@ class PlacedPane:
 
         ``dialog``, which every caller names (:func:`_dialog_reader`: the pane's own agent's
         ``typing_refused``), is asked right before the paste: a dialog on the screen and
-        nothing is typed, its Enter never answering it for the person (TL1). ``None`` only
+        nothing is typed, its Enter never answering it for the person (TL1); and with the text
+        before each Enter. ``None`` only
         where the caller has read the screen itself as closely and says so."""
         return delivery.deliver_typed(
             self.server(),
@@ -10651,7 +10652,7 @@ def _typed_prompt(
     agent_id: str | None = None,
     guard: float | None = None,
     gap: float = _KEY_GAP,
-    dialog: Callable[[Sequence[str]], str | None],
+    dialog: delivery.DialogRead,
 ) -> tuple[Typed, bool | None]:
     """Type ``prompt`` into ``pane`` through the one door (:meth:`PlacedPane.deliver_typed`),
     and how it ended, and whether a turn started on it, a note saying so when it is not
@@ -11160,11 +11161,12 @@ def _dialog_on_its_screen(pane: PlacedPane, agent: FleetAgent) -> str | None:
     return pane_screen.typing_refused(agent, lines)
 
 
-def _dialog_reader(agent: FleetAgent) -> Callable[[Sequence[str]], str | None]:
+def _dialog_reader(agent: FleetAgent) -> delivery.DialogRead:
     """``agent``'s dialog guard for ``delivery.deliver_typed`` (:meth:`PlacedPane.deliver_typed`'s
     ``dialog``): what its own agent's reader, and the menu reader beside it, name on the rows
-    captured right before the paste (``captain.screen.typing_refused``, TL1)."""
-    return lambda lines: pane_screen.typing_refused(agent, lines)
+    captured right before the paste, and with the text just pasted before each Enter
+    (``captain.screen.typing_refused``, TL1)."""
+    return lambda lines, typed: pane_screen.typing_refused(agent, lines, typed)
 
 
 def _answered_in_its_pane(said: str) -> bool:

@@ -596,20 +596,23 @@ _WARNINGS = "\u26a0 "
 def input_text(lines: Sequence[str]) -> str | None:
     """What Codex's composer holds, as typed, however many rows it has grown to (``""`` for its
     placeholder), or ``None`` when no composer is drawn last on the screen
-    (``AgentScreen.input_on_screen``, TL1): read to tell its own input, a draft or the text rlx
-    just pasted, from a dialog, which :func:`idle_on_screen` alone (an EMPTY composer) cannot.
-    Read as a menu, the composer's mark row and the rows under it, indented alike, were "a menu
-    of choices rlx can't name", and rlx's own message was never sent (review of #940, round 2).
+    (``AgentScreen.input_on_screen``, TL1): read for the text rlx just pasted, before its Enter,
+    which :func:`idle_on_screen` alone (an EMPTY composer) cannot see. Read as a menu, the
+    composer's mark row and the rows under it, indented alike, were "a menu of choices rlx
+    can't name", and rlx's own message was never sent (review of #940, round 2).
+
+    Only the text it holds tells it from a dialog: a dialog's chosen option is a chevron row
+    too, with indented rows under it, and its key hint, wrapped in a narrow pane, or never
+    drawn ("Chat stopped as a precaution", 0.174.0), names no key on the last row (round 3).
+    So the dialog guard asks whether this holds the text just pasted, never whether it is
+    drawn (``services.captain.screen.typing_refused``).
 
     Measured on 0.162.1 and 0.167.0 (``a draft``, ``a draft that starts 1.``): the last chevron
     row (U+203A) holds the draft's first line, the rows it wraps or breaks onto sit under it
     indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
     (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
     ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
-    dialog ends the screen with its key hint, which names Esc (:data:`_DIALOG_KEYS`, the
-    agent command center's ``esc back``, the transcript's ``↵ rewind · esc back``), and its
-    chosen option is that last chevron row: no composer. A turn's status line sits above the
-    composer, never under it."""
+    turn's status line sits above the composer, never under it."""
     shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
     composer = next(
         (index for index in range(len(shown) - 1, -1, -1) if shown[index].startswith(_CHEVRON)),
@@ -618,8 +621,6 @@ def input_text(lines: Sequence[str]) -> str | None:
     if composer is None:
         return None
     under = shown[composer + 1 :]
-    if under and _ESC_NAMED.search(under[-1]):
-        return None
     if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
         return None
     while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
@@ -636,8 +637,6 @@ def input_text(lines: Sequence[str]) -> str | None:
     return " ".join([first, *(row.strip() for row in under)]).strip()
 
 
-#: Esc named as a key, as every key hint under one of Codex's dialogs or overlays names it.
-_ESC_NAMED = re.compile(r"\besc\b", re.IGNORECASE)
 #: What the footer's row puts between the model and the directory.
 _FOOTER_SEPARATOR = " \u00b7 "
 
