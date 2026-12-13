@@ -68,7 +68,7 @@ const ABORT_WAIT: Duration = Duration::from_secs(1);
 /// `gate_dev_mode`, or `gate.dev_mode` in the config, an unsigned app may be the gate, in
 /// a build with the `gate-dev-mode` feature only: a release build ignores the config's
 /// key, and never gets the flag.
-pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
+pub fn serve(background: bool, gate_dev_mode: bool, service: bool) -> ExitCode {
     if background {
         close_inherited();
     }
@@ -89,6 +89,7 @@ pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
     }
     let held = match lock::acquire(&home.lock(), LOCK_WAIT) {
         Ok(Some(held)) => held,
+        Ok(None) if service => return ask_for_the_service(&home),
         Ok(None) => return already_running(&home),
         Err(e) => {
             let message = format!("cannot take {}: {e}", home.lock().display());
@@ -123,7 +124,7 @@ pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
         .and_then(|token| {
             let config = Config::load(&home.config())?;
             let gate = open_gate(&home, dev_mode(gate_dev_mode, &config))?;
-            run(home, token, gate, dev_flags(gate_dev_mode))
+            run(home, token, gate, dev_flags(gate_dev_mode), service)
         });
     drop(held);
     match result {
@@ -187,13 +188,14 @@ fn run(
     token: String,
     gate: Gate,
     flags: &'static [&'static str],
+    service: bool,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let result = runtime.block_on(serve_until_stopped(home, token, gate, flags));
+    let result = runtime.block_on(serve_until_stopped(home, token, gate, flags, service));
     runtime.shutdown_timeout(Duration::from_secs(1));
     result
 }
@@ -203,6 +205,7 @@ async fn serve_until_stopped(
     token: String,
     gate: Gate,
     flags: &'static [&'static str],
+    service: bool,
 ) -> Result<(), String> {
     let bus = Bus::open(&home)?;
     let mut listener = Listener::bind(&home).map_err(|e| e.to_string())?;
@@ -227,6 +230,8 @@ async fn serve_until_stopped(
     let brain = Brain::start(&home, env.subscribe())?;
     // Claude Code's secrets the app set (#52): their names here, their values with the brain.
     let secrets = crate::secrets::Secrets::open(&home, Arc::clone(&brain));
+    // The rlx service (#19, SP1): started now when asked, else once `service.start` asks.
+    let service = crate::service::Service::start(&home, env.subscribe(), service)?;
     let daemon = Daemon::new(
         home,
         token,
@@ -237,6 +242,7 @@ async fn serve_until_stopped(
         env,
         brain,
         secrets,
+        service,
     );
     daemon.started();
     tokio::spawn(watch_signals(Arc::clone(&daemon)));
@@ -277,6 +283,8 @@ async fn serve_until_stopped(
             warning!("connections still not closed after their abort");
         }
     }
+    // The reverse of the start: the service's tray, then its child, then the brain.
+    daemon.service().stop().await;
     daemon.brain().stop().await;
     // No PTY outlives rlxd: each process and its group end before it does.
     let ending = Arc::clone(&daemon);
@@ -376,7 +384,7 @@ async fn watch_signals(daemon: Arc<Daemon>) {
 
 /// `rlxd serve --detach`: starts rlxd in the background, detached from this terminal,
 /// and returns once it takes a connection, printing its `status`.
-pub fn detach(gate_dev_mode: bool) -> ExitCode {
+pub fn detach(gate_dev_mode: bool, service: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
         Err(e) => return out::fail(codes::START_FAILED, &e.to_string(), None),
@@ -384,9 +392,13 @@ pub fn detach(gate_dev_mode: bool) -> ExitCode {
     // Gate dev mode is the caller's choice, passed on; `rlxd here --start` never asks.
     let adjust = |command: &mut Command| {
         command.args(dev_flags(gate_dev_mode));
+        if service {
+            command.arg(SERVICE_FLAG);
+        }
     };
     match start(&home, adjust) {
         Ok(reply) => out::print_reply(&brain_settled(&home, reply)),
+        Err(StartError::AlreadyRunning) if service => ask_for_the_service(&home),
         Err(StartError::AlreadyRunning) => already_running(&home),
         Err(StartError::Failed { message, hint }) => {
             out::fail(codes::START_FAILED, &message, hint.as_deref())
@@ -629,6 +641,19 @@ fn close_inherited() {
 /// starter marks its stdio not ([`crate::windows::keep_std_handles_from_children`]).
 #[cfg(not(unix))]
 fn close_inherited() {}
+
+/// The flag that runs the rlx service too (#19, SP1).
+const SERVICE_FLAG: &str = "--service";
+
+/// `--service` (or `--at-login`) for a home whose rlxd already runs: that rlxd is asked to
+/// run the service (`service.start`), and its `status.service` printed; exit 0, so the OS
+/// does not take an rlxd already running at login for a crash.
+fn ask_for_the_service(home: &Home) -> ExitCode {
+    match cli::ask(home, methods::SERVICE_START) {
+        Ok(reply) => out::print_reply(&reply),
+        Err(_) => already_running(home),
+    }
+}
 
 fn already_running(home: &Home) -> ExitCode {
     let message = format!("rlxd is already running for {}", home.root().display());

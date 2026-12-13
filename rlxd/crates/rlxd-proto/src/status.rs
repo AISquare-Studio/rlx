@@ -66,6 +66,10 @@ pub struct StatusData {
     pub gate_holder_trust: Option<GateTrust>,
     /// The resident Python brain (1.6).
     pub brain: Brain,
+    /// The rlx service, which rlxd runs when asked (#19, SP1). Absent from the status of
+    /// an rlxd before it, which reads as not wanted.
+    #[serde(default)]
+    pub service: crate::Service,
     /// The Claude Code rlxd runs: `RLXD_CLAUDE_BIN`, or `claude` on `PATH`.
     pub claude: Claude,
     /// Headless runs (7.5).
@@ -111,6 +115,8 @@ struct UncheckedStatus {
     )]
     gate_holder_trust: Option<GateTrust>,
     brain: Brain,
+    #[serde(default)]
+    service: crate::Service,
     claude: Claude,
     runs: Runs,
     jobs: Jobs,
@@ -376,6 +382,7 @@ impl StatusData {
             gate_trust: GateBuildTrust::Signed,
             gate_holder_trust: None,
             brain: Brain::default(),
+            service: crate::Service::default(),
             claude: Claude::default(),
             runs: Runs::default(),
             jobs: Jobs::default(),
@@ -393,6 +400,12 @@ impl StatusData {
         check::pid("pid", self.pid)?;
         if let Some(pid) = self.brain.pid {
             check::pid("brain.pid", pid)?;
+        }
+        if let Some(pid) = self.service.pid {
+            check::pid("service.pid", pid)?;
+        }
+        if let Some(pid) = self.service.tray_pid {
+            check::pid("service.tray_pid", pid)?;
         }
         check::non_empty("platform", &self.platform)?;
         check::at_least("protocol_version", u64::from(self.protocol_version), 1)?;

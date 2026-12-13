@@ -37,8 +37,10 @@ use crate::{gate, lock, log, out};
 /// The `client` a `hello` from these commands names, unless `--client` says otherwise.
 const CLIENT: &str = "rlxd-cli";
 
-/// How long `rlxd stop` waits for rlxd to let its lock go.
-const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long `rlxd stop` waits for rlxd to let its lock go: past what a stop may take, the
+/// rlx service's child's wind-down included (`crate::service`: 10 s with its stdin closed,
+/// then 2 s after a SIGTERM, #19).
+const STOP_WAIT: Duration = Duration::from_secs(20);
 
 /// The methods whose reply ends a stream of events, which `rlxd call` prints instead.
 const STREAMING: &[&str] = &[
