@@ -10,8 +10,10 @@ the lines the follower writes when ``RLX_TEST_FOLLOW_CPU_FILE`` names a file
 
 The checks hold on any machine (CI's cores are slower than a developer's):
 
-- the same minute with 500 ended rows beside the 15 live ones costs at most 1.25 times the
-  minute without, plus 0.05 s: each ended row is derived once, so history does not grow a read;
+- the same minute with 500 ended rows beside the 15 live ones costs at most 1.6 times the
+  minute without, plus 0.05 s: each ended row is derived once, so history does not grow a
+  tick. What it may add is the store's half read again every 30 s, which is O(n) in the rows
+  and slower on a slower disk (CI's Linux runners measured 0.46 s against 0.32 s);
 - a quiet minute costs less than ONE cold ``rlx --json fleet ls --all``, measured in the same
   test on the same machine: rlx.app's yardstick, as polling is 30 of those a minute.
 
@@ -60,9 +62,12 @@ AGENTS_PER_PROJECT = 5
 HISTORY = 500
 """Ended rows added across the projects for the second minute (the manager's history check):
 ``--all`` lists them all, and each is derived once (``fleet._statuses``'s ``settled``)."""
-HISTORY_SCALE = 1.25
+HISTORY_SCALE = 1.6
 HISTORY_SLACK = 0.05
-"""The second minute's bound: at most :data:`HISTORY_SCALE` times the first, plus this."""
+"""The second minute's bound: at most :data:`HISTORY_SCALE` times the first, plus this. 1.6,
+not 1.25: run 49088595570's Linux runners spent 0.46 and 0.47 s with history beside 0.32 s
+without, the store's re-read every 30 s on their slower disks (the manager's ruling); a row
+derived on every read costs far more (F9: 0.906 s beside 0.295 s here)."""
 ON_CI = bool(os.environ.get("CI"))
 
 Made = list[tuple[ProjectInfo, Path, list[FleetAgent]]]
