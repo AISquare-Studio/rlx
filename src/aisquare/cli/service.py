@@ -376,13 +376,17 @@ def service_uninstall() -> None:
 
     try:
         with expected_config_write_errors():
-            state = service_login.unregister_at_login()
+            state, still = service_login.unregister_at_login()
     except service_login.NotHere as exc:
         _say({"at_login": None, "said": str(exc)}, str(exc))  # nothing there, nothing recorded
         return
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_uninstalled", detail=str(exc))
-    _say({"at_login": state.to_json()}, f"the {SERVICE} no longer starts at login")
+    done = f"the {SERVICE} no longer starts at login"
+    if still is not None:  # launchd had not finished stopping it: said, not failed
+        _say({"at_login": state.to_json(), "said": still}, f"{done}; {still}")
+        return
+    _say({"at_login": state.to_json()}, done)
 
 
 def at_login_line(state: AtLogin) -> str:

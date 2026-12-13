@@ -71,9 +71,22 @@ def test_the_launch_agent_runs_rlxd_where_installed_and_is_otherwise_0102s(
     after = _plist()
 
     assert after["ProgramArguments"] == [str(program), "serve", "--at-login"]
-    assert {k: v for k, v in after.items() if k != "ProgramArguments"} == {
-        k: v for k, v in before.items() if k != "ProgramArguments"
+    # launchd lets rlxd's whole stop run (its service child, the tray, its brain), never
+    # killing it in the middle; 0.10.2's item has no such key.
+    assert after["ExitTimeOut"] == service_login.STOP_SECONDS == 30
+    assert "ExitTimeOut" not in before
+    mine = ("ProgramArguments", "ExitTimeOut")
+    assert {k: v for k, v in after.items() if k not in mine} == {
+        k: v for k, v in before.items() if k not in mine
     }, "its label, Aqua, KeepAlive, environment and log: all as 0.10.2 wrote them"
+
+
+def _exec_start(program: Path) -> str:
+    """The unit's ``ExecStart=`` for ``program``, quoted as the writer quotes each word
+    (``service_login._systemd_word``): a Windows path, which this suite runs these tests with,
+    holds backslashes, and is quoted; a POSIX temp path is bare."""
+    words = [str(program), "serve", "--at-login"]
+    return "ExecStart=" + " ".join(service_login._systemd_word(w, in_exec=True) for w in words)
 
 
 @pytest.mark.usefixtures("linux")
@@ -91,10 +104,12 @@ def test_the_user_unit_runs_rlxd_where_installed_and_is_otherwise_0102s(
     assert _rlx("service", "install").exit_code == 0
     after = _unit_lines()
 
-    assert [line for line in after if line.startswith("ExecStart=")] == [
-        f"ExecStart={program} serve --at-login"
-    ]
-    assert [line for line in after if not line.startswith("ExecStart=")] == [
+    assert [line for line in after if line.startswith("ExecStart=")] == [_exec_start(program)]
+    # systemd lets rlxd's whole stop run, as launchd does; 0.10.2's unit has no such line.
+    assert "TimeoutStopSec=30" in after and not any("TimeoutStop" in line for line in before)
+    assert after.index("TimeoutStopSec=30") == after.index("KillMode=process") + 1
+    rlxds = ("ExecStart=", "TimeoutStopSec=")
+    assert [line for line in after if not line.startswith(rlxds)] == [
         line for line in before if not line.startswith("ExecStart=")
     ], "Restart=, KillMode=, WantedBy= and its environment: all as 0.10.2 wrote them"
     # Still ours: the uninstall disables and removes the rlxd unit.
@@ -230,4 +245,54 @@ def test_an_rlxd_unit_is_ours_to_refresh_where_rlxd_moved(
     monkeypatch.setattr(service_login, "installed_rlxd", lambda: moved)
 
     assert service_login.refresh_the_item() is True, "an rlxd unit is rlx's own"
-    assert f"ExecStart={moved} serve --at-login" in _unit_lines()
+    assert _exec_start(moved) in _unit_lines()
+
+
+# --- taking the LaunchAgent away waits for launchd's stop --------------------------------------
+
+
+def test_uninstall_waits_until_launchd_no_longer_finds_the_item(
+    login_os: LoginOs, rlxd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``launchctl bootout`` returns while launchd still stops the job (rlxd's stop takes up to
+    ~23 s; install.yml run 49123858409 found it still loaded): the uninstall asks ``launchctl
+    print`` until the label is gone, then says done, with nothing more to say."""
+    assert _rlx("service", "install").exit_code == 0
+    stopping = {"prints": 0}
+
+    def os_tools(argv: Any) -> Any:
+        said = login_os.run(argv)
+        if list(argv)[:2] == ["launchctl", "print"] and login_os.booted_out:
+            stopping["prints"] += 1
+            if stopping["prints"] <= 3:  # launchd is still stopping it
+                return service_login.OsReply(0, "state = running")
+        return said
+
+    monkeypatch.setattr(service_login, "_service_manager", os_tools)
+    monkeypatch.setattr(service_login, "UNLOAD_POLL", 0.0)
+
+    gone = _rlx("--json", "service", "uninstall")
+
+    assert gone.exit_code == 0, gone.output
+    assert stopping["prints"] == 4, "asked until launchd no longer found it"
+    said = json.loads(gone.stdout)
+    assert "said" not in said and said["at_login"]["on"] is False
+
+
+def test_uninstall_says_so_when_launchd_has_not_stopped_it_in_time(
+    login_os: LoginOs, rlxd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _rlx("service", "install").exit_code == 0
+    login_os.reply("launchctl", "print", code=0, said="state = running")  # never gone
+    monkeypatch.setattr(service_login, "UNLOAD_SECONDS", 0.2)
+    monkeypatch.setattr(service_login, "UNLOAD_POLL", 0.05)
+
+    gone = _rlx("--json", "service", "uninstall")
+
+    assert gone.exit_code == 0, gone.output  # its item is gone and the choice is off: said
+    said = json.loads(gone.stdout)
+    assert said["said"].startswith(f"launchd still had {service_login.label()} loaded")
+    assert said["at_login"]["on"] is False
+    assert not service_login.item_path("launchd").exists()
+    human = _rlx("service", "uninstall")
+    assert "launchd still had" in human.output

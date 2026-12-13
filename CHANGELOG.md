@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   {choice, registered}`. When the OS took the item away (its file removed, off in Login Items,
   its unit disabled or masked), the next read writes `start_at_login = false` and never adds
   it back. rlxd's settings refuse any start-at-login key: `config.toml` holds the one choice.
+  The OS gives rlxd's stop its 30 s (`ExitTimeOut`, `TimeoutStopSec`) rather than killing it
+  midway, and `rlx service uninstall` on macOS returns once launchd has finished stopping it.
 - **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
   It prints the fleet at once, then a new line only when an agent starts, ends or changes
   state, detail, host or handle, at most one per project every 0.5 s. With
