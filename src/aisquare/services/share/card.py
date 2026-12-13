@@ -14,8 +14,8 @@ a moon, when much of the work was overnight; or *Dawn*, *Deep blue* if you choos
 and the signature in the same place on every card: ``Relax`` with its full stop the calm dot, and
 the question. No figure that was not measured, and no name unless ``names`` is on.
 
-:func:`draw_card` gives a PNG: no network, no font asked of the system, the same pixels on every
-OS. :func:`scene` alone, at a few dozen pixels across, is what the app previews in the terminal.
+:func:`draw_card` gives a PNG: no network, and no font or imaging library asked of the system.
+:func:`scene` alone, at a few dozen pixels across, is what the app previews in the terminal.
 """
 
 from __future__ import annotations

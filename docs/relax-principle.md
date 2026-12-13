@@ -161,6 +161,27 @@ For testers, a hidden command shows and resets the state: `rlx star status` (wit
 object, including whether rlx may ask now and why not) and `rlx star reset` (`--now` also takes
 the first use 3 days back and lifts the 2 minutes, so the next good moment asks).
 
+## The share card's offer (SHR1)
+
+Like the star ask, never a need: no bell, no needs-you row or mark, no phone push, no tray badge.
+A small card in the corner with your own week as its picture and three answers: *See my card*,
+*Not now*, *Don't ask again*.
+
+It shows only at a milestone, when the agents have come to rest or 2 minutes after rlx opened with
+none at work: the most agent-hours of any week (with 3 weeks before it to beat), a round number of
+agent-hours in all (100, 250, 500…), or a month just over. Each milestone is offered once. And only
+when all of these hold: the setting is on; at least 30 days have passed since the last offer, and 7
+since the star ask; rlx first saw this home at least 2 weeks ago; silence mode and power saver are
+off; nothing needs you; no dialog is open. *Not now*, or no answer, rests it 30 days, a second in a
+row 180, and after a third rlx does not offer it again.
+
+The figures are read from this machine alone, and nothing is sent: what rlx knows of the offer stays
+in `share/share.json` in rlx's home. Opening the page (⚙ Settings ▸ Your week) counts your merged
+pull requests through `gh`.
+
+**Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Offer a card of your
+week to share* (`[ui] ask_to_share`). The page stays in Settings.
+
 ## A pull request that adds a kind
 
 1. **Is it a need?** Did rlx itself fail, and must a person act? If an agent merely waits, or

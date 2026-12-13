@@ -1,8 +1,8 @@
 """A small picture drawn in pure Python: the share card's canvas (``services.share.card``).
 
-``core.glyph`` draws the tray's icon this way and says why: no imaging library, and the same
-pixels on every OS. This is the same idea at a post's size (two million pixels), so the work is
-done a row at a time with ``bytes``' own C loops, never a pixel at a time but at an edge:
+``core.glyph`` draws the tray's icon this way, so that rlx needs no imaging library. This is the
+same idea at a post's size (two million pixels), so the work is done a row at a time with
+``bytes``' own C loops, never a pixel at a time but at an edge:
 
 - a :class:`Canvas` is rows of RGB bytes;
 - a **fill** of one colour over a run of pixels is a slice assignment, or, when it is

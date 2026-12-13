@@ -3,8 +3,8 @@ card's text is drawn from (``core.drawing``).
 
     uv run --with fonttools python scripts/bake_share_glyphs.py <folder with the .ttf files>
 
-The card is drawn in pure Python, so it needs no imaging library and no installed font, and is the
-same pixels on every OS; what it needs is each character's outline. The folder is ``fonts/ttf`` of
+The card is drawn in pure Python, so it needs no imaging library and no installed font; what it
+needs is each character's outline. The folder is ``fonts/ttf`` of
 a JetBrains Mono release (https://github.com/JetBrains/JetBrainsMono, v2.304 is baked). The font is
 under the SIL Open Font License 1.1, whose text is kept beside the file (``OFL.txt``).
 

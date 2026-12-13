@@ -30,6 +30,7 @@ import textwrap
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import ClassVar
 
 from rich.style import Style
@@ -183,11 +184,20 @@ def preview_words(
     return out
 
 
+@lru_cache(maxsize=8)
+def _picture_of(
+    week: Highlight, shape: Shape, sky: Sky | None, hours: bool, columns: int, rows: int
+) -> list[list[RGB]]:
+    """The preview's picture without its words, kept: your line is typed a letter at a time, and
+    the picture does not change with it."""
+    return card.preview(week, shape, CardChoices(sky=sky, hours=hours), columns, rows)
+
+
 def preview_text(
     week: Highlight, shape: Shape, choices: CardChoices, columns: int, rows: int
 ) -> Text:
     """The whole preview as one text, a row a line."""
-    picture = card.preview(week, shape, choices, columns, rows * 2)
+    picture = _picture_of(week, shape, choices.sky, choices.hours, columns, rows * 2)
     over = preview_words(week, shape, choices, columns, rows)
     text = Text(no_wrap=True, end="")
     for row in range(rows):
