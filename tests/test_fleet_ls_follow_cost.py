@@ -8,17 +8,27 @@ clients): from ``/proc/<pid>/stat`` (utime, stime, cutime, cstime) on Linux, and
 the lines the follower writes when ``RLX_TEST_FOLLOW_CPU_FILE`` names a file
 (``fleet_follow.cpu_mark``). The start, which a long history makes dearer, is no part of it.
 
-The checks hold on any machine (CI's cores are slower than a developer's):
+Asserted on every run, on any machine (CI's cores are slower than a developer's):
 
 - the same minute with 500 ended rows beside the 15 live ones costs at most 1.6 times the
   minute without, plus 0.05 s: each ended row is derived once, so history does not grow a
   tick. What it may add is the store's half read again every 30 s, which is O(n) in the rows
   and slower on a slower disk (CI's Linux runners measured 0.46 s against 0.32 s);
+Asserted on CI, and where ``RLX_TEST_FOLLOW_BUDGET=1`` asks (:data:`BUDGET_ENV`):
+
 - a quiet minute costs less than ONE cold ``rlx --json fleet ls --all``, measured in the same
   test on the same machine: rlx.app's yardstick, as polling is 30 of those a minute.
 
-The absolute budget, 0.6 s in the minute, is asserted only off CI (``CI`` unset). Every run says
-its numbers as a :class:`FollowCost` warning, which pytest's summary shows, CI's too.
+Asserted only where ``RLX_TEST_FOLLOW_BUDGET=1`` asks, off CI (whose cores are slower):
+
+- the absolute budget, 0.6 s in the minute, 1% of a core.
+
+A developer's Mac can run the follower's whole tree slower for a while, its own CPU and its
+tmux clients' alike about 2.5 times, while a CPU-bound cold ``ls`` is not: the same code read
+0.65 to 0.74 s for twenty minutes, and 0.24 s alone and 0.26 s in this test either side (#91's
+profile: 0.12 s its own, 0.12 s its 30 tmux listings a minute; its 240 polls about 0.02 s).
+So those two checks are asked for, never sprung on a local suite. Every run says its numbers as
+a :class:`FollowCost` warning, which pytest's summary shows, CI's too.
 
 On the suite's REAL tmux, on the test's private socket (``tests/conftest.py``'s
 ``no_real_fleet``: every ``-L`` name resolves under a ``TMUX_TMPDIR`` of the test's own, never
@@ -56,7 +66,10 @@ pytestmark = [LIVE, pytest.mark.usefixtures("keychain_fake_for_children")]
 
 QUIET_SECONDS = 60.0
 BUDGET_SECONDS = 0.6
-"""1% of a core over :data:`QUIET_SECONDS`: asserted off CI only."""
+"""1% of a core over :data:`QUIET_SECONDS`: asserted off CI where :data:`BUDGET_ENV` asks."""
+BUDGET_ENV = "RLX_TEST_FOLLOW_BUDGET"
+"""``RLX_TEST_FOLLOW_BUDGET=1``: assert the cold-``ls`` yardstick (CI always does) and, off CI,
+the absolute budget, on this machine as it is now."""
 PROJECTS = 3
 AGENTS_PER_PROJECT = 5
 HISTORY = 500
@@ -69,6 +82,7 @@ not 1.25: run 49088595570's Linux runners spent 0.46 and 0.47 s with history bes
 without, the store's re-read every 30 s on their slower disks (the manager's ruling); a row
 derived on every read costs far more (F9: 0.906 s beside 0.295 s here)."""
 ON_CI = bool(os.environ.get("CI"))
+ASKED = os.environ.get(BUDGET_ENV) == "1"
 
 Made = list[tuple[ProjectInfo, Path, list[FleetAgent]]]
 
@@ -192,7 +206,7 @@ def test_a_quiet_minute_costs_less_than_one_cold_ls_and_history_does_not_grow_it
     history, history_lines = _quiet_minute(tmp_path / "history", one)
     said = (
         f"one cold fleet ls --all: {cold:.3f} s; a quiet {QUIET_SECONDS:.0f} s, 15 live rows: "
-        f"{live}; with {HISTORY} ended rows too: {history}; CI: {ON_CI}"
+        f"{live}; with {HISTORY} ended rows too: {history}; CI: {ON_CI}; {BUDGET_ENV}: {ASKED}"
     )
     warnings.warn(said, FollowCost, stacklevel=1)
 
@@ -202,8 +216,9 @@ def test_a_quiet_minute_costs_less_than_one_cold_ls_and_history_does_not_grow_it
         assert len(lines["single"]) == 1, lines
     for name in ("every", "single"):
         assert history[name] <= HISTORY_SCALE * live[name] + HISTORY_SLACK, (name, said)
-        assert live[name] < cold, (name, said)
-        assert history[name] < cold, (name, said)
-        if not ON_CI:
+        if ON_CI or ASKED:
+            assert live[name] < cold, (name, said)
+            assert history[name] < cold, (name, said)
+        if ASKED and not ON_CI:
             assert live[name] < BUDGET_SECONDS, (name, said)
             assert history[name] < BUDGET_SECONDS, (name, said)
