@@ -44,11 +44,14 @@ CODEX = "codex"
 OLD = "0.0.1"
 """The version the other install answers: not this one's, so its hooks grade as stale."""
 
-#: The Accounts page's own words since #849 (K1R of #824, MINOR 3): *+ Add account* adds a
-#: Claude Code account, and its ▾ every other kind.
-CLAUDE_IN_APP = "add an account of this home's own with + Add account on the Accounts page"
+#: The Accounts page's own words: the ▾ beside its add button lists every kind, whichever one
+#: the button itself adds (the one last chosen there).
+CLAUDE_IN_APP = (
+    "add an account of this home's own with the ▾ beside + Add, then Claude Code, "
+    "on the Accounts page"
+)
 CODEX_IN_APP = (
-    "add an account of this home's own with + Add account's ▾, then Codex, on the Accounts page"
+    "add an account of this home's own with the ▾ beside + Add, then Codex, on the Accounts page"
 )
 
 
@@ -410,7 +413,7 @@ def test_welcome_step_two_names_another_homes_dir_and_hides_connect(
     assert state.refused is not None, "the condition that hides step 2's Connect"
     assert state.refused_remedies == (CLAUDE_IN_APP,)
     assert f"belongs to another rlx home (the one at {default_home})" in text
-    assert "+ Add account on the Accounts page" in text
+    assert "the ▾ beside + Add, then Claude Code, on the Accounts page" in text
     assert "Connect installs" not in text
     assert not names_a_command(text), text
     assert _snapshot(live_claude) == before
@@ -578,13 +581,12 @@ def test_welcomes_sign_in_says_it_on_the_plain_login_only() -> None:
 
 def test_the_in_app_way_to_an_own_account_names_what_the_accounts_page_shows() -> None:
     """K1R of #824, MINOR 3: the Doctor's fix, Welcome's step 2 and first run say to press what
-    the page has since #849: *+ Add account*, which adds the ▾'s first kind (Claude Code, the
-    default), and the ▾'s entry for Codex, by its name; never a *+ Add Claude account* or *+ Add
-    Codex account* button, which are gone."""
+    the page has: the ▾ beside its add button, and the ▾'s entry for the agent, by its name;
+    never the button alone, which adds whichever kind was last chosen there."""
     from aisquare.cli.ui.views.accounts import account_kinds
 
     kinds = account_kinds(None)
-    assert kinds[0].kind == CLAUDE, "+ Add account's own kind heads its ▾"
+    assert kinds[0].kind == CLAUDE and kinds[0].name == get_adapter(CLAUDE).label
     [codex] = [kind for kind in kinds if kind.kind == CODEX]
     assert codex.name.startswith(get_adapter(CODEX).label)
     claude_way = agents_service.add_own_account(CLAUDE, app=True)

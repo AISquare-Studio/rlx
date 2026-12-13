@@ -23,9 +23,10 @@ rlx accounts add --kimi
 
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
 It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
-couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
-Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
-which does the same.
+couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the ▾
+beside *+ Add* on the Accounts page lists *Kimi Code* (Claude Code on a Kimi Code Console key),
+which does the same. Choose it once and the button itself reads *+ Add Kimi Code account*, until
+you choose another kind.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
