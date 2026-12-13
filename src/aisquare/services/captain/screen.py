@@ -33,7 +33,7 @@ compaction's line and the remote's typing modes all ask it right before the past
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.types import AgentScreen, ScreenPrompt, screen_of
@@ -66,6 +66,12 @@ words: a key hint names them too (``tab to amend · esc to interrupt``), and Cod
 question view's hint so that they stand alone on a row in a pane 63 columns wide or narrower
 (review of #940, round 3). A command an approval quotes, ``(9s • esc to interrupt)`` inside
 backquotes, ends otherwise."""
+INPUT_HINT_ROWS = 2
+"""How many rows the dialog guard reads off the end of a screen, at most, past the footer the
+agent's input reader knows, before it asks whether the input holds the text just pasted: a mode
+row (Codex's ``Plan mode``, its vim mode, ``IDE context``), its ``tab to queue message``, and
+its warnings beside them (:func:`_holds_typed`). Dropping them only ever loses rows of a
+screen: what is left must still hold exactly that text."""
 MENU_TAIL = 4
 """How many rows a menu's last choice may sit above the bottom of the screen: its footer and
 key hints."""
@@ -196,13 +202,42 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
             return said
         if screen.drawn(rows):
             return None
-        held = screen.input_on_screen(lines) if screen.input_on_screen is not None else None
-        if held == "" or (typed is not None and holds(held, typed)):
+        read = screen.input_on_screen
+        if read is not None and (read(lines) == "" or _holds_typed(read, lines, typed)):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
             return asked.question or "a question"
     return MENU_SAID if menu_showing(rows) else None
+
+
+def _holds_typed(
+    read: Callable[[Sequence[str]], str | None], lines: Sequence[str], typed: str | None
+) -> bool:
+    """Whether the agent's input, as ``read`` reads it off ``lines``, holds ``typed`` and nothing
+    else (``delivery.holds``), read as captured or with up to :data:`INPUT_HINT_ROWS` rows off
+    the end: rows an agent draws under its input past the footer its reader knows. Codex 0.174.0
+    and 0.177.4 draw a second row under a draft in some modes (``Plan mode (⇧tab to cycle)``,
+    its vim mode, ``IDE context``, ``tab to queue message`` while a turn runs); read with it,
+    our own text was held back (review of #940, round 4)."""
+    if typed is None:
+        return False
+    for drop in range(INPUT_HINT_ROWS + 1):
+        if holds(read(_without_last(lines, drop)), typed):
+            return True
+    return False
+
+
+def _without_last(lines: Sequence[str], rows: int) -> list[str]:
+    """``lines`` with its last ``rows`` non-blank rows off the end, and the blank rows after
+    each."""
+    kept = list(lines)
+    for _ in range(rows):
+        while kept and not PANE_ESCAPES.sub("", kept[-1]).strip():
+            kept.pop()
+        if kept:
+            kept.pop()
+    return kept
 
 
 def menu_showing(rows: Sequence[str]) -> bool:

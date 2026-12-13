@@ -33,6 +33,7 @@ rows, one scrolled past its first choice, and one whose choices are described ar
 from __future__ import annotations
 
 import json
+import re
 import textwrap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -888,6 +889,236 @@ def test_a_menu_with_esc_to_interrupt_under_it_is_still_a_menu(under: str) -> No
 def test_a_list_above_a_running_turns_status_row_is_no_menu(status: str) -> None:
     rows = ["Here are the options:", f" {MARK} 1. Yes", "   2. No", status]
     assert not pane_screen.menu_showing(rows)
+
+
+# --- round 5: what Codex draws around our text (re-review of #940, round 4) ---------------------
+
+CODEX_STATUS = "  GPT-5.6-Sol default \u00b7 /work/repo"
+CODEX_FOOTERS = {
+    "plain": [CODEX_STATUS],
+    "a warning": [CODEX_STATUS, " " * 54 + "\u26a0 1 warning \u00b7 f2 to view"],
+    "Plan mode": [CODEX_STATUS, " " * 54 + "Plan mode (\u21e7tab to cycle)"],
+    "Plan mode and a warning": [
+        CODEX_STATUS,
+        " " * 28 + "Plan mode (\u21e7tab to cycle) \u00b7 \u26a0 2 warnings \u00b7 f2 to view",
+    ],
+    "vim, 0.174": [CODEX_STATUS, " " * 66 + "Vim: Insert"],
+    "vim, 0.177": [CODEX_STATUS, " " * 72 + "INSERT"],
+    "IDE context": [CODEX_STATUS, " " * 66 + "IDE context"],
+    "a turn still running": [CODEX_STATUS, "  tab to queue message"],
+    "scrolled up": [
+        CODEX_STATUS,
+        "  esc latest" + " " * 43 + "\u26a0 1 warning \u00b7 f2 to view",
+    ],
+}
+"""The rows Codex draws under a draft past its footer, as the round-4 review read them in Codex
+0.174.0's and 0.177.4's snapshots: a mode row (Plan mode, vim's, IDE context), ``tab to queue
+message`` while a turn runs, its warnings. Read with them, our own text was held back."""
+CODEX_MESSAGES = {
+    "one line": "please rebase",
+    "two lines": "please rebase\nthen push the branch",
+    "a paragraph": MESSAGES["a wrapped line"],
+}
+
+
+def _codex_composer(
+    text: str, width: int, footer: list[str], *, limit: int | None = None, rules: bool = False
+) -> list[str]:
+    """Codex's composer holding ``text``, wrapped at the pane less its mark and right margin,
+    ``footer`` under it. Past ``limit`` rows it shows the last ones, ``↑`` at the end of the
+    first one shown (its ``chat_composer.rs``, hidden rows)."""
+    body = [
+        part
+        for line in text.replace("\t", "    ").split("\n")
+        for part in (textwrap.wrap(line, width - 4, break_on_hyphens=False) or [""])
+    ]
+    if limit is not None and len(body) > limit:
+        body = body[-limit:]
+        body[0] = body[0].ljust(width - 4) + "\u2191"
+    edge = ["\u2500" * width] if rules else [""]
+    return [
+        "\u2022 Done: everything is green and pushed.",
+        "",
+        *edge,
+        f"\u203a {body[0]}",
+        *(f"  {part}" if part else "" for part in body[1:]),
+        *edge,
+        *footer,
+    ]
+
+
+def _through_the_codex_door(
+    tmux: FakeTmux,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    after: list[str],
+) -> delivery.Delivered:
+    """``text`` through the one door into a Codex pane at its empty prompt, its screen ``after``
+    once the paste is in."""
+    pane = _coder(project).pane_id
+    tmux.screens[pane] = _scrolled_off(CODEX_IDLE["rows"])
+    _opens_at_the_paste(tmux, monkeypatch, after)
+    return delivery.deliver_typed(
+        tmux,
+        pane,
+        text,
+        "codex-1",
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=False,
+        sleep=lambda seconds: None,
+        monotonic=lambda: 0.0,
+        dialog=fleet_service._dialog_reader(_row("codex")),
+    )
+
+
+@pytest.mark.parametrize("rules", [False, True], ids=["no rules", "rules"])
+@pytest.mark.parametrize("footer", sorted(CODEX_FOOTERS))
+@pytest.mark.parametrize("message", sorted(CODEX_MESSAGES))
+def test_our_text_is_sent_under_every_row_codex_draws_past_its_footer(
+    message: str,
+    footer: str,
+    rules: bool,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = CODEX_MESSAGES[message]
+    after = _codex_composer(text, 80, CODEX_FOOTERS[footer], rules=rules)
+
+    done = _through_the_codex_door(tmux, project, monkeypatch, text, after)
+
+    assert done.refused is None and done.told.typed == "yes", done.told
+
+
+@pytest.mark.parametrize("chars", [300, 500, 700, 1000])
+def test_our_text_is_sent_when_codexs_composer_scrolls(chars: int) -> None:
+    """Codex caps its composer at two thirds of the pane, eight rows at least, its hints and
+    padding in (its ``composer_height_limit``): 500 characters scroll at 50x22, 1000 at 80x24.
+    Over 1000 it folds the paste into its chip."""
+    text = ("please rebase your branch and then run the gates again " * 20)[:chars].strip()
+    held_back = []
+    for width, height in [
+        (50, 22), (60, 16), (60, 24), (72, 24), (80, 20), (80, 24), (100, 24), (120, 40)
+    ]:  # fmt: skip
+        cap = min(max(height * 2 // 3, 8), height) - 4
+        rows = _codex_composer(text, width, [CODEX_STATUS], limit=cap)
+        if pane_screen.typing_refused(_row("codex"), rows, text) is not None:
+            held_back.append(f"{width}x{height}")
+    assert not held_back, held_back
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "please rebase   \n  then push  ",
+        "\n\nplease rebase\n\nthen push\n",
+        "a/very/long/path/" * 9 + "end",
+        "tab\tin\tit\nand a line",
+        "- one\n- two\n- three",
+        "1) one\n2) two",
+        "> quoted\nthen ours",
+        "fix \u201cthis\u201d \u2014 d\u00e9j\u00e0 vu \u2705\nthen push",
+        "the footer \u00b7 is like this\nlast \u00b7 line",
+    ],
+    ids=[
+        "trailing spaces",
+        "blank lines",
+        "a word wider than the pane",
+        "tabs",
+        "bullets",
+        "n)",
+        "a quote",
+        "unicode",
+        "a footer's dot",
+    ],
+)
+@pytest.mark.parametrize("width", [40, 80])
+def test_our_text_however_codex_wraps_it_is_sent(
+    text: str,
+    width: int,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    after = _codex_composer(text, width, [CODEX_STATUS])
+
+    done = _through_the_codex_door(tmux, project, monkeypatch, text, after)
+
+    assert done.refused is None and done.told.typed == "yes", done.told
+
+
+def _quoting(text: str, width: int) -> dict[str, list[str]]:
+    """Codex dialogs that quote ``text`` under the prompt that pasted it, wrapped at ``width``:
+    an approval of it with a grant for it, a question asking it, an option that is it."""
+
+    def wrapped(rows: list[str]) -> list[str]:
+        out: list[str] = []
+        for row in rows:
+            lead = len(row) - len(row.lstrip())
+            mark = re.match(r"\s*(?:\u203a )?\d\. |\u203a ", row)
+            under = len(mark.group(0)) if mark else lead
+            out += textwrap.wrap(
+                row.strip(),
+                width,
+                initial_indent=" " * lead,
+                subsequent_indent=" " * under,
+                break_on_hyphens=False,
+            ) or [""]
+        return out
+
+    return {
+        "approval": wrapped([
+            f"\u203a {text}",
+            "",
+            "  Would you like to run the following command?",
+            "",
+            f"  $ {text}",
+            "",
+            "\u203a 1. Yes, proceed (y)",
+            f"  2. Yes, and don't ask again for commands that start with `{text}` (p)",
+            "  3. No, and tell Codex what to do differently (esc)",
+            "",
+            "  Press enter to confirm or esc to cancel",
+        ]),
+        "question": wrapped([
+            f"\u203a {text}",
+            "",
+            "  Question 1/1 (1 unanswered)",
+            f"  {text}",
+            "",
+            f"  \u203a 1. {text}",
+            "    2. No",
+            "",
+            "  tab to add notes | enter to submit answer | esc to interrupt",
+        ]),
+        "its option": [f"\u203a {text}", "", f"  {text}", "", f"\u203a 1. {text}", "  2. Cancel"],
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "touch /work/approved",
+        "please rebase",
+        "Option 2",
+        "Keep waiting",
+        "1. New chat",
+        "Yes, proceed",
+    ],
+)
+def test_a_codex_dialog_quoting_the_text_just_pasted_is_refused(text: str) -> None:
+    """The rows read off the end before the match (``INPUT_HINT_ROWS``) never make a dialog that
+    quotes our text, as an approval, a question or an option, read as our input."""
+    typed_into: dict[str, list[int]] = {}
+    for width in range(30, 161):
+        for name, rows in _quoting(text, width).items():
+            if pane_screen.typing_refused(_row("codex"), rows, text) is None:
+                typed_into.setdefault(name, []).append(width)
+    assert not typed_into, typed_into
 
 
 def _tall_box(rows: int, width: int) -> tuple[str, list[str]]:

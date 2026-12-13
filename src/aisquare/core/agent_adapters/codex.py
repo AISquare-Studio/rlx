@@ -612,7 +612,10 @@ def input_text(lines: Sequence[str]) -> str | None:
     indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
     (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
     ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
-    turn's status line sits above the composer, never under it."""
+    turn's status line sits above the composer, never under it. A composer holding more rows
+    than it shows draws ``↑`` at the end of its first (:data:`_SCROLLED`), read off. Rows Codex
+    draws past its footer in some modes are the caller's to drop
+    (``services.captain.screen.INPUT_HINT_ROWS``)."""
     shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
     composer = next(
         (index for index in range(len(shown) - 1, -1, -1) if shown[index].startswith(_CHEVRON)),
@@ -631,12 +634,16 @@ def input_text(lines: Sequence[str]) -> str | None:
         under.pop()
     if any(_RULE.fullmatch(row.strip()) for row in under):
         return None
-    first = shown[composer][len(_CHEVRON) :].strip()
+    first = _SCROLLED.sub("", shown[composer][len(_CHEVRON) :]).strip()
     if not under and first in _PLACEHOLDERS:
         return ""
     return " ".join([first, *(row.strip() for row in under)]).strip()
 
 
+#: Codex's mark at the end of its composer's first visible row once it holds more rows than it
+#: shows (U+2191, its "hidden rows" in ``chat_composer.rs``): at two thirds of the pane, 500
+#: characters at 50x22, 1000 at 80x24. Not the text's: :func:`input_text` reads it off.
+_SCROLLED = re.compile(r"\s*\u2191$")
 #: What the footer's row puts between the model and the directory.
 _FOOTER_SEPARATOR = " \u00b7 "
 
