@@ -176,28 +176,39 @@ def captain(
         agent = brain.find()
         receipt = brain.start() if agent is None else None
         attaching = as_json or interactive_terminal()
-        argv = fleet_service.attach_argv(captain_state.home_project()) if attaching else []
+        live = receipt.agent if receipt is not None else agent
+        assert live is not None  # found, or just started
+        argv, env = [], {}
+        if attaching and live.host == "rlxd":  # its PTY alone: rlxd has no sessions (#88)
+            on_rlxd = fleet_service.agent_attach(captain_state.home_project(), live.label)
+            argv, env = on_rlxd.argv, on_rlxd.env
+        elif attaching:
+            argv = fleet_service.attach_argv(captain_state.home_project())
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if as_json:
         # One object, never an exec — `fleet attach --json`'s rule: the caller runs argv.
-        live = receipt.agent if receipt is not None else agent
-        assert live is not None  # found, or just started
         typer.echo(
             json.dumps(
                 {
-                    "agent": live.model_dump(mode="json"),
+                    "agent": fleet_service.agent_json(live),
                     "started": receipt is not None,
                     "tmux_session": receipt.tmux_session if receipt is not None else None,
                     "notes": receipt.notes if receipt is not None else [],
                     "argv": argv,
+                    **({"env": env} if env else {}),  # `fleet attach --label`'s, on rlxd
                 }
             )
         )
         return
     if receipt is not None:
         console.print(
-            f"✓ started the captain ({receipt.agent.id}) in tmux session {receipt.tmux_session}",
+            f"✓ started the captain ({receipt.agent.id}) "
+            + (
+                f"on {fleet_service.where_line(live, None)}"
+                if live.host == "rlxd"
+                else f"in tmux session {receipt.tmux_session}"
+            ),
             markup=False,
             highlight=False,
         )
@@ -215,7 +226,8 @@ def captain(
         return
     sys.stdout.flush()
     try:
-        _exec_attach(argv)  # the fleet's one attach seam (core.spawn.SEAMS: EXCLUDED)
+        # The fleet's one attach seam (core.spawn.SEAMS: EXCLUDED).
+        _exec_attach(argv, env) if env else _exec_attach(argv)
     except OSError as exc:  # tmux vanished between the service's check and the exec
         fail(
             f"could not run {argv[0]}: {exc} — is tmux installed and on PATH?",

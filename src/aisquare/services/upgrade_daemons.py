@@ -253,25 +253,26 @@ class Rlxd:
     command: tuple[str, ...]
     timeout: float = RLXD_CALL_TIMEOUT_SECONDS
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
         """A registered spawn seam (``core.spawn.SEAMS``): rlxd's own command line, which
         talks to the running rlxd of this home, which it is told (:func:`rlxd_env`). Not a
-        model process."""
+        model process. ``stdin`` is all it reads there, then the end of file."""
+        given: dict[str, Any] = {"input": stdin} if stdin else {"stdin": subprocess.DEVNULL}
         return subprocess.run(
             [*self.command, *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            stdin=subprocess.DEVNULL,
             env=rlxd_env(untraced_env()),
             timeout=self.timeout,
             check=False,
+            **given,
         )
 
-    def _envelope(self, *args: str) -> dict[str, Any]:
+    def _envelope(self, *args: str, stdin: str = "") -> dict[str, Any]:
         try:
-            done = self._run(*args)
+            done = self._run(*args, stdin=stdin) if stdin else self._run(*args)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RlxdError("unreachable", f"rlxd {' '.join(args)}: {exc}") from exc
         try:
@@ -306,6 +307,13 @@ class Rlxd:
         if params is not None:
             args.append(json.dumps(params, separators=(",", ":")))
         return self._envelope(*args)
+
+    def call_unseen(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """:meth:`call`, its params on stdin (``rlxd call <method> -``): what an agent is typed
+        and the environment it starts with stay off a command line, which other users read
+        in ``ps`` and Linux bounds at 128 KiB an argument (#88, review 1)."""
+        said = json.dumps(params, separators=(",", ":"))
+        return self._envelope("call", method, "-", stdin=said)
 
     def stop(self) -> None:
         """``rlxd stop``, which returns once rlxd has stopped, or gives up after 30 s while

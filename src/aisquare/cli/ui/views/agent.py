@@ -765,7 +765,7 @@ def shown_pane(status: FleetAgentStatus) -> str | None:
     """
     if status.state in ("lost", "paused") or status.held:
         return None
-    return fleet_service.handle_of(status.agent)  # its PTY on rlxd (#88)
+    return status.agent.pane_id  # its PTY on rlxd (#88)
 
 
 RESTART_WORKER = "agent-restart"

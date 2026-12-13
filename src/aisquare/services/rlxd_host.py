@@ -25,12 +25,19 @@ command — everything this class does not override — reaches the runner, whic
 :class:`RlxdUnreachable`, a ``TmuxError``: the fail-open path every caller has for a tmux that
 cannot answer holds, and no tmux runs for an agent on rlxd.
 
-rlxd is asked through its own command line (``upgrade_daemons.Rlxd``: ``rlxd call <method>``,
-one process a call), told this rlx's home (``core.spawn.rlxd_env``, #74). :func:`ensure_running`
-starts it when a spawn, a restart or a resume needs it: ``rlxd serve --detach``, which
-disclaims its starter's responsibility on macOS (#869), so a force-quit of the caller (rlx.app,
-a terminal) cannot take it down. A host that cannot be used is :class:`HostUnavailable`, which
-the fleet says as ``host_unavailable``, naming the fix; it never falls back to tmux.
+rlxd is asked through its own command line (``upgrade_daemons.Rlxd``: ``rlxd call <method> -``,
+one process a call, its params on stdin), told this rlx's home (``core.spawn.rlxd_env``, #74).
+Whether it runs has three answers, as tmux's has: it answers; it says none runs for this home
+(``not_running``), and then none of its PTYs does either; or it could not be asked, which is
+no evidence that it is gone (:func:`rlxd_up`).
+
+:func:`ensure_running` starts it when a spawn, a restart or a resume needs it: ``rlxd serve
+--detach``, which disclaims its starter's responsibility on macOS (#869), so a force-quit of the
+caller (rlx.app, a terminal) cannot take it down. A host that cannot be used is
+:class:`HostUnavailable`, which the fleet says as ``host_unavailable``, naming the fix; it never
+falls back to tmux. :func:`wind_down` stops it again once the fleet has left it and it holds
+nothing: rlxd decides that itself, in one step (``stop_if_idle``), so an agent that starts
+meanwhile is never ended by it.
 """
 
 from __future__ import annotations
@@ -39,22 +46,30 @@ import contextlib
 import logging
 import os
 import re
+import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from aisquare.core import process_table
+from aisquare.core import paths, process_table
 from aisquare.core.tmux import (
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
     Capture,
     Completed,
     PaneFacts,
+    PanePids,
+    SocketAnswer,
     TmuxError,
+    TmuxPartlyTyped,
     TmuxServer,
+    TmuxTimedOut,
     TmuxUnavailable,
     WindowInfo,
+    check_key_names,
+    framed,
 )
 
 _log = logging.getLogger(__name__)
@@ -63,18 +78,60 @@ SESSION = "rlxd"
 """What the listing files every PTY under: rlxd has no sessions, and an agent on it no
 ``tmux_session``."""
 
+# rlxd's own words for a refusal, which :attr:`RlxdUnreachable.code` carries.
 UNKNOWN_PTY = "unknown_pty"
-"""rlxd's word for a PTY it holds none of: gone, as tmux's "can't find pane"."""
+"""rlxd holds no such PTY: gone, as tmux's "can't find pane"."""
+NOT_RUNNING = "not_running"
+"""No rlxd runs for this home: said by its command line, which looked."""
+ALREADY_RUNNING = "already_running"
+STOPPING = "stopping"
+"""A ``pty.spawn`` an rlxd that is stopping refused: nothing of it started."""
+NOT_IDLE = "not_idle"
+"""``stop_if_idle``: rlxd holds something, named in the message, and goes on."""
+UNKNOWN_METHOD = "unknown_method"
+NOT_INSTALLED = "not_installed"
+"""This module's own: no rlxd beside rlx to ask with."""
+
+SERVE_SECONDS = 60.0
+"""How long ``rlxd serve --detach`` may take: rlxd gives its start 15 s and its brain 35 s
+more, and answers only then (``rlxd/crates/rlxd/src/serve.rs``)."""
+START_SECONDS = 60.0
+"""How long :func:`ensure_running` goes on while an rlxd that is stopping holds the home's lock
+(up to about 30 s), or one that is starting has yet to answer."""
+WRITE_BYTES = 120 * 1024
+"""The most text one ``pty.write`` is given, under rlxd's 128 KiB."""
 
 _ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 """A CSI escape (an SGR among them), an OSC, or a two-byte escape: what ``screen_text`` takes
 out of ``pty.screen``'s text, as ``capture-pane`` without ``-e`` leaves them out."""
 
 
+_CODE = re.compile(r"([a-z][a-z_]*): ")
+
+
 class RlxdUnreachable(TmuxError):
-    """rlxd could not be asked, or refused: not installed, not running, or a call that
-    failed (an error rlxd answered starts with its code: ``unknown_pty: …``). A ``TmuxError``,
-    so the fleet's fail-open paths, written for a tmux that cannot answer, hold for rlxd."""
+    """rlxd could not be asked, or refused: not running, or a call that failed. ``code`` is
+    rlxd's word for it (``unknown_pty``), read off the message, which starts with it, and
+    ``said`` the rest. A ``TmuxError``, so the fleet's fail-open paths, written for a tmux that
+    cannot answer, hold for rlxd."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        found = _CODE.match(message)
+        self.code = found.group(1) if found is not None else ""
+        self.said = message[found.end() :] if found is not None else message
+
+
+class RlxdMissing(RlxdUnreachable, TmuxUnavailable):
+    """No rlxd is installed beside rlx: there is nothing to ask with, as with no tmux."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{NOT_INSTALLED}: rlxd is not installed beside rlx")
+
+
+class RlxdTimedOut(RlxdUnreachable, TmuxTimedOut):
+    """rlxd did not answer in time, or the connection went after the request was sent: what it
+    was asked may still happen, so a message may still arrive (:class:`TmuxTimedOut`)."""
 
 
 class HostUnavailable(Exception):
@@ -93,16 +150,18 @@ Call = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def _call_rlxd(method: str, params: dict[str, Any]) -> dict[str, Any]:
-    """The one way this module asks rlxd: the rlxd installed beside rlx, told this home."""
+    """The one way this module asks rlxd: the rlxd installed beside rlx, told this home, with
+    ``params`` on its stdin (``Rlxd.call_unseen``)."""
     from aisquare.services import upgrade_daemons
 
     rlxd = upgrade_daemons.find_rlxd()
     if rlxd is None:
-        raise RlxdUnreachable("rlxd is not installed beside rlx")
+        raise RlxdMissing
     try:
-        return rlxd.call(method, params)
+        return rlxd.call_unseen(method, params)
     except upgrade_daemons.RlxdError as exc:
-        raise RlxdUnreachable(f"{exc.code}: {exc}") from exc
+        late = isinstance(exc.__cause__, subprocess.TimeoutExpired) or exc.code == "disconnected"
+        raise (RlxdTimedOut if late else RlxdUnreachable)(f"{exc.code}: {exc}") from exc
 
 
 def installed() -> bool:
@@ -120,42 +179,97 @@ def status_or_none(call: Call | None = None) -> dict[str, Any] | None:
         return None
 
 
-def rlxd_running(call: Call | None = None) -> bool:
-    """Whether this home's rlxd answers."""
+def rlxd_up(call: Call | None = None) -> bool:
+    """Whether this home's rlxd runs: ``True``, it answers; ``False``, its command line looked
+    and none runs (``not_running``). Anything else is no evidence either way, a timeout or a
+    wedged rlxd whose agents run on, and raises :class:`RlxdUnreachable`."""
     try:
         (call or _call_rlxd)("status", {})
-    except RlxdUnreachable:
-        return False
+    except RlxdUnreachable as exc:
+        if exc.code == NOT_RUNNING:
+            return False
+        raise
     return True
 
 
-def ensure_running(*, hint: str, call: Call | None = None) -> None:
-    """This home's rlxd, started when it does not answer (:func:`_serve_detached`).
-    :class:`HostUnavailable`, with ``hint``, when rlxd is not installed or does not start."""
-    if rlxd_running(call):
-        return
+def rlxd_running(call: Call | None = None) -> bool:
+    """Whether this home's rlxd answers; ``False`` also when it could not be asked."""
     try:
-        _serve_detached()
-    except RlxdUnreachable as exc:
-        raise HostUnavailable("rlxd", str(exc), hint) from exc
+        return rlxd_up(call)
+    except RlxdUnreachable:
+        return False
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def ensure_running(*, hint: str, call: Call | None = None) -> bool:
+    """This home's rlxd, answering, started when none runs (:func:`_serve_detached`); whether
+    this started it. One that is stopping is waited out and started again; one that is still
+    starting is waited for, :data:`START_SECONDS` in all. :class:`HostUnavailable`, with
+    ``hint``, when rlxd is not installed, does not start or does not answer."""
+    deadline = time.monotonic() + START_SECONDS
+    while True:
+        if rlxd_running(call):
+            return False
+        try:
+            _serve_detached()
+        except RlxdUnreachable as exc:
+            if rlxd_running(call):  # up all the same: a slow start, or another's
+                return False
+            if exc.code != ALREADY_RUNNING or time.monotonic() >= deadline:
+                raise HostUnavailable("rlxd", exc.said, hint) from exc
+            _pause(0.25)
+        else:
+            return True
 
 
 def _serve_detached() -> None:
     """``rlxd serve --detach``: the rlxd installed beside rlx, told this home
     (``core.spawn.rlxd_env``), which disclaims its starter's responsibility on macOS (#869), so
-    the caller's end (rlx.app force-quit, a terminal closed) is not its. An rlxd another start
-    got going first is running all the same (``already_running``). :class:`RlxdUnreachable`
-    when none is installed or it does not start."""
+    the caller's end (rlx.app force-quit, a terminal closed) is not its. Returns once rlxd
+    answers. :class:`RlxdUnreachable` when none is installed, when it does not start, or when
+    one holds the home already (``already_running``): running, starting or stopping."""
     from aisquare.services import upgrade_daemons
 
-    rlxd = upgrade_daemons.find_rlxd()
+    rlxd = upgrade_daemons.find_rlxd(SERVE_SECONDS)
     if rlxd is None:
-        raise RlxdUnreachable("rlxd is not installed beside rlx")
+        raise RlxdMissing
     try:
         rlxd.command_data("serve", "--detach")
     except upgrade_daemons.RlxdError as exc:
-        if exc.code != "already_running":
-            raise RlxdUnreachable(f"rlxd did not start ({exc.code}: {exc})") from exc
+        if exc.code == ALREADY_RUNNING:
+            raise RlxdUnreachable(f"{ALREADY_RUNNING}: {exc}") from exc
+        raise RlxdUnreachable(f"rlxd did not start ({exc.code}: {exc})") from exc
+
+
+# --- an rlxd an SSH login started (macOS) --------------------------------------------------
+
+
+def _ssh_mark() -> Path:
+    """``run/rlxd-over-ssh``: the pid of the rlxd an SSH login on macOS started, if one did."""
+    return paths.run_dir() / "rlxd-over-ssh"
+
+
+def mark_over_ssh(call: Call | None = None) -> None:
+    """Say the running rlxd was started from an SSH login: its PTYs are in that login's
+    security session, where no Keychain login can be read (``services.fleet``'s rule for a tmux
+    server, #20). It names that rlxd's pid, so it says nothing of the next one. Best effort."""
+    status = status_or_none(call)
+    with contextlib.suppress(OSError):
+        _ssh_mark().parent.mkdir(parents=True, exist_ok=True)
+        _ssh_mark().write_text(str((status or {}).get("pid") or ""), encoding="utf-8")
+
+
+def marked_over_ssh(call: Call | None = None) -> bool:
+    """Whether the rlxd that runs now is one :func:`mark_over_ssh` named."""
+    try:
+        marked = _ssh_mark().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    status = status_or_none(call)
+    return bool(marked) and status is not None and str(status.get("pid")) == marked
 
 
 def _count(word: str, n: int) -> str:
@@ -163,11 +277,11 @@ def _count(word: str, n: int) -> str:
 
 
 def why_kept(call: Call | None = None) -> str | None:
-    """Why this home's running rlxd may not be stopped, in one line, or ``None`` when it holds
-    nothing live (#88's cleanup): the rlx service it runs (``status.service.wanted``: the login
-    item keeps it, #19), a live PTY of any kind (an agent's or not), a run going or queued, an
-    enabled job, or a connected app, TUI or Remote client. Asked of rlxd itself; a question it
-    cannot answer raises :class:`RlxdUnreachable`, and nothing is stopped."""
+    """What keeps this home's running rlxd up, in one line, or ``None`` when it holds nothing
+    live: the rlx service it runs (``status.service.wanted``: the login item keeps it, #19), a
+    live PTY of any kind (an agent's or not), a run going or queued, an enabled job, or a
+    connected app, TUI or Remote client. For ``fleet ls`` and the doctor to say, in the words
+    ``stop_if_idle`` refuses with; what stops rlxd is that, never this (:func:`wind_down`)."""
     ask = call or _call_rlxd
     status = ask("status", {})
     service = status.get("service")
@@ -202,30 +316,24 @@ def why_kept(call: Call | None = None) -> str | None:
 
 
 def wind_down(call: Call | None = None) -> tuple[bool, str | None]:
-    """This home's rlxd stopped (``rlxd stop``, told this home) when it runs and holds nothing
-    live (:func:`why_kept`): ``(True, None)``. ``(False, why)`` when it stays, ``why`` one line,
-    or ``None`` when no rlxd runs. Never a live process ended; one log line each stop."""
-    if not rlxd_running(call):
-        return False, None
-    why = why_kept(call)
-    if why is not None:
-        return False, why
-    _stop_rlxd()
+    """This home's rlxd stopped when it holds nothing: ``(True, None)``. ``(False, why)`` when
+    it stays, ``why`` one line, or ``None`` when no rlxd runs (or is installed).
+
+    rlxd decides (``stop_if_idle``): its look and its stop are one step, which a PTY is never
+    started inside, so no agent that starts meanwhile is ended. Returns once it has agreed, not
+    once it has gone. An rlxd from before the method refuses it, and is left running."""
+    try:
+        (call or _call_rlxd)("stop_if_idle", {})
+    except RlxdUnreachable as exc:
+        if exc.code in (NOT_RUNNING, NOT_INSTALLED):
+            return False, None
+        if exc.code == NOT_IDLE:
+            return False, exc.said
+        if exc.code == UNKNOWN_METHOD:
+            return False, "it runs an older rlxd, which can't say whether it is empty"
+        raise
     _log.info("rlxd stopped: the fleet's host is tmux, and rlxd held nothing live")
     return True, None
-
-
-def _stop_rlxd() -> None:
-    """``rlxd stop``, the rlxd beside rlx told this home (``upgrade_daemons.Rlxd.stop``)."""
-    from aisquare.services import upgrade_daemons
-
-    rlxd = upgrade_daemons.find_rlxd()
-    if rlxd is None:
-        raise RlxdUnreachable("rlxd is not installed beside rlx")
-    try:
-        rlxd.stop()
-    except upgrade_daemons.RlxdError as exc:
-        raise RlxdUnreachable(f"{exc.code}: {exc}") from exc
 
 
 def _when(text: object) -> datetime | None:
@@ -296,6 +404,19 @@ def _refuse(argv: Sequence[str], stdin: bytes | None) -> Completed:
     raise RlxdUnreachable(f"rlxd runs no tmux command ({' '.join(argv[1:3])})")
 
 
+def _parts(text: str) -> list[str]:
+    """``text`` in pieces of at most :data:`WRITE_BYTES` of UTF-8, none cut inside a character."""
+    data, pieces, start = text.encode("utf-8"), [], 0
+    while len(data) - start > WRITE_BYTES:
+        end = start + WRITE_BYTES
+        while data[end] & 0xC0 == 0x80:  # inside a character: back to its first byte
+            end -= 1
+        pieces.append(data[start:end].decode("utf-8"))
+        start = end
+    tail = data[start:].decode("utf-8")
+    return [*pieces, tail] if tail else pieces
+
+
 def _label(name: str) -> str:
     """``name`` as ``pty.spawn``'s label takes it: 1 to 128 characters, none a control one."""
     kept = "".join(ch for ch in name if ch.isprintable())[:128]
@@ -323,7 +444,7 @@ class RlxdHost(TmuxServer):
 
     def require(self) -> None:
         if not installed():
-            raise RlxdUnreachable("rlxd is not installed beside rlx")
+            raise RlxdMissing
 
     def at(self, path: Path | None) -> RlxdHost:
         return self
@@ -332,10 +453,29 @@ class RlxdHost(TmuxServer):
         return rlxd_running(self._call)
 
     def reachable(self) -> bool:
-        return rlxd_running(self._call)
+        """``False`` only when none runs; an rlxd that could not be asked raises
+        (:func:`rlxd_up`), as :meth:`TmuxServer.reachable` has it."""
+        return rlxd_up(self._call)
 
     def server_absent(self) -> bool:
-        return not rlxd_running(self._call)
+        """Positive evidence only: a timeout or a wedged rlxd is ``False``, as its agents may
+        well run (:meth:`TmuxServer.server_absent`)."""
+        try:
+            return not rlxd_up(self._call)
+        except RlxdUnreachable:
+            return False
+
+    def listener(self, recorded: Path | None = None) -> SocketAnswer | None:
+        """What ``core.tmux.server_may_run`` asks of an agent's server: ``answers``; ``None``,
+        none runs, and no PTY outlives its rlxd; ``unasked``, it could not be told."""
+        try:
+            return "answers" if rlxd_up(self._call) else None
+        except RlxdUnreachable:
+            return "unasked"
+
+    def server_version(self) -> tuple[int, int] | None:
+        """The tmux whose key names and spellings rlxd's ``pty.write`` follows (3.7c's)."""
+        return (3, 7)
 
     def started_at(self) -> datetime | None:
         """``None``: a PTY id is never given again, so no start tells one rlxd's ids from
@@ -343,7 +483,8 @@ class RlxdHost(TmuxServer):
         return None
 
     def socket_path(self) -> Path:
-        raise TmuxUnavailable("an agent on rlxd has no tmux socket")
+        """Where rlxd listens, for a message that names it; no tmux socket."""
+        return paths.run_dir() / "rlxd.sock"
 
     def server_socket_path(self) -> Path | None:
         return None
@@ -433,9 +574,23 @@ class RlxdHost(TmuxServer):
         return self.every_window()[0].get(session, []) if session == SESSION else []
 
     def live_panes_or_raise(self) -> dict[str, set[str]]:
-        windows = self.every_window()[0].get(SESSION, [])
+        try:
+            windows = self.every_window()[0].get(SESSION, [])
+        except RlxdUnreachable as exc:
+            if exc.code == NOT_RUNNING:
+                return {}
+            raise
         live = {window.pane_id for window in windows if not window.dead}
         return {SESSION: live} if live else {}
+
+    def pane_pids(self) -> PanePids | None:
+        """Every PTY and its process, from one ``pty.list`` (``fleet top``, power saver); an
+        empty listing when no rlxd runs."""
+        try:
+            ptys = self._ptys()
+        except RlxdUnreachable as exc:
+            return PanePids({}) if exc.code == NOT_RUNNING else None
+        return PanePids({str(p["pty_id"]): None if p.get("exited") else _pid(p) for p in ptys})
 
     # --- one PTY -----------------------------------------------------------------------
 
@@ -447,7 +602,7 @@ class RlxdHost(TmuxServer):
         try:
             return self._call("pty.screen", params)
         except RlxdUnreachable as exc:
-            if str(exc).startswith(UNKNOWN_PTY):
+            if exc.code in (UNKNOWN_PTY, NOT_RUNNING):  # gone, with rlxd or on its own
                 return None
             raise
 
@@ -493,6 +648,14 @@ class RlxdHost(TmuxServer):
     def pane_session(self, pane_id: str) -> tuple[str, str] | None:
         return None
 
+    def _frame_of(self, pane_id: str, scrollback: int) -> tuple[list[str], PaneFacts]:
+        screen = self._screen(pane_id, scrollback)
+        if screen is None:
+            raise RlxdUnreachable(f"{UNKNOWN_PTY}: rlxd holds no PTY {pane_id}")
+        # A newline after every row, the last one's too (``pty.screen``).
+        rows = str(screen.get("text") or "").split("\n")[:-1]
+        return rows, self._facts(pane_id, screen)
+
     def capture(
         self,
         pane_id: str,
@@ -501,38 +664,53 @@ class RlxdHost(TmuxServer):
         height: int | None = None,
         flags: bool = False,
     ) -> Capture:
-        """The screen with its escapes, as ``capture-pane -e -p`` prints it (``pty.screen``'s
-        text, ``scrollback`` lines of history above it), and the PTY's facts."""
-        screen = self._screen(pane_id, scrollback)
-        if screen is None:
-            raise RlxdUnreachable(f"{UNKNOWN_PTY}: rlxd holds no PTY {pane_id}")
-        facts = self._facts(pane_id, screen)
-        shown = min(scrollback, facts.history_size) if scrollback > 0 else 0
-        lines = str(screen.get("text") or "").split("\n")
-        return Capture(
-            lines=lines[: (height or facts.height) + shown], facts=facts, scrollback=shown
-        )
+        """One screen with its escapes, as ``capture-pane -e -p`` prints it (``pty.screen``'s
+        text), starting ``scrollback`` lines above the live one, and the PTY's facts."""
+        scrollback = max(0, scrollback)
+        rows, facts = self._frame_of(pane_id, scrollback)
+        return framed(rows, None, facts, scrollback)
+
+    def capture_history(self, pane_id: str, *, history: int) -> Capture:
+        """``history`` lines above the screen, or those there are, and the screen, oldest first."""
+        rows, facts = self._frame_of(pane_id, max(0, history))
+        return Capture(lines=rows, facts=facts, scrollback=max(0, len(rows) - facts.height))
 
     def screen_text(self, pane_id: str) -> list[str]:
-        try:
-            screen = self._screen(pane_id)
-        except RlxdUnreachable:
-            return []
-        if screen is None:
-            return []
-        lines = str(screen.get("text") or "").split("\n")
-        rows = int(screen.get("rows") or len(lines))
-        return [_ESCAPE.sub("", line) for line in lines[:rows]]
+        """Raises as :meth:`capture` does: a screen that could not be read is not a blank one."""
+        return [_ESCAPE.sub("", row) for row in self.capture(pane_id).lines]
 
     def send_keys(self, pane_id: str, *keys: str) -> None:
         if keys:
+            check_key_names(keys)
             self._call("pty.write", {"pty_id": pane_id, "keys": list(keys)})
 
+    def _write_text(self, pane_id: str, kind: str, text: str) -> None:
+        """``text`` as one ``pty.write``, or several in order when it is more than one takes
+        (:data:`WRITE_BYTES`). One after the first that fails is :class:`TmuxPartlyTyped`: the
+        ones before it are in."""
+        size, sent = len(text.encode("utf-8")), 0
+        for part in _parts(text):
+            try:
+                self._call("pty.write", {"pty_id": pane_id, kind: part})
+            except RlxdUnreachable as exc:
+                if sent:
+                    raise TmuxPartlyTyped(exc, sent, size) from exc
+                raise
+            sent += len(part.encode("utf-8"))
+
     def send_literal(self, pane_id: str, text: str) -> None:
-        self._call("pty.write", {"pty_id": pane_id, "text": text})
+        self._write_text(pane_id, "text", text)
+
+    def send_bytes(self, pane_id: str, data: bytes) -> None:
+        """What text can carry (rlxd types UTF-8); other bytes are refused, nothing typed."""
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RlxdUnreachable(f"rlxd types text, not raw bytes ({exc})") from exc
+        self._write_text(pane_id, "text", text)
 
     def paste(self, pane_id: str, text: str) -> None:
-        self._call("pty.write", {"pty_id": pane_id, "paste": text})
+        self._write_text(pane_id, "paste", text)
 
     def kill_window(self, pane_id: str) -> None:
         """``pty.kill``; a PTY already gone is as killed, as tmux's kill of a window it no
@@ -540,7 +718,7 @@ class RlxdHost(TmuxServer):
         try:
             self._call("pty.kill", {"pty_id": pane_id})
         except RlxdUnreachable as exc:
-            if not str(exc).startswith(UNKNOWN_PTY):
+            if exc.code not in (UNKNOWN_PTY, NOT_RUNNING):
                 raise
 
     def kill_pane(self, pane_id: str) -> None:

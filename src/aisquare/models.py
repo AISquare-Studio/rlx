@@ -2245,7 +2245,10 @@ class FleetAgent(BaseModel):
     agent: str | None = None
     tmux_socket: str = "asq"
     pane_id: str
-    """Its tmux pane (``%12``); ``""`` for an agent on rlxd, whose handle is :attr:`pty_id`."""
+    """What its host knows it by, and every read, key and kill of it names: its tmux pane
+    (``%12``), or on rlxd its PTY (:attr:`pty_id`). In memory only: the store's column is
+    ``""`` for an agent on rlxd, and the CLI's JSON says null (``services.fleet.agent_json``),
+    as it has no tmux pane."""
     host: Literal["tmux", "rlxd"] = "tmux"
     """Where it runs (#88): a window on the fleet's tmux server, or a PTY of rlxd's. Its own for
     its life: its restart, resume and pause act there, whatever ``[fleet] host`` says now."""

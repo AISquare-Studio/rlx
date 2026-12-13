@@ -1659,13 +1659,11 @@ class TmuxServer:
                     "-x", str(width), "-y", str(height), *env_flags,
                     "--", *args,
                 )  # fmt: skip
-            except TmuxError:
-                if started:  # no session of its own came: it would linger (exit-empty off)
-                    self._end_if_empty()
-                raise
-            if started:  # `-D` turned exit-empty off; on again, as every other server has it
-                with contextlib.suppress(TmuxError):
-                    self.run("set-option", "-s", "exit-empty", "on")
+            finally:
+                # `-D` turned exit-empty off; on again, as every other server has it, whether
+                # or not a session came: with none, the server ends by it.
+                if started:
+                    self.end_when_empty()
             self._forget_session_environment(session, env)
         window_id, pane_id, session_id, session_name = [*out.strip().split(_SEP, 3), "", "", ""][:4]
         refused: str | None = None
@@ -1700,14 +1698,18 @@ class TmuxServer:
         start one in the foreground (``tmux -D``) with its responsibility disclaimed
         (``core.responsible.spawn_disclaimed``), so it is its own responsible process, never
         this process's starter's (rlx.app, a terminal), and a force-quit of that cannot take it
-        and its agents down. ``True`` once it answers; ``-D`` turns ``exit-empty`` off, which the
-        caller turns on again once a session is there.
+        and its agents down. ``True`` when one was started; ``-D`` turns ``exit-empty`` off, which
+        the caller turns on again (:meth:`end_when_empty`).
 
         ``False`` and nothing started anywhere else, for a fake runner, a server already
         listening, a tmux before 3.2 (no ``-D``), or a macOS without the two functions (one log
         line, as rlxd's #869 says it): the caller's ``new-session`` then starts the server as
-        before, its starter's. A start that fails or does not answer in 3 s is said the same
-        way, and what it started ended."""
+        before, its starter's. A start that fails is said the same way.
+
+        One that does not answer in 3 s is said, and left alone: it may be up the moment after,
+        with another rlx's agents in it, so nothing here ever signals it. tmux's lock on the
+        socket lets one server have it, so the caller's ``new-session`` joins this one or
+        starts the only other, and a server with no session ends by ``exit-empty``."""
         if sys.platform != "darwin" or self._runner is not _tmux or self.path is not None:
             return False
         if not self.server_absent():
@@ -1737,13 +1739,13 @@ class TmuxServer:
                 _log.info("responsibility: %s is its own responsible process (pid %s)", what, pid)
                 return True
             time.sleep(0.05)
-        with contextlib.suppress(OSError):
-            os.kill(pid, 15)
         _log.warning(
-            "responsibility: %s started disclaimed did not answer in 3 s, so it starts as before",
+            "responsibility: %s started disclaimed (pid %s) did not answer in 3 s; the window "
+            "opens on whichever server does",
             what,
+            pid,
         )
-        return False
+        return True
 
     def server_pid(self) -> int | None:
         """The running server's pid (``#{pid}``), as the doctor asks who is responsible for it
@@ -1754,12 +1756,28 @@ class TmuxServer:
             return None
         return int(said) if said.isdigit() else None
 
-    def _end_if_empty(self) -> None:
-        """The server :meth:`start_disclaimed` started, ended while it holds no session: a
-        ``new-session`` that failed left it with ``exit-empty`` off, where it would stay."""
+    def end_when_empty(self) -> None:
+        """``exit-empty`` on, as tmux has it but for a ``-D`` server: this server ends once it
+        holds no session, now if it holds none. tmux decides it as it runs, so a session that
+        comes first keeps it: no server is ever killed on the answer to an earlier question."""
         with contextlib.suppress(TmuxError):
-            if not self.sessions_or_raise():
-                self.kill_server()
+            self.run("set-option", "-s", "exit-empty", "on")
+
+    def kill_dead_panes(self) -> None:
+        """Kill every pane whose process has ended and ``remain-on-exit`` keeps: each by its
+        id, which this server never gives again, and only if tmux finds it dead as it runs the
+        kill (``if-shell -F``, no shell). A pane that started since the list was read is not in
+        it, so nothing live is ever killed. A window goes with its last pane, and a session
+        with its last window. One that is gone already is as killed; a list that could not be
+        read raises."""
+        listed = self.run("list-panes", "-a", "-F", f"#{{pane_id}}{_SEP}#{{pane_dead}}")
+        for line in listed.splitlines():
+            pane_id, _, dead = line.partition(_SEP)
+            if dead == "1":
+                with contextlib.suppress(TmuxError):
+                    self.run(
+                        "if-shell", "-F", "-t", pane_id, "#{pane_dead}", f"kill-pane -t {pane_id}"
+                    )
 
     def _forget_session_environment(self, session: str, env: Mapping[str, str] | None) -> None:
         """Take the first window's ``-e`` pairs back out of the SESSION environment.

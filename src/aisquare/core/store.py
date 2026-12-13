@@ -2288,6 +2288,7 @@ def _row_to_project_group(row: sqlite3.Row) -> ProjectGroup:
 
 
 def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
+    on_rlxd = row["host"] == "rlxd"
     return FleetAgent(
         id=row["id"],
         project_id=row["project_id"],
@@ -2296,7 +2297,8 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         binary=row["binary"],
         agent=row["agent"],
         tmux_socket=row["tmux_socket"],
-        pane_id=row["pane_id"],
+        # In memory, always the handle its host knows it by (`FleetAgent.pane_id`, #88).
+        pane_id=(row["pty_id"] or "") if on_rlxd else row["pane_id"],
         session_id=row["session_id"],
         cwd=Path(row["cwd"]),
         worktree=bool(row["worktree"]),
@@ -2317,7 +2319,7 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         first_prompt=row["first_prompt"],
         first_prompt_at=_maybe_dt(row["first_prompt_at"]),
         paused_at=_maybe_dt(row["paused_at"]),
-        host="rlxd" if row["host"] == "rlxd" else "tmux",
+        host="rlxd" if on_rlxd else "tmux",
         pty_id=row["pty_id"],
     )
 
@@ -5853,7 +5855,7 @@ class SqliteStore:
                 agent.role,
                 agent.binary,
                 agent.tmux_socket,
-                agent.pane_id,
+                "" if agent.host == "rlxd" else agent.pane_id,  # no tmux pane (v51)
                 agent.session_id,
                 agent.id,
                 str(agent.cwd),

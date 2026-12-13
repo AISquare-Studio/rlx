@@ -124,6 +124,15 @@ pub mod methods {
     /// Stops rlxd: no params in, `{pid}` out. rlxd answers, then stops taking connections,
     /// cleans up and exits.
     pub const STOP: &str = "stop";
+    /// Stops rlxd only if it holds nothing (#88): no params in, `{pid}` out, then as
+    /// [`STOP`]. Refused with `not_idle`, its message naming what rlxd holds, while a PTY's
+    /// process runs, a run is going or queued, a job is enabled, an app, TUI or Remote client
+    /// is connected, or rlxd runs the rlx service; or while a request that starts one of
+    /// those is being served. The look and the stop are one step: a request that would start
+    /// something is served before the look, or refused with `stopping`, never started and
+    /// then ended by this stop. Only a `cli` client may call it; any other gets
+    /// `role_not_allowed`.
+    pub const STOP_IF_IDLE: &str = "stop_if_idle";
     /// Runs the rlx service (#19, SP1): no params in, [`Service`](crate::Service) (as
     /// `status.service`) out. rlxd starts the service's child, `rlx service run
     /// --under-rlxd`, and the tray it asks for, unless they run; on native Windows it

@@ -305,6 +305,14 @@ impl Host {
         self.ptys().iter().any(|pty| pty.id == id)
     }
 
+    /// How many PTYs' processes run, whoever sees them: a sign-in's too.
+    pub fn live(&self) -> usize {
+        let ptys = self.ptys();
+        ptys.iter()
+            .filter(|pty| !pty.exited.load(Ordering::Acquire))
+            .count()
+    }
+
     fn ptys(&self) -> MutexGuard<'_, Vec<Arc<Pty>>> {
         self.ptys.lock().unwrap_or_else(|p| p.into_inner())
     }

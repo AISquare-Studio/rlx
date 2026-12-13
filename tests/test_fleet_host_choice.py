@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import launch_seal
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import rlxd_host
@@ -63,18 +64,35 @@ class FakeRlxd:
         self.jobs: list[dict[str, Any]] = []
         self.clients: dict[str, int] = {"cli": 1}
         self.stops = 0
-        """How many times ``rlxd stop`` was run (``rlxd_host._stop_rlxd``)."""
+        """How many times it agreed to stop (``stop_if_idle``)."""
+        self.unanswering: str | None = None
+        """A wedged rlxd: what every call fails with, though it runs and so do its PTYs."""
+        self.pid = 4242
+        self.asked: list[str] = []
         self._count = 0
 
-    def stop(self) -> None:
-        if not self.running:
-            raise RlxdUnreachable("unreachable: no rlxd answers for this home")
-        self.running = False
-        self.stops += 1
+    def _held(self) -> str | None:
+        """What ``stop_if_idle`` refuses for, in rlxd's words and order
+        (``rlxd/crates/rlxd/src/server.rs``'s ``held``)."""
+        live = sum(not pty["exited"] for pty in self.ptys.values())
+        enabled = sum(bool(j["enabled"] and not j["paused"]) for j in self.jobs)
+        if self.service_wanted:
+            return "rlxd runs the service, which its login item keeps"
+        if live:
+            return f"rlxd holds {live} live PTY{'' if live == 1 else 's'}"
+        if self.runs:
+            return f"rlxd has {self.runs} run{'' if self.runs == 1 else 's'} going or queued"
+        if enabled:
+            return f"rlxd has {enabled} enabled job{'' if enabled == 1 else 's'}"
+        held = [role for role in ("app", "tui", "remote") if self.clients.get(role)]
+        return f"rlxd has a connected {' and '.join(held)} client" if held else None
 
     def serve(self) -> None:
         if not self.installed:
-            raise RlxdUnreachable("rlxd is not installed beside rlx")
+            raise rlxd_host.RlxdMissing
+        if self.running:
+            raise RlxdUnreachable("already_running: an rlxd already runs for this home")
+        self.pid += 1
         self.running = True
         self.serves += 1
 
@@ -82,11 +100,23 @@ class FakeRlxd:
         return {pid: self.commands[pid] for pid in pids if pid in self.commands}
 
     def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self.asked.append(method)
+        if not self.installed:
+            raise rlxd_host.RlxdMissing
+        if self.unanswering is not None:
+            raise rlxd_host.RlxdTimedOut(self.unanswering)
         if not self.running:
-            raise RlxdUnreachable("unreachable: no rlxd answers for this home")
+            raise RlxdUnreachable("not_running: rlxd is not running for this home")
+        if method == "stop_if_idle":
+            held = self._held()
+            if held is not None:
+                raise RlxdUnreachable(f"not_idle: {held}")
+            self.running = False
+            self.stops += 1
+            return {"pid": self.pid}
         if method == "status":
             return {
-                "pid": 4242,
+                "pid": self.pid,
                 "service": {"wanted": self.service_wanted, "restarts": 0},
                 "runs": {"live": self.runs, "queued": 0},
                 "jobs": {"count": len(self.jobs)},
@@ -163,7 +193,7 @@ def fake_rlxd(monkeypatch: pytest.MonkeyPatch) -> FakeRlxd:
     monkeypatch.setattr(rlxd_host, "_serve_detached", fake.serve)
     monkeypatch.setattr(rlxd_host, "installed", lambda: fake.installed)
     monkeypatch.setattr(rlxd_host, "process_names", fake.names)
-    monkeypatch.setattr(rlxd_host, "_stop_rlxd", fake.stop)
+    monkeypatch.setattr(rlxd_host, "_pause", lambda seconds: None)
     monkeypatch.setattr(rlxd_host, "_SETTLED", {})  # its PTY ids are this test's alone
     return fake
 
@@ -185,7 +215,16 @@ def test_a_spawn_with_the_setting_on_rlxd_starts_a_pty_and_no_tmux_window(
 
     assert tmux.spawned == [], "nothing on tmux"
     [spawned] = fake_rlxd.spawned
-    assert (agent.host, agent.pty_id, agent.pane_id) == ("rlxd", spawned["pty_id"], "")
+    # In memory its pane is its handle, its PTY; its row has no tmux pane.
+    pty_id = spawned["pty_id"]
+    assert (agent.host, agent.pty_id, agent.pane_id) == ("rlxd", pty_id, pty_id)
+    with store_session() as store:
+        [row] = store._conn.execute(  # type: ignore[attr-defined]
+            "SELECT pane_id, pty_id, host FROM fleet_agent WHERE id = ?", (agent.id,)
+        ).fetchall()
+        assert tuple(row) == ("", pty_id, "rlxd")
+        read = store.get_fleet_agent(agent.id)
+    assert read is not None and read.pane_id == pty_id
     assert agent.tmux_socket == fleet_service.RLXD_SOCKET and agent.socket_path is None
     assert receipt.tmux_session is None
     # Its label, folder and the variable rlx.app attributes its writes by (acceptance 5).

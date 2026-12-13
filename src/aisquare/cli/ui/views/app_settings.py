@@ -271,6 +271,8 @@ _INPUTS = (
 )
 FLEET_HOST = "fleet-host"
 """The select of ``[fleet] host`` (#88): where a NEW agent runs."""
+HOST_WORKER = "fleet-host-wind-down"
+"""The worker that ends the host the setting no longer names, when it is empty (#88)."""
 FLEET_HOST_LABEL = "new agents run on"
 FLEET_HOST_ABOUT = (
     "Where new agents run. A running one keeps its host; an empty one left is stopped."
@@ -2530,9 +2532,31 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 )
                 self._show_file_value(changed)
             return False
+        if FLEET_HOST in changed:
+            self._wind_down_the_other_host()
         if shown:
             self.reload_form(saved=changed)
         return True
+
+    def _wind_down_the_other_host(self) -> None:
+        """What ``config set fleet.host`` does after it writes the setting (#88): the host it no
+        longer names ends when it is empty. Here too for a change and for its Undo, OFF the UI
+        thread, as it asks tmux or rlxd; said only when one ended."""
+        self.run_worker(
+            fleet_service.wind_down_other_host,
+            name=HOST_WORKER,
+            group=HOST_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    @on(Worker.StateChanged)
+    def _other_host_wound_down(self, event: Worker.StateChanged) -> None:
+        if event.worker.group != HOST_WORKER or event.state is not WorkerState.SUCCESS:
+            return
+        wound = event.worker.result
+        if isinstance(wound, fleet_service.WoundDown) and wound.stopped:
+            self.notify(f"{wound.host} ended: it ran no agent", markup=False)
 
     def _show_file_value(self, changed: set[str]) -> None:
         """A switch or a pick the file did not take shows what it holds again; a text field

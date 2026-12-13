@@ -34,7 +34,7 @@ rlxd stop               # stop it, and wait until it has
 rlxd autostart on|off   # start rlx at login, or not: rlx adds or takes away the login item
 rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
-          [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json>]
+          [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json> | -]
           # --as-app, --gate-credential-file: gate dev mode builds only
 rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]
             [--limit N] [--timeout S] [--socket PATH] [--token T | --token-file F]
@@ -57,6 +57,17 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
 - **One per home.** `<home>/run/rlxd.lock` is held while rlxd runs, with the lock
   primitive Python's `core.locking` takes: `flock` on POSIX, `LockFileEx` on byte 0 on
   Windows. A second `rlxd serve` exits 1 with `already_running`.
+- **A stop only when it holds nothing.** `rlxd call stop_if_idle` (the `cli` role alone) stops
+  rlxd as `rlxd stop` does, or refuses with `not_idle`, its message naming what rlxd holds: a
+  live PTY, a run going or queued, an enabled job, a connected app, TUI or Remote client, or
+  the rlx service. The look and the stop are one step. A request that would start work
+  (`pty.spawn`, a run, a job, the service, a connector's login or call) is served before the
+  look, which then sees it, or is refused with `stopping` and nothing started, so asking again
+  once rlxd is back is safe. `rlx` ends the host its fleet doesn't use this way (#88), never by
+  looking and then stopping.
+- **Params on stdin.** `rlxd call <method> -` reads its params from stdin. Prefer it for typed
+  text and environments: a command line shows in `ps` to every user, and Linux takes at most
+  128 KiB in one argument.
 - **Where clients connect.** On macOS and Linux, `<home>/run/rlxd.sock` (0600, in a 0700
   folder). For a home nested too deep for that path to fit the OS's socket path limit,
   the short socket `/tmp/rlxd-<uid>/<hash of home>.sock` instead: see

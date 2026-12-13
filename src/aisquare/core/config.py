@@ -2031,6 +2031,17 @@ _LAST_PARSE: tuple[Path, bytes, AppConfig] | None = None
 which no caller that may change it is handed (each gets a copy; ``copy=False`` reads it)."""
 
 
+def config_problem() -> str | None:
+    """Why ``config.toml`` cannot be read, in one line, or ``None`` when it can (or is not
+    there): for a reader that must not act on the defaults in its place."""
+    try:
+        load_config(copy=False)
+    except Exception as exc:  # TOMLDecodeError, a ValidationError, an OSError: all say why
+        said = " ".join(str(exc).split())  # pydantic's is four lines: one, as a note is
+        return f"config.toml cannot be read ({type(exc).__name__}: {said})"
+    return None
+
+
 def load_config(path: Path | None = None, *, copy: bool = True) -> AppConfig:
     """Load configuration from ``path`` (default: the standard location).
 

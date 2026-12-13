@@ -103,6 +103,81 @@ def test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed(
     host.kill_window(pty_id)  # killed again: as tmux's kill of a window it no longer holds
 
 
+#: A program that reads one long line and says how long it was: the paste, whole.
+COUNTS = (
+    "import sys, termios, tty\n"
+    "tty.setraw(sys.stdin.fileno())\n"
+    "print('ready', flush=True)\n"
+    "total = 0\n"
+    "while True:\n"
+    "    got = sys.stdin.buffer.read1(65536)\n"
+    "    total += got.count(b'x')\n"
+    "    print('had:%d.' % total, end='\\r\\n', flush=True)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a raw terminal, by termios")
+def test_a_text_longer_than_one_argument_reaches_the_agent_whole(
+    rlxd: Rlxd,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1 of #88, 6a: more than Linux lets one argument hold (128 KiB), typed whole."""
+    rlxd.start()
+    _asked_here(monkeypatch, rlxd.binary)
+    host = fleet_service.server_for(fleet_service.RLXD_SOCKET)
+    pty_id = host.spawn_window(
+        rlxd_host.SESSION,
+        name="coder-1",
+        cwd=Path(tempfile.gettempdir()),
+        command=[sys.executable, "-c", COUNTS],
+        width=80,
+        height=24,
+    ).pane_id
+    _until("it reads raw", lambda: "ready" in "\n".join(host.screen_text(pty_id)))
+    size = 300_000
+    host.send_literal(pty_id, "x" * size)
+    _until("all of it came", lambda: f"had:{size}." in "\n".join(host.screen_text(pty_id)), 60)
+    host.kill_window(pty_id)
+
+
+def test_the_cleanup_leaves_a_real_rlxd_with_a_live_pty_and_stops_an_empty_one(
+    rlxd: Rlxd,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 1 of #88, 1: rlxd decides it, in one step (``stop_if_idle``). A PTY started after
+    it agreed is refused with ``stopping`` or ``not_running``: the two a spawn goes on after."""
+    rlxd.start()
+    _asked_here(monkeypatch, rlxd.binary)
+    host = fleet_service.server_for(fleet_service.RLXD_SOCKET)
+    window = host.spawn_window(
+        rlxd_host.SESSION,
+        name="coder-1",
+        cwd=Path(tempfile.gettempdir()),
+        command=[sys.executable, "-c", AGENT],
+        width=80,
+        height=24,
+    )
+    assert rlxd_host.wind_down() == (False, "rlxd holds 1 live PTY")
+    assert rlxd_host.why_kept() == "rlxd holds 1 live PTY", "the same words `fleet ls` says"
+    assert rlxd_host.rlxd_running() and host.pane_facts(window.pane_id) is not None
+
+    host.kill_window(window.pane_id)
+    _until("its PTY ended", lambda: not host.live_panes_or_raise())
+    assert rlxd_host.wind_down() == (True, None)
+    with pytest.raises(rlxd_host.RlxdUnreachable) as refused:
+        host.spawn_window(
+            rlxd_host.SESSION,
+            name="coder-2",
+            cwd=Path(tempfile.gettempdir()),
+            command=[sys.executable, "-c", AGENT],
+            width=80,
+            height=24,
+        )
+    assert refused.value.code in (rlxd_host.STOPPING, rlxd_host.NOT_RUNNING), refused.value
+    _until("it is gone", lambda: host.server_absent())
+    assert rlxd_host.wind_down() == (False, None), "none runs: nothing to say"
+
+
 @pytest.fixture
 def three_homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, Path]]:
     """A short temp HOME holding ``~/.rlx`` and ``~/.aisquare``, and a third home rlx reads

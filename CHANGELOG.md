@@ -17,8 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other. `fleet ls --json` adds `spawn_host` and each row's `host`, with the agent's handle in
   `agent.pty_id` on rlxd or `agent.pane_id` on tmux, the other host's keys null.
   `rlx fleet attach --label <label>` attaches to one agent on its own host, and the TUI shows
-  an agent on rlxd read-only. A host the setting no longer names stops once it holds nothing
-  live; `fleet ls` and `rlx doctor` say what keeps it. On macOS, the tmux server rlx starts is
+  an agent on rlxd read-only. A host the setting no longer names ends once it holds nothing
+  live, and the host itself decides that as it ends, so an agent starting there meanwhile is
+  never ended; `fleet ls` and `rlx doctor` say what keeps it. While `config.toml` can't be
+  read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
   its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
   end it, and the doctor names who each running host belongs to.
 - **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,

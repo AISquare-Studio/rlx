@@ -139,6 +139,18 @@ mod posix {
         assert_eq!(starts(&home).len(), 1, "{:?}", starts(&home));
     }
 
+    /// #88: an rlxd that runs the service isn't idle, so a fleet that has left it never
+    /// stops the service with it.
+    #[test]
+    fn stop_if_idle_leaves_an_rlxd_that_runs_the_service() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start_with(&["--service"]);
+        eventually("the child runs", || service(&home)["pid"].is_u64());
+        let run = home.rlxd(&["call", "stop_if_idle"]);
+        assert_eq!(run.error_code(), "not_idle", "{run:?}");
+        assert!(service(&home)["pid"].is_u64(), "the service runs on");
+    }
+
     #[test]
     fn a_child_that_dies_is_started_again_with_a_growing_backoff() {
         let home = TestHome::new().with_rlx(fake_service("dies"));

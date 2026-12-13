@@ -64,6 +64,15 @@ MADE: dict[str, dict[str, str]] = {
             "today's socket (the config's), the asq server #88's cleanup ends when it holds no "
             "live pane; nothing named"
         ),
+        "_ready_host": (
+            "today's socket, as `restart` and `switch` ask it: the SSH rules of a replacement on "
+            "tmux, never asked for an agent on rlxd (#88); nothing named"
+        ),
+        "_shutdown_sockets": (
+            "today's socket, asked only whether a tmux is installed: none is needed for a fleet "
+            "wholly on rlxd (#88); nothing named"
+        ),
+        "_shutdown_tmux": "as `_shutdown_sockets`: whether a tmux is installed; nothing named",
         "other_host_kept": (
             "today's socket (the config's), asked how many live panes keep it up for "
             "`fleet ls` and the doctor (#88); nothing named"
@@ -142,9 +151,9 @@ ACTS: dict[str, dict[str, str]] = {
             "launch record's, placed by the resolver), as the UI's views asked it themselves "
             "before #88 moved it here"
         ),
-        "_wind_down_tmux": (
-            "kills the sessions tmux itself listed on today's asq server, then the server, "
-            "only while it holds no live pane, asked again before each kill (#88's cleanup)"
+        "_open_pty": (
+            "a new agent's PTY, in no tmux session: `spawn_window`'s `session` is rlxd's one "
+            "constant (`rlxd_host.SESSION`), which names nothing there (#88)"
         ),
         "_kill_unrecorded": (
             "kills the window this spawn's own `spawn_window` just made, by the pane tmux "

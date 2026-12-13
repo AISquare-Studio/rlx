@@ -382,6 +382,18 @@ class FakeTmux(TmuxServer):
             raise TmuxError(f"error connecting to /fake/tmux-0/{self.socket} (Permission denied)")
         return self._read()
 
+    def kill_dead_panes(self) -> None:
+        """The panes ``remain-on-exit`` keeps, and nothing live: a window goes with its pane, a
+        session with its last window, and the server with its last session (``exit-empty``)."""
+        self._require_server()
+        for pane_id in [pane for pane, facts in self.facts.items() if facts.dead]:
+            self.vanish(pane_id)
+        self._forget_empty_sessions()
+        self.running = bool(self.sessions)
+
+    def end_when_empty(self) -> None:
+        """``exit-empty`` on, which the fake's server always has."""
+
     def kill_server(self) -> None:
         """As the real one: ``run("kill-server")``, which FAILS with no server up.
 

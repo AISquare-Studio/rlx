@@ -4844,6 +4844,8 @@ def _host_row(host: str, what: str, pid: int, kept: str | None) -> DoctorCheck:
 
 
 def _fleet_server(socket: str) -> tmux_core.TmuxServer:
+    if socket == fleet_service.RLXD_SOCKET:
+        return fleet_service.rlxd_server()  # an agent on rlxd is asked of rlxd (#88)
     return tmux_core.TmuxServer(socket, conf=_fleet_conf())
 
 
@@ -4987,14 +4989,18 @@ def _check_fleet(
         servers: dict[fleet_service._Address, tmux_core.TmuxServer] = {
             today: server_for(today.name)
         }
-        if not servers[today].available():
-            # Failing open costs this line: nothing here can be stale in a way
-            # that matters when nothing can run, and the tmux check has the verdict.
-            return _ok(name, "not evaluated — tmux is not installed (see the tmux check)")
+        tmux_here = servers[today].available()
         with store_session() as store:
             projects = store.list_projects(all=True)  # rows live wherever they were spawned
             names = {p.id: p.codename or p.root.name or p.id for p in projects}
             live = [a for p in projects for a in store.fleet_agents(p.id, live_only=True)]
+        if not tmux_here:
+            # Failing open costs this line: nothing here can be stale in a way
+            # that matters when nothing can run, and the tmux check has the verdict.
+            # Agents on rlxd need no tmux, and are judged without it (#88).
+            live = [agent for agent in live if agent.host == "rlxd"]
+            if not live:
+                return _ok(name, "not evaluated — tmux is not installed (see the tmux check)")
         gone: list[FleetAgent] = []
         exited: list[FleetAgent] = []
         started: dict[fleet_service._Address, datetime] = {}
@@ -5044,7 +5050,21 @@ def _check_fleet(
         reads = tmux_core.SocketReads()  # one per server, and the boot once, not per row
         for sock, agents in by_socket.items():
             listed = _fleet_labels(agents, names)
-            if servers[sock].list_sessions():
+            if sock.name == fleet_service.RLXD_SOCKET:
+                heard = servers[sock].listener()
+                server_down = server_down or heard is None
+                problems.append(
+                    f"{len(agents)} recorded live but "
+                    + (
+                        "rlxd is not running"
+                        if heard is None
+                        else "rlxd does not answer, and may still run them"
+                        if heard == "unasked"
+                        else "rlxd no longer holds their terminals"
+                    )
+                    + f": {listed}"
+                )
+            elif servers[sock].list_sessions():
                 # The server that answers may be another than a row's: one that took the
                 # socket path from a server that lost its file and runs on, which the one
                 # rule says from the start the row recorded (follow-up of #257). Such a
@@ -5169,7 +5189,18 @@ def _check_fleet(
                     f"{prog.word()} fleet reap --all --server-down"
                 )
             return _warn(name, "; ".join(problems), fix)
-        sessions = servers[today].list_sessions()
+        sessions = servers[today].list_sessions() if tmux_here else []
+        on_rlxd = sum(agent.host == "rlxd" for agent in live)
+        if on_rlxd:
+            on_tmux = len(live) - on_rlxd
+            beside = f", {on_tmux} on the private tmux server '{today}'" if on_tmux else ""
+            return _ok(
+                name,
+                prog.detail_advice(
+                    f"{len(live)} live agent(s): {on_rlxd} on rlxd{beside}",
+                    app=f"{len(live)} agent(s) running",
+                ),
+            )
         if live:
             return _ok(
                 name,

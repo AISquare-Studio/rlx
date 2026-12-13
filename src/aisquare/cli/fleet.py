@@ -132,6 +132,14 @@ def _fail_fleet(exc: Exception) -> NoReturn:
     fail(str(exc), error="fleet_error", detail=str(exc))
 
 
+def _pane_word(agent: FleetAgent, tmux: str = "pane ") -> str:
+    """The agent's pane for a person: ``pane %3`` on tmux (``tmux``, the word before it), ``rlxd
+    <pty>`` on rlxd (#88)."""
+    if agent.host == "rlxd":
+        return fleet_service.where_line(agent, None)
+    return f"{tmux}{agent.pane_id}"
+
+
 def _in_where(agent: FleetAgent, tmux_session: str | None) -> str:
     """``%3 in asq-x`` for an agent on tmux; ``on rlxd <pty>`` for one on rlxd (#88)."""
     if agent.host == "rlxd":
@@ -212,7 +220,7 @@ def _agent_line(
     kind = f"{words} " if words else ""
     return (
         f"  {agent.label:<24} {agent.role:<10} {kind}{chip}{where}{on}{persona}{extra}"
-        f"  {fleet_service.where_line(agent, None) if agent.host == 'rlxd' else agent.pane_id}"
+        f"  {_pane_word(agent, '')}"
     )
 
 
@@ -1367,7 +1375,7 @@ def _emit_shutdown_plan(plan: fleet_service.ShutdownPlan) -> None:
             why = plan.lost_why.get(agent.id) or f"no server answers on '{plan.lost[agent.id]}'"
             console.print(f"  ✗ {agent.label} · {where} — recorded lost: {why}")
         else:
-            console.print(f"  💤 {agent.label} · {where} — stopped ({agent.pane_id})")
+            console.print(f"  💤 {agent.label} · {where} — stopped ({_pane_word(agent, '')})")
     for session in plan.sessions:
         console.print(f"  ⌧ tmux session {session}")
 
@@ -1816,7 +1824,7 @@ def reap(
         code = f" (exit {agent.exit_status})" if agent.exit_status is not None else ""
         console.print(f"  💤 {agent.label}{code}")
     for agent in report.lost:
-        console.print(f"  ✗ {agent.label}  pane {agent.pane_id} gone")
+        console.print(f"  ✗ {agent.label}  {_pane_word(agent)} gone", markup=False)
     for row in report.held:
         # Its agent may still run where no tmux client reaches it (the one rule `shutdown`
         # and `uninstall` ask): another server answers on its socket, on any reap, or, with
