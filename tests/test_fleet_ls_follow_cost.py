@@ -8,26 +8,28 @@ clients): from ``/proc/<pid>/stat`` (utime, stime, cutime, cstime) on Linux, and
 the lines the follower writes when ``RLX_TEST_FOLLOW_CPU_FILE`` names a file
 (``fleet_follow.cpu_mark``). The start, which a long history makes dearer, is no part of it.
 
-Asserted on every run, on any machine (CI's cores are slower than a developer's):
+Asserted on CI, and where ``RLX_TEST_FOLLOW_BUDGET=1`` asks (:data:`BUDGET_ENV`), the one
+check generous enough for a shared runner:
 
-- the same minute with 500 ended rows beside the 15 live ones costs at most 1.6 times the
-  minute without, plus 0.05 s: each ended row is derived once, so history does not grow a
-  tick. What it may add is the store's half read again every 30 s, which is O(n) in the rows
-  and slower on a slower disk (CI's Linux runners measured 0.46 s against 0.32 s);
-Asserted on CI, and where ``RLX_TEST_FOLLOW_BUDGET=1`` asks (:data:`BUDGET_ENV`):
+- a quiet minute, with and without 500 ended rows beside the 15 live ones, costs less than ONE
+  cold ``rlx --json fleet ls --all``, measured in the same test on the same machine: rlx.app's
+  yardstick, as polling is 30 of those a minute.
 
-- a quiet minute costs less than ONE cold ``rlx --json fleet ls --all``, measured in the same
-  test on the same machine: rlx.app's yardstick, as polling is 30 of those a minute.
+Asserted only where ``RLX_TEST_FOLLOW_BUDGET=1`` asks:
 
-Asserted only where ``RLX_TEST_FOLLOW_BUDGET=1`` asks, off CI (whose cores are slower):
-
-- the absolute budget, 0.6 s in the minute, 1% of a core.
+- the minute with history costs at most 1.6 times the minute without, plus 0.05 s. Each ended
+  row is derived once, so history does not grow a tick; what it may add is the store's half
+  read again every 30 s, O(n) in the rows. A shared runner's minute swings more than that
+  (run 49121438178: 0.49 s, then 0.87 s with history, 1.78 times, beside a cold ``ls`` of
+  2.0 s), so CI does not ask it. Whether history grows a tick is held deterministically, on
+  every OS, by tests/test_fleet_ls_follow.py's count of derivations across reads (F9);
+- off CI (whose cores are slower), the absolute budget, 0.6 s in the minute, 1% of a core.
 
 A developer's Mac can run the follower's whole tree slower for a while, its own CPU and its
 tmux clients' alike about 2.5 times, while a CPU-bound cold ``ls`` is not: the same code read
 0.65 to 0.74 s for twenty minutes, and 0.24 s alone and 0.26 s in this test either side (#91's
 profile: 0.12 s its own, 0.12 s its 30 tmux listings a minute; its 240 polls about 0.02 s).
-So those two checks are asked for, never sprung on a local suite. Every run says its numbers as
+So none of the checks is sprung on a local suite: they are asked for. Every run says its numbers as
 a :class:`FollowCost` warning, which pytest's summary shows, CI's too.
 
 On the suite's REAL tmux, on the test's private socket (``tests/conftest.py``'s
@@ -71,8 +73,8 @@ QUIET_SECONDS = 60.0
 BUDGET_SECONDS = 0.6
 """1% of a core over :data:`QUIET_SECONDS`: asserted off CI where :data:`BUDGET_ENV` asks."""
 BUDGET_ENV = "RLX_TEST_FOLLOW_BUDGET"
-"""``RLX_TEST_FOLLOW_BUDGET=1``: assert the cold-``ls`` yardstick (CI always does) and, off CI,
-the absolute budget, on this machine as it is now."""
+"""``RLX_TEST_FOLLOW_BUDGET=1``: assert the cold-``ls`` yardstick (CI always does), the history
+ratio and, off CI, the absolute budget, on this machine as it is now."""
 PROJECTS = 3
 AGENTS_PER_PROJECT = 5
 HISTORY = 500
@@ -80,10 +82,11 @@ HISTORY = 500
 ``--all`` lists them all, and each is derived once (``fleet._statuses``'s ``settled``)."""
 HISTORY_SCALE = 1.6
 HISTORY_SLACK = 0.05
-"""The second minute's bound: at most :data:`HISTORY_SCALE` times the first, plus this. 1.6,
-not 1.25: run 49088595570's Linux runners spent 0.46 and 0.47 s with history beside 0.32 s
-without, the store's re-read every 30 s on their slower disks (the manager's ruling); a row
-derived on every read costs far more (F9: 0.906 s beside 0.295 s here)."""
+"""The second minute's bound where :data:`BUDGET_ENV` asks: at most :data:`HISTORY_SCALE` times
+the first, plus this. 1.6, not 1.25: run 49088595570's Linux runners spent 0.46 and 0.47 s with
+history beside 0.32 s without, the store's re-read every 30 s on their slower disks; a row
+derived on every read costs far more (F9: 0.906 s beside 0.295 s here). Not on CI by itself:
+run 49121438178 read 1.78 times with nothing wrong."""
 ON_CI = bool(os.environ.get("CI"))
 ASKED = os.environ.get(BUDGET_ENV) == "1"
 
@@ -218,10 +221,11 @@ def test_a_quiet_minute_costs_less_than_one_cold_ls_and_history_does_not_grow_it
         assert '"synced": true' in lines["every"][-1], lines
         assert len(lines["single"]) == 1, lines
     for name in ("every", "single"):
-        assert history[name] <= HISTORY_SCALE * live[name] + HISTORY_SLACK, (name, said)
         if ON_CI or ASKED:
             assert live[name] < cold, (name, said)
             assert history[name] < cold, (name, said)
+        if ASKED:
+            assert history[name] <= HISTORY_SCALE * live[name] + HISTORY_SLACK, (name, said)
         if ASKED and not ON_CI:
             assert live[name] < BUDGET_SECONDS, (name, said)
             assert history[name] < BUDGET_SECONDS, (name, said)

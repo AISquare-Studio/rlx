@@ -79,12 +79,12 @@ from tests.fakebin import executable_fake
 from tests.installer_seams import no_real_installer  # noqa: F401 - autouse, applied by import
 from tests.real_rlxd import Rlxd, rlx_program, rlxd  # noqa: F401 - the fixture, by name
 from tests.test_fleet_host_choice import FakeRlxd, fake_rlxd  # noqa: F401 - fixtures, by name
+from tests.test_fleet_pause_resume import fleet, tmux  # noqa: F401 - fixtures, by name
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     _settings,
     project,
     repo,
-    tmux,
 )
 from tests.test_rlxd_install import Stub, stub  # noqa: F401 - the fixture, by name
 from tests.test_upgrade_daemons import Daemons, fake, tool  # noqa: F401 - fixtures, by name
@@ -132,6 +132,7 @@ STOP = "rlxd stop"
 AUTOSTART = "rlxd autostart on|off"
 FOLLOW_EVERY = "rlx --json --schema-version 1 fleet ls --all --every-project --follow"
 FOLLOW_ONE = "rlx --json --schema-version 1 fleet ls --all --project <id> --follow"
+PAUSE_ONE = "rlx --json fleet pause <label> [--project <id>]"
 HOST_GET = "rlx --json config get fleet.host"
 HOST_SET = "rlx --json config set fleet.host rlxd"
 HOST_LS = "rlx --json fleet ls --all"
@@ -158,6 +159,7 @@ ROWS: tuple[Row, ...] = (
     Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
     Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
     Row("P12", (FOLLOW_EVERY, FOLLOW_ONE), "process", "independent"),
+    Row("P13", (PAUSE_ONE,), "process", "independent"),
     Row("R1", ("hello",), "socket", "independent"),
     Row("R2", ("gate.pair", "gate.pair_wait"), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
@@ -1087,6 +1089,26 @@ def test_p12_fleet_ls_follow_prints_one_v1_envelope_per_line(
     assert [row["agent"]["label"] for row in line["data"]["agents"]] == ["manager", "coder-auth"]
 
 
+# --- P13: fleet pause <label> -------------------------------------------------------------
+
+
+@covers(PAUSE_ONE)
+def test_p13_fleet_pause_of_a_label_prints_the_paused_agents_receipt(
+    fleet: Any,  # noqa: F811
+    rlx: Rlx,
+) -> None:
+    """On the fleet's fake tmux (tests/test_fleet_pause_resume.py's two projects): one coder
+    paused alone, its receipt as ``fleet stop <label>`` prints one, the row paused (#93)."""
+    coder = next(agent for key, agent in fleet.agents.items() if key.startswith("alpha/coder"))
+
+    paused = rlx("--json", "fleet", "pause", coder.label, "--project", fleet.alpha.id)
+
+    assert paused.code == 0, paused
+    receipt = _document(paused.stdout, "fleet pause <label>")
+    assert receipt["agent"]["id"] == coder.id and receipt["agent"]["paused_at"] is not None
+    assert set(receipt) == {"agent", "claims_released", "release_failed", "killed", "marked_only"}
+
+
 # --- the table's own checks --------------------------------------------------------------
 
 
@@ -1123,7 +1145,7 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
     rows = {name for name in tests if re.match(r"test_p\d+_", name)}
     assert sorted(rows - set(registered)) == [], "a row's test no call registers"
     ids = [row.id for row in ROWS]
-    assert ids == [f"P{n}" for n in range(1, 13)] + [f"R{n}" for n in range(1, 11)]
+    assert ids == [f"P{n}" for n in range(1, 14)] + [f"R{n}" for n in range(1, 11)]
 
 
 def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:

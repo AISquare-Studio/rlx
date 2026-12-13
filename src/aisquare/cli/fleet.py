@@ -2346,18 +2346,75 @@ def _pause_or_resume(
 
 @app.command("pause")
 def pause(
+    label: Annotated[
+        str | None,
+        typer.Argument(
+            help="One running agent to pause, its fleet not (not with --all, --group or "
+            "--managers); `fleet restart <label>` resumes it."
+        ),
+    ] = None,
     project: ProjectRef = None,
     group: GroupRef = None,
     every: EveryProject = False,
     managers: PauseManagers = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force", help="With a label: kill without the agent's graceful exit command."
+        ),
+    ] = False,
     as_session: SessionRef = None,
 ) -> None:
     """Pause the fleet: set its `fleet-paused` signal, so its manager spawns nothing, and
     exit every running agent of it as `fleet stop` does — keeping each one's label, task
     claim, worktree, account and session for `fleet resume`. An agent that already exited
     is left as it is. `--group` pauses a group's members and its parent, `--all` every
-    project; `--managers` the managers alone. Exits 1 when any agent failed."""
+    project; `--managers` the managers alone. Exits 1 when any agent failed.
+
+    With a LABEL, that one agent alone, as the fleet view's Pause does: it exits, keeping the same,
+    and reads `paused`; the fleet's signal is not set. `fleet restart <label>` resumes it."""
+    if label is not None:
+        _pause_one(label, project, group=group, every=every, managers=managers, force=force,
+                   as_session=as_session)  # fmt: skip
+        return
+    if force:
+        raise typer.BadParameter("--force goes with a label", param_hint="--force")
     _pause_or_resume(project, group, every, managers, as_session, on=True)
+
+
+def _pause_one(
+    label: str,
+    project: str | None,
+    *,
+    group: str | None,
+    every: bool,
+    managers: bool,
+    force: bool,
+    as_session: str | None,
+) -> None:
+    """``fleet pause <label>``: ``fleet_service.pause_agent``, as asq's Pause calls it, and its
+    receipt as ``fleet stop <label>`` prints one (#93)."""
+    taken = [flag for flag, on in (("--all", every), ("--group", group), ("--managers", managers))
+             if on]  # fmt: skip
+    if taken:
+        raise typer.BadParameter(
+            f"a label pauses one agent, and {', '.join(taken)} a fleet: give one or the other",
+            param_hint="LABEL",
+        )
+    target = _project(project)
+    try:
+        receipt = fleet_service.pause_agent(
+            target, label, actor=fleet_service.acting_as(as_session), force=force
+        )
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    if get_state().json_output:
+        typer.echo(json.dumps(_stop_json(receipt)))
+        return
+    agent = receipt.agent
+    restart = prog.words("fleet", "restart", label)
+    stdout_console().print(f"✓ paused {agent.label} ({agent.id}): resume it with {restart}")
+    _say_released(stdout_console(), len(receipt.released))
 
 
 @app.command("resume")
@@ -2372,7 +2429,8 @@ def resume(
     agents `fleet pause` stopped, each under its label with its session resumed, as `fleet
     restart` does; an agent that exited without a pause stays 💤. `--group` and `--all` as
     for `pause`; `--managers` the managers alone. Running it twice does nothing the second
-    time."""
+    time. One agent paused alone (`fleet pause <label>`) is resumed by `fleet restart
+    <label>`."""
     _pause_or_resume(project, group, every, managers, as_session, on=False)
 
 

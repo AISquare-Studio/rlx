@@ -21,6 +21,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   live; `fleet ls` and `rlx doctor` say what keeps it. On macOS, the tmux server rlx starts is
   its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
   end it, and the doctor names who each running host belongs to.
+- **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
+  keeping its label, task claim, worktree, account and session, and reads `paused`; the
+  fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
+  `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
+  running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
 - **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
   It prints the fleet at once, then a new line only when an agent starts, ends or changes
   state, detail, host or handle, at most one per project every 0.5 s. With

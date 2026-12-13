@@ -181,6 +181,7 @@ rlx fleet ls                         # this project's agents and their live stat
 rlx fleet top                        # what each live agent consumes: CPU, memory, tokens
 rlx fleet relabel coder-1 login fix  # give an agent a name you chose: login-fix
 rlx fleet pause --all                # every project's agents stop, kept for resume
+rlx fleet pause coder-1              # one agent alone; fleet restart coder-1 resumes it
 rlx fleet resume --all               # ...and come back where they were
 rlx fleet attach                     # the same session in raw tmux, full fidelity
 rlx instances                        # every rlx open on this home: at the Mac, over SSH
