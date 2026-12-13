@@ -257,20 +257,33 @@ def power_saver_setting() -> PowerSaverSettings | None:
 class NotTheOwners(Exception):
     """A change to power saver asked for from a fleet agent's environment (PS1): its switch and
     its limits are the owner's, as ending a pause is (``fleet._paused_by_the_owner``). Nothing
-    was written; the message says whom to ask and how they do it."""
+    was written; the message says whom to ask and how they do it: at a shell, an agent's, the
+    command the owner runs; in asq (an asq started from an agent's shell), rlx's own places,
+    never a command (R13, ``program.shell_advice``)."""
+
+
+OUTSIDE_AN_AGENT = "in rlx opened outside the agents' sessions"
+"""Where asq says power saver is changed when its own process may not (R13): the owner's rlx."""
 
 
 def _owners_alone(change: str, how: str) -> None:
     """Refuse, having written nothing, a change to power saver this process may not make: one
     asked for from a fleet agent's environment, other than the captain's own call path
-    (``fleet.from_the_owner``). ``change`` is what was asked, ``how`` the owner's way to it."""
+    (``fleet.from_the_owner``). ``change`` is what was asked, ``how`` the owner's way to it,
+    a command at a shell and rlx's own places in asq (each caller's ``shell_advice``). asq
+    says why this rlx may not, rather than "ask the owner": the person reading it opened rlx
+    from an agent's shell, and is likely the owner (R13; tester of QT1)."""
     from aisquare.services import fleet as fleet_service
 
     if fleet_service.from_the_owner():
         return
     raise NotTheOwners(
-        f"power saver is the owner's switch, and only the owner {change} — ask the owner: "
-        f"their {how}; nothing was changed"
+        prog.shell_advice(
+            f"power saver is the owner's switch, and only the owner {change} — ask the owner: "
+            f"their {how}; nothing was changed",
+            "power saver is the owner's switch, and this rlx runs in an agent's session, so "
+            f"nothing was changed: {how}",
+        )
     )
 
 
@@ -278,16 +291,22 @@ def _owners_switch(on: bool) -> None:
     word = "on" if on else "off"
     _owners_alone(
         f"turns it {word}",
-        f"`{prog.word()} power-saver {word}` (or Power saver in rlx's settings, or the tray's "
-        f"menu) turns it {word}",
+        prog.shell_advice(
+            f"`{prog.word()} power-saver {word}` (or Power saver in rlx's settings, or the "
+            f"tray's menu) turns it {word}",
+            f"the tray's menu, or Power saver {OUTSIDE_AN_AGENT}, turns it {word}",
+        ),
     )
 
 
 def _owners_limits() -> None:
     _owners_alone(
         "moves its limits",
-        f"`{prog.word()} power-saver on --cpu <percent> --memory <percent>` (or the sliders "
-        "under Power saver in rlx's settings) moves them",
+        prog.shell_advice(
+            f"`{prog.word()} power-saver on --cpu <percent> --memory <percent>` (or the sliders "
+            "under Power saver in rlx's settings) moves them",
+            f"the sliders under Power saver, {OUTSIDE_AN_AGENT}, move them",
+        ),
     )
 
 
@@ -333,7 +352,10 @@ def put_power_saver_back(
     change was; raises, having written nothing, on an unreadable file."""
     _owners_alone(
         "puts it back",
-        "ctrl+z under Power saver in rlx's settings puts it back",
+        prog.shell_advice(
+            "ctrl+z under Power saver in rlx's settings puts it back",
+            f"ctrl+z under Power saver, {OUTSIDE_AN_AGENT}, puts it back",
+        ),
     )
     config = load_config()
     config.power_saver = PowerSaverSettings(
@@ -397,7 +419,10 @@ def _owners_key(key: str) -> None:
     if key.partition(".")[0] == "power_saver":
         _owners_alone(
             "turns it on or off or moves its limits",
-            f"`{prog.word()} power-saver on|off` (or Power saver in rlx's settings) does it",
+            prog.shell_advice(
+                f"`{prog.word()} power-saver on|off` (or Power saver in rlx's settings) does it",
+                f"Power saver, {OUTSIDE_AN_AGENT}, does it",
+            ),
         )
 
 

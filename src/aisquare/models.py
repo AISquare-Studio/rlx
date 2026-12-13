@@ -146,7 +146,8 @@ class ProjectInfo(BaseModel):
     """Manual order inside its scope (its group, or the top level); ``None`` = never
     arranged, which sorts after every arranged project, by name."""
     pinned_at: datetime | None = None
-    """Set when the project is pinned: it renders in the Pinned section, in pin order."""
+    """Set when the project is pinned: it is listed at the top, with the other pinned rows, in
+    pin order, a ★ after its name (PN1)."""
     nickname: str | None = None
     """What a person calls the project, free text like a browser tab's name; ``None``
     shows the directory's name. Unlike the codename it names nothing else, so it can

@@ -29,6 +29,9 @@ and a control column, where every control starts at the same x, on its label's l
   index is the rows themselves, read as it is typed in, so a new setting is found with no work.
 - :class:`DurationInput`: a length of time, typed as a person says it (``5``, ``90 min``,
   ``1h30m``), shown as it is kept (``1 h 30 min``), refused off its range (QT1).
+- :func:`whole_number`: a whole number typed in a text field, read only inside its setting's
+  range (SF1): a pasted number of hundreds of digits is refused in the field's own words, and
+  never reaches ``config.toml``, whose integers are 64-bit.
 """
 
 from __future__ import annotations
@@ -682,6 +685,32 @@ class SettingsSearch(Vertical):
         listed.highlighted = max(0, min(len(self._results) - 1, at + delta))
 
 
+# --- A whole number in a range (SF1) -------------------------------------------------------
+
+WHOLE_DIGITS = 18
+"""The most digits a whole number's field reads, past its leading zeros: more than any
+setting's range holds, and fewer than a 64-bit integer's 19, the most a TOML file holds. A
+longer one is off the range whatever it says, so it is refused in the range's words, never
+read: Python's ``int`` reads 4,300 digits before it refuses with words of its own."""
+_WHOLE = re.compile(r"([+-]?)0*([0-9]+)")
+"""A whole number as a person types it: a sign, then ASCII digits only. ``int`` also reads
+``1_000`` and other scripts' digits (``١٢``), which no field shows back as typed."""
+
+
+def whole_number(words: str, low: int, high: int, refusal: str) -> int:
+    """``words`` (around any spaces) as a whole number from ``low`` to ``high``; else
+    ``ValueError(refusal)``: the field's own calm words, said in the line under it
+    (``save_model.SavesAsYouGo.refuse``). Never what was typed: a paste of 400 digits would
+    fill the line."""
+    found = _WHOLE.fullmatch(words.strip())
+    if found is None or len(found.group(2)) > WHOLE_DIGITS:
+        raise ValueError(refusal)
+    number = int(found.group(1) + found.group(2))
+    if not low <= number <= high:
+        raise ValueError(refusal)
+    return number
+
+
 # --- A length of time (QT1) ----------------------------------------------------------------
 
 MINUTES_AN_HOUR = 60
@@ -695,6 +724,10 @@ _BARE = re.compile(rf"{_NUMBER}")
 _PART = re.compile(rf"\s*({_NUMBER})\s*([a-z]*)\s*")
 DURATION_EXAMPLES = "5, 90 min, 2h or 1h30m"
 """How a refusal of words it cannot read says what it takes."""
+SAID_BACK_CELLS = 20
+"""The longest words a refusal quotes back (``"5 parsecs" is not …``). Longer ones, a paste,
+are "what was typed": a paste of 400 digits and a letter filled the line under the field
+(SF1)."""
 
 
 def _to_the_second(minutes: float) -> float:
@@ -745,6 +778,8 @@ def parse_duration(words: str) -> float:
         at = part.end()
     if not said or not units or at != len(said):
         typed = f'"{words.strip()}" is not' if said else "nothing typed is"
+        if cell_len(words.strip()) > SAID_BACK_CELLS:
+            typed = "what was typed is not"
         raise ValueError(f"{typed} a length of time; try {DURATION_EXAMPLES}")
     return _to_the_second(total)
 

@@ -46,8 +46,10 @@ Three triggers stop one, no daemon:
   predicate holds bar the idle clause. It starts ``aisquare hook auto-stop`` detached, and
   the worker (:func:`check`) sleeps, asks again and stops it. Each Stop writes a new token
   (``autostop:<session>``), so a later turn supersedes an earlier worker.
-- **(b) ``aisquare fleet reap --finished``** (:func:`reap_finished`), which ``aisquare watch``
-  (W2) calls each tick; ``--dry-run`` lists the candidates and stops none.
+- **(b) The watcher's tick, or ``aisquare fleet reap --finished``** (:func:`reap_finished`):
+  ``aisquare watch`` (W2) calls it each tick, as it is, so it stops nothing while
+  ``auto_stop_finished`` is off; a person's ``reap --finished`` is ``asked``, and stops what has
+  finished with it off too. ``--dry-run`` lists the candidates and stops none.
 - **(c) A refused spawn.** With ``auto_stop_finished`` on, a spawn that ``max_agents_total``
   or the memory floor refuses stops the finished workers first and asks once more
   (``services.fleet.spawn``); one auto admission would hold (``capacity_busy``: the machine

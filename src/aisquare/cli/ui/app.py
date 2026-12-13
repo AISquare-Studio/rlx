@@ -2161,6 +2161,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         else:
             self._power_saver_saves += 1
             self.sidebar.show_power_saver(settings)
+            for view in self.query(AppSettingsView):  # its switch now, not at its file read
+                view.follow_power_saver(settings)
             self.notify(power_saver_said(settings), timeout=4, markup=False)
 
     def _power_saver_refused(self, why: str) -> None:

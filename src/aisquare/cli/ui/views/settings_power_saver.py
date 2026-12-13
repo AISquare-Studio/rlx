@@ -25,7 +25,10 @@ until a slider saves a value of its own.
 
 The tray's *Power saver* item and ``rlx power-saver on|off`` turn the same switch; the section
 follows the file while it shows (:data:`FILE_EVERY`, off the UI thread), so a switch turned
-there shows here, unless a change of the person's here is not saved yet.
+there shows here, unless a change of the person's here is not saved yet. The bottom bar's
+toggle in this rlx (QT1) tells the section as it saves (``FleetApp.on_power_saver_toggled``,
+:meth:`PowerSaverSection.follow_power_saver`), so the switch moves with the click, not up to
+:data:`FILE_EVERY` later (SF1).
 """
 
 from __future__ import annotations
@@ -294,6 +297,18 @@ class PowerSaverSection(Vertical):
             return
         self._shown = settings
         self._show(settings)
+
+    def follow_power_saver(self, settings: PowerSaverSettings) -> None:
+        """Power saver as another control of this rlx just saved it (the bottom bar's toggle,
+        QT1): shown at once, not at the next read of the file (:data:`FILE_EVERY`). A read of
+        the file begun before it is stale. A slider resting at a value not saved yet stays
+        where it rests, and saves as it would have (:meth:`_save_pending`)."""
+        self._saves += 1
+        self._shown = settings
+        self._show(settings.model_copy(update=self._pending) if self._pending else settings)
+        page = page_of(self)
+        if page is not None:  # a refusal said under the switch is about a value gone now
+            page.accept(self.query_one(f"#{SWITCH}", Switch))
 
     def _follow_now(self, on: bool) -> None:
         """The live line read every :data:`~aisquare.services.power_saver.TICK_SECONDS` while

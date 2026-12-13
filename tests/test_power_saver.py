@@ -552,6 +552,49 @@ def test_a_process_kept_low_at_turn_off_is_kept_said_and_tried_again_until_it_en
     assert fleet.tick(OFF, after=timedelta(minutes=9)).skipped == "off", "all ended: off"
 
 
+def test_status_measured_here_says_kept_low_only_of_what_ps_still_lists(fleet: Fleet) -> None:
+    """PS1 review, NIT B: Linux kept coder-2's two processes at nice 19 at an off from the
+    command line alone, and no rlx is left to tick. Status, measured here once the off tick's
+    reading is stale, says "Kept low" only of what its ``ps`` still lists as those processes:
+    not one that ended, nor another process given an ended one's pid. With none left it says
+    plain off. The file is left as it is: forgetting them is a tick's."""
+    from aisquare.cli import power_saver as cli_power_saver
+
+    fleet.priority = RestoresNothing()
+    fleet.tick(_on())
+    fleet.tick(OFF, after=timedelta(seconds=5))
+    assert set(fleet.state().kept_low) == set(AGENT_PIDS)
+
+    def status(after: timedelta) -> tuple[ps.Now, list[str]]:
+        fleet.now = T0 + after
+        found = ps.now_reading(
+            fleet.seams(), settings=OFF, state_file=fleet.state_file, at=fleet.now
+        )
+        return found, cli_power_saver._status_lines(found, None)
+
+    found, lines = status(timedelta(minutes=2))
+    assert found.measured and set(found.state.kept_low) == set(AGENT_PIDS), "control: all run"
+    assert lines[0] == "Power saver is off, with some of it not yet undone."
+
+    assert fleet.ps is not None
+    fleet.ps = fleet.ps.replace("  211   210  40.0   800000       01:00 S node\n", "").replace(
+        "  210   100   5.0   200000       01:00 S claude\n",
+        "  210     1   0.0     1000      -02:30 S other\n",  # its pid given to another since
+    )
+    found, lines = status(timedelta(minutes=3))
+    assert set(found.state.kept_low) == set(AGENT_PIDS) - {210, 211}
+    assert f"  Kept low:      {ps.kept_low_said(4)}" in lines
+
+    fleet.ps = "".join(
+        line + "\n" for line in PS.splitlines() if int(line.split()[0]) not in AGENT_PIDS
+    )
+    found, lines = status(timedelta(minutes=4))
+    assert found.state.kept_low == {} and not found.state.left_to_undo
+    assert lines[0].startswith("Power saver is off. ")
+    assert not [line for line in lines if "Kept low" in line or "Retried" in line]
+    assert set(fleet.state().kept_low) == set(AGENT_PIDS), "the file is the next tick's"
+
+
 def test_what_an_agent_detached_at_once_is_put_back_at_off_by_its_session(fleet: Fleet) -> None:
     """A tool's ``cmd &`` whose shell exits at once: the process took coder-1's background
     priority, and launchd had it before any tick saw it in a tree. It is still in coder-1's
@@ -592,6 +635,34 @@ def test_a_session_whose_leader_pid_is_another_process_now_is_not_the_agents(
     restored = {pid for call in fleet.priority.restored for pid in call}
     assert 201 in restored, "control: coder-1's own child, still the one lowered, goes back"
     assert not restored & {200, 777}
+
+
+def test_while_on_a_pane_given_an_ended_panes_pid_is_followed_by_its_own_session(
+    fleet: Fleet,
+) -> None:
+    """PS1 review, NIT A (``_agent_sessions``' check while on): coder-1's pane ends, and the
+    pid that led its session is given to a new agent pane, which leads a session of its own
+    (a pid is given again once no session holds it). The session kept while on is the new
+    pane's, by its leader's own start, so what it starts and detaches at once is put back at
+    off. Kept with the ended pane's start, it was nobody's session at off, and that process
+    stayed at background priority."""
+    fleet.sessions = {200: 200, 201: 200}
+    fleet.tick(_on())
+    first = fleet.state().sessions[200]
+    assert fleet.ps is not None
+    fleet.ps = fleet.ps.replace(
+        "  200   100  10.0   300000       01:00 S claude\n"
+        "  201   200 100.0  2000000       01:00 S node\n",
+        "  200   100   1.0     1000      -02:00 S claude\n",  # the new pane, 2 min after T0
+    )
+    fleet.tick(_on(), after=timedelta(minutes=3))
+    assert fleet.state().sessions[200] - first == timedelta(minutes=3), "the new leader's start"
+    fleet.ps += "  777     1   0.0     1000      -04:00 S sleep\n"  # the new pane's, detached
+    fleet.sessions |= {777: 200}
+    fleet.tick(OFF, after=timedelta(minutes=5))
+    restored = {pid for call in fleet.priority.restored for pid in call}
+    assert 777 in restored
+    assert fleet.state().sessions == {} and not fleet.state().left_to_undo
 
 
 def test_the_captains_tree_is_never_lowered_nor_its_session_kept(fleet: Fleet) -> None:

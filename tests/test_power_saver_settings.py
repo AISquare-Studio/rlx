@@ -353,6 +353,50 @@ def test_the_section_follows_the_file_while_it_shows() -> None:
     assert seen["stale read"] is False, "a read from before the section's own save is dropped"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no power saver toggle on native Windows")
+def test_the_bottom_bars_toggle_moves_the_open_switch_at_once_not_at_its_file_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SF1 (QT1's tester): a click on the bottom bar's power saver toggle tells App settings'
+    switch as it saves, so the switch and its limits show it at once. Here the section never
+    reads the file (its read every ``FILE_EVERY`` put off for an hour): before, the switch
+    caught up only at that read. A slider resting at a value not saved yet stays where it
+    rests through the click, and saves as it would have (its rest put off too, then run)."""
+    monkeypatch.setattr(section_view, "FILE_EVERY", 3600.0)
+    monkeypatch.setattr(section_view, "SAVE_AFTER", 3600.0)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app, section = await _section(pilot)
+        switch = section.query_one(f"#{section_view.SWITCH}", Switch)
+        seen: dict[str, object] = {"before": (switch.value, _limits_shown(section))}
+        await pilot.click("#power-saver-toggle")
+        await settle(app)
+        seen["on"] = (switch.value, _limits_shown(section), load_config().power_saver.enabled)
+        cpu = section.query_one(f"#{section_view.CPU}", Slider)
+        cpu.focus()
+        await pilot.press("right")  # 30%, resting, not saved yet
+        await settle(app)
+        await pilot.click("#power-saver-toggle")
+        await settle(app)
+        seen["off"] = (
+            switch.value,
+            _limits_shown(section),
+            cpu.value,
+            load_config().power_saver.enabled,
+        )
+        section._save_pending()
+        seen["rested"] = load_config().power_saver
+        return seen
+
+    seen = drive(go, size=(120, 40))
+    assert seen["before"] == (False, False)
+    assert seen["on"] == (True, True, True), "the switch moves with the click, its limits open"
+    assert seen["off"] == (False, False, 30, False), "and back, the resting slider kept"
+    rested = seen["rested"]
+    assert isinstance(rested, PowerSaverSettings)
+    assert (rested.enabled, rested.cpu_percent) == (False, 30)
+
+
 def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_form() -> None:
     settings_service.set_power_saver(True)
 
