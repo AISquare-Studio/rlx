@@ -183,6 +183,22 @@ FIRST_RUN = re.compile(r"Let's get started|To change this later")
 started.``, ``To change this later, run /theme``): ``/theme``'s picker says neither (2.1.327,
 50x22 and 120x40). RECONSTRUCTED: no capture of the first run exists
 (``tests/captain_screens.FIRST_RUN_THEME_CHOICE``)."""
+ACCOUNT_PROMPT = re.compile(
+    r"\bbelongs to another account\b|^\s*(?:" + PROMPT_MARK + r"\s*)?(?:\d[.)]\s+)?"
+    r"Exit Claude Code\s*$",
+    re.IGNORECASE,
+)
+"""Claude Code's account prompt (2.1.339 on), read by its words: its title, ``This session
+belongs to another account``, or its option ``Exit Claude Code``, highlighted, numbered or
+neither. A resume under another login than the one that began the session stops there, its
+``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted answer), Change login
+and a copy under the new login (``ClaudeCode.account_move_env``, AW1). An Enter there picks
+Exit Claude Code: a tell typed into it and its Enter ended the agent. Captured from a real
+fleet pane on 2.1.34x (``tests/captain_screens.REAL_ACCOUNT_PROMPT``: its bottom rows, not
+numbered, its footer ``enter to confirm · esc to exit``, where Esc exits too). Read by its words
+alone, wherever its options and any footer sit, so a redraw that numbers them or moves the
+footer is the same prompt, and only with no input box drawn, below the last rule
+(:func:`account_prompt`)."""
 BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
 BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
 BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
@@ -379,6 +395,46 @@ def composer_text(lines: Sequence[str]) -> str | None:
     return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
 
 
+def input_text(lines: Sequence[str]) -> str | None:
+    """What sits in Claude Code's input box however tall it has grown, as typed
+    (``AgentScreen.input_on_screen``, TL1: the dialog guard asks whether it holds the text just
+    pasted), or ``None`` when no box is drawn: :func:`composer_text`,
+    and past it a box taller than :data:`BOX_BODY_LINES` or than :data:`TAIL_LINES` leaves room
+    for, read over the whole screen. A long message rlx pasted grows the box past both (a
+    400-character line at 50 columns takes nine rows), and read as no box its rows, the mark's
+    and the ones it wraps onto, had the shape of a highlighted menu: rlx's own text read as "a
+    menu of choices rlx can't name", and its Enter was held back (review of #940, round 2).
+
+    Read strictly past those bounds: the bottom rule within :data:`FOOTER_LINES` rows of the end,
+    the top rule the first one above it, the mark at the margin starting the row under that, as
+    in every capture of the box, and every row between them under it indented, as Claude Code
+    draws a wrapped input line. A dialog's chosen option has its mark indented (a space before it,
+    in every capture of one), and what :func:`modal_showing`, asked first, names."""
+    found = composer_text(lines)
+    if found is not None:
+        return found
+    raw = [line.rstrip() for line in lines]
+    shown = [row for row in raw if PANE_ESCAPES.sub("", row).strip()]
+    rows = [PANE_ESCAPES.sub("", row) for row in shown]
+    for footer in range(FOOTER_LINES + 1):
+        below = len(rows) - 1 - footer
+        if below < 2:
+            break
+        if not RULE.match(rows[below]):
+            continue
+        above = below - 1
+        while above >= 0 and not RULE.match(rows[above]):
+            above -= 1
+        if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
+            continue
+        if not all(row[:1].isspace() for row in rows[above + 2 : below]):
+            continue
+        body = [_undimmed(row) for row in shown[above + 1 : below]]
+        body[0] = INPUT_LINE.sub("", body[0], count=1)
+        return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
+    return None
+
+
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 _CURSOR_ON_DIM = re.compile(r"\x1b\[7m([^\x1b])\x1b\[((?:[0-9:]*;)*2(?:;[0-9:]*)*)m")
 """The cursor, one reverse-video cell, on the first letter of a dim run that follows it at
@@ -534,7 +590,9 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
     the mark (:func:`boxed_chooser`): a dialog rlx does not know is still no place to type.
     And Claude Code's own questions at its start, by their words (:func:`start_question`,
-    RA9b): the ``.mcp.json`` servers question and the first-run theme choice.
+    RA9b): the ``.mcp.json`` servers question and the first-run theme choice. And its account
+    prompt, by its words (:func:`account_prompt`, TL1), named before a chooser it may also read
+    as: its highlighted answer is Exit Claude Code, so it is no chooser to close with Esc.
     """
     rows = tail(lines)
     if not rows:
@@ -552,6 +610,8 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     asked = start_question(lines)
     if asked is not None:
         return asked
+    if account_prompt(lines):
+        return ACCOUNT_PROMPT_SAID
     prompt = prompt_showing(rows)
     if prompt is not None:
         if prompt.shape == "trust":
@@ -579,6 +639,10 @@ MCP_SERVERS_SAID = "the question about the servers in .mcp.json"
 """:func:`modal_showing`'s words for :data:`MCP_SERVERS_QUESTION`."""
 FIRST_RUN_THEME_SAID = "the first-run theme choice"
 """:func:`modal_showing`'s words for the first-run theme choice (:data:`FIRST_RUN_THEME`)."""
+ACCOUNT_PROMPT_SAID = "Claude Code's account prompt"
+""":func:`modal_showing`'s words for :data:`ACCOUNT_PROMPT`. Not one of :data:`RAISED_ITSELF`:
+it holds a resumed session, not one at work, and AW1's variable turns it off in every fleet
+window."""
 RAISED_ITSELF = frozenset(
     {TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID, MCP_SERVERS_SAID, FIRST_RUN_THEME_SAID}
 )
@@ -615,6 +679,21 @@ def start_question(lines: Sequence[str]) -> str | None:
     if FIRST_RUN_THEME.search(shown) and FIRST_RUN.search(shown):
         return FIRST_RUN_THEME_SAID
     return None
+
+
+def account_prompt(lines: Sequence[str]) -> bool:
+    """Whether the pane shows Claude Code's account prompt (:data:`ACCOUNT_PROMPT`): its title or
+    its Exit Claude Code option, read below the last rule or panel edge with no input box drawn,
+    as :func:`start_question` reads. The transcript above a box may quote either, and is never
+    read for it."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if input_box_at(tail(rows)) is not None:
+        return False
+    while rows and (RULE.match(rows[-1]) or PANEL_EDGE.match(rows[-1])):
+        rows.pop()
+    edges = [at for at, row in enumerate(rows) if RULE.match(row) or PANEL_EDGE.match(row)]
+    shown = rows[edges[-1] + 1 :] if edges else rows
+    return any(ACCOUNT_PROMPT.search(row) for row in shown[-TAIL_LINES:])
 
 
 MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")

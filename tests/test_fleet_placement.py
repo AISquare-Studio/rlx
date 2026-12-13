@@ -141,8 +141,7 @@ ACTS: dict[str, dict[str, str]] = {
             "ever to END that row: a sandbox that wrote it could end its row itself"
         ),
         "type_then_enter": (
-            "types into the pane its caller names: a placed pane's "
-            "(`PlacedPane.type_then_enter`), or the pane of an agent a listing placed "
+            "types into the pane its caller names: the pane of an agent a listing placed "
             "(Remote's paste, its row through `placed_row`)"
         ),
         "pane_is_the_agent": (

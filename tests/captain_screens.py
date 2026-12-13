@@ -46,6 +46,19 @@ REAL_IDLE = [
     REAL_RULE,
     "  ⏸ manual mode on · ? for shortcuts · ← for agents",
 ]
+REAL_ACCOUNT_PROMPT = [
+    "  Started as    another account",
+    "  Logged in as  person@example.com (Example)",
+    f"  {MARK} Exit Claude Code",
+    "    Change login",
+    "    Copy to person@example.com (Example) and continue",
+    "  enter to confirm · esc to exit",
+]
+"""Claude Code's account prompt (2.1.34x), captured from a real fleet pane: a session resumed on
+another account's slot. Only its bottom rows were captured, and the address is a placeholder.
+Exit Claude Code is highlighted, so an Enter there ends the agent; its Esc exits as well (TL1).
+"""
+
 REAL_CHOOSER = [
     f"{MARK} Create a file named probe2.txt in this folder containing the word again",
     "",

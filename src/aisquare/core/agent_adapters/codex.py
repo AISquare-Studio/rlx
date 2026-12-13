@@ -587,6 +587,82 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     return len(footer) == 1 and footer[0].startswith("  ")
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+#: Every escape a captured row can carry (CSI, OSC, the two-byte ones): Codex draws its
+#: composer and footer styled, and :func:`input_text` is handed the rows as captured.
+#: What starts a row Codex draws at the far end of its footer's, under it: its warnings
+#: (``⚠ 2 warnings · f2 to view``, 0.162.1).
+_WARNINGS = "\u26a0 "
+
+
+def input_text(lines: Sequence[str]) -> str | None:
+    """What Codex's composer holds, as typed, however many rows it has grown to (``""`` for its
+    placeholder), or ``None`` when no composer is drawn last on the screen
+    (``AgentScreen.input_on_screen``, TL1): read for the text rlx just pasted, before its Enter,
+    which :func:`idle_on_screen` alone (an EMPTY composer) cannot see. Read as a menu, the
+    composer's mark row and the rows under it, indented alike, were "a menu of choices rlx
+    can't name", and rlx's own message was never sent (review of #940, round 2).
+
+    Only the text it holds tells it from a dialog: a dialog's chosen option is a chevron row
+    too, with indented rows under it, and its key hint, wrapped in a narrow pane, or never
+    drawn ("Chat stopped as a precaution", 0.174.0), names no key on the last row (round 3).
+    So the dialog guard asks whether this holds the text just pasted, never whether it is
+    drawn (``services.captain.screen.typing_refused``).
+
+    Measured on 0.162.1 and 0.167.0 (``a draft``, ``a draft that starts 1.``): the last chevron
+    row (U+203A) holds the draft's first line, the rows it wraps or breaks onto sit under it
+    indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
+    (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
+    ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
+    turn's status line sits above the composer, never under it. Its status row
+    (:data:`_STATUS_ROW`) ends the composer: what follows it is never read. A composer holding
+    more rows than it shows draws ``↑`` and ``↓`` at its rows' right edge (:data:`_SCROLLED`),
+    read off. Rows past a footer of another shape, in some modes, are the caller's to drop
+    (``services.captain.screen.INPUT_HINT_ROWS``)."""
+    shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
+    composer = next(
+        (index for index in range(len(shown) - 1, -1, -1) if shown[index].startswith(_CHEVRON)),
+        None,
+    )
+    if composer is None:
+        return None
+    under = shown[composer + 1 :]
+    status = next(
+        (index for index in range(len(under) - 1, -1, -1) if _STATUS_ROW.match(under[index])), None
+    )
+    if status is not None:
+        under = under[:status]  # what Codex draws past its status row is not the composer's
+    if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
+        return None
+    if status is None:
+        while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
+            under.pop()
+    if under and _RULE.fullmatch(under[-1].strip()):
+        under.pop()
+    if any(_RULE.fullmatch(row.strip()) for row in under):
+        return None
+    first = _SCROLLED.sub("", shown[composer][len(_CHEVRON) :]).strip()
+    if not under and first in _PLACEHOLDERS:
+        return ""
+    return " ".join([first, *(_SCROLLED.sub("", row).strip() for row in under)]).strip()
+
+
+#: Codex's marks at the right edge of its composer's rows once it holds more rows than it
+#: shows (U+2191 on the first one shown, U+2193 on the last, its "hidden rows" in
+#: ``chat_composer.rs``): at two thirds of the pane, 500 characters at 50x22, 1000 at 80x24.
+#: Not the text's: :func:`input_text` reads them off every row.
+_SCROLLED = re.compile(r"\s*[\u2191\u2193]$")
+#: Codex's status row, the composer's own footer: ``<model>[ <effort>] · <where>``, and
+#: whatever it adds after a dot (``local-fixture default · /work/repo``, 0.162.1;
+#: ``gpt-5.4 high · feature-branch``, ``MODEL · ~/project · Context 20% used``, 0.166.0's
+#: snapshots; ``· ← for agents`` under ``--no-alt-screen``, 0.167.0). The last row of that shape
+#: under the composer ends it: what Codex draws past it (its hints, its mode, its warnings) is
+#: never the composer's. Codex draws none in some layouts (0.166.0's ``draft_composer``: a
+#: right-aligned ``100% context left`` alone), and a dialog's key hint can have its shape
+#: (``enter continue · esc use session ·``): the dialog guard asks for our text either way.
+_STATUS_ROW = re.compile(r"^  [^\s\u00b7]+(?: [^\s\u00b7]+)? \u00b7 \S")
+
+
 def working_on_screen(rows: Sequence[str]) -> bool:
     """Whether ``rows``, Codex's visible screen, show its status line where Codex draws it
     while a turn runs unblocked (``AgentCapabilities.working_on_screen``).
@@ -976,6 +1052,7 @@ class CodexAdapter:
         working_on_screen=working_on_screen,
         dialog_on_screen=dialog_on_screen,
         screen_prompt=screen_prompt,
+        input_on_screen=input_text,
     )
     capabilities = AgentCapabilities(
         approves_for_me=True,
