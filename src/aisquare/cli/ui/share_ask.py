@@ -4,19 +4,23 @@ corner shows your own week as a picture, and asks whether you want to see it.
 ``services.share.state`` says when it may be offered and what an answer does; this decides when to
 look, from what the app already sees, as ``cli.ui.star_ask`` does for the star: at a **calm
 moment**, the frame where every agent has come to rest, or once :data:`state.START_WAIT` has passed
-since the open with nobody at work. Then, off the UI thread, for a milestone (a record week, a round
-number of hours, a month just over); then that period's own hours, for the picture.
+since the open with nobody at work. Then, off the UI thread, for a milestone (a record week, a
+round number of hours, a month just over, a first full week); then that period's own hours, for
+the picture. **It shows at the person's next key or click**, never to an empty chair: agents come
+to rest when people are away (:meth:`ShareAsk.person_is_here`).
 
 The card (:class:`ShareCard`) is the star's own (``cli.ui.star_card``), so it has all its manners:
 docked in the corner on its own layer, never a modal, never the keyboard, gone by itself. It has
 three answers: *See my card* opens the highlight page, where nothing is sent either; *Not now* rests
-it a month, longer the next time; *Don't ask again* turns the setting off (App settings ▸ Display),
-and says where to find the card. Its button is the theme's primary and its picture the card's own
-sky, so it is never taken for the star's gold.
+it a month, longer the next time (no answer rests it once, and counts for nothing); *Don't ask
+again* turns the setting off (App settings ▸ Display), and says where to find the card. Its button
+is the theme's primary and its picture the card's own sky, so it is never taken for the star's gold.
 
-Where the screen is too small for it there is no offer: the highlight page is in *⚙ Settings* at any
-time. Never a need (RELAX): no bell, no needs-you mark, no phone push; not while power saver or
-silence mode is on, nor in a run that asked for a star.
+On a short screen (under :data:`SHORT_UNDER` rows) it stands at the top of the main pane with no
+picture, clear of the prompt a person may be typing at. Where the screen is too small even for that
+there is no offer: the highlight page is in *⚙ Settings* at any time. Never a need (RELAX): no bell,
+no needs-you mark, no phone push; not while power saver or silence mode is on, nor in a run that
+asked for a star.
 """
 
 from __future__ import annotations
@@ -81,9 +85,20 @@ ROOMY = 52
 NARROWEST = 6 + len(SEE_LABEL) + 2 + len(NOT_NOW_LABEL) + 2 + len(NEVER_LABEL) + 2
 """The narrowest card its three answers fit in, on one row."""
 
-FIXED_ROWS = 8 + PICTURE_ROWS + 1
-"""The card's rows besides its headline and its words: the star card's, the picture and the blank
-row under it."""
+FIXED_ROWS = 8
+"""The card's rows besides its headline, its words and its picture: the star card's."""
+
+SHORT_UNDER = 32
+"""The screen's height under which the card stands at the top, with no picture."""
+
+TOP_AT = 3
+"""Its first row there: under the tabs and the agent's name."""
+
+PROMPT_ROOM = 8
+"""The rows kept clear under it there: the prompt, what is typed, and the footer."""
+
+WAITS_AT_MOST = timedelta(hours=12)
+"""How long an offer waits for the person: past it, its figures are looked at again."""
 
 Measurer = Callable[[state.Milestone], Highlight]
 
@@ -125,20 +140,28 @@ def picture_text(week: Highlight, columns: int, rows: int = PICTURE_ROWS) -> Con
     return Content.assemble(*parts)
 
 
-def share_card_rows(width: int, headline: str) -> int:
+def share_card_rows(width: int, headline: str, *, picture: bool = True) -> int:
     """How many rows the card takes at ``width`` cells."""
     column = width - 2 - 4
     text_rows = star_card._card_text_rows
-    return FIXED_ROWS + text_rows(headline, column) + text_rows(WORDS, column)
+    words = text_rows(headline, column) + text_rows(WORDS, column)
+    return FIXED_ROWS + words + (PICTURE_ROWS + 1 if picture else 0)
+
+
+def stands_at_the_top(screen: Screen[Any]) -> bool:
+    return screen.size.height < SHORT_UNDER
 
 
 def share_card_fits(screen: Screen[Any], headline: str, main: Any = None) -> bool:
-    """Whether the card fits on ``screen``, as the star's does."""
+    """Whether the card fits on ``screen``: its three answers on one row, and its rows where it
+    stands, the prompt clear of it on a short screen."""
     width = star_card.star_card_width(screen, main)
     if width < NARROWEST:
         return False
-    rows = share_card_rows(width, headline)
-    return rows + star_card.TOP_ROOM + star_card.BOTTOM_GAP <= screen.size.height
+    short = stands_at_the_top(screen)
+    rows = share_card_rows(width, headline, picture=not short)
+    room = TOP_AT + PROMPT_ROOM if short else star_card.TOP_ROOM + star_card.BOTTOM_GAP
+    return rows + room <= screen.size.height
 
 
 class ShareCard(StarCard):
@@ -148,6 +171,7 @@ class ShareCard(StarCard):
     ShareCard { width: 58; height: auto; padding: 1 2; visibility: visible; }
     ShareCard > #share-card-eyebrow { height: 1; margin-bottom: 1; }
     ShareCard > #share-card-picture { height: 6; margin-bottom: 1; }
+    ShareCard.-short > #share-card-picture { display: none; }
     ShareCard > #share-card-headline { height: auto; }
     ShareCard > #share-card-words { height: auto; }
     ShareCard > #share-card-buttons { height: 1; margin-top: 1; }
@@ -190,6 +214,9 @@ class ShareCard(StarCard):
 
     # --- the look ---------------------------------------------------------------------
 
+    def on_mount(self) -> None:
+        self.stand(stands_at_the_top(self.screen))
+
     def _paint_card(self) -> None:
         """The theme's colours, as the star card's; the picture is its own sky on every theme."""
         inks = self.inks = star_card.star_card_inks(self.app.current_theme)
@@ -210,7 +237,8 @@ class ShareCard(StarCard):
         self._headline.update(Content.styled(headline, f"bold {inks.text}"))
         self._ask.update(Content.styled(self.words, inks.muted))
         self._ask.display = self.outcome is None
-        self._picture.display = self.outcome is None
+        if self.outcome is not None:
+            self._picture.display = False
 
     def paint_card_button(self, button: CardButton) -> None:
         """*See my card* filled with the theme's primary; the other two quiet."""
@@ -241,6 +269,15 @@ class ShareCard(StarCard):
         if width != self.card_width:
             self.set_card_width(width)
             self._picture.update(picture_text(self.week, max(width - 6, 10)))
+        self.stand(stands_at_the_top(self.screen))
+
+    def stand(self, short: bool) -> None:
+        """At the top with no picture on a ``short`` screen, else in the corner."""
+        self.set_class(short, "-short")
+        holder = self.parent
+        if isinstance(holder, StarCorner):
+            holder.styles.dock = "top" if short else "bottom"
+            holder.styles.margin = (TOP_AT, 0, 0, 0) if short else (0, 0, star_card.BOTTOM_GAP, 0)
 
     def set_card_width(self, width: int) -> None:
         self.card_width = width
@@ -308,6 +345,8 @@ class ShareAsk:
         self.asked = False
         """The offer showed in this run: no other will."""
         self.looking = False
+        self.waiting: tuple[state.Milestone, Highlight, datetime] | None = None
+        """An offer with its figures and when it was found, until the person is here."""
         self.card: ShareCard | None = None
         self._was_working = False
         self._agents: dict[str, list[FleetAgentStatus]] = {}
@@ -365,7 +404,9 @@ class ShareAsk:
 
     def consider(self) -> None:
         """A good moment: the rules, then the milestone and its figures, off the UI thread."""
-        if self.asked or self.looking or not toasts.CALM or not self._setting_on():
+        if self.asked or self.looking or self.waiting is not None or not toasts.CALM:
+            return
+        if not self._setting_on():
             return
         self.looking = True
         self._off_ui(self._share_look)
@@ -393,12 +434,34 @@ class ShareAsk:
         self.looking = False
         if found is None or week is None or week.empty or self.share_why_not(kept, starred):
             return  # nothing to say, or a need, a dialog or a switch came meanwhile
+        self.waiting = (found, week, state._now())
+
+    def person_is_here(self) -> None:
+        """A key or a click, anywhere in the app: the offer that waits for one shows now, if every
+        rule the app knows still allows it. What was pressed goes where it was going."""
+        if self.waiting is None:
+            return
+        found, week, since = self.waiting
+        if state._now() - since > WAITS_AT_MOST or not self._setting_on():
+            self.waiting = None
+            return
+        now = self.moment()
+        silenced = bool(getattr(self.app, "silenced", False))
+        if now.asked_this_run:
+            self.waiting = None
+            return
+        if silenced or now.needs_you or now.dialog_open or now.power_saver:
+            return  # a later key, once that is over
+        self.waiting = None
+        self._offer(found, week)
+
+    def _offer(self, found: state.Milestone, week: Highlight) -> None:
         self.card = show_share_card(
             self.app,
             found.headline,
             week,
             pressed=lambda: self._see(found),
-            closed=lambda: self._keep(state.not_now),
+            closed=self._closed,
             never=self._never,
             timeout=state.ASK_SECONDS,
         )
@@ -409,6 +472,11 @@ class ShareAsk:
         if stars is not None:
             stars.asked = True  # one ask a run, whichever came first
         self._keep(lambda: state.record_ask(found))
+
+    def _closed(self) -> None:
+        """*Not now*, or Escape, counts; the time running out does not."""
+        if self.card is not None and self.card.answer == "not now":
+            self._keep(state.not_now)
 
     # --- the answers ------------------------------------------------------------------
 

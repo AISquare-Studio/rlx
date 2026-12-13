@@ -20,7 +20,7 @@ from typing import Any, TypeVar
 import pytest
 from textual.app import App
 from textual.pilot import Pilot
-from textual.widgets import Button, Checkbox, Input, Select, Static, TextArea
+from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static, TextArea
 
 from aisquare.cli.ui import share_ask
 from aisquare.cli.ui.app import FleetApp
@@ -75,6 +75,9 @@ async def _asked(app: Host, pilot: Pilot[None], seams: Seams) -> tuple[ShareAsk,
     seams.clock.move(minutes=5)
     asker.share_frame({"prj_a": [_row("working")]})
     asker.share_frame({"prj_a": [_row("waiting")]})
+    assert await until(pilot, lambda: asker.waiting is not None)
+    assert _offers(app) == [], "nobody has pressed anything: nobody may be there"
+    asker.person_is_here()
     assert await until(pilot, lambda: bool(_offers(app)) and laid_out(app))
     return asker, _offers(app)[0]
 
@@ -89,6 +92,7 @@ def test_the_offer_comes_when_the_fleet_comes_to_rest_and_once_a_run(offer: Seam
         asker.share_frame({"prj_a": [_row("working")]})
         asker.share_frame({"prj_a": [_row("waiting")]})
         await settle_page(app)
+        asker.person_is_here()
         return {"said": said, "again": _offers(app), "asked": state.load_state().asked}
 
     got = drive(go)
@@ -129,10 +133,46 @@ def test_no_offer_where_a_rule_says_no(
         asker.share_frame({"prj_a": [_row("working")]})
         asker.share_frame(agents)
         await settle_page(app)
+        asker.person_is_here()
+        await pilot.pause()
         return _offers(app)
 
     assert drive(go) == []
     assert measured == [], "nothing is measured for an offer that may not be made"
+
+
+def test_no_answer_is_not_a_no(offer: Seams) -> None:
+    """The time running out rests the offer (``state.record_ask``) and counts for nothing."""
+
+    async def go(app: Host, pilot: Pilot[None]) -> None:
+        _, shown = await _asked(app, pilot, offer)
+        assert await until(pilot, lambda: state.load_state().asked == [FOUND.key])
+        shown._card_time_up()
+        await settle_page(app)
+        assert _offers(app) == []
+
+    drive(go)
+    kept = state.load_state()
+    assert (kept.not_nows, kept.rest_until) == (0, offer.clock() + state.REST)
+
+
+def test_an_offer_waits_out_a_need_and_not_for_ever(offer: Seams) -> None:
+    async def go(app: Host, pilot: Pilot[None]) -> None:
+        asker = ShareAsk(app, measurer=lambda _found: week())
+        asker.share_opened()
+        offer.clock.move(minutes=5)
+        asker.share_frame({"prj_a": [_row("working")]})
+        asker.share_frame({"prj_a": [_row("waiting")]})
+        assert await until(pilot, lambda: asker.waiting is not None)
+        asker.share_frame({"prj_a": [_row("attention")]})
+        asker.person_is_here()
+        assert _offers(app) == [] and asker.waiting is not None, "a need first"
+        offer.clock.move(hours=13)
+        asker.share_frame({"prj_a": [_row("waiting")]})
+        asker.person_is_here()
+        assert _offers(app) == [] and asker.waiting is None, "yesterday's figures are not shown"
+
+    drive(go)
 
 
 def test_see_my_card_opens_the_page_on_the_milestones_period(offer: Seams) -> None:
@@ -167,6 +207,10 @@ def test_dont_ask_again_turns_the_setting_off_and_says_where_the_card_is(
         offer.clock.move(minutes=5)
         app._share.share_frame({"prj_a": [_row("working")]})
         app._share.share_frame({"prj_a": [_row("waiting")]})
+        assert await until(pilot, lambda: app._share is not None and app._share.waiting is not None)
+        await settle_page(app)
+        assert _offers(app) == []
+        await pilot.press("down")  # the person is back
         assert await until(pilot, lambda: bool(_offers(app)) and laid_out(app))
         shown = _offers(app)[0]
         await pilot.click(shown.never_button)
@@ -222,8 +266,13 @@ def test_the_offer_fits_with_its_three_answers_whole_and_takes_no_keyboard(
             assert inner.contains_region(button.region), label
             assert button.content_region.width >= len(label)
         assert app.screen.region.contains_region(shown.region)
-        assert shown._picture.region.height == share_ask.PICTURE_ROWS
         assert app.focused is before
+        if size[1] < share_ask.SHORT_UNDER:
+            assert shown._picture.region.height == 0
+            clear = size[1] - shown.region.bottom
+            assert clear >= share_ask.PROMPT_ROOM, "the prompt at the bottom stays in view"
+        else:
+            assert shown._picture.region.height == share_ask.PICTURE_ROWS
 
     _fleet(go, size)
 
@@ -234,7 +283,7 @@ def test_too_small_a_screen_shows_no_offer(tmp_path: Path, script: Script) -> No
     async def go(app: FleetApp, pilot: Pilot[None]) -> ShareCard | None:
         return _show(app)
 
-    assert _fleet(go, (80, 20)) is None
+    assert _fleet(go, (80, 18)) is None
 
 
 # --- the page ---------------------------------------------------------------------------------
@@ -329,6 +378,7 @@ def test_opening_the_page_lets_nothing_out(out: Out) -> None:
         assert view.week == week(), "the pull requests came with the second read"
         assert _text(view) == words.post(week())
         assert view.query_one("#highlight-names", Checkbox).value is False
+        assert view.query_one("#highlight-answer", Input).value == ""
 
     _page(go)
     assert (out.opened, out.copied, out.pictures, out.saved) == ([], [], [], [])
@@ -344,6 +394,69 @@ def test_your_line_is_on_the_card_and_in_the_words_as_you_type(out: Out) -> None
         assert "I took a nap." in _text(view)
 
     _page(go)
+
+
+def test_last_times_line_is_the_first_chip_and_never_filled_in(out: Out) -> None:
+    """Week two opened on the line of week one, as if it were this week's."""
+    state.shared("planted tomatoes")
+
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        assert view.query_one("#highlight-answer", Input).value == ""
+        assert "tomatoes" not in _text(view)
+        chips = [str(button.label) for button in view.query(".highlight-chip").results(Button)]
+        assert chips == ["planted tomatoes", *words.MEANWHILE[:3]]
+
+    _page(go)
+
+
+@pytest.mark.parametrize("size", [(49, 20), (69, 26), (129, 44)])
+def test_the_hours_are_said_under_the_picture_while_they_show(
+    out: Out, size: tuple[int, int]
+) -> None:
+    """It says the one private thing the picture shows: never cut, at any width."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        line = view.query_one("#highlight-white", Static)
+        assert await until(pilot, lambda: laid_out(app))
+        assert str(line.render()) == page.WHITE_IS and line.display
+        assert view.query_one("#highlight-left").content_region.contains_region(line.region)
+        assert line.region.height == 1
+        view.query_one("#highlight-hours", Checkbox).value = False
+        await settle_page(app)
+        assert not line.display
+
+    _page(go, size=size)
+
+
+def test_numbers_asks_what_helped_and_only_linkedins(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        line = view.query_one("#highlight-helped-line")
+        assert not line.display
+        await _press(app, "#highlight-voice-numbers")
+        assert line.display
+        view.query_one("#highlight-helped", Input).value = "smaller tasks"
+        await settle_page(app)
+        assert "What helped most: smaller tasks." in _text(view)
+        await _press(app, "#highlight-to-instagram")
+        assert not line.display
+        assert view.voice == "playful", "a caption has no Numbers"
+        assert not view.query_one("#highlight-voice-numbers").display
+
+    _page(go)
+
+
+@pytest.mark.parametrize("size", [(49, 20), (69, 26), (129, 44)])
+def test_open_is_in_view_whatever_is_scrolled(out: Out, size: tuple[int, int]) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        scroll = view.query_one("#highlight-scroll")
+        for at in (0, scroll.max_scroll_y):
+            scroll.scroll_to(y=at, animate=False)
+            assert await until(pilot, lambda: laid_out(app))
+            for selector in ("#highlight-open", "#highlight-copy-picture"):
+                region = view.query_one(selector).region
+                assert region.area and app.screen.region.contains_region(region)
+
+    _page(go, size=size)
 
 
 def test_what_you_edited_is_never_written_over(out: Out) -> None:
@@ -373,7 +486,6 @@ def test_the_choices_reach_the_card(out: Out) -> None:
         assert preview.shape == "wide"
         assert preview.choices == CardChoices(angle="tasks", sky="dawn", hours=False, names=True)
         assert "atlas-api" in _text(view)
-        assert _text(view).startswith("My agents finished 23 tasks.")
         assert "light" not in _text(view)
 
     _page(go)
@@ -396,6 +508,31 @@ def test_open_linkedin_copies_the_words_and_opens_the_composer_with_them(out: Ou
 
     _page(go)
     assert state.load_state().answer == "made ramen"
+
+
+def test_open_x_puts_the_picture_on_the_clipboard_as_its_link_brings_the_words(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        await _press(app, "#highlight-to-x")
+        await _press(app, "#highlight-open")
+        assert [name for name, _ in out.pictures] == ["rlx-2026-W50-portrait.png"]
+        assert out.copied == [], "the words would take the picture's place"
+        assert out.opened == [places.composer_link("x", _text(view))]
+        assert _next(view) == "Your words are in. Paste the picture, then post."
+
+    _page(go)
+
+
+def test_open_x_where_no_picture_can_be_copied_copies_the_words(out: Out) -> None:
+    out.clipboard = False
+
+    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        await _press(app, "#highlight-to-x")
+        await _press(app, "#highlight-open")
+        assert out.copied == [_text(view)]
+        assert len(out.opened) == 1
+        assert _next(view) == places.words_first("x")
+
+    _page(go)
 
 
 def test_where_nothing_can_be_opened_or_copied_the_page_says_what_is_left(out: Out) -> None:
@@ -459,13 +596,15 @@ def test_figures_that_cannot_be_read_say_why(out: Out) -> None:
     assert "the store is locked" in _page(go, app=Broken())
 
 
-@pytest.mark.parametrize("size", [(49, 24), (80, 30), (160, 48)])
+@pytest.mark.parametrize("size", [(49, 24), (69, 30), (129, 48)])
 def test_every_button_is_whole_at_every_width(out: Out, size: tuple[int, int]) -> None:
-    """49 columns is the main pane of an 80-column terminal."""
+    """The main pane of a terminal 80, 100 and 160 columns wide; the fold open."""
 
     async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+        view.query_one("#highlight-change", Collapsible).collapsed = False
+        await settle_page(app)
         assert await until(pilot, lambda: laid_out(app))
-        room = view.scrollable_content_region
+        room = view.query_one("#highlight-scroll").scrollable_content_region
         for button in view.query(Button):
             if not button.region.area:
                 continue
@@ -494,7 +633,7 @@ def test_write_mine_shows_what_is_given_then_its_drafts_join_the_voices(
         return DRAFTS
 
     monkeypatch.setattr(writer, "write", write)
-    monkeypatch.setattr(writer, "runs_on", lambda: "Claude Code")
+    monkeypatch.setattr(writer, "runs_on", lambda: "Claude Code on work")
 
     async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
         await _press(app, "#highlight-write")
@@ -502,6 +641,9 @@ def test_write_mine_shows_what_is_given_then_its_drafts_join_the_voices(
         assert isinstance(dialog, WriteMineScreen)
         facts = dialog.facts_text().plain
         assert "Agent hours: 96" in facts and "atlas-api" not in facts
+        assert "Claude Code on work writes it" in str(
+            dialog.query_one("#write-note", Static).render()
+        )
         assert given == [], "nothing runs before Write it"
         dialog.query_one("#write-proud", Input).value = "the migration"
         dialog.query_one("#write-go", Button).press()
@@ -509,6 +651,8 @@ def test_write_mine_shows_what_is_given_then_its_drafts_join_the_voices(
         await settle_page(app)
         assert view.voice == "draft-moment"
         assert _text(view) == "The migration went out."
+        by = view.query_one("#highlight-by", Static)
+        assert by.display and str(by.render()) == page.BY_AGENT
         assert view.query_one("#highlight-answer", Input).value == "made ramen"
         drafts = list(view.query(".highlight-draft").results(Button))
         assert [str(button.label) for button in drafts] == ["The moment", "The joke"]

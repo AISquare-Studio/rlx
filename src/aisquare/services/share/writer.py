@@ -250,14 +250,22 @@ _turn: Turn = _one_turn
 
 
 def runs_on() -> str:
-    """Which agent it would run on, as the app says before it does: ``Claude Code``; the plain
-    word for one that cannot be resolved (the run then says why)."""
+    """Which agent it would run on, and on which account, as the app says before it does:
+    ``Claude Code on work``. Plain words where that cannot be resolved (the run then says why).
+    It asks the one account resolver, as the run does, so off the UI thread only."""
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.services import claude_accounts as accounts_service
     from aisquare.services import persona_import
 
     try:
-        return persona_import.manager().adapter.label
-    except persona_import.EngineUnavailable:
-        return "your manager's agent"
+        selected = persona_import.manager()
+        account = accounts_service.choose(
+            role="manager", agent=selected.adapter.id, pick=selected.pick
+        ).account
+    except Exception:
+        return "Your manager's agent"
+    label = selected.adapter.label
+    return label if account is None else f"{label} on {accounts_core.label(account)}"
 
 
 def write(

@@ -6,10 +6,11 @@ did meanwhile (:data:`MEANWHILE` to start from, or your own). It answers the que
 ends on, :data:`QUESTION`, and is what makes each card its owner's. Left empty it is a true line of
 its own (:func:`typed_line`); nothing is ever made up for you.
 
-**The post** (:func:`post`) is a start, yours to change before anything is opened: three voices
-(:data:`VOICES`), each for the network it is going to, within that network's length. It says
-nothing the figures do not, names no project unless you turned the names on, and claims nothing
-of yours but the line you wrote.
+**The post** (:func:`post`) is a start, yours to change before anything is opened: up to three
+voices a network (:func:`voices_for`), within its length. It adds to the picture and never repeats
+its headline, so ten people's posts do not read as one; it ends on the tag and on nothing that
+sells. It says nothing the figures do not, names no project unless you turned the names on, and
+claims nothing of yours but the lines you wrote.
 """
 
 from __future__ import annotations
@@ -27,17 +28,14 @@ VOICES: tuple[Voice, ...] = ("calm", "playful", "numbers")
 VOICE_LABELS: dict[Voice, str] = {"calm": "Calm", "playful": "Playful", "numbers": "Numbers"}
 
 QUESTION = "How do you relax at work?"
-"""What every card and every post asks back."""
+"""What every card asks back."""
 
 LINK = "aisquare.studio/rlx"
-"""Where a reader finds rlx, as the post says it."""
+"""Where a reader finds rlx, beside its mark on the card: the post itself sells nothing."""
 
 TAG = "#ThenRelax"
 """The one tag every post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so
 they can be found together; the person can delete it."""
-
-X_LIMIT = 280
-"""The most an X post holds."""
 
 MEANWHILE: tuple[str, ...] = (
     "made ramen",
@@ -197,35 +195,18 @@ def alt_text(
 # --- the post -------------------------------------------------------------------------------
 
 
-def _facts(week: Highlight, angle: str) -> list[str]:
-    """What was measured, each a phrase, the most telling first; not what the headline
-    (``angle``) says already."""
-    facts = []
-    if (
-        angle != "prompt"
-        and week.minutes_per_prompt is not None
-        and week.minutes_per_prompt >= 5
-        and week.prompts
-    ):
-        each = minutes_said(week.minutes_per_prompt)
-        facts.append(f"{count(week.prompts, 'prompt')} from me, so {each} of work for each")
-    if angle != "hands-off" and week.hands_off >= timedelta(hours=2):
-        facts.append(f"longest stretch without a prompt from me: {stretch_said(week.hands_off)}")
-    if week.side_by_side > 1:
-        facts.append(f"{week.side_by_side} agents at once at the busiest")
-    if angle != "tasks" and week.tasks_done:
-        facts.append(f"{count(week.tasks_done, 'task')} done")
-    if angle != "merged" and week.prs_merged:
-        facts.append(f"{count(week.prs_merged, 'pull request')} merged")
-    return facts
+def voices_for(network: Network) -> tuple[Voice, ...]:
+    """The voices ``network`` is offered: a caption has no use for a list of numbers."""
+    return VOICES if network in ("linkedin", "x") else ("calm", "playful")
 
 
-def _opening(week: Highlight, angle: Angle, yours: str) -> str:
-    """The headline as a post opens on it: it carries the post, as feeds cut the rest."""
-    said = angle.said
-    if angle.key == "hours":
-        said = f"My coding agents worked {hours_said(week.agent_hours)} {week.this}."
-    return f"{said} {yours}"
+def minutes_long(minutes: float) -> str:
+    """:func:`minutes_said` as a sentence says it: ``47 minutes``, ``1 hour 15 minutes``."""
+    whole = max(1, int(minutes))
+    if whole < 60:
+        return count(whole, "minute")
+    hours, rest = divmod(whole, 60)
+    return count(hours, "hour") + (f" {count(rest, 'minute')}" if rest else "")
 
 
 def post(
@@ -234,54 +215,103 @@ def post(
     voice: Voice = "playful",
     *,
     answer: str = "",
-    angle: Angle | None = None,
+    helped: str = "",
     names: bool = False,
     hours: bool = True,
 ) -> str:
-    """The post's text to start from. ``names``: say which projects (you turned it on);
-    ``hours``: the picture shows your hours, so the words may say what its lights are."""
-    chosen = angle if angle is not None else angles(week)[0]
-    opening = _opening(week, chosen, your_line(answer, week, chosen.key))
-    where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
-    prompts = f"I typed {count(week.prompts, 'prompt')}." if answer.strip() and week.prompts else ""
-    lights = "Every light on the water is an hour they worked. White is me, typing."
-    if network == "x":
-        more = {
-            "calm": lights if hours else prompts,
-            "playful": "One of us is getting promoted and it's not clear who.",
-            "numbers": "\n".join(
-                fact[0].upper() + fact[1:] for fact in _facts(week, chosen.key)[:3]
-            ),
-        }[voice]
-        return _that_fits(opening, more, f"{TAG} {LINK}")
+    """The post's text to start from. ``answer``: what you did meanwhile, left out when you did not
+    say. ``helped``: what helped most, for LinkedIn's *Numbers*. ``names``: say which projects (you
+    turned it on). ``hours``: the picture shows your hours, so the words may say what its lights
+    are."""
+    mine = your_line(answer, week) if answer.strip() else ""
+    worked = hours_said(week.agent_hours)
+    typed = count(week.prompts, "prompt")
+    if voice not in voices_for(network):
+        voice = "playful"
     if network in ("instagram", "tiktok"):
-        more = {
-            "calm": lights if hours else prompts,
-            "playful": "The agents are at work. I am also at work. This is work.",
-            "numbers": "\n".join(
-                fact[0].upper() + fact[1:] for fact in _facts(week, chosen.key)[:4]
-            ),
-        }[voice]
-        return _paragraphs(opening, more, QUESTION, TAG)
+        if voice == "playful":
+            said = "The agents are at work. I am also at work. This is work."
+        elif hours:
+            said = _sentences(
+                "Every light is an hour my agents worked. The white ones are me.", mine
+            )
+        else:
+            said = _sentences(f"My agents worked {worked} {week.this}.", mine)
+        return _paragraphs(said, TAG)
+    if network == "x":
+        if voice == "calm" and week.prompts:
+            said = _sentences(f"{typed} from me. {worked} of work from my agents.", mine)
+        elif voice == "numbers" and week.minutes_per_prompt is not None:
+            said = _sentences(
+                f"Averaged over {_over(week)}: 1 prompt from me, "
+                f"{minutes_long(week.minutes_per_prompt)} of work from my agents.",
+                _stretch(week),
+            )
+        else:
+            tired = "We are both very tired." if mine else "They are not even tired."
+            said = _sentences(f"My agents worked {worked} {week.this}.", mine, tired)
+        return _paragraphs(said, TAG)
+    where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
+    return _paragraphs(*_linkedin(week, voice, mine, helped, worked, typed), where, TAG)
+
+
+def _linkedin(
+    week: Highlight, voice: Voice, mine: str, helped: str, worked: str, typed: str
+) -> tuple[str, ...]:
+    """LinkedIn's paragraphs: its first line is all most people see, so it is never the headline
+    the picture already says."""
     if voice == "calm":
-        body = _paragraphs(
-            f"{prompts} The strange part is learning what to do with the time in between.".strip(),
-            lights if hours else "",
-            where,
+        opening = f"My coding agents worked {worked} {week.this}."
+        if week.prompts:
+            opening = (
+                f"I typed {typed} {week.this}. My coding agents turned "
+                f"{'it' if week.prompts == 1 else 'them'} into {worked} of work."
+            )
+        rest = "I'm still working out what to do with the rest of the time."
+        return opening, _sentences(mine, rest), "How do you spend yours?"
+    if voice == "playful":
+        put_in = f"My agents put in {worked} {week.this}."
+        if _turn_of(week) % 2:
+            return (
+                "One of us is getting promoted and it's not clear who.",
+                _sentences(put_in, mine),
+            )
+        return "Fairly sure I'm the junior on this team now.", _sentences(put_in, mine)
+    measured = f"{worked} of agent work{f', {typed} from me' if week.prompts else ''}."
+    if week.minutes_per_prompt is not None:
+        measured += f" That is {minutes_long(week.minutes_per_prompt)} of work per prompt"
+        long = week.hands_off >= timedelta(hours=2)
+        measured += (
+            f", and the longest stretch without one was {stretch_said(week.hands_off)}."
+            if long
+            else "."
         )
-    elif voice == "playful":
-        body = _paragraphs(
-            "One of us is getting promoted and it's not clear who.",
-            "The picture is my "
-            f"{week.period}: every light on the water is an hour an agent was working. The white "
-            "ones are me, typing. The dark is everyone resting."
-            if hours
-            else "",
-            where,
-        )
-    else:
-        body = _paragraphs("\n".join(f"→ {fact}" for fact in _facts(week, chosen.key)), where)
-    return _paragraphs(opening, body, QUESTION, f"Made with rlx: {LINK}\n{TAG}")
+    best = " ".join(helped.split())
+    if best:
+        best = f"What helped most: {best if best[-1] in '.!?' else best + '.'}"
+    return f"I measured a {week.period} of running coding agents.", measured, best
+
+
+def _turn_of(week: Highlight) -> int:
+    """A number that goes up by one each week, or each month: which of two lines is its turn."""
+    if week.period == "month":
+        return week.since.month
+    return int(week.since.date().isocalendar()[1])
+
+
+def _over(week: Highlight) -> str:
+    """``last week``, ``this month``, ``November``: the period as ``averaged over`` takes it."""
+    return week.this.removeprefix("in ")
+
+
+def _stretch(week: Highlight) -> str:
+    if week.hands_off < timedelta(hours=2):
+        return ""
+    return f"Longest stretch without one: {stretch_said(week.hands_off)}."
+
+
+def _sentences(*said: str) -> str:
+    return " ".join(one for one in said if one)
 
 
 def x_weight(text: str) -> int:
@@ -292,12 +322,6 @@ def x_weight(text: str) -> int:
         is_link = "." in word.strip(".") and "/" in word
         total += 23 if is_link else sum(2 if ord(letter) > 0x2FFF else 1 for letter in word)
     return total
-
-
-def _that_fits(opening: str, more: str, ending: str) -> str:
-    """X's: all of it, or without the middle when that is too long."""
-    full = _paragraphs(opening, more, f"{QUESTION}\n{ending}")
-    return full if x_weight(full) <= X_LIMIT else _paragraphs(opening, f"{QUESTION}\n{ending}")
 
 
 def _paragraphs(*parts: str) -> str:

@@ -1,23 +1,26 @@
 """The highlight: your week, or month, as a card to share, seen and changed before anything leaves.
 
-Opened from *⚙ Settings ▸ Your week* at any time, or from the offer (``cli.ui.share_ask``). On one
-side the card as it will look (:class:`CardPreview`: the same drawing, in the terminal's own
-cells); on the other what is yours to choose, then the post's words in a box you edit, then the
-buttons. Nothing is sent by opening it, and nothing is posted by any button: one opens the
-network's own composer, with the words in it, and the person presses Post there.
+Opened from *⚙ Settings ▸ Your week* at any time, or from the offer (``cli.ui.share_ask``). In the
+order a person needs it: the card as it will look (:class:`CardPreview`: the same drawing, in the
+terminal's own cells), their line, the post, and one button that opens it. That button and *Copy
+picture* stay at the bottom whatever is scrolled. Nothing is sent by opening the page, and nothing
+is posted by any button: the person presses Post in the network's own composer.
 
-- **What you did** (``#highlight-answer``): the headline's second line, yours alone, with a few to
-  start from (:data:`CHIPS`). Empty, it says how often you typed, which is measured.
-- **The picture**: its first line, its sky, its shape; whether its lights are your own hours (they
-  show when you work), whether it names your projects (off), and whether it has rlx's mark.
-- **The words**: a network, a voice, and the text, which a change above writes again until you
-  have edited it. What you edited is kept for that network and voice.
-- **The buttons**: *Open LinkedIn* (or X) copies the words and opens the composer; *Copy picture*
-  and a paste put the picture in it; *Save picture*, *Copy words* and *Copy alt text* (the
-  card in words, for people who hear it). For Instagram and TikTok, which no link opens, *Copy
-  words, save picture*.
-- **Write mine…**: an agent of yours writes three drafts (``WriteMineScreen``), which join the
-  voices.
+- **Their line** (``#highlight-answer``): the headline's second line, theirs alone and empty until
+  they write it, with a few to start from; the last one they used is the first of those. Empty,
+  the card says how often they typed, which is measured.
+- **Show when I worked** (``#highlight-hours``): the one private thing shown by default, as it is
+  the picture, so it is beside the line and not in the fold, and said under the preview.
+- **The words**: a network, a voice, and the text, which a change above writes again until they
+  have edited it. What they edited is kept for that network and voice. LinkedIn's *Numbers* has
+  one more box: what helped most.
+- **Change the picture**, folded: its first line, sky and shape (which follows the network),
+  whether it names their projects (off), and whether it has rlx's mark.
+- **Open LinkedIn** copies the words and opens the composer, and *Copy picture* is next; **Open X**,
+  whose link is sure to bring the words, copies the picture. For Instagram and TikTok, which no
+  link opens, *Copy words, save picture*.
+- **Write mine…**: an agent of theirs writes three drafts (:class:`WriteMineScreen`), which join
+  the voices, each under a line that says an agent wrote it.
 
 Read, drawn and copied off the UI thread, each in a named worker: figures (:data:`LOAD_WORKER`),
 the picture (:data:`PICTURE_WORKER`), the writer (:data:`WRITE_WORKER`).
@@ -38,11 +41,11 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Button, Checkbox, Input, Select, Static, TextArea
+from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static, TextArea
 
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.core import drawing
@@ -56,6 +59,7 @@ LOAD_WORKER = "highlight-load"
 PICTURE_WORKER = "highlight-picture"
 WRITE_WORKER = "highlight-write"
 REMEMBER_WORKER = "highlight-remember"
+ACCOUNT_WORKER = "highlight-account"
 
 VIEW_ID = "highlight"
 
@@ -78,23 +82,35 @@ WHEN: tuple[tuple[str, str, Period, int], ...] = (
 SHORT_WHEN = {"this-week": "Week", "this-month": "Month"}
 """The labels where the page is narrow (:data:`NARROW_UNDER`)."""
 
-CHIPS = words.MEANWHILE[:4]
-"""The lines offered under the box, to start from."""
+CHIPS = 4
+"""How many lines are offered under the box, to start from."""
 
 NETWORK_IDS: tuple[Network, ...] = ("linkedin", "x", "instagram", "tiktok")
 
 WIDE_AT = 104
-"""The page's width from which the card and the choices are side by side."""
+"""The page's width from which everything stands beside the card."""
 
-NARROW_UNDER = 64
-"""The page's width under which its rows are set closer, its periods by their short names."""
+NARROW_UNDER = 60
+"""The page's width under which everything stands under the card, the periods by their short
+names; between the two, the person's line is beside it and the post under them both."""
 
 TITLE = "Your week"
-PRIVATE = "Made on this machine. Nothing is posted until you press Post there."
+PRIVATE = "Nothing is posted until you post it."
+WHITE_IS = "White is the hours you typed."
+"""Under the preview, while the picture shows them."""
+BY_AGENT = "An agent wrote this. Check it's true before you post it."
+"""Over every draft of the writer's: only its numbers can be checked by rlx."""
 EMPTY = "No agent worked in this period. Pick another, or come back when one has."
 
 DRAFT = "draft-"
 """What a writer's draft is called among the voices: ``draft-joke``."""
+
+
+def chips(before: str) -> tuple[str, ...]:
+    """The lines to start from: the one used last time first, when there is one."""
+    last = before.strip()[: words.LINE_LIMIT]
+    rest = [line for line in words.MEANWHILE if line != last]
+    return tuple([last, *rest] if last else rest)[:CHIPS]
 
 
 def hexed(colour: RGB) -> str:
@@ -228,40 +244,57 @@ class Written:
     meanwhile: str
 
 
-class HighlightView(VerticalScroll):
+class HighlightView(Vertical):
     """The page. See the module's words."""
 
     DEFAULT_CSS = """
-    HighlightView { padding: 1 2; }
+    HighlightView #highlight-scroll { height: 1fr; padding: 1 2 0 2; }
+    HighlightView #highlight-bar {
+        dock: bottom; height: auto; padding: 0 2; border-top: solid $panel-lighten-1;
+    }
     HighlightView #highlight-title { height: 1; text-style: bold; }
     HighlightView #highlight-private { height: auto; color: $text-muted; margin-bottom: 1; }
     HighlightView .highlight-row { height: auto; margin-bottom: 1; }
     HighlightView .highlight-row Button { margin-right: 1; min-width: 0; width: auto; }
+    HighlightView .-empty-row { display: none; }
+    HighlightView #highlight-status { height: auto; color: $text-muted; }
+    HighlightView #highlight-body { height: auto; layout: grid; grid-size: 2; grid-rows: auto;
+                                    grid-columns: 38 1fr; }
+    HighlightView #highlight-body > * { height: auto; }
+    HighlightView #highlight-words, HighlightView #highlight-change,
+    HighlightView #highlight-more { column-span: 2; }
+    HighlightView #highlight-left { padding-bottom: 1; }
+    HighlightView #highlight-chips { layout: vertical; }
+    HighlightView.-narrow #highlight-body { layout: vertical; }
+    HighlightView.-narrow #highlight-chips { layout: horizontal; }
     HighlightView.-narrow #highlight-chip-3 { display: none; }
     HighlightView.-narrow #highlight-ticks { layout: vertical; }
     HighlightView.-narrow Select { width: 20; }
-    HighlightView .-empty-row { display: none; }
-    HighlightView #highlight-status { height: auto; color: $text-muted; }
-    HighlightView #highlight-body { height: auto; layout: vertical; }
-    HighlightView #highlight-left { height: auto; width: 100%; margin-bottom: 1; }
-    HighlightView #highlight-right { height: auto; width: 100%; }
-    HighlightView.-wide #highlight-body { layout: horizontal; }
-    HighlightView.-wide #highlight-left { width: 46; margin-right: 3; }
-    HighlightView.-wide #highlight-right { width: 1fr; }
+    HighlightView.-wide #highlight-body { layout: vertical; }
+    HighlightView.-wide #highlight-left { dock: left; width: 46; margin-right: 3; }
+    HighlightView.-wide #highlight-chips { layout: horizontal; }
+    HighlightView #highlight-white { height: 1; color: $text-muted; }
     HighlightView .highlight-label { height: 1; text-style: bold; }
-    HighlightView #highlight-answer-row { height: 1; }
-    HighlightView #highlight-i { width: 2; height: 1; }
+    HighlightView .highlight-line { height: 1; }
     HighlightView #highlight-answer { width: 1fr; max-width: 48; }
+    HighlightView #highlight-i { width: 2; height: 1; }
+    HighlightView #highlight-helped-line { margin-bottom: 1; }
+    HighlightView #highlight-helped-label { width: 18; height: 1; }
+    HighlightView #highlight-helped { width: 1fr; max-width: 58; }
     HighlightView .highlight-chip { color: $text-muted; }
     HighlightView Select { width: 22; margin-right: 1; }
     HighlightView Checkbox { margin-right: 2; }
+    HighlightView #highlight-hours { margin-bottom: 1; }
+    HighlightView #highlight-change { border-top: none; padding: 0; margin-bottom: 1; }
     HighlightView .-chosen {
         text-style: bold; background: $primary; color: $button-color-foreground;
     }
+    HighlightView #highlight-by { height: auto; color: $text-warning; }
     HighlightView #highlight-post { height: 10; max-width: 76; border: round $panel-lighten-2; }
     HighlightView #highlight-post:focus { border: round $primary; }
-    HighlightView #highlight-count { height: 1; color: $text-muted; margin-bottom: 1; }
-    HighlightView #highlight-next { height: auto; margin-bottom: 1; }
+    HighlightView #highlight-count { height: auto; color: $text-muted; margin-bottom: 1; }
+    HighlightView #highlight-bar .highlight-row { margin-bottom: 0; }
+    HighlightView #highlight-next { height: auto; }
     """
 
     BINDINGS: ClassVar = [Binding("escape", "leave_box", "leave the box", show=False)]
@@ -280,6 +313,8 @@ class HighlightView(VerticalScroll):
         self.network: Network = "linkedin"
         self.voice: str = "playful"
         self.drafts: tuple[writer.Draft, ...] = ()
+        self.helped = ""
+        """What helped most: LinkedIn's *Numbers* says it, when there is something."""
         self._edited: dict[tuple[str, str], str] = {}
         """What you edited, by network and voice."""
         self._written = ""
@@ -290,47 +325,51 @@ class HighlightView(VerticalScroll):
     # --- the page ---------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(TITLE), id="highlight-title")
-        yield Static(Text(PRIVATE), id="highlight-private")
-        with Horizontal(id="highlight-when", classes="highlight-row"):
-            for stem, label, _, _ in WHEN:
-                yield Button(label, id=f"highlight-{stem}", classes="highlight-when", compact=True)
-        yield Static("", id="highlight-status")
-        with Vertical(id="highlight-body"):
-            with Vertical(id="highlight-left"):
-                yield CardPreview(id="highlight-card")
-            with Vertical(id="highlight-right"):
-                yield from self._compose_choices()
+        with VerticalScroll(id="highlight-scroll", can_focus=False):
+            yield Static(Text(TITLE), id="highlight-title")
+            yield Static(Text(PRIVATE), id="highlight-private")
+            with Horizontal(id="highlight-when", classes="highlight-row"):
+                for stem, label, _, _ in WHEN:
+                    yield Button(
+                        label, id=f"highlight-{stem}", classes="highlight-when", compact=True
+                    )
+            yield Static("", id="highlight-status")
+            with Container(id="highlight-body"):
+                with Vertical(id="highlight-left"):
+                    yield CardPreview(id="highlight-card")
+                    yield Static(Text(WHITE_IS), id="highlight-white")
+                with Vertical(id="highlight-yours"):
+                    yield from self._compose_yours()
+                with Vertical(id="highlight-words"):
+                    yield from self._compose_words()
+                with Collapsible(title="Change the picture", id="highlight-change"):
+                    yield from self._compose_picture()
+                with Horizontal(id="highlight-more", classes="highlight-row"):
+                    yield Button("Save picture", id="highlight-save", compact=True)
+                    yield Button("Copy words", id="highlight-copy-words", compact=True)
+                    yield Button("Copy alt text", id="highlight-copy-alt", compact=True)
+        with Vertical(id="highlight-bar"):
+            with Horizontal(classes="highlight-row"):
+                yield Button("Open LinkedIn", id="highlight-open", variant="primary", compact=True)
+                yield Button("Copy picture", id="highlight-copy-picture", compact=True)
+            yield Static("", id="highlight-next")
 
-    def _compose_choices(self) -> ComposeResult:
+    def _compose_yours(self) -> ComposeResult:
         yield Static(Text("While they worked"), classes="highlight-label")
-        with Horizontal(id="highlight-answer-row"):
+        with Horizontal(classes="highlight-line"):
             yield Static(Text("I "), id="highlight-i")
             yield Input(
-                self.choices.answer, placeholder="made ramen", id="highlight-answer",
+                placeholder="(yours to say)", id="highlight-answer",
                 max_length=words.LINE_LIMIT, compact=True,
             )  # fmt: skip
-        with Horizontal(classes="highlight-row"):
-            for index, chip in enumerate(CHIPS):
+        with Horizontal(id="highlight-chips", classes="highlight-row"):
+            for index, chip in enumerate(chips("")):
                 yield Button(
                     chip, id=f"highlight-chip-{index}", classes="highlight-chip", compact=True
                 )
-        yield Static(Text("The picture"), classes="highlight-label")
-        with Horizontal(classes="highlight-row"):
-            yield Select[str]([], prompt="First line", id="highlight-angle", compact=True)
-            yield Select[str](
-                [(inks.name, key) for key, inks in card.SKIES.items()],
-                prompt="Sky: its own", id="highlight-sky", compact=True,
-            )  # fmt: skip
-        with Horizontal(classes="highlight-row"):
-            for shape, label in card.SHAPE_LABELS.items():
-                yield Button(
-                    label, id=f"highlight-shape-{shape}", classes="highlight-shape", compact=True
-                )
-        with Horizontal(id="highlight-ticks", classes="highlight-row"):
-            yield Checkbox("Lights are my hours", True, id="highlight-hours", compact=True)
-            yield Checkbox("Name my projects", False, id="highlight-names", compact=True)
-            yield Checkbox("rlx's mark", True, id="highlight-mark", compact=True)
+        yield Checkbox("Show when I worked", True, id="highlight-hours", compact=True)
+
+    def _compose_words(self) -> ComposeResult:
         yield Static(Text("The post"), classes="highlight-label")
         with Horizontal(classes="highlight-row"):
             for network in NETWORK_IDS:
@@ -346,27 +385,38 @@ class HighlightView(VerticalScroll):
                 )  # fmt: skip
             yield Button("Write mine…", id="highlight-write", compact=True)
         yield Horizontal(id="highlight-drafts", classes="highlight-row -empty-row")
+        with Horizontal(id="highlight-helped-line", classes="highlight-line"):
+            yield Static(Text("What helped most:"), id="highlight-helped-label")
+            yield Input(
+                placeholder="smaller tasks", id="highlight-helped", max_length=200, compact=True
+            )
+        yield Static(Text(BY_AGENT), id="highlight-by")
         yield TextArea("", id="highlight-post", soft_wrap=True, show_line_numbers=False)
         yield Static("", id="highlight-count")
+
+    def _compose_picture(self) -> ComposeResult:
         with Horizontal(classes="highlight-row"):
-            yield Button("Open LinkedIn", id="highlight-open", variant="primary", compact=True)
-            yield Button("Copy picture", id="highlight-copy-picture", compact=True)
+            yield Select[str]([], prompt="First line", id="highlight-angle", compact=True)
+            yield Select[str](
+                [(inks.name, key) for key, inks in card.SKIES.items()],
+                prompt="Sky: its own", id="highlight-sky", compact=True,
+            )  # fmt: skip
         with Horizontal(classes="highlight-row"):
-            yield Button("Save picture", id="highlight-save", compact=True)
-            yield Button("Copy words", id="highlight-copy-words", compact=True)
-            yield Button("Copy alt text", id="highlight-copy-alt", compact=True)
-        yield Static("", id="highlight-next")
+            for shape, label in card.SHAPE_LABELS.items():
+                yield Button(
+                    label, id=f"highlight-shape-{shape}", classes="highlight-shape", compact=True
+                )
+        with Horizontal(id="highlight-ticks"):
+            yield Checkbox("Name my projects", False, id="highlight-names", compact=True)
+            yield Checkbox("rlx's mark", True, id="highlight-mark", compact=True)
 
     def on_mount(self) -> None:
-        self.query_one(
-            "#highlight-copy-alt", Button
-        ).tooltip = "The card in words, for people who hear it: paste it as the picture's alt text."
-        self.query_one(
-            "#highlight-hours", Checkbox
-        ).tooltip = (
-            "Off, the water shows nobody's hours: the picture says nothing of when you work."
-        )
-        self.query_one("#highlight-names", Checkbox).tooltip = "Only if you may share them."
+        for selector, tip in (
+            ("copy-alt", "The card in words, for people who hear it: the picture's alt text."),
+            ("hours", "The lights are your own week. Off, the water is only water."),
+            ("names", "Only if you may share them."),
+        ):
+            self.query_one(f"#highlight-{selector}").tooltip = tip
         self._paint_buttons()
         self._body_shown(False)
 
@@ -381,10 +431,15 @@ class HighlightView(VerticalScroll):
             for stem, label, _, _ in WHEN:
                 said = SHORT_WHEN.get(stem, label) if narrow else label
                 self.query_one(f"#highlight-{stem}", Button).label = said
-        self.query_one(CardPreview).most_rows = max(12, min(26, event.size.height - 7))
+        preview = self.query_one(CardPreview)
+        preview.most_rows = max(11, min(26, event.size.height - 11))
+        # docked beside the rest, the card is in nobody's height: the page keeps room for it
+        body = self.query_one("#highlight-body")
+        body.styles.min_height = preview.most_rows + 2 if self.has_class("-wide") else None
 
     def _body_shown(self, shown: bool) -> None:
         self.query_one("#highlight-body").display = shown
+        self.query_one("#highlight-bar").display = shown
 
     def action_leave_box(self) -> None:
         """Escape in the words' box: the keyboard to the button that opens the composer."""
@@ -437,7 +492,8 @@ class HighlightView(VerticalScroll):
     def _highlight_loaded(
         self, asked: int, week: Highlight, before: str = "", drafts: tuple[writer.Draft, ...] = ()
     ) -> None:
-        """The figures came; ``before``, your line the last time, in the box to start from."""
+        """The figures came; ``before``, your line the last time, is the first to start from: the
+        box stays empty, as this week was not that one."""
         if asked != self._asked or not self.is_attached:
             return
         if week.empty:
@@ -446,11 +502,8 @@ class HighlightView(VerticalScroll):
             self._say_status(EMPTY)
             return
         again = self.week is not None and self.week.key == week.key
-        answer = self.query_one("#highlight-answer", Input)
-        if self.week is None and before and not answer.value:
-            with self.prevent(Input.Changed):
-                answer.value = before[: words.LINE_LIMIT]
-            self.choices = replace(self.choices, answer=answer.value)
+        for index, chip in enumerate(chips(before)):
+            self.query_one(f"#highlight-chip-{index}", Button).label = chip
         self.week = week
         if not again:
             self._edited.clear()
@@ -494,8 +547,8 @@ class HighlightView(VerticalScroll):
             return draft.text(self.network)
         voice: Voice = next((v for v in words.VOICES if v == self.voice), "playful")
         return words.post(
-            self.week, self.network, voice, answer=self.choices.answer,
-            angle=self._angle(self.week), names=self.choices.names, hours=self.choices.hours,
+            self.week, self.network, voice, answer=self.choices.answer, helped=self.helped,
+            names=self.choices.names, hours=self.choices.hours,
         )  # fmt: skip
 
     def _paint_highlight(self) -> None:
@@ -523,6 +576,12 @@ class HighlightView(VerticalScroll):
         place = places.NETWORKS[self.network]
         label = f"Open {place.name}" if place.composer else "Copy words, save picture"
         self.query_one("#highlight-open", Button).label = label
+        offered = words.voices_for(self.network)
+        self.query_one("#highlight-voice-numbers").display = "numbers" in offered
+        numbers = self.network == "linkedin" and self.voice == "numbers"
+        self.query_one("#highlight-helped-line").display = numbers
+        self.query_one("#highlight-by").display = self.draft() is not None
+        self.query_one("#highlight-white").display = self.choices.hours
 
     def _paint_count(self) -> None:
         """What is left to write, once it is close; what is over, always; and a draft's numbers
@@ -566,6 +625,12 @@ class HighlightView(VerticalScroll):
         event.stop()
         self._choose(answer=event.value)
 
+    @on(Input.Changed, "#highlight-helped")
+    def _helped(self, event: Input.Changed) -> None:
+        event.stop()
+        self.helped = event.value
+        self._paint_highlight()
+
     @on(Button.Pressed, ".highlight-chip")
     def _chip_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -606,6 +671,8 @@ class HighlightView(VerticalScroll):
         wanted = (event.button.id or "").removeprefix("highlight-to-")
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
         self.shape = places.NETWORKS[self.network].shape
+        if self.voice in words.VOICES and self.voice not in words.voices_for(self.network):
+            self.voice = "playful"
         self._say_next("")
         self._paint_highlight()
 
@@ -632,26 +699,45 @@ class HighlightView(VerticalScroll):
 
     @on(Button.Pressed, "#highlight-open")
     def _open_pressed(self, event: Button.Pressed) -> None:
-        """The words copied, and the network's composer opened with them in it; where none can be
-        opened, the picture saved beside them."""
+        """The network's composer opened with the words in it, and the clipboard given what it
+        still needs: the picture where its link is sure to bring the words, else the words. Where
+        none can be opened, the words copied and the picture saved."""
         event.stop()
         if self.week is None:
             return
-        text, place = self._post_text(), places.NETWORKS[self.network]
-        copy_and_tell(self.app, text, "Words copied.", sent="the words")
+        place = places.NETWORKS[self.network]
+        if place.carries_words:
+            self._picture(self._picture_then_open, places.copy_picture)
+            return
+        self._copy_the_words()
         if place.composer is None:
             self._picture(self._saved, places.save_picture, place.next_step)
             self._remember()
-            return
-        if places.open_composer(self.network, text):
-            self._say_next(place.next_step)
+        elif self._open_composer(place.next_step):
             self.query_one("#highlight-copy-picture", Button).focus()
+
+    def _copy_the_words(self) -> None:
+        copy_and_tell(self.app, self._post_text(), "Words copied.", sent="the words")
+
+    def _open_composer(self, next_step: str) -> bool:
+        """Open the composer and say what is left to do; or say that it cannot be opened here."""
+        if places.open_composer(self.network, self._post_text()):
+            self._say_next(next_step)
             self._remember()
-        else:
-            self._say_next(
-                f"No browser can be opened from here. The words are copied: paste them into "
-                f"{place.name}."
-            )
+            return True
+        self._say_next(
+            "No browser can be opened from here. The words are copied: paste them into "
+            f"{places.NETWORKS[self.network].name}."
+        )
+        return False
+
+    def _picture_then_open(self, result: object, after: str) -> None:
+        """The picture is on the clipboard, or it could not be (over SSH): then the words are."""
+        if result is not True:
+            self._copy_the_words()
+            self._open_composer(places.words_first(self.network))
+        elif not self._open_composer(places.NETWORKS[self.network].next_step):
+            self._copy_the_words()
 
     def _remember(self) -> None:
         """Your line kept for the next card, and the offer's count started over; on this machine
@@ -675,7 +761,7 @@ class HighlightView(VerticalScroll):
     @on(Button.Pressed, "#highlight-copy-words")
     def _copy_words_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        copy_and_tell(self.app, self._post_text(), "Words copied.", sent="the words")
+        self._copy_the_words()
 
     @on(Button.Pressed, "#highlight-copy-alt")
     def _copy_alt_pressed(self, event: Button.Pressed) -> None:
@@ -804,7 +890,7 @@ class WriteMineScreen(ModalScreen[Written | None]):
                 max_length=writer.LINE_MOST, compact=True,
             )  # fmt: skip
             yield Static(self.facts_text(), id="write-facts")
-            yield Static(Text(self.note()), id="write-note")
+            yield Static(Text(self.note("Your manager's agent")), id="write-note")
             with Horizontal(id="write-buttons"):
                 yield Button("Write it", id="write-go", variant="primary", compact=True)
                 yield Button("Cancel", id="write-cancel", compact=True)
@@ -820,11 +906,26 @@ class WriteMineScreen(ModalScreen[Written | None]):
             text.append(said, style="bold")
         return text
 
-    def note(self) -> str:
+    def note(self, who: str) -> str:
         return (
-            f"{writer.runs_on()} writes it, with no tools and no access to your files. It takes "
-            "about a minute and uses a little of that account's allowance."
+            f"{who} writes it, with no tools and no access to your files. Your lines and these "
+            "figures go to its provider, as any prompt does. It takes about a minute and a little "
+            "of that account's allowance."
         )
+
+    def on_mount(self) -> None:
+        """Which agent, on which account: looked up off the UI thread."""
+
+        def look_up() -> None:
+            self._on_ui(self._runs_on, writer.runs_on())
+
+        self.run_worker(
+            look_up, name=ACCOUNT_WORKER, group=ACCOUNT_WORKER, thread=True, exit_on_error=False
+        )
+
+    def _runs_on(self, who: str) -> None:
+        if self.is_attached and self._cancel is None:
+            self._say_note(self.note(who))
 
     def action_cancel(self) -> None:
         if self._cancel is not None:

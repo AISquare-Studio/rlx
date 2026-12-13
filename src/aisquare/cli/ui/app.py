@@ -5668,6 +5668,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             said = SILENCE_CRITICAL_SAID if ui.critical_while_silenced else SILENCE_ON_SAID
         self.notify(said, timeout=4, markup=False)
 
+    async def on_event(self, event: events.Event) -> None:
+        """Every event the driver hands in: a key or a press is the person here, which the share
+        card's offer waits for (SHR1, ``ShareAsk.person_is_here``). The event then goes where it
+        was going."""
+        pressed = isinstance(event, events.Key | events.MouseDown) and not event.is_forwarded
+        if pressed and self._share is not None:
+            self._share.person_is_here()
+        await super().on_event(event)
+
     def on_share_offer_off(self, event: ShareOfferOff) -> None:
         """The share card's *Don't ask again* (SHR1): ``[ui] ask_to_share`` saved off and applied
         as its Display switch is, which then shows it off too; said in the card itself."""
@@ -6232,6 +6241,7 @@ def _waited_reads() -> dict[str, str]:
         STAR_WORKER: "the GitHub star ask's look at gh",
         SHARE_WORKER: "the share card's look at your weeks",
         highlight.PICTURE_WORKER: "the card's picture",
+        highlight.ACCOUNT_WORKER: "the account Write mine runs on",
     }
 
 

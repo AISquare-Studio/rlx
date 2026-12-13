@@ -13,8 +13,9 @@
 The week's highlight itself is always a click away in the app; it is only never announced.
 
 **Rarely** (:func:`why_not`): at most once in :data:`REST`, never within :data:`STAR_GAP` of the
-star's ask, nor in the same run. *Not now* (or no answer) rests it :data:`REST`, twice in a row
-:data:`LONG_REST`, and after the third rlx does not offer it again. *Don't ask again* is the
+star's ask, nor in the same run. *Not now* rests it :data:`REST`, twice in a row
+:data:`LONG_REST`, and after the third rlx does not offer it again; no answer rests it once, and
+counts for nothing. *Don't ask again* is the
 setting itself, off (``[ui] ask_to_share``, App settings). A share, once made, starts the count
 afresh.
 
@@ -381,7 +382,8 @@ def record_ask(found: Milestone) -> None:
 
 
 def not_now() -> None:
-    """*Not now*, or no answer: the next rest is longer, and the third the last."""
+    """*Not now*: the next rest is longer, and the third the last. An offer no one answered is
+    none of these: :func:`record_ask` has rested it already, and nobody may have been there."""
 
     def change(state: ShareState) -> None:
         state.not_nows += 1

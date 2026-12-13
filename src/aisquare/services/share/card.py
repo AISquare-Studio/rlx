@@ -5,7 +5,7 @@ Sunday nearest you, 24 hours across: a lit one is an hour agents were at work, b
 of them, warm by the sun and blue away from it, as light lies on water; a white one is an hour
 you typed in, and nothing else is as bright; a dark one was quiet. So no two people's are alike,
 and it says nothing of what was worked on. Turned off (it shows the hours you keep), the water is
-only water (:func:`still_water`).
+only water (:func:`_ripples`).
 
 **The sky** (:data:`SKIES`) is the period's own by default (:func:`sky_of`): *Dusk*; *Night shift*,
 a moon, when much of the work was overnight; or *Dawn*, *Deep blue* if you choose.
@@ -29,7 +29,7 @@ from aisquare.core import drawing
 from aisquare.core.drawing import RGB, Canvas, mix, rgb, stops
 from aisquare.core.glyph import MARK_PATH, VIEW_BOX
 from aisquare.services.share import words
-from aisquare.services.share.highlight import Highlight, Hour, Hours
+from aisquare.services.share.highlight import Highlight, Hours
 
 Shape = Literal["wide", "square", "portrait", "story"]
 SIZES: dict[Shape, tuple[int, int]] = {
@@ -223,19 +223,6 @@ def place_of(shape: Shape) -> Place:
     )  # fmt: skip
 
 
-def still_water(seed: int = 11) -> Hours:
-    """Water with nobody's hours in it: light under the sun, thinning to the sides."""
-    drift = random.Random(seed)
-    rows = []
-    for day in range(7):
-        row = []
-        for hour in range(24):
-            near = max(0.0, 1 - abs(hour - 11.5) / (6.5 + day * 0.7))
-            row.append(Hour(round(near * drift.uniform(0.35, 1.0), 3) if near > 0.12 else 0.0))
-        rows.append(tuple(row))
-    return tuple(rows)
-
-
 def scene(
     width: int,
     height: int,
@@ -243,13 +230,14 @@ def scene(
     water_end: int,
     sun: tuple[float, float],
     margin: int,
-    hours: Hours,
+    hours: Hours | None,
     inks: SkyInks,
     *,
     fine: bool = True,
     thinnest: float = 1.0,
 ) -> Canvas:
-    """The picture without its words: sky, sun, water and the week's lights on it. ``fine``: the
+    """The picture without its words: sky, sun, water and the week's lights on it, or with no
+    ``hours`` only the sun's own light (:func:`_ripples`). ``fine``: the
     stars and the line of the horizon too, which a preview is too small for. ``thinnest``: the
     least a light's height."""
     canvas = Canvas(width, height)
@@ -266,7 +254,10 @@ def scene(
     canvas.glow(across, horizon, reach * 1.9, inks.near, 0.6, top=horizon, flat=1.1)
     if fine:
         canvas.run(horizon, 0, width, mix(inks.water[0][1], inks.near, 0.5))
-    _lights(canvas, horizon, water_end, across, margin, hours, inks, thinnest)
+    if hours is None:
+        _ripples(canvas, horizon, water_end, across, inks, thinnest)
+    else:
+        _lights(canvas, horizon, water_end, across, margin, hours, inks, thinnest)
     return canvas
 
 
@@ -275,6 +266,38 @@ def _stars(canvas: Canvas, many: int, horizon: int) -> None:
     for _ in range(many):
         x, y = sky.uniform(0, canvas.width), sky.uniform(0, horizon * 0.86)
         canvas.disc(x, y, sky.uniform(0.7, 1.7), INK, sky.uniform(0.15, 0.7))
+
+
+RIPPLES = (0.30, 0.46, 0.38, 0.56, 0.44, 0.62, 0.40)
+"""How wide each unbroken line of light is, of the card, from the horizon down."""
+RIPPLE_STEPS = 16
+"""How many times each is laid on, narrower each time."""
+
+
+def _ripples(
+    canvas: Canvas, horizon: int, water_end: int, across: float, inks: SkyInks, thinnest: float
+) -> None:
+    """The sun's own light on the water, for a person who shows no hours: long unbroken lines,
+    the same on everyone's card, with nothing in them to count."""
+    depths = [ROW_GROWTH**row for row in range(len(RIPPLES))]
+    unit = (water_end - horizon) / sum(depths)
+    top = float(horizon)
+    for row, (depth, share) in enumerate(zip(depths, RIPPLES, strict=True)):
+        tall = max(unit * depth * 0.2, min(thinnest * 0.6, unit * depth * 0.5))
+        middle = top + unit * depth * 0.6
+        wide = canvas.width * share
+        left = across - wide / 2 + canvas.width * (0.03 if row % 2 else -0.02)
+        for step in range(RIPPLE_STEPS):  # shorter, so brighter, toward its middle: no hard end
+            part = 1 - 0.8 * step / RIPPLE_STEPS
+            canvas.pill(
+                left + wide * (1 - part) / 2,
+                middle - tall / 2,
+                wide * part,
+                tall,
+                inks.light,
+                0.62 / RIPPLE_STEPS,
+            )
+        top += unit * depth
 
 
 def _lights(
@@ -342,7 +365,7 @@ def draw_card(
     picked = choices if choices is not None else CardChoices()
     place = place_of(shape)
     inks = SKIES[picked.sky or sky_of(week)]
-    hours = week.hours if picked.hours else still_water()
+    hours = week.hours if picked.hours else None
     canvas = scene(
         place.width, place.height, place.horizon, place.water_end, place.sun, place.margin,
         hours, inks, thinnest=THINNEST[shape],
@@ -461,7 +484,7 @@ def preview(
     canvas = scene(
         columns * fine, rows * fine, round(place.horizon * down), round(place.water_end * down),
         (place.sun[0] * across, place.sun[1] * down), round(place.margin * across),
-        week.hours if choices.hours else still_water(), SKIES[choices.sky or sky_of(week)],
+        week.hours if choices.hours else None, SKIES[choices.sky or sky_of(week)],
         fine=False,
     )  # fmt: skip
     many = fine * fine

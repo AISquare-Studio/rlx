@@ -1,12 +1,14 @@
 """Where a post goes, each on the person's click and no other way.
 
 No network documents a link that carries a picture from this machine, so one click does what one
-can: the words go on the clipboard, the network's own composer opens with them in it, and the
-picture follows by *Copy picture* and a paste. The words are copied whatever the link says: a
-composer's link may stop filling them in any day, and then they are one paste away.
+can: the network's own composer opens with the words in it, and the clipboard holds what it still
+needs.
 
-- **LinkedIn** (``linkedin.com/feed/?shareActive=true&text=``) and **X**
-  (``x.com/intent/tweet?text=``, the documented one) open a composer.
+- **X** (``x.com/intent/tweet?text=``) documents its link, so the words arrive by themselves and
+  the picture goes on the clipboard: paste it, then post.
+- **LinkedIn** (``linkedin.com/feed/?shareActive=true&text=``) does not: its link may stop filling
+  the words in any day. So the words go on the clipboard too, and the picture follows by *Copy
+  picture*.
 - **Instagram** and **TikTok** have no composer a link can open: the words are copied, the picture
   saved, and the post is made on the phone.
 
@@ -41,6 +43,8 @@ class NetworkPlace:
     """The most characters a post holds."""
     next_step: str
     """What is left to do once the click has done its part."""
+    carries_words: bool = False
+    """Its link is documented to bring the words, so the clipboard is the picture's."""
 
 
 NETWORKS: dict[Network, NetworkPlace] = {
@@ -50,7 +54,8 @@ NETWORKS: dict[Network, NetworkPlace] = {
     ),
     "x": NetworkPlace(
         "X", "https://x.com/intent/tweet?text=", "portrait", 280,
-        "X is open with your words. Now copy the picture, paste it in, and post.",
+        "Your words are in. Paste the picture, then post.",
+        carries_words=True,
     ),
     "instagram": NetworkPlace(
         "Instagram", None, "portrait", 2200,
@@ -89,6 +94,12 @@ def _open_page(url: str) -> bool:
 _open_url: Callable[[str], bool] = _open_page
 """How a composer is opened: ``core.browser.open_url``. Tests replace it with a recorder: no test
 opens a browser."""
+
+
+def words_first(network: Network) -> str:
+    """What is left to do where the clipboard took the words: every network's way but X's, and
+    X's where the picture could not be copied."""
+    return f"{NETWORKS[network].name} is open with your words. Save the picture, add it, and post."
 
 
 def open_composer(network: Network, text: str) -> bool:

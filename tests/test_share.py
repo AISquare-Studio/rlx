@@ -156,30 +156,60 @@ def test_the_hands_off_headline_never_contradicts_itself() -> None:
     assert words.your_line("", week(), angle.key) == "They kept going."
 
 
-@pytest.mark.parametrize("network", list(places.NETWORKS))
-@pytest.mark.parametrize("voice", words.VOICES)
+EVERY_POST = [
+    (network, voice) for network in places.NETWORKS for voice in words.voices_for(network)
+]
+
+
+@pytest.mark.parametrize(("network", "voice"), EVERY_POST)
 @pytest.mark.parametrize("answer", ["made ramen", "", "x" * words.LINE_LIMIT])
-def test_every_post_fits_its_network_and_names_nothing(
-    network: words.Network, voice: words.Voice, answer: str
+@pytest.mark.parametrize("period", ["week", "month"])
+def test_every_post_fits_its_network_and_names_and_sells_nothing(
+    network: words.Network, voice: words.Voice, answer: str, period: highlight.Period
 ) -> None:
-    for angle in words.angles(week()):
-        text = words.post(week(), network, voice, answer=answer, angle=angle)
+    for changed in ({}, {"minutes_per_prompt": None, "prompts": 0}, {"hands_off": timedelta(0)}):
+        found = week(period=period, **changed)
+        text = words.post(found, network, voice, answer=answer, helped="smaller tasks")
         assert places.left(network, text) >= 0, text
-        assert text.startswith(angle.said.split()[0])
-        assert words.your_line(answer, week(), angle.key) in text.split("\n")[0]
-        assert words.QUESTION in text
-        assert text.count("#") == 1 and words.TAG in text
-        assert "atlas-api" not in text and "harbor-web" not in text
-        assert "None" not in text and "  " not in text
+        assert text.endswith(f"\n\n{words.TAG}") and text.count("#") == 1
+        assert "atlas-api" not in text and words.LINK not in text
+        assert (
+            "None" not in text and "  " not in text and ". ." not in text and "0 prompt" not in text
+        )
+
+
+def test_no_post_opens_on_what_the_picture_already_says() -> None:
+    """Ten people's posts, the same headline on each picture, must not read as one campaign."""
+    found = week()
+    texts = [words.post(found, n, v, answer="made ramen") for n, v in EVERY_POST]
+    picture = {angle.said for angle in words.angles(found)}
+    assert not any(text.startswith(said) for text in texts for said in picture)
+    assert not any(words.QUESTION in text for text in texts), "the picture asks it"
+    assert len({text.split("\n")[0] for text in texts}) == len(
+        {(n, v) for n, v in EVERY_POST if n != "tiktok"}
+    ), "each voice opens in its own way (a caption is the same on both its networks)"
+
+
+def test_the_playful_line_changes_from_week_to_week() -> None:
+    later = week(since=MONDAY + timedelta(days=7))
+    assert words.post(week()).split("\n")[0] != words.post(later).split("\n")[0]
+
+
+def test_what_helped_is_said_only_when_there_is_something() -> None:
+    said = words.post(week(), "linkedin", "numbers", helped=" a reviewer agent ")
+    assert "What helped most: a reviewer agent." in said
+    assert "What helped" not in words.post(week(), "linkedin", "numbers")
+    assert "What helped" not in words.post(week(), "linkedin", "calm", helped="x")
 
 
 def test_projects_are_named_only_when_asked() -> None:
     assert "On atlas-api, harbor-web." in words.post(week(), names=True)
+    assert "atlas-api" not in words.post(week(), "x", names=True), "no room for them there"
 
 
 def test_the_words_say_nothing_of_the_lights_when_the_hours_are_off() -> None:
-    for voice in words.VOICES:
-        assert "light" not in words.post(week(), "linkedin", voice, hours=False)
+    for network, voice in EVERY_POST:
+        assert "light" not in words.post(week(), network, voice, hours=False)
     assert "light" not in words.alt_text(week(), hours=False)
 
 
@@ -248,6 +278,23 @@ def test_the_lights_are_the_hours_and_off_they_are_nobodys() -> None:
     off = CardChoices(hours=False)
     ours = card.draw_card(week(), "wide", off)
     assert ours == card.draw_card(week(hours=highlight.NO_HOURS), "wide", off)
+
+
+def test_with_the_hours_off_there_is_nothing_to_count() -> None:
+    """Seven rows of 24 lights, whoever's they were, read as someone's working day: each line of
+    light is one unbroken run instead."""
+    place = card.place_of("portrait")
+    off = CardChoices(hours=False)
+    rows = read_png(card.draw_card(week(), "portrait", off))[2]
+    for row in rows[place.horizon + 4 : place.water_end]:
+        blocks = [  # 10 pixels each, so the grain is no light
+            sum(row[x * 3] for x in range(at, at + 10)) / 10
+            for at in range(place.margin, place.width - place.margin, 10)
+        ]
+        middle = (max(blocks) + min(blocks)) / 2
+        lit = [block > middle for block in blocks]
+        runs = sum(now and not before for before, now in zip([False, *lit], lit, strict=False))
+        assert runs == 1, "one unbroken light, or the sea's own shine"
 
 
 @pytest.mark.parametrize("shape", list(card.SIZES))
@@ -446,12 +493,16 @@ def test_not_now_rests_longer_each_time_and_the_third_is_the_last(clock: list[da
     assert state.load_state().answer == "made ramen"
 
 
-def test_an_offer_unanswered_is_rested_a_month(clock: list[datetime]) -> None:
-    """The app closed under it: no second offer the next day."""
+def test_an_offer_unanswered_is_rested_a_month_and_counts_for_nothing(
+    clock: list[datetime],
+) -> None:
+    """The app closed under it, or nobody was there: no second offer the next day, and no step
+    toward never being offered again."""
     state.record_ask(state.Milestone("record", "record:2026-W44", "…"))
     clock[0] += timedelta(days=29)
     assert len(_allowed()) == 1
     assert state.load_state().asked == ["record:2026-W44"]
+    assert state.load_state().not_nows == 0
 
 
 def test_the_look_is_made_at_most_every_six_hours(
