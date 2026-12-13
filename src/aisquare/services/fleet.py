@@ -12550,8 +12550,12 @@ def _at_a_dialog(
     A dialog of the agent's own its reader names closes with the agent's dismiss key (Esc: a
     picker's close, a chooser's No); Claude Code's account prompt, and a menu no reader names,
     are answered in the pane (:func:`_answered_in_its_pane`, TL1). ``pasted``: it came up as the
-    text went in, and no Enter followed, so the text may sit unsent in the input box behind it;
-    told again, the same words in the box are sent, not pasted twice (the door's ``ours``)."""
+    text went in, and no Enter followed, so the text may sit unsent in the input box behind it.
+    Where rlx reads the agent's box (:func:`_input_box_of`, Claude Code's), told again, the same
+    words in the box are sent, not pasted twice (the door's ``ours``). Where it does not
+    (Codex), told again it finds the agent off its empty prompt and files another note, so the
+    words say to press Enter in the pane instead, once what is open is answered (review of
+    #940, round 3)."""
     attach = prog.shell_advice(f" (`{project_service.fleet_command('attach', project)}`)")
     came = (
         f"its pane shows {shown}, which came up as the text went in, where an Enter would "
@@ -12559,12 +12563,17 @@ def _at_a_dialog(
         if pasted
         else f"its pane shows {shown}, where an Enter would answer it for you: "
     )
+    again = (
+        "press Enter there to send the text"
+        if pasted and _input_box_of(adapter) is None
+        else "tell it again"
+    )
     if adapter is not None and not _answered_in_its_pane(shown):
         key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
         close = "Close" if pasted else "close"
-        return f"{came}{close} it with {key} in its pane{attach} and tell it again"
+        return f"{came}{close} it with {key} in its pane{attach} and {again}"
     answer = "Answer" if pasted else "answer"
-    return f"{came}{answer} it in its pane{attach}, then tell it again"
+    return f"{came}{answer} it in its pane{attach}, then {again}"
 
 
 _QUEUE_TIMEOUT = 30.0

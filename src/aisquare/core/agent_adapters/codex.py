@@ -612,9 +612,10 @@ def input_text(lines: Sequence[str]) -> str | None:
     indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
     (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
     ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
-    turn's status line sits above the composer, never under it. A composer holding more rows
-    than it shows draws ``↑`` at the end of its first (:data:`_SCROLLED`), read off. Rows Codex
-    draws past its footer in some modes are the caller's to drop
+    turn's status line sits above the composer, never under it. Its status row
+    (:data:`_STATUS_ROW`) ends the composer: what follows it is never read. A composer holding
+    more rows than it shows draws ``↑`` and ``↓`` at its rows' right edge (:data:`_SCROLLED`),
+    read off. Rows past a footer of another shape, in some modes, are the caller's to drop
     (``services.captain.screen.INPUT_HINT_ROWS``)."""
     shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
     composer = next(
@@ -624,12 +625,16 @@ def input_text(lines: Sequence[str]) -> str | None:
     if composer is None:
         return None
     under = shown[composer + 1 :]
+    status = next(
+        (index for index in range(len(under) - 1, -1, -1) if _STATUS_ROW.match(under[index])), None
+    )
+    if status is not None:
+        under = under[:status]  # what Codex draws past its status row is not the composer's
     if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
         return None
-    while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
-        under.pop()
-    if under and _FOOTER_SEPARATOR in under[-1]:
-        under.pop()  # the footer: <model> <effort> · <directory>
+    if status is None:
+        while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
+            under.pop()
     if under and _RULE.fullmatch(under[-1].strip()):
         under.pop()
     if any(_RULE.fullmatch(row.strip()) for row in under):
@@ -637,15 +642,23 @@ def input_text(lines: Sequence[str]) -> str | None:
     first = _SCROLLED.sub("", shown[composer][len(_CHEVRON) :]).strip()
     if not under and first in _PLACEHOLDERS:
         return ""
-    return " ".join([first, *(row.strip() for row in under)]).strip()
+    return " ".join([first, *(_SCROLLED.sub("", row).strip() for row in under)]).strip()
 
 
-#: Codex's mark at the end of its composer's first visible row once it holds more rows than it
-#: shows (U+2191, its "hidden rows" in ``chat_composer.rs``): at two thirds of the pane, 500
-#: characters at 50x22, 1000 at 80x24. Not the text's: :func:`input_text` reads it off.
-_SCROLLED = re.compile(r"\s*\u2191$")
-#: What the footer's row puts between the model and the directory.
-_FOOTER_SEPARATOR = " \u00b7 "
+#: Codex's marks at the right edge of its composer's rows once it holds more rows than it
+#: shows (U+2191 on the first one shown, U+2193 on the last, its "hidden rows" in
+#: ``chat_composer.rs``): at two thirds of the pane, 500 characters at 50x22, 1000 at 80x24.
+#: Not the text's: :func:`input_text` reads them off every row.
+_SCROLLED = re.compile(r"\s*[\u2191\u2193]$")
+#: Codex's status row, the composer's own footer: ``<model>[ <effort>] · <where>``, and
+#: whatever it adds after a dot (``local-fixture default · /work/repo``, 0.162.1;
+#: ``gpt-5.4 high · feature-branch``, ``MODEL · ~/project · Context 20% used``, 0.166.0's
+#: snapshots; ``· ← for agents`` under ``--no-alt-screen``, 0.167.0). The last row of that shape
+#: under the composer ends it: what Codex draws past it (its hints, its mode, its warnings) is
+#: never the composer's. Codex draws none in some layouts (0.166.0's ``draft_composer``: a
+#: right-aligned ``100% context left`` alone), and a dialog's key hint can have its shape
+#: (``enter continue · esc use session ·``): the dialog guard asks for our text either way.
+_STATUS_ROW = re.compile(r"^  [^\s\u00b7]+(?: [^\s\u00b7]+)? \u00b7 \S")
 
 
 def working_on_screen(rows: Sequence[str]) -> bool:

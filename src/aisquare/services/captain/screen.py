@@ -68,10 +68,11 @@ question view's hint so that they stand alone on a row in a pane 63 columns wide
 backquotes, ends otherwise."""
 INPUT_HINT_ROWS = 2
 """How many rows the dialog guard reads off the end of a screen, at most, past the footer the
-agent's input reader knows, before it asks whether the input holds the text just pasted: a mode
-row (Codex's ``Plan mode``, its vim mode, ``IDE context``), its ``tab to queue message``, and
-its warnings beside them (:func:`_holds_typed`). Dropping them only ever loses rows of a
-screen: what is left must still hold exactly that text."""
+agent's input reader knows, before it asks whether the input reads empty or holds the text just
+pasted: a mode row (Codex's ``Plan mode``, its vim mode, ``IDE context``), its ``tab to queue
+message``, its warnings beside them, 0.166.0's ``100% context left`` (:func:`_its_own_input`).
+Dropping them only ever loses rows of a screen: what is left must still read empty, or hold
+exactly that text."""
 MENU_TAIL = 4
 """How many rows a menu's last choice may sit above the bottom of the screen: its footer and
 key hints."""
@@ -203,7 +204,7 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
         if screen.drawn(rows):
             return None
         read = screen.input_on_screen
-        if read is not None and (read(lines) == "" or _holds_typed(read, lines, typed)):
+        if read is not None and _its_own_input(read, lines, typed):
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
@@ -211,19 +212,20 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str], typed: str | None = 
     return MENU_SAID if menu_showing(rows) else None
 
 
-def _holds_typed(
+def _its_own_input(
     read: Callable[[Sequence[str]], str | None], lines: Sequence[str], typed: str | None
 ) -> bool:
-    """Whether the agent's input, as ``read`` reads it off ``lines``, holds ``typed`` and nothing
-    else (``delivery.holds``), read as captured or with up to :data:`INPUT_HINT_ROWS` rows off
-    the end: rows an agent draws under its input past the footer its reader knows. Codex 0.174.0
-    and 0.177.4 draw a second row under a draft in some modes (``Plan mode (⇧tab to cycle)``,
-    its vim mode, ``IDE context``, ``tab to queue message`` while a turn runs); read with it,
-    our own text was held back (review of #940, round 4)."""
-    if typed is None:
-        return False
+    """Whether the agent's input, as ``read`` reads it off ``lines``, is its own and no dialog:
+    read empty, or, given ``typed``, holding that text and nothing else (``delivery.holds``).
+    Read as captured, or with up to :data:`INPUT_HINT_ROWS` rows off the end: rows an agent
+    draws under its input past the footer its reader knows. Codex draws a second row under a
+    draft in some modes (``Plan mode (⇧tab to cycle)``, its vim mode, ``IDE context``, ``tab to
+    queue message`` while a turn runs), and 0.166.0 a right-aligned ``100% context left`` in
+    place of its status row; read with them, our own text was held back (review of #940, round
+    4; CI's real 0.164.0 and 0.166.0 right after a ``/clear``, round 5)."""
     for drop in range(INPUT_HINT_ROWS + 1):
-        if holds(read(_without_last(lines, drop)), typed):
+        held = read(_without_last(lines, drop))
+        if held == "" or (typed is not None and holds(held, typed)):
             return True
     return False
 

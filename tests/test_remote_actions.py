@@ -3429,6 +3429,36 @@ def test_a_tell_whose_paste_meets_the_account_prompt_presses_no_enter(
     ]
 
 
+def test_the_phones_numbered_list_in_codexs_composer_is_sent(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """Review of #940, round 4: the phone's paste asks the dialog guard before its Enter with
+    the text it pasted, so Codex's composer holding a numbered list, a menu's very shape, is
+    its own input and gets the Enter."""
+    with store_session() as store:
+        store.upsert_fleet_agent(_agent(project).model_copy(update={"agent": "codex"}))
+    needs.state, needs.at_prompt = "waiting", True
+    text = "please:\n1. rebase on rc\n2. run the gates"
+    paste = pane.paste
+
+    def paste_into_the_composer(pane_id: str, text: str) -> None:
+        paste(pane_id, text)
+        first, *rest = text.split("\n")
+        pane.screens[pane_id] = [
+            "\u2022 Done.",
+            "",
+            f"\u203a {first}",
+            *(f"  {row}" for row in rest),
+            "",
+            "  local-fixture default \u00b7 /work/repo",
+        ]
+
+    pane.paste = paste_into_the_composer  # type: ignore[method-assign]
+    response = phone.post("agent/tell", agent=LABEL, text=text, mode="prompt")
+    assert response.status_code == 200, response.json()
+    assert ("%7", "key", "Enter") in pane.sent, pane.sent
+
+
 def test_send_keys_with_the_dialog_guard_types_nothing_into_the_account_prompt(
     phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
 ) -> None:

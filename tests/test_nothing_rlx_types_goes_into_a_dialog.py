@@ -46,7 +46,7 @@ from aisquare.core.agent_adapters import claude_screen as adapters_screen
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.models import FleetAgent, ProjectInfo, TeamTask
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
@@ -54,6 +54,8 @@ from aisquare.services.captain import screen as pane_screen
 from tests import captain_screens
 from tests import test_fleet_service as fleet_suite
 from tests.captain_screens import INPUT_BOX, MARK, REAL_TOP_RULE
+from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - a fixture, by name
+from tests.test_codex_fleet_parity import THREAD_ONE, Codex, codex_agent  # noqa: F401
 from tests.test_fleet_service import FakeTmux, _board_session, _coder, _events, _placed_pane
 
 # The fleet suite's fixtures, bound here so pytest finds them for this module's tests.
@@ -1119,6 +1121,285 @@ def test_a_codex_dialog_quoting_the_text_just_pasted_is_refused(text: str) -> No
             if pane_screen.typing_refused(_row("codex"), rows, text) is None:
                 typed_into.setdefault(name, []).append(width)
     assert not typed_into, typed_into
+
+
+# --- round 5: Codex's own draft layouts, its scroll marks, tester-l's views (CI after /clear) --
+
+CODEX_166_DRAFT = ["", "\u203a Explore the night sky", "", " " * 41 + "100% context left"]
+"""Codex 0.166.0's own ``draft_composer`` snapshot (``codex-rs/tui`` at ``rust-v0.166.0``): a
+draft with no status row under it, a right-aligned ``100% context left`` alone. Read with that
+row, our own text was held back: as on CI's real 0.164.0 and 0.166.0 right after a ``/clear``."""
+CODEX_166_STATUS = [
+    "\u203a Ask Codex",
+    "",
+    "  MODEL \u00b7 ~/project \u00b7 Context 20% used" + " " * 15 + "Plan mode",
+    "  ? for shortcuts",
+]
+"""Codex 0.166.0's ``persistent_status_and_messages`` snapshot: its status row, a mode at its
+right end, and a hint row under it."""
+
+
+def _with_text(rows: list[str], text: str) -> list[str]:
+    """``rows`` with ``text`` in the composer in place of its draft or placeholder, wrapped as
+    Codex wraps one: its first row after the mark, the rest indented two."""
+    at = max(i for i, row in enumerate(rows) if row.startswith("\u203a "))
+    body = [part for line in text.split("\n") for part in textwrap.wrap(line, 70)]
+    return [*rows[:at], f"\u203a {body[0]}", *(f"  {part}" for part in body[1:]), *rows[at + 1 :]]
+
+
+@pytest.mark.parametrize("snapshot", ["draft_composer", "persistent_status_and_messages"])
+@pytest.mark.parametrize("message", sorted(MESSAGES))
+def test_our_text_in_codex_0166s_own_draft_layouts_is_sent(snapshot: str, message: str) -> None:
+    rows = CODEX_166_DRAFT if snapshot == "draft_composer" else CODEX_166_STATUS
+    screen = _with_text(rows, MESSAGES[message])
+    assert pane_screen.typing_refused(_row("codex"), screen, MESSAGES[message]) is None, screen
+    assert CODEX.input_on_screen is not None
+    if snapshot == "persistent_status_and_messages":  # its status row ends the composer
+        held = CODEX.input_on_screen(screen)
+        assert held is not None and delivery.holds(held, MESSAGES[message]), held
+
+
+def test_codexs_scroll_marks_are_not_the_texts() -> None:
+    """Codex draws ``↑`` at the right edge of the first row it shows of a composer holding more
+    than it shows, and ``↓`` at the last when rows are hidden under it too."""
+    text = ("please rebase your branch and then run the gates again " * 12).strip()
+    body = textwrap.wrap(text, 56)
+    shown = body[3:9]
+    rows = [
+        "\u2022 Done.",
+        "",
+        f"\u203a {shown[0].ljust(56)}\u2191",
+        *(f"  {part}" for part in shown[1:-1]),
+        f"  {shown[-1].ljust(56)}\u2193",
+        "",
+        CODEX_STATUS,
+    ]
+    assert CODEX.input_on_screen is not None
+    held = CODEX.input_on_screen(rows)
+    assert held is not None and "\u2191" not in held and "\u2193" not in held, held
+    assert pane_screen.typing_refused(_row("codex"), rows, text) is None
+
+
+def test_codexs_empty_composer_under_a_footer_it_does_not_know_is_no_dialog() -> None:
+    """Codex's empty composer under a footer ``idle_on_screen`` does not know (0.166.0's
+    ``persistent_status_and_messages``, its second state: the status row, a mode at its end,
+    ``Copied selection`` under it), the only chevron row on the screen: read as its input,
+    empty, before any paste, and no dialog. Read as no input, its chevron row and the status row
+    under it, indented alike, are a highlighted menu's shape."""
+    rows = [
+        "\u2022 Done.",
+        "",
+        "\u203a Ask Codex to do anything",
+        "",
+        CODEX_166_STATUS[2],
+        "  Copied selection",
+    ]
+    assert not CODEX.drawn(pane_screen.strip_escapes(rows)), "the premise"
+    assert pane_screen.menu_showing(pane_screen.strip_escapes(rows)), "the premise"
+    assert CODEX.input_on_screen is not None and CODEX.input_on_screen(rows) == ""
+    assert pane_screen.typing_refused(_row("codex"), rows) is None
+
+
+CODEX_QUESTION = next(s for s in _fixture("dialogs", "codex") if "question view" in s["what"])
+CODEX_APPROVAL = next(s for s in _fixture("dialogs", "codex") if s["what"] == "an approval view")
+
+
+def _cut(rows: list[str], width: int) -> list[str]:
+    """Each row cut at ``width``, as a row that does not wrap is clipped."""
+    return [row[:width] for row in rows]
+
+
+def _wrapped(rows: list[str], width: int) -> list[str]:
+    """Each row wrapped at ``width``, the rest under it indented three more (as the 60x8 capture
+    wraps an approval's option), the key hint's rest indented as the hint."""
+    out: list[str] = []
+    for at, row in enumerate(rows):
+        if len(row) <= width:
+            out.append(row)
+            continue
+        indent = len(row) - len(row.lstrip())
+        rest = " " * indent + ("" if at == len(rows) - 1 else "   ")
+        parts = textwrap.wrap(row[indent:], width - len(rest))
+        out += [row[:indent] + parts[0], *(rest + part for part in parts[1:])]
+    return out
+
+
+def _reply_between(rows: list[str]) -> list[str]:
+    at = max(i for i, row in enumerate(rows) if row.startswith("\u203a "))
+    return [*rows[: at + 1], "\u2022 I need one answer before I go on.", *rows[at + 1 :]]
+
+
+QUESTION_ROWS = pane_screen.strip_escapes(CODEX_QUESTION["rows"])
+APPROVAL_ROWS = pane_screen.strip_escapes(CODEX_APPROVAL["rows"])
+NARROW_VIEWS = {
+    "approval view cut at 30": _cut(APPROVAL_ROWS, 30),
+    "approval view wrapped at 36": _wrapped(APPROVAL_ROWS, 36),
+    "question view cut at 48": _cut(QUESTION_ROWS, 48),
+    "question view wrapped at 48": _wrapped(QUESTION_ROWS, 48),
+    "question view wrapped at 48, a reply above it": _reply_between(_wrapped(QUESTION_ROWS, 48)),
+    "question view wrapped at 60": _wrapped(QUESTION_ROWS, 60),
+    "question view, its hint dropped": QUESTION_ROWS[:-1],
+}
+"""The test lane's seven Codex views narrower than their key hint (review of #940, round 3),
+made from the real question and approval captures: round 3 pressed Enter in each."""
+
+
+@pytest.mark.parametrize("view", sorted(NARROW_VIEWS))
+def test_a_narrow_codex_view_that_opens_as_the_text_goes_in_gets_no_enter(
+    view: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = _through_the_codex_door(tmux, project, monkeypatch, "please rebase", NARROW_VIEWS[view])
+
+    assert done.refused is not None and done.in_box, done
+    assert not [write for write in tmux.typed if write[1] == "key"], tmux.typed
+
+
+def _codex_tell(
+    codex: Codex, tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch, text: str, after: list[str]
+) -> delivery.TellResult:
+    """``text`` told to a Codex agent whose hooks say waiting, at its empty prompt, its screen
+    ``after`` once the paste is in."""
+    pane = codex.agent.pane_id
+    tmux.set_command(pane, "codex")
+    codex.start(THREAD_ONE)
+    codex.hook("Stop", THREAD_ONE)
+    tmux.screens[pane] = list(CODEX_IDLE["rows"])
+    _opens_at_the_paste(tmux, monkeypatch, after)
+    return fleet_service.tell(codex.project, codex.agent.label, text)
+
+
+CODEX_166_QUEUE_FOOTERS = {
+    "tab to queue message, its context left": "  tab to queue message"
+    + " " * 10
+    + "98% context left",
+    "tab to queue, its context left": "  tab to queue" + " " * 8 + "98% context left",
+    "tab to queue message": "  tab to queue message",
+    "tab to queue": "  tab to queue",
+    "tab to queue message, Plan mode": "  tab to queue message \u00b7 Plan mode"
+    + " " * 40
+    + "98% context left",
+    "tab to queue, Plan mode": "  tab to queue \u00b7 Plan mode      98% context left",
+}
+"""The footer Codex 0.166.0 draws under a draft while it counts a task as running, one row at
+the composer's own indent and no status row (its ``footer_collapse_*queue*`` snapshots at
+``rust-v0.166.0``). Read with it, a one-line text was no longer ours, and its row under the
+chevron row, indented alike, a menu: the shape of CI's refusal on real 0.164.0 and 0.166.0
+right after a ``/clear`` (a tell refused as "a menu" at its Enter, sent by round 3)."""
+
+
+@pytest.mark.parametrize("footer", sorted(CODEX_166_QUEUE_FOOTERS))
+def test_a_tell_to_codex_under_its_queue_footer_is_sent(
+    footer: str,
+    codex_agent: tuple[Codex, TeamTask],  # noqa: F811
+    tmux: FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex, _ = codex_agent
+    text = "after clear fixture"
+    after = ["", f"\u203a {text}", "", "", CODEX_166_QUEUE_FOOTERS[footer]]
+
+    told = _codex_tell(codex, tmux, monkeypatch, text, after)
+
+    assert (codex.agent.pane_id, "key", "Enter") in tmux.typed, told
+    assert told.delivered, told
+
+
+@pytest.mark.parametrize("layout", ["0.166.0's draft", "scrolled, both marks"])
+def test_a_tell_to_codex_is_sent_in_its_own_draft_layouts(
+    layout: str,
+    codex_agent: tuple[Codex, TeamTask],  # noqa: F811
+    tmux: FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex, _ = codex_agent
+    if layout == "0.166.0's draft":
+        text = "after clear fixture"
+        after = _with_text(CODEX_166_DRAFT, text)
+    else:
+        text = ("please rebase your branch and then run the gates again " * 13).strip()
+        cap = min(max(24 * 2 // 3, 8), 24) - 4
+        after = _codex_composer(text, 60, [CODEX_STATUS], limit=cap)
+
+    told = _codex_tell(codex, tmux, monkeypatch, text, after)
+
+    assert (codex.agent.pane_id, "key", "Enter") in tmux.typed, told
+    assert told.delivered, told
+
+
+def test_a_tell_to_codex_whose_paste_meets_a_dialog_says_to_press_enter_there(
+    codex_agent: tuple[Codex, TeamTask],  # noqa: F811
+    tmux: FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Told again, a Codex whose composer holds the text is off its empty prompt, and the tell
+    only files another note: rlx reads no box of Codex's to send the copy in it (review of
+    #940, round 3). So the note says to press Enter in the pane, once the dialog is answered."""
+    codex, _ = codex_agent
+    told = _codex_tell(
+        codex, tmux, monkeypatch, "please rebase", CODEX_SNAPSHOTS["chat stopped as a precaution"]
+    )
+
+    assert (codex.agent.pane_id, "key", "Enter") not in tmux.typed, told
+    assert "press Enter there to send the text" in told.how, told.how
+    assert "tell it again" not in told.how, told.how
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_what_to_do_after_a_dialog_says_what_works_for_the_agent(
+    agent: str, project: ProjectInfo
+) -> None:
+    adapter = get_adapter(agent)
+    shown = pane_screen.MENU_SAID
+    before = fleet_service._at_a_dialog(shown, adapter, project)
+    assert before.endswith("tell it again"), before
+    after = fleet_service._at_a_dialog(shown, adapter, project, pasted=True)
+    if agent == "codex":
+        assert after.endswith("press Enter there to send the text"), after
+    else:
+        assert after.endswith("tell it again"), after
+
+
+def test_a_re_press_reads_claude_codes_tall_box_holding_our_text_as_its_input(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each re-press follows a read of the screen asked with the text: a box past eight rows
+    still holding it is the agent's input, and the Enter goes again (the first one dropped)."""
+    agent = _coder(project)
+    text, tall = _tall_box(12, 72)
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    _opens_at_the_paste(tmux, monkeypatch, tall)
+    pressed = tmux.send_keys
+    presses: list[str] = []
+
+    def enter(pane_id: str, *keys: str) -> None:  # the first Enter is dropped, the second taken
+        pressed(pane_id, *keys)
+        presses.append(keys[0])
+        if len(presses) == 2:
+            tmux.screens[pane_id] = captain_screens.REAL_IDLE
+
+    monkeypatch.setattr(tmux, "send_keys", enter)
+    now = [0.0]
+
+    done = delivery.deliver_typed(
+        tmux,
+        agent.pane_id,
+        text,
+        agent.label,
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=True,
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        monotonic=lambda: now[0],
+        dialog=fleet_service._dialog_reader(_row()),
+    )
+
+    assert isinstance(done.told, delivery.TellResult), done
+    assert done.presses == 2 and done.told.typed == "yes", done
+    assert "came up" not in done.told.how, done.told.how
 
 
 def _tall_box(rows: int, width: int) -> tuple[str, list[str]]:
