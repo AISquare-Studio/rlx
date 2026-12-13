@@ -6,7 +6,8 @@
 //! MCP servers loaded, no session, and one turn at most ([`argv::probe_args`]), in
 //! `<home>/rlxd/connectors-probe/`. Each tool call it attempts is denied by rlxd itself:
 //! its own settings' hook is `rlxd __probe-deny`, which opens no connection, so no call
-//! reaches the app ([`argv::probe_settings`]).
+//! reaches the app ([`argv::probe_settings`]). It carries an agent's marks, as a run does
+//! (#97, [`crate::marks`]): a launch id of its own and its folder as its tree.
 //!
 //! As a route-2 try does, it settles with stdin open, sends its prompt, and takes the
 //! `system/init` that follows. Then stdin is closed, so the turn ends, and the tree is
@@ -80,11 +81,15 @@ impl Runner {
             "connectors: a one-turn probe of account {} starts (model_turns: 1)",
             account.slot
         );
-        let (mut env, unset) = account_env(&values, account);
+        let (mut env, mut unset) = account_env(&values, account);
         // Claude Code's secrets the app set (#52): none had, no start.
         env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
         // Claude Code's memory off (#68), as in its settings ([`argv::probe_settings`]).
         super::memory_off(&mut env);
+        // An agent's marks (#97), last: a launch of its own, its folder its tree.
+        let launch_id = crate::marks::new_launch_id()
+            .ok_or_else(|| failed("its launch id could not be made: no randomness".to_owned()))?;
+        crate::marks::mark(&mut env, &mut unset, &launch_id, &dir);
         let launch = Launch {
             program: program.clone(),
             args: argv::probe_args(&settings_file),

@@ -63,6 +63,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **What rlxd starts for the app is bound by rlx's board rule, as every agent rlx starts
+  is.** Since 0.10.3 an agent's board commands read files only in its own folders and act
+  only as itself. The Claude Code that rlxd starts, for an app's run, a connector call, or
+  its own check of your connectors, carried neither of the two markers that rule reads, so
+  a board command run below it, such as through an MCP server the run mounted, counted as
+  yours: it could read any file into the board with `--detail-file` and speak as any
+  session with `--as`. Each now gets a launch id of its own, and its own folder (the
+  run's space) as the only place it may read from; it may act as no other session. A
+  terminal you open through rlxd is still yours.
 - **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
   (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
   values only from JSON text, so it was not exposed; the floor makes every program
@@ -71,6 +80,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### For contributors
 
 - **rlxd's `Cargo.lock` takes serde 1.0.230,** since 1.0.229 was yanked.
+- **`rlx fleet gate` knows pytest-xdist 3.9.0's `--ramp`,** which takes a value, so the
+  word after it is never read as `-n` when the gate caps a run's workers.
 
 ## [0.10.3] - 2026-12-08
 
