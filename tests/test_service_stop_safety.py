@@ -3,11 +3,14 @@ told of. The service is rlxd's child (#19), and the fleet's agents may run in th
 so each path here has a busy rlxd, and looks at what was lost with it.
 
 On ``tests/test_service_under_rlxd.py``'s ``FakeRlxd``: its stop ends every terminal in it.
+Native Windows runs no rlx service in this release, and has its own test here: there, none of
+these commands reaches an rlxd, which may be full of agents.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -16,7 +19,14 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
-from aisquare.services import lifecycle, service_host, service_rlxd, service_tray, tray
+from aisquare.services import (
+    lifecycle,
+    service_host,
+    service_rlxd,
+    service_tray,
+    tray,
+    upgrade_daemons,
+)
 from aisquare.services.tray import QUIT_NOW, Tray, quit_question, summary_of
 from tests.test_service_under_rlxd import FakeRlxd, rlxd  # noqa: F401 - the fixture, by name
 
@@ -33,9 +43,18 @@ def _said(result: Result) -> dict[str, Any]:
     return data
 
 
+NO_SERVICE_ON_WINDOWS = (
+    "native Windows runs no rlx service in this release: service_rlxd.find finds no rlxd there, "
+    "and start_service says NOT_HERE (#19 SP1, point 8); "
+    "test_on_native_windows_no_stop_or_restart_reaches_rlxd is Windows' own"
+)
+
+
 @pytest.fixture
 def busy(rlxd: FakeRlxd, monkeypatch: pytest.MonkeyPatch) -> FakeRlxd:  # noqa: F811
     """rlxd runs the service, two agents of the fleet and a terminal that is none's."""
+    if sys.platform == "win32":
+        pytest.skip(NO_SERVICE_ON_WINDOWS)
     monkeypatch.setattr(lifecycle, "agents_in_rlxd", lambda: dict(NAMES))
     assert _rlx("service", "start").exit_code == 0
     rlxd.ptys.update({CODER: "coder-1", REVIEWER: "reviewer", SHELL: "zsh"})
@@ -151,6 +170,39 @@ def test_the_uninstall_and_the_move_stop_rlxd_as_before(busy: FakeRlxd) -> None:
     """Both refuse while an agent runs, and neither may leave an rlxd behind."""
     assert service_host.stop_service() is True
     assert busy.calls[-1] == "stop" and not busy.up
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["stop"],
+        ["stop", "--force"],
+        ["stop", f"--quit-naming={CODER}"],
+        ["restart"],
+    ],
+    ids=" ".join,
+)
+def test_on_native_windows_no_stop_or_restart_reaches_rlxd(
+    command: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fleet runs on rlxd there (#88), and rlxd never runs the service: with rlxd installed
+    beside rlx, none of these asks it anything, ``--force`` included, so no agent ends. A restart
+    says why it starts none."""
+    asked: list[Any] = []
+    monkeypatch.setattr(upgrade_daemons, "installed_rlxd", lambda: Path("C:/rlx/rlxd.exe"))
+    monkeypatch.setattr(service_rlxd, "Rlxd", lambda *args, **_: asked.append(args))
+    monkeypatch.setattr(sys, "platform", "win32")
+    done = _rlx("--json", "service", *command)
+    monkeypatch.undo()
+
+    assert asked == [], "rlxd was asked"
+    if command == ["restart"]:
+        assert done.exit_code == 1, done.output
+        said = _said(done)
+        assert (said["error"], said["detail"]) == ("service_not_restarted", service_host.NOT_HERE)
+    else:
+        assert done.exit_code == 0, done.output
+        assert _said(done) == {"stopped": False}, "no service ran, and nothing is said of rlxd"
 
 
 # --- the tray's Quit ------------------------------------------------------------------------------
