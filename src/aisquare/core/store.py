@@ -1522,6 +1522,11 @@ CREATE TABLE IF NOT EXISTS account_rank (
 # recorded Codex rows before the column (review r28 of #113, m1). One neither names keeps
 # NULL, which reads as the default agent's, only where the store never recorded another.
 _SCHEMA_V50 = ""
+# v51: where a fleet agent runs (#88): ``fleet_agent.host``, ``tmux`` or ``rlxd`` (NULL, as on
+# every row from before it, is tmux), and ``fleet_agent.pty_id``, its PTY on rlxd. Columns
+# alone, so the script is empty: they are in :data:`_PRODUCTS`. A row on rlxd keeps
+# ``pane_id`` NOT NULL as ``""``, which ``fleet ls`` prints as null.
+_SCHEMA_V51 = ""
 # Ordered migrations; index i upgrades the db from user_version i to i+1.
 _MIGRATIONS = (
     _SCHEMA_V1,
@@ -1574,6 +1579,7 @@ _MIGRATIONS = (
     _SCHEMA_V48,
     _SCHEMA_V49,
     _SCHEMA_V50,
+    _SCHEMA_V51,
 )
 SCHEMA_VERSION = len(_MIGRATIONS)
 
@@ -1678,6 +1684,7 @@ _PRODUCTS: dict[int, _Products] = {
     47: _Products(columns=(("claude_usage", "windows", "TEXT"),)),
     48: _Products(("account_rank",)),
     49: _Products(columns=(("usage_session", "agent", "TEXT"),)),
+    50: _Products(columns=(("fleet_agent", "host", "TEXT"), ("fleet_agent", "pty_id", "TEXT"))),
 }
 
 _PROJECT_COLUMNS = (
@@ -1764,6 +1771,7 @@ _FLEET_AGENT_FIELDS = (
     "cwd", "worktree", "task_id", "spawned_by", "created_at", "ended_at", "exit_status",
     "account_slot", "launch_spec", "socket_path", "boot_id", "server_started_at", "branch",
     "board", "agent", "persona", "ended_by", "first_prompt", "first_prompt_at", "paused_at",
+    "host", "pty_id",
 )  # fmt: skip
 _FLEET_AGENT_COLUMNS = ", ".join(_FLEET_AGENT_FIELDS)
 
@@ -2309,6 +2317,8 @@ def _row_to_fleet_agent(row: sqlite3.Row) -> FleetAgent:
         first_prompt=row["first_prompt"],
         first_prompt_at=_maybe_dt(row["first_prompt_at"]),
         paused_at=_maybe_dt(row["paused_at"]),
+        host="rlxd" if row["host"] == "rlxd" else "tmux",
+        pty_id=row["pty_id"],
     )
 
 
@@ -5834,7 +5844,8 @@ class SqliteStore:
             "ended_at = excluded.ended_at, exit_status = excluded.exit_status, "
             "account_slot = excluded.account_slot, launch_spec = excluded.launch_spec, "
             "socket_path = excluded.socket_path, boot_id = excluded.boot_id, "
-            "server_started_at = excluded.server_started_at, branch = excluded.branch",
+            "server_started_at = excluded.server_started_at, branch = excluded.branch, "
+            "pty_id = excluded.pty_id",
             (
                 agent.id,
                 agent.project_id,
@@ -5865,6 +5876,8 @@ class SqliteStore:
                 agent.first_prompt,
                 agent.first_prompt_at.isoformat() if agent.first_prompt_at else None,
                 agent.paused_at.isoformat() if agent.paused_at else None,
+                agent.host,
+                agent.pty_id,
                 *((unless_stopped,) if unless_stopped is not None else ()),
             ),
         )
