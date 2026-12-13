@@ -130,32 +130,35 @@ class StoreWatch:
 
 class ReaderWatch:
     """Whether the reader of ``fd`` (stdout) closed it, asked with nothing to write: kqueue's
-    ``EV_EOF`` on macOS and the BSDs, ``POLLERR``/``POLLHUP`` on Linux. Neither waits. On
+    ``EV_EOF`` on macOS, ``POLLERR``/``POLLHUP`` elsewhere on POSIX (Linux). Neither waits. On
     Windows, or for a stdout that is no pipe, it never says so: the next write does."""
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
         self._kqueue: Any = None
         self._poll: Any = None
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            if hasattr(select, "kqueue"):
+        if sys.platform == "win32":
+            return
+        with contextlib.suppress(OSError, ValueError):
+            if sys.platform == "darwin":
                 self._kqueue = select.kqueue()
                 change = select.kevent(fd, filter=select.KQ_FILTER_WRITE, flags=select.KQ_EV_ADD)
                 self._kqueue.control([change], 0, 0)
-            elif hasattr(select, "poll"):
+            else:
                 self._poll = select.poll()
                 self._poll.register(fd, select.POLLERR | select.POLLHUP)
 
     def closed(self) -> bool:
+        if sys.platform == "win32":
+            return False
         try:
-            if self._kqueue is not None:
-                return any(
-                    event.flags & select.KQ_EV_EOF for event in self._kqueue.control(None, 1, 0)
-                )
-            if self._poll is not None:
-                return any(
-                    events & (select.POLLERR | select.POLLHUP) for _, events in self._poll.poll(0)
-                )
+            if sys.platform == "darwin":
+                if self._kqueue is not None:
+                    events = self._kqueue.control(None, 1, 0)
+                    return any(event.flags & select.KQ_EV_EOF for event in events)
+            elif self._poll is not None:
+                said = self._poll.poll(0)
+                return any(events & (select.POLLERR | select.POLLHUP) for _, events in said)
         except (OSError, ValueError):
             return True
         return False
