@@ -25,7 +25,7 @@ from aisquare.core import claude_sharing as sharing
 from aisquare.core import pricing
 from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provided
 from aisquare.core.agent_adapters import claude_provider as provider
-from aisquare.models import ClaudeAccount, UsageSpend
+from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus, UsageSpend
 from aisquare.services import account_provider, diagnostics, provider_bridge, provider_slots
 from aisquare.services import claude_accounts as service
 
@@ -399,6 +399,28 @@ def test_an_ergo_slot_reads_its_spend_as_room_and_says_pay_per_token(
     missing = _slot(key=None)
     none = claude_provided.usage(missing, now=datetime(2026, 12, 13, tzinfo=UTC), fetch=None)  # type: ignore[arg-type]
     assert none is not None and not none.available
+
+
+def test_the_fleet_line_says_a_pay_per_token_slot_is_one_not_that_it_went_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Ergo slot has no allowance, so the share left is over the others: the line says so
+    (``1 pay per token``), not ``2 read``, which read as the Ergo slot left unread."""
+    monkeypatch.setattr(service, "counts_in_fleet", lambda account: True)
+
+    def status(slot: int, name: str | None) -> ClaudeAccountStatus:
+        listed = None
+        if name is not None:
+            listed = AccountProvider(name=name, region="us-west-2", base_url="", model=GLOBAL_ID)
+        account = ClaudeAccount(slot=slot, config_dir=Path(f"/nowhere/{slot}"), managed=True)
+        return ClaudeAccountStatus(account=account, label=str(slot), provider=listed)
+
+    three = [status(1, None), status(2, None), status(9, provider.ERGO)]
+    assert service.counted_words(three, 2) == "All 3 accounts, 1 pay per token"
+    assert service.counted_words(three, 1) == "All 3 accounts, 1 pay per token, 1 read"
+    assert service.counted_words(three[:2], 2) == "All 2 Claude Code accounts"
+    kimi = [status(1, None), status(4, provider.KIMI)]
+    assert service.counted_words(kimi, 1) == "All 2 accounts, 1 read"  # Kimi has an allowance
 
 
 def test_a_reading_with_no_spend_serialises_as_it_always_did() -> None:

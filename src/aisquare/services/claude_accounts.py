@@ -4595,8 +4595,14 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
     figures leave out (:func:`counts_in_fleet`) is left out here too: a disabled one, and a Kimi
     or Ergo slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1).
     A provider-backed slot is named for its provider (Kimi, Ergo), not for the Claude Code it
-    runs, as its row is: by its listed provider (``ClaudeAccountStatus.provider``)."""
+    runs, as its row is: by its listed provider (``ClaudeAccountStatus.provider``).
+
+    A pay-per-token slot (an Ergo one: ``claude_provider.Provider.priced``) has no allowance to
+    read, so ``read`` (the accounts whose share left is in the figures) never counts it: the line
+    says so, ``All 3 accounts, 1 pay per token``, not ``2 read``, which said that one went
+    unread."""
     enabled = [status for status in counted if counts_in_fleet(status.account)]
+    priced = sum(1 for status in enabled if _pay_per_token(status))
     kinds = {
         status.provider.short
         if status.provider is not None
@@ -4612,7 +4618,18 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
         words = f"{many} enabled {kind}{noun}"
     else:
         words = f"All {many} {kind}{noun}"
-    return words if read >= many else f"{words}, {read} read"
+    if priced:
+        words = f"{words}, {priced} pay per token"
+    return words if read >= many - priced else f"{words}, {read} read"
+
+
+def _pay_per_token(status: ClaudeAccountStatus) -> bool:
+    """Whether ``status`` is a slot billed per token (its provider's row ``priced``): no
+    allowance, nothing for the fleet line's share left to read."""
+    if status.provider is None:
+        return False
+    found = claude_provider.row(status.provider.name)
+    return found is not None and found.priced
 
 
 def _months_left(

@@ -43,6 +43,8 @@ from aisquare.services import ergo_slots, provider_slots
 ADD_ANOTHER = "new"
 """The *What this key is for* pick that adds an account beside the ones there are."""
 
+REGION_TITLE = "AWS Region"
+"""The Region field's title, on its border: the Region the Bedrock key was made in."""
 ERGO_ADD_WORKER = "ergo-add"
 
 PROFILE_CHOICES: tuple[tuple[str, str], ...] = (
@@ -62,7 +64,7 @@ ProviderAddScreen .picker-header { height: auto; padding: 1 0 0 0; }
 ProviderAddScreen .provider-label { height: 1; margin-top: 1; color: $text-muted; }
 ProviderAddScreen .provider-pins { height: auto; margin-top: 1; }
 ProviderAddScreen .provider-pins Select { width: 1fr; }
-ProviderAddScreen .provider-pins Input { width: 1fr; }
+ProviderAddScreen .provider-pins Input { width: 1fr; border-title-color: $text-muted; }
 ProviderAddScreen .provider-status { height: auto; }
 ProviderAddScreen .provider-status.-refused { color: $text-error; }
 ProviderAddScreen .picker-buttons { height: auto; align-horizontal: right; padding: 1 0 0 0; }
@@ -201,10 +203,11 @@ class ProviderAddScreen(ModalScreen[Any]):
                     ],
                     prompt="Choose: replace an account's key, or add another",
                     allow_blank=True,
+                    # A row's Replace key: that account, chosen, and shown. Set after the
+                    # constructor, the value took but the Select kept showing its prompt.
+                    value=str(self._replacing.slot) if self._replacing is not None else Select.NULL,
                     id=self._part_id("target"),
                 )
-                if self._replacing is not None:  # a row's Replace key: that account, chosen
-                    target.value = str(self._replacing.slot)
                 yield target
             yield Static(self.KEY_LABEL, classes="provider-label")
             yield Input(placeholder=self.KEY_PLACEHOLDER, password=True, id=self._part_id("key"))
@@ -333,11 +336,15 @@ class ErgoAddScreen(ProviderAddScreen):
         return intro
 
     def pins(self, replacing: KeySlot | None) -> ComposeResult:
-        yield Input(
+        region = Input(
             value=replacing.region if replacing is not None else provider_core.ERGO_DEFAULT_REGION,
             placeholder="AWS Region, e.g. us-west-2",
             id="ergo-region",
         )
+        region.border_title = (
+            REGION_TITLE  # the field starts filled in: its placeholder never shows
+        )
+        yield region
         profile = provider_core.ergo_profile(replacing.model) if replacing is not None else None
         yield Select(
             PROFILE_CHOICES,

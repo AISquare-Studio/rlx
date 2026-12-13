@@ -125,7 +125,11 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
             assert isinstance(screen, ErgoAddScreen)
             key = screen.query_one("#ergo-key", Input)
             focused = app.focused is key
-            region = screen.query_one("#ergo-region", Input).value
+            region_field = screen.query_one("#ergo-region", Input)
+            region = region_field.value
+            focused = (
+                focused and region_field.border_title == "AWS Region"
+            )  # filled: no placeholder
             profile = screen.query_one("#ergo-profile", Select).value
             in_view = screen.query_one("#ergo-add", Button).region.bottom <= app.size.height
             assert not screen.query("#ergo-target")  # no Ergo account yet: nothing to ask
@@ -204,8 +208,9 @@ def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sen
             screen = app.screen
             target = screen.query_one("#ergo-target", Select)
             offered = [str(prompt) for prompt, value in target._options if value != Select.NULL]
+            shown = str(target.query_one("SelectCurrent #label", Static).render())
             chosen = (
-                target.value,
+                (target.value, shown),
                 screen.query_one("#ergo-region", Input).value,
                 screen.query_one("#ergo-profile", Select).value,
             )
@@ -223,7 +228,8 @@ def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sen
         "Replace the key of account 9 (bedrock-us) · us-east-1 · us profile",
         "Add another Ergo account",
     ]
-    assert (target, region, profile, focused) == ("9", "us-east-1", "us", True)
+    shown = "Replace the key of account 9 (bedrock-us) · us-east-1 · us profile"
+    assert (target, region, profile, focused) == (("9", shown), "us-east-1", "us", True)
     assert calls == [
         {"key": FAKE_KEY, "region": "us-east-1", "profile": "us", "slot": "9", "new": False}
     ]
