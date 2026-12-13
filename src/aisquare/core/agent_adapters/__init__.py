@@ -250,7 +250,7 @@ owner's with no keys, and `yes_option`, its first option that says Yes as drawn,
 captain tells the owner to choose; `None` for none. The captain asks it of the pane's own agent before
 `press` sends a key or a paste types a line: Claude Code's input box, chooser and trust
 dialog, `claude_screen.prompt_showing`; Codex's dialogs as `dialog_on_screen` reads them,
-its approval view a chooser on `1` and `Escape`),
+its approval view a chooser on its approve key `y` and `Escape`),
 `ready_on_screen` (whether its screen shows its prompt drawn with no turn running at it and
 nothing over it, so a typed line lands as a prompt, a draft allowed: the captain's word over
 a `working` read for its `say`, `press` and `paste`, `AgentScreen.ready`. Claude Code's
