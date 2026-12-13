@@ -10,7 +10,8 @@
 //! a run's (rlxd's own, the app's values on top), then a managed slot's own
 //! `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_TMPDIR`, or neither for the default account,
 //! even when the app's values carry one; and no `CLAUDE_SECURESTORAGE_CONFIG_DIR` but a
-//! managed slot's own.
+//! managed slot's own. It carries an agent's marks, as a run does (#97, [`crate::marks`]):
+//! a launch id of its own and its folder as its tree.
 //!
 //! - **`initialize`**, then **`mcp_status`** every [`STATUS_EVERY`], until it lists a
 //!   server and none of them is `pending`: that listing is the account's connectors now.
@@ -206,11 +207,15 @@ impl Runner {
             "connectors: account {}'s connectors are read (model_turns: 0)",
             account.slot
         );
-        let (mut env, unset) = account_env(&values, account);
+        let (mut env, mut unset) = account_env(&values, account);
         // Claude Code's secrets the app set (#52): none had, no start.
         env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
         // Claude Code's memory off (#68), as in its settings ([`argv::call_args`]).
         super::memory_off(&mut env);
+        // An agent's marks (#97), last: a launch of its own, its folder its tree.
+        let launch_id = crate::marks::new_launch_id()
+            .ok_or_else(|| failed("its launch id could not be made: no randomness".to_owned()))?;
+        crate::marks::mark(&mut env, &mut unset, &launch_id, &dir);
         let launch = Launch {
             program: program.clone(),
             args: argv::call_args(),
@@ -289,7 +294,7 @@ impl<R: AsyncBufRead + Unpin> Control<'_, R> {
     async fn listing(&mut self) -> Result<Listing, Failure> {
         let init = json!({"type": "control_request", "request_id": INIT_ID,
             "request": {"subtype": "initialize"}});
-        let until = Instant::now() + INIT_WAIT;
+        let until = Instant::now() + init_wait();
         self.send(&init, until).await?;
         if let Err(error) = self.reply_to(INIT_ID, until).await? {
             return Err(Failure::Broken(format!(
@@ -417,6 +422,25 @@ fn test_listing_wait() -> Option<Duration> {
 
 #[cfg(not(feature = "debug-methods"))]
 fn test_listing_wait() -> Option<Duration> {
+    None
+}
+
+/// The wait for `initialize`'s answer: [`INIT_WAIT`], or in a test build
+/// `RLXD_TEST_READ_INIT_MS`.
+fn init_wait() -> Duration {
+    test_init_wait().unwrap_or(INIT_WAIT)
+}
+
+#[cfg(feature = "debug-methods")]
+fn test_init_wait() -> Option<Duration> {
+    std::env::var("RLXD_TEST_READ_INIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis)
+}
+
+#[cfg(not(feature = "debug-methods"))]
+fn test_init_wait() -> Option<Duration> {
     None
 }
 

@@ -476,7 +476,7 @@ impl Runner {
         // A call's environment is a run's; an identity read's is its account's (4.3,
         // account_env): the app's values, then that account's homes, and no Keychain login
         // dir but its own.
-        let (mut env, unset) = match &call.account {
+        let (mut env, mut unset) = match &call.account {
             Some(account) => account_env(&values, account),
             None => (run_env(&values), Vec::new()),
         };
@@ -494,6 +494,12 @@ impl Runner {
         // Claude Code's memory off (#68), whatever the space: a call never runs in it.
         memory_off(&mut env);
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
+        // An agent's marks (#97), last, as a run's: what starts below it (an MCP server of the
+        // user's) is bound by rlx's board rule to its own empty folder and its launch.
+        let Some(launch_id) = run.launch_id() else {
+            return failed("the call's launch id could not be made: no randomness".to_owned());
+        };
+        crate::marks::mark(&mut env, &mut unset, &launch_id, &cwd);
         {
             // No hook key: no hook decides anything of this run.
             let mut inner = run.inner();
