@@ -67,11 +67,6 @@ SHARED: dict[str, tuple[int, str]] = {
     # The per-agent directory itself, and the rules around it.
     "services/agent_tmp.py": (2, "sets TMPDIR (TEMP, TMP), keeping the outer one"),
     "core/spawn.py": (2, "a tmux server started from an agent gets the outer TMPDIR back"),
-    "services/leftovers.py": (
-        1,
-        "reads another process's TMPDIR, never this one's, to tell which agent it was started "
-        "by: nothing is written or looked for there",
-    ),
     "services/usage_stats.py": (3, "throwaway-repository roots, <home>/tmp among them"),
     "core/workspace.py": (1, "a docstring"),
 }

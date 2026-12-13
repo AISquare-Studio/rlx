@@ -1091,6 +1091,8 @@ def emit_status(report: StatusReport) -> None:
 
 
 _CHECK_SYMBOL = {CheckStatus.ok: "✓", CheckStatus.warn: "⚠", CheckStatus.fail: "✗"}
+NOTICE_SYMBOL = "•"
+"""A row worth seeing though nothing failed (``DoctorCheck.notice``)."""
 
 
 def emit_doctor(checks: list[DoctorCheck]) -> None:
@@ -1118,8 +1120,9 @@ def emit_doctor(checks: list[DoctorCheck]) -> None:
         # An agent's row is named by its id; a beta agent's carries its mark, here and on
         # asq's Doctor page, never in the JSON (install.sh reads a row's name and detail).
         name = check.name + stage_mark_of(check.name)
-        console.print(f"{_CHECK_SYMBOL[check.status]} {name}: {check.detail}")
-        if check.fix and check.status is not CheckStatus.ok:
+        symbol = NOTICE_SYMBOL if check.notice else _CHECK_SYMBOL[check.status]
+        console.print(f"{symbol} {name}: {check.detail}")
+        if check.fix and (check.notice or check.status is not CheckStatus.ok):
             console.print(f"    → {check.fix}")
 
 

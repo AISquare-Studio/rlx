@@ -14,9 +14,11 @@ launch, never from a variable a test sets on them. The suite's own fixture
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30,10 +32,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.app import App, ComposeResult
+from textual.widgets import Collapsible, Static
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+from aisquare.cli.common import emit_doctor
+from aisquare.cli.ui.views.doctor import (
+    DoctorView,
+    names_a_command,
+    notices,
+    problems_first,
+    report_above_the_fold,
+    ui_way,
+)
 from aisquare.core import orchestrator, paths, process_table, procs
 from aisquare.core.config import WatchSettings
 from aisquare.core.spawn import TMP_KEY_ENV
@@ -65,8 +77,9 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Windows runs no
 
 
 def proc(pid: int, ppid: int, command: str, *, pgid: int | None = None) -> leftovers.Proc:
+    """``command`` is quoted as a shell's is, where an argument holds a space."""
     group = pid if pgid is None else pgid
-    return leftovers.Proc(pid, ppid, group, AT, command, elapsed=AGE)
+    return leftovers.Proc(pid, ppid, group, AT, tuple(shlex.split(command)), elapsed=AGE)
 
 
 class Machine:
@@ -295,6 +308,27 @@ def test_a_process_that_works_in_the_agents_own_worktree_is_found(
     assert machine.left() == [700, 701]
 
 
+@pytest.mark.parametrize(
+    ("folder", "left"), [("", []), ("packages/app", []), ("..", [700])], ids=["is", "holds", "in"]
+)
+def test_a_tree_a_live_agent_runs_in_says_nothing_of_the_ended_one(
+    folder: str, left: list[int], machine: Machine, tmp_path: Path
+) -> None:
+    """A live agent with no worktree of its own runs in an ended one's, or in a folder of it
+    (someone made it a project): what works there may be the live one's. The project's own
+    folder, above every worktree, is no such case."""
+    tree = tmp_path / "trees" / "coder-1"
+    (tree / "packages" / "app").mkdir(parents=True)
+    ends(agent(tree=tree), T0)
+    live = agent("manager", KEY2, pid=600)
+    with store_session() as store:
+        store.upsert_fleet_agent(live.model_copy(update={"cwd": (tree / folder).resolve()}))
+    machine.runs(proc(600, 490, "claude"), proc(700, 1, "/usr/bin/tail -f run.log"))
+    machine.folders[700] = os.path.realpath(tree)
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == left
+
+
 @posix_only
 def test_a_worktree_recorded_through_a_link_is_the_same_folder(
     machine: Machine, tmp_path: Path
@@ -394,16 +428,25 @@ GRADLE = "/usr/bin/java -cp /h/g.jar org.gradle.launcher.daemon.bootstrap.Gradle
         "tmux: server",
         "SCREEN -dmS work",
         "/usr/bin/ssh-agent -s",
+        "'ssh: /Users/me/.ssh/cm-x [mux]'",
         "ssh: /Users/me/.ssh/cm-x [mux]",
         "/opt/homebrew/bin/gpg-agent --daemon",
         GRADLE,
+        "/usr/bin/java -cp /h/k.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon",
+        "git fsmonitor--daemon run --detach --ipc-threads=8",
+        "/usr/libexec/git-core/git credential-cache--daemon /Users/me/.cache/git/socket",
+        "/usr/lib/git-core/git-credential-cache--daemon /x",
+        "/opt/homebrew/bin/vfkit --cpus 4",
         "bazel(workspace) --batch=false",
         "/opt/podman/bin/gvproxy -mtu 1500",
         "/usr/bin/emacs --daemon",
         "/opt/homebrew/bin/emacs-30.1 -q --fg-daemon=work",
-        "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+        "'/Applications/Visual Studio Code.app/Contents/MacOS/Electron'",
+        "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Sim",
+        "/Applications/Xcode.app/Contents/MacOS/Xcode",
+        "/Applications/Blender.app/Contents/Resources/Python.app/Contents/MacOS/Python -m idle",
         "/Users/me/Applications/PyCharm.app/Contents/MacOS/pycharm",
-        "/Users/me/.cache/puppeteer/Google Chrome for Testing.app/Contents/MacOS/Chrome",
+        "'/Users/me/.cache/puppeteer/Google Chrome for Testing.app/Contents/MacOS/Chrome'",
         "/usr/lib/firefox/firefox https://example.com/pull/1",
         "/opt/google/chrome/chrome http://localhost:5173",
         "/usr/share/code/code --wait /w/COMMIT_EDITMSG",
@@ -413,7 +456,7 @@ GRADLE = "/usr/bin/java -cp /h/g.jar org.gradle.launcher.daemon.bootstrap.Gradle
         "/usr/libexec/UserEventAgent (Aqua)",
         "/usr/sbin/distnoted agent",
         "/Users/me/uv/tools/aisquare-cli/bin/python /Users/me/.local/bin/rlx service run",
-        "/Users/me/Library/Application Support/pipx/venvs/x/bin/python /Users/me/bin/rlx watch",
+        "'/Users/me/Library/Application Support/x/bin/python' '/Users/me/my bin/rlx' watch",
         "/venv/bin/python -P -m aisquare --quiet hook auto-stop 3df2 --after 305",
         "/v/bin/python -E -P -m aisquare.services.store_broker --dir /x --owner-pid 1",
         "/v/bin/python3.13 -X utf8 -m aisquare.services.tray_process --icon x",
@@ -421,6 +464,7 @@ GRADLE = "/usr/bin/java -cp /h/g.jar org.gradle.launcher.daemon.bootstrap.Gradle
         "claude --session-id x",
         "/Users/me/.local/share/claude/versions/2.1.346 daemon",
         "node /opt/homebrew/bin/codex",
+        "node --max-old-space-size=4096 /opt/n/@openai/codex/bin/codex.js",
     ],
 )
 def test_what_serves_more_than_its_agent_is_never_said(command: str, machine: Machine) -> None:
@@ -469,6 +513,21 @@ def test_rlx_is_spared_by_every_name_it_is_started_as() -> None:
     "command",
     [
         WATCH,
+        "/opt/homebrew/Cellar/python@3.13/3.13.9/Frameworks/Python.framework/Versions/3.13/"
+        "Resources/Python.app/Contents/MacOS/Python serve.py",
+        "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/"
+        "Resources/Python.app/Contents/MacOS/Python -m http.server",
+        "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/"
+        "Versions/3.9/Resources/Python.app/Contents/MacOS/Python x.py",
+        "/Applications/Xcode-beta.app/Contents/Developer/usr/bin/git daemon",
+        "python3 /private/tmp/t/probe.py --root /Users/me/code/rlx",
+        "/v/bin/python3 sweep.py /w/rlxs/rlx --every 5",
+        "python3 -c 'import rlx' /opt/rlx",
+        "tail -f /Users/me/code/rlx",
+        "node /w/claude/server.js",
+        "/w/codex/serve --port 1",
+        "/usr/bin/tail -f /Applications/Safari.app/Contents/x.log",
+        "/usr/bin/git daemon --base-path=/x",
         "/bin/bash /w/aisquare/rlx/watch.sh",
         "python3 -m pytest tests/test_tmux.py",
         "python3 -m aisquare_tools.serve",
@@ -479,6 +538,8 @@ def test_rlx_is_spared_by_every_name_it_is_started_as() -> None:
     ],
 )
 def test_a_name_that_only_looks_like_one_of_those_is_still_a_leftover(command: str) -> None:
+    """The program says what a process is: not an argument, nor a folder, with such a name. A
+    framework Python, as ``ps`` shows Apple's and Homebrew's, runs from inside a ``Python.app``."""
     assert not leftovers.spared(proc(1, 1, command))
 
 
@@ -648,7 +709,7 @@ def test_the_doctor_lists_them_in_words_with_no_command_and_no_button(
 
     row = diagnostics._check_left_behind()
     assert row is not None and row.name == "left behind by agents"
-    assert row.status is CheckStatus.warn
+    assert row.notice and row.status is CheckStatus.ok, "worth seeing: nothing failed"
     assert row.detail == (
         f"2 processes still running. coder-1 in {PROJECT}: bash (process 511, for 2 days 18 "
         "hours) and awk (process 512, for 2 days 18 hours)"
@@ -658,6 +719,47 @@ def test_the_doctor_lists_them_in_words_with_no_command_and_no_button(
     assert ui_way(row, {}, manager="manager") == row.fix, "said as it is: no Ask button"
     assert onboarding.fix_commands([row]) == []
     assert leftovers.ledger_path().read_text() == before, "a look writes nothing"
+
+
+def test_asqs_doctor_shows_it_above_the_fold_and_counts_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The mark beside Doctor counts what fails or warns, by status (``app``'s
+    ``_show_doctor_findings``): a notice is neither, and is no passing check either."""
+    row = diagnostics._notice("left behind by agents", "2 processes still running.", "rlx lists.")
+    fine, bad = diagnostics._ok("store", "readable"), diagnostics._warn("fleet", "slow", "wait")
+    assert row.status not in (CheckStatus.warn, CheckStatus.fail)
+    assert problems_first([row, fine, bad]) == ([bad], [fine]) and notices([fine, row]) == [row]
+
+    class Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield DoctorView(refresh=lambda cwd: [])
+
+    shown = {}
+
+    async def go() -> None:
+        host = Host()
+        async with host.run_test(size=(100, 40)) as pilot:
+            view = host.query_one(DoctorView)
+            for name, checks in {"alone": [row, fine], "beside": [fine, row, bad]}.items():
+                view.show(checks)
+                await pilot.pause()
+                shown[name] = str(view.query_one("#doctor-report", Static).render()).rstrip("\n")
+                assert view.query_one("#doctor-passed", Collapsible).title == "1 passed"
+                assert not view.fixes and not view.asks
+
+    asyncio.run(go())
+    said = "• left behind by agents: 2 processes still running.\n    → rlx lists."
+    assert shown["alone"] == f"No problems found.\n\n{said}"
+    alone = report_above_the_fold([fine, row], {})
+    green = [alone.plain[span.start : span.end] for span in alone.spans if span.style == "green"]
+    assert green == ["No problems found."] and not alone.style, "its colour ends with its line"
+    assert shown["beside"] == f"⚠ fleet: slow\n    → wait\n{said}", "below what needs a person"
+
+    assert report_above_the_fold([fine], {}).plain == "No problems found."
+    assert report_above_the_fold([], {}).plain == "(no checks yet)"
+    emit_doctor([row, fine])
+    assert capsys.readouterr().out == f"{said}\n✓ store: readable\n", "and at a shell"
 
 
 def test_the_row_names_five_and_counts_the_rest() -> None:
@@ -707,47 +809,47 @@ def test_the_listing_is_read_with_its_start_as_procs_writes_it() -> None:
         "\n"
     )
     bash, shell, linux = leftovers.parse(text)
-    assert bash == leftovers.Proc(511, 1, 510, AT, "/bin/bash /a b  log", elapsed=AGE)
+    assert bash == leftovers.Proc(511, 1, 510, AT, ("/bin/bash", "/a", "b", "log"), elapsed=AGE)
     assert bash.name == "bash" and shell.name == "zsh"
     assert (bash.tty, shell.tty, linux.tty) == (False, True, False)
 
 
 @posix_only
 def test_only_the_environments_own_tmpdir_says_whose_a_process_is(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Not a command line that ends in one, nor another home's, nor the outer directory a
-    launch from inside an agent keeps beside its own, nor any other."""
-    monkeypatch.setattr(sys, "platform", "darwin")
-    own = paths.agent_tmp_dir(KEY)
-    commands = {
-        700: f"srv new-session -e TMPDIR={own}",
-        701: "python3 serve.py",
-        702: "python3 other.py",
-        703: "python3 plain.py",
+    """Not an argument or another variable that names one, nor another home's, nor the outer
+    directory a launch from inside an agent keeps beside its own, nor any other."""
+    monkeypatch.setattr(paths, "agent_tmp_root", lambda: tmp_path / "a home" / "tmp")
+    own = str(paths.agent_tmp_dir(KEY))
+    started = {
+        700: (("srv", "-e", f"TMPDIR={own}"), {"HOME": "/Users/me"}),
+        701: (("python3", "serve.py"), {"HOME": "/Users/me", "TMPDIR": own}),
+        702: (("python3", "other.py"), {"TMPDIR": f"/Users/me/elsewhere/tmp/{KEY}"}),
+        703: (("python3", "plain.py"), {"AISQUARE_OUTER_TMPDIR": own, "TMPDIR": "/var/x/T/"}),
+        704: (("python3", "odd.py"), {"FOO": f"x TMPDIR={own}", "TMPDIR": "/var/x/T/"}),
+        705: (("python3", "odd.py"), {"FOO": f"x TMPDIR={own}"}),
+        706: (("/bin/bash", "x.sh"), {}),
     }
-    environments = {
-        700: "HOME=/Users/me TERM=xterm",
-        701: f"HOME=/Users/me TMPDIR={own} TERM=xterm",
-        702: f"TMPDIR=/Users/me/elsewhere/tmp/{KEY}",
-        703: f"AISQUARE_OUTER_TMPDIR={own} TMPDIR=/var/folders/x/T/ TERM=xterm",
-    }
-    text = "".join(f"  {pid} {commands[pid]} {environments[pid]}\n" for pid in commands)
-    monkeypatch.setattr(leftovers, "_ps", lambda args: text)
-    asked = [proc(pid, 1, command) for pid, command in commands.items()]
+    said = {pid: procs.Invocation(*each) for pid, each in started.items()}
+    monkeypatch.setattr(procs, "invocation", lambda pid: said.get(pid))
+    asked = [proc(pid, 1, "x") for pid in (*started, 799)]
     assert leftovers._keys_carried(asked) == {701: KEY}
     assert leftovers._keys_carried([]) == {}
 
 
-@posix_only
-def test_a_home_with_a_space_in_its_path_is_read_whole(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(paths, "agent_tmp_root", lambda: tmp_path / "a home" / "tmp")
-    text = f"  701 python3 a.py TMPDIR={tmp_path}/a home/tmp/{KEY} TERM=xterm\n"
-    monkeypatch.setattr(leftovers, "_ps", lambda args: text)
-    assert leftovers._keys_carried([proc(701, 1, "python3 a.py")]) == {701: KEY}
+def test_the_arguments_are_the_kernels_not_a_lines_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``ps`` writes them as one line: a program with a space in its path would be another."""
+    line = "  511 1 511 ?? 05:09 Sat Dec 12 10:00:00 2026 /A pp/python /x/rlx service run\n"
+    line += "  512 1 512 ?? 05:09 Sat Dec 12 10:00:00 2026 /bin/bash gone.sh\n"
+    monkeypatch.setattr(leftovers, "_listing", lambda: line)
+    monkeypatch.setattr(procs, "inspect", lambda pid: procs.ProcInfo(1, AT, ""))
+    exact = procs.Invocation(("/A pp/python", "/x/rlx", "service", "run"), {})
+    monkeypatch.setattr(procs, "invocation", lambda pid: exact if pid == 511 else None)
+    table = leftovers._table()
+    assert table is not None
+    assert table[511].argv == exact.argv and leftovers.spared(table[511])
+    assert table[512].argv == ("/bin/bash", "gone.sh"), "unread: the line's words"
 
 
 # --- real processes ----------------------------------------------------------------------------
@@ -836,6 +938,10 @@ def test_a_job_a_really_launched_agent_left_is_found_by_what_it_inherited(
     ends(gone, T0)
 
     left = strays(inherited[KEY])
+    odd = {k: v for k, v in inherited[KEY].items() if k != "TMPDIR"}
+    odd["FOO"] = f"x TMPDIR={inherited[KEY]['TMPDIR']}"  # its value names one: it is not one
+    strays(odd)
+    strays({**odd, "TMPDIR": str(tmp_path)})
     strays(inherited[KEY2])  # a live agent's
     strays({k: v for k, v in os.environ.items() if k not in ("TMPDIR", TMP_KEY_ENV)})
 

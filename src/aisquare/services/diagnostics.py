@@ -467,6 +467,12 @@ def _ok(name: str, detail: str, *, offer: str | None = None) -> DoctorCheck:
     return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, offer=offer)
 
 
+def _notice(name: str, detail: str, says: str) -> DoctorCheck:
+    """A row worth seeing though nothing failed (``DoctorCheck.notice``): ``says``, in plain
+    words, what the person can do about it, if anything."""
+    return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, fix=says, notice=True)
+
+
 def _warn(name: str, detail: str, fix: str, *, ui_fix: str | None = None) -> DoctorCheck:
     """A warning; ``ui_fix`` is what asq's Doctor says in place of the shell's ``fix``, where
     rlx itself has the way (R13)."""
@@ -3381,8 +3387,9 @@ def _check_left_behind() -> DoctorCheck | None:
     """``left behind by agents`` (FS1): the background processes ended agents started that still
     run (``services.leftovers``), each by its program, its number and how long it has run. rlx
     ends none of them, so the row has no button and names no command: whether one is in use by
-    now is the person's to know. ``None`` (no row) where no watcher has noted anything, or the
-    processes cannot be read."""
+    now is the person's to know. A notice, never a warning: nothing failed, and one may be left
+    on purpose. ``None`` (no row) where no watcher has noted anything, or the processes cannot
+    be read."""
     from aisquare.services import leftovers
 
     name = "left behind by agents"
@@ -3397,7 +3404,7 @@ def _check_left_behind() -> DoctorCheck | None:
     except Exception:  # a look that fails says nothing: the store's own rows say what is wrong
         return None
     names = {project: row.root.name for project, row in rows.items() if row is not None}
-    return _warn(
+    return _notice(
         name,
         leftovers.row_said(left, names),
         "rlx lists them and ends none, as one may be in use by now. One you know is not needed "

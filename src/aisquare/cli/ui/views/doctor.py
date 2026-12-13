@@ -54,6 +54,9 @@ from aisquare.services.onboarding import FixCommand, FixResult, Runner
 log = logging.getLogger("aisquare.ui.doctor")
 _SYMBOL = {CheckStatus.ok: "✓", CheckStatus.warn: "⚠", CheckStatus.fail: "✗"}
 _STYLE = {CheckStatus.ok: "green", CheckStatus.warn: "yellow", CheckStatus.fail: "bold red"}
+_NOTICE = ("•", "bold")
+"""The mark and style of a row worth seeing though nothing failed (``DoctorCheck.notice``), the
+CLI's own mark: no colour, which here says how bad it is."""
 FIX_WORKER = "doctor-fix"
 """The worker a one-click fix runs in (and the doctor after it): it writes."""
 ASK_WORKER = "doctor-ask-manager"
@@ -158,6 +161,8 @@ def ui_way(
     own ``ui_fix``; else the one-click button its fix makes (``buttons``: check name → its
     title); else, when a manager runs, the Ask button beside it; else plain words. ``None``
     for a row that is ok or has no fix. Never a command: the manager, asked, is handed it."""
+    if check.notice:
+        return check.fix  # plain words, always: the row has nothing to run
     if check.status is CheckStatus.ok:
         offered = buttons.get(check.name) if check.offer else None
         return f"{offered} below, if you want it" if offered else None
@@ -206,7 +211,8 @@ def render_checks(
     text = Text()
     for check in checks:
         name = shown_name(check.name) + stage_mark_of(check.name)  # a beta agent's, as the CLI's
-        text.append(f"{_SYMBOL[check.status]} {name}: ", style=_STYLE[check.status])
+        symbol, style = _NOTICE if check.notice else (_SYMBOL[check.status], _STYLE[check.status])
+        text.append(f"{symbol} {name}: ", style=style)
         text.append(f"{check.detail}\n")
         way = ui_way(check, buttons or {}, manager=manager)
         if way is not None:
@@ -222,12 +228,37 @@ _ORDER = {CheckStatus.fail: 0, CheckStatus.warn: 1, CheckStatus.ok: 2}
 def problems_first(checks: Iterable[DoctorCheck]) -> tuple[list[DoctorCheck], list[DoctorCheck]]:
     """``(problems, passed)``: the rows that fail, then those that warn, each in the order the
     doctor gave them, and the rows that pass (Q5: the problems are what a person opens the
-    Doctor for; the passing checks fold behind one line)."""
-    rows = list(checks)
+    Doctor for; the passing checks fold behind one line). A notice is neither
+    (:func:`notices`)."""
+    rows = [check for check in checks if not check.notice]
     problems = sorted(
         (c for c in rows if c.status is not CheckStatus.ok), key=lambda c: _ORDER[c.status]
     )
     return problems, [c for c in rows if c.status is CheckStatus.ok]
+
+
+def notices(checks: Iterable[DoctorCheck]) -> list[DoctorCheck]:
+    """The rows worth seeing though nothing failed (``DoctorCheck.notice``): below the problems,
+    above the fold."""
+    return [check for check in checks if check.notice]
+
+
+def report_above_the_fold(
+    checks: list[DoctorCheck], buttons: Mapping[str, str], *, manager: str | None = None
+) -> Text:
+    """What asq's Doctor opens on: the problems, or that there are none, then what is worth
+    seeing though nothing failed (:func:`notices`), in its own plain colour."""
+    problems, _passed = problems_first(checks)
+    seen = notices(checks)
+    text = Text()
+    if problems or not checks:
+        text.append_text(render_checks(problems, buttons, manager=manager))
+    else:
+        text.append("No problems found.", style="green")
+        text.append("\n\n" if seen else "")
+    if seen:
+        text.append_text(render_checks(seen))
+    return text
 
 
 def passed_title(count: int) -> str:
@@ -541,11 +572,8 @@ class DoctorView(VerticalScroll):
         buttons: dict[str, str] = {}
         for fix in onboarding.fix_commands(self.checks):
             buttons.setdefault(fix.check, fix.title)
-        problems, passed = problems_first(self.checks)
-        if problems or not passed:
-            report = render_checks(problems, buttons, manager=self._manager_name())
-        else:
-            report = Text("No problems found.", style="green")
+        _problems, passed = problems_first(self.checks)
+        report = report_above_the_fold(self.checks, buttons, manager=self._manager_name())
         self.query_one("#doctor-report", Static).update(report)
         fold = self.query_one("#doctor-passed", Collapsible)
         fold.title = passed_title(len(passed))

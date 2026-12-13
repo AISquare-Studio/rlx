@@ -19,7 +19,8 @@ ruling on #936).
   ticks. Kept in ``~/.rlx/watch/agent-processes.json``. This finds any program.
 - **Its temporary directory is the agent's.** ``TMPDIR`` is ``<home>/tmp/<key>`` in everything an
   agent starts (``agent_tmp.prepare``), so it names the agent and this home. Read from the
-  environment alone, never from a command line that merely names one. macOS shows no
+  kernel's own copy of the environment (``procs.invocation``), where each variable is apart:
+  never from an argument, or another variable's value, that merely names one. macOS shows no
   environment of its own programs (``/bin/bash``, ``/usr/bin/tail``, ``/bin/sleep``): there this
   finds a ``python``, a ``node``, a ``java`` or a Homebrew tool, and nothing of macOS's own.
 - **It works in the agent's own worktree**, the one rlx made for it: where an agent's commands
@@ -48,7 +49,6 @@ person started in an agent's worktree, and detached. Each costs a line, and noth
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -72,23 +72,24 @@ PROGRAMS = frozenset({"aisquare", "asq", "relax", "rlx"})
 
 SHARED = frozenset(
     {"tmux", "screen", "zellij", "ssh-agent", "gpg-agent", "dirmngr", "keyboxd", "scdaemon"}
-    | {"watchman", "adb", "sccache", "bazel", "dockerd", "colima", "limactl", "gvproxy"}
+    | {"watchman", "adb", "sccache", "bazel", "dockerd", "colima", "limactl", "gvproxy", "vfkit"}
+    | {"git-credential-cache--daemon"}
 )
 """Programs that go to the background to serve whoever asks next, not only the agent that
 happened to start them. Matched without case: GNU screen's server calls itself ``SCREEN``."""
 
-SERVES_BY_ARGUMENTS = re.compile(
-    r"org\.gradle\.launcher\.daemon|^ssh: .*\[mux\]|^\S*emacs\S* (?:.* )?--(?:bg-|fg-)?daemon\b"
-)
-"""The same, told by the whole command: Gradle's daemon is a ``java``, a shared SSH connection
-an ``ssh``, Emacs's server an ``emacs``."""
+SHARED_BY_ARGUMENT: dict[str, tuple[str, ...]] = {
+    "java": ("org.gradle.launcher.daemon", "org.jetbrains.kotlin.daemon"),
+    "git": ("fsmonitor--daemon", "credential-cache--daemon"),
+    "emacs": ("--daemon", "--bg-daemon", "--fg-daemon"),
+}
+"""The same, told by an argument: what the program's name starts with, and what one of its
+arguments does. Gradle's and Kotlin's build daemons, git's, and Emacs's server."""
 
 SYSTEM = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/usr/lib/systemd/")
 """Where the system's own services run from. The shells and tools an agent runs are not there."""
 
 APP_FOLDERS = ("/Applications/", "/opt/google/", "/snap/", "/app/", "/usr/share/code/")
-APP_BUNDLE = re.compile(r"^/.*?\.app/Contents/")
-"""A macOS app, wherever it is kept: ``~/Applications``, a tool's own cache."""
 APPS = frozenset(
     {"firefox", "firefox-bin", "firefox-esr", "chrome", "google-chrome", "chromium", "brave"}
     | {"chromium-browser", "msedge", "vivaldi-bin", "opera", "epiphany", "thunderbird"}
@@ -101,13 +102,14 @@ APPS = frozenset(
 """The person's apps on Linux, by name: nothing in their path says they are one. An agent's
 command that opens a link may be what starts the browser, which is the person's from then on."""
 
-_RLX = re.compile(
-    r"^(?:/(?:[^/ ]+/)*)?(?:{names})(?: |$)"
-    r"|python[\w.]*(?: -[XW] \S+| -\S+)*(?: -m aisquare(?:\.[\w.]+)*| /(?:[^/]+/)*(?:{names}))"
-    r"(?: |$)".replace("{names}", "|".join(sorted(PROGRAMS)))
-)
-"""rlx in a process's command line: its CLI by any name, run by a Python whose path may hold a
-space (pipx's does on macOS), or one of its helpers (``python -m aisquare.services.…``)."""
+_XCODE_TOOLS = re.compile(r"^/(?:[^/]+/)*?Xcode[^/]*\.app/Contents/Developer/")
+"""Xcode's developer tools: ``git``, ``python3`` and the compilers, kept inside an app."""
+_PYTHON_APP = re.compile(r"/Python\.app/Contents/MacOS/[^/]+$")
+"""The program of a framework Python, Apple's, Homebrew's and python.org's ``python3`` alike:
+they run from inside a bundle of their own, and are no app of the person's."""
+
+_TAKES_A_VALUE = frozenset({"-X", "-W"})
+"""Python's options whose value is the next argument."""
 
 GROUPS_KEPT = timedelta(minutes=2)
 """A noted process group is trusted only while ticks keep seeing someone in it, so after a
@@ -133,16 +135,24 @@ class Proc:
     pgid: int
     started: str
     """When it started, as ``core.procs`` writes it: with the pid, which process it is."""
-    command: str
+    argv: tuple[str, ...]
+    """What it was started as: the program, then each argument."""
     tty: bool = False
     """It has a controlling terminal: someone may be at it."""
     elapsed: int | None = None
     """Seconds since it started."""
 
     @property
+    def program(self) -> str:
+        """Its program, as it was started, less what a server writes after its name there
+        (``ssh: /x/y [mux]``, ``tmux: server``)."""
+        program = self.argv[0] if self.argv else ""
+        return program if program.startswith("/") else program.partition(": ")[0]
+
+    @property
     def name(self) -> str:
-        """Its program's own name: ``bash`` for ``/bin/bash watch.sh`` and for ``-bash``."""
-        return self.command.split(" ", 1)[0].rsplit("/", 1)[-1].lstrip("-").rstrip(":")
+        """Its program's own name: ``bash`` for ``/bin/bash`` and for ``-bash``."""
+        return self.program.rsplit("/", 1)[-1].lstrip("-").rstrip(":")
 
 
 @dataclass
@@ -228,9 +238,10 @@ def _look(
     ledger: dict[str, Noted], store: ContextStore, table: Mapping[int, Proc], now: datetime
 ) -> list[Left]:
     """Note what is there in ``ledger``, and what the ended agents among it left."""
-    newest = _newest(store.fleet_label_heads())
+    heads = store.fleet_label_heads()
+    newest = _newest(heads)
     roots = _note_live(ledger, newest, table)
-    _note_marked(ledger, newest, table)
+    _note_marked(ledger, newest, table, [row.cwd for row in heads if row.ended_at is None])
     left = []
     for key, noted in list(ledger.items()):
         row = newest.get(key) or store.get_fleet_agent(noted.agent)
@@ -296,10 +307,13 @@ def _note_live(
 
 
 def _note_marked(
-    ledger: dict[str, Noted], newest: Mapping[str, FleetAgent], table: Mapping[int, Proc]
+    ledger: dict[str, Noted],
+    newest: Mapping[str, FleetAgent],
+    table: Mapping[int, Proc],
+    live: Iterable[Path],
 ) -> None:
     """Note each orphan in a noted group, or whose ``TMPDIR`` or working folder is a fleet
-    agent's own."""
+    agent's own. ``live``: the folders the live agents run in."""
     known = {pid for noted in ledger.values() for pid in noted.procs}
     by_group = {group: noted for noted in ledger.values() for group in noted.groups}
     asked = []
@@ -311,7 +325,8 @@ def _note_marked(
         elif not spared(proc):
             asked.append(proc)
     marked = _keys_carried(asked)
-    marked.update(_keys_by_folder([proc for proc in asked if proc.pid not in marked], newest))
+    rest = [proc for proc in asked if proc.pid not in marked]
+    marked.update(_keys_by_folder(rest, newest, live))
     for pid, key in marked.items():
         row = newest.get(key)
         if key not in ledger:
@@ -321,41 +336,99 @@ def _note_marked(
         ledger[key].procs[pid] = table[pid].started
 
 
-def _keys_by_folder(asked: Iterable[Proc], newest: Mapping[str, FleetAgent]) -> dict[int, str]:
-    """pid → the key of the agent in whose own worktree each of ``asked`` works; a live agent's
-    before an ended one's, where two had the same."""
+def _keys_by_folder(
+    asked: Iterable[Proc], newest: Mapping[str, FleetAgent], live: Iterable[Path]
+) -> dict[int, str]:
+    """pid → the key of the agent in whose own worktree each of ``asked`` works. An ended
+    agent's tree that is, or holds, the folder a ``live`` one runs in says nothing: what works
+    there may be the live one's."""
     pids = [proc.pid for proc in asked]
-    rows = sorted(newest.items(), key=lambda item: item[1].ended_at is None)
-    trees = {os.path.realpath(row.cwd): key for key, row in rows if row.worktree} if pids else {}
-    if not trees:
+    if not pids or not any(row.worktree for row in newest.values()):
         return {}
+    taken = [os.path.realpath(folder) for folder in live]
+    trees: dict[str, str] = {}
+    for key, row in newest.items():
+        tree = os.path.realpath(row.cwd) if row.worktree else ""
+        if tree and (row.ended_at is None or not any(_within(each, tree) for each in taken)):
+            trees[tree] = key
     found: dict[int, str] = {}
     for pid, folder in process_table.working_dirs(pids).items():
-        for each in (folder, *map(str, Path(folder).parents)):
-            if each in trees:
-                found[pid] = trees[each]
-                break
+        inside = [tree for tree in trees if _within(folder, tree)]
+        if inside:
+            found[pid] = trees[max(inside, key=len)]
     return found
 
 
-def spared(proc: Proc) -> bool:
-    """Whether ``proc`` is never said to be a leftover, whoever started it (the module's list)."""
-    from aisquare.core.agent_adapters import adapters
+def _within(folder: str, tree: str) -> bool:
+    """Whether ``folder`` is ``tree``, or somewhere in it."""
+    return folder == tree or folder.startswith(tree.rstrip(os.sep) + os.sep)
 
-    # An agent by any folder or name in what runs: its program by name, by its version's own
-    # file, or the script a ``node`` runs.
-    runs = {part for word in proc.command.split(" ")[:2] for part in word.split("/")}
-    name = proc.name.lower()
+
+def spared(proc: Proc) -> bool:
+    """Whether ``proc`` is never said to be a leftover, whoever started it (the module's list):
+    by its program, never by an argument or a folder that only has such a name."""
     return (
         proc.tty
-        or name.partition("(")[0] in SHARED  # a Bazel server is ``bazel(<workspace>)``
-        or SERVES_BY_ARGUMENTS.search(proc.command) is not None
-        or name in APPS
-        or proc.command.startswith((*SYSTEM, *APP_FOLDERS))
-        or APP_BUNDLE.search(proc.command) is not None
-        or not runs.isdisjoint(adapter.binary for adapter in adapters())
-        or _RLX.search(proc.command) is not None
+        or proc.program.startswith(SYSTEM)
+        or _serves_anyone(proc)
+        or _is_an_app(proc)
+        or _is_an_agent(proc)
+        or _is_rlx(proc)
     )
+
+
+def _serves_anyone(proc: Proc) -> bool:
+    name = proc.name.lower()
+    if name.partition("(")[0] in SHARED:  # a Bazel server is ``bazel(<workspace>)``
+        return True
+    if name == "ssh" and any(word.endswith("[mux]") for word in proc.argv):
+        return True  # a connection kept open for the next ``ssh`` there
+    return any(
+        name.startswith(program) and any(word.startswith(marks) for word in proc.argv[1:])
+        for program, marks in SHARED_BY_ARGUMENT.items()
+    )
+
+
+def _is_an_app(proc: Proc) -> bool:
+    place = _PYTHON_APP.sub("/", _XCODE_TOOLS.sub("/", proc.program))
+    return (
+        proc.name in APPS
+        or place.startswith(APP_FOLDERS)
+        or ".app/Contents/" in place  # a bundle, wherever it is kept
+    )
+
+
+def _is_an_agent(proc: Proc) -> bool:
+    """A coding agent: by its program's name, by its version's own file
+    (``…/<agent>/versions/<n>``), or as the script a ``node`` runs."""
+    from aisquare.core.agent_adapters import adapters
+
+    agents = {adapter.binary for adapter in adapters()}
+    path = proc.program.split("/")
+    script = next((word for word in proc.argv[1:] if not word.startswith("-")), "")
+    return (
+        proc.name in agents
+        or (path[-2:-1] == ["versions"] and path[-3] in agents)
+        or (proc.name in ("node", "bun", "deno") and Path(script).stem in agents)
+    )
+
+
+def _is_rlx(proc: Proc) -> bool:
+    """rlx's CLI by any name, or a Python that runs it or one of its helpers
+    (``python -m aisquare.services.…``)."""
+    if proc.name in PROGRAMS:
+        return True
+    if not proc.name.lower().startswith("python"):
+        return False
+    words = iter(proc.argv[1:])
+    for word in words:
+        if word == "-m":
+            return next(words, "").partition(".")[0] == "aisquare"
+        if word in _TAKES_A_VALUE:
+            next(words, "")
+        elif word == "-c" or not word.startswith("-"):
+            return word.rsplit("/", 1)[-1] in PROGRAMS
+    return False
 
 
 def _orphan(proc: Proc, table: Mapping[int, Proc]) -> bool:
@@ -471,14 +544,17 @@ def _table() -> dict[int, Proc] | None:
     text = _listing()
     if text is None:
         return None
-    found = {proc.pid: proc for proc in parse(text)}
-    if sys.platform.startswith("linux"):  # ps works lstart out, and it can move by a second
-        for pid, proc in list(found.items()):
-            info = procs.inspect(pid)
+    found = {}
+    for proc in parse(text):
+        started = proc.started
+        if sys.platform.startswith("linux"):  # ps works lstart out: it can move by a second
+            info = procs.inspect(proc.pid)
             if info is None:
-                del found[pid]
-            else:
-                found[pid] = replace(proc, started=info.started)
+                continue
+            started = info.started
+        exact = procs.invocation(proc.pid)  # ps writes the arguments as one line
+        argv = exact.argv if exact is not None and exact.argv else proc.argv
+        found[proc.pid] = replace(proc, started=started, argv=argv)
     return found
 
 
@@ -499,7 +575,7 @@ def parse(text: str) -> list[Proc]:
                     ppid,
                     pgid,
                     " ".join(words[5:10]),
-                    words[10].strip(),
+                    tuple(words[10].split()),
                     tty=words[3].strip("?-") != "",
                     elapsed=process_table.parse_etime(words[4]),
                 )
@@ -514,40 +590,17 @@ def _listing() -> str | None:
     return _ps(["-U", str(os.getuid()), "-ww", "-o", _COLUMNS])
 
 
-_TMPDIR = re.compile(r"(?:^| )TMPDIR=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)")
-"""``TMPDIR`` in an environment ``ps`` wrote as one line."""
-
-
 def _keys_carried(asked: Iterable[Proc]) -> dict[int, str]:
     """pid → the key of this home's agent whose temporary directory its ``TMPDIR`` names, for
-    each of ``asked`` that shows one."""
-    wanted = {proc.pid: proc for proc in asked}
+    each of ``asked`` whose environment the kernel shows."""
     found: dict[int, str] = {}
-    if not wanted:
-        return found
-    if sys.platform.startswith("linux"):
-        for pid in wanted:
-            with contextlib.suppress(OSError):
-                said = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace")
-                pairs = (pair.partition("=") for pair in said.split("\0"))
-                _take_key(found, pid, {name: value for name, _, value in pairs}.get("TMPDIR", ""))
-        return found
-    text = _ps(["-E", "-ww", "-o", "pid=,command=", "-p", ",".join(map(str, wanted))])
-    for line in (text or "").splitlines():
-        pid_text, _, said = line.strip().partition(" ")
-        proc = wanted.get(int(pid_text)) if pid_text.isdigit() else None
-        # ps writes the environment after the command line, which is left out here: only
-        # what follows the very command the listing had is the environment.
-        if proc is not None and said.strip().startswith(proc.command):
-            named = _TMPDIR.search(said.strip()[len(proc.command) :])
-            _take_key(found, proc.pid, named[1] if named is not None else "")
+    for proc in asked:
+        started_with = procs.invocation(proc.pid)
+        if started_with is not None:
+            own = agent_tmp.own_dir(started_with.env)
+            if own is not None:
+                found[proc.pid] = own.name
     return found
-
-
-def _take_key(found: dict[int, str], pid: int, tmpdir: str) -> None:
-    own = agent_tmp.own_dir({agent_tmp.VARS[0]: tmpdir})
-    if own is not None:
-        found[pid] = own.name
 
 
 def _ps(args: list[str]) -> str | None:
@@ -567,7 +620,7 @@ def _ps(args: list[str]) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return completed.stdout or None  # -p exits 1 when one of the pids is gone
+    return completed.stdout if completed.returncode == 0 else None
 
 
 # --- the ledger ---------------------------------------------------------------------------------

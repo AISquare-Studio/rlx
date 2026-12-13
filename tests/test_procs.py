@@ -280,3 +280,61 @@ def test_liveness_on_windows_asks_the_process_and_never_signals_it(
     assert procs.alive(os.getpid()) is True
     assert procs.alive(0) is False
     assert (signalled, asked) == ([], [os.getpid()])
+
+
+# --- what a process was started with ------------------------------------------------------
+
+
+def _procargs(argv: list[bytes], environ: list[bytes], after: bytes = b"") -> bytes:
+    """``KERN_PROCARGS2`` as macOS lays it out: the count, the path and its padding, then the
+    arguments and the variables, then an empty string and words of the kernel's own."""
+    words = b"".join(word + b"\0" for word in (*argv, *environ))
+    count = len(argv).to_bytes(4, sys.byteorder)
+    return count + b"/usr/local/bin/tool\0\0\0\0\0" + words + b"\0" + after
+
+
+def test_each_argument_and_each_variable_is_read_apart() -> None:
+    found = procs.parse_procargs(
+        _procargs(
+            [b"/My Tools/tool", b"a b", b"", b"TMPDIR=/no"],
+            [b"FOO=x TMPDIR=/decoy", b"TMPDIR=/one two", b"EMPTY=", b"Q=a=b"],
+            b"ptr_munge=\0main_stack=\0",
+        )
+    )
+    assert found is not None
+    assert found.argv == ("/My Tools/tool", "a b", "", "TMPDIR=/no")
+    assert found.env == {
+        "FOO": "x TMPDIR=/decoy",
+        "TMPDIR": "/one two",
+        "EMPTY": "",
+        "Q": "a=b",
+    }, "the kernel's own words after the variables are none of them"
+    hidden = procs.parse_procargs(_procargs([b"/bin/sleep", b"20"], []))
+    assert hidden == procs.Invocation(("/bin/sleep", "20"), {})
+    assert procs.parse_procargs(None) is None and procs.parse_procargs(b"\1") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows is not read")
+def test_a_child_is_read_as_it_was_started() -> None:
+    env = {"PATH": "/usr/bin:/bin", "FOO": "x TMPDIR=/decoy", "TMPDIR": "/real one"}
+    code = "import sys; print('up', flush=True); sys.stdin.read()"
+    argv = [sys.executable, "-c", code, "a b", "c"]
+    with subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        assert child.stdout is not None and child.stdout.readline() == b"up\n"
+        found = procs.invocation(child.pid)
+    assert found is not None
+    assert found.argv[1:] == tuple(argv[1:])
+    assert {name: found.env.get(name) for name in env} == env
+    assert procs.invocation(child.pid) is None, "gone"
+    assert procs.invocation(0) is None and procs.invocation(-1) is None
+
+
+def test_what_cannot_be_asked_is_not_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(pid: int) -> bytes:
+        raise OSError("no such call")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(procs, "_procargs", broken)
+    assert procs.invocation(os.getpid()) is None
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert procs.invocation(os.getpid()) is None

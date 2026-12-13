@@ -111,9 +111,9 @@ narrowing their environment would be change without a reason:
   * ``services/file_events.py::_ask_macos`` — ``osascript`` on macOS: the Doctor's *Free it*,
     fseventsd restarted behind macOS's own administrator dialog (FS1). One fixed line, only
     ever from a person's click. No model.
-  * ``services/leftovers.py::_ps`` — ``ps -U <uid>`` and ``ps -E -p <pids>``: this user's
-    processes, and whose temporary directory an orphan has, for the background processes an
-    ended agent left running, which rlx says and never ends (FS1). Listings, no model.
+  * ``services/leftovers.py::_ps`` — ``ps -U <uid>``: this user's processes, for the
+    background processes an ended agent left running, which rlx says and never ends (FS1). A
+    listing, no model.
   * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
     agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
@@ -724,9 +724,8 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/leftovers.py::_ps": Seam(
         EXCLUDED,
-        "`ps -U <uid>` and `ps -E -p <pids>`: this user's processes, and whose temporary "
-        "directory an orphan has, for the background processes an ended agent left running, "
-        "which rlx says and never ends (FS1); listings, no model",
+        "`ps -U <uid>`: this user's processes, for the background processes an ended agent "
+        "left running, which rlx says and never ends (FS1); a listing, no model",
         strips_identity=True,
     ),
     "aisquare/core/load.py::_notifyutil": Seam(
