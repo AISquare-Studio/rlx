@@ -53,8 +53,9 @@ NUMBERED_CHOICE = re.compile(r"^\s*(?:[" + POINTERS + r"]\s*)?(\d{1,2})[.)]\s+\S
 POINTED_ROW = re.compile(r"^(\s*[" + POINTERS[:-1] + r"]\s*)(?=\S)")
 """A row a menu highlights by a mark (never a plain ``>``, a shell's prompt), and where its text
 starts (the match's end)."""
-MENU_LINES = 14
-"""How many non-blank rows at the bottom of the screen a menu is read in."""
+CHOICE_ROWS = 4
+"""How far under the one before it a numbered choice may sit: its row, and up to three rows of
+description under that."""
 MENU_TAIL = 4
 """How many rows a menu's last choice may sit above the bottom of the screen: its footer and
 key hints."""
@@ -155,14 +156,16 @@ def picker_showing(agent: FleetAgent, lines: Sequence[str]) -> bool:
 def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     """What ``agent``'s pane (``lines``, as captured) shows that a typed line and its Enter must
     not go into, in the owner's words, or ``None`` (TL1): every write of text and an Enter asks
-    it right before its paste.
+    it right before its paste, and the one door again right before its Enter.
 
     The agent's own ``modal`` first (:func:`modal_showing`: Claude Code's choosers, trust
     dialog, pickers, account prompt, its questions at its start). Then, where the agent's own
-    prompt is not drawn (``AgentScreen.drawn``), any menu it cannot name (:func:`menu_showing`),
-    for an agent this install does not know as well: an Enter there picks the highlighted choice
-    for the person. With its prompt drawn, what sits above it is its transcript, which may quote
-    a menu, and nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
+    prompt is not drawn (``AgentScreen.drawn``), the prompt its own reader names
+    (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), and
+    any menu it cannot name (:func:`menu_showing`), for an agent this install does not know as
+    well: an Enter there picks the highlighted choice, or the default answer, for the person.
+    With its prompt drawn, what sits above it is its transcript, which may quote a menu, and
+    nothing below a drawn prompt is a dialog. A blank screen shows nothing to answer.
     """
     rows = strip_escapes(lines)
     screen = _screen(agent)
@@ -172,39 +175,51 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
             return said
         if screen.drawn(rows):
             return None
+        asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
+        if asked is not None:
+            return asked.question or "a question"
     return MENU_SAID if menu_showing(rows) else None
 
 
 def menu_showing(rows: Sequence[str]) -> bool:
-    """Whether ``rows`` (escapes stripped) end on a menu of choices, whatever draws it: two or more
-    choices numbered from ``1`` in order, or one row highlighted by a mark (:data:`POINTED_ROW`)
-    with another choice under or over it whose text starts where its text does; either way the
-    last choice within :data:`MENU_TAIL` rows of the bottom, under which only a footer or key
-    hints sit. A choice's words start with a letter or a digit, so a transcript's rows under a
-    bullet or a tool result's elbow are none. Read without any footer's words: Claude Code's
-    account prompt is known by none (the module's docstring)."""
-    shown = [row for row in rows if row.strip()][-MENU_LINES:]
+    """Whether ``rows`` (escapes stripped) end on a menu of choices, whatever draws it, its last
+    choice (or that choice's description) within :data:`MENU_TAIL` rows of the bottom, under
+    which only a footer or key hints sit. Read without any footer's words: Claude Code's account
+    prompt is known by none (:func:`_pointed_menu`).
+
+    - Numbered (:func:`_numbered_menu`): two or more choices numbered in order, each at most
+      :data:`CHOICE_ROWS` rows under the one before (a choice's description between them),
+      from ``1``, or from wherever the screen shows them with one of them highlighted (a menu
+      scrolled past its first choice).
+    - Highlighted (:func:`_pointed_menu`): one row under a mark (:data:`POINTED_ROW`) and
+      another choice whose words start where its words do, described or not. A choice's words
+      start with a letter or a digit, so a transcript's rows under a bullet or a tool result's
+      elbow are none.
+
+    The whole screen is read, so a tall menu's first choice is not cut off."""
+    shown = [row for row in rows if row.strip()]
     return _numbered_menu(shown) or _pointed_menu(shown)
 
 
 def _numbered_menu(shown: Sequence[str]) -> bool:
     numbered = [
-        (at, int(match.group(1)))
-        for at, match in ((at, NUMBERED_CHOICE.match(row)) for at, row in enumerate(shown))
-        if match is not None
+        (at, int(match.group(1)), POINTED_ROW.match(row) is not None)
+        for at, row in enumerate(shown)
+        if (match := NUMBERED_CHOICE.match(row)) is not None
     ]
     if not numbered or len(shown) - 1 - numbered[-1][0] > MENU_TAIL:
         return False
-    expected = numbered[-1][1]
-    if expected < 2:
+    run = [numbered[-1]]
+    for choice in reversed(numbered[:-1]):
+        at, number, _ = run[-1]
+        if run[-1][1] == 1:
+            break
+        if choice[1] != number - 1 or at - choice[0] > CHOICE_ROWS:
+            break
+        run.append(choice)
+    if len(run) < 2:
         return False
-    for _, number in reversed(numbered):
-        if number != expected:
-            return False
-        expected -= 1
-        if expected == 0:
-            return True
-    return False
+    return run[-1][1] == 1 or any(pointed for _, _, pointed in run)
 
 
 def _pointed_menu(shown: Sequence[str]) -> bool:
@@ -212,19 +227,24 @@ def _pointed_menu(shown: Sequence[str]) -> bool:
     if len(pointed) != 1:
         return False
     at, match = pointed[0]
-    column = match.span()[1]  # where its text starts (not `.end()`: a remote module's name)
+    column = match.span()[1]  # where its words start (not `.end()`: a remote module's name)
+
+    def indent(row: str) -> int:
+        return len(row) - len(row.lstrip())
 
     def choice(row: str) -> bool:
-        return (
-            len(row) - len(row.lstrip()) == column
-            and row.lstrip()[:1].isalnum()
-            and not POINTED_ROW.match(row)
-        )
+        return indent(row) == column and row.lstrip()[:1].isalnum() and not POINTED_ROW.match(row)
 
+    def described(row: str) -> bool:  # a choice's description, under it and further in
+        return indent(row) > column and not POINTED_ROW.match(row)
+
+    siblings = 0
     first = at
-    while first > 0 and choice(shown[first - 1]):
+    while first > 0 and (choice(shown[first - 1]) or described(shown[first - 1])):
         first -= 1
+        siblings += choice(shown[first])
     last = at
-    while last + 1 < len(shown) and choice(shown[last + 1]):
+    while last + 1 < len(shown) and (choice(shown[last + 1]) or described(shown[last + 1])):
         last += 1
-    return last > first and len(shown) - 1 - last <= MENU_TAIL
+        siblings += choice(shown[last])
+    return siblings > 0 and len(shown) - 1 - last <= MENU_TAIL

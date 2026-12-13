@@ -86,6 +86,7 @@ from aisquare.services.remote_server import (
 )
 from aisquare.services.team import TeamDisabledError
 from aisquare.services.transcript import PendingTool, TranscriptTail, read_transcript_tail
+from tests import captain_screens
 from tests.remote_kit_helpers import (
     base,
     frame_within,
@@ -3338,19 +3339,9 @@ def test_send_keys_with_the_dialog_guard_types_at_a_prompt_that_shows_none(
     assert (needs.scans, needs.reads) == (0, 1)
 
 
-ACCOUNT_PROMPT_SCREEN = [
-    " This session belongs to another account",
-    "",
-    " Started as    one@example.com",
-    " Logged in as  two@example.com",
-    "",
-    " \u276f 1. Exit Claude Code",
-    "   2. Change login",
-    "   3. Copy to two@example.com and continue",
-]
-"""Claude Code's account prompt, RECONSTRUCTED from its words as
-``tests/test_nothing_rlx_types_goes_into_a_dialog.py`` reads it: no hook and no transcript tells
-of it, so needs-you reads the agent as one at its prompt (TL1)."""
+ACCOUNT_PROMPT_SCREEN = captain_screens.REAL_ACCOUNT_PROMPT
+"""Claude Code's account prompt as captured (``tests/captain_screens.REAL_ACCOUNT_PROMPT``): no
+hook and no transcript tells of it, so needs-you reads the agent as one at its prompt (TL1)."""
 ACCOUNT_PROMPT_UP = (
     "coder-1 is showing Claude Code's account prompt; typing now would answer it — answer it "
     "or dismiss it first"
@@ -3401,6 +3392,39 @@ def test_an_interrupt_whose_escape_leaves_a_dialog_types_nothing_and_audits_the_
             "agent/tell",
             f"tell coder-1@{project.id} mode=interrupt delivered=no escape=sent "
             'failed=dialog_open text=2ch "hi"',
+        )
+    ]
+
+
+def test_a_tell_whose_paste_meets_the_account_prompt_presses_no_enter(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """Review of #940: the screen is read right before the Enter too. The prompt drawn as the
+    text went in takes no Enter, and the answer says the text may sit unsent; the trail says
+    it reached the pane."""
+    _row(project)
+    needs.state, needs.at_prompt = "waiting", True
+    paste = pane.paste
+
+    def paste_then_the_prompt(pane_id: str, text: str) -> None:
+        paste(pane_id, text)
+        pane.screens[pane_id] = list(ACCOUNT_PROMPT_SCREEN)
+
+    pane.paste = paste_then_the_prompt  # type: ignore[method-assign]
+    response = phone.post("agent/tell", agent=LABEL, text="hi", mode="prompt")
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"] == "dialog_open"
+    assert body["message"].startswith(
+        "coder-1 is showing Claude Code's account prompt, which came up as the text went in"
+    )
+    assert "may sit unsent in its input box" in body["message"]
+    assert pane.sent == [("%7", "paste", "hi")], "no Enter"
+    assert phone.audit() == [
+        (
+            "agent/tell",
+            f"tell coder-1@{project.id} mode=prompt delivered=unsent failed=dialog_open "
+            'text=2ch "hi"',
         )
     ]
 

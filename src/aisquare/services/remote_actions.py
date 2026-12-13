@@ -1180,6 +1180,8 @@ def action_paste(
             sent + up.message,
             audit=trail(f"delivered=no{escape} failed=dialog_open") if interrupted else None,
         )
+    from aisquare.services.captain import screen as pane_screen
+
     with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
         told = fleet_service.type_then_enter(
             server,
@@ -1188,6 +1190,18 @@ def action_paste(
             label,
             press="press Enter on the pad",
             origin=prompt_origin.TELL,
+            # Read again right before the Enter: a dialog that came up as the text went in
+            # takes no Enter either (TL1).
+            dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+        )
+    if not isinstance(told, fleet_service.PaneWrite) and told.dialog is not None:
+        raise RequestError(
+            409,
+            "dialog_open",
+            f"{sent}{label} is showing {told.dialog}, which came up as the text went in; "
+            "nothing was pressed, and the text may sit unsent in its input box — answer it or "
+            "dismiss it, then look at its pane before you send again",
+            audit=trail(f"delivered=unsent{escape} failed=dialog_open"),
         )
     if isinstance(told, fleet_service.PaneWrite):
         if told.typed == "maybe":

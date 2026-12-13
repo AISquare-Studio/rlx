@@ -180,9 +180,12 @@ belongs to another account``, or its option ``Exit Claude Code``, highlighted, n
 neither. A resume under another login than the one that began the session stops there, its
 ``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted answer), Change login
 and a copy under the new login (``ClaudeCode.account_move_env``, AW1). An Enter there picks
-Exit Claude Code: a tell typed into it and its Enter ended the agent. RECONSTRUCTED: no capture
-of it exists, so it is read by its words alone, wherever its options and any footer sit, and
-only with no input box drawn, below the last rule (:func:`account_prompt`)."""
+Exit Claude Code: a tell typed into it and its Enter ended the agent. Captured from a real
+fleet pane on 2.1.34x (``tests/captain_screens.REAL_ACCOUNT_PROMPT``: its bottom rows, not
+numbered, its footer ``enter to confirm · esc to exit``, where Esc exits too). Read by its words
+alone, wherever its options and any footer sit, so a redraw that numbers them or moves the
+footer is the same prompt, and only with no input box drawn, below the last rule
+(:func:`account_prompt`)."""
 BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
 BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
 BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")

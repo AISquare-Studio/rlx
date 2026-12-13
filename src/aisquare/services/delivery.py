@@ -245,8 +245,9 @@ class Delivered:
     then, but the text was typed, and a caller says that, not "nothing types over" (#337)."""
     dialog: str | None = None
     """What was on the pane's screen, in the owner's words, when ``refused`` is a dialog's: the
-    one its Enter would have answered (``deliver_typed``'s ``dialog``, TL1). Nothing was typed;
-    a caller says what is open, never "nothing types over"."""
+    one its Enter would have answered (``deliver_typed``'s ``dialog``, TL1). Nothing was typed,
+    or, with ``in_box``, typed and never sent: it came up as the text went in. A caller says
+    what is open, never "nothing types over"."""
 
 
 def holds(composer: str | None, text: str) -> bool:
@@ -308,7 +309,8 @@ def deliver_typed(
     ``dialog``, when given, reads the pane's screen as its own agent reads it (the captured
     rows, escapes kept: ``services.captain.screen.typing_refused``) for what an Enter there
     would answer, in the owner's words. It is asked last before the paste: anything named, and
-    nothing is typed (``Delivered.refused`` and ``Delivered.dialog``), as at a draft. At a
+    nothing is typed (``Delivered.refused`` and ``Delivered.dialog``), as at a draft; and again
+    right before the first Enter (step 3), and nothing is pressed. At a
     dialog an Enter picks its highlighted choice, which at Claude Code's account prompt was
     Exit Claude Code (TL1). And it is what stops a press again (step 5); without it, Claude
     Code's own reader (:func:`screen.modal_showing`) does, as before. A screen tmux will not
@@ -334,7 +336,10 @@ def deliver_typed(
        a human typed between the guard and the paste — is never pressed: the delivery is
        ``refused``, as by the guard (a tell is filed as a note, a nudge waits).
     3. ``gap`` (:data:`ENTER_GAP` unless given: the fleet gives Codex's longer one), then
-       Enter as its own tmux call.
+       Enter as its own tmux call. With ``dialog`` given, the screen is read once more right
+       before that Enter (:func:`held_at_the_enter`): a dialog that came up as the text went
+       in, or an input box no longer drawn, and nothing is pressed (``refused``, with
+       ``in_box``: the text may sit unsent behind it; ``dialog``, what is open).
     4. Acknowledge: ``acked()`` (the agent's ``UserPromptSubmit``), asked every
        :data:`ACK_POLL`. With no ``acked`` (an agent without hooks), the box no longer
        holding the text is the screen's word that it was sent.
@@ -399,6 +404,18 @@ def deliver_typed(
                 break
             sleep(RENDER_POLL)
     sleep(gap)
+    if dialog is not None:
+        # Right before the first Enter, the screen as it is now: a dialog that came up as the
+        # text went in (a start's question, a permission prompt, Claude Code's account prompt)
+        # takes the Enter for its highlighted choice, and a box no longer drawn was replaced by
+        # something (TL1, review of #940). Each Enter after it is pressed straight after the
+        # same reading of the screen (step 5).
+        held = held_at_the_enter(server, pane_id, dialog, what, reads_box=reads_box)
+        if held is not None:
+            showing, why = held
+            return Delivered(
+                TellResult("no", why), None, 0, refused=why, in_box=True, dialog=showing
+            )
     presses = 0
     stopped: str | None = None
     for wait in (*re_press, last_wait):
@@ -454,6 +471,39 @@ def dialog_up(
     screen tmux will not show names nothing, as :func:`draft_guard` reads it."""
     lines = _box(server, pane_id)
     return read(lines) if lines is not None else None
+
+
+def held_at_the_enter(
+    server: TmuxServer,
+    pane_id: str,
+    read: Callable[[Sequence[str]], str | None],
+    what: str,
+    *,
+    reads_box: bool = False,
+) -> tuple[str | None, str] | None:
+    """Why no Enter may follow a paste into ``pane_id``, read off its screen right before the
+    Enter, or ``None``: ``(what read names, why)`` for a dialog ``read`` names (an Enter there
+    answers it), or ``(None, why)`` where the pane's input box is one this module reads
+    (``reads_box``, drawn before the paste) and none is drawn now: something no reader names
+    took its place. Either way the text went in and may sit unsent behind it, and ``why`` says
+    so. A box still drawn, empty, is a paste not drawn yet, and its Enter is pressed as before:
+    an Enter in an empty box sends nothing. A screen tmux will not show names nothing: the Enter
+    meets that tmux."""
+    lines = _box(server, pane_id)
+    if lines is None:
+        return None
+    showing = read(lines)
+    if showing is not None:
+        return showing, (
+            f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
+            f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
+        )
+    if reads_box and screen.composer_text(lines) is None:
+        return None, (
+            f"its input box was gone once {what} went in, so nothing was pressed: {what} may "
+            "sit unsent in it"
+        )
+    return None
 
 
 def _composer(server: TmuxServer, pane_id: str) -> str | None:
@@ -590,6 +640,10 @@ class TellResult:
 
     typed: Typed
     how: str
+    dialog: str | None = None
+    """What came up on the pane's screen as the text went in, in the owner's words, where no
+    Enter followed (:func:`type_then_enter`'s ``dialog``, TL1): ``typed`` is ``no``, and the
+    text may sit unsent behind it."""
 
     @property
     def delivered(self) -> bool:
@@ -706,6 +760,7 @@ def type_then_enter(
     gap: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
     origin: str | None = None,
+    dialog: Callable[[Sequence[str]], str | None] | None = None,
 ) -> TellResult | PaneWrite:
     """Paste ``text`` (``what``) at the prompt in ``label``'s pane, then press Enter, ``gap``
     seconds later as a key of its own (``services.fleet._KEY_GAP``: Codex takes keys that
@@ -719,20 +774,29 @@ def type_then_enter(
     ``done``, or :func:`pasted_unsent` (``press``). The three wrote paste, Enter and
     :func:`pasted_unsent` out each in words of its own (review of #259, round 11, 12/13).
 
-    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does.
+    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does. ``dialog``,
+    when given, reads the screen right before the Enter, as :func:`deliver_typed` does
+    (:func:`held_at_the_enter`): a dialog that came up as the text went in, and nothing is
+    pressed, the answer ``no`` with :attr:`TellResult.dialog` naming it (the text may sit
+    unsent behind it).
     """
-
-    def enter() -> None:
-        sleep(gap)
-        server.send_keys(pane_id, "Enter")
-
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
-    wrote = pane_writes((what, lambda: server.paste(pane_id, text)), ("Enter", enter))
-    if wrote.typed == "yes":
+    pasted = pane_write(what, lambda: server.paste(pane_id, text))
+    if pasted.typed != "yes":
+        if pasted.typed == "no":
+            prompt_origin.unmark_origin(marker)
+        return pasted
+    sleep(gap)
+    if dialog is not None:
+        held = held_at_the_enter(server, pane_id, dialog, what)
+        if held is not None:
+            showing, why = held
+            return TellResult("no", why, dialog=showing)
+    entered = pane_write("Enter", lambda: server.send_keys(pane_id, "Enter"))
+    if entered.typed == "yes":
         return TellResult("yes", done)
-    if wrote.typed == "no" and not wrote.went:
-        prompt_origin.unmark_origin(marker)
-    return pasted_unsent(wrote, label, press=press) if wrote.went else wrote
+    typed: Typed = "unsent" if entered.typed == "no" else entered.typed
+    return pasted_unsent(replace(entered, typed=typed, went=(what,)), label, press=press)
 
 
 def pasted_unsent(entered: PaneWrite, label: str, *, press: str, put: str = "pasted") -> TellResult:

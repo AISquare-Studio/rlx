@@ -508,6 +508,7 @@ def type_then_enter(
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
+    dialog: Callable[[Sequence[str]], str | None] | None = None,
 ) -> TellResult | PaneWrite:
     """:func:`delivery.type_then_enter`, how a message is typed into an agent outside the one
     door's acknowledged way (the remote's paste, ``remote_actions.action_paste``, which keeps
@@ -515,7 +516,9 @@ def type_then_enter(
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
     :meth:`PlacedPane.type_then_enter`, without its control characters. ``origin`` leaves the
-    marker its turn is recorded by (``core.prompt_origin``)."""
+    marker its turn is recorded by (``core.prompt_origin``). ``dialog`` reads the screen right
+    before the Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as
+    the text went in, and no Enter is pressed (``TellResult.dialog``)."""
     return delivery.type_then_enter(
         server,
         pane_id,
@@ -527,6 +530,7 @@ def type_then_enter(
         gap=_KEY_GAP,
         sleep=_sleep,
         origin=origin,
+        dialog=dialog,
     )
 
 
@@ -10686,6 +10690,13 @@ def _typed_prompt(
             gap=gap,
             dialog=dialog,
         )
+    if delivered.dialog is not None and delivered.in_box:
+        notes.append(
+            f"the prompt was NOT sent: its pane shows {delivered.dialog}, which came up as it "
+            "went in, where an Enter would answer it for you; it may sit unsent in its input box. "
+            f"Answer it there, then read the box before you send it: {_send_it_later(*to)}"
+        )
+        return "no", None
     if delivered.dialog is not None:
         notes.append(
             f"the prompt was NOT typed: its pane shows {delivered.dialog}, where an Enter would "
@@ -12506,8 +12517,10 @@ def tell(
                 dialog=_dialog_reader(agent),
             )
         if done.dialog is not None:
-            # A dialog came up between the look above and the paste: nothing was typed.
-            return TellResult("no", noted(_at_a_dialog(done.dialog, adapter, project), agent))
+            # A dialog came up between the look above and the paste, and nothing was typed; or
+            # as the text went in (`in_box`), and no Enter followed it (TL1).
+            said = _at_a_dialog(done.dialog, adapter, project, pasted=done.in_box)
+            return TellResult("no", noted(said, agent))
         if done.refused is not None and done.in_box:
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
@@ -12543,23 +12556,29 @@ def tell(
     return TellResult("no", noted(f"it is {status.state}", agent))
 
 
-def _at_a_dialog(shown: str, adapter: AgentAdapter | None, project: ProjectInfo) -> str:
+def _at_a_dialog(
+    shown: str, adapter: AgentAdapter | None, project: ProjectInfo, *, pasted: bool = False
+) -> str:
     """Why ``tell`` typed nothing into a pane that shows ``shown`` (:func:`_dialog_on_its_screen`,
-    or the one door's last look, ``Delivered.dialog``): an Enter there answers it for the person.
+    or the one door's looks, ``Delivered.dialog``): an Enter there answers it for the person.
     A dialog of the agent's own its reader names closes with the agent's dismiss key (Esc: a
     picker's close, a chooser's No); Claude Code's account prompt, and a menu no reader names,
-    are answered in the pane (:func:`_answered_in_its_pane`, TL1)."""
+    are answered in the pane (:func:`_answered_in_its_pane`, TL1). ``pasted``: it came up as the
+    text went in, and no Enter followed, so the text may sit unsent in the input box behind it;
+    told again, the same words in the box are sent, not pasted twice (the door's ``ours``)."""
     attach = prog.shell_advice(f" (`{project_service.fleet_command('attach', project)}`)")
+    came = (
+        f"its pane shows {shown}, which came up as the text went in, where an Enter would "
+        "answer it for you: nothing was pressed, and the text may sit unsent in its input box. "
+        if pasted
+        else f"its pane shows {shown}, where an Enter would answer it for you: "
+    )
     if adapter is not None and not _answered_in_its_pane(shown):
         key = _KEY_SAID.get(adapter.dismiss_key, adapter.dismiss_key)
-        return (
-            f"its pane shows {shown}, where an Enter would answer it for you: close it "
-            f"with {key} in its pane{attach} and tell it again"
-        )
-    return (
-        f"its pane shows {shown}, where an Enter would answer it for you: answer it in its "
-        f"pane{attach}, then tell it again"
-    )
+        close = "Close" if pasted else "close"
+        return f"{came}{close} it with {key} in its pane{attach} and tell it again"
+    answer = "Answer" if pasted else "answer"
+    return f"{came}{answer} it in its pane{attach}, then tell it again"
 
 
 _QUEUE_TIMEOUT = 30.0

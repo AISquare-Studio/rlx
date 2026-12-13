@@ -20,9 +20,14 @@ And a Claude Code session on an account slot without rlx's hooks fires no ``Sess
 drawn is now its start: typed into at rest, its box letting go of the text the word it was
 sent, and told at work that the note may go unread.
 
-The account prompt's screens are RECONSTRUCTED from its words (``ClaudeCode.account_move_env``):
-no capture of it exists, so each variant a real one could be (a footer or none, numbered or
-not, cut off at the top, the fleet window's named rule left under it) is read.
+The account prompt is the real capture (``tests/captain_screens.REAL_ACCOUNT_PROMPT``), read as
+captured, under the fleet window's named rule, with its highlight moved, and in the redraws it
+could take (numbered, a title over it, another footer or none).
+
+Review of #940: the door read the screen before its paste and after its Enter, but not between
+them, and a dialog that came up as the text went in took the Enter. It reads it right before
+the Enter now, the phone's paste too; and a ``[y/N]`` question, a menu taller than the bottom
+rows, one scrolled past its first choice, and one whose choices are described are refused.
 """
 
 from __future__ import annotations
@@ -65,48 +70,33 @@ _TITLE = [
     "",
     " This session belongs to another account",
     "",
-    " Started as    one@example.com",
-    " Logged in as  two@example.com",
+    " Started as    another account",
+    " Logged in as  person@example.com (Example)",
     "",
 ]
+_OPTIONS = [
+    f" {MARK} 1. Exit Claude Code",
+    "   2. Change login",
+    "   3. Copy to person@example.com (Example) and continue",
+]
 ACCOUNT_PROMPTS: dict[str, list[str]] = {
-    "numbered, a footer": [
-        *_TITLE,
-        f" {MARK} 1. Exit Claude Code",
-        "   2. Change login",
-        "   3. Copy to two@example.com and continue",
-        "",
-        " enter to confirm · esc to cancel",
+    "as captured": captain_screens.REAL_ACCOUNT_PROMPT,
+    "as captured, the highlight moved": [
+        row.replace(f"{MARK} Exit", "  Exit").replace("    Change", f"  {MARK} Change")
+        for row in captain_screens.REAL_ACCOUNT_PROMPT
     ],
-    "numbered, no footer": [
-        *_TITLE,
-        f" {MARK} 1. Exit Claude Code",
-        "   2. Change login",
-        "   3. Copy to two@example.com and continue",
-    ],
-    "not numbered": [
-        *_TITLE,
-        f" {MARK} Exit Claude Code",
-        "   Change login",
-        "   Copy to two@example.com and continue",
-    ],
-    "its title cut off": [
-        f" {MARK} 1. Exit Claude Code",
-        "   2. Change login",
-        "   3. Copy to two@example.com and continue",
-    ],
-    "under the fleet window's named rule": [
-        *_TITLE,
-        f" {MARK} 1. Exit Claude Code",
-        "   2. Change login",
-        "   3. Copy to two@example.com and continue",
+    "as captured, under the fleet window's named rule": [
+        *captain_screens.REAL_ACCOUNT_PROMPT,
         REAL_TOP_RULE,
     ],
+    "as captured, its footer not drawn yet": captain_screens.REAL_ACCOUNT_PROMPT[:-1],
+    "numbered, a title over it": [*_TITLE, *_OPTIONS, "", " enter to confirm · esc to exit"],
+    "numbered, no footer": [*_TITLE, *_OPTIONS],
+    "numbered, cut off at the top": _OPTIONS,
 }
-"""Claude Code's account prompt, RECONSTRUCTED (the module's docstring): its title, ``Started
-as`` and ``Logged in as`` over Exit Claude Code (highlighted), Change login and a copy under the
-new login."""
-ACCOUNT_PROMPT = ACCOUNT_PROMPTS["numbered, no footer"]
+"""Claude Code's account prompt: the real capture, and the redraws a later Claude Code could
+make of it."""
+ACCOUNT_PROMPT = captain_screens.REAL_ACCOUNT_PROMPT
 
 UNNAMED_MENU = [
     "● Done.",
@@ -120,8 +110,25 @@ UNNAMED_MENU = [
 ``1``."""
 
 
-def _fixture(kind: str) -> list[dict[str, Any]]:
-    shown: list[dict[str, Any]] = json.loads(SCREENS.read_text(encoding="utf-8"))[kind]
+TALL_MENU = [
+    "Which should run?",
+    *[
+        row
+        for number in range(1, 7)
+        for row in (
+            f"{MARK if number == 1 else ' '} {number}. Choice {number}",
+            "     what it does",
+            "     and why",
+        )
+    ],
+]
+"""Six numbered choices of three rows each and no footer: choice ``1`` sits 17 rows above the
+bottom, past the 14 the reader looked at, so nothing was named."""
+
+
+def _fixture(kind: str, agent: str = "claude-code") -> list[dict[str, Any]]:
+    path = SCREENS.with_name(f"{agent}.json")
+    shown: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))[kind]
     return shown
 
 
@@ -188,6 +195,15 @@ def test_a_numbered_menu_no_reader_names_is_refused_for_every_agent() -> None:
         (["> ls", "  README.md", "  src"], False),
         ([f"{MARK} Create a file named probe.txt", "  ⎿  Wrote 1 line"], False),
         ([], False),
+        (["Which one?", f"{MARK} Keep it", "    Stays here", "  Move it", "    Goes"], True),
+        (
+            ["Which one?", f"{MARK} 1. Keep it", "     Stays here", "  2. Move it", "     Goes"],
+            True,
+        ),
+        (["Pick", f"{MARK} 4. Fix the test", "  5. Push", "  \u2193 3 more"], True),
+        (TALL_MENU, True),
+        (["  1. Fix the test", "a", "b", "c", "d", "e", "  2. Push"], False),
+        (["Pick", "  4. Fix the test", "  5. Push"], False),
     ],
     ids=[
         "numbered",
@@ -199,25 +215,46 @@ def test_a_numbered_menu_no_reader_names_is_refused_for_every_agent() -> None:
         "a shell's prompt",
         "a prompt and its tool's result",
         "blank",
+        "described, not numbered",
+        "described, numbered",
+        "scrolled past its first choice",
+        "six choices of three rows each",
+        "choices too far apart",
+        "not from 1, none highlighted",
     ],
 )
 def test_the_menu_reader(rows: list[str], menu: bool) -> None:
     assert pane_screen.menu_showing(rows) is menu
 
 
-def test_every_dialog_the_reader_names_is_refused_and_every_ready_screen_is_not() -> None:
-    """Over the 4b fixture's real captures: the guard refuses each dialog the reader names, in
-    its words, and no screen ready for a line, so no tell that typed before is lost."""
-    agent = _row()
-    named = [s for s in _fixture("dialogs") if s.get("modal")]
-    assert named
-    for shown in named:
-        assert pane_screen.typing_refused(agent, shown["rows"]) == shown["modal"], shown["what"]
-    ready = [s for s in _fixture("not_dialogs") if s.get("ready")]
-    assert ready
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_every_captured_dialog_is_refused_and_every_ready_screen_is_not(agent: str) -> None:
+    """Over the 4b fixtures' real captures, every dialog, not only those a ``modal`` names: the
+    guard refuses each (in the reader's words where it names one; a ``[y/N]`` line by its
+    question, which Claude Code's ``modal`` leaves to its prompt reader), none reads as a drawn
+    prompt, and no screen ready for a line is refused, so no tell that typed before is lost."""
+    row = _row(None if agent == "claude-code" else agent)
+    screen = screen_of(get_adapter(agent))
+    dialogs = _fixture("dialogs", agent)
+    assert dialogs
+    for shown in dialogs:
+        refused = pane_screen.typing_refused(row, shown["rows"])
+        assert refused is not None, shown["what"]
+        assert not screen.drawn(pane_screen.strip_escapes(shown["rows"])), shown["what"]
+        if shown.get("modal"):
+            assert refused == shown["modal"], shown["what"]
+    ready = [s for s in _fixture("not_dialogs", agent) if s.get("ready")]
     for shown in ready:
         expected = shown.get("modal")  # the rating survey over a ready box, named as before
-        assert pane_screen.typing_refused(agent, shown["rows"]) == expected, shown["what"]
+        assert pane_screen.typing_refused(row, shown["rows"]) == expected, shown["what"]
+    if agent == "claude-code":
+        assert ready
+
+
+def test_a_y_n_question_is_refused_by_its_own_words() -> None:
+    rows = ["Installing 3 packages.", "Proceed? [y/N] "]
+    assert CLAUDE.modal(rows) is None, "the premise: Claude Code's modal leaves it to its prompt"
+    assert pane_screen.typing_refused(_row(), rows) == "Proceed? [y/N]"
 
 
 # --- fleet tell: four panes, typed into only at rest -------------------------------------------
@@ -301,6 +338,171 @@ def test_the_door_types_nothing_into_a_dialog_and_says_which(
     assert tmux.typed == [] and done.presses == 0
     assert done.dialog == ACCOUNT and done.refused is not None and not done.in_box
     assert done.told.typed == "no"
+
+
+# --- a dialog that comes up as the text goes in (review of #940) ------------------------------
+
+AT_THE_PASTE = {
+    "the account prompt": ACCOUNT_PROMPT,
+    "a permission prompt": captain_screens.REAL_CHOOSER,
+    "a numbered menu": UNNAMED_MENU,
+}
+
+
+def _opens_at_the_paste(tmux: FakeTmux, monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> None:
+    """The pane's screen turns to ``rows`` as the paste goes in: a dialog drawn between the
+    door's look before its paste and its Enter."""
+    pasted = tmux.paste
+
+    def paste(pane_id: str, text: str) -> None:
+        pasted(pane_id, text)
+        tmux.screens[pane_id] = list(rows)
+
+    monkeypatch.setattr(tmux, "paste", paste)
+
+
+@pytest.mark.parametrize("what", sorted(AT_THE_PASTE))
+def test_a_dialog_that_comes_up_as_the_text_goes_in_gets_no_enter(
+    what: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The door read the screen before its paste and after its Enter, and the Enter between
+    them went into the dialog: tell said "typed into its pane (it was waiting), but no turn has
+    started on it yet (Claude Code's account prompt came up)", and filed nothing. Read right
+    before the Enter, nothing is pressed, the note is filed, and it says the text may sit
+    unsent in the box."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    _opens_at_the_paste(tmux, monkeypatch, AT_THE_PASTE[what])
+
+    told = fleet_service.tell(project, agent.label, "please rebase")
+
+    assert tmux.typed == [(agent.pane_id, "paste", "please rebase")], "no Enter for the dialog"
+    assert not told.delivered and told.typed == "no", told
+    assert "came up as the text went in" in told.how, told.how
+    assert "may sit unsent in its input box" in told.how and "board note" in told.how, told.how
+    assert _events(project, "note") == ["please rebase"]
+
+
+def test_an_input_box_gone_at_the_enter_gets_no_enter_either(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Something no reader names took the box's place as the text went in: no box, so nothing
+    proves an Enter there sends the text."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    _opens_at_the_paste(tmux, monkeypatch, ["Loading..."])
+
+    done = delivery.deliver_typed(
+        tmux,
+        agent.pane_id,
+        "please rebase",
+        agent.label,
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=True,
+        sleep=lambda seconds: None,
+        monotonic=iter(range(1000)).__next__,
+        dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+    )
+
+    assert tmux.typed == [(agent.pane_id, "paste", "please rebase")]
+    assert done.presses == 0 and done.in_box and done.dialog is None
+    assert done.refused is not None and "its input box was gone" in done.refused
+
+
+def test_a_paste_whose_box_shows_it_late_is_still_sent(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """A box still drawn, empty, is a paste not drawn yet: its Enter goes as before, and an
+    Enter in an empty box sends nothing."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE  # the fake draws no paste into it
+
+    told = fleet_service.tell(project, agent.label, "please rebase")
+
+    assert (agent.pane_id, "key", "Enter") in tmux.typed, told
+
+
+@pytest.mark.parametrize("what", sorted(AT_THE_PASTE))
+def test_the_phones_paste_reads_the_screen_before_its_enter(
+    what: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    _opens_at_the_paste(tmux, monkeypatch, AT_THE_PASTE[what])
+
+    told = delivery.type_then_enter(
+        tmux,
+        agent.pane_id,
+        "please rebase",
+        agent.label,
+        press="press Enter on the pad",
+        sleep=lambda seconds: None,
+        dialog=lambda lines: pane_screen.typing_refused(agent, lines),
+    )
+
+    assert tmux.typed == [(agent.pane_id, "paste", "please rebase")]
+    assert isinstance(told, delivery.TellResult) and told.typed == "no"
+    assert told.dialog is not None and "may sit unsent" in told.how
+
+
+def test_a_nudge_whose_paste_meets_a_dialog_waits_and_sends_the_box_once_it_is_answered(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held back as a dialog before its paste holds it back. Retried once the box is back, the
+    nudge in it is sent, not pasted a second time."""
+    manager = _waiting_manager(tmux, project)
+    tmux.screens[manager.pane_id] = captain_screens.REAL_IDLE
+    pasted = tmux.paste
+
+    def paste(pane_id: str, text: str) -> None:
+        pasted(pane_id, text)
+        tmux.screens[pane_id] = list(ACCOUNT_PROMPT)
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    assert fleet_service.nudge_manager(project.id, reason="task_done") is False
+    assert [kind for _pane, kind, _text in tmux.typed] == ["paste"], "no Enter"
+    with store_session() as store:
+        assert store.get_meta(f"{fleet_service.NUDGE_DEFERRED}{manager.session_id}")
+
+
+def test_a_spawns_prompt_whose_paste_meets_a_dialog_says_it_may_sit_unsent(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    _opens_at_the_paste(tmux, monkeypatch, ACCOUNT_PROMPT)
+    notes: list[str] = []
+
+    typed = fleet_service._typed_prompt(
+        _placed_pane(agent),
+        "fix the build",
+        notes,
+        to=(project, agent.label),
+        reads_box=True,
+        dialog=fleet_service._dialog_reader(agent),
+    )
+
+    assert typed == ("no", None) and [k for _p, k, _t in tmux.typed] == ["paste"]
+    assert len(notes) == 1 and notes[0].startswith(
+        f"the prompt was NOT sent: its pane shows {ACCOUNT}"
+    )
+    assert "may sit unsent in its input box" in notes[0]
 
 
 # --- a session no rlx hook reports on ---------------------------------------------------------
