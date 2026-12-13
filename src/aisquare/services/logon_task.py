@@ -17,7 +17,7 @@ hidden in Task Scheduler's list. What it says that ``schtasks``'s options cannot
 
 from __future__ import annotations
 
-import csv
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
@@ -30,6 +30,11 @@ RESTARTS = 3
 RESTART_EVERY = "PT1M"
 NORMAL_PRIORITY = 5
 """Task Scheduler's 4 to 6 are the normal priority class; its own default, 7, is below it."""
+
+
+_TOP_FOLDERS = re.compile(r'^"\\([^"\\]+)"', re.MULTILINE)
+"""A line of ``schtasks``'s CSV for a task in the top folder: its first field is ``\\name``, and no
+task's name holds a quote or a backslash, as it is a file's."""
 
 
 @dataclass(frozen=True)
@@ -149,9 +154,7 @@ def words(arguments: str) -> list[str]:
 
 def task_names(listing: str) -> list[str]:
     """The tasks in the top folder that ``schtasks /Query /FO CSV /NH`` lists, by name."""
-    rows = csv.reader(line for line in listing.splitlines() if line.startswith('"'))
-    named = (row[0] for row in rows if row)
-    return [name[1:] for name in named if name.startswith("\\") and "\\" not in name[1:]]
+    return _TOP_FOLDERS.findall(listing)
 
 
 __all__ = ["LogonTask", "read_task", "task_names", "task_xml", "words"]
