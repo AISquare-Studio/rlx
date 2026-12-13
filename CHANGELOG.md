@@ -19,6 +19,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   by itself: show the time from its session's `limit_resets_at`. Under `--schema-version 1`
   each line is one envelope (`cli-fleet-ls.json`, `cli-fleet-ls-every-project.json`). Over
   15 quiet agents it uses about 0.6% of a core, however long their history.
+- **rlxd runs the rlx service, where rlxd is installed (#19, the first step).** `rlx service
+  start` asks rlxd to run it (`rlxd serve --detach --service`), `rlx service stop` is `rlxd
+  stop`, and the login item's `rlx service run --at-login` becomes `rlxd serve --at-login`,
+  so the OS keeps rlxd. rlxd runs the service's parts as its child (`rlx service run
+  --under-rlxd`), starts it again after a crash with the brain's backoff, ends it with
+  itself, and starts the one tray the child asks for: the child never starts a tray of its
+  own. The child keeps its instance record and `status.json`, so the TUI, the Doctor and
+  `rlx service status --json` read it as before; that status adds `supervisor`, rlxd's pid
+  and `status.service`. rlxd registers the child as kind `service`, and the child's Remote
+  as `remote` while it serves, and an upgrade or the home's move stops and starts it with
+  rlxd. 0.10.2's service still running at an upgrade is stopped first, by its quit request.
+  A move left part-way no longer starts the service on the home half moved. Without rlxd,
+  and on native Windows, the service is 0.10.2's, unchanged.
 - **`--json --schema-version 1` prints one versioned document, with a published schema.**
   `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check` then print
   `{"schema_version": 1, "ok": true, "data": …}`, where `data` is what bare `--json`

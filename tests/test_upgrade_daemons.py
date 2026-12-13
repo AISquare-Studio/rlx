@@ -675,6 +675,30 @@ def test_check_keeps_todays_fields_and_adds_the_three_of_4_2(fake: Daemons, tool
     assert len(payload["ptys"]) == 1 and payload["runs_in_flight"] == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no rlx service on native Windows")
+def test_check_lists_the_service_rlxd_runs_and_a_restart_leaves_none_of_it_running(
+    fake: Daemons, tool: Path
+) -> None:
+    """#19, SP1: rlxd's service child (kind ``service``, rlxd's record of it) and its Remote
+    (``remote``, of the child's pid) are listed by ``--check``, and are rlxd's children: they
+    stop and start with it, never "left running"."""
+    fake.start()
+    argv = ["/x/rlx", "service", "run", "--under-rlxd"]
+    service = daemons_core.register("service", argv=argv, restartable=False)
+    remote = daemons_core.register("remote", argv=argv, restartable=False)
+    try:
+        check = CliRunner().invoke(app, ["--json", "upgrade", "--check"])
+        assert check.exit_code == 0, check.output
+        kinds = sorted(d["kind"] for d in json.loads(check.stdout)["daemons"])
+        assert kinds == ["remote", "rlxd", "service"], kinds
+        result = CliRunner().invoke(app, ["upgrade", "--yes", "--restart-daemons", "--json-lines"])
+        assert result.exit_code == 0, result.output
+        assert "left running" not in result.stdout, result.stdout
+    finally:
+        service.deregister()
+        remote.deregister()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can't replace a running rlx")
 def test_json_lines_restarts_rlxd_on_the_new_release_and_ends_upgrade_done(
     fake: Daemons, tool: Path

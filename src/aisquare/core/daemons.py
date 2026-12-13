@@ -112,12 +112,22 @@ from aisquare.core import registry
 from aisquare.core.registry import Unreadable
 from aisquare.core.version import release_name
 
-Kind = Literal["rlxd", "brain", "watch", "serve", "remote", "board_watch"]
+Kind = Literal["rlxd", "brain", "watch", "serve", "remote", "board_watch", "service"]
 """What a daemon is."""
 
-KINDS: tuple[Kind, ...] = ("rlxd", "brain", "watch", "serve", "remote", "board_watch")
+KINDS: tuple[Kind, ...] = (
+    "rlxd",
+    "brain",
+    "watch",
+    "serve",
+    "remote",
+    "board_watch",
+    "service",
+)
 """Every kind this release knows. 4.1a registers ``watch`` and ``serve``; ``remote`` and
-``board_watch`` come with 4.1b, ``rlxd`` and ``brain`` with rlxd."""
+``board_watch`` come with 4.1b, ``rlxd`` and ``brain`` with rlxd. ``service`` is the rlx
+service's child, which rlxd runs and registers (#19, SP1), and ``remote`` its Remote while
+it serves (``services.service_rlxd``)."""
 
 HEARTBEAT_SECONDS = 5.0
 """How often a registered daemon rewrites its record (handoff §4.1)."""

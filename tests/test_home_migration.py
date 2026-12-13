@@ -1547,6 +1547,50 @@ def test_the_move_stops_the_service_first_and_starts_it_again_after(
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
 
 
+@pytest.fixture
+def rlxd_runs_the_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """rlxd installed and running the service (#19, SP1; a fake from
+    ``tests/test_service_under_rlxd``), the service's record its child writes kept here."""
+    from aisquare.core import instances
+    from aisquare.services import service_rlxd
+    from tests.test_service_under_rlxd import FakeRlxd
+
+    held: list[Any] = []
+
+    def child_registers() -> None:
+        with instances.gate():
+            held.append(instances.register(instances.describe_this_process(kind="service")))
+
+    fake = FakeRlxd(up=True, runs=True, on_serve=child_registers)
+    monkeypatch.setattr(service_rlxd, "find", lambda timeout=0.0: fake)
+    yield fake
+    for registration in held:
+        registration.deregister()
+
+
+def test_under_rlxd_the_move_stops_rlxd_and_asks_it_to_run_the_service_after(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any
+) -> None:
+    moved = home_migration.move_home()
+
+    assert moved is not None
+    assert rlxd_runs_the_service.calls == ["stop", "serve --detach --service"]
+    assert any(note.startswith("the rlx service runs again (pid ") for note in moved.notes)
+
+
+def test_under_rlxd_a_move_left_part_way_keeps_the_service_stopped(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def part_way(found: Any, *, drop_cache: bool, say: Any) -> Any:
+        raise home_migration.MigrationFailed("a rename failed", rolled_back=False)
+
+    monkeypatch.setattr(home_migration, "_move_locked", part_way)
+    with pytest.raises(home_migration.MigrationFailed):
+        home_migration.move_home()
+
+    assert rlxd_runs_the_service.calls == ["stop"], "nothing starts on a home half moved"
+
+
 def test_a_refused_move_starts_the_service_again_and_says_so(
     old_home: Path, user_home: Path, a_service: list[str]
 ) -> None:
@@ -2525,6 +2569,8 @@ EXECS_OF_NO_AGENT = {
     "`upgrade --reopen`), which the move's guard and lock hold to as any rlx command",
     "services/install_route.py::exec_replace": "the package manager removing rlx, "
     "uninstall's last step: no agent and no rlx left running",
+    "services/service_rlxd.py::_exec_rlxd": "`rlx service run` becoming `rlxd serve --service` "
+    "(#19): rlxd, which registers and holds its own lock, as the move's guard reads it",
 }
 
 

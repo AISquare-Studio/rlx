@@ -26,11 +26,12 @@
 //!   [`CallError::Failed`] and an overrun [`CallError::TimedOut`] (the brain is killed and
 //!   started again, so the queue moves): the request may have run, and must not run
 //!   again.
-//! - **Supervision.** A brain that ends is started again after a backoff that doubles
-//!   from 250 ms to [`BACKOFF_CAP`] with each start that fails, and starts over once a
-//!   brain has run [`HEALTHY`] from its hello. `status.brain` says its pid, `restarts`, `handled`, how
-//!   many requests wait (`queued`, at most [`QUEUE_MOST`]: one more is not delivered), and
-//!   while none runs, why (`error`) and how long until the next start (`backoff_ms`).
+//! - **Supervision** (`crate::supervise`, which the rlx service's shares). A brain that
+//!   ends is started again after a backoff that doubles from 250 ms to 30 s with each
+//!   start that fails, and starts over once a brain has run 30 s from its hello.
+//!   `status.brain` says its pid, `restarts`, `handled`, how many requests wait
+//!   (`queued`, at most [`QUEUE_MOST`]: one more is not delivered), and while none runs,
+//!   why (`error`) and how long until the next start (`backoff_ms`).
 //! - **Its tree** (`process`): a process group on POSIX, a Job Object on Windows. When
 //!   rlxd stops, the brain's stdin closes, which ends it; after [`STOP_GRACE`] its tree
 //!   is signalled, then killed. If rlxd dies, the brain sees its stdin end and exits (and
@@ -74,7 +75,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::log::{LogFile, info, warning};
-use crate::registry::{self, Registration};
+#[cfg(test)]
+use crate::supervise::{BACKOFF_CAP, backoff};
+use crate::supervise::{Failures, Record};
 use process::Process;
 
 /// How long a new brain has to say its hello: Python's imports, on a slow disk.
@@ -85,15 +88,6 @@ pub const ACK_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a stopping rlxd lets the brain end on its own, and then after a SIGTERM.
 const STOP_GRACE: Duration = Duration::from_secs(2);
-
-/// The first wait before a brain is started again.
-const BACKOFF_FIRST: Duration = Duration::from_millis(250);
-
-/// The longest wait before a brain is started again.
-pub const BACKOFF_CAP: Duration = Duration::from_secs(30);
-
-/// How long a brain must run for the next start to wait [`BACKOFF_FIRST`] again.
-const HEALTHY: Duration = Duration::from_secs(30);
 
 /// The brain's log, and its size and old logs kept.
 const LOG_NAME: &str = "brain.log";
@@ -380,7 +374,7 @@ async fn supervise(
     mut stopping: watch::Receiver<bool>,
     mut env: watch::Receiver<EnvValues>,
 ) {
-    let mut failures: u32 = 0;
+    let mut failures = Failures::default();
     let mut started_once = false;
     loop {
         if *stopping.borrow() {
@@ -398,19 +392,14 @@ async fn supervise(
             Ended::Stopping => break,
             // Not a failure: the brain that ran was well, so the next start waits nothing.
             Ended::EnvChanged => {
-                failures = 0;
+                failures.clear();
                 continue;
             }
             Ended::Failed(error) => error,
         };
         // Healthy is a run from a good hello, not from the start: a brain that hangs
         // before its hello is never healthy, and its backoff grows.
-        failures = if ready.is_some_and(|at| at.elapsed() >= HEALTHY) {
-            1
-        } else {
-            failures.saturating_add(1)
-        };
-        let wait = backoff(failures);
+        let wait = failures.ended(ready);
         warning!(
             "brain: {} ({}); starting it again in {} ms",
             error.message,
@@ -440,12 +429,6 @@ async fn supervise(
             "rlxd is stopping, and its brain with it",
         )));
     }
-}
-
-/// The wait before start number `failures` + 1: 250 ms, doubling, at most [`BACKOFF_CAP`].
-fn backoff(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(16);
-    (BACKOFF_FIRST * 2u32.pow(doublings)).min(BACKOFF_CAP)
 }
 
 /// One brain, from its start to its end: how it ended, and when it said a good hello.
@@ -506,7 +489,13 @@ async fn run(
     let ready = Instant::now();
     let mut argv = vec![program.display().to_string()];
     argv.extend(args.iter().map(|&arg| arg.to_owned()));
-    let record = Record::keep(shared.home.clone(), brain.pid, argv);
+    let record = Record::keep(
+        shared.home.clone(),
+        "brain",
+        daemon_kinds::BRAIN,
+        brain.pid,
+        argv,
+    );
     {
         let mut state = shared.state();
         state.pid = Some(brain.pid);
@@ -580,73 +569,6 @@ async fn greet(brain: &mut Process, stopping: &mut watch::Receiver<bool>) -> Res
             "it answered the hello with {unread}: is it of another release than this \
              rlxd {VERSION}?"
         ))),
-    }
-}
-
-/// The brain's record in the registry (4.1), kept by a task of its own: written once the
-/// brain said its hello, beaten every [`registry::HEARTBEAT`] whatever the brain is doing
-/// (a hook may run for two minutes), written again at a beat when it could not be, and
-/// left as the brain ends.
-struct Record {
-    held: Arc<Mutex<Option<Registration>>>,
-    task: JoinHandle<()>,
-}
-
-impl Record {
-    fn keep(home: Home, pid: u32, argv: Vec<String>) -> Self {
-        let first = tokio::task::block_in_place(|| register(&home, pid, &argv));
-        let held = Arc::new(Mutex::new(first));
-        let beating = Arc::clone(&held);
-        let task = tokio::spawn(async move {
-            let mut beat = tokio::time::interval(registry::HEARTBEAT);
-            beat.reset();
-            loop {
-                beat.tick().await;
-                tokio::task::block_in_place(|| {
-                    let mut held = beating.lock().unwrap_or_else(PoisonError::into_inner);
-                    match held.as_mut() {
-                        Some(registration) => {
-                            if let Err(e) = registration.beat() {
-                                warning!("brain: its heartbeat could not be written: {e}");
-                            }
-                        }
-                        None => *held = register(&home, pid, &argv),
-                    }
-                });
-            }
-        });
-        Self { held, task }
-    }
-
-    /// Stops the beat and leaves the registry.
-    fn leave(self) {
-        self.task.abort();
-        let registration = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(registration) = registration {
-            tokio::task::block_in_place(|| registration.leave());
-        }
-    }
-}
-
-/// The brain's record in the registry, or `None`: it runs unregistered until a beat
-/// registers it, as rlxd's own registration does.
-fn register(home: &Home, pid: u32, argv: &[String]) -> Option<Registration> {
-    let cwd = Some(home.root().display().to_string());
-    let registered =
-        Registration::register_process(home, daemon_kinds::BRAIN, pid, argv.to_vec(), false, cwd);
-    match registered {
-        Ok(registration) => {
-            info!("brain: registered as {}", registration.id());
-            Some(registration)
-        }
-        Err(e) => {
-            warning!("brain: unregistered, trying again at the next beat: {e}");
-            None
-        }
     }
 }
 

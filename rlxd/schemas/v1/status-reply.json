@@ -87,6 +87,14 @@
       "maximum": 18446744073709551615,
       "minimum": 0
     },
+    "service": {
+      "description": "The rlx service, which rlxd runs when asked (#19, SP1). Absent from the status of\nan rlxd before it, which reads as not wanted.",
+      "$ref": "#/$defs/Service",
+      "default": {
+        "restarts": 0,
+        "wanted": false
+      }
+    },
     "version": {
       "description": "rlxd's version, which is rlx's.",
       "type": "string",
@@ -484,6 +492,52 @@
       "required": [
         "live",
         "queued"
+      ]
+    },
+    "Service": {
+      "description": "`status.service`: the rlx service rlxd runs, when asked.",
+      "type": "object",
+      "properties": {
+        "backoff_ms": {
+          "description": "While rlxd waits to start it again: how long that wait is, in milliseconds, which\ndoubles with each start that fails, up to 30 s.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "error": {
+          "description": "Why none runs now, or why the last one ended: `service_not_found`,\n`service_start_failed`, `service_exited`, `service_ended` (on purpose: `message`\nsays why) or `service_unsupported` (native Windows). Absent while one runs. A\nclient ignores codes it does not know.",
+          "$ref": "#/$defs/Error"
+        },
+        "pid": {
+          "description": "The child's process id, `rlx service run --under-rlxd`, while one runs: from 1 to\n2147483647 (2^31 - 1), as rlxd's.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "restarts": {
+          "description": "How many times rlxd started it again after it ended: 0 for the first.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "tray_pid": {
+          "description": "The tray process's id, while rlxd runs one for the service.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "wanted": {
+          "description": "Whether rlxd was asked to run it (`rlxd serve --service`, `service.start`), and was\nnot since told it ended on purpose.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "wanted",
+        "restarts"
       ]
     }
   }

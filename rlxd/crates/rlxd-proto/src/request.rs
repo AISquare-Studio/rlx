@@ -124,6 +124,11 @@ pub mod methods {
     /// Stops rlxd: no params in, `{pid}` out. rlxd answers, then stops taking connections,
     /// cleans up and exits.
     pub const STOP: &str = "stop";
+    /// Runs the rlx service (#19, SP1): no params in, [`Service`](crate::Service) (as
+    /// `status.service`) out. rlxd starts the service's child, `rlx service run
+    /// --under-rlxd`, and the tray it asks for, unless they run; on native Windows it
+    /// starts nothing, and `error` says `service_unsupported`.
+    pub const SERVICE_START: &str = "service.start";
     /// Asks the resident Python brain (1.6) to answer, through its queue like a hook:
     /// no params in, `{pid}` (the brain's) out. While no brain runs, or it does not take
     /// the request within 5 s, a `brain_*` error says why. rlxd-hook's `ping` (1.5); only a
