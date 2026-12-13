@@ -25,7 +25,7 @@
 //! - **The stop**, the reverse of the start, before the brain's: the tray (its stdin
 //!   closed, SIGTERM to its group, [`TRAY_GRACE`], then SIGKILL), then the child (its stdin
 //!   closed, which it takes as a quit request, [`CHILD_GRACE`] to wind Remote down, then
-//!   SIGTERM, [`KILL_GRACE`], then SIGKILL).
+//!   SIGTERM, [`KILL_GRACE`], then SIGKILL). `rlxd stop` waits 30 s for all of rlxd's stop.
 //! - **Native Windows** has no rlx service in this release (`rlx service run` refuses
 //!   there): `service.start` starts nothing, and `status.service.error` says
 //!   `service_unsupported`.
