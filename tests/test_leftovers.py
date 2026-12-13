@@ -303,7 +303,8 @@ def test_a_process_that_works_in_the_agents_own_worktree_is_found(
     ends(row, machine.now)
     machine.runs(*[proc(pid, 1, "/usr/bin/tail -f run.log") for pid in (700, 701, 702, 703)])
     real = os.path.realpath(tree)
-    machine.folders.update({700: f"{real}/src", 701: real, 702: f"{real}-2", 703: str(root)})
+    inside = os.path.join(real, "src")  # as the system names it: one kind of separator
+    machine.folders.update({700: inside, 701: real, 702: f"{real}-2", 703: str(root)})
     machine.tick(agent_tmp.GRACE)
     assert machine.left() == [700, 701]
 
