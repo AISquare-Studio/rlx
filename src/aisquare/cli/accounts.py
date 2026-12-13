@@ -35,6 +35,7 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
+from aisquare.cli import envelope
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
 from aisquare.cli.native_args import PassthroughCommand
@@ -349,16 +350,24 @@ def _keychain_codes(overview: AccountsOverview) -> list[core.KeychainCode]:
 
 
 def _overview_json(overview: AccountsOverview, keychain: Sequence[core.KeychainCode]) -> str:
+    """``accounts list --json``'s text: :func:`_overview_payload`, as bare ``--json`` prints it."""
+    return json.dumps(_overview_payload(overview, keychain))
+
+
+def _overview_payload(
+    overview: AccountsOverview, keychain: Sequence[core.KeychainCode]
+) -> dict[str, Any]:
     """``accounts list --json``: the overview, each slot with its ``keychain`` beside it; a
     Kimi-backed slot out of automatic selection carries the command that opts it in
-    (``provider.enable``), as the table's line says it (R1 S10)."""
+    (``provider.enable``), as the table's line says it (R1 S10). Under ``--schema-version 1``
+    it is the envelope's ``data`` (#7)."""
     payload = overview.model_dump(mode="json")
     refs = _held_out_refs(overview)
     for row, code, ref in zip(payload["accounts"], keychain, refs, strict=True):
         row["keychain"] = code
         if ref is not None:
             row["provider"]["enable"] = prog.words("accounts", "enable", ref)
-    return json.dumps(payload)
+    return payload
 
 
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
@@ -613,6 +622,7 @@ def _kept_lines(statuses: list[ClaudeAccountStatus]) -> list[Text]:
 
 
 @app.command("list")
+@envelope.versioned_command()
 def list_(
     usage: Annotated[
         bool,
@@ -642,7 +652,7 @@ def list_(
         accounts_service.reread_plans(signed)
         _say_why(overview.accounts)
     if get_state().json_output:
-        typer.echo(_overview_json(overview, keychain))
+        envelope.emit(_overview_payload(overview, keychain))
         return
     _emit_overview(overview, with_usage=usage)
     if usage:
@@ -1369,6 +1379,7 @@ def enable(ref: SlotRef) -> None:
 
 
 @app.command("add")
+@envelope.refuses_json
 def add(
     agent: AgentOpt = None,
     browser: BrowserOpt = False,
@@ -2011,6 +2022,7 @@ def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
     os.execve(binary, argv, env)
 
 
+@envelope.refuses_json
 def run(ctx: typer.Context, slot: SlotRef) -> None:
     """Open the agent on one account — what a c1/c2 alias did. Extra arguments go to it.
 

@@ -1,4 +1,5 @@
-"""#24: the five global output flags are accepted anywhere on the command line."""
+"""#24: the global output flags (six since #7's --schema-version) are accepted anywhere on
+the command line."""
 
 from __future__ import annotations
 
@@ -195,6 +196,8 @@ def test_a_command_that_takes_a_negative_slot_still_takes_the_flags_after_it(
 def _given(field: dataclasses.Field[Any]) -> Any:
     """A value for ``field`` its flag must carry: not the default, and for a value, one
     that reads like a flag."""
+    if field.name == "schema_version":
+        return "1"  # the one version there is (#7); another is refused, a usage error
     return True if field.type in (bool, "bool") else "-dash"
 
 
@@ -222,13 +225,21 @@ def test_each_flag_sets_the_field_the_table_names_wherever_it_is(
     each flag in it sets its own field, before the command and after it."""
     value = _given(field)
     flag = _argv(FLAGS[field.name], value)
+    # --schema-version goes with --json (#7), and `config list` has no v1 form: it is refused,
+    # one envelope and exit 1, once the flag has set its field.
+    versioned = field.name == "schema_version"
+    if versioned:
+        flag = ["--json", *flag]
     argv = [*flag, "config", "list"] if where == "before" else ["config", "list", *flag]
 
     result = runner.invoke(app, argv)
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == (1 if versioned else 0), result.output
+    if versioned:
+        assert json.loads(result.stdout)["error"]["code"] == "no_versioned_form"
     assert getattr(get_state(), field.name) == value
     others = {f.name for f in dataclasses.fields(RuntimeState)} - {field.name}
+    others -= {"json_output"} if versioned else set()
     assert all(getattr(get_state(), name) == getattr(RuntimeState(), name) for name in others)
 
 
@@ -236,8 +247,9 @@ def test_every_field_but_json_round_trips_through_what_a_hand_over_passes_on(
     runner: CliRunner,
 ) -> None:
     """``selfcli.global_flags`` reads the table, so every field of the state, a new one too,
-    reaches the command asq hands its terminal to, read back as it was. ``--json`` alone is
-    left behind: neither asq nor ``--reopen`` hands over under it."""
+    reaches the command asq hands its terminal to, read back as it was. ``--json`` is left
+    behind, as neither asq nor ``--reopen`` hands over under it, and so is
+    ``--schema-version``, which goes with ``--json`` alone (#7)."""
     started = RuntimeState(
         **{field.name: _given(field) for field in dataclasses.fields(RuntimeState)}
     )
@@ -249,4 +261,5 @@ def test_every_field_but_json_round_trips_through_what_a_hand_over_passes_on(
 
     assert result.exit_code == 0, result.output
     assert "--json" not in carried
-    assert get_state() == dataclasses.replace(started, json_output=False)
+    assert not [flag for flag in carried if flag.startswith("--schema-version")]
+    assert get_state() == dataclasses.replace(started, json_output=False, schema_version=None)

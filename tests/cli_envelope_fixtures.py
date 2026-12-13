@@ -159,9 +159,10 @@ def _events() -> list[TeamEvent]:
 def stub_board(monkeypatch: pytest.MonkeyPatch) -> None:
     """``board``: this project's sessions, tasks and recent updates."""
     from aisquare.cli import team as team_cli
+    from aisquare.services import team as team_service
 
     data = (PROJECT, _sessions(), _tasks(), _events())
-    monkeypatch.setattr(team_cli.team_service, "board_data", lambda **_: data)
+    monkeypatch.setattr(team_service, "board_data", lambda **_: data)
     monkeypatch.setattr(team_cli, "warn_board_scope", lambda _: None)
 
 
@@ -214,10 +215,11 @@ def _agents() -> list[FleetAgentStatus]:
 def stub_fleet_ls(monkeypatch: pytest.MonkeyPatch) -> None:
     """``fleet ls``: a running manager, and a coder that has ended (``--all``'s)."""
     from aisquare.cli import fleet as fleet_cli
+    from aisquare.services import fleet as fleet_service
 
     agents = _agents()
     monkeypatch.setattr(fleet_cli, "_project", lambda _ref: PROJECT)
-    monkeypatch.setattr(fleet_cli.fleet_service, "list_agents", lambda *_a, **_k: agents)
+    monkeypatch.setattr(fleet_service, "list_agents", lambda *_a, **_k: agents)
 
 
 CHECKS = [
@@ -250,10 +252,10 @@ FIXES = ["created the rlx home at ~/.rlx", "wrote the hooks into ~/.claude/setti
 
 def stub_doctor(monkeypatch: pytest.MonkeyPatch) -> None:
     """``doctor`` (and ``doctor --fix``): :data:`CHECKS`, after :data:`FIXES`."""
-    from aisquare.cli import root as root_cli
+    from aisquare.services import diagnostics as diagnostics_service
 
-    monkeypatch.setattr(root_cli.diagnostics_service, "doctor", lambda live=False: list(CHECKS))
-    monkeypatch.setattr(root_cli.diagnostics_service, "apply_fixes", lambda: list(FIXES))
+    monkeypatch.setattr(diagnostics_service, "doctor", lambda live=False: list(CHECKS))
+    monkeypatch.setattr(diagnostics_service, "apply_fixes", lambda: list(FIXES))
 
 
 def _overview() -> AccountsOverview:
@@ -291,10 +293,11 @@ KEYCHAIN = {1: "ok", 2: "locked"}
 def stub_accounts_list(monkeypatch: pytest.MonkeyPatch) -> None:
     """``accounts list``: a signed-in default account and a managed one whose Keychain is
     locked."""
-    from aisquare.cli import accounts as accounts_cli
+    from aisquare.core import claude_accounts as core
+    from aisquare.services import claude_accounts as accounts_service
 
-    monkeypatch.setattr(accounts_cli.accounts_service, "overview", _overview)
-    monkeypatch.setattr(accounts_cli.core, "keychain_code", lambda account: KEYCHAIN[account.slot])
+    monkeypatch.setattr(accounts_service, "overview", _overview)
+    monkeypatch.setattr(core, "keychain_code", lambda account: KEYCHAIN[account.slot])
 
 
 PLAN_JSON: dict[str, Any] = {
@@ -345,6 +348,7 @@ class _Plan:
 def stub_upgrade_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """``upgrade --check``: a newer release, an rlxd with one run in flight and one live PTY."""
     from aisquare.cli import install as install_cli
+    from aisquare.services import lifecycle as lifecycle_service
     from aisquare.services import upgrade_daemons
 
     plan = _Plan()
@@ -353,12 +357,12 @@ def stub_upgrade_check(monkeypatch: pytest.MonkeyPatch) -> None:
         ptys=({"pty_id": "p1", "pid": 7, "argv": ["sh"], "exited": False},),
         rlxd_version="0.11.0",
     )
-    monkeypatch.setattr(install_cli.lifecycle_service, "upgrade_plan", lambda *_a, **_k: plan)
-    monkeypatch.setattr(install_cli.upgrade_daemons, "with_package", lambda p, *_a, **_k: (p, None))
+    monkeypatch.setattr(lifecycle_service, "upgrade_plan", lambda *_a, **_k: plan)
+    monkeypatch.setattr(upgrade_daemons, "with_package", lambda p, *_a, **_k: (p, None))
     monkeypatch.setattr(install_cli, "_plan_json", lambda _plan: dict(PLAN_JSON))
-    monkeypatch.setattr(install_cli.upgrade_daemons, "find_rlxd", lambda **_k: None)
-    monkeypatch.setattr(install_cli.upgrade_daemons, "census", lambda _found: census)
-    monkeypatch.setattr(install_cli.upgrade_daemons, "rlxd_behind", lambda *_a: None)
+    monkeypatch.setattr(upgrade_daemons, "find_rlxd", lambda **_k: None)
+    monkeypatch.setattr(upgrade_daemons, "census", lambda _found: census)
+    monkeypatch.setattr(upgrade_daemons, "rlxd_behind", lambda *_a: None)
 
 
 STUBS = {

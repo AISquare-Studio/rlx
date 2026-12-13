@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CliDoctor",
+  "description": "`rlx --json --schema-version 1 doctor [--fix] [--live]`: one envelope, its data the checks and what --fix repaired. A failing check exits 1 with ok: true.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "description": "The schema version this document follows.",
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "anyOf": [
+    {
+      "description": "It worked. The process exits 0, but `doctor`, which exits 1 when a check fails, as\nits bare `--json` does: its diagnosis is the `data`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "What the command printed.",
+          "$ref": "#/$defs/DoctorData"
+        },
+        "ok": {
+          "description": "`true`.",
+          "const": true
+        }
+      },
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "required": [
+        "ok",
+        "data"
+      ]
+    },
+    {
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nis refused before it runs, `no_versioned_form`. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label).",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong.",
+          "$ref": "#/$defs/Error"
+        },
+        "ok": {
+          "description": "`false`.",
+          "const": false
+        }
+      },
+      "not": {
+        "required": [
+          "data"
+        ]
+      },
+      "required": [
+        "ok",
+        "error"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "CheckStatus": {
+      "description": "A check's outcome.",
+      "oneOf": [
+        {
+          "description": "Fine.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "Works, but wants attention.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Broken: `doctor` exits 1.",
+          "type": "string",
+          "const": "fail"
+        }
+      ]
+    },
+    "DoctorCheck": {
+      "description": "One check.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "description": "What it found.",
+          "type": "string"
+        },
+        "fix": {
+          "description": "The shell's fix, when it is not ok.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "What it checks.",
+          "type": "string"
+        },
+        "offer": {
+          "description": "An ok row's optional improvement, as the shell would run it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "Its outcome.",
+          "$ref": "#/$defs/CheckStatus"
+        },
+        "ui_fix": {
+          "description": "What rlx's Doctor page says in place of `fix`, where rlx itself has the way.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "detail"
+      ]
+    },
+    "DoctorData": {
+      "description": "`doctor`'s data: its checks, and what `--fix` did.",
+      "type": "object",
+      "properties": {
+        "checks": {
+          "description": "Every check, as bare `--json` lists them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DoctorCheck"
+          }
+        },
+        "fixes": {
+          "description": "What `--fix` repaired, one line each, before the checks ran; empty without it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "checks",
+        "fixes"
+      ]
+    },
+    "Error": {
+      "title": "Error",
+      "description": "Why a request was refused or failed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A stable, machine-readable code, such as `unauthorized`, `unknown_method`,\n`incompatible_protocol`, `not_gate` or `not_a_tty`. A client also accepts codes it\ndoes not know.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "More about what went wrong: a string, such as an underlying error's text, or an\nobject whose fields the code defines, such as `incompatible_protocol`'s\n`{\"supported\": [1]}` or `denied`'s `{\"by\": …}`. Never `null`: absent instead.",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "hint": {
+          "description": "What to do about it, for a person.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong, for a person.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "incompatible_protocol"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "supported": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "maximum": 4294967295,
+                      "minimum": 1
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "supported"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "since_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "head": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  },
+                  "since": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "head"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "code",
+        "message"
+      ]
+    }
+  }
+}

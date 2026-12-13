@@ -1,11 +1,11 @@
-"""The five global output flags, accepted anywhere on the command line.
+"""The six global output flags, accepted anywhere on the command line.
 
 The root callback (``aisquare.cli.app.main_callback``) defines the canonical
-``--json``, ``--verbose/-v``, ``--quiet/-q``, ``--no-color`` and ``--profile``
-and *replaces* the runtime state from them. This module makes their placement
-irrelevant (issue #24): the root group is a ``TyperGroup`` subclass that walks
-the finished click tree once and injects the same five flags into every group
-and leaf command that does not already define them. Because the injection
+``--json``, ``--verbose/-v``, ``--quiet/-q``, ``--no-color``, ``--profile`` and
+``--schema-version`` and *replaces* the runtime state from them. This module makes
+their placement irrelevant (issue #24): the root group is a ``TyperGroup`` subclass
+that walks the finished click tree once and injects the same six flags into every
+group and leaf command that does not already define them. Because the injection
 happens while the tree is built, every entry path behaves identically —
 ``app()`` via ``main``, ``CliRunner.invoke(app)`` in tests and
 ``typer.main.get_command(app)``.
@@ -16,6 +16,13 @@ root callback they only touch :mod:`aisquare.core.state`. Booleans OR across
 positions (duplicates are idempotent); ``--profile``'s last occurrence wins
 (the leaf parses after the root, so leaf overrides root). ``--version`` stays
 root-only deliberately.
+
+``--schema-version`` (#7, :mod:`aisquare.cli.envelope`) is checked once the command it
+goes with is parsed, wherever it was placed: the walk that injects the flags also wraps
+each leaf command's callback (:func:`require_versioned_form`), so it takes ``--json``, a
+version this rlx prints, and a command with a v1 form, before the command runs. Every
+usage error below is then one v1 envelope (exit 2); a leading ``--schema-version`` is read
+from the raw argv for the two root-level failures, as ``--json`` is (:func:`_leading`).
 
 The root group is also where usage errors from the whole dispatch tree
 surface (issue #21): an unknown subcommand gains a did-you-mean over the
@@ -48,6 +55,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup, TyperOption
 
+from aisquare.cli import envelope
 from aisquare.cli.common import USAGE_ERROR, expected_home_creation_errors, fail
 from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core.names import undecodable_argument
@@ -75,8 +83,9 @@ SHARED_FLAG_DECLARATIONS: tuple[str, ...] = (
     "-q",
     "--no-color",
     "--profile",
+    "--schema-version",
 )
-"""Every declaration the five shared flags claim on each command."""
+"""Every declaration the six shared flags claim on each command."""
 
 VERB_SYNONYMS: dict[str, tuple[str, ...]] = {
     "del": ("drop", "remove", "delete"),
@@ -94,6 +103,13 @@ _JSON_HELP = (
     "Emit machine-readable JSON on stdout. Put --json before the subcommand "
     "to also get usage errors (unknown command/option) as JSON."
 )
+
+SCHEMA_VERSION_HELP = (
+    "With --json: print schema version N's envelope, {schema_version, ok, data | error}, "
+    "one document whatever happens (N: 1). Only accounts list, board, doctor, fleet ls and "
+    "upgrade --check have one."
+)
+"""``--schema-version``'s help, the root callback's and every command's."""
 
 
 def _merge_flag(field: str) -> Any:
@@ -114,8 +130,16 @@ def _merge_profile(ctx: Any, param: Any, value: Any) -> Any:
     return value
 
 
+def _merge_schema_version(ctx: Any, param: Any, value: Any) -> Any:
+    """Adopt ``--schema-version`` wherever it appears, as given: it is checked once the
+    command is parsed (:func:`require_versioned_form`), when ``--json`` is known too."""
+    if value is not None:
+        get_state().schema_version = value
+    return value
+
+
 _SHARED = typer.Typer(add_completion=False)
-"""The five shared flags, declared as any command declares its options, for typer to build.
+"""The six shared flags, declared as any command declares its options, for typer to build.
 
 Built by hand as ``TyperOption(...)`` they broke on typer 0.29.0, whose constructor added a
 required ``type_descriptor`` that only typer's own builder makes (every command of a fresh
@@ -178,12 +202,23 @@ def _shared_flags(
             help="Disable coloured output.",
         ),
     ] = False,
+    schema_version: Annotated[
+        str | None,
+        typer.Option(
+            "--schema-version",
+            metavar="N",
+            expose_value=False,
+            callback=_merge_schema_version,
+            show_default=False,
+            help=SCHEMA_VERSION_HELP,
+        ),
+    ] = None,
 ) -> None:
     """Never runs: only its options are taken (:func:`_shared_options`)."""
 
 
 def _shared_options() -> list[TyperOption]:
-    """Fresh per-command instances of the five shared flags.
+    """Fresh per-command instances of the six shared flags.
 
     Fresh instances (never shared across commands) so no click state leaks
     between nodes; help texts mirror the root callback's so ``-h`` reads the
@@ -197,7 +232,7 @@ def _shared_options() -> list[TyperOption]:
 
 @functools.cache
 def _shared_templates() -> tuple[TyperOption, ...]:
-    """The five as typer built them, once: building them is most of the tree's build time
+    """The six as typer built them, once: building them is most of the tree's build time
     (0.7 ms, against ~300 commands), and a shallow copy of each is a fresh instance."""
     params = typer.main.get_command(_SHARED).params
     return tuple(param for param in params if isinstance(param, TyperOption))
@@ -244,8 +279,83 @@ def _inject(command: Any) -> None:
 
 def _inject_tree(command: Any) -> None:
     _inject(command)
-    for sub in getattr(command, "commands", {}).values():
+    subcommands = getattr(command, "commands", None)
+    if subcommands is None:
+        _check_before_it_runs(command)
+    for sub in (subcommands or {}).values():
         _inject_tree(sub)
+
+
+CHECKED_MARK = "aisquare_checked_schema_version"
+"""Attribute of a leaf command once :func:`_check_before_it_runs` wrapped its ``invoke``."""
+
+
+def _check_before_it_runs(command: Any) -> None:
+    """Wraps a leaf command's ``invoke`` so that :func:`require_versioned_form` runs once its
+    params are parsed, before its callback: every flag is known by then, wherever it was
+    placed. A forwarding command's too (``launch``), which takes no injected flag but a root
+    one. ``invoke`` is handed its context, which typer 0.29's own click and the click of the
+    releases before it both pass; neither shares the other's current-context stack."""
+    if getattr(command, CHECKED_MARK, False):
+        return
+    invoke = command.invoke
+
+    def checked(ctx: Any) -> Any:
+        require_versioned_form(ctx)
+        return invoke(ctx)
+
+    command.invoke = checked
+    setattr(command, CHECKED_MARK, True)
+
+
+class UnsupportedSchemaVersion(USAGE_ERROR):  # type: ignore[misc, valid-type]
+    """A ``--schema-version`` this rlx doesn't print: a usage error (exit 2), whose envelope
+    names its code and the versions there are (:data:`envelope.UNSUPPORTED`)."""
+
+    envelope_code = envelope.UNSUPPORTED
+
+    def __init__(self, given: str, ctx: Any = None) -> None:
+        supported = ", ".join(str(version) for version in envelope.SUPPORTED)
+        super().__init__(
+            f"{envelope.FLAG} {given} is not a schema version this rlx prints: it prints "
+            f"{supported}",
+            ctx,
+        )
+        self.envelope_detail = {"given": given, "supported": list(envelope.SUPPORTED)}
+
+
+def require_versioned_form(ctx: Any) -> None:
+    """``--schema-version``'s rules, for the command ``ctx`` is about to run (#7):
+
+    - without ``--json`` it is a usage error, as it versions ``--json``'s document;
+    - a version this rlx doesn't print is :class:`UnsupportedSchemaVersion`;
+    - a command with no v1 form is refused before it runs, ``no_versioned_form``, as one
+      envelope, but for one that refuses ``--json`` itself (``envelope.refuses_json``).
+    """
+    state = get_state()
+    if state.schema_version is None:
+        return
+    if not state.json_output:
+        raise USAGE_ERROR(
+            f"{envelope.FLAG} goes with --json: it versions --json's document "
+            f"(`--json {envelope.FLAG} {envelope.SCHEMA_VERSION}`)",
+            ctx,
+        )
+    if state.schema_version not in {str(version) for version in envelope.SUPPORTED}:
+        raise UnsupportedSchemaVersion(state.schema_version, ctx)
+    callback = getattr(ctx.command, "callback", None)
+    params = dict(getattr(ctx, "params", None) or {})
+    if envelope.has_versioned_form(callback, params) or envelope.refuses_json_itself(callback):
+        return
+    words = str(getattr(ctx, "command_path", "") or "").split()[1:]
+    command = " ".join(words) or "this command"
+    fail(
+        f"`{command}` has no {envelope.FLAG} {envelope.SCHEMA_VERSION} form yet; "
+        f"these do: {', '.join(envelope.VERSIONED)}",
+        error=envelope.NO_VERSIONED_FORM,
+        hint=f"leave out {envelope.FLAG} for its bare --json",
+        detail={"command": command, "versioned": list(envelope.VERSIONED)},
+    )
 
 
 def _suggestions(given: str, verbs: list[str]) -> list[str]:
@@ -307,6 +417,33 @@ def checked_arguments(root: Any, args: list[str]) -> list[str]:
     return args[:cut] if command is not None and passes_through(command) else args
 
 
+def _leading(args: Any, value_taking: frozenset[str] = frozenset()) -> dict[str, str]:
+    """The root's own options before the first non-flag token, the attempted subcommand
+    (``value_taking`` as :func:`_json_led` says): ``{"--json": ""}`` when ``--json`` is
+    among them, and ``{"--schema-version": N}`` for ``--schema-version N`` or
+    ``--schema-version=N`` (#7)."""
+    found: dict[str, str] = {}
+    tokens = [str(token) for token in args]
+    skip_next = False
+    for at, token in enumerate(tokens):
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--json":
+            found["--json"] = ""
+            continue
+        if token.startswith(f"{envelope.FLAG}="):
+            found[envelope.FLAG] = token.partition("=")[2]
+            continue
+        if not token.startswith("-"):
+            break
+        if token in value_taking:
+            skip_next = True
+            if token == envelope.FLAG and at + 1 < len(tokens):
+                found[envelope.FLAG] = tokens[at + 1]
+    return found
+
+
 def _json_led(args: Any, value_taking: frozenset[str] = frozenset()) -> bool:
     """True when ``--json`` appears among the root's own options before the
     first non-flag token (the attempted subcommand name).
@@ -322,19 +459,7 @@ def _json_led(args: Any, value_taking: frozenset[str] = frozenset()) -> bool:
     value, not the attempted subcommand, even though it does not itself
     start with ``-`` (``--profile default --json --badopt``).
     """
-    skip_next = False
-    for token in args:
-        token_str = str(token)
-        if skip_next:
-            skip_next = False
-            continue
-        if token_str == "--json":
-            return True
-        if not token_str.startswith("-"):
-            break
-        if token_str in value_taking:
-            skip_next = True
-    return False
+    return "--json" in _leading(args, value_taking)
 
 
 def _handle_usage_error(error: Any) -> None:
@@ -355,6 +480,7 @@ def _handle_usage_error(error: Any) -> None:
     """
     message = str(getattr(error, "message", error))
     unknown = _NO_SUCH_COMMAND.search(message)
+    versioned = get_state().json_output and envelope.given()
     if unknown is None:
         if get_state().json_output:
             # `message` is EMPTY on click's `MissingParameter` (its text lives in
@@ -368,7 +494,13 @@ def _handle_usage_error(error: Any) -> None:
             if callable(formatter):
                 with contextlib.suppress(Exception):
                     rendered = str(formatter())
-            typer.echo(json.dumps({"error": "usage", "message": rendered or message or str(error)}))
+            said = rendered or message or str(error)
+            if versioned:
+                code = str(getattr(error, "envelope_code", "usage"))
+                detail = getattr(error, "envelope_detail", None)
+                envelope.echo(envelope.refused(code, said, detail=detail))
+            else:
+                typer.echo(json.dumps({"error": "usage", "message": said}))
             raise typer.Exit(code=2)
         return
     given = unknown.group(1)
@@ -380,6 +512,22 @@ def _handle_usage_error(error: Any) -> None:
         if not getattr(command, "hidden", False)
     ]
     suggested = _suggestions(given, verbs)
+    if versioned:
+        path = str(getattr(context, "command_path", "") or "")
+        quoted = ", ".join(f"'{verb}'" for verb in suggested)
+        envelope.echo(
+            envelope.refused(
+                "unknown_command",
+                message,
+                hint=f"Did you mean {quoted}?" if suggested else None,
+                detail={
+                    "group": " ".join(path.split()[1:]),
+                    "given": given,
+                    "did_you_mean": suggested,
+                },
+            )
+        )
+        raise typer.Exit(code=2)
     if get_state().json_output:
         path = str(getattr(context, "command_path", "") or "")
         typer.echo(
@@ -445,8 +593,11 @@ class GlobalFlagsGroup(TyperGroup):
                 raise USAGE_ERROR(undecodable, ctx)
             return super().parse_args(ctx, args)
         except USAGE_ERROR as error:
-            if _json_led(original_args, frozenset(_value_taking_root_options(self))):
+            led = _leading(original_args, frozenset(_value_taking_root_options(self)))
+            if "--json" in led:
                 get_state().json_output = True
+            if envelope.FLAG in led:
+                get_state().schema_version = led[envelope.FLAG]
             _handle_usage_error(error)
             raise
 
@@ -507,5 +658,7 @@ class GlobalFlagsGroup(TyperGroup):
             # ``ctx.params`` (issue #5).
             if ctx.params.get("json_output"):
                 get_state().json_output = True
+            if ctx.params.get("schema_version") is not None:
+                get_state().schema_version = ctx.params["schema_version"]
             _handle_usage_error(error)
             raise

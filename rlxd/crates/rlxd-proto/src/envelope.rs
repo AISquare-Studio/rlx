@@ -68,8 +68,9 @@ pub enum Outcome {
 }
 
 /// The schema's half of "`ok` decides": the `ok: true` branch forbids `error`, and the
-/// `ok: false` branch forbids `data`.
-fn one_or_the_other(schema: &mut Schema) {
+/// `ok: false` branch forbids `data`. The CLI's envelope ([`crate::cli::CliEnvelope`])
+/// follows it too.
+pub(crate) fn one_or_the_other(schema: &mut Schema) {
     let Some(Value::Array(branches)) = schema.get_mut("anyOf") else {
         return;
     };
