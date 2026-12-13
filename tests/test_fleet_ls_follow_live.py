@@ -288,7 +288,19 @@ def test_it_asks_tmux_only_to_read_starts_no_rlxd_and_leaves_the_home_as_it_was(
     env = {**child_env(), "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
     follower = FollowerProcess("--every-project", "--follow", env=env)
     follower.wait_for(3)  # two projects, then synced
-    time.sleep(5)  # a few ticks
+    # An agent ends while it watches: `fleet ls` would record its death, the follower must not.
+    dying = fleet[0][2][0]
+    fleet_service.server().run("send-keys", "-t", dying.pane_id, "Enter")
+    _until(
+        "its line says it ended",
+        lambda: any(
+            _agents(line).get(dying.label) in ("exited", "lost")
+            for line in follower.lines[3:]
+            if '"synced"' not in line
+        ),
+        6.0,
+    )
+    time.sleep(3)  # and a tick more
     follower.end()
 
     asked = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]

@@ -202,7 +202,8 @@ A program that reads rlx should ask for a versioned document: `rlx --json
 [rlxd/schemas/v1](https://github.com/AISquare-Studio/rlx/blob/main/rlxd/schemas/v1/README.md),
 one file per command. `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check`
 have one so far; any other command refuses the flag rather than print something
-unversioned.
+unversioned. For a live view, `rlx --json --schema-version 1 fleet ls --all --every-project
+--follow` stays running and prints a project's line each time its agents change.
 
 ## Requirements
 
