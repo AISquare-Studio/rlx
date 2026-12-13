@@ -9,7 +9,8 @@
 //! | `rlx --json --schema-version 1 accounts list [--usage]` | [`AccountsListData`] | `cli-accounts-list.json` |
 //! | `rlx --json --schema-version 1 board [--project P]` | [`BoardData`] | `cli-board.json` |
 //! | `rlx --json --schema-version 1 doctor [--fix] [--live]` | [`DoctorData`] | `cli-doctor.json` |
-//! | `rlx --json --schema-version 1 fleet ls [--all] [--project P]` | [`FleetLsData`] | `cli-fleet-ls.json` |
+//! | `rlx --json --schema-version 1 fleet ls [--all] [--project P] [--follow]` | [`FleetLsData`], each line | `cli-fleet-ls.json` |
+//! | `rlx --json --schema-version 1 fleet ls --all --every-project [--follow]` | [`FleetLsEveryProjectLine`], each line | `cli-fleet-ls-every-project.json` |
 //! | `rlx --json --schema-version 1 upgrade --check` | [`UpgradeCheckData`] | `cli-upgrade-check.json` |
 //!
 //! `data` is what the command's bare `--json` prints, unchanged, but `doctor`'s, whose
@@ -303,8 +304,8 @@ pub enum CheckStatus {
 // --- fleet ls -----------------------------------------------------------------------------
 
 /// `fleet ls`'s data: one project's fleet agents (every form: the default, `--all`,
-/// `--project P`). A stream of them, as `fleet ls --follow` will print (#91), is one
-/// envelope of this per line.
+/// `--project P`). `fleet ls --follow` (#91) prints one envelope of this per line, each a
+/// whole snapshot; `--every-project`'s lines are [`FleetLsEveryProjectLine`]s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FleetLsData {
     /// The fleet's project.
@@ -320,6 +321,48 @@ pub struct FleetLsData {
     pub spawn_host: Option<String>,
     /// Its agents.
     pub agents: Vec<FleetRow>,
+}
+
+/// One line of `rlx --json fleet ls --all --every-project [--follow]` (#91): one project's
+/// snapshot, a project gone from asq's sidebar, or, once after `--follow`'s start batch, the
+/// synced line. An app that restarts the stream drops every project it has not seen since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FleetLsEveryProjectLine {
+    /// A project's snapshot: what `fleet ls --all --project <id>` prints for it.
+    Snapshot(FleetLsData),
+    /// A project gone from the sidebar.
+    Removed(FleetLsRemoved),
+    /// Every project is said: printed once, after `--follow`'s start batch.
+    Synced(FleetLsSynced),
+}
+
+/// A project gone from asq's sidebar (`--every-project --follow`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FleetLsRemoved {
+    /// The project, by its id alone.
+    pub project: RemovedProject,
+    /// Its codename as last printed, when it had one.
+    pub codename: Option<String>,
+    /// `true`.
+    pub removed: True,
+}
+
+/// A removed project's id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RemovedProject {
+    /// Its id.
+    #[schemars(length(min = 1))]
+    pub id: String,
+}
+
+/// The line after `--every-project --follow`'s start batch: every project is said.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FleetLsSynced {
+    /// `true`.
+    pub synced: True,
+    /// How many projects the start batch said.
+    pub projects: u32,
 }
 
 /// One fleet agent and its live state.

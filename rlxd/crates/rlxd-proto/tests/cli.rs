@@ -133,3 +133,37 @@ fn a_keychain_code_is_one_of_the_six_and_a_seventh_is_refused() {
     assert!(!validator("cli-accounts-list.json").is_valid(&document));
     assert!(serde_json::from_value::<CliEnvelope<AccountsListData>>(document).is_err());
 }
+
+#[test]
+fn every_projects_lines_are_a_snapshot_a_removed_project_or_the_synced_line() {
+    use rlxd_proto::cli::FleetLsEveryProjectLine;
+    let schema = "cli-fleet-ls-every-project.json";
+    let snapshot: FleetLsEveryProjectLine = reads(schema, &ok(golden("fleet-ls")));
+    assert!(matches!(snapshot, FleetLsEveryProjectLine::Snapshot(data) if data.agents.len() == 2));
+    let removed: FleetLsEveryProjectLine = reads(
+        schema,
+        &ok(json!({"project": {"id": "prj_gone"}, "codename": "amber-otter", "removed": true})),
+    );
+    assert!(
+        matches!(removed, FleetLsEveryProjectLine::Removed(gone) if gone.project.id == "prj_gone")
+    );
+    let synced: FleetLsEveryProjectLine =
+        reads(schema, &ok(json!({"synced": true, "projects": 3})));
+    assert!(matches!(synced, FleetLsEveryProjectLine::Synced(said) if said.projects == 3));
+    // None passes for another: a removed line with removed false, a synced line with no count,
+    // a project's snapshot with no agents.
+    for broken in [
+        json!({"project": {"id": "prj_gone"}, "codename": null, "removed": false}),
+        json!({"synced": true}),
+        {
+            let mut no_agents = golden("fleet-ls");
+            no_agents.as_object_mut().unwrap().remove("agents");
+            no_agents
+        },
+    ] {
+        assert!(
+            !validator(schema).is_valid(&ok(broken.clone())),
+            "{broken:#}"
+        );
+    }
+}

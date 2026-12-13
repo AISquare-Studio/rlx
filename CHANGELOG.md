@@ -8,6 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
+  It prints the fleet at once, then a new line only when an agent starts, ends or changes
+  state, detail, host or handle, at most one per project every 0.5 s. With
+  `--every-project`, one process covers every project in `rlx ui`'s sidebar, with a line for a
+  project that goes and a `synced` line after the first batch. It writes nothing: a dead
+  agent reads exited from its pane, and its exit status fills in once `fleet ls`, `reap` or
+  `rlx ui` records it. It never starts tmux or rlxd, and it ends when its parent or its reader
+  goes, or on SIGTERM. A limited agent's countdown (`limit resets in 2h 10m`) prints no line
+  by itself: show the time from its session's `limit_resets_at`. Under `--schema-version 1`
+  each line is one envelope (`cli-fleet-ls.json`, `cli-fleet-ls-every-project.json`). Over
+  15 quiet agents it uses about 0.6% of a core, however long their history.
 - **`--json --schema-version 1` prints one versioned document, with a published schema.**
   `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check` then print
   `{"schema_version": 1, "ok": true, "data": …}`, where `data` is what bare `--json`
