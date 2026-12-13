@@ -151,10 +151,6 @@ ACTS: dict[str, dict[str, str]] = {
             "launch record's, placed by the resolver), as the UI's views asked it themselves "
             "before #88 moved it here"
         ),
-        "_open_pty": (
-            "a new agent's PTY, in no tmux session: `spawn_window`'s `session` is rlxd's one "
-            "constant (`rlxd_host.SESSION`), which names nothing there (#88)"
-        ),
         "_kill_unrecorded": (
             "kills the window this spawn's own `spawn_window` just made, by the pane tmux "
             "answered, when its place or its row could not be recorded"

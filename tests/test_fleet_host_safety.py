@@ -61,6 +61,7 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     repo,
     tmux,
 )
+from tests.ui_workers import settle_workers
 
 
 @pytest.fixture
@@ -757,7 +758,7 @@ def test_changing_the_host_in_settings_ends_the_host_it_left(
                 if wound and wound[-1][0] != chosen:
                     break
                 await asyncio.sleep(0.02)
-            await host.workers.wait_for_complete()
+            await settle_workers(host)
             await pilot.pause()
         return [message for message, _ in host.notices]
 

@@ -8869,7 +8869,18 @@ def open_window(
     window is a PTY, and no tmux server starts (:func:`_open_pty`), ``ref`` and ``own`` being
     what its :class:`HostUnavailable` names (:func:`_ready_rlxd`)."""
     if isinstance(srv, rlxd_host.RlxdHost):
-        return _open_pty(srv, name, cwd, command, env, (width, height), agent, ref=ref, own=own)
+        # Its PATH is this process's unless `env` names one: where its binary was found. rlxd's
+        # own is whatever started it, a login item or rlx.app.
+        here = {"PATH": os.environ["PATH"]} if "PATH" in os.environ else {}
+        given = {**here, **(env or {})}
+        return _open_pty(
+            lambda: srv.spawn_window(
+                session, name=name, cwd=cwd, command=command, env=given, width=width, height=height
+            ),
+            agent,
+            ref=ref,
+            own=own,
+        )
     check = _before_a_server_starts(srv, config or settings(), agent)
     if check.exited and notes is not None:
         notes.append(_exited_note(srv, check.exited))
@@ -8893,38 +8904,16 @@ _OPEN_PTY_SECONDS = 45.0
 
 
 def _open_pty(
-    srv: TmuxServer,
-    name: str,
-    cwd: Path,
-    command: Sequence[str],
-    env: Mapping[str, str] | None,
-    size: tuple[int, int],
-    agent: str | None,
-    *,
-    ref: str,
-    own: bool,
+    opens: Callable[[], WindowInfo], agent: str | None, *, ref: str, own: bool
 ) -> WindowInfo:
-    """A new agent's PTY on rlxd. One rlxd refused with nothing started, as it was stopping or
-    had stopped since it was readied (another rlx's :func:`wind_down_other_host` found it empty
-    in between), is asked for again once rlxd is back: started by this, as a spawn starts it.
-
-    Its ``PATH`` is this process's unless ``env`` names one: where its binary was found. rlxd's
-    own is whatever started it, a login item or rlx.app."""
-    given = dict(env or {})
-    if "PATH" in os.environ:
-        given.setdefault("PATH", os.environ["PATH"])
+    """A new agent's PTY on rlxd, by ``opens`` (:func:`open_window`'s). One rlxd refused with
+    nothing started, as it was stopping or had stopped since it was readied (another rlx's
+    :func:`wind_down_other_host` found it empty in between), is asked for again once rlxd is
+    back: started by this, as a spawn starts it."""
     deadline = _monotonic() + _OPEN_PTY_SECONDS
     while True:
         try:
-            return srv.spawn_window(
-                rlxd_host.SESSION,
-                name=name,
-                cwd=cwd,
-                command=command,
-                env=given,
-                width=size[0],
-                height=size[1],
-            )
+            return opens()
         except rlxd_host.RlxdUnreachable as exc:
             refused = exc.code in (rlxd_host.STOPPING, rlxd_host.NOT_RUNNING)
             if not refused or _monotonic() >= deadline:
@@ -17663,7 +17652,7 @@ def _window_path(
     inherits (``carry_environment`` carries none), while one answers; else this
     process's, which a server it starts takes (r14, finding 6: asked with the caller's, a
     spawn took a receipt for a window its launch refused), and an agent on rlxd is given
-    (:func:`_open_pty`)."""
+    (:func:`open_window`)."""
     if bound and "PATH" in bound:
         return bound["PATH"]
     if host == "rlxd":
