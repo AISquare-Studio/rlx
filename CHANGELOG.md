@@ -55,6 +55,18 @@ more. The captain's yes now answers a Codex approval only with a plain one-time 
 
 ### Fixed
 
+- **rlx no longer types a message into any dialog or menu an agent has open,** where its
+  Enter would answer it for you. It held back only at the dialogs it knew, and at Claude
+  Code's "This session belongs to another account" prompt that Enter exited Claude Code. rlx
+  now looks right before it types, and again right before the Enter, for `rlx fleet tell`,
+  the line that wakes a manager, an agent's typed first message, its own compaction and what
+  you send from your phone. A tell is left on the board as a note that says what is open, a
+  manager's line waits until the dialog is answered, and a message from your phone is
+  refused, saying why. When the dialog came up as the text went in, rlx says the text may
+  sit unsent in the input box. Keys you press yourself still go through.
+- **`rlx fleet tell` reaches an agent on an account without rlx's hooks.** It used to say
+  the session had not started, all its life. rlx now goes by the agent's input box on its
+  screen, and no longer says such an agent did not take its first message.
 - **After an agent moves to another account, its usage counts under the account each turn
   ran on:** `rlx fleet switch`, the usage-limit hand-over, and a restart onto another
   account. Every turn after the move used to count under the account it had left. Settings ▸
