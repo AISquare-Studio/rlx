@@ -508,14 +508,14 @@ def type_then_enter(
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
-    dialog: Callable[[Sequence[str]], str | None] | None = None,
+    dialog: Callable[[Sequence[str]], str | None],
 ) -> TellResult | PaneWrite:
     """:func:`delivery.type_then_enter`, how a message is typed into an agent outside the one
     door's acknowledged way (the remote's paste, ``remote_actions.action_paste``, which keeps
     what the human typed, ``\r`` included): its Enter :data:`_KEY_GAP` after the paste, a key
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
-    :meth:`PlacedPane.type_then_enter`, without its control characters. ``origin`` leaves the
+    :meth:`PlacedPane.deliver_typed`, without its control characters. ``origin`` leaves the
     marker its turn is recorded by (``core.prompt_origin``). ``dialog`` reads the screen right
     before the Enter (``services.captain.screen.typing_refused``, TL1): a dialog that came up as
     the text went in, and no Enter is pressed (``TellResult.dialog``)."""
@@ -1017,22 +1017,6 @@ class PlacedPane:
         session_id, name = held
         return PlacedSession(
             self.address, session_id, name, self.created_at, self.config, self.server_started_at
-        )
-
-    def type_then_enter(
-        self,
-        text: str,
-        label: str,
-        *,
-        press: str,
-        done: str = "typed into its pane at its prompt",
-        what: str = "the text",
-    ) -> TellResult | PaneWrite:
-        """:func:`type_then_enter` into this pane, how every message the fleet types is typed:
-        ``text`` without its control characters (:func:`_typeable`), its Enter
-        :data:`_KEY_GAP` after the paste (:meth:`type_line`), each saying how it ended."""
-        return type_then_enter(
-            self.server(), self.pane_id, _typeable(text), label, press=press, done=done, what=what
         )
 
     def deliver_typed(

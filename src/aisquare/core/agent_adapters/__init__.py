@@ -286,7 +286,14 @@ to a process `ps` shows stopped),
 it says it, `[]` for none, `None` where the count cannot be read: what auto-stop and the power
 saver ask before they stop or pause it, AS1. Claude Code's `claude_screen.background_tasks`,
 its footer's `1 shell`, `2 monitors`, `1 background agent`, measured on 2.1.340; `None`,
-Codex's, leaves its process tree alone to say what runs).
+Codex's, leaves its process tree alone to say what runs),
+`input_on_screen` (what its own input holds, as typed, however tall it has grown, `""` empty,
+or `None` where none is drawn: what the dialog guard asks before a line and its Enter go in,
+`services.captain.screen.typing_refused`, TL1, since a long message or a draft in it is no
+dialog, where `prompt_on_screen` reads a box a few rows tall or an empty prompt. Claude Code's
+`claude_screen.input_text`, its box at any height; Codex's `codex.input_text`, its composer
+holding a draft; `None` reads no input so. Never `AgentScreen.drawn`: the captain's `say` and
+the hand-over's look read that, and a draft there is a person's).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

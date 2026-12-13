@@ -29,6 +29,7 @@ from aisquare.core.agent_adapters.claude_screen import box_idle as box_idle
 from aisquare.core.agent_adapters.claude_screen import composer_text as composer_text
 from aisquare.core.agent_adapters.claude_screen import dialog_region as dialog_region
 from aisquare.core.agent_adapters.claude_screen import input_box_at as input_box_at
+from aisquare.core.agent_adapters.claude_screen import input_text as input_text
 from aisquare.core.agent_adapters.claude_screen import modal_showing as modal_showing
 from aisquare.core.agent_adapters.claude_screen import prompt_showing as prompt_showing
 from aisquare.core.agent_adapters.claude_screen import strip_escapes as strip_escapes
@@ -60,6 +61,7 @@ __all__ = [
     "composer_text",
     "dialog_region",
     "input_box_at",
+    "input_text",
     "modal_showing",
     "prompt_showing",
     "strip_escapes",

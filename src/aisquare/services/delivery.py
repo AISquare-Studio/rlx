@@ -251,7 +251,7 @@ class Delivered:
 
 
 def holds(composer: str | None, text: str) -> bool:
-    """Whether the input box (``composer``, :func:`screen.composer_text`) holds ``text`` as it
+    """Whether the input box (``composer``, :func:`screen.input_text`) holds ``text`` as it
     was pasted and nothing else: all of it, a part of it a wrapped box shows, or Claude
     Code's chip for a long paste. A box a human cleared, or typed into, holds something
     else, and is never pressed again.
@@ -328,7 +328,8 @@ def deliver_typed(
 
     The caller has waited for the pane to be ready (``fleet._type_prompt``: Claude Code's
     input box drawn, no dialog). ``reads_box``: the pane is Claude Code's, whose box this
-    module reads (:func:`screen.composer_text`). Then:
+    module reads (:func:`screen.input_text`: its box at whatever height a long text grew it to,
+    TL1). Then:
 
     1. Paste (bracketed, as every paste is).
     2. Render check: read the box every :data:`RENDER_POLL`, up to :data:`RENDER_WAIT`,
@@ -391,7 +392,7 @@ def deliver_typed(
         return Delivered(pasted, None, 0)
     if reads_box:
         deadline = monotonic() + RENDER_WAIT
-        while not holds(shown := screen.composer_text(_box(server, pane_id) or []), text):
+        while not holds(shown := screen.input_text(_box(server, pane_id) or []), text):
             if monotonic() >= deadline:
                 if shown:
                     # A human typed between the guard and the paste: their keys sit beside
@@ -439,7 +440,7 @@ def deliver_typed(
         if came_up is not None:
             stopped = f"{came_up} came up"
             break
-        if not holds(screen.composer_text(lines), text):
+        if not holds(screen.input_text(lines), text):
             if acked is None:  # no hook to ask: the box let go of it
                 return Delivered(TellResult("yes", done), None, presses)
             stopped = "its input box no longer holds it"
@@ -498,7 +499,7 @@ def held_at_the_enter(
             f"its pane shows {showing}, which came up as {what} went in, where an Enter would "
             f"answer it: nothing was pressed, and {what} may sit unsent in its input box"
         )
-    if reads_box and screen.composer_text(lines) is None:
+    if reads_box and screen.input_text(lines) is None:
         return None, (
             f"its input box was gone once {what} went in, so nothing was pressed: {what} may "
             "sit unsent in it"
@@ -508,7 +509,7 @@ def held_at_the_enter(
 
 def _composer(server: TmuxServer, pane_id: str) -> str | None:
     lines = _box(server, pane_id)
-    return screen.composer_text(lines) if lines is not None else None
+    return screen.input_text(lines) if lines is not None else None
 
 
 # --- the draft guard (P0-W2, #276) ----------------------------------------------------------
@@ -557,7 +558,7 @@ def draft_guard(
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
 
     Two signals, either one enough. Claude Code's input box holds text that is not ``ours``
-    (one text, or each of several: :func:`deliver_typed`'s; :func:`screen.composer_text`: the
+    (one text, or each of several: :func:`deliver_typed`'s; :func:`screen.input_text`: the
     dim placeholder and suggestion are not a draft); and
     someone typed into the pane in ``asq`` within ``quiet`` seconds (:func:`human_typing`),
     which also covers a draft the box reader cannot see — a long one wrapped past the box,
@@ -760,7 +761,7 @@ def type_then_enter(
     gap: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
     origin: str | None = None,
-    dialog: Callable[[Sequence[str]], str | None] | None = None,
+    dialog: Callable[[Sequence[str]], str | None],
 ) -> TellResult | PaneWrite:
     """Paste ``text`` (``what``) at the prompt in ``label``'s pane, then press Enter, ``gap``
     seconds later as a key of its own (``services.fleet._KEY_GAP``: Codex takes keys that
@@ -774,11 +775,11 @@ def type_then_enter(
     ``done``, or :func:`pasted_unsent` (``press``). The three wrote paste, Enter and
     :func:`pasted_unsent` out each in words of its own (review of #259, round 11, 12/13).
 
-    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does. ``dialog``,
-    when given, reads the screen right before the Enter, as :func:`deliver_typed` does
-    (:func:`held_at_the_enter`): a dialog that came up as the text went in, and nothing is
-    pressed, the answer ``no`` with :attr:`TellResult.dialog` naming it (the text may sit
-    unsent behind it).
+    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does. ``dialog``
+    (required: every caller has an agent to read the screen by) reads the screen right before
+    the Enter, as :func:`deliver_typed` does (:func:`held_at_the_enter`): a dialog that came up
+    as the text went in, and nothing is pressed, the answer ``no`` with
+    :attr:`TellResult.dialog` naming it (the text may sit unsent behind it).
     """
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = pane_write(what, lambda: server.paste(pane_id, text))
@@ -787,11 +788,10 @@ def type_then_enter(
             prompt_origin.unmark_origin(marker)
         return pasted
     sleep(gap)
-    if dialog is not None:
-        held = held_at_the_enter(server, pane_id, dialog, what)
-        if held is not None:
-            showing, why = held
-            return TellResult("no", why, dialog=showing)
+    held = held_at_the_enter(server, pane_id, dialog, what)
+    if held is not None:
+        showing, why = held
+        return TellResult("no", why, dialog=showing)
     entered = pane_write("Enter", lambda: server.send_keys(pane_id, "Enter"))
     if entered.typed == "yes":
         return TellResult("yes", done)

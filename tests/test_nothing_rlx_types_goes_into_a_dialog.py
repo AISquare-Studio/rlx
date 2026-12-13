@@ -33,6 +33,7 @@ rows, one scrolled past its first choice, and one whose choices are described ar
 from __future__ import annotations
 
 import json
+import textwrap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,11 @@ def test_a_numbered_menu_no_reader_names_is_refused_for_every_agent() -> None:
         (TALL_MENU, True),
         (["  1. Fix the test", "a", "b", "c", "d", "e", "  2. Push"], False),
         (["Pick", "  4. Fix the test", "  5. Push"], False),
+        (
+            ["Options:", f" {MARK} 1. Yes", "   2. No", "\u273b Thinking\u2026 (esc to interrupt)"],
+            False,
+        ),
+        (["  1. Yes", "  2. No", "enter to submit answer | esc to interrupt"], True),
     ],
     ids=[
         "numbered",
@@ -221,6 +227,8 @@ def test_a_numbered_menu_no_reader_names_is_refused_for_every_agent() -> None:
         "six choices of three rows each",
         "choices too far apart",
         "not from 1, none highlighted",
+        "a list above a running turn",
+        "a key hint naming Enter and esc to interrupt",
     ],
 )
 def test_the_menu_reader(rows: list[str], menu: bool) -> None:
@@ -228,11 +236,13 @@ def test_the_menu_reader(rows: list[str], menu: bool) -> None:
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])
-def test_every_captured_dialog_is_refused_and_every_ready_screen_is_not(agent: str) -> None:
+def test_every_captured_dialog_is_refused_and_no_other_capture_is(agent: str) -> None:
     """Over the 4b fixtures' real captures, every dialog, not only those a ``modal`` names: the
     guard refuses each (in the reader's words where it names one; a ``[y/N]`` line by its
-    question, which Claude Code's ``modal`` leaves to its prompt reader), none reads as a drawn
-    prompt, and no screen ready for a line is refused, so no tell that typed before is lost."""
+    question, which Claude Code's ``modal`` leaves to its prompt reader), and none reads as a
+    drawn prompt. And every other capture, not only those ready for a line, is refused by
+    nothing but its ``modal``: Codex's draft (round 2 read its composer as a menu), Claude
+    Code's highlighted list over a running turn."""
     row = _row(None if agent == "claude-code" else agent)
     screen = screen_of(get_adapter(agent))
     dialogs = _fixture("dialogs", agent)
@@ -243,12 +253,11 @@ def test_every_captured_dialog_is_refused_and_every_ready_screen_is_not(agent: s
         assert not screen.drawn(pane_screen.strip_escapes(shown["rows"])), shown["what"]
         if shown.get("modal"):
             assert refused == shown["modal"], shown["what"]
-    ready = [s for s in _fixture("not_dialogs", agent) if s.get("ready")]
-    for shown in ready:
+    others = _fixture("not_dialogs", agent)
+    assert others
+    for shown in others:  # every one, a draft and a list above a running turn among them
         expected = shown.get("modal")  # the rating survey over a ready box, named as before
         assert pane_screen.typing_refused(row, shown["rows"]) == expected, shown["what"]
-    if agent == "claude-code":
-        assert ready
 
 
 def test_a_y_n_question_is_refused_by_its_own_words() -> None:
@@ -503,6 +512,176 @@ def test_a_spawns_prompt_whose_paste_meets_a_dialog_says_it_may_sit_unsent(
         f"the prompt was NOT sent: its pane shows {ACCOUNT}"
     )
     assert "may sit unsent in its input box" in notes[0]
+
+
+# --- rlx's own text in the agent's input is no menu (review of #940, round 2) -----------------
+
+MESSAGES = {
+    "one short line": "please rebase",
+    "a wrapped line": (
+        "please rebase your branch on the newest rc, run the gates again and push, then post "
+        "the head on the task so the tester can take it from there today"
+    ),
+    "two lines": "please rebase\nthen push the branch",
+    "a numbered list": "please:\n1. rebase on rc\n2. run the gates\n3. push",
+}
+"""What a tell or a nudge may carry: a list numbered from 1 is a menu's very shape."""
+CODEX = screen_of(get_adapter("codex"))
+CODEX_DRAFTS = [s for s in _fixture("not_dialogs", "codex") if "a draft" in s["what"]]
+CODEX_IDLE = next(
+    s for s in _fixture("not_dialogs", "codex") if s["what"] == "its empty prompt after a turn"
+)
+
+
+def _in_codexs_composer(rows: list[str], text: str, width: int = 76) -> list[str]:
+    """A real Codex capture with ``text`` in its composer as Codex draws a draft: its first row
+    after the mark, the rest under it indented two, the footer and the rows around it as
+    captured."""
+    plain = pane_screen.strip_escapes(rows)
+    at = max(i for i, row in enumerate(plain) if row.startswith("\u203a "))
+    body = [part for line in text.split("\n") for part in textwrap.wrap(line, width)]
+    return [*plain[:at], f"\u203a {body[0]}", *(f"  {part}" for part in body[1:]), *plain[at + 1 :]]
+
+
+def _scrolled_off(rows: list[str]) -> list[str]:
+    """The same screen once a long reply has pushed the person's earlier prompts off it: no row
+    above the composer starts with the mark."""
+    plain = pane_screen.strip_escapes(rows)
+    at = max(i for i, row in enumerate(plain) if row.startswith("\u203a "))
+    return [
+        f"\u2022 {row[2:]}" if i != at and row.startswith("\u203a ") else row
+        for i, row in enumerate(plain)
+    ]
+
+
+def test_the_codex_drafts_are_three() -> None:
+    assert len(CODEX_DRAFTS) == 3, [s["what"] for s in CODEX_DRAFTS]
+
+
+@pytest.mark.parametrize("earlier", ["an earlier prompt on screen", "scrolled off"])
+@pytest.mark.parametrize("message", sorted(MESSAGES))
+def test_our_text_in_codexs_composer_is_its_input_and_no_menu(message: str, earlier: str) -> None:
+    """Round 2 read Codex's composer holding rlx's text as "a menu": the mark row and the rows
+    under it, indented alike. On every real draft capture, read as its input."""
+    for shown in CODEX_DRAFTS:
+        rows = shown["rows"] if earlier.startswith("an earlier") else _scrolled_off(shown["rows"])
+        screen = _in_codexs_composer(rows, MESSAGES[message])
+        assert pane_screen.typing_refused(_row("codex"), screen) is None, shown["what"]
+        assert CODEX.input_on_screen is not None
+        held = CODEX.input_on_screen(screen)
+        assert held is not None and "".join(held.split()) == "".join(MESSAGES[message].split())
+
+
+def test_claude_codes_input_reader_reads_no_dialog_as_its_input() -> None:
+    """The box read at any height (round 3) is read strictly: no captured dialog is one, nor the
+    menus drawn under a rule here, the mark indented on the chosen option as Claude Code draws
+    it."""
+    assert CLAUDE.input_on_screen is not None
+    for shown in _fixture("dialogs"):
+        assert CLAUDE.input_on_screen(shown["rows"]) is None, shown["what"]
+    for menu in (UNNAMED_MENU, TALL_MENU):
+        boxed = [REAL_TOP_RULE, *menu, captain_screens.REAL_RULE, "  esc to cancel"]
+        assert CLAUDE.input_on_screen(boxed) is None
+        assert pane_screen.typing_refused(_row(), boxed) is not None
+
+
+def test_codexs_input_reader_reads_no_dialog_and_no_overlay_as_its_input() -> None:
+    assert CODEX.input_on_screen is not None
+    for shown in _fixture("dialogs", "codex"):
+        assert CODEX.input_on_screen(shown["rows"]) is None, shown["what"]
+    for shown in _fixture("not_dialogs", "codex"):
+        if "transcript" in shown["what"] or "command center" in shown["what"]:
+            assert CODEX.input_on_screen(shown["rows"]) is None, shown["what"]
+
+
+@pytest.mark.parametrize("message", sorted(MESSAGES))
+def test_the_door_sends_our_text_from_codexs_composer(
+    message: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the one door, as tell, the nudge, a spawn's typed prompt and the phone reach it:
+    the composer holding rlx's text gets its Enter."""
+    agent = _coder(project)
+    draft = next(s for s in CODEX_DRAFTS if s["what"] == "a draft")
+    tmux.screens[agent.pane_id] = _scrolled_off(CODEX_IDLE["rows"])
+    _opens_at_the_paste(
+        tmux, monkeypatch, _in_codexs_composer(_scrolled_off(draft["rows"]), MESSAGES[message])
+    )
+
+    done = delivery.deliver_typed(
+        tmux,
+        agent.pane_id,
+        MESSAGES[message],
+        agent.label,
+        press="press Enter in its pane",
+        acked=None,
+        reads_box=False,
+        sleep=lambda seconds: None,
+        monotonic=lambda: 0.0,
+        dialog=lambda lines: pane_screen.typing_refused(_row("codex"), lines),
+    )
+
+    assert (agent.pane_id, "key", "Enter") in tmux.typed, done.told
+    assert done.refused is None and done.told.typed == "yes", done.told
+
+
+def _tall_box(rows: int, width: int) -> tuple[str, list[str]]:
+    """A message, and Claude Code's idle screen with it in a box ``rows`` rows tall at ``width``
+    columns: its first row after the mark, the rest indented two, as Claude Code wraps one."""
+    words = (f"word{n}" for n in range(10_000))
+    body: list[str] = []
+    for _ in range(rows):
+        line = next(words)
+        while len(line) + 10 < width - 2:
+            line += f" {next(words)}"
+        body.append(line)
+    screen = [
+        *captain_screens.REAL_IDLE[:2],
+        REAL_TOP_RULE,
+        f"{MARK} {body[0]}",
+        *(f"  {part}" for part in body[1:]),
+        captain_screens.REAL_RULE,
+        captain_screens.REAL_IDLE[-1],
+    ]
+    return " ".join(body), screen
+
+
+@pytest.mark.parametrize("width", [50, 72, 120])
+@pytest.mark.parametrize("rows", [9, 12, 20])
+def test_a_tell_whose_text_grows_claude_codes_box_past_eight_rows_is_sent(
+    rows: int,
+    width: int,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The box was read up to eight rows and fourteen screen rows: taller, it was no box, and
+    its rows a highlighted menu, so a long tell sat unsent in it."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = captain_screens.REAL_IDLE
+    text, tall = _tall_box(rows, width)
+    _opens_at_the_paste(tmux, monkeypatch, tall)
+    pressed = tmux.send_keys
+
+    def enter(pane_id: str, *keys: str) -> None:  # Claude Code takes it: the box is empty again
+        pressed(pane_id, *keys)
+        tmux.screens[pane_id] = captain_screens.REAL_IDLE
+
+    monkeypatch.setattr(tmux, "send_keys", enter)
+    assert not CLAUDE.drawn(tall), "the premise: taller than the box reader's bounds"
+
+    told = fleet_service.tell(project, agent.label, text)
+
+    assert (agent.pane_id, "key", "Enter") in tmux.typed, told
+    assert told.delivered, told
+    assert _events(project, "note") == []
+    assert CLAUDE.input_on_screen is not None and CLAUDE.input_on_screen(tall) == text
 
 
 # --- a session no rlx hook reports on ---------------------------------------------------------

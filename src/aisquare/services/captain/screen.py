@@ -56,6 +56,9 @@ starts (the match's end)."""
 CHOICE_ROWS = 4
 """How far under the one before it a numbered choice may sit: its row, and up to three rows of
 description under that."""
+TURN_RUNNING = re.compile(r"^(?!.*\benter\b).*\besc to interrupt\b", re.IGNORECASE)
+"""A turn running, as an agent says it under its transcript: ``esc to interrupt``, with no
+Enter named on its row (a dialog's key hint names both: Codex's question view)."""
 MENU_TAIL = 4
 """How many rows a menu's last choice may sit above the bottom of the screen: its footer and
 key hints."""
@@ -159,8 +162,13 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     it right before its paste, and the one door again right before its Enter.
 
     The agent's own ``modal`` first (:func:`modal_showing`: Claude Code's choosers, trust
-    dialog, pickers, account prompt, its questions at its start). Then, where the agent's own
-    prompt is not drawn (``AgentScreen.drawn``), the prompt its own reader names
+    dialog, pickers, account prompt, its questions at its start). Then its own input: its
+    prompt drawn (``AgentScreen.drawn``), or its input holding text however tall
+    (``AgentScreen.input_on_screen``: Claude Code's box grown past a few rows by a long message,
+    Codex's composer holding a draft), is no dialog, whoever's text is in it; read as no input,
+    its mark row and the rows under it had a highlighted menu's shape, and rlx's own message was
+    held back as "a menu" (review of #940, round 2). Then, with neither, the prompt its own
+    reader names
     (:func:`prompt_showing`: a ``[y/N]`` line, which Claude Code's ``modal`` leaves to it), and
     any menu it cannot name (:func:`menu_showing`), for an agent this install does not know as
     well: an Enter there picks the highlighted choice, or the default answer, for the person.
@@ -174,6 +182,8 @@ def typing_refused(agent: FleetAgent, lines: Sequence[str]) -> str | None:
         if said is not None:
             return said
         if screen.drawn(rows):
+            return None
+        if screen.input_on_screen is not None and screen.input_on_screen(lines) is not None:
             return None
         asked = screen.screen_prompt(rows) if screen.screen_prompt is not None else None
         if asked is not None:
@@ -207,7 +217,7 @@ def _numbered_menu(shown: Sequence[str]) -> bool:
         for at, row in enumerate(shown)
         if (match := NUMBERED_CHOICE.match(row)) is not None
     ]
-    if not numbered or len(shown) - 1 - numbered[-1][0] > MENU_TAIL:
+    if not numbered or _under_it(shown, numbered[-1][0]):
         return False
     run = [numbered[-1]]
     for choice in reversed(numbered[:-1]):
@@ -247,4 +257,12 @@ def _pointed_menu(shown: Sequence[str]) -> bool:
     while last + 1 < len(shown) and (choice(shown[last + 1]) or described(shown[last + 1])):
         last += 1
         siblings += choice(shown[last])
-    return siblings > 0 and len(shown) - 1 - last <= MENU_TAIL
+    return siblings > 0 and not _under_it(shown, last)
+
+
+def _under_it(shown: Sequence[str], last: int) -> bool:
+    """Whether what sits under a menu's last row (at ``last``) makes it none: more than
+    :data:`MENU_TAIL` rows, or a turn running there (:data:`TURN_RUNNING`): a list in a reply,
+    with the agent still at work under it (Claude Code's spinner, Codex's status line)."""
+    under = shown[last + 1 :]
+    return len(under) > MENU_TAIL or any(TURN_RUNNING.search(row) for row in under)

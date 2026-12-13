@@ -382,6 +382,45 @@ def composer_text(lines: Sequence[str]) -> str | None:
     return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
 
 
+def input_text(lines: Sequence[str]) -> str | None:
+    """What sits in Claude Code's input box however tall it has grown, as typed
+    (``AgentScreen.input_on_screen``, TL1), or ``None`` when no box is drawn: :func:`composer_text`,
+    and past it a box taller than :data:`BOX_BODY_LINES` or than :data:`TAIL_LINES` leaves room
+    for, read over the whole screen. A long message rlx pasted grows the box past both (a
+    400-character line at 50 columns takes nine rows), and read as no box its rows, the mark's
+    and the ones it wraps onto, had the shape of a highlighted menu: rlx's own text read as "a
+    menu of choices rlx can't name", and its Enter was held back (review of #940, round 2).
+
+    Read strictly past those bounds: the bottom rule within :data:`FOOTER_LINES` rows of the end,
+    the top rule the first one above it, the mark at the margin starting the row under that, as
+    in every capture of the box, and every row between them under it indented, as Claude Code
+    draws a wrapped input line. A dialog's chosen option has its mark indented (a space before it,
+    in every capture of one), and what :func:`modal_showing`, asked first, names."""
+    found = composer_text(lines)
+    if found is not None:
+        return found
+    raw = [line.rstrip() for line in lines]
+    shown = [row for row in raw if PANE_ESCAPES.sub("", row).strip()]
+    rows = [PANE_ESCAPES.sub("", row) for row in shown]
+    for footer in range(FOOTER_LINES + 1):
+        below = len(rows) - 1 - footer
+        if below < 2:
+            break
+        if not RULE.match(rows[below]):
+            continue
+        above = below - 1
+        while above >= 0 and not RULE.match(rows[above]):
+            above -= 1
+        if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
+            continue
+        if not all(row[:1].isspace() for row in rows[above + 2 : below]):
+            continue
+        body = [_undimmed(row) for row in shown[above + 1 : below]]
+        body[0] = INPUT_LINE.sub("", body[0], count=1)
+        return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
+    return None
+
+
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 _CURSOR_ON_DIM = re.compile(r"\x1b\[7m([^\x1b])\x1b\[((?:[0-9:]*;)*2(?:;[0-9:]*)*)m")
 """The cursor, one reverse-video cell, on the first letter of a dim run that follows it at

@@ -585,6 +585,63 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     return len(footer) == 1 and footer[0].startswith("  ")
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+#: Every escape a captured row can carry (CSI, OSC, the two-byte ones): Codex draws its
+#: composer and footer styled, and :func:`input_text` is handed the rows as captured.
+#: What starts a row Codex draws at the far end of its footer's, under it: its warnings
+#: (``⚠ 2 warnings · f2 to view``, 0.162.1).
+_WARNINGS = "\u26a0 "
+
+
+def input_text(lines: Sequence[str]) -> str | None:
+    """What Codex's composer holds, as typed, however many rows it has grown to (``""`` for its
+    placeholder), or ``None`` when no composer is drawn last on the screen
+    (``AgentScreen.input_on_screen``, TL1): read to tell its own input, a draft or the text rlx
+    just pasted, from a dialog, which :func:`idle_on_screen` alone (an EMPTY composer) cannot.
+    Read as a menu, the composer's mark row and the rows under it, indented alike, were "a menu
+    of choices rlx can't name", and rlx's own message was never sent (review of #940, round 2).
+
+    Measured on 0.162.1 and 0.167.0 (``a draft``, ``a draft that starts 1.``): the last chevron
+    row (U+203A) holds the draft's first line, the rows it wraps or breaks onto sit under it
+    indented two, then 0.174.0's rule under the composer (:data:`_RULE`), then the footer's row
+    (``<model> <effort> · <directory>``), and at the end its warnings, or at an empty prompt its
+    ``? for shortcuts`` row. Nothing under the chevron row starts at the margin but a rule. A
+    dialog ends the screen with its key hint, which names Esc (:data:`_DIALOG_KEYS`, the
+    agent command center's ``esc back``, the transcript's ``↵ rewind · esc back``), and its
+    chosen option is that last chevron row: no composer. A turn's status line sits above the
+    composer, never under it."""
+    shown = [row for row in (_ESCAPES.sub("", line).rstrip() for line in lines) if row.strip()]
+    composer = next(
+        (index for index in range(len(shown) - 1, -1, -1) if shown[index].startswith(_CHEVRON)),
+        None,
+    )
+    if composer is None:
+        return None
+    under = shown[composer + 1 :]
+    if under and _ESC_NAMED.search(under[-1]):
+        return None
+    if any(not row.startswith("  ") and not _RULE.fullmatch(row.strip()) for row in under):
+        return None
+    while under and under[-1].strip().startswith((_WARNINGS, *_IDLE_ENDS)):
+        under.pop()
+    if under and _FOOTER_SEPARATOR in under[-1]:
+        under.pop()  # the footer: <model> <effort> · <directory>
+    if under and _RULE.fullmatch(under[-1].strip()):
+        under.pop()
+    if any(_RULE.fullmatch(row.strip()) for row in under):
+        return None
+    first = shown[composer][len(_CHEVRON) :].strip()
+    if not under and first in _PLACEHOLDERS:
+        return ""
+    return " ".join([first, *(row.strip() for row in under)]).strip()
+
+
+#: Esc named as a key, as every key hint under one of Codex's dialogs or overlays names it.
+_ESC_NAMED = re.compile(r"\besc\b", re.IGNORECASE)
+#: What the footer's row puts between the model and the directory.
+_FOOTER_SEPARATOR = " \u00b7 "
+
+
 def working_on_screen(rows: Sequence[str]) -> bool:
     """Whether ``rows``, Codex's visible screen, show its status line where Codex draws it
     while a turn runs unblocked (``AgentCapabilities.working_on_screen``).
@@ -868,6 +925,7 @@ class CodexAdapter:
         working_on_screen=working_on_screen,
         dialog_on_screen=dialog_on_screen,
         screen_prompt=screen_prompt,
+        input_on_screen=input_text,
     )
     capabilities = AgentCapabilities(
         approves_for_me=True,
