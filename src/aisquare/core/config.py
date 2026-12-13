@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -875,8 +876,26 @@ MaxAgents = Annotated[Annotated[int, Field(ge=1)] | Literal["auto"], BeforeValid
 ``config set`` of 0 saved, and every spawn was then refused "already runs 0 agents"."""
 
 
+FleetHost = Literal["tmux", "rlxd"]
+"""Where the fleet runs an agent (#88): a window on its private tmux server, or a PTY of
+rlxd's."""
+
+FLEET_HOSTS: tuple[FleetHost, ...] = ("tmux", "rlxd")
+
+
+def default_fleet_host() -> FleetHost:
+    """``[fleet] host`` when the config names none: tmux, today's fleet; rlxd on native Windows,
+    which has no tmux (#88)."""
+    return "rlxd" if sys.platform == "win32" else "tmux"
+
+
 class FleetSettings(BaseModel):
     """The fleet: one private tmux server, one session per project, agents as windows.
+
+    ``host`` (#88) is where a NEWLY spawned agent runs, ``tmux`` or ``rlxd`` (rlxd's PTYs): read
+    by ``fleet spawn`` alone, once at its start. A running agent keeps its own host whatever it
+    says, and its restart, resume or pause act there. rlx and rlx.app share it through
+    ``rlx config get|set fleet.host``; this file is its one truth.
 
     ``tmux_socket`` names the private server (``tmux -L``); ``escape_key`` is the
     key that hands focus from an embedded agent pane back to the sidebar;
@@ -959,6 +978,7 @@ class FleetSettings(BaseModel):
     """
 
     tmux_socket: str = "asq"
+    host: FleetHost = Field(default_factory=default_fleet_host)
     escape_key: str = "f12"
     max_agents_per_project: MaxAgents = "auto"
     worktree_dir: str = ".aisquare-worktrees"

@@ -2245,6 +2245,12 @@ class FleetAgent(BaseModel):
     agent: str | None = None
     tmux_socket: str = "asq"
     pane_id: str
+    """Its tmux pane (``%12``); ``""`` for an agent on rlxd, whose handle is :attr:`pty_id`."""
+    host: Literal["tmux", "rlxd"] = "tmux"
+    """Where it runs (#88): a window on the fleet's tmux server, or a PTY of rlxd's. Its own for
+    its life: its restart, resume and pause act there, whatever ``[fleet] host`` says now."""
+    pty_id: str | None = None
+    """Its PTY on rlxd (32 hex, ``pty.spawn``'s), for an agent on rlxd; ``None`` on tmux."""
     session_id: str | None = None
     cwd: Path
     worktree: bool = False

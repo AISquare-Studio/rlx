@@ -269,7 +269,23 @@ _INPUTS = (
     "accounts-wait-minutes",
     "tidy-limit-gb",
 )
+FLEET_HOST = "fleet-host"
+"""The select of ``[fleet] host`` (#88): where a NEW agent runs."""
+FLEET_HOST_LABEL = "new agents run on"
+FLEET_HOST_ABOUT = (
+    "Where new agents run. A running one keeps its host; an empty one left is stopped."
+)
+
+
+def fleet_host_choices() -> list[tuple[str, str]]:
+    """The select's choices: both hosts, but rlxd alone on native Windows, which has no tmux."""
+    if sys.platform == "win32":
+        return [("rlxd", "rlxd")]
+    return [("tmux", "tmux"), ("rlxd", "rlxd")]
+
+
 _SELECTS = (
+    FLEET_HOST,
     "default-agent",
     "accounts-pick",
     "accounts-on-limit",
@@ -278,6 +294,7 @@ _SELECTS = (
     "tidy-limit",
 )
 _SAID = {
+    FLEET_HOST: "where new agents run",
     "default-agent": "the fallback coding agent",
     "auto-stop": "auto-stop",
     "auto-stop-idle": "the idle time before a stop",
@@ -1404,6 +1421,11 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
 
     def _compose_fleet(self) -> ComposeResult:
         yield Section(*self.FLEET_SECTION)
+        yield SettingRow(
+            FLEET_HOST_LABEL,
+            Select(fleet_host_choices(), value=self.fleet.host, allow_blank=False, id=FLEET_HOST),
+            help=FLEET_HOST_ABOUT,
+        )
         yield from self._compose_auto_stop()
         yield SettingRow(
             "escape key",
@@ -1896,6 +1918,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self.query_one("#max-agents", Input).value = str(self.fleet.max_agents_per_project)
         self.query_one("#worktree-dir", Input).value = self.fleet.worktree_dir
         self.query_one("#native-teams", Switch).value = self.fleet.disable_native_agent_teams
+        self.query_one(f"#{FLEET_HOST}", Select).value = self.fleet.host
         self.query_one(f"#{AUTO_STOP}", Switch).value = self.fleet.auto_stop_finished
         self.query_one(f"#{AUTO_STOP_IDLE}", Input).value = duration_text(
             self.fleet.auto_stop_idle_minutes
@@ -2149,6 +2172,12 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             update["worktree_dir"] = root or DEFAULT_WORKTREE_DIR
         if "native-teams" in changed:
             update["disable_native_agent_teams"] = self.query_one("#native-teams", Switch).value
+        if FLEET_HOST in changed:
+            host = self.query_one(f"#{FLEET_HOST}", Select).value
+            if host == "tmux" and sys.platform == "win32":
+                return "native Windows has no tmux: new agents run on rlxd"
+            if host in ("tmux", "rlxd"):
+                update["host"] = host
         if AUTO_STOP in changed:
             update["auto_stop_finished"] = self.query_one(f"#{AUTO_STOP}", Switch).value
         if AUTO_STOP_IDLE in changed:

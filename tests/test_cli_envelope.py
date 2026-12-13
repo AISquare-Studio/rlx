@@ -6,7 +6,9 @@ its schema, ``rlxd/schemas/v1/cli-<command>.json``, generated from rlxd-proto (`
 its ``data`` is its bare ``--json`` payload (``doctor``'s rows are ``data.checks``, its fixes
 ``data.fixes``). Without ``--schema-version`` each prints the bytes it printed before the
 envelope existed: tests/cli_envelope_fixtures.py stubs their services with fixed models, and
-tests/fixtures/cli_envelope/ holds what rc/0.11.0 57a091ed printed on them.
+tests/fixtures/cli_envelope/ holds what rc/0.11.0 57a091ed printed on them, and
+``fleet-ls.json`` since #88 its three keys more: ``spawn_host``, each row's ``host`` and its
+``agent.pty_id``.
 
 Every usage error under the flag is one envelope with exit 2, an unsupported version is
 ``unsupported_schema_version``, the flag without ``--json`` is a usage error, and a command

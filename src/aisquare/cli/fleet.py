@@ -223,10 +223,12 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
     a stop types into it (``exit_command``, ``fleet_service.exit_command_for``), which
     Remote's Stop sheet says rather than spelling one (#60)."""
     payload = _project_json(project)
+    # Where a NEW agent would run now (#88): the app's refresh keeps its switch in sync by it.
+    payload["spawn_host"] = fleet_service.spawn_host()
     rows: list[dict[str, object]] = []
     for status in agents:
         spec = status.agent.launch_spec
-        row = status.model_dump(mode="json")
+        row = fleet_service.row_json(status)
         row["remote_control"] = spec is not None and spec.remote_control
         row["exit_command"] = fleet_service.exit_command_for(status.agent)
         rows.append(row)

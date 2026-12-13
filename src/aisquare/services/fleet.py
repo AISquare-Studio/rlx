@@ -103,6 +103,7 @@ from aisquare.core.config import (
     CLAUDE_PERMISSION_MODES,
     LAST_ARGS_ONLY_DENY,
     REVIEWER_ARGS,
+    FleetHost,
     FleetRoleSettings,
     FleetSettings,
     built_in_extra_args,
@@ -774,6 +775,37 @@ class ShutdownPlan:
 
 
 # --- settings ---------------------------------------------------------------------
+
+
+RLXD_SOCKET = "rlxd/pty"
+"""The socket name an agent on rlxd is placed at (#88): no ``tmux -L`` name holds a ``/``, so
+no tmux server can answer at it; :func:`server_for` hands it to rlxd's PTY host
+(``core.rlxd_host``)."""
+
+
+def spawn_host() -> FleetHost:
+    """``[fleet] host`` now (#88): where ``fleet spawn`` starts a new agent, and what ``fleet ls``
+    says as ``spawn_host``. Read fresh: the config is its one truth, and nothing keeps it."""
+    return settings().host
+
+
+def row_json(status: FleetAgentStatus) -> dict[str, Any]:
+    """One ``fleet ls --json`` row: the status's dump, its ``host`` (#88), and for an agent on
+    rlxd every tmux handle null, kept, never left out: ``agent.pane_id``, ``agent.tmux_socket``,
+    ``agent.socket_path`` and ``tmux_session`` (and ``socket_at``), its ``agent.pty_id`` set; an
+    agent on tmux has ``agent.pty_id`` null (the pins rlx.app agreed, #88's (d))."""
+    row: dict[str, Any] = status.model_dump(mode="json")
+    agent = row.get("agent")
+    host = status.agent.host
+    row["host"] = host
+    if isinstance(agent, dict):
+        agent.pop("host", None)
+        agent.setdefault("pty_id", None)
+        if host == "rlxd":
+            agent.update(pane_id=None, tmux_socket=None, socket_path=None)
+    if host == "rlxd":
+        row.update(tmux_session=None, socket_at=None)
+    return row
 
 
 def settings() -> FleetSettings:
