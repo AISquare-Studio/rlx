@@ -17,8 +17,8 @@ fixtures' answers. A child that never imports one imports nothing more for it.
 
 ``RLX_TESTS_FILE_EVENTS`` names a stand-in sample, ``top -stats pid,command,mem``'s output, for
 a test to give its children. Unset, a child's ``_sample`` answers ``None``: unread, as
-in-process. A child never asks macOS to restart the service, and never lists processes to end
-(``services.leftovers``, FS1).
+in-process. A child never asks macOS to restart the service, and never lists processes to
+say what an agent left running (``services.leftovers``, FS1).
 Not a test module.
 """
 

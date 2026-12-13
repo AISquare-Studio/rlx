@@ -439,7 +439,7 @@ _KEEP_TEXTS: dict[tuple[str, str], str] = {
 _KEEP_ARGVS: dict[tuple[str, str], str] = {
     # (c) data the program reads, not a command it shows:
     ("core/agent_adapters/lasting.py", "_names_aisquare"): "a process's argv, compared",
-    ("core/instance_scan.py", "rlx_args"): "a process's argv, compared",
+    ("core/instance_scan.py", "ui_command"): "a process's argv, compared",
     ("services/diagnostics.py", "_check_commands"): "the program's names, each one",
     # a command another program runs: the release a move back installs predates the rename
     # (it lacks refresh-hooks), and answers only to aisquare.

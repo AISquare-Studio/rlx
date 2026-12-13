@@ -1824,7 +1824,7 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test reads macOS's file-event service here (#92), asks macOS to restart it, or lists
-    this machine's processes to end what an agent left running (FS1).
+    this machine's processes to say what an agent left running (FS1).
 
     The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
     fseventsd's size with ``top``; here it reads as nothing, so no row, no naming, no line,

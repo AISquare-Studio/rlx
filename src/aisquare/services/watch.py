@@ -440,8 +440,9 @@ class Watcher:
 
         fleet_service.retry_deferred_nudges(scheduled_only=True)
         # Background processes an ended agent left running (FS1), on every tick: what live
-        # agents run is noted, so a later tick knows whose an orphan is. Before the sweep
-        # below, which removes the records that say whose a key was.
+        # agents run is noted, so a later tick knows whose an orphan is, and what ended ones
+        # left is said, never ended. Before the sweep below, which removes the records that
+        # say whose a key was.
         with contextlib.suppress(Exception):
             from aisquare.services import leftovers
 

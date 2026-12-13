@@ -1,21 +1,23 @@
-"""FS1: the background processes an ended agent left running are found, and ended.
+"""FS1: the background processes an ended agent left running are found and said, never ended.
 
 One agent's watch script ran for 2 days 18 hours after it, unseen. The watcher's tick notes what
-each live fleet agent runs, and once the agent has ended for good it ends what is still there
-(``services.leftovers``). What must never happen is the other mistake: ending something that is
-not an agent's leftover, first of all the fleet's tmux server, which is an orphan, whose command
-line names an agent's key, and which holds every agent of every project.
+each live fleet agent runs, and once the agent has ended for good says what is still there, in
+one quiet line on its board; the Doctor's row lists it (``services.leftovers``). rlx sends no
+signal: a wrong line is noise, a wrong signal is someone's browser or every agent of the fleet.
 
-The rules are asked of process tables written here. The ending is real, of processes this file
-starts, and the listing it reads is cut down to those (:func:`strays`): no test can see, let
-alone signal, anything else on this machine. The suite's own fixture
+The rules are asked of process tables written here. Where a real process is looked at, this
+file started it, and the listing the module reads is cut down to those (:func:`strays`): no test
+can see anything else on this machine. What an agent's processes inherit comes from a real
+launch, never from a variable a test sets on them. The suite's own fixture
 (``conftest.unread_file_events``) makes every other test read no process at all.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -27,16 +29,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
-from aisquare.core import instance_scan, procs
+from aisquare.cli.app import app
+from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+from aisquare.core import orchestrator, paths, procs
 from aisquare.core.config import WatchSettings
 from aisquare.core.spawn import TMP_KEY_ENV
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
-from aisquare.services import agent_tmp, leftovers
+from aisquare.models import CheckStatus, FleetAgent, LaunchSpec, ProjectInfo, TeamSession
+from aisquare.services import agent_tmp, diagnostics, leftovers, onboarding
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
+from tests import test_launch as launch_suite
 from tests.test_remote_needs import Fleet, _sources
+
+work_dir = launch_suite.work_dir
+spy = launch_suite.spy
 
 REAL_LISTING = leftovers._listing
 T0 = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
@@ -45,23 +54,26 @@ PROJECT = "prj_leftovers0001"
 OTHER = "prj_leftovers0002"
 KEY, KEY2 = "abcdef", "ghijkl"
 AT = "Sat Dec 12 10:00:00 2026"
+LATER = "Sat Dec 12 12:00:30 2026"
 ROOT = 500
 """The agent's own process."""
+AGE = 2 * 86_400 + 18 * 3600
+"""2 days 18 hours, as the script that started this had run."""
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Windows runs no fleet")
 
 
 def proc(pid: int, ppid: int, command: str, *, pgid: int | None = None) -> leftovers.Proc:
-    return leftovers.Proc(pid, ppid, pid if pgid is None else pgid, AT, command)
+    group = pid if pgid is None else pgid
+    return leftovers.Proc(pid, ppid, group, AT, command, elapsed=AGE)
 
 
 class Machine:
-    """A machine of this file's own: its processes, what they carry, and what was ended."""
+    """A machine of this file's own: its processes, and what their ``TMPDIR`` says."""
 
     def __init__(self) -> None:
         self.procs: dict[int, leftovers.Proc] = {}
         self.keys: dict[int, str] = {}
-        self.ended: list[int] = []
         self.now = T0
 
     def runs(self, *found: leftovers.Proc) -> None:
@@ -75,15 +87,15 @@ class Machine:
             if each.ppid in pids:
                 self.procs[each.pid] = replace(each, ppid=1)
 
-    def tick(self, after: timedelta = TICK) -> list[leftovers.Ended]:
+    def tick(self, after: timedelta = TICK) -> list[leftovers.Left]:
         self.now += after
         return leftovers.after_tick(self.now)
 
-    def end(self, targets: Any) -> list[leftovers.Proc]:
-        found = list(targets)
-        self.ended += sorted(each.pid for each in found)
-        self.exits(*[each.pid for each in found])
-        return found
+    def left(self) -> list[int]:
+        """The pids the Doctor would list now."""
+        found = leftovers.found_now(self.now)
+        assert found is not None
+        return sorted(each.pid for one in found for each in one.procs)
 
 
 @pytest.fixture
@@ -95,7 +107,6 @@ def machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
         "_keys_carried",
         lambda asked: {each.pid: here.keys[each.pid] for each in asked if each.pid in here.keys},
     )
-    monkeypatch.setattr(leftovers, "_end", here.end)
     monkeypatch.setattr(agent_tmp, "_owner_runs", lambda owner: owner.pid in here.procs)
     with store_session() as store:
         for board in (PROJECT, OTHER):
@@ -150,36 +161,44 @@ def notes(project: str = PROJECT) -> list[Any]:
 WATCH = "/bin/bash /private/tmp/t.x/ev/watch.sh /private/tmp/t.x/ev/watch.log"
 
 
-def with_a_watch_script(machine: Machine) -> None:
-    """The incident: the agent's tool shell runs a script that pipes into an awk."""
+def a_watch_script_left(machine: Machine) -> FleetAgent:
+    """The incident: the agent's tool shell ran a script that pipes into an awk, a tick saw
+    them, and the agent and that shell have just ended."""
+    row = agent()
     machine.runs(
         proc(ROOT, 490, "claude --session-id x", pgid=ROOT),
         proc(510, ROOT, "/bin/zsh -c source snapshot.sh"),
         proc(511, 510, WATCH, pgid=510),
         proc(512, 511, "awk !seen[$0]++", pgid=510),
     )
+    assert machine.tick() == [] and notes() == [] and machine.left() == []
+    machine.exits(ROOT, 510)
+    ends(row, machine.now)
+    return row
 
 
 # --- the incident ------------------------------------------------------------------------------
 
 
-def test_what_an_ended_agent_left_running_is_ended_and_said(machine: Machine) -> None:
+def test_what_an_ended_agent_left_running_is_said_once_and_goes_on_running(
+    machine: Machine,
+) -> None:
     """The leaked script, whose programs are macOS's own and so show no environment: it was seen
     under the agent, which is enough."""
-    row = agent()
-    with_a_watch_script(machine)
-    assert machine.tick() == [] and notes() == []
-
-    machine.exits(ROOT, 510)  # the agent and its tool's shell; the script lives on, an orphan
-    ends(row, machine.now)
+    a_watch_script_left(machine)
     assert machine.tick() == [], "not yet: a restart may follow"
-    [ended] = machine.tick(agent_tmp.GRACE)
+    [left] = machine.tick(agent_tmp.GRACE)
 
-    assert machine.ended == [511, 512]
-    assert ended.said() == "rlx ended 2 background processes coder-1 left running (bash, awk)."
+    assert [each.pid for each in left.procs] == [511, 512]
+    assert left.said() == (
+        "coder-1 has ended, and 2 background processes it started still run: bash and awk, the "
+        "oldest for 2 days 18 hours. rlx's Doctor lists what agents left behind; rlx ends none "
+        "of it by itself."
+    )
     [note] = notes()
-    assert note.text == ended.said() and note.to_role is None and note.session_id is None
+    assert note.text == left.said() and note.to_role is None and note.session_id is None
     assert "watch.sh" not in note.text, "a command line may hold a secret: never on the board"
+    assert not names_a_command(note.text)
     manager = TeamSession(
         id="aaaa1111-0000-0000-0000-000000000138",
         project_id=PROJECT,
@@ -188,12 +207,24 @@ def test_what_an_ended_agent_left_running_is_ended_and_said(machine: Machine) ->
         last_seen_at=T0,
     )
     assert team_service.wake_class(note, manager) == "info", "it wakes no one"
-    assert machine.tick() == [] and len(notes()) == 1
-    assert json.loads(leftovers.ledger_path().read_text())["agents"] == {}
+    for _ in range(3):
+        assert machine.tick() == []
+    assert len(notes()) == 1 and machine.left() == [511, 512]
+    assert len(machine.tick(leftovers.SAY_EVERY)) == 1, "still there a day on: said again"
+    machine.exits(511, 512)
+    assert machine.tick() == [] and machine.left() == []
+    assert json.loads(leftovers.ledger_path().read_text())["agents"] == {}, "and forgotten"
+
+
+def test_nothing_in_the_module_can_signal_a_process() -> None:
+    """The ruling on #936: rlx finds leftovers and says so, and ends none of them."""
+    source = inspect.getsource(leftovers)
+    for word in ("os.kill", "killpg", "SIGTERM", "SIGKILL", "import signal", "send_signal"):
+        assert word not in source, word
 
 
 def test_every_project_and_a_restarted_watcher(machine: Machine) -> None:
-    """The ledger is on disk: nothing is kept in this process between two ticks."""
+    """What was noted is on disk: nothing is kept in this process between two ticks."""
     first, second = agent(), agent("tester-1", KEY2, project=OTHER, pid=600)
     machine.runs(
         proc(ROOT, 490, "claude"),
@@ -205,17 +236,21 @@ def test_every_project_and_a_restarted_watcher(machine: Machine) -> None:
     machine.exits(ROOT, 600)
     ends(first, machine.now)
     ends(second, machine.now)
-    ended = machine.tick(agent_tmp.GRACE)
-    assert [(each.project, each.label) for each in ended] == [
+    left = machine.tick(agent_tmp.GRACE)
+    assert [(each.project, each.label) for each in left] == [
         (PROJECT, "coder-1"),
         (OTHER, "tester-1"),
     ]
     assert len(notes(PROJECT)) == len(notes(OTHER)) == 1
-    assert notes()[0].text == "rlx ended 1 background process coder-1 left running (sleep)."
+    assert notes()[0].text.startswith(
+        "coder-1 has ended, and a background process it started still runs: sleep, the oldest"
+    )
 
 
-def test_a_process_that_carries_the_key_is_ended_though_no_tick_saw_it(machine: Machine) -> None:
-    """Started and left between two ticks: its environment says whose it is."""
+def test_a_process_whose_tmpdir_is_the_agents_is_found_though_no_tick_saw_it(
+    machine: Machine,
+) -> None:
+    """Started and left between two ticks: its temporary directory says whose it is."""
     row = agent()
     machine.runs(proc(ROOT, 490, "claude"))
     machine.tick()
@@ -224,7 +259,7 @@ def test_a_process_that_carries_the_key_is_ended_though_no_tick_saw_it(machine: 
     machine.runs(proc(700, 1, "python3 serve.py"))
     machine.keys[700] = KEY
     machine.tick(agent_tmp.GRACE)
-    assert machine.ended == [700]
+    assert machine.left() == [700]
 
 
 def test_what_a_noted_shell_started_and_left_between_ticks_is_its_groups(machine: Machine) -> None:
@@ -237,7 +272,7 @@ def test_what_a_noted_shell_started_and_left_between_ticks_is_its_groups(machine
     machine.exits(ROOT)
     ends(row, machine.now)
     machine.tick(agent_tmp.GRACE)
-    assert machine.ended == [511]
+    assert machine.left() == [511]
 
 
 def test_a_group_is_not_trusted_after_a_gap_in_the_ticks(machine: Machine) -> None:
@@ -249,10 +284,27 @@ def test_a_group_is_not_trusted_after_a_gap_in_the_ticks(machine: Machine) -> No
     ends(row, machine.now)
     machine.runs(proc(511, 1, "/bin/bash mine.sh", pgid=510))
     machine.tick(leftovers.GROUPS_KEPT + agent_tmp.GRACE)
-    assert machine.ended == []
+    assert machine.left() == []
 
 
-# --- what is never ended -----------------------------------------------------------------------
+def test_a_group_number_used_again_is_another_group(machine: Machine) -> None:
+    """Numbers can wrap within minutes on a busy machine: a group goes by its leader's start."""
+    row = agent()
+    machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, "/bin/zsh -c x"))
+    machine.tick()
+    machine.exits(510)
+    machine.runs(replace(proc(510, 1, "/opt/pg/bin/postgres -D /x"), started=LATER))
+    machine.runs(replace(proc(511, 1, "/opt/pg/bin/pgagent", pgid=510), started=LATER))
+    machine.tick()
+    machine.exits(ROOT)
+    ends(row, machine.now)
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == []
+
+
+# --- what is never said ------------------------------------------------------------------------
+
+GRADLE = "/usr/bin/java -cp /h/g.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.10"
 
 
 @pytest.mark.parametrize(
@@ -260,35 +312,66 @@ def test_a_group_is_not_trusted_after_a_gap_in_the_ticks(machine: Machine) -> No
     [
         "/opt/homebrew/bin/tmux -L asq new-session -e AISQUARE_TMP_KEY=abcdef -s asq-x",
         "tmux: server",
+        "SCREEN -dmS work",
         "/usr/bin/ssh-agent -s",
+        "ssh: /Users/me/.ssh/cm-x [mux]",
         "/opt/homebrew/bin/gpg-agent --daemon",
+        GRADLE,
+        "bazel(workspace) --batch=false",
+        "/opt/podman/bin/gvproxy -mtu 1500",
+        "/usr/bin/emacs --daemon",
+        "/opt/homebrew/bin/emacs-30.1 -q --fg-daemon=work",
         "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+        "/Users/me/Applications/PyCharm.app/Contents/MacOS/pycharm",
+        "/Users/me/.cache/puppeteer/Google Chrome for Testing.app/Contents/MacOS/Chrome",
+        "/usr/lib/firefox/firefox https://example.com/pull/1",
+        "/opt/google/chrome/chrome http://localhost:5173",
+        "/usr/share/code/code --wait /w/COMMIT_EDITMSG",
+        "/usr/libexec/gnome-terminal-server",
+        "alacritty",
         "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
         "/usr/libexec/UserEventAgent (Aqua)",
         "/usr/sbin/distnoted agent",
         "/Users/me/uv/tools/aisquare-cli/bin/python /Users/me/.local/bin/rlx service run",
+        "/Users/me/Library/Application Support/pipx/venvs/x/bin/python /Users/me/bin/rlx watch",
         "/venv/bin/python -P -m aisquare --quiet hook auto-stop 3df2 --after 305",
+        "/v/bin/python -E -P -m aisquare.services.store_broker --dir /x --owner-pid 1",
+        "/v/bin/python3.13 -X utf8 -m aisquare.services.tray_process --icon x",
         "rlx watch",
         "claude --session-id x",
         "/Users/me/.local/share/claude/versions/2.1.346 daemon",
         "node /opt/homebrew/bin/codex",
     ],
 )
-def test_what_serves_more_than_its_agent_is_never_ended(command: str, machine: Machine) -> None:
-    """Orphaned, seen under the agent AND carrying its key: every mark there is, and still not."""
+def test_what_serves_more_than_its_agent_is_never_said(command: str, machine: Machine) -> None:
+    """Orphaned, seen under the agent AND with its TMPDIR: every mark there is, and still not."""
     row = agent()
     machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, command))
     machine.keys[510] = KEY
     machine.tick()
     machine.exits(ROOT)
     ends(row, machine.now)
-    machine.tick(agent_tmp.GRACE)
+    assert machine.tick(agent_tmp.GRACE) == [] and machine.tick() == []
+    assert machine.left() == [] and notes() == []
+
+
+def test_what_is_in_a_terminal_is_someones(machine: Machine) -> None:
+    """The person may be at it: neither it nor what started it is a leftover."""
+    row = agent()
+    machine.runs(
+        proc(ROOT, 490, "claude"),
+        proc(510, ROOT, "/bin/bash outer.sh"),
+        replace(proc(511, 510, "vim notes.md"), tty=True),
+    )
     machine.tick()
-    assert machine.ended == [] and notes() == []
+    machine.exits(ROOT)
+    ends(row, machine.now)
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == []
 
 
-def test_rlx_is_protected_by_every_name_it_is_started_as() -> None:
-    """``rlx service run`` holds the tray and the phone: a name missing here would end it."""
+def test_rlx_is_spared_by_every_name_it_is_started_as() -> None:
+    """``rlx service run`` holds the tray and the phone: it is no one's leftover."""
     pyproject = Path(__file__).parents[1] / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     names = {
@@ -296,21 +379,32 @@ def test_rlx_is_protected_by_every_name_it_is_started_as() -> None:
         for name, target in scripts["project"]["scripts"].items()
         if target == "aisquare.cli.app:main"
     }
-    assert names == instance_scan.PROGRAMS and "rlx" in names
+    assert names == leftovers.PROGRAMS and "rlx" in names
     for name in names:
-        assert leftovers.protected(proc(1, 1, f"/Users/me/.local/bin/{name} service run"))
-        assert leftovers.protected(proc(1, 1, f"python3.13 -P /opt/{name} service run"))
+        assert leftovers.spared(proc(1, 1, f"/Users/me/.local/bin/{name} service run"))
+        assert leftovers.spared(proc(1, 1, f"python3.13 -P /opt/{name} service run"))
 
 
-def test_a_name_that_only_holds_rlxs_is_no_protection() -> None:
-    """A path under this very repository names aisquare: a leaked script there is a leak."""
-    assert not leftovers.protected(proc(1, 1, "/bin/bash /w/aisquare/rlx/watch.sh"))
-    assert not leftovers.protected(proc(1, 1, "python3 -m pytest tests/test_tmux.py"))
+@pytest.mark.parametrize(
+    "command",
+    [
+        WATCH,
+        "/bin/bash /w/aisquare/rlx/watch.sh",
+        "python3 -m pytest tests/test_tmux.py",
+        "python3 -m aisquare_tools.serve",
+        "/usr/bin/java -jar server.jar",
+        "/usr/bin/ssh -N -L 8080:localhost:80 host",
+        "tail -f /w/.app/Contents.log",
+        "node server.js --editor emacs",
+    ],
+)
+def test_a_name_that_only_looks_like_one_of_those_is_still_a_leftover(command: str) -> None:
+    assert not leftovers.spared(proc(1, 1, command))
 
 
-def test_nothing_above_a_live_agent_or_a_tmux_is_ended(machine: Machine) -> None:
-    """A leftover with a live agent, or a tmux, anywhere below it stays whole. The live
-    one runs through a wrapper no name says is an agent: that its row is live says so."""
+def test_nothing_above_a_live_agent_or_a_tmux_is_said(machine: Machine) -> None:
+    """A leftover with a live agent, or a tmux, anywhere below it stays out whole. The live one
+    runs through a wrapper no name says is an agent: that its row is live says so."""
     gone, _live = agent(), agent("coder-2", KEY2, pid=600)
     machine.runs(
         proc(ROOT, 490, "claude"),
@@ -323,7 +417,7 @@ def test_nothing_above_a_live_agent_or_a_tmux_is_ended(machine: Machine) -> None
     machine.exits(ROOT)
     ends(gone, machine.now)
     machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+    assert machine.left() == []
 
 
 def test_a_restarted_or_paused_agent_keeps_its_processes(machine: Machine) -> None:
@@ -342,17 +436,22 @@ def test_a_restarted_or_paused_agent_keeps_its_processes(machine: Machine) -> No
     machine.runs(proc(501, 490, "claude"))
     agent(pid=501, created=machine.now + timedelta(seconds=5))
     for _ in range(3):
-        machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+        assert machine.tick(agent_tmp.GRACE) == [] and machine.left() == []
 
 
-def test_a_live_agents_orphans_are_left_alone(machine: Machine) -> None:
+def test_a_live_agents_orphans_are_its_own(machine: Machine) -> None:
+    """Live by its row, though a newer row of its key has ended; or by its process, though its
+    row says it ended."""
     agent()
+    newer = agent("coder-9", pid=700, created=T0 + timedelta(minutes=9))
+    ends(newer, T0 + timedelta(minutes=10))
+    ended = agent("coder-2", KEY2, pid=600)
+    ends(ended, T0)
     machine.runs(proc(ROOT, 490, "claude"), proc(510, 1, "python3 serve.py"))
-    machine.keys[510] = KEY
+    machine.runs(proc(600, 490, "claude"), proc(610, 1, "python3 serve.py"))
+    machine.keys.update({510: KEY, 610: KEY2})
     for _ in range(3):
-        machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+        assert machine.tick(agent_tmp.GRACE) == [] and machine.left() == []
 
 
 def test_a_process_whose_parent_runs_is_not_a_leftover(machine: Machine) -> None:
@@ -364,7 +463,7 @@ def test_a_process_whose_parent_runs_is_not_a_leftover(machine: Machine) -> None
     machine.runs(proc(510, 80, "sleep 999"))
     ends(row, machine.now)
     machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+    assert machine.left() == []
 
 
 def test_a_pid_used_again_is_another_process(machine: Machine) -> None:
@@ -372,34 +471,56 @@ def test_a_pid_used_again_is_another_process(machine: Machine) -> None:
     machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, "sleep 999"))
     machine.tick()
     machine.exits(ROOT)
-    machine.runs(replace(proc(510, 1, "sleep 999"), started="Sat Dec 12 12:00:30 2026"))
+    machine.runs(replace(proc(510, 1, "sleep 999"), started=LATER))
     ends(row, machine.now)
     machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+    assert machine.left() == []
 
 
-def test_another_homes_key_and_a_launch_by_hands_are_not_this_fleets(machine: Machine) -> None:
+def test_an_unknown_key_and_a_launch_by_hands_are_not_the_fleets(machine: Machine) -> None:
     owner(KEY2, 4242, kind="launch")
     machine.runs(proc(700, 1, "python3 a.py"), proc(701, 1, "python3 b.py"))
     machine.keys.update({700: "zzzzzz", 701: KEY2})
     for _ in range(3):
-        machine.tick(agent_tmp.GRACE)
-    assert machine.ended == []
+        assert machine.tick(agent_tmp.GRACE) == [] and machine.left() == []
 
 
-def test_an_agent_whose_label_is_anothers_now_still_leaves_nothing(machine: Machine) -> None:
-    """Its row heads nothing any more; what the ticks noted still says whose the process is."""
+# --- when --------------------------------------------------------------------------------------
+
+
+def test_the_wait_counts_from_the_agents_end_though_its_label_is_anothers_now(
+    machine: Machine,
+) -> None:
+    """The watcher was off for hours, and the label went to a new agent: how long ago the old
+    one ENDED is what counts, never how long ago a tick last saw it."""
     row = agent()
     machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, "sleep 999"))
     machine.tick()
+    machine.now += timedelta(hours=8)
     machine.exits(ROOT)
     ends(row, machine.now)
     machine.runs(proc(600, 490, "claude"))
     agent(key=KEY2, pid=600, created=machine.now + timedelta(seconds=5))
-    machine.tick()
-    assert machine.ended == []
-    machine.tick(agent_tmp.GRACE)
-    assert machine.ended == [510]
+    assert machine.tick() == [], "one minute after it ended"
+    [left] = machine.tick(agent_tmp.GRACE)
+    assert left.label == "coder-1" and machine.left() == [510]
+
+
+def test_a_line_the_board_did_not_take_is_tried_again(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_watch_script_left(machine)
+    with monkeypatch.context() as off:
+        off.setattr(orchestrator, "team_enabled", lambda: False)
+        assert machine.tick(agent_tmp.GRACE) == [] and notes() == []
+    with monkeypatch.context() as busy:
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the store is busy")
+
+        busy.setattr(team_service, "_emit", refuse)
+        assert machine.tick() == []
+    assert len(machine.tick()) == 1 and len(notes()) == 1
 
 
 @pytest.mark.parametrize("body", ["{", "[]", '{"at": "x", "agents": {}}', '{"agents": 3}', ""])
@@ -408,9 +529,9 @@ def test_a_torn_ledger_is_an_empty_one(body: str, machine: Machine) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
     agent()
-    with_a_watch_script(machine)
+    machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, "sleep 999"))
     assert machine.tick() == []
-    assert set(json.loads(path.read_text())["agents"][KEY]["procs"]) == {"510", "511", "512"}
+    assert set(json.loads(path.read_text())["agents"][KEY]["procs"]) == {"510"}
 
 
 def test_where_processes_cannot_be_read_nothing_happens(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -420,39 +541,136 @@ def test_where_processes_cannot_be_read_nothing_happens(monkeypatch: pytest.Monk
     assert REAL_LISTING() is None
 
 
+# --- the Doctor's row --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def now_is(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Doctor asks at the made-up machine's time."""
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return machine.now
+
+    monkeypatch.setattr(diagnostics, "datetime", Clock)
+
+
+def test_the_doctor_lists_them_in_words_with_no_command_and_no_button(
+    machine: Machine, now_is: None
+) -> None:
+    assert diagnostics._check_left_behind() is None, "no watcher has noted anything: no row"
+    a_watch_script_left(machine)
+    row = diagnostics._check_left_behind()
+    assert row is not None and row.status is CheckStatus.ok and row.detail.startswith("0 ")
+    machine.tick(agent_tmp.GRACE)
+    before = leftovers.ledger_path().read_text()
+
+    row = diagnostics._check_left_behind()
+    assert row is not None and row.name == "left behind by agents"
+    assert row.status is CheckStatus.warn
+    assert row.detail == (
+        f"2 processes still running. coder-1 in {PROJECT}: bash (process 511, for 2 days 18 "
+        "hours) and awk (process 512, for 2 days 18 hours)"
+    )
+    assert row.fix is not None and "ends none" in row.fix
+    assert not names_a_command(row.detail + row.fix)
+    assert ui_way(row, {}, manager="manager") == row.fix, "said as it is: no Ask button"
+    assert onboarding.fix_commands([row]) == []
+    assert leftovers.ledger_path().read_text() == before, "a look writes nothing"
+
+
+def test_the_row_names_five_and_counts_the_rest() -> None:
+    many = leftovers.Left("k", PROJECT, "coder-1", tuple(proc(n, 1, "sleep 9") for n in range(4)))
+    more = leftovers.Left("l", OTHER, "coder-2", tuple(proc(n, 1, "awk x") for n in range(10, 14)))
+    last = leftovers.Left("m", OTHER, "coder-3", (proc(20, 1, "tail -f x"),))
+    said = leftovers.row_said([many, more, last], {PROJECT: "shop"})
+    assert said.startswith("9 processes still running. coder-1 in shop: sleep (process 0, ")
+    assert "coder-2 in a project: awk (process 10, " in said and "process 11" not in said
+    assert said.endswith("; and 4 more") and "coder-3" not in said
+
+
+def test_a_look_that_fails_says_nothing(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    a_watch_script_left(machine)
+
+    def broken(now: datetime) -> None:
+        raise RuntimeError("the store is busy")
+
+    monkeypatch.setattr(leftovers, "found_now", broken)
+    assert diagnostics._check_left_behind() is None
+
+
+@pytest.mark.parametrize(
+    ("seconds", "said"),
+    [
+        (5, "1 minute"),
+        (59 * 60, "59 minutes"),
+        (3600, "1 hour"),
+        (86_399, "23 hours"),
+        (86_400, "1 day"),
+        (AGE, "2 days 18 hours"),
+    ],
+)
+def test_ages_in_words(seconds: int, said: str) -> None:
+    assert leftovers.age_said(seconds) == said
+
+
 # --- reading -----------------------------------------------------------------------------------
 
 
 def test_the_listing_is_read_with_its_start_as_procs_writes_it() -> None:
     text = (
-        "  511     1   510 Sat Dec 12 10:00:00 2026     /bin/bash /tmp/a b/watch.sh  log\n"
-        "  7 x 7 Sat Dec 12 10:00:00 2026 torn\n"
+        "  511     1   510 ??       2-18:00:00 Sat Dec 12 10:00:00 2026     /bin/bash /a b  log\n"
+        "  512     1   512 ttys004       05:09 Sat Dec 12 10:00:00 2026     -zsh\n"
+        "  513     1   513 ?             05:09 Sat Dec 12 10:00:00 2026     sleep 9\n"
+        "  7 x 7 ?? 05:09 Sat Dec 12 10:00:00 2026 torn\n"
         "\n"
     )
-    [found] = leftovers.parse(text)
-    assert found == leftovers.Proc(511, 1, 510, AT, "/bin/bash /tmp/a b/watch.sh  log")
-    assert found.name == "bash"
-    assert proc(1, 1, "-zsh").name == "zsh"
+    bash, shell, linux = leftovers.parse(text)
+    assert bash == leftovers.Proc(511, 1, 510, AT, "/bin/bash /a b  log", elapsed=AGE)
+    assert bash.name == "bash" and shell.name == "zsh"
+    assert (bash.tty, shell.tty, linux.tty) == (False, True, False)
 
 
-def test_only_the_environment_says_a_key_never_the_command_line(
+@posix_only
+def test_only_the_environments_own_tmpdir_says_whose_a_process_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fleet's tmux server names a key in its arguments (``-e``), and is no agent's."""
+    """Not a command line that ends in one, nor another home's, nor the outer directory a
+    launch from inside an agent keeps beside its own, nor any other."""
     monkeypatch.setattr(sys, "platform", "darwin")
-    named = proc(700, 1, f"srv -e {TMP_KEY_ENV}={KEY} run")
-    carries = proc(701, 1, "python3 serve.py")
-    text = (
-        f"  700 {named.command} HOME=/Users/me TERM=xterm\n"
-        f"  701 {carries.command} HOME=/Users/me {TMP_KEY_ENV}={KEY2} TERM=xterm\n"
-        f"  702 other {TMP_KEY_ENV}={KEY}\n"
-    )
+    own = paths.agent_tmp_dir(KEY)
+    commands = {
+        700: f"srv new-session -e TMPDIR={own}",
+        701: "python3 serve.py",
+        702: "python3 other.py",
+        703: "python3 plain.py",
+    }
+    environments = {
+        700: "HOME=/Users/me TERM=xterm",
+        701: f"HOME=/Users/me TMPDIR={own} TERM=xterm",
+        702: f"TMPDIR=/Users/me/elsewhere/tmp/{KEY}",
+        703: f"AISQUARE_OUTER_TMPDIR={own} TMPDIR=/var/folders/x/T/ TERM=xterm",
+    }
+    text = "".join(f"  {pid} {commands[pid]} {environments[pid]}\n" for pid in commands)
     monkeypatch.setattr(leftovers, "_ps", lambda args: text)
-    assert leftovers._keys_carried([named, carries]) == {701: KEY2}
+    asked = [proc(pid, 1, command) for pid, command in commands.items()]
+    assert leftovers._keys_carried(asked) == {701: KEY}
     assert leftovers._keys_carried([]) == {}
 
 
-# --- ending real processes ---------------------------------------------------------------------
+@posix_only
+def test_a_home_with_a_space_in_its_path_is_read_whole(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(paths, "agent_tmp_root", lambda: tmp_path / "a home" / "tmp")
+    text = f"  701 python3 a.py TMPDIR={tmp_path}/a home/tmp/{KEY} TERM=xterm\n"
+    monkeypatch.setattr(leftovers, "_ps", lambda args: text)
+    assert leftovers._keys_carried([proc(701, 1, "python3 a.py")]) == {701: KEY}
+
+
+# --- real processes ----------------------------------------------------------------------------
 
 ORPHAN = """
 import subprocess, sys
@@ -466,24 +684,17 @@ print(child.pid, flush=True)
 """Starts a process in a session of its own, waits until it is ready, says its pid and exits."""
 
 SLEEPS = "import time; print('up', flush=True); time.sleep(120)"
-STUBBORN = (
-    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-    "print('up', flush=True); time.sleep(120)"
-)
 
 
 @pytest.fixture
-def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., int]]:
-    """Start real orphans, each in a session of its own: ``strays(code, key=…)`` is its pid.
-    The listing the module reads holds them alone; every one is gone when the test ends."""
+def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[dict[str, str]], int]]:
+    """Start real orphans, each in a session of its own: ``strays(env)`` is its pid. The listing
+    the module reads holds them alone; every one is gone when the test ends."""
     started: list[int] = []
 
-    def start(code: str = SLEEPS, *, key: str | None = None) -> int:
-        env = {name: value for name, value in os.environ.items() if name != TMP_KEY_ENV}
-        if key is not None:
-            env[TMP_KEY_ENV] = key
+    def start(env: dict[str, str]) -> int:
         done = subprocess.run(
-            [sys.executable, "-c", ORPHAN, code],
+            [sys.executable, "-c", ORPHAN, SLEEPS],
             env=env,
             capture_output=True,
             text=True,
@@ -507,7 +718,7 @@ def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., int]]:
     yield start
     for pid in started:
         if procs.alive(pid):
-            os.kill(pid, leftovers._KILL)
+            os.kill(pid, signal.SIGTERM)
     until = time.monotonic() + 10
     while any(procs.alive(pid) for pid in started) and time.monotonic() < until:
         time.sleep(0.02)
@@ -515,44 +726,42 @@ def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., int]]:
 
 
 @posix_only
-def test_a_real_orphan_that_carries_the_key_is_ended_and_its_neighbours_are_not(
-    strays: Callable[..., int], tmp_path: Path
+def test_a_job_a_really_launched_agent_left_is_found_by_what_it_inherited(
+    runner: CliRunner,
+    work_dir: Path,
+    spy: dict[str, Any],
+    strays: Callable[[dict[str, str]], int],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """From the real ``ps`` to the real signal: the one whose agent is gone, not a live agent's
-    and not one with no mark."""
+    """The everyday leak: a job started in the background by a command that ended before any
+    tick. Its environment is the one a real launch hands its agent, the key set only where a
+    fleet window has it: on the launcher. From the real ``ps`` to the line, and it runs on."""
+    monkeypatch.setattr(agent_tmp, "MAX_BYTES", 10_000)  # a test's home is longer than any real
+    monkeypatch.setenv("AISQUARE_LAUNCH_ID", "")
+    inherited = {}
+    for key in (KEY, KEY2):
+        monkeypatch.setenv(TMP_KEY_ENV, key)
+        launched = runner.invoke(app, ["launch", "coder"])
+        assert launched.exit_code == 0, launched.output
+        inherited[key] = {str(k): str(v) for k, v in spy["env"].items()}
+        assert TMP_KEY_ENV not in inherited[key], "the launch keeps the key to itself"
+        found = agent_tmp.read_owner(key)
+        assert found is not None and found.kind == "fleet"
+    (tmp_path / "board").mkdir()
     with store_session() as store:
-        store.onboard_project(ProjectInfo(id=PROJECT, root=tmp_path))
-    gone = agent(pid=99_999_990)
+        store.onboard_project(ProjectInfo(id=PROJECT, root=tmp_path / "board"))
+    gone = agent(pid=99_999_990)  # the launcher here is this test: the agents' own are not
     agent("coder-2", KEY2, pid=99_999_991)
     ends(gone, T0)
-    leaked, live, plain = strays(key=KEY), strays(key=KEY2), strays()
-    [ended] = leftovers.after_tick(T0 + agent_tmp.GRACE)
-    assert ended.label == "coder-1" and len(ended.names) == 1
-    assert not procs.alive(leaked)
-    assert procs.alive(live) and procs.alive(plain)
 
+    left = strays(inherited[KEY])
+    strays(inherited[KEY2])  # a live agent's
+    strays({k: v for k, v in os.environ.items() if k not in ("TMPDIR", TMP_KEY_ENV)})
 
-@posix_only
-def test_one_that_ignores_the_ask_is_killed(
-    strays: Callable[..., int], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(leftovers, "TERM_WAIT_S", 0.1)
-    pid = strays(STUBBORN)
-    table = leftovers._table()
-    assert table is not None
-    assert [each.pid for each in leftovers._end([table[pid]])] == [pid]
-    assert not procs.alive(pid)
-
-
-@posix_only
-def test_no_signal_goes_to_a_pid_that_is_another_process_now(strays: Callable[..., int]) -> None:
-    pid = strays()
-    table = leftovers._table()
-    assert table is not None
-    leftovers._end([replace(table[pid], started=AT)])
-    assert procs.alive(pid)
-    itself = leftovers.Proc(os.getpid(), 1, 1, AT, "python")
-    assert not leftovers._still(itself) and not leftovers._still(proc(1, 1, "launchd"))
+    [said] = leftovers.after_tick(T0 + agent_tmp.GRACE)
+    assert said.label == "coder-1" and [each.pid for each in said.procs] == [left]
+    assert len(notes()) == 1 and procs.alive(left), "said, and still running"
 
 
 # --- from the watcher's tick -------------------------------------------------------------------

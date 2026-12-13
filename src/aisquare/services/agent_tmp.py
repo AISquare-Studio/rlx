@@ -272,15 +272,13 @@ def _agent_gone(
     return now - made >= ORPHAN_AGE
 
 
-def fleet_agent_gone(key: str, row: FleetAgent | None, now: datetime) -> bool | None:
-    """Whether the fleet agent ``key`` was minted for has ended for good: its newest ``row``
+def fleet_agent_gone(key: str, row: FleetAgent, now: datetime) -> bool:
+    """Whether the fleet agent ``key`` was minted for has ended for good: ``row``, its newest,
     ended, not paused, at least :data:`GRACE` ago (a hand-over's or a restart's replacement
-    has the key by then), and its process runs no more. ``None`` with no row to say."""
+    has the key by then), and its process runs no more."""
     owner = read_owner(key)
     if owner is not None and (owner.kind != "fleet" or _owner_runs(owner)):
         return False
-    if row is None:
-        return None
     if row.ended_at is None or row.paused_at is not None:
         return False
     return now - row.ended_at >= GRACE
