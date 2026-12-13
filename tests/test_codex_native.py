@@ -39,6 +39,7 @@ from aisquare.core.entries import new_entry
 from aisquare.core.store import SqliteStore, store_session
 from aisquare.services import agent_launch, fleet, native_telemetry, store_broker, team
 from aisquare.services.remote_server import build_app
+from tests import codex_config_keys as config_keys
 from tests.remote_kit_helpers import base, make_client, make_runtime, unlock
 
 #: The real install check, before the suite's stand-in (``tests/conftest.py``).
@@ -4550,6 +4551,52 @@ def test_real_codex_usage_read_off_its_rollout_sums_to_its_threads_own_total(
     assert (totals.requests, totals.input, totals.cache_read, totals.output) == (2, 1200, 1800, 103)
     again = reader.usage(rollout, scan.state)
     assert again is not None and again.delta.is_empty()
+
+
+@pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
+def test_real_codex_takes_every_config_key_rlx_passes_it_without_a_word(tmp_path: Path) -> None:
+    """CX2's canary for Codex's ``-c``, deprecated from 0.175.0 (openai/codex#65357) and held
+    to a frozen list of legacy keys, any other stopping Codex before it starts. Each place rlx
+    passes Codex a ``-c`` pair (``tests/codex_config_keys.py``'s ``emitted``) hands the real
+    Codex exactly what it passes there, before ``features list``, which checks every ``-c``
+    key, reads every config layer and builds the whole config, and starts no model, server or
+    turn. A refusal, or a line on stderr about ``-c`` or naming one of the keys, fails here,
+    naming the key and the place. ``tests/test_codex_config_keys.py`` pins the same keys
+    against Codex 0.177.4's list without a Codex."""
+    binary = shutil.which("codex")
+    assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
+    home = config_keys.codex_home(tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENAI_", "CODEX_"))}
+    env["CODEX_HOME"] = str(home)
+    passed = config_keys.emitted(home, workspace, tmp_path)
+    failures = []
+    try:
+        for site, values in passed.items():
+            if not values:
+                continue
+            done = subprocess.run(
+                [binary, *(arg for value in values for arg in ("-c", value)), "features", "list"],
+                cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
+                stdin=subprocess.DEVNULL,
+            )  # fmt: skip
+            if (
+                done.returncode == 0
+                and done.stdout.strip()
+                and not config_keys.complaints(done.stderr, values)
+            ):
+                continue
+            keys = config_keys.named(done.stderr, values) or [
+                value.partition("=")[0] for value in values
+            ]
+            failures.append(
+                f"{site} passes -c {', '.join(keys)}: exit {done.returncode}, "
+                f"stderr {done.stderr.strip()!r}"
+            )
+    finally:
+        _stop_app_servers(home)
+    assert not failures, "Codex refused or spoke of -c keys rlx passes it:\n" + "\n".join(failures)
 
 
 @pytest.mark.skipif(os.environ.get("AISQUARE_TEST_CODEX") != "1", reason="opt-in native Codex test")
