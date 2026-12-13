@@ -186,14 +186,17 @@ def prepare(
 
 def _make(directory: Path) -> None:
     """``directory`` and the root above it, each a real directory of this user's, ``0700``.
-    A link, a file or someone else's directory in either place is refused (``OSError``)."""
+    A link, a Windows junction, a file or someone else's directory in either place is refused
+    (``OSError``). A junction's ``lstat`` is a directory's, so a check of ``S_ISDIR`` alone
+    took one for the folder, and the agent's temp folder was where it leads
+    (:func:`paths.is_folder_of_its_own`, JF2)."""
     directory.parent.parent.mkdir(parents=True, exist_ok=True)  # the home
     for each in (directory.parent, directory):
         with contextlib.suppress(FileExistsError):
             each.mkdir(mode=0o700)
         info = each.lstat()
-        if not stat.S_ISDIR(info.st_mode):
-            raise OSError(f"{each} is not a directory of its own (a link or a file)")
+        if not paths.is_folder_of_its_own(info):
+            raise OSError(f"{each} is not a directory of its own (a link, a junction or a file)")
         getuid = getattr(os, "getuid", None)
         if getuid is not None and info.st_uid != getuid():
             raise OSError(f"{each} belongs to another user")

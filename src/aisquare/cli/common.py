@@ -1134,7 +1134,10 @@ def home_blocker() -> Path | None:
 
     A DANGLING SYMLINK counts as a blocker: ``exists()`` follows links and says
     no, but ``mkdir`` still refuses with ``FileExistsError``, so treating it as
-    "nothing there" would send exactly that case back to a traceback.
+    "nothing there" would send exactly that case back to a traceback. So does a
+    dangling Windows junction, which ``is_symlink()`` says is no link: the walk
+    went past it and the refusal named the home instead (JF2). Anything there by
+    its own ``lstat`` (``lexists``) that is no directory is what is in the way.
 
     Cheap by construction (a handful of stats, no mkdir) and never raises, so it
     is safe to consult from an exception handler.
@@ -1144,7 +1147,7 @@ def home_blocker() -> Path | None:
         try:
             if candidate.is_dir():
                 return None
-            if candidate.exists() or candidate.is_symlink():
+            if os.path.lexists(candidate):
                 return candidate
         except OSError:  # an unstattable ancestor is not a diagnosis we can make
             return None
