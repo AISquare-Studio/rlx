@@ -1326,7 +1326,7 @@ def stop_the_service(
     up = rlxd is not None and service_rlxd.status(rlxd) is not None
     under = rlxd is not None and up and service_rlxd.runs_it(rlxd)
     if rlxd is None or not (under or (force and up)):
-        return Stopped(_stop_the_one_of_0102(timeout))
+        return Stopped(stop_service(timeout=timeout, rlxd="keep"))
     try:
         if not force:
             service_rlxd.end_service(rlxd)
@@ -1387,11 +1387,6 @@ def stop_service(
         except service_rlxd.RlxdRefused as exc:
             raise ServiceError(f"the {SERVICE} could not be stopped: rlxd said {exc}") from exc
         return True
-    return _stop_the_one_of_0102(timeout)
-
-
-def _stop_the_one_of_0102(timeout: float) -> bool:
-    """A service started without rlxd, stopped by a quit request: whether one ran."""
     service = running_service()
     if service is None:
         return False
@@ -1416,7 +1411,7 @@ def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance
 
     rlxd = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
     if rlxd is None or not service_rlxd.runs_it(rlxd):
-        stop_service(timeout=timeout)
+        stop_service(timeout=timeout, rlxd="keep")  # one rlxd took up since: left to it
         return start_service()
     global _last_start
     forget_the_stop()
