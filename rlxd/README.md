@@ -27,7 +27,8 @@ rlxd/
 ## The daemon
 
 ```sh
-rlxd serve [--detach] [--gate-dev-mode]  # run rlxd for this home; --detach returns once it takes connections (--gate-dev-mode: dev builds only)
+rlxd serve [--detach] [--gate-dev-mode] [--service | --at-login]
+                        # run rlxd for this home; --detach returns once it takes connections (--gate-dev-mode: dev builds only); --service runs the rlx service too
 rlxd status [--json]    # what it is, who is connected, the gate's mode, and Claude Code's sign-in
 rlxd stop               # stop it, and wait until it has
 rlxd call [--as-app] [--role R] [--client NAME]
@@ -66,6 +67,28 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   (4.1), in the format of Python's `core.registry` and `core.daemons`: held by its
   `<id>.lock`, rewritten every 5 s, removed on stop. After a kill its lock is free, so it
   reads as dead.
+- **The rlx service** (#19, SP1; handoff addendum 7.1) runs under rlxd only when asked:
+  `rlxd serve --service`, `--at-login` (what the login item's `rlx service run --at-login`
+  becomes, where an rlxd that already runs is no failure: exit 0), or the method
+  `service.start` on a running rlxd (any of them on a home whose rlxd runs asks it, and
+  exits 0). rlxd then runs `rlx service run --under-rlxd` (the `rlx` the brain runs), with
+  `RLXD_SERVICE_PARENT` naming its own pid, which the child checks against its parent's,
+  in a tree of its own (a process group, a kill-on-close Job) with its stdin as its
+  lifeline: rlxd's stop, or its death, ends it. A child that ends is started again with the
+  brain's backoff (250 ms, doubling to 30 s, from the start after one that ran 30 s); one
+  that says `{"ended": why}` first (asked to quit, refused to start) is not, until asked.
+  rlxd registers it as kind `service` (not restartable), and starts the tray process it
+  asks for (`{"tray": {argv, env}}` on its stdout, `{"tray": null}` to stop it), in a tree
+  of its own with a lifeline too, saying `tray_started`, `tray_ended` or `tray_failed` on the
+  child's stdin: the child never starts a tray itself, so there is one. Its stderr is
+  `<home>/rlxd/logs/service.log`, the tray's output `tray.log`. `status.service` says
+  `wanted`, the child's `pid`, `restarts`, why none runs (`error`: `service_not_found`,
+  `service_start_failed`, `service_exited`, `service_ended`, `service_unsupported`),
+  `backoff_ms`, and `tray_pid`. The stop, before the brain's: the tray (its stdin closed,
+  SIGTERM, 3 s, SIGKILL), then the child (its stdin closed, 10 s to wind Remote down,
+  SIGTERM, 2 s, SIGKILL); `rlxd stop` waits 30 s for it all, past the about 23 s rlxd's
+  whole stop takes at most. Native Windows runs no rlx
+  service in this release: `service.start` starts nothing, and says `service_unsupported`.
 - **The gate** (5.1). Only rlx's app may hold the gate role, proven two ways:
   - **A per-device gate credential**, separate from the token. `gate.pair {device?,
     gate_credential?}` mints a named device's credential and returns it once; rlxd keeps

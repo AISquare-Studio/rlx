@@ -31,6 +31,12 @@ the home migration and ``rlx upgrade`` call. Beside its record it keeps ``<home>
 
 POSIX only in 0.10.2 (macOS, Linux, and Windows through WSL, where the fleet runs); rlxd
 brings native Windows in 0.10.3.
+
+Under rlxd (#19, SP1; ``services.service_rlxd``): where rlxd is installed, the service is
+rlxd's child, ``rlx service run --under-rlxd``, which holds no ``service.lock`` (rlxd's lock is
+the one per home) and starts no tray of its own (rlxd starts the one it asks for). It keeps
+its instance record, ``status.json`` and every part, so what reads them reads it as before.
+:func:`start_service` asks rlxd to run it, and :func:`stop_service` stops rlxd.
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ from aisquare.core.version import PRODUCT_NAME, release_name
 if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController
     from aisquare.models import HeadroomSummary
+    from aisquare.services.service_rlxd import Pipe
 
 _log = logging.getLogger(__name__)
 
@@ -729,15 +736,21 @@ def _one_per_home() -> Iterator[None]:
         os.close(fd)
 
 
-def _register() -> instances.Registration:
+def _register(*, alone: bool = False) -> instances.Registration:
     """Register as the service, past the version gate: beside a live rlx of another release
     the service starts nothing (two releases would race on the store's migrations), and
-    says which one; it never asks a TUI to quit."""
+    says which one; it never asks a TUI to quit. ``alone`` (under rlxd, which holds no
+    ``service.lock``): nor beside another live service, such as 0.10.2's started without rlxd,
+    which says so."""
     me = instances.describe_this_process(kind=KIND)
     with instances.gate() as roll:
         other = next((i for i in roll.live if i.differs_from(me)), None)
         if other is not None:
             raise ServiceError(_another_release(other, me))
+        if alone:
+            service = next((i for i in roll.live if i.kind == KIND), None)
+            if service is not None:
+                raise ServiceError(f"the {SERVICE} already runs on this home (pid {service.pid})")
         return instances.register(me)
 
 
@@ -794,27 +807,48 @@ def run_service(
     stop: threading.Event | None = None,
     parts: Sequence[Part] | None = None,
     signals: bool = True,
+    under_rlxd: Pipe | None = None,
+    rlxd_pid: int | None = None,
 ) -> None:
     """``rlx service run``: host the parts until a quit request, a signal or ``stop``.
 
     One per home (``service.lock``), registered as the ``service`` instance past the version
     gate, its status kept in ``status.json`` while it runs and removed as it ends. Raises
-    :class:`ServiceError` when it cannot start."""
+    :class:`ServiceError` when it cannot start.
+
+    ``under_rlxd`` (``rlx service run --under-rlxd``, rlxd's child, rlxd's pid ``rlxd_pid``):
+    no ``service.lock``, and refused beside another live service; the parts of
+    ``service_rlxd.parts``, the tray started by rlxd; its stdin's end (rlxd stops, or died)
+    stops it as a quit request does; and a quit request it ends on is said to rlxd, which then
+    does not start it again until asked."""
     if sys.platform == "win32":
         raise ServiceError(NOT_HERE)
     stopping = stop if stop is not None else threading.Event()
+    asked_to_quit: list[str] = []
 
     def stop_now(why: str) -> None:
         _log.info("the %s stops: %s", SERVICE, why)
         stopping.set()
 
-    with _one_per_home():
-        registration = _register()
+    def quit_asked(who: str) -> None:
+        asked_to_quit.append(f"{who} asked it to quit")
+        stop_now(asked_to_quit[-1])
+
+    alone = under_rlxd is not None
+    with contextlib.nullcontext() if alone else _one_per_home():
+        registration = _register(alone=alone)
         _clear_stopped_by_you()  # it runs: at login, or however it was started
         try:
-            registration.deliver_quits_to(lambda asked: stop_now(f"{asked.who} asked it to quit"))
+            registration.deliver_quits_to(lambda asked: quit_asked(asked.who))
             registration.start()
             me = registration.instance
+            if under_rlxd is not None:
+                under_rlxd.on_end = lambda: stop_now("rlxd stops, or ended")
+                under_rlxd.listen()
+                if parts is None:
+                    from aisquare.services import service_rlxd
+
+                    parts = service_rlxd.parts(under_rlxd, rlxd_pid or os.getppid())
             host = ServiceHost(
                 default_parts() if parts is None else parts,
                 status_path=status_path(),
@@ -827,8 +861,12 @@ def run_service(
                 },
             )
             _log.info("the %s runs: %s", SERVICE, me.label)
+            if under_rlxd is not None:
+                under_rlxd.hello(me.pid, me.version)
             with _stopped_by_signals(stop_now) if signals else contextlib.nullcontext():
                 host.run_until(stopping)
+            if under_rlxd is not None and asked_to_quit:
+                under_rlxd.ended(asked_to_quit[0])
         finally:
             with contextlib.suppress(OSError):
                 status_path().unlink(missing_ok=True)
@@ -920,6 +958,9 @@ class ServiceStatus:
     instance: instances.Instance | None
     status: dict[str, Any] | None
     this_version: str
+    supervisor: dict[str, Any] | None = None
+    """rlxd, when it runs the service (#19, SP1): its pid and its ``status.service``, as
+    ``rlxd status --json`` says them; ``None`` when no rlxd answers, or none was asked."""
 
     @property
     def live(self) -> bool:
@@ -953,14 +994,30 @@ class ServiceStatus:
             "started_at": None if instance is None else instance.started_at.isoformat(),
             "uptime_s": None if instance is None else round(self.uptime(now) or 0.0),
             "parts": parts if isinstance(parts, dict) else {},
+            "supervisor": self.supervisor,
         }
 
 
-def service_status() -> ServiceStatus:
+def service_status(*, supervisor: bool = False) -> ServiceStatus:
+    """How the service is. ``supervisor``: rlxd asked too (``rlx service status``), one
+    ``rlxd status`` more, for :attr:`ServiceStatus.supervisor`."""
     from aisquare.core.version import __version__
 
     instance = running_service()
-    return ServiceStatus(instance, read_status() if instance is not None else None, __version__)
+    status = read_status() if instance is not None else None
+    return ServiceStatus(instance, status, __version__, _supervisor() if supervisor else None)
+
+
+def _supervisor() -> dict[str, Any] | None:
+    """rlxd's pid and ``status.service``, when an rlxd answers and runs the service."""
+    from aisquare.services import service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STATUS_TIMEOUT_SECONDS)
+    found = None if rlxd is None else service_rlxd.status(rlxd)
+    service = service_rlxd.service_of(found)
+    if found is None or (not service.get("wanted") and service.get("pid") is None):
+        return None
+    return {"rlxd_pid": found.get("pid"), "service": service}
 
 
 def start_service(
@@ -986,14 +1043,20 @@ def start_service(
         return already
     # Set to start at login (S2, #33): the OS starts it from its login item, so the service that
     # holds the lock is the one the OS keeps alive, not a copy it does not know. Started here
-    # when the OS will not (no item, or one turned off), or did not within ``timeout``.
-    from aisquare.services import service_login
+    # when the OS will not (no item, or one turned off), or did not within ``timeout``. Where
+    # rlxd is installed, the item's `rlx service run --at-login` hands over to rlxd (#19).
+    from aisquare.services import service_login, service_rlxd
 
     if service_login.start_through_the_os():
         found = service_login.wait_for(running_service, timeout)
         if found is not None:
             return found
         _log.warning("the OS did not start the %s in %.0f s; starting it here", SERVICE, timeout)
+    rlxd = service_rlxd.find()
+    if rlxd is not None:
+        # rlxd runs it (#19, SP1): the install's own rlx, whatever ``argv`` names, as rlxd runs
+        # the rlx installed beside it, the new install's after an upgrade.
+        return _start_under_rlxd(rlxd, timeout)
     log = log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     command = list(argv) if argv is not None else selfcli.argv_for(["service", "run"])
@@ -1014,6 +1077,24 @@ def start_service(
         time.sleep(0.1)
     said = _its_reason(_log_tail(log, since=said_from))
     raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s (pid {child.pid}): {said}")
+
+
+def _start_under_rlxd(rlxd: Any, timeout: float) -> instances.Instance:
+    """``rlxd serve --detach --service`` (rlxd started with the service, or the running one
+    asked to run it), then the service's record waited for, ``timeout`` seconds."""
+    from aisquare.services import service_login, service_rlxd
+
+    try:
+        service_rlxd.start(rlxd)
+    except service_rlxd.RlxdRefused as exc:
+        raise ServiceError(f"{NOT_STARTED}: rlxd said {exc}") from exc
+    found = service_login.wait_for(running_service, timeout)
+    if found is not None:
+        return found
+    error = service_rlxd.service_of(service_rlxd.status(rlxd)).get("error")
+    why = error.get("message") if isinstance(error, dict) else None
+    said = why or "rlxd runs it, and it has not said it runs yet"
+    raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s: {said}")
 
 
 def _its_reason(tail: str) -> str:
@@ -1056,7 +1137,20 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
 def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
     """Stop the running service as a quit request does: its parts wound down cleanly, its
     Remote's switch kept. Whether one ran. :class:`ServiceError` when it is still there after
-    ``timeout`` seconds; it is never killed."""
+    ``timeout`` seconds; it is never killed.
+
+    One rlxd runs (#19, SP1) is stopped with rlxd (``rlxd stop``: its tray, then the child, its
+    stdin closed, which it takes as a quit request); one of 0.10.2, started without rlxd, by a
+    quit request, as before."""
+    from aisquare.services import service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
+    if rlxd is not None and service_rlxd.runs_it(rlxd):
+        try:
+            service_rlxd.stop(rlxd)
+        except service_rlxd.RlxdRefused as exc:
+            raise ServiceError(f"the {SERVICE} could not be stopped: rlxd said {exc}") from exc
+        return True
     service = running_service()
     if service is None:
         return False

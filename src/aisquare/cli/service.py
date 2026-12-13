@@ -60,10 +60,24 @@ def service_run(
             "exits 0, so the OS does not take it for a crash and start it again.",
         ),
     ] = False,
+    under_rlxd: Annotated[
+        bool,
+        typer.Option(
+            "--under-rlxd",
+            hidden=True,
+            help="The service as rlxd runs it, its child: started by rlxd only (#19).",
+        ),
+    ] = False,
 ) -> None:
     """Run the service in this terminal until it is stopped (Ctrl-C, `rlx service stop`)."""
-    from aisquare.services import service_host
+    from aisquare.services import service_host, service_rlxd
 
+    if under_rlxd:
+        _run_under_rlxd()
+        return
+    # Where rlxd is installed, the service is rlxd's (#19, SP1): this process becomes
+    # `rlxd serve --service` (`--at-login`), which the OS that started it keeps.
+    service_rlxd.hand_over(at_login=at_login)
     service_host.log_to_file()
     try:
         service_host.run_service()
@@ -78,6 +92,25 @@ def service_run(
         if at_login:  # what launchd and systemd do not keep: its traceback, in the log
             logging.getLogger(__name__).exception("the %s at login ended", SERVICE)
         raise
+
+
+def _run_under_rlxd() -> None:
+    """``rlx service run --under-rlxd``: the service as rlxd's child, speaking to rlxd on its
+    stdin and stdout. Run by anything but rlxd, it refuses (exit 2). A refusal to start (another
+    release, another service) is said to rlxd, which does not start it again, and exits 0."""
+    from aisquare.services import service_host, service_rlxd
+
+    try:
+        rlxd_pid = service_rlxd.supervisor()
+    except service_rlxd.NotUnderRlxd as exc:
+        fail(str(exc), error="not_under_rlxd", exit_code=service_rlxd.NOT_UNDER_RLXD_EXIT)
+    pipe = service_rlxd.Pipe.of_stdio()
+    service_host.log_to_file()
+    try:
+        service_host.run_service(under_rlxd=pipe, rlxd_pid=rlxd_pid)
+    except service_host.ServiceError as exc:
+        logging.getLogger(__name__).info("the %s under rlxd did not start: %s", SERVICE, exc)
+        pipe.ended(str(exc))
 
 
 @app.command("start")
@@ -185,7 +218,7 @@ def service_status() -> None:
     whether it starts at login. Exits 3 when none runs."""
     from aisquare.services import service_host, service_login
 
-    found = service_host.service_status()
+    found = service_host.service_status(supervisor=True)
     at_login = service_login.at_login_state()
     if get_state().json_output:
         typer.echo(json.dumps({**found.to_json(), "at_login": at_login.to_json()}))
@@ -345,10 +378,11 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     """``rlx service status``'s lines, for a person."""
     instance = found.instance
     if instance is None:
-        return [f"the {SERVICE} is not running"]
+        return [f"the {SERVICE} is not running", *supervisor_lines(found.supervisor)]
     uptime = _duration(found.uptime(now or datetime.now(UTC)) or 0.0)
     lines = [
-        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}"
+        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}",
+        *supervisor_lines(found.supervisor),
     ]
     if found.mismatch is not None:
         lines.append(f"⚠ {found.mismatch}")
@@ -361,6 +395,22 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     if not parts:
         lines.append("  (its parts have not said how they are yet)")
     return lines
+
+
+def supervisor_lines(supervisor: dict[str, Any] | None) -> list[str]:
+    """What rlxd says of the service it runs (#19, SP1), in a line: none without rlxd."""
+    if not supervisor:
+        return []
+    service = supervisor.get("service") or {}
+    said = f"  rlxd runs it (rlxd pid {supervisor.get('rlxd_pid')}"
+    restarts = service.get("restarts")
+    said += f", started again {restarts} time(s))" if restarts else ")"
+    error = service.get("error")
+    if isinstance(error, dict) and service.get("pid") is None:
+        wait = service.get("backoff_ms")
+        when = f"; it starts again in {wait / 1000:.1f} s" if isinstance(wait, int) else ""
+        said += f": {error.get('message')}{when}"
+    return [said]
 
 
 def _duration(seconds: float) -> str:

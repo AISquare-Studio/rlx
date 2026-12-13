@@ -28,18 +28,21 @@ says. It reads that one table with ``tomllib``, not the config's models, which i
 from __future__ import annotations
 
 import codecs
+import contextlib
 import json
 import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from aisquare.core import glyph, selfcli, terminal_app
 from aisquare.core.version import PRODUCT_NAME
@@ -574,6 +577,30 @@ def run_tray(
     return chosen.run(shown)
 
 
+def follow_lifeline(
+    stream: IO[bytes] | None = None, end: Callable[[], None] | None = None
+) -> threading.Thread:
+    """Under rlxd (#19, ``--lifeline``): this tray ends as its stdin, rlxd's pipe, ends, as
+    rlxd stops or dies, at once, not at its parent check's next tick. ``end``: a SIGTERM to
+    itself, which ends it as rlxd's own stop does."""
+    source = sys.stdin.buffer if stream is None else stream
+
+    def watch() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            while source.read(4096):
+                pass
+        _log.info("rlxd's pipe ended: the tray ends")
+        (end or _end_now)()
+
+    thread = threading.Thread(target=watch, name="rlx-tray-lifeline", daemon=True)
+    thread.start()
+    return thread
+
+
+def _end_now() -> None:
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """``python -m aisquare.services.tray_process``: the process the service starts
     (``TrayPart``).
@@ -594,10 +621,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--service-pid", type=int)
     parser.add_argument("--carry", default="")
+    parser.add_argument("--lifeline", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    if args.lifeline:
+        follow_lifeline()
     return run_tray(
         icon=args.icon,
         colour=args.colour,
