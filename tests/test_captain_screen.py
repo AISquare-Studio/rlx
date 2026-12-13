@@ -564,8 +564,8 @@ def test_the_api_key_question_has_no_yes_for_the_captain_and_still_asks() -> Non
     ("what", "prompt"),
     [
         ("folder trust", ("trust", None, None)),
-        ("an approval view", ("chooser", "1", "Escape")),
-        ("an approval view in a 60x8 pane", ("chooser", "1", "Escape")),
+        ("an approval view", ("chooser", "y", "Escape")),
+        ("an approval view in a 60x8 pane", ("chooser", "y", "Escape")),
         ("the hook review", ("dialog", None, None)),
         ("Switch to gpt-6-luna", ("dialog", None, None)),
         ("Implement this plan?", ("dialog", None, None)),
@@ -575,10 +575,10 @@ def test_the_api_key_question_has_no_yes_for_the_captain_and_still_asks() -> Non
 def test_a_codex_rows_dialogs_are_read_by_codex_with_their_own_keys(
     what: str, prompt: tuple[str, str | None, str | None]
 ) -> None:
-    """Its folder trust is the owner's (no keys), its approval view a chooser on ``1`` and Esc,
-    every other dialog of its own the owner's. Claude Code's reader saw none of them: the
-    highlight is U+203A and the footers are Codex's, so a paste's Enter at its trust dialog
-    picked "1. Trust and continue"."""
+    """Its folder trust is the owner's (no keys), its approval view a chooser on Codex's
+    approve key ``y`` (CC2) and Esc, every other dialog of its own the owner's. Claude Code's
+    reader saw none of them: the highlight is U+203A and the footers are Codex's, so a paste's
+    Enter at its trust dialog picked "1. Trust and continue"."""
     rows = _codex(what)
     got = screen.prompt_showing(CODEX, rows)
     assert got is not None and (got.shape, got.yes_key, got.no_key) == prompt

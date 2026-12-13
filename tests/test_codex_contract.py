@@ -879,8 +879,8 @@ CODEX_PROMPTS = {
     "the hook review, its highlight moved by a 2": ["dialog", None, None],
     "Switch to gpt-6-luna, after a turn's Stop near the limit": ["dialog", None, None],
     "Implement this plan?, after a Plan-mode turn's Stop": ["dialog", None, None],
-    "an approval view": ["chooser", "1", "Escape"],
-    "an approval view in a 60x8 pane, its second option chosen": ["chooser", "1", "Escape"],
+    "an approval view": ["chooser", "y", "Escape"],
+    "an approval view in a 60x8 pane, its second option chosen": ["chooser", "y", "Escape"],
     "a question view (request_user_input, --no-alt-screen)": ["dialog", None, None],
     "the update dialog, an npm-installed 0.164.0 at start with a newer release in its "
     "version.json (no -c check_for_update_on_startup=false)": ["dialog", None, None],
@@ -891,16 +891,17 @@ CODEX_PROMPTS = {
     ],
     "0.167.0: folder trust, asked in a git checkout no trust covers": ["trust", None, None],
     "0.167.0: the hook review": ["dialog", None, None],
-    "0.167.0: an approval view, its rows a blank row apart": ["chooser", "1", "Escape"],
+    "0.167.0: an approval view, its rows a blank row apart": ["chooser", "y", "Escape"],
 }
 
 
-def test_codexs_trust_dialog_is_the_owners_and_its_approval_a_chooser_on_1_and_esc() -> None:
+def test_codexs_trust_dialog_is_the_owners_and_its_approval_a_chooser_on_y_and_esc() -> None:
     """Measured on 0.162.1 (SCOPE #113 A1c): main's reader knew only Claude Code's shapes, so
     the captain's paste at Codex's folder trust was not refused, and its Enter picked ``1.
     Trust and continue``. Codex's own reader: the trust question is ``trust``, the approval a
-    chooser (``1. Yes, proceed``; Esc is No, as Remote's quick answers send), every other
-    dialog the owner's; a prompt redrawn with its highlight moved reads the same."""
+    chooser (yes is Codex's approve key ``y``, the one ``1. Yes, proceed (y)`` draws, CC2; Esc
+    is No), every other dialog the owner's; a prompt redrawn with its highlight moved reads
+    the same."""
     screens = json.loads(
         (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text("utf-8")
     )

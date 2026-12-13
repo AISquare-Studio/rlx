@@ -673,6 +673,17 @@ _SHORTCUT = re.compile(r"\s*\((?:[a-z]|esc)\)$", re.IGNORECASE)
 #: again for commands that start with `<prefix>` (p)`` approves this call and every later
 #: one that starts the same (measured on 0.162.1 and 0.167.0, codex.json's approval views).
 _ONE_CALL_YES = re.compile(r"yes(?:, proceed)?", re.IGNORECASE)
+#: Codex's approve key: the default binding of ``approval.approve`` (codex-rs
+#: tui/src/keymap.rs:2004 at rust-v0.167.0), which its plain ``Yes, proceed`` draws as
+#: ``(y)``. Codex binds it to that option's decision (approval_overlay.rs:875), so it
+#: approves this one call whatever rows the view draws, where a digit picks whatever option
+#: the view has at that number. The captain's yes sends it (CC2, the manager's ruling).
+_APPROVE_KEY = "y"
+#: The first words of the title of each approval view whose one-time Yes is ``Yes, proceed``
+#: (a command, input to a terminal, an edit: approval_overlay.rs:266-303 at rust-v0.167.0),
+#: at a row's start. A title a narrow pane wraps keeps them; one cut off the top has none,
+#: and then there is no yes.
+_APPROVAL_TITLE = re.compile(r"\s*Would you like to (?:run|send|make)\b")
 
 
 def _approval_options(region: Sequence[str]) -> tuple[list[tuple[str, str]], bool]:
@@ -713,6 +724,31 @@ def _one_call_yes(label: str) -> bool:
     return _ONE_CALL_YES.fullmatch(_SHORTCUT.sub("", label.strip())) is not None
 
 
+def _approval_yes(rows: Sequence[str], region: Sequence[str]) -> str | None:
+    """The key the captain's yes sends at the approval view on ``rows`` (``region``, its rows
+    from :func:`_dialog`): Codex's approve key (:data:`_APPROVE_KEY`), or ``None``.
+
+    Only on a view read whole from its title down: the topmost row that opens an approval
+    view's title (:data:`_APPROVAL_TITLE`), and under it exactly one chosen row and exactly
+    one ``1.`` row; its options a whole 1..n run (:func:`_approval_options`); its first plain
+    one-time Yes (:func:`_one_call_yes`) drawn with the approve key's hint, ``(y)``, and no
+    other option with it. Anything else is no yes, and the person answers it."""
+    title = next((at for at, row in enumerate(rows) if _APPROVAL_TITLE.match(row)), None)
+    if title is None:
+        return None
+    below = rows[title:]
+    if sum(1 for row in below if _CHOSEN.match(row)) != 1:
+        return None
+    if sum(1 for row in below if _FIRST_OPTION.match(row)) != 1:
+        return None
+    labels, whole_run = _approval_options(region)
+    plain = [label for _, label in labels if _one_call_yes(label)]
+    hinted = [label for _, label in labels if label.endswith(f"({_APPROVE_KEY})")]
+    if not whole_run or not plain or hinted != plain[:1]:
+        return None
+    return _APPROVE_KEY
+
+
 def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     """The prompt a dialog of Codex's own on ``rows`` shows (``AgentCapabilities.
     screen_prompt``), read where :func:`dialog_on_screen` reads one; ``None`` with none up.
@@ -720,14 +756,13 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     Measured on 0.162.1 under tmux: its folder-trust question (``Trust this folder?``) is
     ``trust``, the owner's to answer. Its approval view (``Would you like to run the following
     command?`` and the rest that end on ``Press enter to confirm or esc to cancel``) is a
-    ``chooser``: ``1. Yes, proceed (y)`` takes its digit (its first plain one-time Yes,
-    :data:`_ONE_CALL_YES`, never ``Yes, and don't ask again …``: with none there is no yes;
-    options are read only from option 1 down, and only a whole 1..n run has a yes,
-    :func:`_approval_options`) and Esc answers No (``3. No, and tell Codex what to do
-    differently (esc)``), as Remote's quick answers send them. Every other (the hook review,
-    ``Switch to gpt-6-luna for lower credit usage?``, ``Implement this plan?``, a question's
-    view) is a ``dialog`` whose keys are the owner's. ``whole`` is the dialog from its words
-    down, the highlight dropped."""
+    ``chooser``: its yes is Codex's approve key ``y``, the one its ``1. Yes, proceed (y)``
+    draws, and only on a view read whole from its title down (:func:`_approval_yes`; never
+    ``Yes, and don't ask again …``: with no plain one-time Yes there is no yes), and Esc
+    answers No (``3. No, and tell Codex what to do differently (esc)``). Every other (the
+    hook review, ``Switch to gpt-6-luna for lower credit usage?``, ``Implement this plan?``, a
+    question's view) is a ``dialog`` whose keys are the owner's. ``whole`` is the dialog from
+    its words down, the highlight dropped."""
     found = _dialog(rows)
     if found is None:
         return None
@@ -738,13 +773,11 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
         yes = next((m.group(2).strip() for m in options if m.group(2).startswith("Yes")), None)
         return ScreenPrompt("trust", words, None, None, whole, yes)
     if _APPROVAL_KEYS.search(region[-1]):
-        labels, whole_run = _approval_options(region)
-        plain = (digit for digit, label in labels if _one_call_yes(label))
-        yes = next(plain, None) if whole_run else None
+        labels, _ = _approval_options(region)
         # Its first option that says Yes, as drawn, a plain one or not: a question asked of
         # the person all the same (fleet's ``_asked_of_the_person``), as Claude Code's is.
         said = next((label for _, label in labels if label.startswith("Yes")), None)
-        return ScreenPrompt("chooser", words, yes, "Escape", whole, said)
+        return ScreenPrompt("chooser", words, _approval_yes(rows, region), "Escape", whole, said)
     return ScreenPrompt("dialog", words, None, None, whole)
 
 

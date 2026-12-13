@@ -9,8 +9,14 @@ check. Codex's approval view offers ``Yes, and don't ask again for commands that
 plain one by luck of the order, never by a rule: an order Codex changes, or a view with no
 ``Yes, proceed``, gave the captain's yes a grant that lasts.
 
+The yes is Codex's own approve key, ``y`` (the manager's ruling on CC2's review): Codex binds
+it to the one-time ``Yes, proceed`` (codex-rs tui/src/keymap.rs:2004 and
+bottom_pane/approval_overlay.rs:875 at rust-v0.167.0), so it approves this call alone, where a
+digit picks whatever option the view drew at that number. And only on a view read whole from
+its title down.
+
 The screens here are those recorded views, as captured and MADE UP from them: the same rows
-with their options reordered or one dropped, renumbered, every other row as recorded.
+with their options reordered, dropped, relabelled or wrapped, every other row as recorded.
 """
 
 from __future__ import annotations
@@ -53,6 +59,7 @@ PROCEED = "Yes, proceed (y)"
 GRANT = "Yes, and don't ask again for commands that start with `sleep 12` (p)"
 NO = "No, and tell Codex what to do differently (esc)"
 CHOSEN = "\u203a "
+TITLE = "Would you like to run the following command?"
 
 
 def _options(rows: list[str], *labels: str) -> list[str]:
@@ -76,6 +83,12 @@ def _narrow_grant_first() -> list[str]:
     return [*words, *grant, "  2. " + PROCEED, footer]
 
 
+def _untitled() -> list[str]:
+    """APPROVAL with its title off the top of the screen, as a short pane leaves it."""
+    assert APPROVAL[2].strip() == TITLE, "the premise: the title's row"
+    return APPROVAL[3:]
+
+
 READ = screen_of(get_adapter("codex")).screen_prompt
 
 
@@ -89,28 +102,35 @@ def _read(rows: list[str]) -> ScreenPrompt:
 @pytest.mark.parametrize(
     ("rows", "yes", "said"),
     [
-        (APPROVAL, "1", PROCEED),
-        (NARROW, "1", PROCEED),
-        (SPACED, "1", PROCEED),
-        (_options(APPROVAL, GRANT, PROCEED, NO), "2", GRANT),
+        (APPROVAL, "y", PROCEED),
+        (NARROW, "y", PROCEED),
+        (SPACED, "y", PROCEED),
+        (_options(APPROVAL, GRANT, PROCEED, NO), "y", GRANT),
         (_options(APPROVAL, GRANT, NO), None, GRANT),
-        (_narrow_grant_first(), "2", None),
+        (_narrow_grant_first(), "y", None),
         (_options(APPROVAL, "Yes, proceed…", NO), None, "Yes, proceed…"),
-        (_options(APPROVAL, "Yes", NO), "1", "Yes"),
+        (_options(APPROVAL, "Yes", NO), None, "Yes"),
+        (_options(APPROVAL, "Yes, proceed (o)", GRANT, NO), None, "Yes, proceed (o)"),
+        (_options(APPROVAL, PROCEED, GRANT.replace("(p)", "(y)"), NO), None, PROCEED),
+        (_untitled(), None, PROCEED),
     ],
     ids=[
         "0.162.1-as-recorded", "0.162.1-60x8-as-recorded", "0.167.0-as-recorded",
-        "the-grant-first", "only-the-grant", "the-wrapped-grant-first", "cut-off", "yes-alone",
+        "the-grant-first", "only-the-grant", "the-wrapped-grant-first", "cut-off",
+        "no-key-drawn", "another-approve-key", "y-on-the-grant-too", "the-title-off-the-screen",
     ],
 )  # fmt: skip
-def test_codexs_yes_is_its_first_plain_one_time_yes_never_a_grant_that_lasts(
+def test_codexs_yes_is_its_approve_key_for_a_plain_one_time_yes_never_a_grant(
     rows: list[str], yes: str | None, said: str | None
 ) -> None:
-    """The recorded views keep yes on ``1. Yes, proceed (y)``. With the grant drawn first, yes
-    is the plain Yes's digit, its own, never ``1``; with the grant the only Yes, there is no
-    yes, and the view is still a question asked of the person (its first Yes as drawn,
-    ``yes_option``, fleet's ``_asked_of_the_person``). A grant a narrow pane wraps onto the
-    next row is read whole, and a label cut off by an ellipsis is unread: no yes."""
+    """The recorded views' yes is Codex's approve key ``y``, the key ``1. Yes, proceed (y)``
+    draws, never a digit: with the grant drawn first it is still ``y``, which Codex binds to
+    the one-time Yes. With the grant the only Yes there is no yes, and the view is still a
+    question asked of the person (its first Yes as drawn, ``yes_option``, fleet's
+    ``_asked_of_the_person``). A grant a narrow pane wraps onto the next row is read whole. No
+    yes where ``y`` is not shown to be the one-time Yes's key: a label cut off by an ellipsis,
+    one that draws no key or another key (an approve key bound elsewhere), a ``(y)`` drawn on
+    another option too, or the view's title off the screen."""
     prompt = _read(rows)
     assert (prompt.yes_key, prompt.no_key) == (yes, "Escape")
     if said is not None:
@@ -142,10 +162,10 @@ def test_codexs_options_are_read_from_option_1_down_never_from_the_rows_above_it
 ) -> None:
     """CC2's review: the rows above option 1 are the dialog's words (its command among them),
     never options. Codex's reader reads options only from option 1 down, so each recorded
-    view, with a command line shaped like an option above its options, keeps yes on ``1``, its
-    plain Yes, and its first Yes as drawn is still ``Yes, proceed (y)``."""
+    view, with a command line shaped like an option above its options, keeps its yes, Codex's
+    approve key, and its first Yes as drawn is still ``Yes, proceed (y)``."""
     prompt = _read(_under_the_command(rows, row))
-    assert (prompt.yes_key, prompt.yes_option) == ("1", PROCEED)
+    assert (prompt.yes_key, prompt.yes_option) == ("y", PROCEED)
 
 
 def _drawn(*options: str) -> list[str]:
@@ -171,6 +191,22 @@ def test_only_a_whole_run_of_options_with_one_chosen_has_a_yes(options: list[str
     Anything else is not read as one: no yes, ``press yes`` refuses and the person answers."""
     prompt = _read(_drawn(*options))
     assert (prompt.yes_key, prompt.no_key) == (None, "Escape")
+
+
+@pytest.mark.parametrize("fake", ["Yes", "Yes, proceed (y)"])
+@pytest.mark.parametrize("chosen_on", [1, 2])
+def test_a_view_with_more_than_one_first_option_or_chosen_row_under_its_title_has_no_yes(
+    chosen_on: int, fake: str
+) -> None:
+    """CC2's second review: read from its title down, a whole approval view has exactly one
+    ``1.`` row and one chosen row. A view with more, here among the rows of a wrapped option,
+    is not read as one: there is no yes, and the person answers it."""
+    first = next(at for at, row in enumerate(APPROVAL) if row.startswith(f"{CHOSEN}1. "))
+    one = f"{CHOSEN if chosen_on == 1 else '  '}1. {PROCEED}"
+    two = f"{CHOSEN if chosen_on == 2 else '  '}2. Yes, and don't ask again for commands"
+    wrapped = ["     that start with `echo", "     1. note", f"     {CHOSEN}2. {fake}"]
+    prompt = _read([*APPROVAL[:first], one, two, *wrapped, APPROVAL[-1]])
+    assert prompt.yes_key is None
 
 
 @pytest.fixture
@@ -200,13 +236,14 @@ def test_the_captains_yes_refuses_a_codex_view_whose_only_yes_is_a_grant(
     assert codex_pane.keys == []
 
 
-def test_the_captains_yes_presses_the_plain_yes_of_a_codex_view_that_draws_the_grant_first(
+def test_the_captains_yes_presses_codexs_approve_key_even_with_the_grant_drawn_first(
     codex_pane: Pane, clock: Clock
 ) -> None:
-    """The control: with the grant drawn first, ``press yes`` sends the plain Yes's digit, and
-    the view read back gone is an answer."""
+    """The control: with the grant drawn first, ``press yes`` sends Codex's approve key ``y``
+    (never a digit, which picks whatever option the view drew there), and the view read back
+    gone is an answer."""
     codex_pane.screen = _options(APPROVAL, GRANT, PROCEED, NO)
-    codex_pane.answers = {"2": list(IDLE)}
+    codex_pane.answers = {"y": list(IDLE)}
     result = ok(actions.press("alpha", "coder-1", "yes"))
-    assert (result["sent"], result["answered"]) == ("2", True)
-    assert codex_pane.keys == [("2",)]
+    assert (result["sent"], result["answered"]) == ("y", True)
+    assert codex_pane.keys == [("y",)]
