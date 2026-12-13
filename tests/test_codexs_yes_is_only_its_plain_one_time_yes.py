@@ -1,0 +1,160 @@
+"""Codex's approval view: the captain's yes is only its plain one-time Yes (CC2).
+
+From the review of CC1: Claude Code's reader takes only a chooser's plain one-time Yes, but
+Codex's (``codex.screen_prompt``) took the first option that says Yes, with no one-call
+check. Codex's approval view offers ``Yes, and don't ask again for commands that start with
+`<prefix>` (p)``, a Yes that approves this call AND every later one that starts the same
+(measured on 0.162.1 and 0.167.0: the approval views in
+``tests/fixtures/agent_screens/codex.json``). Codex draws it second, so the first Yes was the
+plain one by luck of the order, never by a rule: an order Codex changes, or a view with no
+``Yes, proceed``, gave the captain's yes a grant that lasts.
+
+The screens here are those recorded views, as captured and MADE UP from them: the same rows
+with their options reordered or one dropped, renumbered, every other row as recorded.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters.types import ScreenPrompt, screen_of
+from aisquare.core.store import store_session
+from aisquare.models import ProjectInfo
+from aisquare.services.captain import actions
+from tests import test_captain_actions as suite
+from tests.test_captain_actions import Clock, Fleet, Pane, ok, refused
+
+projects = suite.projects
+alpha = suite.alpha
+fleet_rec = suite.fleet_rec
+clock = suite.clock
+
+SCREENS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text("utf-8")
+)
+
+
+def _recorded(what: str) -> list[str]:
+    rows: list[str] = next(shown["rows"] for shown in SCREENS["dialogs"] if shown["what"] == what)
+    return list(rows)
+
+
+APPROVAL = _recorded("an approval view")
+NARROW = _recorded("an approval view in a 60x8 pane, its second option chosen")
+SPACED = _recorded("0.167.0: an approval view, its rows a blank row apart")
+IDLE: list[str] = list(next(s["rows"] for s in SCREENS["not_dialogs"] if s.get("ready")))
+
+PROCEED = "Yes, proceed (y)"
+GRANT = "Yes, and don't ask again for commands that start with `sleep 12` (p)"
+NO = "No, and tell Codex what to do differently (esc)"
+CHOSEN = "\u203a "
+
+
+def _options(rows: list[str], *labels: str) -> list[str]:
+    """``rows`` (APPROVAL's shape) with its options replaced by ``labels``, numbered from 1, the
+    first chosen: every other row as recorded."""
+    first = next(at for at, row in enumerate(rows) if row.startswith(f"{CHOSEN}1. "))
+    footer = len(rows) - 1
+    drawn = [
+        f"{CHOSEN if number == 1 else '  '}{number}. {label}"
+        for number, label in enumerate(labels, start=1)
+    ]
+    return [*rows[:first], *drawn, rows[footer]]
+
+
+def _narrow_grant_first() -> list[str]:
+    """NARROW, its wrapped grant moved to 1 (chosen) and its ``Yes, proceed`` to 2."""
+    words, footer = NARROW[:2], NARROW[-1]
+    grant = [row.replace(CHOSEN + "2. ", CHOSEN + "1. ") for row in NARROW[3:5]]
+    assert grant[0].startswith(CHOSEN + "1. Yes, and don't ask again"), "the premise: wrapped"
+    assert grant[1].startswith("     `"), "the premise: its command on the row under it"
+    return [*words, *grant, "  2. " + PROCEED, footer]
+
+
+READ = screen_of(get_adapter("codex")).screen_prompt
+
+
+def _read(rows: list[str]) -> ScreenPrompt:
+    assert READ is not None
+    prompt = READ(rows)
+    assert prompt is not None and prompt.shape == "chooser"
+    return prompt
+
+
+@pytest.mark.parametrize(
+    ("rows", "yes", "said"),
+    [
+        (APPROVAL, "1", PROCEED),
+        (NARROW, "1", PROCEED),
+        (SPACED, "1", PROCEED),
+        (_options(APPROVAL, GRANT, PROCEED, NO), "2", GRANT),
+        (_options(APPROVAL, GRANT, NO), None, GRANT),
+        (_narrow_grant_first(), "2", None),
+        (_options(APPROVAL, "Yes, proceed…", NO), None, "Yes, proceed…"),
+        (_options(APPROVAL, "Yes", NO), "1", "Yes"),
+    ],
+    ids=[
+        "0.162.1-as-recorded", "0.162.1-60x8-as-recorded", "0.167.0-as-recorded",
+        "the-grant-first", "only-the-grant", "the-wrapped-grant-first", "cut-off", "yes-alone",
+    ],
+)  # fmt: skip
+def test_codexs_yes_is_its_first_plain_one_time_yes_never_a_grant_that_lasts(
+    rows: list[str], yes: str | None, said: str | None
+) -> None:
+    """The recorded views keep yes on ``1. Yes, proceed (y)``. With the grant drawn first, yes
+    is the plain Yes's digit, its own, never ``1``; with the grant the only Yes, there is no
+    yes, and the view is still a question asked of the person (its first Yes as drawn,
+    ``yes_option``, fleet's ``_asked_of_the_person``). A grant a narrow pane wraps onto the
+    next row is read whole, and a label cut off by an ellipsis is unread: no yes."""
+    prompt = _read(rows)
+    assert (prompt.yes_key, prompt.no_key) == (yes, "Escape")
+    if said is not None:
+        assert prompt.yes_option == said
+    else:
+        assert prompt.yes_option is not None
+        assert prompt.yes_option.startswith("Yes, and don't ask again for commands that start")
+        assert prompt.yes_option.endswith("(p)"), "its wrapped row joined"
+
+
+@pytest.fixture
+def codex_pane(alpha: ProjectInfo, fleet_rec: Fleet) -> Pane:
+    """coder-1 on Codex, asking (``attention``), at its empty prompt until a test draws a view."""
+    row = suite._row(alpha, "coder-1", "coder", "%1").model_copy(update={"agent": "codex"})
+    with store_session() as store:
+        store.upsert_fleet_agent(row)
+    shown = Pane(command="codex", screen=list(IDLE))
+    fleet_rec.panes["%1"] = shown
+    fleet_rec.states["coder-1"] = "attention"
+    return shown
+
+
+def test_the_captains_yes_refuses_a_codex_view_whose_only_yes_is_a_grant(
+    codex_pane: Pane, clock: Clock
+) -> None:
+    """``press yes`` at a view whose only Yes is ``Yes, and don't ask again …`` sends nothing
+    and says why in the owner's words (no command, R13): the grant is the owner's to choose."""
+    codex_pane.screen = _options(APPROVAL, GRANT, NO)
+    message = refused(lambda: actions.press("alpha", "coder-1", "yes"))
+    assert message.startswith("refused: the prompt on coder-1 has no plain one-time Yes")
+    assert actions.MORE_THAN_THIS_CALL in message
+    # The view's own question is quoted as Codex draws it ("Reason: reach the aisquare board").
+    said = message.replace(_read(codex_pane.screen).question, "")
+    assert "rlx " not in said and "aisquare " not in said, "no command (R13)"
+    assert codex_pane.keys == []
+
+
+def test_the_captains_yes_presses_the_plain_yes_of_a_codex_view_that_draws_the_grant_first(
+    codex_pane: Pane, clock: Clock
+) -> None:
+    """The control: with the grant drawn first, ``press yes`` sends the plain Yes's digit, and
+    the view read back gone is an answer."""
+    codex_pane.screen = _options(APPROVAL, GRANT, PROCEED, NO)
+    codex_pane.answers = {"2": list(IDLE)}
+    result = ok(actions.press("alpha", "coder-1", "yes"))
+    assert (result["sent"], result["answered"]) == ("2", True)
+    assert codex_pane.keys == [("2",)]

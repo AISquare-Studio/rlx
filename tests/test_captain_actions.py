@@ -2566,6 +2566,43 @@ def test_the_captains_yes_refuses_a_chooser_with_no_plain_one_time_yes_in_the_ow
     assert pane.keys == []
 
 
+ONE_YES_THAT_REMEMBERS = [
+    " Bash command",
+    "",
+    "   git push origin HEAD",
+    "   Push the branch",
+    "",
+    " Do you want to proceed?",
+    f" {MARK} 1. Yes, and don't ask again for git push commands in /w",
+    "   2. No",
+    "",
+    " tab to amend · esc to cancel",
+]
+"""MADE UP from Claude Code's strings (its ``Do you want to proceed?`` and ``Yes, and don't ask
+again for …``, the same in 2.1.341's binary and 2.1.346's): a chooser whose one Yes remembers
+the answer, and none switches a mode or bills to an API key."""
+
+
+def test_the_refusal_says_what_such_a_yes_may_do_so_it_stays_true_of_a_chooser_with_one(
+    alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, clock: Clock
+) -> None:
+    """CC2, from the review of CC1: the refusal said "its other Yes options" and stated as fact
+    that they "switch the session's mode, remember the answer or bill to an API key". A chooser
+    with no plain Yes has no other Yes, and one whose only Yes remembers the answer neither
+    switches a mode nor bills. The words now say what such a Yes may do (``such as``), true of
+    every chooser refused, and the press tool's description says the same. No command (R13)."""
+    pane = _at(fleet_rec, ONE_YES_THAT_REMEMBERS)
+    message = refused(lambda: actions.press("alpha", "coder-1", "yes"))
+    assert message.startswith("refused: the prompt on coder-1 has no plain one-time Yes")
+    assert "its Yes options answer more than this one call, such as one that" in message
+    assert "other Yes options" not in message and "(they switch" not in message
+    assert "rlx " not in message and "aisquare " not in message, "no command (R13)"
+    assert pane.keys == []
+    described = " ".join((actions.press.__doc__ or "").split())
+    assert "such as one that switches the session's mode" in described
+    assert "(they switch" not in described
+
+
 @pytest.mark.parametrize("what", sorted(NO_PLAIN_YES))
 def test_a_literal_key_the_captain_names_still_goes_on_a_chooser_with_no_plain_yes(
     what: str, alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, clock: Clock

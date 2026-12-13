@@ -663,6 +663,37 @@ _TRUST_QUESTION = "Trust this folder?"
 _APPROVAL_KEYS = re.compile(r"\bPress enter to confirm or esc to cancel\b")
 #: A dialog's option: its digit and its label, the chosen one behind U+203A.
 _OPTION = re.compile(r"\s*(?:\u203a )?(\d{1,2})\. (.*)")
+#: The key an approval option's label ends with, the one that picks it: ``(y)``, ``(p)``,
+#: ``(esc)``.
+_SHORTCUT = re.compile(r"\s*\((?:[a-z]|esc)\)$", re.IGNORECASE)
+#: An approval option that is a plain one-time Yes, its whole label with its key dropped
+#: (:data:`_SHORTCUT`): ``Yes, proceed``, or ``Yes``. The only option the captain's yes
+#: presses, as Claude Code's (``claude_screen.ONE_CALL_YES``; CC2, from the review of CC1).
+#: Any other Yes is the person's, one Codex has not drawn yet too: its ``Yes, and don't ask
+#: again for commands that start with `<prefix>` (p)`` approves this call and every later
+#: one that starts the same (measured on 0.162.1 and 0.167.0, codex.json's approval views).
+_ONE_CALL_YES = re.compile(r"yes(?:, proceed)?", re.IGNORECASE)
+
+
+def _approval_options(region: Sequence[str]) -> list[tuple[str, str]]:
+    """The options of an approval view's ``region`` (its rows, stripped, from :func:`_dialog`):
+    each one's digit and its whole label, the rows a narrow pane wraps it onto joined (a 60x8
+    pane: ``2. Yes, and don't ask again for commands that start with`` over the command and
+    its ``(p)``), up to the next option or the key hint on the last row."""
+    options: list[tuple[str, list[str]]] = []
+    for row in region[:-1]:
+        match = _OPTION.match(row)
+        if match is not None:
+            options.append((match.group(1), [match.group(2).strip()]))
+        elif options:
+            options[-1][1].append(row.strip())
+    return [(digit, " ".join(label)) for digit, label in options]
+
+
+def _one_call_yes(label: str) -> bool:
+    """Whether an approval option's whole ``label`` is a plain one-time Yes
+    (:data:`_ONE_CALL_YES`)."""
+    return _ONE_CALL_YES.fullmatch(_SHORTCUT.sub("", label.strip())) is not None
 
 
 def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
@@ -672,7 +703,8 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     Measured on 0.162.1 under tmux: its folder-trust question (``Trust this folder?``) is
     ``trust``, the owner's to answer. Its approval view (``Would you like to run the following
     command?`` and the rest that end on ``Press enter to confirm or esc to cancel``) is a
-    ``chooser``: ``1. Yes, proceed (y)`` takes its digit (the first option that says Yes)
+    ``chooser``: ``1. Yes, proceed (y)`` takes its digit (its first plain one-time Yes,
+    :data:`_ONE_CALL_YES`, never ``Yes, and don't ask again …``: with none there is no yes)
     and Esc answers No (``3. No, and tell Codex what to do differently (esc)``), as Remote's
     quick answers send them. Every other (the hook review, ``Switch to gpt-6-luna for lower
     credit usage?``, ``Implement this plan?``, a question's view) is a ``dialog`` whose keys
@@ -687,9 +719,12 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
         yes = next((m.group(2).strip() for m in options if m.group(2).startswith("Yes")), None)
         return ScreenPrompt("trust", words, None, None, whole, yes)
     if _APPROVAL_KEYS.search(region[-1]):
-        options = [match for match in map(_OPTION.match, region) if match is not None]
-        yes = next((m.group(1) for m in options if m.group(2).startswith("Yes")), None)
-        return ScreenPrompt("chooser", words, yes, "Escape", whole)
+        labels = _approval_options(region)
+        yes = next((digit for digit, label in labels if _one_call_yes(label)), None)
+        # Its first option that says Yes, as drawn, a plain one or not: a question asked of
+        # the person all the same (fleet's ``_asked_of_the_person``), as Claude Code's is.
+        said = next((label for _, label in labels if label.startswith("Yes")), None)
+        return ScreenPrompt("chooser", words, yes, "Escape", whole, said)
     return ScreenPrompt("dialog", words, None, None, whole)
 
 
