@@ -216,10 +216,10 @@ def _reset(after: timedelta) -> str:
 
 
 MENU = """\
-✻  Claude Code  2.1.266 · /opt/bin/claude · the default
->_ Codex        0.162.1 · /opt/bin/codex
-✻  Kimi Code    Claude Code on a Kimi Code Console key"""
-"""*+ Add account*'s ▾ on every machine here: each kind, whatever the accounts are."""
+✓ ✻  Claude Code  2.1.266 · /opt/bin/claude · the default
+  >_ Codex        0.162.1 · /opt/bin/codex
+  ✻  Kimi Code    Claude Code on a Kimi Code Console key"""
+"""The add button's ▾ on every machine here: each kind, whatever the accounts are."""
 
 
 def test_a_claude_only_machine_reads_as_before_with_two_line_rows_and_no_month() -> None:
