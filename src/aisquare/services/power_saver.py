@@ -134,6 +134,11 @@ ACTOR = "power-saver"
 """Who paused an agent, on the board."""
 PRESSURE_OVER: frozenset[Pressure] = frozenset({"warn", "critical"})
 """Memory pressure that counts as over the memory limit, on macOS."""
+FILE_EVENTS_EVERY_S = 60.0
+"""How often, at most, a tick under pressure reads what macOS's file-event service holds: it
+takes a ``ps`` and a ``top``, too much for every :data:`TICK_SECONDS` of a Mac short of memory."""
+_file_events_read: tuple[float, int | None] | None = None
+"""The last such reading, and when (``time.monotonic``)."""
 
 BEST_EFFORT = "Best effort: aimed for, not promised."
 """The design's note, one short line under the sliders (SU2: what stays inline is short). Why,
@@ -1146,6 +1151,16 @@ class Reading:
         )
 
 
+def file_events_held(clock: Callable[[], float] = time.monotonic) -> int | None:
+    """What macOS's file-event service holds, read at most every :data:`FILE_EVENTS_EVERY_S`."""
+    global _file_events_read
+    now = clock()
+    last = _file_events_read
+    if last is None or now - last[0] >= FILE_EVENTS_EVERY_S:
+        last = _file_events_read = (now, file_events.footprint_bytes())
+    return last[1]
+
+
 def read_fleet(seams: Seams) -> Reading:
     """The fleet now, with ONE ``ps``: rows, their panes' pids, and rlx's share."""
     rows = seams.rows()
@@ -1165,7 +1180,7 @@ def read_fleet(seams: Seams) -> Reading:
         singles=servers - {0, 1},
     )
     if pressure in PRESSURE_OVER:  # read only then: the one time it is named
-        usage = replace(usage, file_events=file_events.footprint_bytes())
+        usage = replace(usage, file_events=file_events_held())
     return Reading(rows, roots, table, usage, read_at)
 
 

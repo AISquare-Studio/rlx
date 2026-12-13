@@ -63,11 +63,12 @@ def stamp_path() -> Path:
 
 
 def line(found: int) -> str:
-    """The board's line for fseventsd holding ``found`` bytes (R13: no command)."""
+    """The board's line for fseventsd holding ``found`` bytes (R13: no command). What to do
+    comes first: the board's stream shows about the first 80 cells of a line."""
     return (
-        f"macOS's file-event service ({file_events_core.SERVICE}) is using "
-        f"{file_events_core.size_said(found)} of memory, and keeps it until it restarts. To get "
-        "it back, press Free it in rlx's Doctor. This line comes at most once a day."
+        f"macOS's file-event service holds {file_events_core.size_said(found)}: press Free it in "
+        f"rlx's Doctor to get it back. The service ({file_events_core.SERVICE}) keeps that memory "
+        "until it restarts. This line comes at most once a day."
     )
 
 

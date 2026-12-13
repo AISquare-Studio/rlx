@@ -249,7 +249,7 @@ def test_from_1_gb_it_warns_the_shell_gets_the_restart_and_asq_a_button(
     assert names_a_command(row.fix), "so asq never shows the shell's fix as plain words"
     assert row.ui_fix is not None and not COMMAND.search(row.ui_fix)
     assert "sudo" not in row.ui_fix and "killall" not in row.ui_fix
-    assert "Free it, below" in row.ui_fix and "never sees the password" in row.ui_fix
+    assert "Press Free it, below" in row.ui_fix and "never sees the password" in row.ui_fix
     assert ui_way(row, {}, manager="manager") == row.ui_fix, "no Ask button: a manager can't"
     [fix] = onboarding.fix_commands([row])
     assert (fix.title, fix.label, fix.check) == ("Free it", "Free it", "file events")
@@ -437,17 +437,15 @@ def test_the_button_runs_the_restart_and_no_command_of_rlxs(
 
 
 def test_the_doctor_asks_macos_only_when_its_button_is_pressed(
-    asked: Callable[..., list[int]], mac: Callable[[int | None], list[int]]
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Drawn, re-checked and left alone, the Doctor asks for nothing; one press asks once, and
-    the checks run again after it."""
-    mac(5 * GB)
-    heavy = diagnostics._check_file_events()
-    mac(4 * MIB)
-    light = diagnostics._check_file_events()
-    assert heavy is not None and light is not None
-    after = [light]
-    calls = asked()
+    """Drawn, drawn again and left alone, the Doctor asks for nothing; one press asks once, and
+    the checks run again after it. The platform is the runner's own here: what the button calls
+    is a stand-in."""
+    heavy = diagnostics._warn(file_events.CHECK, "holding 5.0 GB", "sudo killall fseventsd")
+    after = [diagnostics._ok(file_events.CHECK, "holding 4.2 MB")]
+    calls: list[int] = []
+    monkeypatch.setattr(file_events_service, "free", lambda: calls.append(1))
 
     class Host(App[None]):
         def compose(self) -> ComposeResult:
@@ -457,14 +455,14 @@ def test_the_doctor_asks_macos_only_when_its_button_is_pressed(
         app = Host()
         async with app.run_test(size=(110, 40)) as pilot:
             view = app.query_one(DoctorView)
-            view.show([heavy])
-            await until(pilot, lambda: bool(view.fixes), what="the button")
-            [button] = [b for b in view.query(Button) if str(b.label) == "Free it"]
+            for _ in range(2):
+                view.show([heavy])
+                await until(pilot, lambda: bool(view.query("#fix-0")), what="the button")
+            button = view.query_one("#fix-0", Button)
+            assert str(button.label) == "Free it"
             assert button.tooltip is not None and not names_a_command(str(button.tooltip))
-            view.show([heavy])
-            await until(pilot, lambda: bool(view.query("#fix-0")), what="the button again")
             assert calls == []
-            view.query_one("#fix-0", Button).press()
+            button.press()
             await until(pilot, lambda: view.checks == after, what="the checks run again")
             assert calls == [1]
             await until(pilot, lambda: not view.fixes, what="the button gone")
@@ -487,6 +485,21 @@ def test_power_saver_names_it_beside_the_pressure_it_causes() -> None:
     light = replace(usage, file_events=20 * MIB)
     assert light.said() == "20% CPU · 12% memory · memory pressure warn"
     assert not light.file_events_heavy and usage.file_events_heavy
+
+
+def test_power_saver_reads_it_at_most_once_a_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+
+    def read() -> int:
+        reads.append(1)
+        return 5 * GB
+
+    monkeypatch.setattr(file_events, "footprint_bytes", read)
+    for at in (100.0, 105.0, 159.0):
+        assert power_saver.file_events_held(iter([at]).__next__) == 5 * GB
+    assert reads == [1]
+    power_saver.file_events_held(iter([160.0]).__next__)
+    assert reads == [1, 1]
 
 
 # --- the watcher's line ----------------------------------------------------------------------
@@ -516,10 +529,11 @@ def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     mac(11_618_222_080)
     said = file_events_service.after_tick(T0)
     assert said == (
-        "macOS's file-event service (fseventsd) is using 11.6 GB of memory, and keeps it until "
-        "it restarts. To get it back, press Free it in rlx's Doctor. This line comes at most "
-        "once a day."
+        "macOS's file-event service holds 11.6 GB: press Free it in rlx's Doctor to get it "
+        "back. The service (fseventsd) keeps that memory until it restarts. This line comes at "
+        "most once a day."
     )
+    assert "Free it in rlx's Doctor" in said[:80], "what to do shows in the stream's one row"
     assert not COMMAND.search(said) and "sudo" not in said
     [note] = _notes(BOARD_B)
     assert note.text == said and note.to_role is None and note.session_id is None

@@ -1836,13 +1836,14 @@ def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     from aisquare.core import file_events
     from aisquare.services import file_events as file_events_service
-    from aisquare.services import leftovers
+    from aisquare.services import leftovers, power_saver
 
     def never_asked() -> tuple[int, str]:
         pytest.fail("this test would have asked macOS to restart its file-event service")
 
     monkeypatch.setattr(file_events, "_sample", lambda: None)
     monkeypatch.setattr(file_events_service, "_last_said", None)
+    monkeypatch.setattr(power_saver, "_file_events_read", None)
     monkeypatch.setattr(file_events_service, "_ask_macos", never_asked)
     monkeypatch.setattr(leftovers, "_listing", lambda: None)
 

@@ -3366,9 +3366,9 @@ def _check_file_events() -> DoctorCheck | None:
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",
         ui_fix=(
-            "Free it, below, restarts it and gives the memory back. macOS asks for this Mac's "
-            "administrator first, in its own dialog, and rlx never sees the password. Spotlight "
-            "or Time Machine may look over the disk again"
+            "Press Free it, below: it restarts the service, which gives the memory back. macOS "
+            "asks for this Mac's administrator first, in its own dialog, and rlx never sees the "
+            "password. Spotlight or Time Machine may look over the disk again"
         ),
     )
 

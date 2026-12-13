@@ -286,7 +286,8 @@ def test_what_serves_more_than_its_agent_is_never_ended(command: str, machine: M
 
 def test_rlx_is_protected_by_every_name_it_is_started_as() -> None:
     """``rlx service run`` holds the tray and the phone: a name missing here would end it."""
-    scripts = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     names = {
         name
         for name, target in scripts["project"]["scripts"].items()
