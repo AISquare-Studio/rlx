@@ -4103,6 +4103,13 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
                 raise  # not the board's refusal: a write that failed
             said = f"{task!r} is a task of another project's board (the 'task' field)"
             raise RequestError(400, "invalid", said) from None
+        if to is not None:
+            from aisquare.services import autostop  # lazy: it reaches the fleet
+
+            # A finished agent auto-stop parked that the note addresses wakes now, as from
+            # `asq note --to` (AS2), not at the watcher's next tick. It never raises: the note
+            # is on the board, and the board's own `restarted` line says what woke.
+            autostop.wake_for(event.seq)
         addressed = "-" if to is None else json.dumps(to)
         summary = f"{event.kind} seq={event.seq} as={session or '-'} to={addressed}"
         return {"event": event.as_envelope().model_dump(mode="json")}, summary

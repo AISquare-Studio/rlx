@@ -397,6 +397,7 @@ def task_update(ref: str, action: str, note: str | None = None) -> str:
 
     def run() -> str:
         me = _ensure_virtual_session()
+        woken = ""
         if action == "done":
             task = team_service.finish_task(ref, note=note, session_ref=me)
         elif action == "review":
@@ -409,13 +410,15 @@ def task_update(ref: str, action: str, note: str | None = None) -> str:
             if not note:
                 raise _tool_error("error: reopen requires a note (the feedback)")
             task = team_service.reopen_task(ref, reason=note, session_ref=me)
+            line = team_service.last_delivery()
+            woken = _woken(line.seq if line else None)
         elif action == "release":
             task = team_service.release_task(ref, session_ref=me)
         elif action == "drop":
             task = team_service.drop_task(ref, session_ref=me)
         else:
             raise _tool_error("error: action must be done, review, block, reopen, release or drop")
-        return f"{team_service.task_label(task)} is now {task.status}"
+        return f"{team_service.task_label(task)} is now {task.status}{woken}"
 
     return _guard(run)
 
@@ -432,9 +435,20 @@ def note_add(
         )
         # The receipt names the board (project) that recorded the event, so a
         # remote agent can detect a write that landed somewhere unexpected.
-        return f"shared ({event.kind}) as event seq {event.seq} on board {event.project_id}"
+        receipt = f"shared ({event.kind}) as event seq {event.seq} on board {event.project_id}"
+        return receipt + (_woken(event.seq) if to_role else "")
 
     return _guard(run)
+
+
+def _woken(seq: int | None) -> str:
+    """What the board line ``seq`` a tool just wrote woke at once (AS2, ``autostop.wake_for``):
+    each finished agent auto-stop parked that it addresses, on its own board, a line each
+    after the receipt, as ``note`` and ``task reopen`` say it on stderr; nothing when it woke
+    none. A wake that fails costs the tool nothing: the watcher's next tick tries again."""
+    from aisquare.services import autostop  # lazy: it reaches the fleet
+
+    return "".join(f"\n{autostop.woken_said(each)}" for each in autostop.wake_for(seq))
 
 
 def team_log(since_seq: int = 0, limit: int = 20, by_session: str | None = None) -> str:
