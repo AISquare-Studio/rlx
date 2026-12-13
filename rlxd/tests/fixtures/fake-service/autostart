@@ -22,7 +22,11 @@ case "$1 $2 $3" in
   ;;
 "--json service uninstall")
   echo false > "$home/fake-autostart.choice"
-  printf '%s\n' '{"stopped":false}'
+  if [ -f "$home/fake-autostart-busy" ]; then
+    printf '%s\n' '{"at_login":{"on":false},"said":"rlxd holds 1 live PTY, so it runs on"}'
+  else
+    printf '%s\n' '{"at_login":{"on":false}}'
+  fi
   ;;
 "--json service reconcile")
   choice=$(cat "$home/fake-autostart.choice" 2>/dev/null || echo null)

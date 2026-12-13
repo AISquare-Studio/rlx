@@ -1205,6 +1205,17 @@ def test_wsls_default_shell_passes_the_command_through_untouched(
         )
 
 
+def test_install_ps1_sets_up_nothing_at_sign_in_on_windows_itself() -> None:
+    """It installs rlx inside WSL, so there is no native rlx whose logon task it could add (#19,
+    SP3): that is ``rlx init``'s, and its comment says so. Everything it runs goes to WSL."""
+    text = PS1.read_text(encoding="ascii")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    for native in ("schtasks", "ScheduledTask", "service install", "autostart"):
+        assert native not in code, native
+    assert "adds its own logon task in `rlx init`" in text
+    assert "0.10.3" not in text, "the release this was once promised for"
+
+
 def test_install_ps1_leaves_the_hand_off_to_install_sh() -> None:
     """One command, main's install.sh into `sh -s --`, so install.sh's own
     `hand_off` runs inside WSL: no second implementation to drift from it."""

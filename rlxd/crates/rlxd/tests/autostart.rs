@@ -95,6 +95,20 @@ fn with_rlxd_running_autostart_is_what_its_status_says_and_no_setting_is_written
     );
 }
 
+/// The app shows it: start at login is off, and rlxd runs on, as an agent may be in it.
+#[test]
+fn turning_it_off_says_what_keeps_rlxd_with_one_running_and_with_none() {
+    let home = TestHome::new().with_rlx(fake_service("autostart"));
+    std::fs::write(home.root().join("fake-autostart-busy"), "").unwrap();
+    let want = json!({
+        "choice": false, "registered": false,
+        "said": "rlxd holds 1 live PTY, so it runs on",
+    });
+    assert_eq!(home.rlxd(&["autostart", "off"]).data(), want);
+    home.start();
+    assert_eq!(home.rlxd(&["autostart", "off"]).data(), want);
+}
+
 #[test]
 fn a_failed_install_is_autostart_failed_in_rlxs_own_words() {
     let home = TestHome::new().with_rlx(fake_service("autostart"));

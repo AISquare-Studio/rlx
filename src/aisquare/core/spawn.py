@@ -512,7 +512,7 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
-        "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
+        "`launchctl`, `systemctl --user`, `loginctl`, `busctl` and `schtasks`: the rlx login item "
         "added, read and taken away (#33), and the desktop session its tray reads (SV3); the "
         "OS's own tools, never a model process",
         strips_identity=True,

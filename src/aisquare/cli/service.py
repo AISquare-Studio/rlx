@@ -250,7 +250,8 @@ def service_install(
     ] = False,
 ) -> None:
     """Start the service at each login (on by default): a LaunchAgent on macOS, a systemd user
-    unit on Linux and in WSL. Starts it now too, and adds it back after a removal elsewhere."""
+    unit on Linux and in WSL, and on Windows itself a Task Scheduler task that starts rlxd. Starts
+    it now too, and adds it back after a removal elsewhere."""
     from aisquare.services import service_host, service_login
 
     if if_undecided:
@@ -371,7 +372,8 @@ def _refresh_the_app_entry() -> str | None:
 @app.command("uninstall")
 def service_uninstall() -> None:
     """Stop starting the service at login: its login item is taken away, and the service the OS
-    started from it stops."""
+    started from it stops, unless its rlxd runs an agent or holds anything else: it then runs on,
+    and what it holds is said."""
     from aisquare.services import service_login
 
     try:
@@ -383,7 +385,7 @@ def service_uninstall() -> None:
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_uninstalled", detail=str(exc))
     done = f"the {SERVICE} no longer starts at login"
-    if still is not None:  # launchd had not finished stopping it: said, not failed
+    if still is not None:  # rlxd runs on, or had not finished stopping: said, not failed
         _say({"at_login": state.to_json(), "said": still}, f"{done}; {still}")
         return
     _say({"at_login": state.to_json()}, done)
