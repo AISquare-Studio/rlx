@@ -132,16 +132,20 @@ def applicable(
     agents: Sequence[FleetAgentStatus] | None, *, fleet_paused: bool = False
 ) -> dict[str, bool]:
     """Whether a pause and a resume would act on any of a project's ``agents``: a pause on one
-    with a process, a resume on a paused one, or on the project's ``fleet-paused`` signal
-    when it reads on (``fleet_paused``), which a resume clears: a signal-only pause from an
-    earlier version, or one a ``--managers`` resume left on. Both, when the agents are not
+    with a process, a resume on one the owner paused, or on the project's ``fleet-paused``
+    signal when it reads on (``fleet_paused``), which a resume clears: a signal-only pause
+    from an earlier version, or one a ``--managers`` resume left on. A done agent (AS1:
+    paused by auto-stop once it finished, ``FleetAgentStatus.done``) is no resume's: the
+    resume leaves it (``fleet_service.DONE_LEFT``), and *Resume agents…* offered for done
+    rows alone opened a dialog with nothing to resume (AS2). Both, when the agents are not
     known (``None``: no frame yet, a collapsed group's member) — the dialog reads them and
     says."""
     if agents is None:
         return {"pause": True, "resume": True}
     return {
         "pause": any(status.state in fleet_service.PROCESS_STATES for status in agents),
-        "resume": fleet_paused or any(status.state == "paused" for status in agents),
+        "resume": fleet_paused
+        or any(status.state == "paused" and not status.done for status in agents),
     }
 
 

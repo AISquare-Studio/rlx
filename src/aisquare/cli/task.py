@@ -414,8 +414,9 @@ def reopen(
         fail(str(exc), error="invalid_state", ref=ref)
     except STORE_ERRORS as exc:
         _fail_team(exc, ref)
+    line = team_service.last_delivery()  # the reopen's own board line
     _emit_task(task, verb="reopened")
-    wake_the_addressed(as_session)  # its coder, if auto-stop parked it (AS1)
+    wake_the_addressed(line.seq if line else None)  # its coder, if auto-stop parked it (AS1)
 
 
 @app.command("done")
