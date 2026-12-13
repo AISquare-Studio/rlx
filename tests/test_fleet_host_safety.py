@@ -36,6 +36,7 @@ from aisquare.services import (
     autostop,
     diagnostics,
     fleet_top,
+    home_migration,
     lifecycle,
     remote_server,
     rlxd_host,
@@ -785,6 +786,34 @@ def test_the_doctor_asks_rlxd_about_its_agents(
     check = diagnostics._check_fleet()
     assert check.status is CheckStatus.warn
     assert "rlxd does not answer, and may still run them" in check.detail
+
+
+def test_the_homes_move_looks_for_an_rlxd_agent_on_rlxd(
+    on_rlxd: FleetAgent,
+    fake_rlxd: FakeRlxd,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The panes a move counts on rlx's tmux servers hold no PTY of rlxd's, which its own check
+    covers; the process of an agent it pauses is the PTY's."""
+    real = tmux_core.asking_server
+    asked: list[str] = []
+
+    def asking(socket: str) -> TmuxServer:
+        asked.append(socket)
+        return real(socket)
+
+    monkeypatch.setattr(tmux_core, "asking_server", asking)
+    assert home_migration._rlx_server_panes() == []
+    assert asked and fleet_service.RLXD_SOCKET not in asked
+
+    asked.clear()
+    paused = home_migration.PausedAgent(
+        agent_id=on_rlxd.id, project_id=project.id, project="rlx", label=on_rlxd.label, role="coder"
+    )
+    assert on_rlxd.pty_id is not None
+    assert home_migration._pane_pids_of([paused]) == {fake_rlxd.ptys[on_rlxd.pty_id]["pid"]}
+    assert asked == []
 
 
 def test_a_fleet_on_rlxd_shuts_down_where_no_tmux_is(
