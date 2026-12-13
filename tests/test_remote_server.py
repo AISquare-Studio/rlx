@@ -1211,8 +1211,8 @@ def test_remote_on_again_while_the_last_one_still_finishes_a_write_is_refused_un
             with pytest.raises(remote_server.RemoteError, match="still finishing"):
                 remote_server.start_remote_server(dist, port=_free_port())
             assert remote_server._server is None
-            needs = [t for t in threading.enumerate() if t.name.startswith("asq-remote-needs")]
-            assert len(needs) <= 1, "one needs watcher, the stopped server's"
+            needs = _needs_watchers()
+            assert len(needs) <= 1, ("one needs watcher, the stopped server's", needs)
         finally:
             release.set()
             asking.join(10)
@@ -1229,6 +1229,36 @@ def test_remote_on_again_while_the_last_one_still_finishes_a_write_is_refused_un
         assert remote_server.remote_server_status()["running"] is True
     finally:
         remote_server.stop_remote_server()
+
+
+def _needs_watchers() -> list[threading.Thread]:
+    """The needs watchers running in this process, by their thread's name: what the test
+    above counts."""
+    return [t for t in threading.enumerate() if t.name.startswith("asq-remote-needs")]
+
+
+def test_a_rescan_left_armed_by_an_earlier_test_is_no_needs_watcher_to_the_count(
+    runtime: Runtime, fake: Fake, dist: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests in test_remote_needs leave a quick answer's rescan armed, some for 30 s. Named
+    asq-remote-needs-rescan, a rescan an earlier test left behind on the same worker was
+    counted as a second needs watcher by the test above (5 of them against its 1, review
+    of FL2b). A rescan is armed here, as those tests leave it, and the count is taken in the
+    same process: it holds the watcher's thread alone."""
+    from aisquare.services import remote_needs
+
+    monkeypatch.setattr(remote_needs, "NEEDS_RESCAN_AFTER_ANSWER", 60.0)
+    app = build_app(runtime, sources=fake.sources(), dist_dir=dist)
+    watcher = remote_needs.RemoteNeedsWatcher(app.kit, sources=remote_needs.live_needs_sources)
+    watcher.needs_rescan_soon()
+    try:
+        rescan = watcher._rescan
+        assert rescan is not None and rescan.is_alive(), "the premise: a rescan left armed"
+        assert rescan.name == "asq-remote-rescan"
+        assert rescan not in _needs_watchers(), _needs_watchers()
+    finally:
+        watcher.stop_watching()
+    assert watcher._rescan is None
 
 
 def test_a_start_as_the_last_remote_lets_the_home_go_is_never_told_another_holds_it(

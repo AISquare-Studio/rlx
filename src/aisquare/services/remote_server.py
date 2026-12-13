@@ -8483,6 +8483,7 @@ def _schedule_flush() -> None:
         if _flusher is not None:
             _flusher.cancel()
         _flusher = threading.Timer(30.0, flush_and_rearm)
+        _flusher.name = "asq-remote-flush"  # a Timer left running names itself (FL2b)
         _flusher.daemon = True
         _flusher.start()
 
@@ -8537,6 +8538,7 @@ class _AutoOffTimer:
             if self._timer is not None:
                 self._timer.cancel()
             self._timer = self._timer_factory(delay, self.auto_off_fire)
+            self._timer.name = "asq-remote-auto-off"  # not Thread-N in a leak sweep (CI10)
             self._timer.daemon = True
             self._timer.start()
 
