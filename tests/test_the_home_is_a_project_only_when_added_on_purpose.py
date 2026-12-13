@@ -143,7 +143,7 @@ def test_the_homes_card_leaves_the_captain_to_its_own_section(
 
     monkeypatch.setattr(fleet_service, "list_agents", listed)
 
-    read = ui_app._read_frame(show_captured=False, captain=captain)
+    read = ui_app._read_fleet(show_captured=False, captain=captain)
 
     assert home.id in {p.id for p in read.projects}, "its own card"
     assert [s.agent.label for s in read.agents[home.id]] == ["coder-1"], "no captain there"
@@ -158,6 +158,6 @@ def test_with_capture_on_the_captured_home_is_still_no_card(
     with store_session() as store:
         store.ensure_project(home)
 
-    read = ui_app._read_frame(show_captured=True, captain=False)
+    read = ui_app._read_fleet(show_captured=True, captain=False)
 
     assert home.id not in {p.id for p in read.projects}

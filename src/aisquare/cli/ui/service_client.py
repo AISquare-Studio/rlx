@@ -4,7 +4,7 @@ While a service of this release runs on the home (``services.service_host``), it
 the usage reads and the retry of held-back manager nudges. The TUI then leaves them to it:
 Remote's controller is the service's client (``RemoteController.service``: the switch is
 saved and the service follows it; nothing starts or stops here), and the frame retries no
-nudge (``cli.ui.app._read_frame``). Its own usage read goes on through the cache, which the
+nudge (``cli.ui.app._read_fleet``). Its own usage read goes on through the cache, which the
 service keeps fresh: no fetch.
 
 If the service dies while a TUI is open, the TUI takes them back on its next housekeeping

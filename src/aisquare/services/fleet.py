@@ -11513,7 +11513,7 @@ while captured directories are listed too."""
 
 
 def sidebar_projects(store: ContextStore) -> list[ProjectInfo]:
-    """The projects asq's sidebar lists (``cli.ui.app._read_frame``), in ``store``: every
+    """The projects asq's sidebar lists (``cli.ui.app._read_fleet``), in ``store``: every
     onboarded project, the captured directories too while ``[projects] capture`` and the
     sidebar's ``a`` both say so, and the rlx home only once it was onboarded on purpose (its
     captain row is the captain section's, never a card). Folded groups are listed, as the

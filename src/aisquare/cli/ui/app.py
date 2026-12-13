@@ -593,7 +593,7 @@ class FleetSnapshot:
 
 @dataclass(frozen=True)
 class _FleetRead:
-    """What one read of the fleet found (:func:`_read_frame`), handed from the thread that
+    """What one read of the fleet found (:func:`_read_fleet`), handed from the thread that
     read it to the UI thread that paints it (``FleetApp._paint_fleet``).
 
     ``error`` is why the store could not be read, the rest then empty: the frame on screen
@@ -649,7 +649,7 @@ class _FleetRead:
     its win (ST1, ``star.WIN``)."""
 
 
-def _read_frame(
+def _read_fleet(
     show_captured: bool,
     captain: bool,
     viewed: Collection[str] | None = None,
@@ -1924,7 +1924,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # The first frame is read here, on the UI thread, before anything is drawn: there
         # is nothing on screen yet for the read to hold up, and what was open last time is
         # reopened from it below. Every frame after it is read in a thread (`refresh_data`).
-        self._paint_fleet(_read_frame(self.show_captured, self.captain_on, scope=self.scope))
+        self._paint_fleet(_read_fleet(self.show_captured, self.captain_on, scope=self.scope))
         self.set_interval(self.refresh_seconds, self.refresh_data)
         # The status line's headroom is the usage cache's, on its own slow clock: never
         # on the two-second tick, which would ask the network as often as it went stale.
@@ -2455,7 +2455,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def refresh_data(self, *, then: Callable[[], object] | None = None) -> None:
         """Re-read projects and agents OFF the UI thread; :meth:`_fleet_read` paints the frame.
 
-        The read (:func:`_read_frame`) opens the store and asks ``list_agents`` about
+        The read (:func:`_read_fleet`) opens the store and asks ``list_agents`` about
         every project, and that asks tmux: ~11 ms a project, ~44 ms with four, on the
         event loop every two seconds (measured 2026-10-20 on an M4 Pro). Every click,
         scroll or key that landed in that window waited for it — "everything feels
@@ -2507,7 +2507,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         done_after = None if self._star is None else self._star.done_after()  # ST1's win
         self._fleet_worker = self.run_worker(
             lambda: replace(
-                _read_frame(
+                _read_fleet(
                     self.show_captured,
                     self.captain_on,
                     self._fleet_viewed,
@@ -3375,7 +3375,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
     def _is_the_captain(self, agent: FleetAgent) -> bool:
         """Whether ``agent`` is the captain's row, not merely one on the home's board: the
         home, added as a project (D5), holds its own agents beside it."""
-        # Off, the frame reads no home (``_read_frame``), so no row is the home's.
+        # Off, the frame reads no home (``_read_fleet``), so no row is the home's.
         return (
             self.snapshot is not None
             and self.snapshot.is_home(agent.project_id)

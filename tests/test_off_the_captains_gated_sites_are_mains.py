@@ -126,7 +126,7 @@ def test_off_a_home_row_whose_role_is_captain_opens_an_ordinary_agent_view(
             return app.snapshot.home, view
 
     home_read, view = asyncio.run(run())
-    # Off, the frame reads no home (``_read_frame``), so no row is the home's: the one gate
+    # Off, the frame reads no home (``_read_fleet``), so no row is the home's: the one gate
     # ``_agent_view`` needs (review of #240, R2-n2: its own captain_on test was redundant).
     assert home_read is None
     assert type(view) is AgentView and not isinstance(view, CaptainView)
