@@ -1,0 +1,8 @@
+{
+  "about": "ConverseStream, Amazon Ergo: a few words, then a throttlingException sent inside the stream (AWS event-stream :message-type exception).",
+  "stream": [
+    {"event": "messageStart", "payload": {"role": "assistant"}},
+    {"event": "contentBlockDelta", "payload": {"contentBlockIndex": 0, "delta": {"text": "Starting"}}}
+  ],
+  "exception": {"type": "throttlingException", "payload": {"message": "Too many tokens, please wait before trying again."}}
+}
