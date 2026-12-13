@@ -125,7 +125,8 @@ def test_onboard_runs_init_then_doctor_in_the_path(tmp_path: Path) -> None:
 
     assert outcome.ok and outcome.reason is None
     assert outcome.project_id == project_id_for(tmp_path)
-    assert outcome.report is not None and outcome.report.project.root == tmp_path
+    assert outcome.report is not None and outcome.report.project is not None
+    assert outcome.report.project.root == tmp_path
     assert [check.name for check in outcome.checks] == ["python", "claude-code"]
     assert outcome.doctor_error is None
     # `--no-explainability`: init asks its one question whenever stdin is a tty,
@@ -679,7 +680,8 @@ def test_onboard_runs_the_real_cli_in_a_throwaway_home(tmp_path: Path) -> None:
         ["--json", "doctor"],
     ]
     assert outcome.project_id == project_id_for(proj.resolve())
-    assert outcome.report is not None and outcome.report.project.root == proj.resolve()
+    assert outcome.report is not None and outcome.report.project is not None
+    assert outcome.report.project.root == proj.resolve()
     assert not any(note.startswith("Explainability") for note in outcome.report.notes), (
         "the question was not asked and declining leaves no trace"
     )

@@ -1771,6 +1771,12 @@ def test_a_codex_hook_with_no_nudge_owed_opens_the_store_no_further_time(
     the tool's own write read it, and the mark's take. The mark is read in the store
     session the hook has open; with one owed, it is sent as before."""
     codex, _ = codex_agent
+    # A coder's Stop arms auto-stop since AS1 (coders are candidates by default), and the arm
+    # reads its row through the fleet, as every candidate's always did: the nudge mark alone
+    # is this test's, so the coder is left out of the roles auto-stop takes.
+    config = load_config()
+    config.fleet.auto_stop_roles = ["tester", "reviewer"]
+    save_config(config)
     codex.become()
     codex.start("thread-c")
     codex.hook("UserPromptSubmit", "thread-c", prompt="work the task", turn_id="turn-1")
@@ -3463,7 +3469,14 @@ def test_a_fleet_spawn_runs_what_its_label_and_shown_pin_say_for_both_agents(
     assert not {"env-model", "low"} & set(argv), "no env pin reaches a fleet spawn"
     pinned = expected if pin == "configured" else (None, None)
     assert (shown.model, shown.effort) == pinned, "the dialog shows the pin that runs"
-    weighs = harness.model_family(runs.model) if adapter.capabilities.model_ladders else None
+    # No model on Claude Code: the account's default, which may be Opus, so every family's week
+    # counts (SL-2b, ``UNKNOWN_FAMILY``); Codex keeps its own models and weighs none.
+    weighs = accounts_service.session_family(agent, runs.model)
+    assert weighs == (
+        (harness.model_family(runs.model) or accounts_service.UNKNOWN_FAMILY)
+        if adapter.capabilities.model_ladders
+        else None
+    )
     assert families == [weighs], "the account pick weighs the family the label reads"
 
 
@@ -4210,6 +4223,10 @@ def test_key_chords_are_sent_in_the_shown_agents_own_spelling() -> None:
     assert sent("shift+enter", codex) == Translation("key", "C-j")
     assert sent("shift+enter", claude) == Translation("key", "S-Enter")
     assert sent("shift+enter", claude, extended=False) == Translation("key", "C-j")
+    # Option+Enter (alt+enter): Claude Code's newline as it is, Codex's measured C-j.
+    assert sent("alt+enter", codex) == Translation("key", "C-j")
+    assert sent("alt+enter", claude) == Translation("key", "M-Enter")
+    assert sent("alt+enter", claude, extended=False) == Translation("key", "M-Enter")
     for adapter in (codex, claude):
         # Esc interrupts a turn, shift+tab cycles the mode, alt+p is forwarded as is.
         assert sent("escape", adapter) == Translation("key", "Escape")
@@ -4230,7 +4247,7 @@ def test_key_chords_are_sent_in_the_shown_agents_own_spelling() -> None:
         created_at=datetime.now(UTC),
     )
     status = FleetAgentStatus(agent=row)
-    assert key_spellings(status) == {"S-Enter": "C-j"}
+    assert key_spellings(status) == {"S-Enter": "C-j", "M-Enter": "C-j"}
     assert key_spellings(None) == {}
 
 

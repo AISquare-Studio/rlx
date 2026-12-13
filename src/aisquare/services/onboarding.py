@@ -428,6 +428,8 @@ def onboard(
             "nothing was registered that we can name"
         )
     project = report.project
+    if project is None:  # init registers nothing only under --no-project, never passed here
+        return failed("init exited 0 but registered no project")
     verb = "already initialized" if report.already_initialized else "initialized"
     say(f"✓ {verb} — project {project.id} at {project.root}")
     for note in report.notes:

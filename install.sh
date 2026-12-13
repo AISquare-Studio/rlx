@@ -143,6 +143,10 @@ ASSUME_YES=${AISQUARE_INSTALL_YES:-0}
 WANT_AGENT=1
 WANT_SYSTEM_DEPS=1
 WANT_PROJECT=1
+#: Whether this run's init marked a home rlx had never set up (ON1: its JSON report's
+#: first_run): the install then ends in the app, which asks for the first repo, with no
+#: "Open rlx now?" first.
+FIRST_RUN=0
 # The rlx service at each login (S2): `aisquare init` adds its login item, the first time,
 # unless --no-service (WANT_SERVICE=0) says not to.
 WANT_SERVICE=1
@@ -1695,9 +1699,14 @@ banner() {
     fi
     [ "$WANT_AGENT" = 1 ] || _plan="$_plan$_bn_nl  skip     Claude Code (--no-agent)"
 
+    # A home there already is kept as it is (SL-20): init leaves its projects, accounts,
+    # settings and agents alone, and only a new one is set up.
+    if [ -d "$(aisquare_home_dir)" ]; then
+        _plan="$_plan$_bn_nl  keep     $(aisquare_home_shown) as it is: its projects, accounts, settings and agents"
+    fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
         _plan="$_plan$_bn_nl  register $PROJECT_DIR as a project"
-    else
+    elif [ ! -d "$(aisquare_home_dir)" ]; then
         _plan="$_plan$_bn_nl  set up   $(aisquare_home_shown) (no project registered)"
     fi
     # Its own line: init connects the hooks with or without a project, and not
@@ -1714,6 +1723,13 @@ banner() {
     # As text: as the format a % in a path was a conversion, and under %b a \c
     # ended the banner there and \t or \0NNN were rewritten (review of #257).
     printf '%s\n' "$_plan"
+    # Over an install, said before anything runs (SL-20): nothing needs removing first.
+    case "$CLI_ACTION" in
+        upgrade | repair)
+            say ""
+            note "rlx is installed already: this upgrades it in place. Nothing needs removing first."
+            ;;
+    esac
 
     # Only what THIS run's own steps write, from the same decisions as the plan
     # above: uv when it installs uv, aisquare, asq, rlx and relax when it installs or upgrades
@@ -1980,6 +1996,17 @@ path_check() {
 #: in it.
 _brew_unavailable=0
 
+# The default answer to "Install Homebrew?", in one place (ON1): yes at a terminal, where Enter
+# says it, as rlx's fleet needs tmux and Homebrew is where tmux comes from on a Mac; no under
+# --yes or with no terminal, so a run nobody watches never installs Homebrew on its own.
+brew_default() {
+    if [ "$ASSUME_YES" = 1 ] || ! tty_available; then
+        printf 'n'
+    else
+        printf 'y'
+    fi
+}
+
 ensure_pkg_manager() {
     [ -n "$PKG" ] && return 0
     if [ "$OS" != macos ]; then
@@ -1991,9 +2018,9 @@ ensure_pkg_manager() {
     # too — the old wording said "tmux and gh" and undersold what is skipped.
     note "tmux, gh, git and Node have no sane source on macOS other than Homebrew,"
     note "and it is not installed."
-    if ! confirm "Install Homebrew? (declining skips tmux/gh/git/Node)" n; then
+    if ! confirm "Install Homebrew? rlx's fleet needs tmux, which comes from it" "$(brew_default)"; then
         _brew_unavailable=1
-        note "leaving Homebrew alone — rlx works; its UI will not"
+        note "leaving Homebrew alone: rlx opens, and its fleet starts once tmux is installed"
         return 1
     fi
     # The password first, once, and only now that Homebrew is wanted. Under
@@ -2886,6 +2913,13 @@ has_the_app_entry() {
     aisquare app-entry install --help >/dev/null 2>&1
 }
 
+# Whether the installed aisquare's init marks a home's first run and sets a machine up with no
+# project (0.10.4 on, ON1): asked by the exit code, as has_the_login_item asks. An init before
+# it refuses the options it does not know, so the run passes neither.
+has_first_run_init() {
+    aisquare init --first-run-if-new --no-project --help >/dev/null 2>&1
+}
+
 # A tilde inside quotes does not expand — which is exactly what is wanted here:
 # these strings are DISPLAY TEXT telling a person where things went, and `~` is
 # how a person writes that. shellcheck cannot tell a path being used from a path
@@ -2897,8 +2931,11 @@ init_home() {
 
     # --agent claude-code installs the six lifecycle hooks and ingests the
     # CLAUDE.md of the config dir sessions from this shell read (--agent codex: Codex's
-    # hooks in $CODEX_HOME/hooks.json, and its AGENTS.md); without --no-onboard it also
-    # registers the project and seeds its facts.
+    # hooks in $CODEX_HOME/hooks.json, and its AGENTS.md); with a directory it also
+    # registers the project and seeds its facts. --first-run-if-new marks a home that holds
+    # no project and no agent yet, so rlx's first start asks for the first repo; a home
+    # holding anything is left as it is. With no repository, --no-project registers nothing:
+    # --no-onboard alone still registered the directory this ran in (ON1).
     #
     # NEVER --reinit. It is exactly the flag a script author reaches for to make
     # a step "clean", and here it resets config.toml and DISCARDS the role
@@ -2912,8 +2949,15 @@ init_home() {
     if [ "$WANT_SERVICE" = 0 ] && { [ "$DRY_RUN" = 1 ] || has_the_login_item; }; then
         set -- "$@" --no-service
     fi
+    _ih_marks=0
+    if [ "$DRY_RUN" = 1 ] || has_first_run_init; then
+        _ih_marks=1
+        set -- "$@" --first-run-if-new
+    fi
     if [ "$WANT_PROJECT" = 1 ] && [ -n "$PROJECT_DIR" ]; then
         set -- "$@" "$PROJECT_DIR"
+    elif [ "$_ih_marks" = 1 ]; then
+        set -- "$@" --no-project
     else
         set -- "$@" --no-onboard
     fi
@@ -2932,7 +2976,18 @@ init_home() {
         printf '  %swould run:%s aisquare app-entry install --if-wanted\n' "$C_DIM" "$C_RESET"
         return 0
     fi
-    if ! run aisquare "$@"; then
+    if [ "$_ih_marks" = 1 ]; then
+        # Its report says whether it marked the home (first_run), which the hand-off reads.
+        debug "run: aisquare --json $*"
+        if ! _ih_report=$(aisquare --json "$@" 2>&1); then
+            [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
+            die "\`aisquare $*\` failed. Rerun with --verbose to see its output."
+        fi
+        [ "$VERBOSE" = 1 ] && say_lines "$_ih_report"
+        case "$_ih_report" in
+            *'"first_run":true'*) FIRST_RUN=1 ;;
+        esac
+    elif ! run aisquare "$@"; then
         die "\`aisquare $*\` failed. Rerun with --verbose to see its output."
     fi
     # The hooks of every directory this home connected or made, its account homes too, as
@@ -3594,7 +3649,11 @@ handoff() {
     fi
 
     say ""
-    if ! confirm "Open rlx now?" y; then
+    if [ "$FIRST_RUN" = 1 ]; then
+        # A home's first run (ON1): the one line ends in the app, which asks for the first repo
+        # to work on. An install over one keeps its question.
+        say "Opening rlx..."
+    elif ! confirm "Open rlx now?" y; then
         say ""
         say "Open it any time with: ${C_BOLD}$(program_word)${C_RESET}"
         exit "$_exit"
@@ -3623,6 +3682,10 @@ usage() {
 rlx installer — one command to a working install and the rlx UI.
 
   curl -fsSL https://aisquare.studio/rlx/install.sh | sh
+
+On a machine rlx has never set up, it ends in the rlx UI, which asks for the
+first git repo to work on and starts its manager. Over an install, it upgrades
+rlx in place and keeps your home, projects, accounts and agents as they are.
 
 With options, note the `-s --` (sh reads the script on stdin, so the options
 have to be handed to sh explicitly):

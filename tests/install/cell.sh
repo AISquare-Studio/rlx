@@ -58,6 +58,21 @@ fail() {
 }
 head1() { printf '\n=== %s ===\n' "$*"; }
 
+# The home's first-run mark (ON1) and its project rows, read from the store without writing to
+# it (immutable: no -wal, no -shm), by the tool environment's own Python, which every image
+# has once run 1 installed it. Prints "<mark> <projects>"; the mark is "" when there is none.
+home_state() {
+    "$(uv tool dir)/aisquare-cli/bin/python" - "$HOME/.rlx/rlx.db" <<'PY'
+import sqlite3
+import sys
+
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro&immutable=1", uri=True)
+mark = db.execute("SELECT value FROM ui_state WHERE key = 'onboarding.first_run'").fetchone()
+projects = db.execute("SELECT count(*) FROM project").fetchone()[0]
+print(mark[0] if mark else "", projects)
+PY
+}
+
 # --- 0. what distribution is this, and what is the ONE prerequisite? --------
 #
 # Only a downloader is installed here. Every other dependency is left absent on
@@ -197,6 +212,20 @@ if [ -n "${AISQUARE_INSTALL_PACKAGE:-}" ]; then
 fi
 head1 "installed: $(aisquare --version)"
 
+# ON1, for this tree's wheel (a release before it, from PyPI, has no mark): run 1 ran with
+# --no-project, so it registered nothing (G2), and it marked the new home's first run, so
+# rlx's first start asks for the first repo. --yes opened no UI, and said the command.
+if [ -n "${AISQUARE_INSTALL_PACKAGE:-}" ]; then
+    state=$(home_state) || fail "the store after run 1 could not be read"
+    [ "${state% *}" = pending ] || fail "run 1 left the new home's first-run mark at '${state% *}', not pending"
+    [ "${state##* }" = 0 ] || fail "run 1 under --no-project registered ${state##* } project(s)"
+    grep -q 'Open rlx with' "${TMPDIR:-/tmp}/run1.log" || fail "run 1 under --yes did not say how to open rlx"
+    if grep -q 'Opening rlx' "${TMPDIR:-/tmp}/run1.log"; then
+        fail "run 1 under --yes opened rlx"
+    fi
+    head1 "first run: marked pending, no project registered"
+fi
+
 # The four things the installer promised, checked one at a time so a failure
 # names which one.
 aisquare --version >/dev/null || fail "aisquare --version does not run"
@@ -323,6 +352,15 @@ set -e
 cat "${TMPDIR:-/tmp}/run2.log"
 printf '\nrun 2 exit: %s\n' "$run2"
 [ "$run2" = 1 ] && fail "run 2 exited 1 — a fatal step failed"
+
+# ON1: run 2 registered its repository, and the home is still on its first run (no agent has
+# run in it), so rlx's first start still asks for the first repo, with that one offered first.
+if [ -n "${AISQUARE_INSTALL_PACKAGE:-}" ]; then
+    state=$(home_state) || fail "the store after run 2 could not be read"
+    [ "${state% *}" = pending ] || fail "run 2 left the first-run mark at '${state% *}', not pending"
+    [ "${state##* }" = 1 ] || fail "run 2 registered ${state##* } project(s), not its repository"
+    head1 "first run: still pending, the repository registered"
+fi
 
 total=$(total_checks)
 amber=$(amber_checks)

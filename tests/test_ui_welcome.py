@@ -45,7 +45,7 @@ from aisquare.cli.ui.sidebar import (
 from aisquare.cli.ui.views import welcome
 from aisquare.cli.ui.views.doctor import DoctorView
 from aisquare.cli.ui.views.onboard import ProjectOnboarded
-from aisquare.cli.ui.views.welcome import FLEET_UP, TMUX_INSTALL_PAGE, Seams, WelcomeView
+from aisquare.cli.ui.views.welcome import MANAGER_UP, TMUX_INSTALL_PAGE, Seams, WelcomeView
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import claude_code
@@ -143,8 +143,8 @@ class Machine:
     sign_ins: list[ClaudeState] = field(default_factory=list)
     sign_in_slot: int = 0
     trust: threading.Event | None = None
-    """The manager's folder-trust answer, which the coders wait on (``after_trust``): set, it
-    has come. ``None``: none comes, and step 3's *Start the coders* is the user's."""
+    """The manager's folder-trust answer, which the page waits on while the manager's pane is
+    open (the sharing question waits with it): set, it has come. ``None``: none comes."""
     waited: list[str] = field(default_factory=list)
     """The manager each wait on its trust answer was for, by label."""
     waited_for: list[str] = field(default_factory=list)
@@ -169,6 +169,10 @@ class Machine:
     row before its replacement fails to start (tmux, the worktree)."""
     ended: list[FleetAgent] = field(default_factory=list)
     """Rows that ended and that the listing still shows, as 💤 (their window kept)."""
+    short_of_memory: bool = False
+    """``spawn`` refuses as the memory floor does (``CapacityRefused``, ``capacity_memory``)."""
+    over_ssh: bool = False
+    """This asq runs in a macOS SSH login (``core.login_session``)."""
 
     def seams(self, platform: str = "linux") -> Seams:
         def claude(sign_in: bool, root: Path | None) -> ClaudeState:
@@ -255,6 +259,7 @@ class Machine:
             choose=choose,
             start=start,
             trust=trust,
+            over_ssh=lambda: self.over_ssh,
             platform=platform,
         )
 
@@ -288,6 +293,12 @@ class Machine:
         label = kwargs.get("label") or role
         if label in self.refuse:
             raise fleet_service.FleetError(self.refuse[label])
+        if self.short_of_memory:
+            raise fleet_service.CapacityRefused(
+                "capacity_memory",
+                "not enough memory to start another agent: 900 MB available, 2048 MB needed "
+                "(min_free_mb) — lower min_free_mb in [fleet] (0 turns the floor off)",
+            )
         held = [agent for agent in self.live if agent.project_id == project.id]
         if len(held) >= self.cap:  # every row not ended, running or not
             raise fleet_service.FleetError(
@@ -406,6 +417,22 @@ def first_candidate(page: WelcomeView) -> Button:
     return next(iter(page.query(".use-candidate").results(Button)))
 
 
+async def pick(pilot: Pilot[Any], page: WelcomeView, index: int = 0) -> None:
+    """Press step 1's ``index``-th row: the pick, which starts its manager since ON1."""
+    list(page.query(".use-candidate").results(Button))[index].press()
+    await settle_page(pilot.app)
+
+
+def focus_name(app: App[Any]) -> str | None:
+    """What has the keyboard: a widget's id, or the label of a step-1 row, which has none."""
+    focused = app.focused
+    if focused is None:
+        return None
+    if focused.id is None and isinstance(focused, Button):
+        return str(focused.label)
+    return focused.id
+
+
 # --------------------------------------------------------------------------- step 2
 
 
@@ -490,18 +517,25 @@ def test_the_page_looks_again_by_itself_while_shown() -> None:
     assert "not installed" in hosted(Machine(claude=[MISSING, READY]), wait, recheck=0)
 
 
-def test_connect_runs_the_doctor_fix_and_opens_step_three(tmp_path: Path) -> None:
+def test_a_pick_made_before_connect_starts_its_manager_once_connect_lands(tmp_path: Path) -> None:
+    """ON1: the pick is the start, and the start waits for step 2. Picked while Claude Code
+    is not connected, nothing starts, no start button is offered, and step 3 says what it
+    waits for; Connect runs the doctor's fix, and the manager then starts by itself."""
     project = ProjectInfo(id="prj_demo", root=tmp_path, onboarded_at=T0)
     machine = Machine(claude=[UNHOOKED], found=Candidates(items=(here(tmp_path, project),)))
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[bool, bool, str]:
-        waiting = visible(page, "fleet-manager")
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        await pick(pilot, page)
+        seen: list[Any] = [list(machine.starts), card(page, "fleet-status")]
+        seen.append(visible(page, "fleet-manager"))
         await press(pilot, page, "claude-connect")
-        return waiting, visible(page, "fleet-manager"), card(page, "claude-status")
+        return [*seen, list(machine.starts), card(page, "claude-status")]
 
-    waiting, ready, text = hosted(machine, go)
+    before, waiting, offered, after, text = hosted(machine, go)
     assert machine.connects == 1
-    assert not waiting and ready  # step 3 waited for the hooks
+    assert before == [] and not offered, "the pick waits for step 2: nothing to press"
+    assert "Your manager starts once you connect Claude Code (step 2)." in waiting, waiting
+    assert after == [("prj_demo", True, 0)], "Connect landed: the pick's start, by itself"
     assert "✓ connected" in text
 
 
@@ -542,13 +576,13 @@ def test_a_plugin_for_the_project_folder_alone_offers_connect_for_the_coders(
     of #257). It says so, offers Connect, and step 3 waits for it."""
     machine, _ = _ready_machine(tmp_path, claude=[dataclasses.replace(UNHOOKED, manager_only=True)])
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool, bool]:
-        offered = visible(page, "claude-connect"), visible(page, "fleet-manager")
-        return (card(page, "claude-status"), *offered)
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool, list[Any]]:
+        await pick(pilot, page)
+        return card(page, "claude-status"), visible(page, "claude-connect"), list(machine.starts)
 
-    text, connect, manager = hosted(machine, go)
+    text, connect, starts = hosted(machine, go)
     assert "✗ the coders may run without rlx" in text and "✓ connected" not in text
-    assert connect and not manager, text
+    assert connect and starts == [], text
 
 
 def test_a_settings_file_connect_refuses_is_named_instead_of_offering_connect(
@@ -594,11 +628,12 @@ def test_sign_in_is_on_the_keyboard_when_step_two_is_done_but_signed_out(tmp_pat
     async def go(
         pilot: Pilot[None], page: WelcomeView, host: Host
     ) -> tuple[bool, bool, str | None, str | None, list[str]]:
+        await pick(pilot, page)  # signed out holds no start: Claude Code asks in its pane
         done = "✓" in card(page, "claude-title")
         sign_in = page.query_one("#claude-sign-in", Button)
         reachable = visible(page, "claude-sign-in") and sign_in in host.screen.focus_chain
         first = page.next_button()
-        page.query_one("#fleet-manager", Button).focus()
+        page.query_one("#fleet-open", Button).focus()
         await pilot.press("shift+tab")
         back = host.focused.id if host.focused is not None else None
         await pilot.press("enter")
@@ -609,43 +644,176 @@ def test_sign_in_is_on_the_keyboard_when_step_two_is_done_but_signed_out(tmp_pat
     done, reachable, first, back, received = hosted(machine, go)
     assert done, "the premise: step 2 is done, signed out"
     assert reachable, "Sign in shows on a done card: Tab reaches it"
-    assert first == "fleet-manager", "the next thing to do is still step 3"
+    assert first == "fleet-open", "the next thing to do is still step 3: the manager's pane"
     assert back == "claude-sign-in"
     assert "AccountsSelected" in received
 
 
-def test_with_the_fleet_up_and_signed_out_the_keyboard_still_goes_to_the_manager(
+def test_with_the_manager_up_and_signed_out_the_keyboard_still_goes_to_the_manager(
     tmp_path: Path,
 ) -> None:
-    """Step 3 done keeps its own buttons on the keyboard; the sign-in Tab now reaches is
+    """Step 3 done keeps its own button on the keyboard; the sign-in Tab now reaches is
     still not what the keyboard is handed to."""
     machine, _ = _ready_machine(tmp_path, claude=[dataclasses.replace(READY, signed_in=False)])
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, str | None]:
-        for button in ("fleet-manager", "fleet-open", "fleet-coders"):
-            await press(pilot, page, button)
+        await pick(pilot, page)
+        await press(pilot, page, "fleet-open")
         first = page.next_button()
         return card(page, "fleet-title"), first.id if first is not None else None
 
     title, first = hosted(machine, go)
-    assert "✓" in title, "the premise: the fleet is up"
+    assert "✓" in title, "the premise: the manager is up"
     assert first == "fleet-open"
+
+
+def test_signed_out_sign_in_is_offered_before_the_pick(tmp_path: Path) -> None:
+    """ON1: what the manager needs is said before the pick, so nothing after it comes as a
+    surprise: signed out, step 2 offers *Sign in* while nothing is picked yet. The pick does
+    not wait on it (Claude Code asks in the manager's pane): it starts the manager."""
+    signed_out = dataclasses.replace(READY, signed_in=False)
+    machine, project = _ready_machine(tmp_path, claude=[signed_out])
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        seen: list[Any] = [page.project, visible(page, "claude-sign-in"), list(machine.starts)]
+        await pick(pilot, page)
+        return [*seen, list(machine.starts)]
+
+    before, offered, nothing, starts = hosted(machine, go)
+    assert before is None and offered and nothing == [], "offered before any pick"
+    assert starts == [(project.id, True, 0)]
 
 
 # --------------------------------------------------------------------------- step 1
 
 
-def test_a_listed_folder_asq_started_in_is_chosen_without_a_click(tmp_path: Path) -> None:
+def test_a_listed_folder_asq_started_in_is_offered_first_and_starts_nothing_until_pressed(
+    tmp_path: Path,
+) -> None:
+    """ON1: the pick starts a manager, so nothing is picked for the user. The folder asq
+    started in (the installer's repo, which its init listed) is step 1's first row and its
+    primary button, the one Tab reaches first. It was chosen without a click, which now
+    would start a manager nobody asked for: a press picks it, and starts it."""
     project = ProjectInfo(id="prj_demo", root=tmp_path / "demo-app", onboarded_at=T0)
-    machine = Machine(found=Candidates(items=(here(project.root, project),)))
+    project.root.mkdir()
+    machine = Machine(claude=[READY], found=Candidates(items=(here(project.root, project),)))
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str | None, str]:
-        chosen = page.project.id if page.project is not None else None
-        return chosen, card(page, "project-title")
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        page._tick()  # the page's refresh tick: it starts nothing either
+        await settle_page(host)
+        row = first_candidate(page)
+        seen: list[Any] = [page.project, list(machine.starts), str(row.label), row.variant]
+        await pick(pilot, page)
+        return [*seen, page.project, list(machine.starts), card(page, "project-title")]
 
-    chosen, text = hosted(machine, go)
-    assert chosen == "prj_demo" and "✓ demo-app" in text
+    before, nothing, label, variant, after, starts, title = hosted(machine, go)
+    assert before is None and nothing == [], "nothing chosen, nothing started"
+    assert (label, variant) == ("Use demo-app", "primary")
+    assert after == project and "✓ demo-app" in title
+    assert starts == [("prj_demo", True, 0)], "the press is the start"
     assert machine.onboarded == []  # listed: nothing to set up
+
+
+def _downloads_and_a_repo(tmp_path: Path) -> tuple[Path, Path, Candidates]:
+    """What asq finds on WSL (ON1): the Windows folder it was opened in, no git repository,
+    and one repository the user has."""
+    plain, repo = tmp_path / "Downloads", tmp_path / "shop"
+    plain.mkdir()
+    repo.mkdir()  # the pick's start: start_fleet refuses a folder that is gone
+    found = Candidates(
+        items=(
+            Candidate(root=plain, is_git=False, project=None, here=True),
+            Candidate(root=repo, is_git=True, project=None, here=False),
+        )
+    )
+    return plain, repo, found
+
+
+def test_a_folder_that_is_no_repository_is_no_row_and_the_path_box_takes_it(
+    tmp_path: Path,
+) -> None:
+    """A row is what Tab reaches and Enter starts a manager in, so a folder that is no
+    repository is no row, the one asq started in too (review of PR B): the repository is
+    the only row, and primary, and the path box takes the folder, with its note."""
+    plain, _, found = _downloads_and_a_repo(tmp_path)
+    machine = Machine(claude=[READY], found=found)
+
+    async def go(
+        pilot: Pilot[None], page: WelcomeView, host: Host
+    ) -> tuple[list[tuple[str, str]], str, bool, str]:
+        rows = [
+            (str(button.label), str(button.variant))
+            for button in page.query(".use-candidate").results(Button)
+        ]
+        status = card(page, "project-status")
+        page.query_one("#welcome-path", Input).value = str(plain)
+        await settle_page(host)
+        return rows, status, visible(page, "welcome-path-use"), card(page, "welcome-path-verdict")
+
+    rows, status, usable, verdict = hosted(machine, go)
+    assert rows == [("Use shop", "primary")]
+    assert "Tab reaches the first repository, Enter picks it." in status, status
+    assert usable and "not a git repository, which is fine" in verdict, verdict
+    assert machine.onboarded == [] and machine.starts == [], "nothing is picked for the user"
+
+
+def test_tab_and_enter_from_the_sidebar_pick_the_repo_not_the_folder_asq_started_in(
+    captain: str | None,
+    fleet_rows: dict[str, list[FleetAgentStatus]],
+    scripted: Callable[[Machine], None],
+    tmp_path: Path,
+) -> None:
+    """The reviewer's probe of PR B: asq started in a folder that is no repository, with
+    one repository beside it. Tab from the sidebar reached the folder's row, and Enter
+    registered it and started a manager in it. Tab lands on the repository's row, and
+    Enter onboards the repository and starts its manager."""
+    _, repo, found = _downloads_and_a_repo(tmp_path)
+    machine = Machine(claude=[READY], found=found)
+    scripted(machine)
+
+    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str | None:
+        await pilot.press("tab")
+        await settle_page(app)
+        focus = focus_name(app)
+        await pilot.press("enter")
+        await settle_page(app)
+        return focus
+
+    assert in_shell(machine, go) == "Use shop"
+    assert machine.onboarded == [repo]
+    assert machine.starts == [(project_id_for(repo), True, 0)]
+
+
+def test_with_no_repository_step_one_is_the_path_box_alone_and_nothing_starts(
+    captain: str | None,
+    fleet_rows: dict[str, list[FleetAgentStatus]],
+    scripted: Callable[[Machine], None],
+    tmp_path: Path,
+) -> None:
+    """No repository to offer: no row, and the path box is the only thing on the page to
+    press. Tab and Enter from the sidebar start nothing and set nothing up."""
+    plain = tmp_path / "Downloads"
+    plain.mkdir()
+    alone = Candidates(items=(Candidate(root=plain, is_git=False, project=None, here=True),))
+    machine = Machine(claude=[READY], found=alone)
+    scripted(machine)
+
+    async def go(
+        pilot: Pilot[None], app: FleetApp, page: WelcomeView
+    ) -> tuple[int, str, list[str | None], str | None]:
+        rows = len(page.query(".use-candidate"))
+        status = card(page, "project-status")
+        stops = [widget.id for widget in app.screen.focus_chain if page in widget.ancestors]
+        await pilot.press("tab", "enter")
+        await settle_page(app)
+        return rows, status, stops, focus_name(app)
+
+    rows, status, stops, focus = in_shell(machine, go)
+    assert rows == 0
+    assert "No git repository to suggest here — type a folder below." in status, status
+    assert stops == ["welcome-path"], "the path box, and nothing else to press"
+    assert focus == "welcome-path"
+    assert machine.onboarded == [] and machine.starts == []
 
 
 @dataclass
@@ -807,14 +975,14 @@ def test_step_one_judges_a_git_dir_as_steps_two_and_three_do(
     assert hosted(RealPathBox(), go)[0], "control: the folder can be used"
 
 
-def test_a_start_fleet_after_change_waits_on_its_own_managers_trust_answer(
+def test_a_pick_after_change_waits_on_its_own_managers_trust_answer_and_starts_nothing(
     tmp_path: Path,
 ) -> None:
-    """The reviewer of #570, finding 3: *Change* while the coders waited on alpha's manager,
-    then *Start fleet* on beta. Beta's card said its coders start on their own, but only
-    alpha's manager was waited on (``waited == ['manager']``) and its answer started nothing.
-    The wait now follows the manager started last: alpha's is cancelled, beta's is waited on,
-    and beta's answer starts beta's coders, alone."""
+    """The reviewer of #570, finding 3: *Change* while the page waited on alpha's manager,
+    then a start on beta: only alpha's manager was waited on. The wait follows the manager
+    started last: alpha's is cancelled and beta's is waited on, and beta's card asks for its
+    answer. Since ON1 the answer starts nothing (the wait only keeps the sharing question
+    off the manager's pane): no coder follows it."""
     alpha = ProjectInfo(id="prj_alpha", root=tmp_path / "alpha", onboarded_at=T0)
     beta = ProjectInfo(id="prj_beta", root=tmp_path / "beta", onboarded_at=T0)
     for root in (alpha.root, beta.root):
@@ -828,130 +996,41 @@ def test_a_start_fleet_after_change_waits_on_its_own_managers_trust_answer(
     group = welcome.WORKER_GROUP  # the wait on the answer is held on purpose: not settled
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> dict[str, Any]:
-        page.query_one("#fleet-manager", Button).press()
+        first_candidate(page).press()  # the pick: alpha's manager
         await settle_until(host, lambda: machine.waited_for == [alpha.id], group=group)
         page.query_one("#welcome-change", Button).press()
         await settle_page(host, group=group)
-        page.choose(beta.root, beta)
-        await settle_until(host, lambda: visible(page, "fleet-manager"), group=group)
-        page.query_one("#fleet-manager", Button).press()
+        page.choose(beta.root, beta)  # the pick: beta's manager
         await settle_until(host, lambda: len(machine.waited_for) == 2, group=group)
         seen: dict[str, Any] = {"waited": list(machine.waited_for)}
         seen["card"] = card(page, "fleet-status")
         seen["before"] = list(machine.starts)
         machine.trust.set()  # type: ignore[union-attr]  # answered in beta's manager's pane
-        await settle_until(host, lambda: len(machine.starts) > 2)
+        await settle_until(host, lambda: "trust" not in page.busy)
         await settle_page(host)
         seen["after"] = list(machine.starts)
+        seen["card after"] = card(page, "fleet-status")
         return seen
 
     seen = hosted(machine, go)
+    asked = "answer Claude Code's question about trusting this folder"
     assert seen["waited"] == [alpha.id, beta.id], "beta's manager is waited on too"
-    assert "the coders start on their own" in seen["card"], seen["card"]
-    assert seen["before"] == [(alpha.id, True, 0), (beta.id, True, 0)], "no coder before"
-    assert seen["after"] == [*seen["before"], (beta.id, False, first_run.CODERS)], seen
-
-
-@dataclass
-class OwnIds(Machine):
-    """A machine whose agents have ids of their own per project, as the store mints them (the
-    plain one names each by its label, so two projects' managers would be one row)."""
-
-    def spawn(self, project: ProjectInfo, role: str, **kwargs: Any) -> fleet_service.SpawnReceipt:
-        receipt = super().spawn(project, role, **kwargs)
-        own = receipt.agent.model_copy(update={"id": f"agt_{project.id}_{receipt.agent.label}"})
-        self.live[self.live.index(receipt.agent)] = own
-        return dataclasses.replace(receipt, agent=own)
-
-
-def test_a_card_promises_its_coders_only_while_its_own_manager_is_waited_on(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """The round-3 tester of #570, in the real shell: *Start fleet* on alpha, *Change*, *Start
-    fleet* on beta (alpha's wait is cancelled, beta's manager waited on), then *Change* back.
-    Alpha's card said "the coders start on their own once it is answered" while the one wait
-    was beta's, and alpha's answer started nothing. Now a card promises that only while its
-    own manager is the one waited on; alpha's says *Start the coders* is the user's. Each
-    project's answer releases its own manager's wait alone."""
-    alpha = ProjectInfo(id="prj_alpha", root=tmp_path / "alpha", onboarded_at=T0)
-    beta = ProjectInfo(id="prj_beta", root=tmp_path / "beta", onboarded_at=T0)
-    for each in (alpha, beta):
-        each.root.mkdir()
-    machine = OwnIds(
-        claude=[READY],
-        found=Candidates(
-            items=(here(alpha.root, alpha), Candidate(root=beta.root, is_git=True, project=beta))
-        ),
-        trust_by={alpha.id: threading.Event(), beta.id: threading.Event()},
-    )
-    listed_by(machine, alpha, monkeypatch)
-    listed_by(machine, beta, monkeypatch)
-    scripted(machine)
-    group = welcome.WORKER_GROUP  # the waits on the answers are held on purpose: not settled
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> dict[str, Any]:
-        async def start_fleet(project: ProjectInfo) -> None:
-            await settle_until(app, lambda: visible(page, "fleet-manager"), group=group)
-            page.query_one("#fleet-manager", Button).press()
-            await settle_until(
-                app,
-                lambda: project.id in machine.waited_for and app.content.current != "welcome",
-                group=group,
-            )
-            await app.action_welcome()  # `w`, from the manager's pane it opened
-            await frame_read(app)
-            await settle_page(app, group=group)
-
-        async def change_to(project: ProjectInfo) -> None:
-            page.query_one("#welcome-change", Button).press()
-            await settle_page(app, group=group)
-            page.choose(project.root, project)
-            await settle_until(app, lambda: page.project == project, group=group)
-            await settle_page(app, group=group)
-
-        await start_fleet(alpha)
-        await change_to(beta)
-        await start_fleet(beta)
-        await change_to(alpha)
-        seen: dict[str, Any] = {"waited": list(machine.waited_for)}
-        seen["alpha"] = card(page, "fleet-status")
-        seen["alpha coders"] = visible(page, "fleet-coders")
-        machine.trust_by[alpha.id].set()  # answered in alpha's pane: its wait was cancelled
-        for _ in range(3):
-            await pilot.pause()
-            await settle_page(app, group=group)
-        seen["after alpha's answer"] = list(machine.starts)
-        await change_to(beta)
-        seen["beta"] = card(page, "fleet-status")
-        machine.trust_by[beta.id].set()  # beta's own answer: its wait is the one running
-        await settle_until(app, lambda: len(machine.starts) > 2)
-        await settle_page(app)
-        seen["after beta's answer"] = list(machine.starts)
-        return seen
-
-    seen = in_shell(machine, go)
-    started = [(alpha.id, True, 0), (beta.id, True, 0)]
-    promise = "the coders start on their own once it is answered"
-    assert seen["waited"] == [alpha.id, beta.id], seen
-    assert promise not in seen["alpha"], seen["alpha"]
-    assert "back here to start the coders" in seen["alpha"], seen["alpha"]
-    assert seen["alpha coders"], "Start the coders is alpha's way, and it is offered"
-    assert seen["after alpha's answer"] == started, "its wait was cancelled: nothing started"
-    assert promise in seen["beta"], seen["beta"]
-    assert seen["after beta's answer"] == [*started, (beta.id, False, first_run.CODERS)], seen
+    assert asked in seen["card"] and MANAGER_UP in seen["card"], seen["card"]
+    assert seen["before"] == [(alpha.id, True, 0), (beta.id, True, 0)], seen
+    assert seen["after"] == seen["before"], "no coder follows the answer"
+    assert asked not in seen["card after"], "answered: the card stops asking"
 
 
 def test_choose_another_is_not_undone_by_a_return_to_the_page(tmp_path: Path) -> None:
     """Step 1 is listed again on every return (`w`, back from Accounts), and each listing
-    picked the folder asq started in again, undoing *Choose another* (review of #257)."""
+    picked the folder asq started in again, undoing *Choose another* (review of #257). A
+    listing picks nothing since ON1, and *Change* stands."""
     machine, project = _ready_machine(tmp_path)
 
     async def go(
         pilot: Pilot[None], page: WelcomeView, host: Host
     ) -> tuple[ProjectInfo | None, ProjectInfo | None, int]:
+        await pick(pilot, page)
         started = page.project
         await press(pilot, page, "welcome-change")
         page.on_show()  # what a return to the page runs
@@ -959,7 +1038,7 @@ def test_choose_another_is_not_undone_by_a_return_to_the_page(tmp_path: Path) ->
         return started, page.project, len(machine.frames)
 
     started, after, listings = hosted(machine, go)
-    assert started == project, "control: the folder asq started in is picked at first"
+    assert started == project, "control: the press picked the folder asq started in"
     assert listings == 2, "the return listed step 1 again"
     assert after is None, "Choose another stands"
 
@@ -979,10 +1058,10 @@ class HeldStart(Machine):
 
 def test_step_one_holds_its_folder_while_a_start_runs(tmp_path: Path) -> None:
     """*Choose another* was refused only while a folder was being set up. Pressed while
-    Start manager ran, then *Use beta*, alpha's start landed on beta's card: "✓ manager —
-    started", Open opening alpha's manager, and Start the coders starting coders in beta
-    under no manager (review of #257). Step 1 holds its folder until the start lands, as
-    during onboarding; ``choose`` is what *Use beta* and an owed Enter run."""
+    the manager's start ran, then *Use beta*, alpha's start landed on beta's card: "✓ manager
+    — started", and Open opening alpha's manager (review of #257). Step 1 holds its folder
+    until the start lands, as during onboarding; ``choose`` is what *Use beta* and an owed
+    Enter run."""
     alpha = ProjectInfo(id="prj_alpha", root=tmp_path / "alpha", onboarded_at=T0)
     beta = ProjectInfo(id="prj_beta", root=tmp_path / "beta", onboarded_at=T0)
     alpha.root.mkdir()  # the start's folder: start_fleet refuses one that is gone
@@ -990,7 +1069,7 @@ def test_step_one_holds_its_folder_while_a_start_runs(tmp_path: Path) -> None:
     machine = HeldStart(claude=[READY], found=Candidates(items=(here(alpha.root, alpha), other)))
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
-        page.query_one("#fleet-manager", Button).press()
+        first_candidate(page).press()  # the pick: alpha's manager starts
         # The start is held on purpose: settle no worker group while it is.
         await settle_until(host, machine.entered.is_set, group="held")
         page.query_one("#welcome-change", Button).press()
@@ -998,6 +1077,7 @@ def test_step_one_holds_its_folder_while_a_start_runs(tmp_path: Path) -> None:
         page.choose(beta.root, beta)
         await settle_page(host, group="held")
         seen: list[Any] = [page.project, card(page, "fleet-status")]
+        seen.append(visible(page, "fleet-manager"))  # no start button beside "Starting …"
         machine.release.set()  # alpha's start lands
         await settle_page(host)
         seen += [page.project, card(page, "fleet-status")]
@@ -1005,8 +1085,9 @@ def test_step_one_holds_its_folder_while_a_start_runs(tmp_path: Path) -> None:
         seen.append(page.project)
         return seen
 
-    during, starting, after, landed, moved = hosted(machine, go)
-    assert during == alpha and "Starting the manager…" in starting, starting
+    during, starting, offered, after, landed, moved = hosted(machine, go)
+    assert during == alpha and "Starting alpha's manager…" in starting, starting
+    assert not offered, "a start in flight offers no second one"
     assert after == alpha and "✓ manager — started" in landed, landed
     assert [(agent.project_id, agent.label) for agent in machine.live] == [("prj_alpha", "manager")]
     assert moved is None, "control: once the start has landed, Choose another works"
@@ -1014,8 +1095,9 @@ def test_step_one_holds_its_folder_while_a_start_runs(tmp_path: Path) -> None:
 
 def test_step_three_waits_while_step_one_sets_a_folder_up(tmp_path: Path) -> None:
     """An unlisted folder is listed by the store before its onboarding finishes, so the
-    shell's next frame listed it mid-onboarding, step 1 was listed again, and the folder
-    asq started in came back: Start manager would have started there (review of #257)."""
+    shell's next frame lists it mid-onboarding and step 1 is listed again (review of #257).
+    Nothing is chosen meanwhile and nothing is offered to start: the pick's start waits for
+    the folder onboarding settles on, never the one asq started in."""
     machine, _ = _ready_machine(tmp_path)
     other = tmp_path / "project-b"
     other.mkdir()
@@ -1095,27 +1177,20 @@ def test_a_typed_folder_is_judged_off_the_ui_thread_and_the_latest_text_wins(
     assert machine.onboarded == [folder], "Enter used the folder once it was judged"
 
 
-def test_start_manager_waits_while_an_owed_enter_sets_another_folder_up(tmp_path: Path) -> None:
-    """Step 3 waits for the folder step 1 is setting up, even with another folder chosen.
+def test_a_start_owed_waits_while_an_owed_enter_sets_another_folder_up(tmp_path: Path) -> None:
+    """The pick's start waits for the folder step 1 is setting up, even with another folder
+    chosen (review of #257, reshaped by ON1: the pick is the start).
 
-    Enter on a typed folder that is still being judged is owed. The first listing can land
-    meanwhile and choose the listed folder asq started in, as the user has chosen nothing
-    yet; then the owed Enter sets the typed folder up while that one is still chosen.
-    Start manager was offered then, and started the manager in the folder step 1 was
-    leaving. The test above reaches onboarding with nothing chosen, where step 3 offers
-    nothing either way (review of #257).
+    Enter on a typed folder that is still being judged is owed. The user picks the listed
+    folder asq started in meanwhile, whose start waits for step 2; then the owed Enter sets
+    the typed folder up while that one is still chosen. Connect landing then must not start
+    the manager in the folder step 1 is leaving: it starts in the typed one, once set up.
     """
     started = ProjectInfo(id="prj_demo", root=tmp_path / "demo-app", onboarded_at=T0)
     typed = tmp_path / "typed-app"
     typed.mkdir()
-    listing = threading.Event()
     onboarding = threading.Event()
-
-    def listed_late(frame: list[ProjectInfo] | None) -> Candidates:
-        listing.wait(10)
-        return Candidates(items=(here(started.root, started),))
-
-    machine = SlowDisk(claude=[READY], found=listed_late)
+    machine = SlowDisk(claude=[UNHOOKED], found=Candidates(items=(here(started.root, started),)))
 
     def held(path: Path) -> OnboardOutcome:
         onboarding.wait(10)
@@ -1135,25 +1210,35 @@ def test_start_manager_waits_while_an_owed_enter_sets_another_folder_up(tmp_path
             box.value = str(typed)
             await pilot.pause()
             await pilot.press("enter")  # owed: the folder is still being judged
-            # The listing and the onboarding are held on purpose: settle no worker group.
-            listing.set()
+            # The judgement and the onboarding are held on purpose: settle no worker group.
+            await settle_until(host, lambda: bool(candidate_buttons(page)), group="held")
+            first_candidate(page).press()  # the pick: demo-app, its start owed to step 2
             await settle_until(host, lambda: page.project is not None, group="held")
             machine.release.set()  # the judgement lands, and the owed Enter runs
             await settle_until(host, lambda: "onboard" in page.busy, group="held")
             seen: list[Any] = [page.project, visible(page, "fleet-manager")]
-            page.query_one("#fleet-manager", Button).press()
-            await settle_until(host, lambda: not page._in_flight("manager"), group="held")
+            page.query_one("#claude-connect", Button).press()
+            await settle_until(
+                host,
+                lambda: (
+                    page.claude is not None
+                    and page.claude.connected
+                    and not page._in_flight("look")
+                ),
+                group="held",
+            )
             seen.append(list(machine.starts))
             onboarding.set()
             await settle_page(host)
-            seen += [page.project.root if page.project else None, visible(page, "fleet-manager")]
+            seen += [page.project.root if page.project else None, list(machine.starts)]
             return seen
 
-    chosen, offered, starts, settled, offered_after = asyncio.run(run())
+    chosen, offered, starts, settled, after = asyncio.run(run())
     assert chosen == started, "premise: demo-app is chosen while typed-app is set up"
-    assert not offered, "Start manager waits for the folder being set up"
+    assert not offered, "no start button: the pick's start is owed"
     assert starts == [], "nothing starts in the folder step 1 is leaving"
-    assert (settled, offered_after) == (typed, True), "control: then it starts in typed-app"
+    assert settled == typed, "control: the onboarding settles step 1 on typed-app"
+    assert after == [(project_id_for(typed), True, 0)], "and the owed start lands there"
 
 
 def test_names_reach_the_screen_as_they_are(tmp_path: Path) -> None:
@@ -1201,67 +1286,125 @@ def test_step_two_answers_for_the_folder_step_one_chose(tmp_path: Path, connecte
     machine.claude = [READY if here_only else UNHOOKED]
     machine.claude_at = {project.root: UNHOOKED if here_only else READY}
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool, bool]:
-        return (
-            card(page, "claude-status"),
-            visible(page, "claude-connect"),
-            visible(page, "fleet-manager"),
-        )
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool, list[Any]]:
+        await pick(pilot, page)
+        return card(page, "claude-status"), visible(page, "claude-connect"), list(machine.starts)
 
-    text, connect_offered, manager_offered = hosted(machine, go)
+    text, connect_offered, starts = hosted(machine, go)
     assert machine.roots[-1] == project.root, f"asked about {machine.roots}"
     assert connect_offered is here_only, text
-    assert manager_offered is not here_only, text
+    assert starts == ([] if here_only else [(project.id, True, 0)]), text
 
 
-def test_the_manager_then_the_coders_and_the_fleet_is_up(tmp_path: Path) -> None:
+def test_the_pick_starts_the_manager_alone_and_it_is_up(tmp_path: Path) -> None:
+    """ON1: the pick is the start, of the manager alone: it starts coders, testers and
+    reviewers itself when there is work. Before the pick, step 3 says the manager's pane
+    opens here and names its one-time trust question (O1: said before the pick); after it,
+    the manager is up, with *Open the manager* and no start button of any kind."""
     machine, _ = _ready_machine(tmp_path)
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
-        seen: list[Any] = []
-        await press(pilot, page, "fleet-manager")
+        seen: list[Any] = [card(page, "fleet-status"), visible(page, "fleet-manager")]
+        await pick(pilot, page)
         seen.append(card(page, "fleet-status"))
-        seen.append((visible(page, "fleet-open"), visible(page, "fleet-coders")))
-        await press(pilot, page, "fleet-coders")
-        seen.append(card(page, "fleet-status"))
-        seen.append(visible(page, "fleet-coders"))
+        seen.append((visible(page, "fleet-open"), visible(page, "fleet-manager")))
+        seen.append(list(page.query("#fleet-coders")))
         seen.append([m.project_id for m in host.received if isinstance(m, WelcomeView.Progress)])
         return seen
 
-    after_manager, buttons, after_coders, coders_left, progress = hosted(machine, go)
-    assert machine.starts == [("prj_demo", True, 0), ("prj_demo", False, 2)]
-    assert "✓ manager — started" in after_manager and FLEET_UP not in after_manager
-    assert "trust" in after_manager  # the one-time question is named before the coders
-    assert buttons == (True, True)
-    assert "✓ coder-1 — started" in after_coders and "✓ coder-2 — started" in after_coders
-    assert FLEET_UP in after_coders and not coders_left
-    assert progress == ["prj_demo", "prj_demo"]
+    before, offered, after, buttons, coders_button, progress = hosted(machine, go)
+    assert "Pick a repo and its manager starts" in before, before
+    assert "Claude Code asks once whether you trust this folder" in before, before
+    assert not offered, "no start button before the pick: the pick is the start"
+    assert machine.starts == [("prj_demo", True, 0)]
+    assert "✓ manager — started" in after and MANAGER_UP in after, after
+    assert "coder" not in after, after
+    assert buttons == (True, False) and coders_button == []
+    assert progress == ["prj_demo"]
 
 
-def test_step_three_is_idempotent_against_a_live_fleet(tmp_path: Path) -> None:
+def test_the_pick_opens_a_running_manager_instead_of_starting_another(tmp_path: Path) -> None:
+    """``start_fleet`` is idempotent: picking a repo whose manager runs starts no second
+    manager, and no coder either (the coders running are the manager's own)."""
     machine, project = _ready_machine(tmp_path)
     machine.live = [_agent(project, "manager", "manager"), _agent(project, "coder-1", "coder")]
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> str:
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
+        await pick(pilot, page)
         return card(page, "fleet-status")
 
     text = hosted(machine, go)
-    labels = [agent.label for agent in machine.live]
-    assert labels == ["manager", "coder-1", "coder-2"]  # one coder added, no second manager
-    assert "✓ manager — running" in text and "✓ coder-2 — started" in text
+    assert [agent.label for agent in machine.live] == ["manager", "coder-1"]
+    assert "✓ manager — running" in text and MANAGER_UP in text, text
 
 
-def test_a_refusal_is_shown_inline(tmp_path: Path) -> None:
-    machine, _ = _ready_machine(tmp_path, refuse={"manager": "tmux is not installed"})
+def test_a_refusal_is_shown_inline_and_try_again_starts_again(tmp_path: Path) -> None:
+    machine, project = _ready_machine(tmp_path, refuse={"manager": "tmux is not installed"})
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool]:
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        await pick(pilot, page)
+        button = page.query_one("#fleet-manager", Button)
+        seen: list[Any] = [card(page, "fleet-status"), visible(page, "fleet-manager")]
+        seen += [str(button.label), page.project]
+        machine.refuse = {}
         await press(pilot, page, "fleet-manager")
-        return card(page, "fleet-status"), visible(page, "fleet-manager")
+        return [*seen, card(page, "fleet-status"), list(machine.starts)]
 
-    text, again = hosted(machine, go)
-    assert "✗ manager: tmux is not installed" in text and again
+    text, again, label, kept, after, starts = hosted(machine, go)
+    assert "✗ manager: tmux is not installed" in text and again and label == "Try again", text
+    assert kept == project, "the pick stays"
+    assert "✓ manager — started" in after and "tmux is not installed" not in after, after
+    assert starts == [(project.id, True, 0)] * 2
+
+
+def test_a_machine_short_of_memory_is_said_plainly_and_try_again_keeps_the_pick(
+    tmp_path: Path,
+) -> None:
+    """SL-11 (O5: the card only, the floor unchanged): the manager's start can meet the
+    memory floor, whose refusal names ``min_free_mb`` in ``[fleet]``, a setting no page
+    shows. Step 3 says plainly that there isn't enough free memory right now, with no
+    setting and no command, keeps the pick, and *Try again* starts it again."""
+    machine, project = _ready_machine(tmp_path, short_of_memory=True)
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        await pick(pilot, page)
+        button = page.query_one("#fleet-manager", Button)
+        seen: list[Any] = [card(page, "fleet-status"), visible(page, "fleet-manager")]
+        seen += [str(button.label), page.project]
+        machine.short_of_memory = False  # an app or two closed
+        await press(pilot, page, "fleet-manager")
+        return [*seen, card(page, "fleet-status"), list(machine.starts)]
+
+    text, again, label, kept, after, starts = hosted(machine, go)
+    assert f"✗ {welcome.SHORT_OF_MEMORY}" in text, text
+    for word in ("min_free_mb", "[fleet]", "MB", "capacity", "aisquare"):
+        assert word not in text, (word, text)
+    assert again and label == "Try again" and kept == project
+    assert "✓ manager — started" in after and welcome.SHORT_OF_MEMORY not in after, after
+    assert starts == [(project.id, True, 0)] * 2
+
+
+def test_over_ssh_step_three_says_before_the_pick_where_the_manager_starts(
+    tmp_path: Path,
+) -> None:
+    """ON1 over SSH on a Mac: Claude Code keeps its login in the Keychain, which an SSH login
+    can't read, so the fleet starts its manager from there only in a tmux server the Mac
+    started. Step 3 says so before the pick, in plain words, rather than a ✗ after it; the
+    pick still asks the start, which such a server takes. Never said at the Mac."""
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, list[Any]]:
+        said = card(page, "fleet-status")
+        await pick(pilot, page)
+        return said, list(machine.starts)
+
+    machine, project = _ready_machine(tmp_path, over_ssh=True)
+    said, starts = hosted(machine, go)
+    assert "over SSH" in said and "Keychain" in said and "at the Mac" in said, said
+    assert "then press Try again here" in said, "the start is the person's to ask again"
+    assert "aisquare" not in said and "rlx ui" not in said, "no command (R13)"
+    assert starts == [(project.id, True, 0)], "the pick still asks the start"
+    machine, _ = _ready_machine(tmp_path)
+    assert "SSH" not in hosted(machine, go)[0], "control: at the Mac, nothing is said"
 
 
 def test_step_three_waits_for_tmux_and_names_its_install(tmp_path: Path) -> None:
@@ -1282,16 +1425,17 @@ def test_open_the_manager_selects_its_row(tmp_path: Path) -> None:
     machine, _ = _ready_machine(tmp_path)
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[tuple[str, str]]:
-        await press(pilot, page, "fleet-manager")
+        await pick(pilot, page)
         await press(pilot, page, "fleet-open")
         return [(m.project_id, m.agent_id) for m in host.received if isinstance(m, AgentSelected)]
 
     assert hosted(machine, go) == [("prj_demo", "agt_manager")]
 
 
-def test_the_keyboard_follows_the_trust_question_then_the_coders(tmp_path: Path) -> None:
-    """After Start manager the manager's pane is next (Claude Code's trust question), then
-    the coders: focus is on each in turn, and on the visible primary button each time."""
+def test_the_keyboard_goes_from_the_pick_to_the_managers_pane(tmp_path: Path) -> None:
+    """Enter on step 1's row picks it and starts the manager; the keyboard then goes to
+    *Open the manager*, the visible primary button, where its trust question is answered,
+    and stays there once it is opened: nothing comes after it on this page (ON1)."""
     machine, _ = _ready_machine(tmp_path)
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[tuple[str, str]]:
@@ -1302,38 +1446,51 @@ def test_the_keyboard_follows_the_trust_question_then_the_coders(tmp_path: Path)
             assert isinstance(focused, Button) and focused in host.screen.focus_chain
             return str(focused.id), str(focused.variant)
 
-        page.query_one("#fleet-manager", Button).focus()
-        for _ in range(3):  # Start manager; Open the manager; Start the coders
+        first_candidate(page).focus()
+        for _ in range(2):  # the pick; Open the manager
             await pilot.press("enter")
             await settle_page(host)
             seen.append(where())
         return seen
 
-    after_start, after_open, after_coders = hosted(machine, go)
-    assert after_start == ("fleet-open", "primary")  # the trust question comes first
-    assert after_open == ("fleet-coders", "primary")  # then the coders
-    assert after_coders == ("fleet-open", "primary")  # and with the fleet up, the manager
-    assert [m for m in machine.starts] == [("prj_demo", True, 0), ("prj_demo", False, 2)]
+    after_pick, after_open = hosted(machine, go)
+    assert after_pick == ("fleet-open", "primary")  # the trust question comes first
+    assert after_open == ("fleet-open", "primary")
+    assert machine.starts == [("prj_demo", True, 0)]
 
 
-def test_tmux_installed_while_the_page_is_shown_opens_step_three(tmp_path: Path) -> None:
+def test_tmux_installed_while_the_page_is_shown_starts_the_picked_manager(tmp_path: Path) -> None:
+    """ON1 on a Mac without Homebrew: no tmux, so no manager can start. The pick still sets
+    the repo up, step 3 says tmux is what the manager waits for (a page, never a command),
+    and the manager starts by itself once a later look finds tmux, with no press."""
     missing = TmuxState(found=False, problem="tmux is not installed", hint="apt install tmux")
+    folder = tmp_path / "shop"
+    folder.mkdir()
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[bool, bool]:
-        before = visible(page, "fleet-manager")
+    def unlisted() -> Machine:
+        return Machine(claude=[READY], tmux=missing, found=Candidates(items=(here(folder),)))
+
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> list[Any]:
+        await pick(pilot, page)
+        seen: list[Any] = [list(machine.starts), card(page, "fleet-status")]
         machine.tmux = TmuxState(found=True, version=(3, 4))  # installed in another terminal
         for _ in range(60):
             await pilot.pause(0.05)
-            if visible(page, "fleet-manager"):
+            if machine.starts:
                 break
         await settle_page(host)
-        return before, visible(page, "fleet-manager")
+        return [*seen, list(machine.starts)]
 
-    machine, _ = _ready_machine(tmp_path, tmux=missing)
-    assert hosted(machine, go, recheck=0.05) == (False, True)
+    machine = unlisted()
+    before, said, after = hosted(machine, go, recheck=0.05)
+    assert machine.onboarded == [folder], "the pick set the repo up"
+    assert before == [], "no tmux: nothing started"
+    assert f"tmux is not installed — install it as {TMUX_INSTALL_PAGE} says" in said, said
+    assert "apt install" not in said, "a page, never a command (R13, Q1)"
+    assert after == [(project_id_for(folder), True, 0)], "started once tmux was found"
     # Control: with the re-check off, nothing notices.
-    machine, _ = _ready_machine(tmp_path, tmux=missing)
-    assert hosted(machine, go, recheck=0) == (False, False)
+    machine = unlisted()
+    assert hosted(machine, go, recheck=0)[2] == []
 
 
 def test_connect_works_while_a_folder_is_being_set_up(tmp_path: Path) -> None:
@@ -1405,10 +1562,10 @@ def test_old_error_lines_go_once_their_problem_has(tmp_path: Path) -> None:
         page.look(full=True)
         await settle_page(host)
         seen.append(card(page, "claude-status"))
-        await press(pilot, page, "fleet-manager")
+        await pick(pilot, page)  # its start meets a store that does not answer
         seen.append(card(page, "fleet-status"))
         machine.blind = None  # the store answers again
-        await press(pilot, page, "fleet-manager")
+        await press(pilot, page, "fleet-manager")  # Try again
         seen.append(card(page, "fleet-status"))
         return seen
 
@@ -1423,11 +1580,12 @@ def test_old_error_lines_go_once_their_problem_has(tmp_path: Path) -> None:
 def test_gh_missing_is_a_note_not_a_block(tmp_path: Path) -> None:
     machine, _ = _ready_machine(tmp_path, gh=False)
 
-    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, bool]:
-        return card(page, "fleet-status"), visible(page, "fleet-manager")
+    async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, list[Any]]:
+        await pick(pilot, page)
+        return card(page, "fleet-status"), list(machine.starts)
 
-    text, start = hosted(machine, go)
-    assert "gh is not installed" in text and start
+    text, starts = hosted(machine, go)
+    assert "gh is not installed" in text and starts == [("prj_demo", True, 0)]
 
 
 # --------------------------------------------------------------------------- in the shell
@@ -1538,20 +1696,33 @@ def test_tab_from_the_sidebar_lands_on_the_next_step(
     scripted: Callable[[Machine], None],
     tmp_path: Path,
 ) -> None:
+    """Before the pick, the next thing to do is step 1's repo row (ON1: the pick is the start),
+    whatever step 2 still needs; after it, step 2's Connect, which the pick's start waits on."""
+
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str | None:
         await pilot.press("tab")
         await settle_page(app)
-        return app.focused.id if app.focused is not None else None
+        return focus_name(app)
+
+    async def picked(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str | None:
+        first_candidate(page).press()
+        await settle_page(app)
+        app.sidebar.focus()
+        await settle_page(app)
+        return await go(pilot, app, page)
 
     ready, _ = _ready_machine(tmp_path)
     scripted(ready)
-    assert in_shell(ready, go) == "fleet-manager"  # steps 1 and 2 are done
+    assert in_shell(ready, go) == "Use demo-app"
     unhooked, _ = _ready_machine(tmp_path, claude=[UNHOOKED])
     scripted(unhooked)
-    assert in_shell(unhooked, go) == "claude-connect"  # control: step 2 is next
+    assert in_shell(unhooked, go) == "Use demo-app", "the pick first, connected or not"
+    unhooked, _ = _ready_machine(tmp_path, claude=[UNHOOKED])
+    scripted(unhooked)
+    assert in_shell(unhooked, picked) == "claude-connect", "control: then step 2 is next"
 
 
-def test_the_keyboard_alone_gets_from_a_new_folder_to_a_fleet(
+def test_the_keyboard_alone_gets_from_a_new_folder_to_a_running_manager(
     captain: str | None,
     fleet_rows: dict[str, list[FleetAgentStatus]],
     scripted: Callable[[Machine], None],
@@ -1564,25 +1735,22 @@ def test_the_keyboard_alone_gets_from_a_new_folder_to_a_fleet(
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[str | None]:
         focus: list[str | None] = []
-        for keys in (("tab", "enter"), ("enter",), ("enter",), ("tab", "enter")):
+        for keys in (("tab", "enter"), ("enter",)):
             await pilot.press(*keys)
             await settle_page(app)
-            focus.append(app.focused.id if app.focused is not None else None)
+            focus.append(focus_name(app))
         focus.append(card(page, "fleet-status"))
         return focus
 
     *focus, status = in_shell(machine, go)
-    assert machine.onboarded == [folder]  # Tab, Enter: the folder
+    assert machine.onboarded == [folder]  # Tab, Enter: the pick, set up
     assert machine.connects == 1  # Enter: Connect
-    assert machine.starts == [  # Enter: the manager; Tab, Enter: the coders
-        (project_id_for(folder), True, 0),
-        (project_id_for(folder), False, 2),
-    ]
-    assert FLEET_UP in (status or "")
-    assert focus == ["claude-connect", "fleet-manager", "fleet-open", "fleet-open"]
+    assert machine.starts == [(project_id_for(folder), True, 0)]  # then its manager, by itself
+    assert MANAGER_UP in (status or "")
+    assert focus == ["claude-connect", "fleet-open"]
 
 
-def test_signed_out_choosing_the_folder_hands_the_keyboard_to_start_manager_not_sign_in(
+def test_signed_out_the_pick_hands_the_keyboard_to_the_manager_not_sign_in(
     captain: str | None,
     fleet_rows: dict[str, list[FleetAgentStatus]],
     scripted: Callable[[Machine], None],
@@ -1590,24 +1758,22 @@ def test_signed_out_choosing_the_folder_hands_the_keyboard_to_start_manager_not_
 ) -> None:
     """#349's walk: with step 2 ✓ and signed out, *Sign in* is in the Tab order, and when
     step 1's button went away Textual moved the keyboard onto it, the next widget, so
-    Enter opened Accounts instead of starting the manager. Step 3 is the next thing to do."""
+    Enter opened Accounts. The manager is the next thing to do: the pick starts it, and the
+    keyboard goes to *Open the manager*."""
     folder = tmp_path / "demo-app"
     folder.mkdir()
     signed_out = dataclasses.replace(READY, signed_in=False)
     machine = Machine(claude=[signed_out], found=Candidates(items=(here(folder),)))
     scripted(machine)
 
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[str | None]:
-        focus: list[str | None] = []
-        for keys in (("tab", "enter"), ("enter",)):
-            await pilot.press(*keys)
-            await settle_page(app)
-            focus.append(app.focused.id if app.focused is not None else None)
-        return focus
+    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str | None:
+        await pilot.press("tab", "enter")
+        await settle_page(app)
+        return focus_name(app)
 
     focus = in_shell(machine, go)
     assert machine.onboarded == [folder]
-    assert focus == ["fleet-manager", "fleet-open"], "Enter started the manager"
+    assert focus == "fleet-open", "the pick started the manager"
     assert machine.starts == [(project_id_for(folder), True, 0)]
 
 
@@ -2002,8 +2168,7 @@ def test_an_agent_stopped_elsewhere_is_not_brought_back(
 
     ``fleet stop`` (the CLI, or the agent view's Stop) kills the window, and the row
     leaves the listing altogether. Kept from what the start said, the manager stayed
-    "started", Start manager stayed hidden, and Start the coders would have started
-    two coders under no manager.
+    "started", and no start was offered again.
     """
     machine, project = _ready_machine(tmp_path)
     with store_session() as store:
@@ -2016,19 +2181,21 @@ def test_an_agent_stopped_elsewhere_is_not_brought_back(
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        await press(pilot, page, "fleet-manager")
-        seen: list[Any] = [visible(page, "fleet-coders")]  # the manager is live
+        first_candidate(page).press()  # the pick: its manager starts
+        await settle_page(app)
+        seen: list[Any] = [visible(page, "fleet-open"), visible(page, "fleet-manager")]
         machine.live.clear()  # stopped elsewhere: window gone, row off the listing
         app.refresh_data()
         await frame_read(app)
         page.paint()  # what the page's refresh tick does
-        seen += [visible(page, "fleet-manager"), visible(page, "fleet-coders")]
+        start = page.query_one("#fleet-manager", Button)
+        seen += [visible(page, "fleet-manager"), str(start.label), visible(page, "fleet-open")]
         seen.append(card(page, "fleet-status"))
         return seen
 
-    coders_before, start_after, coders_after, status = in_shell(machine, go)
-    assert coders_before  # control: a live manager, by the frame, offers the coders
-    assert start_after and not coders_after
+    open_before, start_before, start_after, label, open_after, status = in_shell(machine, go)
+    assert open_before and not start_before  # control: a live manager, by the frame
+    assert start_after and label == "Start the manager" and not open_after
     assert "manager — started" not in status
 
 
@@ -2052,7 +2219,8 @@ def test_a_clock_that_steps_back_does_not_keep_a_stopped_agent_started(
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> tuple[bool, str]:
-        await press(pilot, page, "fleet-manager")
+        first_candidate(page).press()  # the pick: its manager starts
+        await settle_page(app)
         machine.live.clear()  # stopped elsewhere
         app.refresh_data()
         await frame_read(app)
@@ -2078,316 +2246,35 @@ def listed_by(machine: Machine, project: ProjectInfo, monkeypatch: pytest.Monkey
     list_agents_as(monkeypatch, listing)
 
 
-def test_coders_whose_windows_are_gone_are_not_counted_and_are_restarted(
+def test_a_lost_coder_the_manager_started_is_said_and_the_pick_restarts_nothing(
     captain: str | None,
     scripted: Callable[[Machine], None],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Step 3 counted every row that had not ended as running (review of #257). With the
-    coders' windows gone the sidebar showed ✗, while step 3 kept "Your fleet is up." and hid
-    Start the coders, so nothing replaced them. Each lost coder still holds a place under the
-    cap, so coders started beside both met it on every press, as after a reboot and the
-    manager's Restart (coder-4 refused at the default 4): they are restarted under their own
-    labels instead, and the card says so at once, before the shell reads its next frame."""
+    """ON1: Welcome starts no coder and restarts none; the manager starts its own when there
+    is work. A coder of the picked repo whose window is gone reads as the frame says (✗ lost,
+    never running: review of #257), the pick opens the running manager, and nothing else is
+    started or restarted."""
     machine, project = _ready_machine(tmp_path)
+    machine.live = [_agent(project, "manager", "manager"), _agent(project, "coder-1", "coder")]
+    machine.states["coder-1"] = "lost"  # its window gone
     listed_by(machine, project, monkeypatch)
     scripted(machine)
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
-        seen: list[Any] = [card(page, "fleet-status")]
-        machine.states.update({"coder-1": "lost", "coder-2": "lost"})  # their windows gone
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()  # what the page's refresh tick does
-        seen += [card(page, "fleet-status"), visible(page, "fleet-coders")]
-        await press(pilot, page, "fleet-coders")
-        seen += [card(page, "fleet-status"), visible(page, "fleet-coders")]
-        return seen
-
-    up, lost, offered, restarted, offered_after = in_shell(machine, go)
-    assert FLEET_UP in up and "✓ coder-1 — started" in up, "control: three running agents"
-    assert "✗ coder-1 — lost (pane gone)" in lost and FLEET_UP not in lost, lost
-    assert offered, "Start the coders is offered again"
-    assert machine.restarted == ["coder-1", "coder-2"]
-    assert sorted(agent.label for agent in machine.live) == ["coder-1", "coder-2", "manager"]
-    assert "✓ coder-1 — started" in restarted and "✓ coder-2 — started" in restarted, restarted
-    assert "lost" not in restarted and FLEET_UP in restarted, restarted
-    assert not offered_after
-
-
-@pytest.mark.parametrize("codename", ["otter-falcon", None], ids=["codename", "no-codename"])
-def test_a_refused_restart_is_said_under_its_coder_with_the_way_out(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    codename: str | None,
-) -> None:
-    """A lost coder's restart that ``fleet.restart`` refuses (its account slot removed, a
-    replay that cannot start) carries the lost row's own label, so the card left it out
-    behind "✗ coder-1 — lost": Start the coders stayed offered under the trust-question
-    line, and every press met the same refusal unseen (review of the sweep-2 fixes). The
-    reason is said under the coder, step 3 names the way out, and so does every press.
-
-    The command names the chosen project by the codename its first spawn gave it, which
-    the shell's frame has and step 1's copy of the project does not; else by its id."""
-    machine, project = _ready_machine(tmp_path)
-    reason = "cannot restart 'coder-1': no Claude account in slot 3 — see: aisquare accounts"
-    machine.refuse_restart = {"coder-1": reason}
-    listed_by(machine, project, monkeypatch)
-    if codename is not None:
-        with store_session() as store:  # what fleet.ensure_codename does at the first spawn
-            store.set_codename(project.id, codename)
-    assert project.codename is None, "premise: step 1's copy has no codename"
-    scripted(machine)
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
-        machine.states["coder-1"] = "lost"  # its window gone
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()  # what the page's refresh tick does
-        seen: list[Any] = []
-        for _ in range(2):
-            await press(pilot, page, "fleet-coders")
-            app.refresh_data()
-            await frame_read(app)
-            page.paint()  # the next frame, as the page's refresh tick paints it
-            seen.append(card(page, "fleet-status"))
-        seen.append(visible(page, "fleet-coders"))
-        return seen
-
-    first, second, offered = in_shell(machine, go)
-    assert machine.restarted == ["coder-1", "coder-1"], "each press asked again"
-    for text in (first, second):
-        lines = text.splitlines()
-        lost = lines.index("✗ coder-1 — lost (pane gone)")
-        assert lines[lost + 1] == f"✗ coder-1: {reason}", text
-        # The way out is the manager's: asq has no reap, and names no command (R13).
-        way_out = "its window is gone. Ask the manager to reap its row"
-        assert f"coder-1 could not be restarted: {way_out}" in text, text
-        assert "fleet reap" not in text and "--project" not in text, text
-        assert "trusting this folder" not in text, text
-    assert offered, "a refusal that may pass (a hand-over in flight) can still be retried"
-
-
-def _lost_and_refused(machine: Machine, reason: str) -> Callable[..., Awaitable[str]]:
-    """Up to a lost coder-1 whose restart was refused, as the step-3 card then reads."""
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> str:
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
-        machine.refuse_restart = {"coder-1": reason}
-        machine.states["coder-1"] = "lost"
+        first_candidate(page).press()  # the pick
+        await settle_page(app)
         app.refresh_data()
         await frame_read(app)
-        page.paint()
-        await press(pilot, page, "fleet-coders")
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
+        page.paint()  # what the page's refresh tick does
         return card(page, "fleet-status")
 
-    return go
-
-
-def test_a_refusal_is_about_its_own_row_and_goes_with_it(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A refused restart was matched by label and cleared only by the next press. Under a
-    later row with that label (restarted elsewhere once the account was back, then lost
-    again) it said a restart one press performs was refused, and advised a reap that ends
-    the row and its session; after a reap it named a block that was over (delta review).
-    It is said under the row it was about, and only while that row is in the frame."""
-    machine, project = _ready_machine(tmp_path)
-    listed_by(machine, project, monkeypatch)
-    scripted(machine)
-    reason = "cannot restart 'coder-1': no Claude account in slot 3 — see: aisquare accounts"
-    refused = _lost_and_refused(machine, reason)
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        seen: list[Any] = [await refused(pilot, app, page)]
-        machine.refuse_restart = {}  # the account is back: Restart in coder-1's own view
-        machine.restart(project, "coder-1", agent_id="agt_coder-1")
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
-        seen.append(card(page, "fleet-status"))
-        machine.states["coder-1"] = "lost"  # the new coder-1's window closes
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
-        seen.append(card(page, "fleet-status"))
-        await press(pilot, page, "fleet-coders")
-        seen.append(card(page, "fleet-status"))
-        return seen
-
-    before, restarted, lost_again, pressed = in_shell(machine, go)
-    assert reason in before and "Ask the manager to reap" in before, f"control: said: {before}"
-    assert FLEET_UP in restarted and reason not in restarted, restarted
-    assert "✗ coder-1 — lost (pane gone)" in lost_again, lost_again
-    assert reason not in lost_again and "Ask the manager" not in lost_again, lost_again
-    assert "trusting this folder" in lost_again, lost_again
-    assert machine.restarted == ["coder-1", "coder-1", "coder-1"], machine.restarted
-    assert "✓ coder-1 — started" in pressed and FLEET_UP in pressed, "one press resumes it"
-
-
-def test_a_restart_that_ended_its_row_keeps_its_refusal(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """For a vanished pane, ``fleet.restart`` ends the row and only then starts the
-    replacement, which can still fail (tmux refuses the window, git the worktree). The
-    next frame no longer held the row, so its refusal was dropped as if reaped: the card
-    went back to the trust-question line as if Start the coders had never been pressed
-    (delta review). It stays, like a refusal under a label no row holds, with no reap
-    advice for a row that is gone; the next press starts a coder in its place. The other
-    order, a row that stood after the start and was reaped, is the test below."""
-    machine, project = _ready_machine(tmp_path)
-    listed_by(machine, project, monkeypatch)
-    scripted(machine)
-    reason = "tmux refused the window for coder-1"
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
-        machine.refuse_restart, machine.restart_ends_row = {"coder-1": reason}, True
-        machine.states["coder-1"] = "lost"
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
-        await press(pilot, page, "fleet-coders")
-        landed = card(page, "fleet-status")  # on the frame the start landed on
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()  # the next frame, as the page's refresh tick paints it
-        seen = [landed, card(page, "fleet-status"), visible(page, "fleet-coders")]
-        machine.refuse_restart = {}
-        await press(pilot, page, "fleet-coders")
-        return [*seen, card(page, "fleet-status")]
-
-    landed, next_frame, offered, pressed = in_shell(machine, go)
-    assert f"✗ coder-1: {reason}" in landed and "fleet reap" not in landed, landed
-    assert "coder-1 — lost" not in next_frame, f"premise: the restart ended it: {next_frame}"
-    assert f"✗ coder-1: {reason}" in next_frame, next_frame
-    assert "fleet reap" not in next_frame and offered, next_frame
-    assert machine.restarted == ["coder-1"], "the second press started a coder in its place"
-    assert "✓ coder-1 — started" in pressed and FLEET_UP in pressed, pressed
-
-
-def test_a_refusal_goes_once_its_row_is_reaped(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """``aisquare fleet reap`` ends the lost row the refusal was about, so the block it named
-    is over: the card kept the refusal, under no row, until the next press (delta review).
-    The row stood in a frame read after the start, and left a later one: the order the test
-    above is not. A spawn's refusal under a label no row holds stays, as before (control)."""
-    machine, project = _ready_machine(tmp_path)
-    listed_by(machine, project, monkeypatch)
-    scripted(machine)
-    reason = "cannot restart 'coder-1': no Claude account in slot 3 — see: aisquare accounts"
-    refused = _lost_and_refused(machine, reason)
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[str]:
-        before = await refused(pilot, app, page)
-        machine.live = [agent for agent in machine.live if agent.label != "coder-1"]  # reaped
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
-        reaped = card(page, "fleet-status")
-        machine.cap = 2  # manager and coder-2: a spawn in coder-1's place meets the cap
-        await press(pilot, page, "fleet-coders")
-        return [before, reaped, card(page, "fleet-status")]
-
-    before, reaped, capped = in_shell(machine, go)
-    assert reason in before, f"control: said while its row is there: {before}"
-    assert reason not in reaped and "fleet reap" not in reaped, reaped
-    assert "✗ coder-1: demo-app already runs 2 agents" in capped, capped
-
-
-@dataclass
-class HeldRestart(Machine):
-    """A machine whose restart of coder-1 waits for ``release``: a start still in flight."""
-
-    release: threading.Event = field(default_factory=threading.Event)
-    entered: threading.Event = field(default_factory=threading.Event)
-
-    def restart(
-        self, project: ProjectInfo, label: str, *, agent_id: str | None = None
-    ) -> fleet_service.RestartReceipt:
-        if label == "coder-1":
-            self.entered.set()
-            self.release.wait(10)
-        return super().restart(project, label, agent_id=agent_id)
-
-
-@pytest.mark.parametrize("left", ["after-it-landed", "before-it-landed"])
-def test_a_refusal_goes_once_its_row_is_reaped_while_the_page_is_hidden(
-    captain: str | None,
-    scripted: Callable[[Machine], None],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    left: str,
-) -> None:
-    """Whether a refusal's row stood after the start was noted only when the page painted,
-    and a hidden page paints nothing. Left for another page once the start landed, or
-    while it ran, the user had coder-2 reaped there and came back to its refusal under no
-    row, as if the restart had ended the row itself (third delta review). It is noted on
-    every frame the shell reads, shown or not."""
-    machine, project = _ready_machine(tmp_path)
-    machine = HeldRestart(claude=machine.claude, found=machine.found)
-    listed_by(machine, project, monkeypatch)
-    scripted(machine)
-    reason = "cannot restart 'coder-2': no Claude account in slot 3 — see: aisquare accounts"
-
-    async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        machine.release.set()  # not held while the fleet comes up
-        await press(pilot, page, "fleet-manager")
-        await press(pilot, page, "fleet-coders")
-        machine.refuse_restart = {"coder-2": reason}
-        machine.states.update({"coder-1": "lost", "coder-2": "lost"})  # a reboot
-        app.refresh_data()
-        await frame_read(app)
-        page.paint()
-        if left == "after-it-landed":
-            await press(pilot, page, "fleet-coders")
-            app.action_add_project()  # `+`: another page, before the page's next tick
-            await settle_page(app)
-        else:
-            machine.release.clear()
-            page.query_one("#fleet-coders", Button).press()
-            # coder-1's restart is held on purpose: settle no worker group while it is.
-            await settle_until(app, machine.entered.is_set, group="held")
-            app.action_add_project()
-            await settle_page(app, group="held")
-            machine.release.set()  # the start lands while the page is hidden
-            await settle_page(app)
-        seen: list[Any] = [page.display, page.steps["coder-2"].outcome]
-        app.refresh_data()  # the shell's tick while the user is away
-        await frame_read(app)
-        machine.live = [agent for agent in machine.live if agent.label != "coder-2"]  # reaped
-        app.refresh_data()
-        await frame_read(app)
-        await app.action_welcome()  # `w`
-        await settle_page(app)
-        return [*seen, card(page, "fleet-status")]
-
-    shown, outcome, back = in_shell(machine, go)
-    assert not shown and outcome == "refused", "premise: refused, with the page hidden"
-    assert reason not in back, back
-    assert "✓ coder-1" in back and "coder-2" not in back, back
+    status = in_shell(machine, go)
+    assert machine.starts == [(project.id, True, 0)] and machine.restarted == []
+    assert sorted(agent.label for agent in machine.live) == ["coder-1", "manager"]
+    assert "✓ manager — running" in status and "✗ coder-1 — lost (pane gone)" in status, status
+    assert MANAGER_UP in status, status
 
 
 def test_update_waits_for_welcomes_real_start_by_its_workers_name(
@@ -2397,8 +2284,8 @@ def test_update_waits_for_welcomes_real_start_by_its_workers_name(
     tmp_path: Path,
 ) -> None:
     """Update and Uninstall wait for every worker that writes, found by name on the app's
-    worker manager (round 16 of #257). Welcome's real Start manager, held in its spawn, is
-    found by the name the page gives it, and the toast says what it is."""
+    worker manager (round 16 of #257). Welcome's real manager start (the pick's), held in
+    its spawn, is found by the name the page gives it, and the toast says what it is."""
     ready, project = _ready_machine(tmp_path)
     machine = HeldStart(claude=ready.claude, found=ready.found)
     listed_by(machine, project, monkeypatch)
@@ -2407,7 +2294,7 @@ def test_update_waits_for_welcomes_real_start_by_its_workers_name(
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
         said: list[str] = []
         app.notify = lambda message, **_: said.append(str(message))  # type: ignore[method-assign]
-        page.query_one("#fleet-manager", Button).press()
+        first_candidate(page).press()  # the pick: its manager starts
         # The start is held on purpose: settle no worker group while it is.
         await settle_until(app, machine.entered.is_set, group="held")
         app.post_message(DoctorView.HandOff(("upgrade", "--reopen")))
@@ -2434,14 +2321,15 @@ def test_a_spawn_refusal_is_not_said_under_a_row_that_came_later(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A refused Start manager, then a manager started elsewhere that is lost later: the
+    """A refused manager start, then a manager started elsewhere that is lost later: the
     old refusal was painted under that manager's row, about a start it never met."""
     machine, project = _ready_machine(tmp_path, refuse={"manager": "MGR-REFUSED at the cap"})
     listed_by(machine, project, monkeypatch)
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[str]:
-        await press(pilot, page, "fleet-manager")
+        first_candidate(page).press()  # the pick: its start is refused
+        await settle_page(app)
         refused = card(page, "fleet-status")
         machine.live.append(_agent(project, "manager", "manager"))  # `fleet spawn manager`
         machine.states["manager"] = "lost"
@@ -2462,15 +2350,16 @@ def test_an_agent_the_page_started_that_exited_is_said(
     tmp_path: Path,
 ) -> None:
     """An agent that exits as it starts (a binary that fails) leaves an ended row, which the
-    page leaves out: the card read as if Start manager had never been pressed, and every
-    press started one more manager that exited unseen. It says the agent exited, with its
-    exit status, and where its last screen is."""
+    page leaves out: the card read as if no start had been made, and every press started
+    one more manager that exited unseen. It says the agent exited, with its exit status,
+    and where its last screen is."""
     machine, project = _ready_machine(tmp_path)
     listed_by(machine, project, monkeypatch)
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        await press(pilot, page, "fleet-manager")
+        first_candidate(page).press()  # the pick: its manager starts
+        await settle_page(app)
         started = card(page, "fleet-status")
         machine.exit("manager", 3)
         app.refresh_data()
@@ -2501,20 +2390,25 @@ def test_a_fleet_whose_server_is_gone_is_not_called_up(
     """asq opened again after a reboot or a kill-server: every row reads ``unknown`` (tmux
     cannot be asked), or ``lost`` once a new server runs. Step 3 said all three were
     running and the fleet was up, with both start buttons hidden (review of #257). It
-    now says what the frame says, and Open leads to the manager's Restart."""
-    machine, project = _ready_machine(tmp_path)
+    now says what the frame says, and Open leads to the manager's Restart: the pick's
+    start, which ``fleet.spawn`` refuses for a manager in either state, offers no button."""
+    why = "the manager is not running: restart it from its own view"
+    machine, project = _ready_machine(tmp_path, refuse={"manager": why})
     labels = {"manager": "manager", "coder-1": "coder", "coder-2": "coder"}
     machine.live = [_agent(project, label, role) for label, role in labels.items()]
     listed_by(machine, project, monkeypatch)
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[Any]:
-        buttons = [visible(page, b) for b in ("fleet-manager", "fleet-open", "fleet-coders")]
+        first_candidate(page).press()  # the pick, on a repo whose fleet is listed
+        await settle_page(app)
+        page.paint()
+        buttons = [visible(page, b) for b in ("fleet-manager", "fleet-open")]
         next_step = page.next_button()
         return [card(page, "fleet-title"), card(page, "fleet-status"), buttons, next_step]
 
     title, status, _, _ = in_shell(machine, go)
-    assert "✓" in title and FLEET_UP in status, "control: three running agents are a fleet"
+    assert "✓" in title and MANAGER_UP in status, "control: a running manager is up"
     machine.states = dict.fromkeys(labels, state)
     title, status, buttons, next_step = in_shell(machine, go)
     line = {
@@ -2522,8 +2416,8 @@ def test_a_fleet_whose_server_is_gone_is_not_called_up(
         "lost": "✗ manager — lost (pane gone)",
     }[state]
     assert line in status and "Open the manager to restart it." in status, status
-    assert FLEET_UP not in status and "running" not in status and "✓" not in title, status
-    assert buttons == [False, True, False], "Open the manager, not Start manager"
+    assert MANAGER_UP not in status and "running" not in status and "✓" not in title, status
+    assert buttons == [False, True], "Open the manager, no start button"
     assert next_step is not None and next_step.id == "fleet-open"
 
 
@@ -2533,6 +2427,8 @@ def test_step_one_follows_the_frame_when_a_folder_is_listed_elsewhere(
     scripted: Callable[[Machine], None],
     tmp_path: Path,
 ) -> None:
+    """`aisquare init` in another terminal lists the folder asq started in: step 1's row
+    follows the frame (listed now, nothing to set up), and picks nothing (ON1)."""
     root = tmp_path / "app"
     root.mkdir()
     pid = project_id_for(root)
@@ -2544,18 +2440,24 @@ def test_step_one_follows_the_frame_when_a_folder_is_listed_elsewhere(
     machine = Machine(claude=[READY], found=found)
     scripted(machine)
 
+    def row(page: WelcomeView) -> str | None:
+        """The project step 1's row is listed as, if it is."""
+        items = page.candidates.items if page.candidates is not None else ()
+        return items[0].project.id if items and items[0].project is not None else None
+
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> list[str | None]:
-        seen = [page.project.id if page.project else None]
+        seen = [row(page)]
         with store_session() as store:  # `aisquare init` in another terminal
             store.onboard_project(ProjectInfo(id=pid, root=root))
         app.refresh_data()
         await frame_read(app)
         page._tick()  # the page's refresh tick
         await settle_page(app)
-        seen.append(page.project.id if page.project else None)
+        seen += [row(page), page.project.id if page.project else None]
         return seen
 
-    assert in_shell(machine, go) == [None, pid]
+    assert in_shell(machine, go) == [None, pid, None]
+    assert machine.starts == []
 
 
 def test_the_page_hosted_alone_asks_the_store_itself() -> None:
@@ -2579,9 +2481,7 @@ def test_claudes_sign_in_asks_for_the_managers_account_and_opens_its_login(tmp_p
     machine, _project = _ready_machine(tmp_path, claude=[signed_out], sign_in_slot=3)
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[str, list[Any]]:
-        await settle_until(
-            page.app, lambda: page.project is not None and visible(page, "claude-sign-in")
-        )
+        await settle_until(page.app, lambda: visible(page, "claude-sign-in"))
         text = card(page, "claude-status")
         await press(pilot, page, "claude-sign-in")
         return text, list(host.received)
@@ -2619,6 +2519,8 @@ def test_finished_steps_fold_to_one_line_each(
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> dict[str, Any]:
+        await settle_until(app, lambda: bool(page.query(".use-candidate")))
+        first_candidate(page).press()  # the pick
         await settle_until(app, lambda: page.project is not None and page.claude is not None)
         await settle_page(app)
         seen: dict[str, Any] = {}
@@ -2639,7 +2541,7 @@ def test_finished_steps_fold_to_one_line_each(
     if size == (80, 24):
         assert f"✓ {READY.version} · signed in" in claude_row, "whole at the contract's size"
     assert seen["change"], "step 1's Change stays, on its line"
-    assert seen["fleet"] > 1, "step 3, not done, is not folded"
+    assert seen["fleet"] > 1, "step 3, the page's point once its manager is up, never folds"
 
 
 def test_step_two_does_not_fold_while_it_still_offers_a_sign_in(tmp_path: Path) -> None:
@@ -2647,7 +2549,7 @@ def test_step_two_does_not_fold_while_it_still_offers_a_sign_in(tmp_path: Path) 
     machine, _project = _ready_machine(tmp_path, claude=[signed_out])
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> tuple[int, bool]:
-        await settle_until(page.app, lambda: page.claude is not None and page.project is not None)
+        await settle_until(page.app, lambda: page.claude is not None)
         await settle_page(page.app)
         return page.query_one("#step-claude").content_region.height, visible(page, "claude-sign-in")
 
@@ -2656,7 +2558,7 @@ def test_step_two_does_not_fold_while_it_still_offers_a_sign_in(tmp_path: Path) 
 
 
 def test_step_three_says_in_plain_words_what_it_waits_for(tmp_path: Path) -> None:
-    """The fleet's card, before steps 1 and 2: what the user does, not "once there is"."""
+    """The manager's card, before steps 1 and 2: what the user does, not "once there is"."""
 
     async def go(pilot: Pilot[None], page: WelcomeView, host: Host) -> str:
         await settle_until(page.app, lambda: page.claude is not None)
@@ -2664,27 +2566,27 @@ def test_step_three_says_in_plain_words_what_it_waits_for(tmp_path: Path) -> Non
         return card(page, "fleet-status")
 
     said = hosted(Machine(claude=[MISSING]), go)
-    assert said.startswith("The fleet can start once you pick a project (step 1) and install ")
+    assert said.startswith("Your manager starts once you pick a repo (step 1) and install ")
     assert "once there is" not in said
 
 
-def test_start_fleet_opens_the_manager_in_place_and_the_coders_follow_its_trust_answer(
+def test_the_pick_opens_the_manager_in_place_and_no_coder_follows_its_trust_answer(
     captain: str | None,
     scripted: Callable[[Machine], None],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """M4/L3: one *Start fleet*. The manager starts, and its pane opens in place once the
-    shell lists it, where its folder-trust question is answered; the coders wait for that
-    answer and then start on their own: none before."""
+    """M4/L3, reshaped by ON1: no *Start fleet*, the pick is the start. The manager starts,
+    and its pane opens in place once the shell lists it, where its folder-trust question is
+    answered. No coder starts, before the answer or after it: the manager starts its own."""
     machine, project = _ready_machine(tmp_path, trust=threading.Event())
     listed_by(machine, project, monkeypatch)
     scripted(machine)
 
     async def go(pilot: Pilot[None], app: FleetApp, page: WelcomeView) -> dict[str, Any]:
-        seen: dict[str, Any] = {"label": str(page.query_one("#fleet-manager", Button).label)}
-        await settle_until(app, lambda: visible(page, "fleet-manager"))
-        page.query_one("#fleet-manager", Button).press()
+        await settle_until(app, lambda: bool(page.query(".use-candidate")))
+        seen: dict[str, Any] = {"offered": visible(page, "fleet-manager")}
+        first_candidate(page).press()  # the pick
         # The wait on the trust answer is held on purpose: settle the page's other work only.
         await settle_until(
             app,
@@ -2695,12 +2597,13 @@ def test_start_fleet_opens_the_manager_in_place_and_the_coders_follow_its_trust_
         seen["shown"] = app.content.current == f"agent-{manager.id}"
         seen["before"] = list(machine.starts)
         machine.trust.set()  # type: ignore[union-attr]  # answered in the manager's pane
-        await settle_until(app, lambda: len(machine.starts) > 1)
+        await settle_until(app, lambda: "trust" not in page.busy)
+        await settle_page(app)
         seen["after"] = list(machine.starts)
         return seen
 
     seen = in_shell(machine, go)
-    assert seen["label"] == "Start fleet"
+    assert not seen["offered"], "no start button: the pick is the start"
     assert seen["shown"], "the manager's own view, its pane taking the keyboard"
-    assert seen["before"] == [(project.id, True, 0)], "no coder before the trust answer"
-    assert seen["after"] == [(project.id, True, 0), (project.id, False, first_run.CODERS)]
+    assert seen["before"] == [(project.id, True, 0)], "the manager alone"
+    assert seen["after"] == seen["before"], "no coder follows the trust answer"

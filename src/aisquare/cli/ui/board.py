@@ -99,6 +99,7 @@ from aisquare.cli.ui.theme import (
     rich_ink,
     role_ink,
     role_key,
+    silence_level,
     silenced,
     text_on,
     theme_tones,
@@ -1552,11 +1553,14 @@ class BoardPanel(Vertical):
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
-        # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
-        # it is on, and turning it off rings for nothing the bell saw meanwhile.
-        heard, born = needs_model.frame(self.agents), needs_model.born(self.agents)
-        if self.standalone and self._bell.ring(heard, _now(), born=born):
-            self.app.bell()
+        # From the rows as they are, silence mode or not (OA2): silence hears no need, its
+        # critical-only choice the critical ones alone (SM1, ``needs.heard_kinds``), and the
+        # bell remembers each frame, so turning it off rings for nothing it saw meanwhile.
+        seen, born = needs_model.frame(self.agents), needs_model.born(self.agents)
+        heard = needs_model.heard_kinds(silence_level(self))
+        if self.standalone and self._bell.ring(seen, _now(), born=born, heard=heard):
+            need_bell = getattr(self.app, "need_bell", None)
+            (need_bell if callable(need_bell) else self.app.bell)()
         self._draw_agents()
 
     def _drawn_agents(self) -> list[FleetAgentStatus] | None:

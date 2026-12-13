@@ -11,6 +11,7 @@ only where they are the thing under test.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -1220,13 +1221,20 @@ def _started(pids: Path) -> list[int]:
         return []
 
 
-def _gone(pid: int, *, within: float = 1.0) -> bool:
+ENDED_WITHIN_S = 10.0
+"""How long a process the import ended is given to read as ended (:func:`_gone`). Not a measure
+of speed: the look returns as the process ends, and only one left running waits all of it."""
+
+
+def _gone(pid: int, *, within: float = ENDED_WITHIN_S) -> bool:
     """Whether ``pid`` has ended within ``within`` seconds: there is no such process, or it is
     a zombie, which has ended and only waits for what adopted it to collect its status. The
     stand-in's ``sleep`` outlives its shell by an instant and is adopted by the init or the
     subreaper above the test, which reaps on its own time: on a loaded Linux runner that took
     more than the second this waited, and the import that ended it read as one that left it
-    running (CI 41840707223, attempt 1, py3.12 shard 1/4)."""
+    running (CI 41840707223, attempt 1, py3.12 shard 1/4). A second was still too short for a
+    process the kill had not yet ended (CI 48240894471, attempt 1, py3.13-ambient-proxy-up
+    shard 1/4): the look now waits :data:`ENDED_WITHIN_S`, polled, for the end itself."""
     deadline = time.monotonic() + within
     while True:
         try:
@@ -1254,6 +1262,34 @@ def _zombie(pid: int) -> bool:
         ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
     )
     return shown.stdout.strip().startswith("Z")
+
+
+def _states(pids: list[int]) -> str:
+    """What ``ps`` says of each of ``pids``: its state, age and command."""
+    shown = subprocess.run(
+        ["ps", "-o", "pid=,stat=,etime=,command=", "-p", ",".join(map(str, pids))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return "; ".join(line.strip() for line in shown.stdout.splitlines()) or "none of them left"
+
+
+def _ran_on(pids: list[int]) -> list[str]:
+    """Of ``pids``, each that has not ended within :data:`ENDED_WITHIN_S`, all looked at
+    against one deadline, with what ``ps`` says of it: a failure says which ran on, and how."""
+    deadline = time.monotonic() + ENDED_WITHIN_S
+    left = [pid for pid in pids if not _gone(pid, within=max(0.0, deadline - time.monotonic()))]
+    return [
+        f"{pid}: "
+        + subprocess.run(
+            ["ps", "-o", "stat=,command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        for pid in left
+    ]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a zombie is POSIX's")
@@ -1284,7 +1320,9 @@ def test_a_cancel_ends_the_manager_engines_claude_and_its_children_within_two_se
     engines: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#211: the engine's ``claude -p`` ran on to the 180-second timeout after a Cancel.
-    Now it, and what it started, end within two seconds of the cancel."""
+    Now the cancel is over within two seconds, and it and what it started have ended: each is
+    looked at for up to :data:`ENDED_WITHIN_S`, which a process the cancel ended needs on a
+    loaded runner, and which one it never signalled (a ``sleep 60``) outlives."""
     script, pids = _stand_in_claude(tmp_path)
     monkeypatch.setenv("AISQUARE_BIN_MANAGER", str(script))
     cancel = threading.Event()
@@ -1307,7 +1345,57 @@ def test_a_cancel_ends_the_manager_engines_claude_and_its_children_within_two_se
     started = _started(pids)
     assert len(started) == 2, "the stand-in and its sleep were both running"
     assert ended_at - set_at[0] <= 2.0, f"cancel to return: {ended_at - set_at[0]:.2f} s"
-    assert all(_gone(pid) for pid in started), f"left running: {started}"
+    assert _ran_on(started) == [], "left running"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in is a POSIX shell script")
+def test_a_ctrl_c_the_instant_the_engines_claude_starts_leaves_nothing_of_it_running(
+    engines: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FL1b: the engine's ``Popen`` ran before the wait that ends what it started. A Ctrl-C
+    that landed once the agent ran, inside ``Popen`` before it handed the agent back, raised
+    ``KeyboardInterrupt`` with nothing to end, and the agent and its child ran on in their own
+    session. Here the Ctrl-C is a real SIGINT to this process, raised the moment the stand-in
+    has written both pids and before ``Popen`` returns."""
+    script, pids = _stand_in_claude(tmp_path)
+    monkeypatch.setenv("AISQUARE_BIN_MANAGER", str(script))
+    interrupted: list[int] = []
+
+    class StartedThenInterrupted(subprocess.Popen[str]):
+        """The stand-in's start, and the Ctrl-C once it runs; every other process as it was."""
+
+        def __init__(self, args: Any, *more: Any, **options: Any) -> None:
+            super().__init__(args, *more, **options)
+            if interrupted or str(script) not in [str(arg) for arg in args]:
+                return
+            deadline = time.monotonic() + 10
+            while len(_started(pids)) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)  # the stand-in runs: wait for it to name itself and its child
+            interrupted.append(len(_started(pids)))
+            signal.raise_signal(signal.SIGINT)  # the Ctrl-C, before Popen hands the agent back
+
+    monkeypatch.setattr(subprocess, "Popen", StartedThenInterrupted)
+    handler = signal.signal(signal.SIGINT, signal.default_int_handler)  # Python's own, as a CLI's
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            # A Ctrl-C lost would wait out this timeout, not 180 s, and fail at the raises.
+            persona_import.draft_with_manager("Be kind in reviews.", condense=False, timeout=20)
+        restored = signal.getsignal(signal.SIGINT)
+        started = _started(pids)
+        left = _ran_on(started)
+    finally:
+        signal.signal(signal.SIGINT, handler)
+        # What a failure left: the stand-in's whole group. sys.platform, not os.name: it is
+        # the check mypy's Windows leg reads past killpg on.
+        if sys.platform != "win32":
+            for group in _started(pids)[:1]:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(group, signal.SIGKILL)
+
+    assert interrupted == [2], "the Ctrl-C came once the stand-in and its child ran"
+    assert len(started) == 2
+    assert left == [], "the stand-in or its child ran on"
+    assert restored is signal.default_int_handler, "the Ctrl-C handler from before is back"
 
 
 def test_a_cancel_already_set_starts_no_engine_and_an_api_answer_after_it_is_dropped(
@@ -1377,14 +1465,22 @@ def test_ctrl_c_ends_the_import_and_its_claude_and_exits_130(tmp_path: Path) -> 
         assert len(_started(pids)) == 2, f"the stand-in never started: {cli.communicate()}"
         interrupted_at = time.monotonic()
         cli.send_signal(signal.SIGINT)
-        _out, err = cli.communicate(timeout=15)
+        try:
+            _out, err = cli.communicate(timeout=15)
+        except subprocess.TimeoutExpired as late:
+            # Seen twice in large local gates, never in CI (FL1b, finding B). What each process
+            # was doing tells a starved CLI (R) from one still waiting on its engine (S).
+            pytest.fail(
+                f"no exit within 15 s of the Ctrl-C; stderr so far {late.stderr!r}; "
+                + _states([cli.pid, *_started(pids)])
+            )
         took = time.monotonic() - interrupted_at
     finally:
         if cli.poll() is None:
             cli.kill()
 
     assert cli.returncode == 130, err
-    assert all(_gone(pid) for pid in _started(pids)), "the stand-in or its child ran on"
+    assert _ran_on(_started(pids)) == [], "the stand-in or its child ran on"
     assert took <= 2.0, f"Ctrl-C to exit: {took:.2f} s"
     assert "Import cancelled. Nothing was written." in err
     assert not (_user_layer() / "kind-reviewer").exists()

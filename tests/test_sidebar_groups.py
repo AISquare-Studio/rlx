@@ -108,8 +108,8 @@ def header(app: FleetApp, name: str) -> GroupHeader:
 
 
 def listed(app: FleetApp) -> list[str]:
-    """The projects list as shown: cards by id, headers by name, the Pinned label, and a
-    group's empty line as ``empty:<group name>``."""
+    """The projects list as shown: cards by id, headers by name, and a group's empty line as
+    ``empty:<group name>``."""
     names = {h.group.id: h.group.name for h in app.sidebar.query(GroupHeader)}
     out: list[str] = []
     for child in app.sidebar.query_one("#projects").children:
@@ -119,8 +119,6 @@ def listed(app: FleetApp) -> list[str]:
             out.append(f"empty:{names[child.group_id]}")
         elif isinstance(child, GroupHeader):
             out.append(f"group:{child.group.name}")
-        elif child.id == "pinned-label":
-            out.append("pinned")
         elif child.id and child.id.startswith("card-"):
             out.append(child.id.removeprefix("card-"))
     return out
@@ -500,10 +498,10 @@ def test_delete_group_names_the_group_and_its_projects_and_keeps_every_project(
     assert seen["note"] == (
         "tools: its 2 projects move back to the top level. No project is deleted."
     )
-    assert seen["after"] == ["pinned", "prj_c", "prj_a", "prj_b"], "both at the top level"
+    assert seen["after"] == ["prj_c", "prj_a", "prj_b"], "both at the top level"
     assert seen["projects"] == ["prj_a", "prj_b", "prj_c"], "no project is gone"
     assert seen["told"] == ["Deleted group tools · Undo: ctrl+z"]
-    assert seen["undone"] == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
+    assert seen["undone"] == ["prj_c", "group:tools", "prj_b", "prj_a"]
     assert stored_names() == {"tools"}
 
 
@@ -619,7 +617,7 @@ def test_pin_collapse_and_move_from_the_menu_each_work_and_u_or_ctrl_z_undoes_ea
     assert drive(go) == [
         (MOVE_UP, ["group:b", "prj_b", "group:a", "prj_a", "group:c", "prj_c"], before),
         (MOVE_DOWN, ["group:a", "prj_a", "group:c", "prj_c", "group:b", "prj_b"], before),
-        (PIN, ["pinned", "group:b", "prj_b", "group:a", "prj_a", "group:c", "prj_c"], before),
+        (PIN, ["group:b", "prj_b", "group:a", "prj_a", "group:c", "prj_c"], before),
         (COLLAPSE, ["group:a", "prj_a", "group:b", "group:c", "prj_c"], before),
     ]
 
@@ -656,9 +654,9 @@ def test_the_menu_offers_only_the_moves_that_would_move_the_group(
     assert seen["a"][0] == [RENAME, PIN, COLLAPSE, MOVE_DOWN]
     assert seen["b"][0] == [RENAME, PIN, COLLAPSE, MOVE_UP]
     assert seen["c"][0] == [RENAME, PIN, COLLAPSE]
-    assert seen["a"][1][1:3] == ["📌 Pin", "▸ Collapse"]
+    assert seen["a"][1][1:3] == [f"{icons.PINNED_ICON} Pin", "▸ Collapse"]
     assert seen["b"][1][2] == "▾ Expand"
-    assert seen["c"][1][1] == "📌 Unpin"
+    assert seen["c"][1][1] == f"{icons.PINNED_ICON} Unpin"
 
 
 def test_ctrl_z_in_the_sidebar_never_reaches_a_settings_pages_undo(
