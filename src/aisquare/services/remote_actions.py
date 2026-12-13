@@ -27,8 +27,12 @@ the rest is here:
   refusal that needed none. No tell types into a dialog either. ``auto``,
   which is ``fleet tell``, files its text as a board note while one may be up,
   and ``send-keys`` with ``dialog_guard`` types only into a pane at rest
-  (:func:`action_keys_guard`). A stop, restart or switch that fails after the
-  guard's Escape says that the Escape went.
+  (:func:`action_keys_guard`). ``prompt``, ``interrupt`` and ``send-keys`` with
+  ``dialog_guard`` also read the pane's screen, as its own agent reads it, last before
+  they type and before an interrupt's Escape (:func:`action_screen_dialog`, TL1): Claude
+  Code's account prompt, which neither its hooks nor its transcript tell of, and any menu
+  no reader names, refuse as any dialog does. A stop, restart or switch that fails after
+  the guard's Escape says that the Escape went.
 * **One action per agent at a time.** ``remote_server.remote_agent_lock`` is
   taken without waiting, and the needs card's quick answers take it too (409
   ``busy``).
@@ -91,6 +95,7 @@ if TYPE_CHECKING:
     from starlette.responses import Response
     from starlette.routing import BaseRoute
 
+    from aisquare.core.tmux import TmuxServer
     from aisquare.models import FleetAgent, ProjectInfo
     from aisquare.services.fleet import TellResult
     from aisquare.services.remote_needs import AgentNow
@@ -987,13 +992,36 @@ class ActionGuardLast:
         return self.dismissed is True
 
 
-def action_prompt_up(label: str) -> RequestError:
-    """409 ``dialog_open`` for text about to be typed while the agent shows a dialog."""
+def action_prompt_up(label: str, showing: str | None = None) -> RequestError:
+    """409 ``dialog_open`` for text about to be typed while the agent shows a dialog: ``showing``,
+    what its screen names (:func:`action_screen_dialog`), or a prompt."""
     return RequestError(
         409,
         "dialog_open",
-        f"{label} is showing a prompt; typing now would answer it — answer it or dismiss it first",
+        f"{label} is showing {showing or 'a prompt'}; typing now would answer it — answer it "
+        "or dismiss it first",
     )
+
+
+def action_screen_dialog(agent: FleetAgent, server: TmuxServer | None = None) -> str | None:
+    """What ``agent``'s pane shows right now that typed text and its Enter must not go into, in
+    the owner's words, read off its screen by its own agent (``captain.screen.typing_refused``,
+    TL1): its own dialogs (Claude Code's account prompt and pickers among them, which needs-you
+    does not read off a Claude Code screen) and any menu no reader names. ``agent`` is the row a
+    listing placed (:func:`action_pane_agent`: its pane and agent its launch record's), as the
+    draft guard reads it, on ``server`` where the caller has it already. ``None`` for none, and
+    for a screen tmux will not show, as the draft guard reads one: the paste meets that tmux
+    next."""
+    from aisquare.core.tmux import TmuxError
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services.captain import screen as pane_screen
+
+    try:
+        on = server if server is not None else fleet_service.server_of(agent)
+        lines = on.capture(agent.pane_id).lines
+    except TmuxError:
+        return None
+    return pane_screen.typing_refused(agent, lines)
 
 
 def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
@@ -1020,9 +1048,12 @@ def action_keys_guard(target: ProjectInfo, label: str, pin: str) -> None:
     """
     snap = action_fleet_call(lambda: remote_needs.needs_single_agent_now(target, label))
     snap = action_still_pinned(target, label, pin, snap, escaped=False)
-    action_pane_agent(snap, label)
+    agent = action_pane_agent(snap, label)
     if remote_needs.needs_dialog_open(snap):
         raise action_prompt_up(label)
+    showing = action_screen_dialog(agent)
+    if showing is not None:
+        raise action_prompt_up(label, showing)
     if remote_needs.needs_tool_pending(snap):
         raise RequestError(
             409,
@@ -1137,6 +1168,20 @@ def action_paste(
             f"{sent}{label}: {held}, which nothing types over — nothing was typed",
             audit=trail(f"delivered=no{escape} failed=draft"),
         )
+    # Nor into a dialog, whose Enter picks for the person (TL1): asked last before the paste,
+    # an Interrupt & tell's Escape already in. Audited once that Escape went, as every refusal
+    # after something reached the agent is.
+    showing = action_screen_dialog(agent, server)
+    if showing is not None:
+        up = action_prompt_up(label, showing)
+        raise RequestError(
+            409,
+            up.error,
+            sent + up.message,
+            audit=trail(f"delivered=no{escape} failed=dialog_open") if interrupted else None,
+        )
+    from aisquare.services.captain import screen as pane_screen
+
     with prompt_origin.sent_by(prompt_origin.HUMAN):  # the phone's holder sent it
         told = fleet_service.type_then_enter(
             server,
@@ -1145,6 +1190,18 @@ def action_paste(
             label,
             press="press Enter on the pad",
             origin=prompt_origin.TELL,
+            # Read again right before the Enter: a dialog that came up as the text went in
+            # takes no Enter either (TL1).
+            dialog=lambda lines, typed: pane_screen.typing_refused(agent, lines, typed),
+        )
+    if not isinstance(told, fleet_service.PaneWrite) and told.dialog is not None:
+        raise RequestError(
+            409,
+            "dialog_open",
+            f"{sent}{label} is showing {told.dialog}, which came up as the text went in; "
+            "nothing was pressed, and the text may sit unsent in its input box — answer it or "
+            "dismiss it, then look at its pane before you send again",
+            audit=trail(f"delivered=unsent{escape} failed=dialog_open"),
         )
     if isinstance(told, fleet_service.PaneWrite):
         if told.typed == "maybe":
@@ -1200,7 +1257,7 @@ def action_type_now(
     snap = snap if snap is not None else action_snapshot(target, label, pin)
     if remote_needs.needs_dialog_open(snap):
         raise action_prompt_up(label)
-    action_pane_agent(snap, label)  # refused here, before the interrupt's Escape
+    agent = action_pane_agent(snap, label)  # refused here, before the interrupt's Escape
     if action_state(snap) == "limited":
         raise RequestError(409, "agent_busy", action_busy_sentence(snap, label))
     if not interrupt:
@@ -1210,6 +1267,11 @@ def action_type_now(
     if remote_needs.needs_screen_at_rest(snap):
         # No turn to stop, and its Escape may be the second (review r16 of #113, 2/8).
         return action_paste(snap, label, text, interrupted=False, trail=trail)
+    showing = action_screen_dialog(agent)
+    if showing is not None:
+        # Read off its screen before the Escape: at a dialog the Escape answers it too, and at
+        # Claude Code's account prompt no hook or transcript says one is up (TL1).
+        raise action_prompt_up(label, showing)
     action_press_escape(
         snap, label, audit=lambda error: trail(f"delivered=no escape=maybe refused={error}")
     )

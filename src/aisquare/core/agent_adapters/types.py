@@ -669,6 +669,18 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    input_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """What the agent's own input holds, as typed, however tall it has grown (``""`` empty), or
+    ``None`` where none is read, off the rows as captured (escapes kept: an agent may draw its
+    own placeholder dim). Claude Code's box at any height (``claude_screen.input_text``), Codex's
+    composer holding text (``codex.input_text``). What the dialog guard asks right before the
+    Enter of a line it pasted (``services.captain.screen.typing_refused``, TL1): the input
+    holding THAT text (``services.delivery.holds``) is no dialog, where :meth:`drawn` reads a box
+    no taller than a few rows or an EMPTY composer, and the input's rows had the shape of a
+    highlighted menu (review of #940, round 2). Its shape alone counts for nothing: a dialog's
+    chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
+    itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
+    person's. ``None``: no input is read so."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process

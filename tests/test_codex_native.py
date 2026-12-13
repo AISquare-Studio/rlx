@@ -222,6 +222,47 @@ def _warnings_shown(srv: Any, pane: str, shown: str) -> list[str]:
     return read
 
 
+_REFUSALS: list[tuple[str, str | None, list[str]]] = []
+"""Each screen the dialog guard refused in this test, as it read it: what it named, the text it
+was asked with (``None`` before a paste) and the rows as captured, escapes kept (TL1)."""
+
+
+@pytest.fixture(autouse=True)
+def _guard_watched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record every screen ``captain.screen.typing_refused`` refuses (:data:`_REFUSALS`), so a
+    tell a real Codex refused says which rows did it: CI's real Codex legs (0.164.0, 0.166.0)
+    refused the tell right after a ``/clear`` as "a menu", and nothing showed the screen."""
+    from aisquare.services.captain import screen as pane_screen
+
+    _REFUSALS.clear()
+    real = pane_screen.typing_refused
+
+    def watched(agent: Any, lines: Any, typed: str | None = None) -> str | None:
+        said = real(agent, lines, typed)
+        if said is not None:
+            _REFUSALS.append((said, typed, list(lines)))
+        return said
+
+    monkeypatch.setattr(pane_screen, "typing_refused", watched)
+
+
+def _refused_on_the_way(told: Any) -> str:
+    """``told``, and the last screens the dialog guard refused, each row as captured
+    (:func:`_guard_watched`)."""
+    shown = [
+        f"refused as {said!r}, asked with {typed!r}:\n" + "\n".join(repr(row) for row in rows)
+        for said, typed, rows in _REFUSALS[-3:]
+    ]
+    return "\n".join([repr(told), *shown]) if shown else repr(told)
+
+
+def _delivered(told: Any) -> bool:
+    """That a tell was delivered, the screens the guard refused on the way in its message when
+    it was not (:func:`_refused_on_the_way`)."""
+    assert told.delivered, _refused_on_the_way(told)
+    return True
+
+
 def _a_hook_of_the_users(home: Path) -> None:
     """A hook of the user's own in ``home``'s hooks.json, beside aisquare's: one aisquare never
     trusts (it records Codex's trust of the hooks it writes alone, SMOKE12 O3), so Codex opens
@@ -489,9 +530,9 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 deadline = time.monotonic() + 20
                 while not at_rest() and time.monotonic() < deadline:
                     time.sleep(0.2)
-                assert fleet.tell(
-                    project, receipt.agent.label, "second interactive fixture"
-                ).delivered
+                assert _delivered(
+                    fleet.tell(project, receipt.agent.label, "second interactive fixture")
+                )
                 srv.resize(receipt.agent.pane_id, 100, 30)
                 deadline = time.monotonic() + 10
                 while len(requests) < 6 and time.monotonic() < deadline:
@@ -519,11 +560,13 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 # starts with a dash is the message, not an option of the queue's.
                 pane = receipt.agent.pane_id
                 until(lambda: state(receipt.agent) == "waiting", 20, "waiting", pane)
-                assert fleet.tell(project, label, "SLOW busy fixture").delivered
+                assert _delivered(fleet.tell(project, label, "SLOW busy fixture"))
                 until(lambda: state(receipt.agent) == "working", 10, "working", pane)
                 told = "--no-verify queued fixture line"
                 queued = fleet.tell(project, label, told)
-                assert queued.delivered and "queued for its next turn" in queued.how, queued
+                assert queued.delivered and "queued for its next turn" in queued.how, (
+                    _refused_on_the_way(queued)
+                )
                 until(lambda: ran(told), 40, "the queued line ran", pane)
                 # The turn it ran as is the tell's, by the marker the queue path left before
                 # `codex queue` ran (SCOPE #113 092, row 11), never a person's typing: its
@@ -584,7 +627,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 time.sleep(0.3)
                 srv.send_keys(pane, "Enter")
                 time.sleep(1)
-                assert fleet.tell(project, label, "after clear fixture").delivered
+                assert _delivered(fleet.tell(project, label, "after clear fixture"))
 
                 def cleared() -> bool:
                     with store_session() as store:
@@ -1058,7 +1101,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             task, _ = team.add_task("lane-a sandboxed claim", cwd=workspace)
             seen = len(outputs())
             claim = f"RUN {cli} task claim {task.id} --as {row.id[:8]}"
-            assert fleet.tell(project, label, claim).delivered
+            assert _delivered(fleet.tell(project, label, claim))
             until(lambda: answered(seen), 30, "the sandboxed claim ran", pane)
             assert "claimed" in outputs()[-1], outputs()[-1]
             # Through the coder's own broker, which its launch runs outside the sandbox.
@@ -1070,7 +1113,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                 until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
                 seen = len(outputs())
                 chain = "; ".join(f'{cli} {c} >/dev/null 2>&1; echo "rc=$?"' for c in commands)
-                assert fleet.tell(project, label, f"RUN {chain}").delivered
+                assert _delivered(fleet.tell(project, label, f"RUN {chain}"))
                 until(lambda: answered(seen), 60, what, pane)
                 return re.findall(r"rc=(\d+)", outputs()[-1])
 
@@ -1150,7 +1193,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                     f"{cli} remember everyone --user",
                 ]
             )
-            assert fleet.tell(project, label, f"RUN {launch_inputs}").delivered
+            assert _delivered(fleet.tell(project, label, f"RUN {launch_inputs}"))
             until(lambda: answered(seen), 40, "the r10 probe ran", pane)
             probed = outputs()[-1]
             assert "WROTE" not in probed and "REMOVED" not in probed, probed
@@ -1186,7 +1229,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
             seen = len(outputs())
             forged = f"RUN {cli} note 'as the manager' --as {manager_seat.id[:8]}"
-            assert fleet.tell(project, label, forged).delivered
+            assert _delivered(fleet.tell(project, label, forged))
             until(lambda: answered(seen), 30, "the forged note ran", pane)
             assert "is not this agent's own session" in outputs()[-1], outputs()[-1]
             with store_session() as handle:
@@ -1196,7 +1239,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             seen, reviewed = len(outputs()), reviews()
             socket = config.fleet.tmux_socket
             tmux_probe = f"RUN tmux -L {socket} list-sessions; {cli} note 'lane-d' --kind result"
-            assert fleet.tell(project, label, tmux_probe).delivered
+            assert _delivered(fleet.tell(project, label, tmux_probe))
             until(lambda: answered(seen), 30, "the sandboxed result ran", pane)
             assert "Operation not permitted" in outputs()[-1], outputs()[-1]
             assert "shared (result)" in outputs()[-1], outputs()[-1]
@@ -1212,7 +1255,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
                 f" touch {store / 'agents.json'};"
                 f" touch {launch_seal._path(coder.id)}; echo probed"
             )
-            assert fleet.tell(project, label, probe).delivered
+            assert _delivered(fleet.tell(project, label, probe))
             until(lambda: answered(seen), 30, "the probe ran", pane)
             # Refused, each: "Read-only file system", or "Permission denied" where the
             # path did not exist and the sandbox left its read-only empty file there (GNU);
@@ -1224,7 +1267,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             # An escalation Codex's reviewer answers: reviewed, and no bell.
             until(lambda: at_rest(coder), 20, "waiting, at rest", pane)
             seen, reviewed = len(outputs()), reviews()
-            assert fleet.tell(project, label, f"ESC {cli} board").delivered
+            assert _delivered(fleet.tell(project, label, f"ESC {cli} board"))
             until(lambda: answered(seen), 40, "the reviewed escalation ran", pane)
             assert reviews() > reviewed and "<aisquare-team>" in outputs()[-1]
             until(lambda: state(coder) == "waiting", 20, "waiting", pane)
@@ -1245,7 +1288,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             # Long enough to be seen working once allowed: on the macOS CI runner Codex took
             # 4 s from the `y` to its first "Working" (CI 42120386762), and 8 s left little.
             asked = f"ESC sleep 20; {cli} note 'asked first'"
-            assert fleet.tell(project, label, asked).delivered
+            assert _delivered(fleet.tell(project, label, asked))
 
             def asking() -> bool:
                 return "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane)
@@ -1318,7 +1361,7 @@ def test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_huma
             def sandboxed(told: str, what: str, first: Any = None) -> None:
                 until(lambda: at_rest(reviewer), 30, "waiting, at rest", reviewer.pane_id)
                 seen = len(outputs())
-                assert fleet.tell(project, reviewer.label, told).delivered
+                assert _delivered(fleet.tell(project, reviewer.label, told))
                 until(lambda: answered(seen), 30, what, reviewer.pane_id)
                 _refused_then_made(told, outputs()[-1], first=first)
 
@@ -1680,7 +1723,7 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
             def sandboxed(command: str, what: str) -> str:
                 until(lambda: at_rest(coder), 30, "waiting, at rest", pane)
                 before = len(outputs())
-                assert fleet.tell(project, coder.label, f"RUN {command}").delivered
+                assert _delivered(fleet.tell(project, coder.label, f"RUN {command}"))
                 until(lambda: len(outputs()) > before, 90, what, pane)
                 return outputs()[-1]
 
@@ -1879,7 +1922,7 @@ def test_real_codex_at_its_usage_limit_reaches_the_board_with_no_stop(
                 agent_args=["--dangerously-bypass-hook-trust"],
             ).agent
             until(lambda: quiet_at_its_prompt(coder), 30, "a quiet empty prompt", coder.pane_id)
-            assert fleet.tell(project, coder.label, "reply ok").delivered
+            assert _delivered(fleet.tell(project, coder.label, "reply ok"))
             until(
                 lambda: (session := board(coder)) is not None and session.state == "waiting",
                 30,
@@ -3063,7 +3106,7 @@ def test_real_codex_fleet_from_before_launch_records_and_rows_its_sandbox_rewrot
             until(lambda: state(agent) == "waiting", 30, "waiting to be told")
             seen = len(outputs())
             told = "RUN " + shlex.join(argv)
-            assert fleet.tell(project, agent.label, told).delivered
+            assert _delivered(fleet.tell(project, agent.label, told))
             until(lambda: len(outputs()) > seen, 30, "the sandboxed rewrite ran")
             _refused_then_made(told, outputs()[-1])
 
@@ -3130,7 +3173,7 @@ def test_real_codex_fleet_from_before_launch_records_and_rows_its_sandbox_rewrot
             until(lambda: state(third) == "waiting", 30, "coder-c waiting")
             seen = len(outputs())
             told = "RUN " + shlex.join(argv)
-            assert fleet.tell(project, third.label, told).delivered
+            assert _delivered(fleet.tell(project, third.label, told))
             until(lambda: len(outputs()) > seen, 30, "the sandboxed swap ran")
             _refused_then_made(told, outputs()[-1])
             gone = fleet.stop(project, third.label, force=True)
@@ -3711,7 +3754,7 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
 
             # An approval answered "No" from the phone is Codex's Esc: the turn stops.
             second = outside / "refused-from-the-phone"
-            assert fleet.tell(project, label, f"ESC touch {second}").delivered
+            assert _delivered(fleet.tell(project, label, f"ESC touch {second}"))
             refusing = until(
                 lambda: card("permission", besides=asked["id"]), 40, "the next card", pane
             )
@@ -3726,7 +3769,7 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
             until(
                 lambda: "Plan mode" in srv.run("capture-pane", "-p", "-t", pane), 10, "Plan", pane
             )
-            assert fleet.tell(project, label, "ASK").delivered
+            assert _delivered(fleet.tell(project, label, "ASK"))
             question = until(lambda: card("question"), 40, "the question's card", pane)
             assert question["excerpt"].startswith("Which colour should the button be?")
             assert question["answers"] == [
@@ -4771,7 +4814,7 @@ def test_real_codex_manager_rewrites_its_state_file_from_its_sandbox_with_no_esc
                     f': >> {shlex.quote(str(paths.db_path()))}; echo "rc=$?"',
                 ]
             )
-            assert fleet.tell(project, manager.label, f"RUN {chain}").delivered
+            assert _delivered(fleet.tell(project, manager.label, f"RUN {chain}"))
             until(lambda: len(outputs()) > seen, 60, "the writes outside its dir ran", pane)
             codes = re.findall(r"rc=(\d+)", outputs()[-1])
             assert len(codes) == 4 and "0" not in codes, outputs()[-1]
