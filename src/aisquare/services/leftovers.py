@@ -21,9 +21,10 @@ agent's.
   ``/usr/bin/tail``), which is why this mark is not enough alone.
 
 **What is never ended**, marked or not: a process whose parent still runs; tmux and what else
-serves more than its starter (:data:`SHARED`); the person's apps (:data:`APPS`); rlx's own
-processes; a coding agent; and anything with one of those, or a live agent, below it. Nor
-another user's process, nor one of an agent this home does not know.
+serves more than its starter (:data:`SHARED`); the person's apps and the system's own
+services (:data:`NOT_OURS`); rlx's own processes; a coding agent; and anything with one of
+those, or a live agent, below it. Nor another user's process, nor one of an agent this home
+does not know.
 
 What is missed: a process of macOS's own that an agent started and detached within one tick,
 from a command that ended in that tick. Windows runs no fleet, and nothing is read there.
@@ -57,8 +58,10 @@ SHARED = frozenset(
 """Programs that go to the background to serve whoever asks next, not only the agent that
 happened to start them: never ended. First of them tmux, whose server holds every agent."""
 
-APPS = ("/Applications/", "/System/Applications/")
-"""Where the person's apps live: one an agent's command opened is theirs from then on."""
+NOT_OURS = ("/Applications/", "/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/")
+"""Where the person's apps and macOS's own services run from: an app an agent's command opened
+is the person's from then on, and no mark, not even a wrong one, makes the Dock a leftover. The
+shells and tools an agent runs are in ``/bin`` and ``/usr/bin``."""
 
 TERM_WAIT_S = 3.0
 """How long processes asked to end (``SIGTERM``) are given before they are killed."""
@@ -71,8 +74,6 @@ GROUPS_KEPT = timedelta(minutes=5)
 longer gap between two ticks none is: its number may be another group's by then."""
 
 _PS = "/bin/ps"
-_SYSTEM = ("/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/", "/Applications/")
-"""Where macOS's services and the person's apps live: no environment is read of those."""
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,7 @@ def _note_marked(
             continue
         if proc.pgid in by_group:
             by_group[proc.pgid].procs[proc.pid] = proc.started
-        elif not proc.command.startswith(_SYSTEM) and not protected(proc):
+        elif not protected(proc):
             asked.append(proc)
     for pid, key in _keys_carried(asked).items():
         row = newest.get(key)
@@ -231,7 +232,7 @@ def protected(proc: Proc) -> bool:
     runs = {part for word in proc.command.split(" ")[:2] for part in word.split("/")}
     return (
         proc.name in SHARED
-        or proc.command.startswith(APPS)
+        or proc.command.startswith(NOT_OURS)
         or not runs.isdisjoint(adapter.binary for adapter in adapters())
         or instance_scan.rlx_args(proc.command) is not None
     )

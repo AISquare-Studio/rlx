@@ -3360,8 +3360,9 @@ def _check_file_events() -> DoctorCheck | None:
         )
     return _warn(
         name,
-        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory, and "
-        "keeps it until it restarts",
+        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory. It is a "
+        "known macOS problem: after days of activity the service keeps memory it no longer needs "
+        "until it restarts",
         "sudo killall fseventsd, which the Mac's owner runs in a terminal of their own (no agent "
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",

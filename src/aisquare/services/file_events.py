@@ -67,8 +67,9 @@ def line(found: int) -> str:
     comes first: the board's stream shows about the first 80 cells of a line."""
     return (
         f"macOS's file-event service holds {file_events_core.size_said(found)}: press Free it in "
-        f"rlx's Doctor to get it back. The service ({file_events_core.SERVICE}) keeps that memory "
-        "until it restarts. This line comes at most once a day."
+        "rlx's Doctor to get it back. It is a known macOS problem: after days of activity the "
+        f"service ({file_events_core.SERVICE}) keeps memory it no longer needs until it restarts. "
+        "This line comes at most once a day."
     )
 
 

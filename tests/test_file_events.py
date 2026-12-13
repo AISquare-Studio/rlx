@@ -244,6 +244,7 @@ def test_from_1_gb_it_warns_the_shell_gets_the_restart_and_asq_a_button(
     assert row is not None and row.status is CheckStatus.warn
     said = file_events.size_said(mib_for(held) * MIB)
     assert f"macOS's file-event service (fseventsd) is using {said}" in row.detail
+    assert "a known macOS problem" in row.detail and "http" not in row.detail + str(row.ui_fix)
     assert row.fix is not None and row.fix.startswith("sudo killall fseventsd")
     assert "no agent runs sudo" in row.fix and "owner" in row.fix
     assert names_a_command(row.fix), "so asq never shows the shell's fix as plain words"
@@ -530,8 +531,8 @@ def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     said = file_events_service.after_tick(T0)
     assert said == (
         "macOS's file-event service holds 11.6 GB: press Free it in rlx's Doctor to get it "
-        "back. The service (fseventsd) keeps that memory until it restarts. This line comes at "
-        "most once a day."
+        "back. It is a known macOS problem: after days of activity the service (fseventsd) keeps "
+        "memory it no longer needs until it restarts. This line comes at most once a day."
     )
     assert "Free it in rlx's Doctor" in said[:80], "what to do shows in the stream's one row"
     assert not COMMAND.search(said) and "sudo" not in said

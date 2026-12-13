@@ -8341,3 +8341,69 @@ def store_session() -> Iterator[ContextStore]:
         yield store
     finally:
         store.close()
+
+
+class KeptOpen:
+    """One idle connection to the store, held by a process that lasts (the watcher), so that
+    every other process's look at the store leaves its ``-wal`` and ``-shm`` files alone.
+
+    SQLite folds the log back in and deletes both files when the LAST connection closes, and
+    the next open makes them again. rlx's processes open the store for one look at a time,
+    about four times a second with a fleet at work, and each look, even one that only reads,
+    cost macOS's file-event service a batch of changes: 320,000 a day, of the some 8 million
+    it can take before it stops freeing memory (``core.file_events``, FS1). With one connection
+    held, 50 reads made 2 batches instead of 50.
+
+    **It only ever watches.** It never writes (``query_only``), holds no read open, so a
+    checkpoint never waits for it, and its close neither checkpoints nor deletes
+    (``SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE``): whatever became of the store's files while it was
+    held for days, it does nothing to them. A store put in the old one's place is held in its
+    stead at the next :meth:`keep`. Where Python cannot set that (before 3.12), and on Windows,
+    where an open file cannot be replaced, none is held: each look costs what it always did.
+
+    The process that holds one must never open the store's file itself (``open``, a copy):
+    closing it would drop the connection's locks (sqlite.org/howtocorrupt.html, 2.2)."""
+
+    def __init__(self) -> None:
+        self._connection: sqlite3.Connection | None = None
+        self._file: tuple[int, int] | None = None
+
+    def keep(self) -> bool:
+        """Hold the store that is at its path now, if it is not held already: whether one is.
+        Never makes a store, and never raises: holding none only costs the batches."""
+        never_on_close = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+        if sys.platform == "win32" or never_on_close is None:
+            return False
+        database = paths.db_path()
+        try:
+            found = database.stat()
+        except OSError:
+            self.close()
+            return False
+        file = (found.st_dev, found.st_ino)
+        if self._connection is not None and self._file == file:
+            return True
+        self.close()
+        if found.st_size == 0:
+            return False  # truncated: the next open says so and rebuilds it (open_store)
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                f"{database.as_uri()}?mode=rw", uri=True, timeout=1.0, check_same_thread=False
+            )
+            passive: Any = connection  # setconfig is Python 3.12's, and mypy reads 3.11's
+            passive.setconfig(never_on_close, True)
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the log
+        except (sqlite3.Error, ValueError):
+            if connection is not None:
+                connection.close()
+            return False
+        self._connection, self._file = connection, file
+        return True
+
+    def close(self) -> None:
+        """Let go of it, leaving the store's files as they are."""
+        held, self._connection, self._file = self._connection, None, None
+        if held is not None:
+            held.close()

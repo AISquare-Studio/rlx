@@ -54,7 +54,7 @@ from aisquare.core import atomic, locking, selfcli
 from aisquare.core import program as prog
 from aisquare.core.config import WatchSettings, load_config
 from aisquare.core.spawn import untraced_env
-from aisquare.core.store import store_session
+from aisquare.core.store import KeptOpen, store_session
 from aisquare.models import ProjectInfo
 from aisquare.services import github_prs
 
@@ -850,6 +850,7 @@ def run(
             + prog.shell_advice(f": `{prog.word()} watch --status`")
         ) from exc
     stop = False
+    kept = KeptOpen()
 
     def stopping(signum: int, frame: object) -> None:
         nonlocal stop
@@ -862,6 +863,7 @@ def run(
         watcher = Watcher()
         every = interval or watcher.settings.interval_seconds
         while not stop:
+            kept.keep()  # every other process's look at the store then costs no file events
             try:
                 on_tick(watcher.tick())
             except Exception as exc:  # one bad tick never ends the watcher (review of #377)
@@ -871,6 +873,7 @@ def run(
                 _sleep(min(1.0, every - waited))
                 waited += 1.0
     finally:
+        kept.close()
         with contextlib.suppress(OSError):
             pid_path().unlink()
         os.close(fd)
