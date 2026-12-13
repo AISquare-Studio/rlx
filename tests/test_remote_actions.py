@@ -3712,6 +3712,9 @@ def _fleet_switch_itself(
         raise fleet_service.FleetError("tmux went away")
 
     monkeypatch.setattr(fleet_service, "stop", stop)
+    # Its host, asked before the stop (#88): no window opens here, and this machine may have
+    # no tmux.
+    monkeypatch.setattr(fleet_service, "host_server", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         fleet_service,
         "_refuse_a_replay_that_cannot_start",

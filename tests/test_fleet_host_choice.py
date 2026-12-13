@@ -20,7 +20,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import launch_seal
+from aisquare.core import launch_seal, paths
 from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
@@ -280,6 +280,7 @@ def test_rlxd_down_is_started_for_a_spawn(
 
 
 def test_a_spawn_on_an_unusable_rlxd_is_host_unavailable_and_never_falls_back_to_tmux(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,
     claude_on_path: Path,  # noqa: F811
@@ -298,6 +299,7 @@ def test_a_spawn_on_an_unusable_rlxd_is_host_unavailable_and_never_falls_back_to
 
 
 def test_a_spawn_on_tmux_without_tmux_is_host_unavailable_and_never_falls_back_to_rlxd(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,
     claude_on_path: Path,  # noqa: F811
@@ -517,6 +519,7 @@ def test_anything_live_keeps_rlxd_running_with_its_reason(
 
 
 def test_flipping_the_setting_with_the_other_host_empty_stops_it(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,
     project: ProjectInfo,  # noqa: F811
@@ -545,6 +548,7 @@ def test_an_empty_rlxd_not_running_is_left_alone(
 
 
 def test_pin_c_spawn_on_an_unusable_host_says_host_unavailable_naming_the_setting(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,
     claude_on_path: Path,  # noqa: F811
@@ -620,8 +624,23 @@ def test_attach_by_label_reaches_each_agent_on_its_own_host(
     assert refused.value.ref == on_rlxd.label
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own fleet: rlxd, no tmux")
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own default, unpatched")
+def test_with_no_setting_native_windows_itself_runs_the_fleet_on_rlxd(
+    real_fleet_default: None,
+) -> None:
+    assert not paths.config_path().exists()
+    assert fleet_service.settings().host == "rlxd" == fleet_service.spawn_host()
+
+
+def test_with_no_setting_the_fleet_runs_on_this_platforms_own_host(
+    real_fleet_default: None,
+) -> None:
+    here = "rlxd" if sys.platform == "win32" else "tmux"
+    assert fleet_service.settings().host == here
+
+
 def test_native_windows_runs_the_whole_fleet_on_rlxd(
+    native_windows_here: None,
     fake_rlxd: FakeRlxd,
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
@@ -647,7 +666,35 @@ def test_native_windows_runs_the_whole_fleet_on_rlxd(
     assert started.host == "rlxd" and len(fake_rlxd.spawned) == 2
 
 
+@pytest.mark.parametrize("held", [None, "tmux"], ids=["the default", "tmux, written by hand"])
+def test_on_native_windows_the_fix_never_names_the_host_it_has_not(
+    tmux: FakeTmux,  # noqa: F811
+    native_windows_here: None,
+    fake_rlxd: FakeRlxd,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    held: str | None,
+) -> None:
+    """A ``tmux`` written into the file by hand is read as tmux, and refused at the spawn as
+    any missing host is, with a fix that works there; ``config set`` takes no ``tmux``."""
+    tmux.installed = fake_rlxd.installed = False
+    if held is not None:
+        paths.config_path().parent.mkdir(parents=True, exist_ok=True)
+        paths.config_path().write_text(f'[fleet]\nhost = "{held}"\n', encoding="utf-8")
+    assert fleet_service.settings().host == (held or "rlxd")
+    with pytest.raises(fleet_service.HostUnavailable) as refused:
+        _spawn_coder(project)
+    assert refused.value.ref == "fleet.host"
+    assert refused.value.hint == (
+        "Install rlxd with rlx daemon install"
+        if held is None
+        else "Run rlx config set fleet.host rlxd: native Windows has no tmux"
+    )
+    assert tmux.spawned == [] and fake_rlxd.spawned == []
+
+
 def test_a_setting_flip_leaves_a_running_agent_where_it_runs(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,
     claude_on_path: Path,  # noqa: F811

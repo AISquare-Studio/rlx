@@ -883,10 +883,18 @@ rlxd's."""
 FLEET_HOSTS: tuple[FleetHost, ...] = ("tmux", "rlxd")
 
 
+def native_windows() -> bool:
+    """Whether this is native Windows, which has no tmux, so ``rlxd`` is the one host a person
+    can choose there (#88): what the setting's default, its writers and its fixes ask. A
+    ``tmux`` written into ``config.toml`` by hand is read as tmux all the same, and a spawn
+    then says it has none."""
+    return sys.platform == "win32"
+
+
 def default_fleet_host() -> FleetHost:
-    """``[fleet] host`` when the config names none: tmux, today's fleet; rlxd on native Windows,
-    which has no tmux (#88)."""
-    return "rlxd" if sys.platform == "win32" else "tmux"
+    """``[fleet] host`` when the config names none: tmux, today's fleet; rlxd on native Windows
+    (:func:`native_windows`). Looked up as each config is made, so the suite can pin it."""
+    return "rlxd" if native_windows() else "tmux"
 
 
 class FleetSettings(BaseModel):
@@ -978,7 +986,7 @@ class FleetSettings(BaseModel):
     """
 
     tmux_socket: str = "asq"
-    host: FleetHost = Field(default_factory=default_fleet_host)
+    host: FleetHost = Field(default_factory=lambda: default_fleet_host())
     escape_key: str = "f12"
     max_agents_per_project: MaxAgents = "auto"
     worktree_dir: str = ".aisquare-worktrees"

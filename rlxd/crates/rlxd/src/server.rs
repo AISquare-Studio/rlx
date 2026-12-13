@@ -443,6 +443,14 @@ impl Daemon {
         if ptys > 0 {
             return Some(format!("rlxd holds {}", count(ptys, "live PTY")));
         }
+        // One that has no PTY yet: its reply came before, and a thread of its own starts it.
+        let logins = u64::try_from(self.connectors.logins_going()).unwrap_or(u64::MAX);
+        if logins > 0 {
+            return Some(format!(
+                "rlxd has {} going",
+                count(logins, "connector sign-in")
+            ));
+        }
         let (live, queued) = self.runner.counts();
         let runs = live.saturating_add(queued);
         if runs > 0 {

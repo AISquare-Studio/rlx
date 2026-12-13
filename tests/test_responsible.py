@@ -23,8 +23,9 @@ macos = pytest.mark.skipif(sys.platform != "darwin", reason="responsibility is m
 
 
 def _without(name: str) -> responsible.Resolve:
-    """``dlsym``, but for ``name``, which this "macOS" lacks."""
-    return lambda wanted: None if wanted == name else responsible._dlsym(wanted)
+    """The ``dlsym`` of a macOS that lacks ``name`` alone: an address for the other function,
+    whatever this platform has (Linux has neither), never called, as nothing is started."""
+    return lambda wanted: None if wanted == name else 1
 
 
 @pytest.mark.parametrize("name", [responsible.GET, responsible.DISCLAIM])

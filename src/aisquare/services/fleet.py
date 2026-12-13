@@ -72,6 +72,7 @@ from aisquare.core import (
     shell_line,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
+from aisquare.core import config as core_config
 from aisquare.core import load as load_core
 from aisquare.core import memory as memory_core
 from aisquare.core import names as names_core
@@ -915,8 +916,9 @@ def _host_fix(host: FleetHost, *, own: bool) -> str:
     """The one sentence ``host_unavailable`` names as the fix: for a new agent the host or the
     setting (pin (c)); for an agent's own host, that host alone (pin (e)). Its commands are a
     shell's (``program.shell_advice``): rlx.app runs the CLI and shows them as they are; asq says
-    where the setting is instead."""
+    where the setting is instead. Native Windows has no tmux, to install or to choose."""
     other = "tmux" if host == "rlxd" else "rlxd"
+    windows = core_config.native_windows()
     if own:
         then = "then restart the agent"
         if host == "tmux":
@@ -925,6 +927,15 @@ def _host_fix(host: FleetHost, *, own: bool) -> str:
             f"Install rlxd with {prog.word()} daemon install, {then}", app=f"Install rlxd, {then}"
         )
     app = f"Install {host}, or have new agents run on {other}"
+    if windows and host == "rlxd":
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install", app="Install rlxd"
+        )
+    if windows:
+        return prog.shell_advice(
+            f"Run {prog.word()} config set fleet.host rlxd: native Windows has no tmux",
+            app="Have new agents run on rlxd: native Windows has no tmux",
+        )
     if host == "rlxd":
         return prog.shell_advice(
             f"Install rlxd with {prog.word()} daemon install, or run {prog.word()} config set "
@@ -18356,6 +18367,13 @@ def restart(
     nothing, and a refused restart leaves the 💤 row and its last screen as
     they were. So is a row a hand-over is already moving (:func:`_handed_over`):
     that hand-over ends it and starts the replacement itself.
+
+    Its own host is among them (:func:`_ready_host`), but for one case no check before the
+    stop can close (#88, accepted in review): over SSH on macOS, an agent on rlxd whose login
+    is in the Keychain, when another rlx's cleanup stops the rlxd this restart just emptied,
+    before the new PTY opens. Starting rlxd again from SSH is then refused, rightly, with the
+    agent stopped: ``fleet restart`` at the Mac brings it back. A :func:`switch` is the same.
+
     ``agent_id`` pins the row, as for :func:`stop`: the agent view's Restart
     means the row it shows, never a replacement that took the label since.
 

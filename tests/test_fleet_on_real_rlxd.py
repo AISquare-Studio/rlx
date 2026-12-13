@@ -103,16 +103,18 @@ def test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed(
     host.kill_window(pty_id)  # killed again: as tmux's kill of a window it no longer holds
 
 
-#: A program that reads one long line and says how long it was: the paste, whole.
+#: A program that counts each ``x`` it is typed until a ``y``, then says how many: the whole
+#: of a long text, and none of it twice.
 COUNTS = (
     "import sys, termios, tty\n"
     "tty.setraw(sys.stdin.fileno())\n"
     "print('ready', flush=True)\n"
-    "total = 0\n"
-    "while True:\n"
+    "total, over = 0, False\n"
+    "while not over:\n"
     "    got = sys.stdin.buffer.read1(65536)\n"
-    "    total += got.count(b'x')\n"
-    "    print('had:%d.' % total, end='\\r\\n', flush=True)\n"
+    "    total, over = total + got.count(b'x'), b'y' in got\n"
+    "print('had:%d.' % total, flush=True)\n"
+    "sys.stdin.buffer.read1(1)\n"
 )
 
 
@@ -133,10 +135,16 @@ def test_a_text_longer_than_one_argument_reaches_the_agent_whole(
         width=80,
         height=24,
     ).pane_id
-    _until("it reads raw", lambda: "ready" in "\n".join(host.screen_text(pty_id)))
+
+    def screen() -> str:
+        return "\n".join(host.screen_text(pty_id))
+
+    _until("it reads raw", lambda: "ready" in screen())
     size = 300_000
-    host.send_literal(pty_id, "x" * size)
-    _until("all of it came", lambda: f"had:{size}." in "\n".join(host.screen_text(pty_id)), 60)
+    assert size > rlxd_host.WRITE_BYTES, "more than one piece"
+    host.send_literal(pty_id, "x" * size + "y")
+    _until("its end came", lambda: "had:" in screen(), 60)
+    assert f"had:{size}." in screen()
     host.kill_window(pty_id)
 
 

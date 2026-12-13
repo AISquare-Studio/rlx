@@ -92,6 +92,26 @@ fn an_enabled_job_keeps_it_and_a_paused_or_disabled_one_does_not() {
     stops(&home);
 }
 
+/// A connector's sign-in is answered before its PTY is there, which a thread of its own
+/// starts: in that gap rlxd holds no PTY, and a stop would end the sign-in.
+#[test]
+fn a_sign_in_whose_pty_is_not_there_yet_keeps_it() {
+    let home = TestHome::new().with_env("RLXD_TEST_LOGIN_MS", "2000");
+    home.start();
+    let login = call(&home, "connectors.login", &json!({"id": "claude.ai Slack"}));
+    assert_eq!(login.code(), Some(0), "{login:?}");
+    assert_eq!(
+        home.rlxd(&["call", "pty.list"]).data()["ptys"],
+        json!([]),
+        "the gap this asks in"
+    );
+    assert_eq!(kept(&home), "rlxd has 1 connector sign-in going");
+    eventually("the sign-in ended, and rlxd holds nothing", || {
+        home.rlxd(&["call", "stop_if_idle"]).code() == Some(0)
+    });
+    home.wait_until_gone();
+}
+
 #[test]
 fn a_connected_tui_or_remote_keeps_it_and_the_asker_does_not() {
     let home = TestHome::new();

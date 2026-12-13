@@ -726,7 +726,36 @@ def test_a_server_slow_to_answer_is_never_signalled(monkeypatch: pytest.MonkeyPa
 # --- 8: the TUI's Settings ----------------------------------------------------------------
 
 
+def test_settings_opens_on_a_tmux_written_by_hand_on_native_windows(
+    native_windows_here: None,
+    fake_rlxd: FakeRlxd,  # noqa: F811
+) -> None:
+    """Its picker offers rlxd alone there, and a select given a value it has not raises: the
+    page would not open on that file. rlxd can be picked from it, and no ``tmux`` again."""
+    from aisquare.cli.ui.views import app_settings
+    from tests.test_ui_app_settings import AppHost, drive
+
+    assert app_settings.fleet_host_choices("rlxd") == [("rlxd", "rlxd")]
+    path = paths.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[fleet]\nhost = "tmux"\n', encoding="utf-8")
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> list[object]:
+        pick = host.query_one(f"#{app_settings.FLEET_HOST}", Select)
+        seen: list[object] = [pick.value]
+        for chosen in ("rlxd", "tmux"):
+            pick.value = chosen
+            await pilot.pause()
+            await settle_workers(host)
+            await pilot.pause()
+            seen.append(fleet_service.settings().host)
+        return seen
+
+    assert drive(scenario) == ["tmux", "rlxd", "rlxd"]
+
+
 def test_changing_the_host_in_settings_ends_the_host_it_left(
+    both_hosts_here: None,
     tmux: FakeTmux,  # noqa: F811
     fake_rlxd: FakeRlxd,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

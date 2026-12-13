@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
@@ -388,7 +387,7 @@ def set_value(key: str, value: str) -> str:
         config = AppConfig.model_validate(data)
     except ValidationError as exc:
         raise ValueError(f"invalid value for {key!r}: {value!r}") from exc
-    if key == "fleet.host" and config.fleet.host == "tmux" and sys.platform == "win32":
+    if key == "fleet.host" and config.fleet.host == "tmux" and core_config.native_windows():
         # Native Windows has no tmux (#88): refused as any bad value is, and never read back.
         raise ValueError(f"invalid value for {key!r}: {value!r} (native Windows has no tmux)")
     save_config(config, chosen=[key])

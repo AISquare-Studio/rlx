@@ -759,7 +759,7 @@ def _document_of(stdout: str) -> Any:
 
 @covers(HOST_GET)
 @covers(HOST_SET)
-def test_p7_config_get_and_set_fleet_host(rlx: Rlx) -> None:
+def test_p7_config_get_and_set_fleet_host(real_fleet_default: None, rlx: Rlx) -> None:
     """(a) ``config get fleet.host`` gives the stored value alone, ``tmux`` by default (``rlxd``
     on native Windows); (b) ``config set fleet.host rlxd`` gives the value stored, as get
     prints it; a bad value is ``invalid_value``, naming the key."""
@@ -777,8 +777,9 @@ def test_p7_config_get_and_set_fleet_host(rlx: Rlx) -> None:
 
 @covers(HOST_GET)
 @covers(HOST_SET)
-@pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own default and refusal")
-def test_p7_native_windows_runs_the_fleet_on_rlxd_and_refuses_tmux(rlx: Rlx) -> None:
+def test_p7_native_windows_runs_the_fleet_on_rlxd_and_refuses_tmux(
+    native_windows_here: None, rlx: Rlx
+) -> None:
     got = rlx("--json", "config", "get", "fleet.host")
     assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": "rlxd"}), got
     bad = rlx("--json", "config", "set", "fleet.host", "tmux")
@@ -827,6 +828,7 @@ def test_p7_fleet_ls_gives_every_agent_every_key_the_other_hosts_null(
 
 @covers(HOST_SPAWN)
 def test_p7_spawn_on_an_unusable_host_is_host_unavailable_naming_the_setting(
+    both_hosts_here: None,
     project: ProjectInfo,  # noqa: F811
     rlx: Rlx,
 ) -> None:

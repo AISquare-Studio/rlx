@@ -158,6 +158,7 @@ from aisquare.cli.ui.theme import rich_ink, role_ink
 from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
+from aisquare.core import config as core_config
 from aisquare.core import experimental, paths, personas
 from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
@@ -279,9 +280,11 @@ FLEET_HOST_ABOUT = (
 )
 
 
-def fleet_host_choices() -> list[tuple[str, str]]:
-    """The select's choices: both hosts, but rlxd alone on native Windows, which has no tmux."""
-    if sys.platform == "win32":
+def fleet_host_choices(held: str) -> list[tuple[str, str]]:
+    """The select's choices, the file's value being ``held``: both hosts, but rlxd alone on
+    native Windows, which has no tmux. A ``tmux`` written there by hand is still shown, as a
+    select raises for a value it was not given; the form keeps no new pick of it."""
+    if core_config.native_windows() and held != "tmux":
         return [("rlxd", "rlxd")]
     return [("tmux", "tmux"), ("rlxd", "rlxd")]
 
@@ -1425,7 +1428,12 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         yield Section(*self.FLEET_SECTION)
         yield SettingRow(
             FLEET_HOST_LABEL,
-            Select(fleet_host_choices(), value=self.fleet.host, allow_blank=False, id=FLEET_HOST),
+            Select(
+                fleet_host_choices(self.fleet.host),
+                value=self.fleet.host,
+                allow_blank=False,
+                id=FLEET_HOST,
+            ),
             help=FLEET_HOST_ABOUT,
         )
         yield from self._compose_auto_stop()
@@ -1920,7 +1928,10 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
         self.query_one("#max-agents", Input).value = str(self.fleet.max_agents_per_project)
         self.query_one("#worktree-dir", Input).value = self.fleet.worktree_dir
         self.query_one("#native-teams", Switch).value = self.fleet.disable_native_agent_teams
-        self.query_one(f"#{FLEET_HOST}", Select).value = self.fleet.host
+        host = self.query_one(f"#{FLEET_HOST}", Select)
+        if self.fleet.host == "tmux":  # on Windows, written by hand since the page was made
+            host.set_options(fleet_host_choices(self.fleet.host))
+        host.value = self.fleet.host
         self.query_one(f"#{AUTO_STOP}", Switch).value = self.fleet.auto_stop_finished
         self.query_one(f"#{AUTO_STOP_IDLE}", Input).value = duration_text(
             self.fleet.auto_stop_idle_minutes
@@ -2176,7 +2187,7 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
             update["disable_native_agent_teams"] = self.query_one("#native-teams", Switch).value
         if FLEET_HOST in changed:
             host = self.query_one(f"#{FLEET_HOST}", Select).value
-            if host == "tmux" and sys.platform == "win32":
+            if host == "tmux" and core_config.native_windows():
                 return "native Windows has no tmux: new agents run on rlxd"
             if host in ("tmux", "rlxd"):
                 update["host"] = host

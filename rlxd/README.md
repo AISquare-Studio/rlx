@@ -59,12 +59,12 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   Windows. A second `rlxd serve` exits 1 with `already_running`.
 - **A stop only when it holds nothing.** `rlxd call stop_if_idle` (the `cli` role alone) stops
   rlxd as `rlxd stop` does, or refuses with `not_idle`, its message naming what rlxd holds: a
-  live PTY, a run going or queued, an enabled job, a connected app, TUI or Remote client, or
-  the rlx service. The look and the stop are one step. A request that would start work
-  (`pty.spawn`, a run, a job, the service, a connector's login or call) is served before the
-  look, which then sees it, or is refused with `stopping` and nothing started, so asking again
-  once rlxd is back is safe. `rlx` ends the host its fleet doesn't use this way (#88), never by
-  looking and then stopping.
+  live PTY, a connector sign-in going (from its reply, before its PTY is there), a run going
+  or queued, an enabled job, a connected app, TUI or Remote client, or the rlx service. The
+  look and the stop are one step. A request that would start work (`pty.spawn`, a run, a job,
+  the service, a connector's login or call) is served before the look, which then sees it, or
+  is refused with `stopping` and nothing started, so asking again once rlxd is back is safe.
+  `rlx` ends the host its fleet doesn't use this way (#88), never by looking and then stopping.
 - **Params on stdin.** `rlxd call <method> -` reads its params from stdin. Prefer it for typed
   text and environments: a command line shows in `ps` to every user, and Linux takes at most
   128 KiB in one argument.

@@ -1459,6 +1459,12 @@ impl Connectors {
         }
     }
 
+    /// How many sign-ins are going, each from before its reply, when it has no PTY yet, until
+    /// it has ended: what `stop_if_idle` counts, so none is ended as its PTY starts (#88).
+    pub fn logins_going(&self) -> usize {
+        self.logins.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
     /// `connectors.login {id}`: starts `claude mcp login <id>` in a PTY of `host`, and
     /// watches it on a thread of its own. A login of `id` already running is the same
     /// login.
@@ -1485,6 +1491,7 @@ impl Connectors {
                 let (connectors, id, watched) =
                     (Arc::clone(&connectors), id.clone(), watched.clone());
                 move || {
+                    test_login_hold();
                     connectors.watch_login(&host, &id, &watched, secrets);
                     connectors
                         .logins
@@ -1875,6 +1882,20 @@ fn random_hex() -> String {
     getrandom::fill(&mut bytes).expect("the OS gives random bytes");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// Test builds only: `RLXD_TEST_LOGIN_MS` holds a sign-in that long between its reply and
+/// its PTY, so a test asks something in the gap.
+#[cfg(feature = "debug-methods")]
+fn test_login_hold() {
+    let hold = std::env::var("RLXD_TEST_LOGIN_MS").ok();
+    if let Some(ms) = hold.and_then(|text| text.parse().ok()) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// A release build has no gap to hold open.
+#[cfg(not(feature = "debug-methods"))]
+fn test_login_hold() {}
 
 /// Test builds only: `RLXD_TEST_CONNECTOR_ROUTE=1` makes this rlxd take route 1, as the
 /// probe finding it would, and announce `connectors.gate_before_turn`.
