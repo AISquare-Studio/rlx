@@ -139,6 +139,17 @@ pub mod methods {
     /// --under-rlxd`, and the tray it asks for, unless they run; on native Windows it
     /// starts nothing, and `error` says `service_unsupported`.
     pub const SERVICE_START: &str = "service.start";
+    /// Stops the rlx service and leaves rlxd running, with every agent in it (#101): no
+    /// params in, [`Service`](crate::Service) out once the service's tray and child are gone.
+    /// rlxd no longer wants the service, so it no longer keeps rlxd from being idle
+    /// ([`STOP_IF_IDLE`]). Only a `cli` client may call it; any other gets
+    /// `role_not_allowed`.
+    pub const SERVICE_STOP: &str = "service.stop";
+    /// Ends the rlx service's tray and child and starts the child again at once, rlxd
+    /// untouched (#101): no params in, [`Service`](crate::Service) out once the old child is
+    /// gone. One that was not wanted is started, as by [`SERVICE_START`]. Only a `cli` client
+    /// may call it; any other gets `role_not_allowed`.
+    pub const SERVICE_RESTART: &str = "service.restart";
     /// Reads start at login again (#19, SP2): no params in, [`Autostart`](crate::Autostart)
     /// (as `status.autostart`) out. rlxd runs `rlx --json service reconcile`, which writes
     /// the choice off when the OS took the item away, and keeps what it says; a failure is

@@ -852,12 +852,14 @@ impl Daemon {
                 .refresh_autostart()
                 .await
                 .map(crate::autostart::data_of),
-            methods::SERVICE_START => match serde_json::to_value(self.service.ask()) {
-                Ok(Value::Object(data)) => Ok(data),
-                _ => Err(error(
-                    codes::INTERNAL,
-                    "status.service did not print as an object",
-                )),
+            methods::SERVICE_START => service_data(self.service.ask()),
+            methods::SERVICE_STOP => match cli_only(session, methods::SERVICE_STOP) {
+                Ok(()) => service_data(self.service.end().await),
+                Err(refused) => Err(refused),
+            },
+            methods::SERVICE_RESTART => match cli_only(session, methods::SERVICE_RESTART) {
+                Ok(()) => service_data(self.service.restart().await),
+                Err(refused) => Err(refused),
             },
             methods::HOOK_PING => match cli_only(session, methods::HOOK_PING) {
                 Ok(()) => crate::brain::ping(&self.brain).await,
@@ -3411,6 +3413,17 @@ async fn test_hold() {
 #[cfg(not(feature = "debug-methods"))]
 async fn test_hold() {}
 
+/// `status.service` as a reply's data.
+fn service_data(service: rlxd_proto::Service) -> Result<Data, ErrorBody> {
+    match serde_json::to_value(service) {
+        Ok(Value::Object(data)) => Ok(data),
+        _ => Err(error(
+            codes::INTERNAL,
+            "status.service did not print as an object",
+        )),
+    }
+}
+
 /// Whether `method` starts something rlxd would end by stopping, or that keeps it running:
 /// these go through the [`Door`].
 fn starts_work(method: &str) -> bool {
@@ -3427,6 +3440,7 @@ fn starts_work(method: &str) -> bool {
             | methods::JOB_RESUME
             | methods::JOB_RUN_NOW
             | methods::SERVICE_START
+            | methods::SERVICE_RESTART
             | methods::CONNECTORS_LOGIN
             | methods::CONNECTORS_CALL
     )
@@ -3447,6 +3461,8 @@ fn served() -> Vec<&'static str> {
         methods::STOP,
         methods::STOP_IF_IDLE,
         methods::SERVICE_START,
+        methods::SERVICE_STOP,
+        methods::SERVICE_RESTART,
         methods::AUTOSTART_REFRESH,
         methods::HOOK_PING,
         methods::HOOK,
