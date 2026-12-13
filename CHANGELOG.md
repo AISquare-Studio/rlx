@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
+  keeping its label, task claim, worktree, account and session, and reads `paused`; the
+  fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
+  `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
+  running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
 - **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
   `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
   capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer

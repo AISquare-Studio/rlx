@@ -77,6 +77,7 @@ from aisquare.services.upgrade_daemons import as_rlxd_version
 from tests.fakebin import executable_fake
 from tests.installer_seams import no_real_installer  # noqa: F401 - autouse, applied by import
 from tests.real_rlxd import Rlxd, rlx_program, rlxd  # noqa: F401 - the fixture, by name
+from tests.test_fleet_pause_resume import fleet, tmux  # noqa: F401 - fixtures, by name
 from tests.test_rlxd_install import Stub, stub  # noqa: F401 - the fixture, by name
 from tests.test_upgrade_daemons import Daemons, fake, tool  # noqa: F401 - fixtures, by name
 
@@ -121,6 +122,7 @@ SERVE = "rlxd serve --detach"
 STATUS = "rlxd status --json"
 STOP = "rlxd stop"
 AUTOSTART = "rlxd autostart on|off"
+PAUSE_ONE = "rlx --json fleet pause <label> [--project <id>]"
 
 ROWS: tuple[Row, ...] = (
     Row("P1", (INSTALL_SH, INSTALL_PS1), "process", "needs 0.10.2: #568"),
@@ -139,6 +141,7 @@ ROWS: tuple[Row, ...] = (
     Row("P9", (UI,), "process, in the user's terminal", "independent"),
     Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
     Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
+    Row("P12", (PAUSE_ONE,), "process", "independent"),
     Row("R1", ("hello",), "socket", "independent"),
     Row("R2", ("gate.pair", "gate.pair_wait"), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
@@ -868,6 +871,26 @@ def test_p11_rlxd_autostart_on_off() -> None:
     pytest.skip(reason)
 
 
+# --- P12: fleet pause <label> -------------------------------------------------------------
+
+
+@covers(PAUSE_ONE)
+def test_p12_fleet_pause_of_a_label_prints_the_paused_agents_receipt(
+    fleet: Any,  # noqa: F811
+    rlx: Rlx,
+) -> None:
+    """On the fleet's fake tmux (tests/test_fleet_pause_resume.py's two projects): one coder
+    paused alone, its receipt as ``fleet stop <label>`` prints one, the row paused (#93)."""
+    coder = next(agent for key, agent in fleet.agents.items() if key.startswith("alpha/coder"))
+
+    paused = rlx("--json", "fleet", "pause", coder.label, "--project", fleet.alpha.id)
+
+    assert paused.code == 0, paused
+    receipt = _document(paused.stdout, "fleet pause <label>")
+    assert receipt["agent"]["id"] == coder.id and receipt["agent"]["paused_at"] is not None
+    assert set(receipt) == {"agent", "claims_released", "release_failed", "killed", "marked_only"}
+
+
 # --- the table's own checks --------------------------------------------------------------
 
 
@@ -904,7 +927,7 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
     rows = {name for name in tests if re.match(r"test_p\d+_", name)}
     assert sorted(rows - set(registered)) == [], "a row's test no call registers"
     ids = [row.id for row in ROWS]
-    assert ids == [f"P{n}" for n in range(1, 12)] + [f"R{n}" for n in range(1, 11)]
+    assert ids == [f"P{n}" for n in range(1, 13)] + [f"R{n}" for n in range(1, 11)]
 
 
 def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:
