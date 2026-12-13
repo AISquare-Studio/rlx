@@ -68,14 +68,15 @@ const ABORT_WAIT: Duration = Duration::from_secs(1);
 /// `gate_dev_mode`, or `gate.dev_mode` in the config, an unsigned app may be the gate, in
 /// a build with the `gate-dev-mode` feature only: a release build ignores the config's
 /// key, and never gets the flag.
-pub fn serve(background: bool, gate_dev_mode: bool, service: bool) -> ExitCode {
+pub fn serve(background: bool, gate_dev_mode: bool, service: bool, at_login: bool) -> ExitCode {
     if background {
         close_inherited();
     }
     // macOS: a detached rlxd is its own responsible process, not the app's that started it
-    // (task #87). It may start itself again for that, so it runs before any thread does.
+    // (task #87). It may start itself again for that, so it runs before any thread does. One
+    // launchd starts at login (#19, SP2) is its own already: `take` leaves it as it is.
     #[cfg(target_os = "macos")]
-    let responsibility = background.then(crate::responsible::take);
+    let responsibility = (background || at_login).then(crate::responsible::take);
     let home = match Home::from_env() {
         Ok(home) => home,
         Err(e) => return out::fail(codes::START_FAILED, &e.to_string(), None),
@@ -89,6 +90,7 @@ pub fn serve(background: bool, gate_dev_mode: bool, service: bool) -> ExitCode {
     }
     let held = match lock::acquire(&home.lock(), LOCK_WAIT) {
         Ok(Some(held)) => held,
+        Ok(None) if at_login => return already_running_at_login(&home),
         Ok(None) if service => return ask_for_the_service(&home),
         Ok(None) => return already_running(&home),
         Err(e) => {
@@ -124,7 +126,14 @@ pub fn serve(background: bool, gate_dev_mode: bool, service: bool) -> ExitCode {
         .and_then(|token| {
             let config = Config::load(&home.config())?;
             let gate = open_gate(&home, dev_mode(gate_dev_mode, &config))?;
-            run(home, token, gate, dev_flags(gate_dev_mode), service)
+            run(
+                home,
+                token,
+                gate,
+                dev_flags(gate_dev_mode),
+                service,
+                at_login,
+            )
         });
     drop(held);
     match result {
@@ -189,13 +198,16 @@ fn run(
     gate: Gate,
     flags: &'static [&'static str],
     service: bool,
+    at_login: bool,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let result = runtime.block_on(serve_until_stopped(home, token, gate, flags, service));
+    let result = runtime.block_on(serve_until_stopped(
+        home, token, gate, flags, service, at_login,
+    ));
     runtime.shutdown_timeout(Duration::from_secs(1));
     result
 }
@@ -206,6 +218,7 @@ async fn serve_until_stopped(
     gate: Gate,
     flags: &'static [&'static str],
     service: bool,
+    at_login: bool,
 ) -> Result<(), String> {
     let bus = Bus::open(&home)?;
     let mut listener = Listener::bind(&home).map_err(|e| e.to_string())?;
@@ -231,7 +244,7 @@ async fn serve_until_stopped(
     // Claude Code's secrets the app set (#52): their names here, their values with the brain.
     let secrets = crate::secrets::Secrets::open(&home, Arc::clone(&brain));
     // The rlx service (#19, SP1): started now when asked, else once `service.start` asks.
-    let service = crate::service::Service::start(&home, env.subscribe(), service)?;
+    let service = crate::service::Service::start(&home, env.subscribe(), service, at_login)?;
     let daemon = Daemon::new(
         home,
         token,
@@ -653,6 +666,22 @@ fn ask_for_the_service(home: &Home) -> ExitCode {
         Ok(reply) => out::print_reply(&reply),
         Err(_) => already_running(home),
     }
+}
+
+/// `--at-login` on a home whose rlxd already runs: that rlxd asked to run the service, and
+/// exit 0 whatever it answers, so the OS does not take an rlxd already running at login for a
+/// crash, and start it again and again (#19, SP2).
+fn already_running_at_login(home: &Home) -> ExitCode {
+    match cli::ask(home, methods::SERVICE_START) {
+        Ok(reply) => {
+            let _ = out::print_reply(&reply);
+        }
+        Err(_) => {
+            let message = format!("rlxd already runs for {}", home.root().display());
+            out::print_line(&message);
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn already_running(home: &Home) -> ExitCode {

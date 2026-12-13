@@ -65,6 +65,12 @@ pub mod keys {
     /// The protected namespace: every key under it, such as `policy.app_absent`, only an
     /// app-role connection holding the gate may set or delete.
     pub const PROTECTED_PREFIX: &str = "policy.";
+
+    /// What no key may name in any of its parts (handoff addendum 7.2, #19 SP2): start at
+    /// login lives in `config.toml`'s `[service] start_at_login` alone, written by `rlxd
+    /// autostart`, so `service.start_at_login`, `autostart` or `app.autostart.on` get
+    /// `unknown_setting`.
+    pub const NEVER: &[&str] = &["start_at_login", "autostart"];
 }
 
 /// The send-safety modes, safest first. A key's absence means [`DRAFT`].
@@ -91,6 +97,9 @@ pub const MAX_DEPTH: usize = 32;
 /// routing keys ([`crate::routing::keys::ALL`]), or a dotted key outside the `routing.`
 /// namespace. A key it doesn't know gets `unknown_setting`: a later rlxd may know it.
 pub fn is_known(key: &str) -> bool {
+    if key.split('.').any(|segment| keys::NEVER.contains(&segment)) {
+        return false;
+    }
     if key.starts_with(routing::keys::PREFIX) {
         return routing::keys::ALL.contains(&key);
     }

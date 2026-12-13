@@ -1,0 +1,36 @@
+#!/bin/sh
+# fake-service/autostart: rlx as `rlxd autostart` and `autostart.refresh` run it (#19, SP2):
+# `--json service install --no-linger` and `uninstall` keep the choice in
+# $RLX_HOME/fake-autostart.choice, `--json service reconcile` says it back as status.autostart,
+# and every command it is given is noted in $RLX_HOME/fake-autostart.calls. An install fails,
+# as rlx's does, with $RLX_HOME/fake-autostart-fails in place. It answers as the brain too.
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$*" >> "$home/fake-autostart.calls"
+case "$1 $2 $3" in
+"--json service install")
+  if [ -f "$home/fake-autostart-fails" ]; then
+    printf '%s\n' '{"error":"service_not_installed","detail":"no installed rlx to run: install rlx"}'
+    exit 1
+  fi
+  echo true > "$home/fake-autostart.choice"
+  printf '%s\n' '{"at_login":{"on":true},"notes":[],"service":null}'
+  ;;
+"--json service uninstall")
+  echo false > "$home/fake-autostart.choice"
+  printf '%s\n' '{"stopped":false}'
+  ;;
+"--json service reconcile")
+  choice=$(cat "$home/fake-autostart.choice" 2>/dev/null || echo null)
+  registered=false
+  [ "$choice" = true ] && registered=true
+  printf '{"autostart":{"choice":%s,"registered":%s},"reconciled":false}\n' "$choice" "$registered"
+  ;;
+*)
+  exit 2
+  ;;
+esac

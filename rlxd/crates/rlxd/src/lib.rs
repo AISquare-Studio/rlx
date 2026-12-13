@@ -43,6 +43,7 @@ use clap::{Args, Parser, Subcommand};
 pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES");
 
 mod attach;
+mod autostart;
 mod brain;
 pub mod bus;
 mod child;
@@ -119,6 +120,15 @@ struct Command {
     action: Action,
 }
 
+/// `rlxd autostart`'s choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum OnOff {
+    /// Start rlx at login.
+    On,
+    /// Do not.
+    Off,
+}
+
 #[derive(Debug, Subcommand)]
 enum Action {
     /// Run rlxd for this home: RLX_HOME, else AISQUARE_HOME, else ~/.rlx (or ~/.aisquare
@@ -145,6 +155,13 @@ enum Action {
         /// already runs is no failure (exit 0), so the OS does not start it again.
         #[arg(long)]
         at_login: bool,
+    },
+    /// Start rlx at login, or not: rlx adds or takes away this home's login item and writes
+    /// the choice, then prints `status.autostart`.
+    Autostart {
+        /// `on` or `off`.
+        #[arg(value_enum)]
+        state: OnOff,
     },
     /// Print rlxd's status.
     Status {
@@ -424,7 +441,8 @@ pub fn main() -> ExitCode {
             service,
             at_login,
             ..
-        } => serve::serve(background, gate_dev_mode, service || at_login),
+        } => serve::serve(background, gate_dev_mode, service || at_login, at_login),
+        Action::Autostart { state } => autostart::autostart(state == OnOff::On),
         Action::Status { json } => cli::status(json),
         Action::Stop => cli::stop(),
         Action::ProbeDeny => runner::probe_deny(),

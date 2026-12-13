@@ -31,6 +31,7 @@ rlxd serve [--detach] [--gate-dev-mode] [--service | --at-login]
                         # run rlxd for this home; --detach returns once it takes connections (--gate-dev-mode: dev builds only); --service runs the rlx service too
 rlxd status [--json]    # what it is, who is connected, the gate's mode, and Claude Code's sign-in
 rlxd stop               # stop it, and wait until it has
+rlxd autostart on|off   # start rlx at login, or not: rlx adds or takes away the login item
 rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json>]
@@ -87,7 +88,19 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   `backoff_ms`, and `tray_pid`. The stop, before the brain's: the tray (its stdin closed,
   SIGTERM, 3 s, SIGKILL), then the child (its stdin closed, 10 s to wind Remote down,
   SIGTERM, 2 s, SIGKILL); `rlxd stop` waits 30 s for it all, past the about 23 s rlxd's
-  whole stop takes at most. Native Windows runs no rlx
+  whole stop takes at most. One the OS started at login says so: `status.service.at_login`.
+- **Start at login** (#19, SP2; handoff addendum 7.2) is rlx's: one login item per home, the
+  one 0.10.2's `rlx service` made, which runs `<rlxd> serve --at-login` where rlxd is
+  installed (`services/service_login.py`). `rlxd autostart on` runs `rlx --json service
+  install --no-linger`, `off` runs `rlx --json service uninstall` (the `rlx` the brain runs,
+  told this home); a failure is `autostart_failed`, in rlx's words. The one store of the
+  choice is `config.toml`'s `[service] start_at_login`: rlxd's settings refuse, with
+  `unknown_setting`, any key with a part `start_at_login` or `autostart`. `status.autostart`
+  is `{choice: true | false | null, registered}`, as `rlx --json service reconcile` last
+  read it: the service's child reads it as it starts and every ten minutes, and
+  `autostart.refresh` (as `rlxd autostart` asks) runs it. Absent until one of those has.
+  Reconcile writes the choice off when the OS took the item away (its file removed, off in
+  Login Items, its unit disabled or masked), and never adds it back. Native Windows runs no rlx
   service in this release: `service.start` starts nothing, and says `service_unsupported`.
 - **The gate** (5.1). Only rlx's app may hold the gate role, proven two ways:
   - **A per-device gate credential**, separate from the token. `gate.pair {device?,

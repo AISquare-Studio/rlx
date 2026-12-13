@@ -171,6 +171,10 @@ class Pipe:
     def stop_tray(self) -> None:
         self._line_to_rlxd({"tray": None})
 
+    def autostart_to_rlxd(self, said: Mapping[str, Any]) -> None:
+        """Start at login as it stands, for ``status.autostart`` (#19, SP2)."""
+        self._line_to_rlxd({"autostart": dict(said)})
+
     def _read(self) -> None:
         try:
             for raw in self._into:
@@ -287,9 +291,47 @@ class RegisteredRemote(RemotePart):
                 self.record = None
 
 
+AUTOSTART_SECONDS = 600.0
+"""How often the child reads start at login again for rlxd's ``status.autostart``, the choice
+written off when the OS took the item away (:class:`AutostartPart`, #19 SP2)."""
+
+
+class AutostartPart:
+    """Start at login, for rlxd (#19, SP2; handoff addendum 7.2): read as the service starts and
+    every :data:`AUTOSTART_SECONDS`, in this process (``service_login.reconcile_the_choice``:
+    the choice written off when the OS took the item away, never added back), and told to rlxd
+    on the pipe (``{"autostart": {"choice", "registered"}}``), which keeps it as
+    ``status.autostart``."""
+
+    name = "autostart"
+    every = AUTOSTART_SECONDS
+    first = 0.0
+
+    def __init__(self, pipe: Pipe, read: Callable[[], Any] | None = None) -> None:
+        self._pipe = pipe
+        self._read = read
+
+    def start_part(self) -> None:
+        return None
+
+    def tick_part(self) -> PartHealth:
+        from aisquare.services import service_login
+        from aisquare.services.service_host import PartHealth
+
+        autostart, wrote = (self._read or service_login.reconcile_the_choice)()
+        said = autostart.to_json()
+        self._pipe.autostart_to_rlxd(said)
+        detail = "turned off: its login item was taken away outside rlx" if wrote else None
+        return PartHealth("ok", detail or "start at login read", extra={"autostart": said})
+
+    def stop_part(self) -> None:
+        return None
+
+
 def parts(pipe: Pipe, rlxd_pid: int) -> list[Any]:
-    """What the child hosts: the service's parts, with Remote's record, and the tray's
-    decisions with rlxd starting the tray (:meth:`Pipe.tray`)."""
+    """What the child hosts: the service's parts, with Remote's record, the tray's decisions
+    with rlxd starting the tray (:meth:`Pipe.tray`), and start at login for rlxd's status
+    (:class:`AutostartPart`)."""
     from aisquare.services.service_host import NudgePart, ShipPart, SweepPart, UsagePart
     from aisquare.services.service_tray import TrayPart
 
@@ -299,6 +341,7 @@ def parts(pipe: Pipe, rlxd_pid: int) -> list[Any]:
         NudgePart(),
         SweepPart(),
         ShipPart(),
+        AutostartPart(pipe),
         TrayPart(spawn=pipe.tray, service_pid=rlxd_pid, lifeline=True),
     ]
 

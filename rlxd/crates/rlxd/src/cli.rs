@@ -1026,7 +1026,7 @@ const NOT_LISTENING_HINT: &str = "Check that the forward to it is up (ssh -L), a
                                   `rlxd here --start` on the host it leads to.";
 
 /// Prints the envelope for `error`, with its exit code.
-fn report(error: AskError) -> ExitCode {
+pub fn report(error: AskError) -> ExitCode {
     match error {
         AskError::NotRunning(message) => out::fail_with(
             out::NOT_RUNNING,

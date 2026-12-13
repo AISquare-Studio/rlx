@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -64,6 +64,10 @@ RUN_ARGS: tuple[str, ...] = ("service", "run", "--at-login")
 """What the OS runs: ``rlx service run`` in the foreground, as launchd and systemd expect, told
 it was started at login, where a refusal (one runs already) is no crash to restart
 (``cli.service``)."""
+RLXD_ARGS: tuple[str, ...] = ("serve", "--at-login")
+"""What the OS runs where rlxd is installed (#19, SP2): ``<rlxd> serve --at-login``, which runs
+the service as its child (``services.service_rlxd``), and where an rlxd that runs already is no
+crash to restart. Without rlxd, :data:`RUN_ARGS` still."""
 RESTART_SECONDS = 5
 """systemd's RestartSec: the wait before a failed service is started again."""
 STDERR_FOLDER = ("Library", "Logs", "rlx")
@@ -71,6 +75,17 @@ STDERR_FOLDER = ("Library", "Logs", "rlx")
 the home, which the home's move to ``~/.rlx`` (H2, #31) takes from under a loaded agent."""
 OS_SECONDS = 15.0
 """How long one call of the OS's tools may take."""
+STOP_SECONDS = 30
+"""How long the OS lets the rlxd item's process stop before it kills it: the plist's
+``ExitTimeOut``, the unit's ``TimeoutStopSec``. As long as ``rlxd stop`` waits (rlxd's
+``STOP_WAIT``): rlxd ends its service child, the tray and its brain in turn, which takes up to
+about 23 s, and the exit timeout launchd gave it (5 s, as ``launchctl print`` showed on CI's
+runner, install.yml run 49123858409) would kill it in the middle."""
+UNLOAD_SECONDS = 30.0
+"""How long taking the LaunchAgent away waits for launchd to finish the bootout it asked for:
+``launchctl print`` finds the label until the job has stopped (:data:`STOP_SECONDS`)."""
+UNLOAD_POLL = 0.25
+"""Seconds between two ``launchctl print`` while a bootout finishes."""
 
 How = Literal["launchd", "systemd"]
 T = TypeVar("T")
@@ -354,7 +369,25 @@ def not_an_install() -> str | None:
 
 
 def service_argv() -> list[str]:
-    return [str(entry_point()), *RUN_ARGS]
+    """What this home's item runs: ``<installed rlxd> serve --at-login`` where rlxd is installed
+    beside rlx (#19, SP2), else ``<rlx> service run --at-login``. Either way only from an install
+    (:func:`entry_point`): a checkout's code never becomes the home's service, and rlxd runs the
+    ``rlx`` installed beside it."""
+    entry = entry_point()
+    rlxd = installed_rlxd()
+    if rlxd is not None:
+        return [str(rlxd), *RLXD_ARGS]
+    return [str(entry), *RUN_ARGS]
+
+
+def installed_rlxd() -> Path | None:
+    """The rlxd installed beside rlx (``upgrade_daemons.installed_rlxd``), which the item runs;
+    ``None`` where there is none, and on native Windows, which runs no rlx service yet."""
+    if sys.platform == "win32":
+        return None
+    from aisquare.services import upgrade_daemons
+
+    return upgrade_daemons.installed_rlxd()
 
 
 def service_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -392,11 +425,14 @@ def place_env(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: found[name] for name in spawn.place_env_vars() if name in found}
 
 
-def plist_bytes(argv: Sequence[str], env: Mapping[str, str], *, stderr: Path) -> bytes:
+def plist_bytes(
+    argv: Sequence[str], env: Mapping[str, str], *, stderr: Path, stop: int | None = None
+) -> bytes:
     """The LaunchAgent: loaded in the login (Aqua) session only, started when it is loaded,
     started again when it exits other than cleanly (a crash, a signal), never after a stop or
     a refusal, which exit 0. ``AbandonProcessGroup``: its end never takes a tmux server the
-    service started, and every agent pane in it, with it."""
+    service started, and every agent pane in it, with it. ``stop``, the rlxd item's
+    (:data:`STOP_SECONDS`), is its ``ExitTimeOut``: how long launchd lets it stop."""
     agent: dict[str, Any] = {
         "Label": label(),
         "ProgramArguments": list(argv),
@@ -408,6 +444,8 @@ def plist_bytes(argv: Sequence[str], env: Mapping[str, str], *, stderr: Path) ->
         "AbandonProcessGroup": True,
         "StandardErrorPath": str(stderr),
     }
+    if stop is not None:
+        agent["ExitTimeOut"] = stop
     return plistlib.dumps(agent, fmt=plistlib.FMT_XML)
 
 
@@ -422,11 +460,12 @@ def _systemd_word(word: str, *, in_exec: bool) -> str:
     return text
 
 
-def unit_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
+def unit_text(argv: Sequence[str], env: Mapping[str, str], *, stop: int | None = None) -> str:
     """The systemd user unit: started with this user's manager (``default.target``), started
     again when it fails, never after a stop or a refusal, which exit 0. ``KillMode=process``:
     a stop ends the service alone, never the tmux server it started and every agent pane in it
-    (the default, ``control-group``, would kill them on each stop and each upgrade)."""
+    (the default, ``control-group``, would kill them on each stop and each upgrade). ``stop``,
+    the rlxd item's (:data:`STOP_SECONDS`), is its ``TimeoutStopSec``."""
     lines = [
         "[Unit]",
         f"Description={PRODUCT_NAME} service: Remote, the usage reads and the fleet's nudges "
@@ -443,6 +482,7 @@ def unit_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
         "Restart=on-failure",
         f"RestartSec={RESTART_SECONDS}",
         "KillMode=process",
+        *([f"TimeoutStopSec={stop}"] if stop is not None else []),
         "",
         "[Install]",
         "WantedBy=default.target",
@@ -481,9 +521,11 @@ def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
             # Named by a HOME not the account's, which the OS does not give the item: it runs
             # with the account's own, whose default home it would otherwise be.
             env[paths.RLX_HOME_ENV] = str(named.absolute())
+    # The rlxd item's stop is rlxd's whole stop (STOP_SECONDS); 0.10.2's item is as it was.
+    stop = STOP_SECONDS if tuple(argv[1:]) == RLXD_ARGS else None
     if how == "launchd":
-        return plist_bytes(argv, env, stderr=_stderr_path())
-    return unit_text(argv, env).encode()
+        return plist_bytes(argv, env, stderr=_stderr_path(), stop=stop)
+    return unit_text(argv, env, stop=stop).encode()
 
 
 def _with_kept_places(env: Mapping[str, str], kept: Mapping[str, str]) -> dict[str, str]:
@@ -546,14 +588,15 @@ def _body_env(how: How, body: bytes) -> dict[str, str]:
 
 
 def _ours(how: How, body: bytes) -> bool:
-    """Whether a file at this home's item path is rlx's: its label, or its ``service run``."""
+    """Whether a file at this home's item path is rlx's: its label, or its ``service run``, or
+    rlxd's ``serve --at-login`` (#19, SP2), which runs the service."""
     if how == "launchd":
         try:
             return bool(plistlib.loads(body).get("Label") == label())
         except Exception:  # not a plist at all: not ours to rewrite
             return False
     return any(
-        line.startswith("ExecStart=") and " service run" in line
+        line.startswith("ExecStart=") and (" service run" in line or " serve --at-login" in line)
         for line in body.decode(errors="replace").splitlines()
     )
 
@@ -645,6 +688,38 @@ def at_login_state() -> AtLogin:
     if off is not None and choice is False:
         off = OFF_IN_RLX
     return AtLogin(how, off is None, item, choice, off)
+
+
+@dataclass(frozen=True)
+class Autostart:
+    """``status.autostart`` (handoff addendum 7.2): the choice (``None`` while none was made,
+    which means on) and whether this home's item is registered, the OS starting it."""
+
+    choice: bool | None
+    registered: bool
+
+    def to_json(self) -> dict[str, Any]:
+        return {"choice": self.choice, "registered": self.registered}
+
+
+TAKEN_AWAY_BY_THE_OS = (REMOVED, OFF_IN_LOGIN_ITEMS, UNIT_DISABLED)
+"""How the OS takes the item away (7.2): its file removed, its label off in Login Items, its
+unit disabled or masked."""
+
+
+def reconcile_the_choice() -> tuple[Autostart, bool]:
+    """``rlx service reconcile`` (#19, SP2; handoff addendum 7.2): the choice says on, and the
+    OS took the item away (:data:`TAKEN_AWAY_BY_THE_OS`), so the choice is written off
+    (``start_at_login = false``), as the person's removal was a choice too. Never re-adds the
+    item, never touches the OS. How it stands then, and whether it wrote. What the service runs
+    under rlxd at its start and every ten minutes (``service_rlxd.AutostartPart``)."""
+    state = at_login_state()
+    wrote = False
+    if state.choice is True and not state.on and state.why_off in TAKEN_AWAY_BY_THE_OS:
+        _keep_the_choice(False)
+        wrote = True
+        state = replace(state, choice=False)
+    return Autostart(state.choice, state.on), wrote
 
 
 def _turned_off_by_the_os(how: How) -> str | None:
@@ -838,15 +913,16 @@ def _back_out(item: Path, existed: bool) -> None:
             item.unlink(missing_ok=True)
 
 
-def unregister_at_login() -> AtLogin:
+def unregister_at_login() -> tuple[AtLogin, str | None]:
     """Take this home's login item away, stopping the service the OS runs from it, and record
-    the choice as off. :class:`NotHere` on native Windows (nothing recorded), :class:`LoginError`
-    when its file stays; what ``save_config`` raises for the choice."""
+    the choice as off: the state then, and a note when launchd had not finished stopping it
+    (:func:`_take_the_item_away`). :class:`NotHere` on native Windows (nothing recorded),
+    :class:`LoginError` when its file stays; what ``save_config`` raises for the choice."""
     how = login_how()
     _readable_or_refused()
-    _take_the_item_away(how)
+    still = _take_the_item_away(how)
     _keep_the_choice(False)
-    return at_login_state()
+    return at_login_state(), still
 
 
 @dataclass(frozen=True)
@@ -1117,12 +1193,18 @@ _NAMED_SUFFIX = re.compile(r"[0-9a-f]{8}")
 """A named home's tag (:func:`home_tag`)."""
 
 
-def _take_the_item_away(how: How) -> None:
+def _take_the_item_away(how: How) -> str | None:
     """Booted out (disabled and stopped) whether its file is there or not: a job loaded from a
-    file deleted since stays loaded until logout (tester of #33). "Not loaded" is no failure."""
+    file deleted since stays loaded until logout (tester of #33). "Not loaded" is no failure.
+
+    On macOS, waited for: ``launchctl bootout`` returns while launchd is still stopping the job,
+    and rlxd's stop takes up to :data:`STOP_SECONDS`. Returned: a note when launchd still had it
+    loaded :data:`UNLOAD_SECONDS` later (:func:`_unloaded`), else ``None``."""
     item = item_path(how)
+    still: str | None = None
     if how == "launchd":
         _service_manager(["launchctl", "bootout", _target()])
+        still = _unloaded()
     else:
         _service_manager(["systemctl", "--user", "disable", "--now", unit_name()])
     try:
@@ -1131,6 +1213,21 @@ def _take_the_item_away(how: How) -> None:
         raise LoginError(f"could not remove {paths.shown(item)}: {exc.strerror or exc}") from exc
     if how == "systemd":
         _service_manager(["systemctl", "--user", "daemon-reload"])
+    return still
+
+
+def _unloaded() -> str | None:
+    """``None`` once ``launchctl print`` no longer finds this home's label, asked every
+    :data:`UNLOAD_POLL` seconds for :data:`UNLOAD_SECONDS`; else why, in one sentence."""
+    deadline = time.monotonic() + UNLOAD_SECONDS
+    while _service_manager(["launchctl", "print", _target()]).ok:
+        if time.monotonic() >= deadline:
+            return (
+                f"launchd still had {label()} loaded {UNLOAD_SECONDS:.0f} s after it was told to "
+                "stop it: the service may still be stopping"
+            )
+        time.sleep(UNLOAD_POLL)
+    return None
 
 
 def refresh_the_item() -> bool:
@@ -1450,9 +1547,12 @@ def bus_name_owned(address: str, name: str) -> bool | None:
 
 __all__ = [
     "LABEL",
+    "RLXD_ARGS",
     "RUN_ARGS",
+    "TAKEN_AWAY_BY_THE_OS",
     "UNIT",
     "AtLogin",
+    "Autostart",
     "ConfigUnreadable",
     "LoginError",
     "NotHere",
@@ -1467,6 +1567,7 @@ __all__ = [
     "forget_at_login",
     "home_tag",
     "homes_named_by_items",
+    "installed_rlxd",
     "item_path",
     "items_in_place",
     "label",
@@ -1481,6 +1582,7 @@ __all__ = [
     "plist_bytes",
     "put_back",
     "read_choice",
+    "reconcile_the_choice",
     "record_from_the_item",
     "refresh_the_item",
     "register_at_login",
