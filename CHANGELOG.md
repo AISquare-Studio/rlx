@@ -8,11 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.10.5] - 2026-12-13
 
-**After upgrading:** on a Mac, the Doctor's *file events* row now shows what macOS's
-file-event service truly holds, and *Free it* gives the memory back (macOS asks for an
-administrator). Usage of agents that moved between accounts, past moves included, is split
-by the account each turn ran on; with usage sharing on, the days this changes are sent once
-more. The captain's yes now answers a Codex approval only with a plain one-time Yes.
+**After upgrading:** on a Mac, the Doctor offers *Free it* once macOS's file-event service
+holds 1 GB (macOS asks for an administrator). Usage is split by the account each turn ran
+on, past moves included; with usage sharing on, changed days of about the last 60 are sent
+again. The captain's yes answers a Codex approval only with a plain one-time Yes.
 
 ### Added
 
@@ -20,12 +19,12 @@ more. The captain's yes now answers a Codex approval only with a plain one-time 
   activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
   it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
   shows it, and speaks up from 1 GB (it was 2 GB of a figure that left compressed memory
-  out). *Free it*, on the Doctor's *file events* row, restarts the service: macOS asks for
-  an administrator in its own dialog, and rlx never sees the password. Only your click runs
-  it: no command does, and it refuses in an agent's session. The board's line about it, at
-  most once a day, says to press it, and power saver names the service when it is heavy and
-  no longer pauses agents for memory pressure it causes. rlx cannot stop it growing again:
-  that is macOS's to fix.
+  out). From 1 GB up, *Free it* on the Doctor's *file events* row restarts the service:
+  macOS asks for an administrator in its own dialog, and rlx never sees the password. Only
+  your click runs it: no command does, and it refuses in an agent's session. The board's
+  line about it, at most once a day, says to press it, and power saver names the service
+  when it is heavy and no longer pauses agents for memory pressure it causes. rlx cannot
+  stop it growing again: that is macOS's to fix.
 - **rlx says which background processes an ended agent left running.** From ten minutes
   after an agent ends, one quiet line on its project's board, at most once a day for each
   agent, names the programs it left and how long the oldest has run, never their arguments.
@@ -40,9 +39,10 @@ more. The captain's yes now answers a Codex approval only with a plain one-time 
 
 - **The captain's yes answers a Codex approval only with a plain one-time Yes,** as it does
   Claude Code's: on an approval to run a command, send input or make an edit, it presses
-  Codex's own approve key. Any other Codex approval is left to you, as a need. The refusal
-  the captain reads now says what such a Yes may do, for Claude Code and Codex alike, and a
-  one-time Yes to read a folder is no longer refused for the folder's name.
+  Codex's own approve key. Any other Codex approval is left to you, as a need. Where no
+  plain one-time Yes is offered, the refusal the captain reads now says what the Yes options
+  there may do, for Claude Code and Codex alike, and a one-time Yes to read a folder is no
+  longer refused for the folder's name.
 - **App settings' number fields take only numbers in their range,** and say the range when
   they refuse one: *max agents per project* is `auto` or 1 to 100, *wait if reset within
   (min)* 0 to 44640 (31 days), and a size typed for rlx's folders at most 100000 GB. A value
@@ -55,18 +55,21 @@ more. The captain's yes now answers a Codex approval only with a plain one-time 
 
 ### Fixed
 
-- **rlx no longer types a message into any dialog or menu an agent has open,** where its
-  Enter would answer it for you. It held back only at the dialogs it knew, and at Claude
-  Code's "This session belongs to another account" prompt that Enter exited Claude Code. rlx
-  now looks right before it types, and again right before the Enter, for `rlx fleet tell`,
-  the line that wakes a manager, an agent's typed first message, its own compaction and what
-  you send from your phone. A tell is left on the board as a note that says what is open, a
-  manager's line waits until the dialog is answered, and a message from your phone is
+- **rlx looks for an open dialog or menu before it types a message to an agent,** where its
+  Enter would answer it for you. It used to hold back only at the dialogs it knew, and at
+  Claude Code's "This session belongs to another account" prompt that Enter exited Claude
+  Code. It looks right before it types and again right before the Enter, for
+  `rlx fleet tell`, the line that wakes a manager, an agent's typed first message, its own
+  compaction and what you send from your phone. While one is open, a tell, from the command
+  line or your phone's *Tell…*, is left on the board as a note, and its answer says why; a
+  manager's line waits until it is answered; and *Interrupt & tell…* on your phone is
   refused, saying why. When the dialog came up as the text went in, rlx says the text may
   sit unsent in the input box. Keys you press yourself still go through.
 - **`rlx fleet tell` reaches an agent on an account without rlx's hooks.** It used to say
   the session had not started, all its life. rlx now goes by the agent's input box on its
-  screen, and no longer says such an agent did not take its first message.
+  screen, and no longer says such an agent did not take its first message. While such an
+  agent is working, the tell becomes a board note it may not be shown, and its answer says
+  to tell it again once it is at its prompt.
 - **After an agent moves to another account, its usage counts under the account each turn
   ran on:** `rlx fleet switch`, the usage-limit hand-over, and a restart onto another
   account. Every turn after the move used to count under the account it had left. Settings ▸
@@ -79,14 +82,15 @@ more. The captain's yes now answers a Codex approval only with a plain one-time 
   phone, now wake the agent at once instead of at the watcher's next look. A finished agent
   is no longer stopped with a note to it unread, however many lines the board has taken
   since, and *Resume agents…* is greyed while only finished agents are paused.
-- **The *Power saver* switch in App settings follows the sidebar's ↯ at once,** not up to
-  two seconds later. In an rlx opened from an agent's session, the refusal to turn power
-  saver on or off says where in rlx to do it instead of naming a command, and
-  `rlx power-saver status` no longer counts ended processes as kept low.
-- **An upgrade run in the minutes after a release waits for PyPI** instead of failing with
-  "please report it". The installer tries again for up to about a minute. If PyPI's index is
-  still behind, it says so, keeps the version you have, and asks you to run it again in a
-  minute.
+- **App settings' *Limit rlx's CPU and memory* switch, under *Power saver*, follows the
+  sidebar's ↯ at once,** not up to two seconds later. In an rlx opened from an agent's
+  session, the refusal to turn power saver on or off says where in rlx to do it instead of
+  naming a command, and `rlx power-saver status` no longer counts ended processes as kept
+  low.
+- **The install script, run in the minutes after a release, waits for PyPI** instead of
+  failing with "please report it". It tries again for up to about a minute. If PyPI's index
+  is still behind, it says so, leaves you on the newest version it could get, and asks you
+  to run it again in a minute.
 - **Windows: rlx treats a junction as a link wherever it makes, copies or removes folders.**
   It no longer makes an agent's temp folder through one, copies what one leads to into a
   persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
