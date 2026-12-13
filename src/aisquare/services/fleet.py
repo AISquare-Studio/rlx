@@ -11169,9 +11169,18 @@ def _statuses(
     live_only: bool = True,
     config: FleetSettings | None = None,
     tick: _Tick | None = None,
+    write: bool = True,
+    records: Mapping[str, launch_seal.LaunchRecord | str] | None = None,
 ) -> list[FleetAgentStatus]:
     """:func:`list_agents`'s answer for what :func:`_listing` read: tmux asked, dead rows
-    ended, each row's state derived. ``tick`` shares each server's answer across projects."""
+    ended, each row's state derived. ``tick`` shares each server's answer across projects.
+
+    ``write=False`` is a reader's that writes nothing (``fleet ls --follow``, #91): no dead
+    row is ended and no failed turn recorded. Each row's state is derived the same, death read
+    from its pane first (:func:`_derive`), so a dead row reads ``exited`` either way; only its
+    ``ended_at`` and ``exit_status`` wait for a reader that records the death. Its launch
+    records are read writing nothing too (:func:`records_as_read`), or taken from ``records``,
+    every row of the listing's, as a read that writes nothing read them before."""
     current, agents, sessions, by_id = (
         listing.project,
         listing.agents,
@@ -11201,12 +11210,15 @@ def _statuses(
     # (`FleetAgentStatus.socket_at`), and a row the sandbox pointed at another pane showed
     # that pane there, and was ended when that one was dead (r5, finding 1). One no record
     # places is asked about nowhere, and reads lost (`_status`).
-    records = _records_of(agents)
+    if records is not None:
+        records = {agent.id: records[agent.id] for agent in agents}
+    else:
+        records = _records_of(agents) if write else records_as_read(agents)
     placements = _resolve_all(agents, config, records)
     views = _observe_sockets(placements, running, tick=tick)
     ended = {
         row.id: resolve_place(row, records[row.id], config)  # the store's row again (r6, 8)
-        for row in _end_dead_rows(placements, views, best_effort=True)
+        for row in (_end_dead_rows(placements, views, best_effort=True) if write else ())
     }
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]
@@ -11228,9 +11240,10 @@ def _statuses(
     # where its hooks register it. Its state, its limit and the task it claimed are that
     # session's; without it such a row read as having none (#14, tester #1306).
     sessions = {**{sid: s for sid, s in by_id.items() if s is not None}, **sessions}
-    sessions = _record_failed_turns(
-        [placement.agent for placement in placements], sessions, reached, records
-    )
+    if write:
+        sessions = _record_failed_turns(
+            [placement.agent for placement in placements], sessions, reached, records
+        )
     statuses = [
         _status(
             placement,
@@ -11422,6 +11435,97 @@ def list_agents_many(listings: Listings) -> ManyAgents:
         except Exception as exc:  # one project's failure is that project's: said, not raised
             errors[project_id] = exc
     return ManyAgents(agents, errors)
+
+
+@dataclass(frozen=True)
+class FleetRead:
+    """One :func:`read_fleet`: what it derived, each project's agents (as
+    :func:`list_agents_many` answers), and the store's half of it, which a next read may take
+    again (``reuse``) while the store is unchanged: the rows and sessions, and their launch
+    records. That half is exact until :attr:`stale_at`, the end of the first window
+    :func:`_listing` judged by the time it read at (:data:`NOT_RESTARTED_WINDOW`)."""
+
+    projects: list[ProjectInfo]
+    many: ManyAgents
+    listings: list[_Listing]
+    records: dict[str, launch_seal.LaunchRecord | str]
+    read_at: datetime
+    stale_at: datetime | None
+
+
+def read_fleet(
+    choose: Callable[[ContextStore], Sequence[ProjectInfo]],
+    *,
+    live_only: bool = True,
+    reuse: FleetRead | None = None,
+) -> FleetRead:
+    """One read of many projects' agents that writes nothing, for ``fleet ls --follow`` and
+    ``--every-project`` (#91): ONE store session for every project ``choose`` picks in it, ONE
+    answer per tmux server (:class:`_Tick`), and :func:`_statuses` with ``write=False`` for
+    each, every row ``fleet ls`` lists (``live_only`` as its ``--all`` says).
+
+    With ``reuse``, the store is not read: that read's rows, sessions and launch records are
+    derived again, with the time now and tmux's answer now, as asq's tick derives them. A
+    reader hands it back only while the store is unchanged (no commit since, as ``PRAGMA
+    data_version`` tells) and before its :attr:`FleetRead.stale_at`."""
+    if reuse is None:
+        with store_session() as store:
+            listings = [_listing(store, project) for project in choose(store)]
+        records = records_as_read([agent for listing in listings for agent in listing.agents])
+        read_at = _now()
+    else:
+        listings, records, read_at = reuse.listings, reuse.records, reuse.read_at
+    config = settings()
+    tick = _Tick()
+    agents: dict[str, list[FleetAgentStatus]] = {}
+    errors: dict[str, Exception] = {}
+    for listing in listings:
+        try:
+            agents[listing.project.id] = _statuses(
+                listing,
+                live_only=live_only,
+                config=config,
+                tick=tick,
+                write=False,
+                records=records,
+            )
+        except Exception as exc:  # one project's failure is that project's: said, not raised
+            errors[listing.project.id] = exc
+    windows = [
+        row.ended_at + NOT_RESTARTED_WINDOW
+        for listing in listings
+        for row in listing.agents
+        if row.id in listing.not_restarted and row.ended_at is not None
+    ]
+    return FleetRead(
+        [listing.project for listing in listings],
+        ManyAgents(agents, errors),
+        listings,
+        records,
+        read_at,
+        min(windows, default=None),
+    )
+
+
+SHOW_CAPTURED_KEY = "fleet.show_captured"
+"""The ``ui_state`` key asq's sidebar keeps its ``a`` toggle under (``cli.ui.app``): ``"1"``
+while captured directories are listed too."""
+
+
+def sidebar_projects(store: ContextStore) -> list[ProjectInfo]:
+    """The projects asq's sidebar lists (``cli.ui.app._read_frame``), in ``store``: every
+    onboarded project, the captured directories too while ``[projects] capture`` and the
+    sidebar's ``a`` both say so, and the rlx home only once it was onboarded on purpose (its
+    captain row is the captain section's, never a card). Folded groups are listed, as the
+    sidebar lists their headers; the active-only filter (``l``) is a view of these, not a
+    narrower set."""
+    home_id = project_id_for(paths.aisquare_home().resolve())
+    captured = project_service.capture_on() and store.ui_state(SHOW_CAPTURED_KEY) == "1"
+    return [
+        project
+        for project in store.list_projects(all=captured)
+        if project.id != home_id or project.onboarded_at is not None
+    ]
 
 
 def _record_failed_turns(

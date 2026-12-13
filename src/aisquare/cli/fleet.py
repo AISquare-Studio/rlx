@@ -38,6 +38,7 @@ from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.claude_accounts import agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
+from aisquare.core.store import ContextStore
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
@@ -509,6 +510,20 @@ def manager_policy(
         )
 
 
+FOLLOW_HELP = (
+    "With --json, for an app: stay running and print the fleet as NDJSON, a snapshot at once, "
+    "then a new one whenever an agent starts, ends or changes state, detail, host or handle "
+    "(at most one per project per 0.5 s). Each line is what the command prints without "
+    "--follow, and no field changes with the clock alone. It writes nothing, and ends when "
+    "its parent or its reader goes, or on SIGTERM; on Windows an app ends it itself."
+)
+EVERY_PROJECT_HELP = (
+    "With --json: one line per project asq's sidebar lists, each what `fleet ls <project>` "
+    "prints. With --follow, then {synced: true, projects: N} once, a line per project whose "
+    "agents change, and {project: {id}, codename, removed: true} for one that goes."
+)
+
+
 @app.command("ls")
 @envelope.versioned_command()
 def ls(
@@ -516,14 +531,61 @@ def ls(
     show_all: Annotated[
         bool, typer.Option("--all", "-a", help="Include agents that have ended.")
     ] = False,
+    follow: Annotated[bool, typer.Option("--follow", help=FOLLOW_HELP)] = False,
+    every_project: Annotated[
+        bool, typer.Option("--every-project", help=EVERY_PROJECT_HELP)
+    ] = False,
 ) -> None:
     """List the project's agents with their live state."""
+    if follow and not get_state().json_output:
+        raise typer.BadParameter("--follow is an app's: it takes --json", param_hint="--follow")
+    if every_project and project is not None:
+        raise typer.BadParameter(
+            "--every-project lists every project: it takes no project",
+            param_hint="--every-project",
+        )
+    if every_project and not get_state().json_output:
+        raise typer.BadParameter(
+            "--every-project is an app's: it takes --json", param_hint="--every-project"
+        )
+    if follow or every_project:
+        _follow(project, live_only=not show_all, every=every_project, keep_following=follow)
+        return
     target = _project(project)
     try:
         agents = fleet_service.list_agents(target, live_only=not show_all)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     _emit_agents(target, agents)
+
+
+def _follow(project: str | None, *, live_only: bool, every: bool, keep_following: bool) -> None:
+    """``fleet ls --follow`` and ``--every-project`` (``services.fleet_follow``, #91): a start
+    failure is ``fleet ls``'s own error, and then the stream, which ends with exit 0."""
+    from aisquare.services import fleet_follow
+
+    if every:
+        choose = fleet_service.sidebar_projects
+    else:
+        target = _project(project)
+
+        def choose(store: ContextStore) -> list[ProjectInfo]:
+            return [store.get_project(target.id) or target]
+
+    follower = fleet_follow.Follower(
+        choose=choose,
+        render=agents_json,
+        write=envelope.emit,
+        live_only=live_only,
+        every=every,
+    )
+    if keep_following:
+        follower.store, follower.reader, follower.parent = fleet_follow.watches()
+    try:
+        fleet_follow.follow(follower, keep_following=keep_following)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    raise typer.Exit(0)
 
 
 @app.command("status")
