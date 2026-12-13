@@ -80,6 +80,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### For contributors
 
 - **rlxd's `Cargo.lock` takes serde 1.0.230,** since 1.0.229 was yanked.
+- **`rlx fleet gate` knows pytest-xdist 3.9.0's `--ramp`,** which takes a value, so the
+  word after it is never read as `-n` when the gate caps a run's workers.
 
 ## [0.10.3] - 2026-12-08
 
