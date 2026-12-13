@@ -24,6 +24,7 @@ from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fleet_follow
 from aisquare.services.fleet_follow import Follower
+from tests.test_fleet_service import FakeTmux, tmux  # noqa: F401 - the fixture, by name
 
 START = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -440,3 +441,68 @@ def test_every_project_without_follow_prints_what_fleet_ls_prints_for_each_proje
         project = json.loads(line)["project"]["id"]
         alone = CliRunner().invoke(app, ["--json", "fleet", "ls", "--all", "-P", project])
         assert alone.stdout == line + "\n"
+
+
+# --- F9 (#91), on any OS: an ended row is derived once, however many reads --------------------
+
+READS = 8
+"""Reads of one project's history, as a follower's ticks make them."""
+
+
+def test_an_ended_row_is_derived_once_however_many_reads_follow(
+    tmux: FakeTmux,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long history costs a follower once (#91's F9, which the live cost check caught only by
+    timing): each ended row is derived at the first read and taken from ``settled`` at every
+    read after, whether the read takes the store's half again (``reuse``, nothing committed)
+    or reads the store anew (a commit woke it). On the fleet's fake tmux, so on every OS."""
+    from collections import Counter
+
+    from aisquare.core.orchestrator import team_project
+    from aisquare.core.store import store_session
+
+    root = tmp_path / "history"
+    root.mkdir()
+    history = team_project(root)
+    with store_session() as store:
+        store.onboard_project(history)
+    now = datetime.now(UTC)
+    ended = [f"agt_old_{n}" for n in range(4)]
+    with store_session() as store:
+        for n, row in enumerate(ended):
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=row,
+                    project_id=history.id,
+                    label=f"old-{n}",
+                    role="coder",
+                    pane_id=f"%{900 + n}",
+                    cwd=root,
+                    created_at=now - timedelta(days=3),
+                    ended_at=now - timedelta(days=2, hours=n),
+                    exit_status=n % 2,
+                )
+            )
+    derived: Counter[str] = Counter()
+    real_status = fleet_service._status
+
+    def counted(placement: Any, *args: Any) -> Any:
+        derived[placement.row.id] += 1
+        return real_status(placement, *args)
+
+    monkeypatch.setattr(fleet_service, "_status", counted)
+    settled: dict[str, Any] = {}
+    read: fleet_service.FleetRead | None = None
+    for n in range(READS):
+        read = fleet_service.read_fleet(
+            lambda store: [history],
+            live_only=False,
+            reuse=read if n % 2 else None,  # the store's half taken again, then read anew
+            settled=settled,
+        )
+    assert read is not None
+    assert {row: derived[row] for row in ended} == dict.fromkeys(ended, 1), derived
+    listed = [status.agent.id for status in read.many.agents[history.id]]
+    assert sorted(row for row in listed if row in ended) == ended, "each still listed"
