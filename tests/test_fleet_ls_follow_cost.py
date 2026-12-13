@@ -1,21 +1,38 @@
 """#91, acceptance 3: ``fleet ls --follow`` is quiet and cheap over a fleet where nothing changes.
 
 rlx.app's whole budget while visible is 1% of a core. With ``--every-project --follow`` over 15
-agents in 3 projects, and ``--follow`` over one project's 5, nothing changing for 60 s, each
-follower prints only its start batch (with ``synced``) and spends under 0.6 s of CPU, its own
-and its tmux clients' (``RUSAGE_CHILDREN``, as ``os.wait4`` reports a child's).
+agents in 3 projects, and ``--follow`` over one project's 5, nothing changing, each follower
+prints only its start batch (with ``synced``). Its quiet minute is measured inside the one
+process, from its start batch to 60 s later, its own CPU and its waited-for children's (its tmux
+clients): from ``/proc/<pid>/stat`` (utime, stime, cutime, cstime) on Linux, and elsewhere from
+the lines the follower writes when ``RLX_TEST_FOLLOW_CPU_FILE`` names a file
+(``fleet_follow.cpu_mark``). The start, which a long history makes dearer, is no part of it.
+
+The checks hold on any machine (CI's cores are slower than a developer's):
+
+- the same minute with 500 ended rows beside the 15 live ones costs at most 1.25 times the
+  minute without, plus 0.05 s: each ended row is derived once, so history does not grow a read;
+- a quiet minute costs less than ONE cold ``rlx --json fleet ls --all``, measured in the same
+  test on the same machine: rlx.app's yardstick, as polling is 30 of those a minute.
+
+The absolute budget, 0.6 s in the minute, is asserted only off CI (``CI`` unset). Every run says
+its numbers as a :class:`FollowCost` warning, which pytest's summary shows, CI's too.
 
 On the suite's REAL tmux, on the test's private socket (``tests/conftest.py``'s
 ``no_real_fleet``: every ``-L`` name resolves under a ``TMUX_TMPDIR`` of the test's own, never
 the owner's ``asq``). The agents are real ``fleet spawn``s of a stand-in ``claude`` that prints
 one line and waits. Skipped where tmux is missing (CI's Linux test job installs it) and on
-Windows. The start-up cost is no steady cost: each follower is measured twice, ended at its
-start batch and 60 s later, and the steady cost is the difference.
+Windows.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 import time
+import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -23,33 +40,126 @@ import pytest
 
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
-from tests.live_fleet import LIVE, FollowerProcess, spawned_fleet
+from aisquare.services import fleet_follow
+from tests.live_fleet import (
+    LIVE,
+    FollowerProcess,
+    child_env,
+    follower_argv,
+    reap_within,
+    spawned_fleet,
+)
 
-pytestmark = LIVE
+pytestmark = [LIVE, pytest.mark.usefixtures("keychain_fake_for_children")]
 
 QUIET_SECONDS = 60.0
 BUDGET_SECONDS = 0.6
-"""1% of a core over :data:`QUIET_SECONDS`."""
+"""1% of a core over :data:`QUIET_SECONDS`: asserted off CI only."""
 PROJECTS = 3
 AGENTS_PER_PROJECT = 5
-
-
 HISTORY = 500
-"""Ended rows across the projects for the history-sized check (the manager's, #91): ``--all``
-lists them all, and each is derived once (``fleet._statuses``'s ``settled``)."""
+"""Ended rows added across the projects for the second minute (the manager's history check):
+``--all`` lists them all, and each is derived once (``fleet._statuses``'s ``settled``)."""
+HISTORY_SCALE = 1.25
+HISTORY_SLACK = 0.05
+"""The second minute's bound: at most :data:`HISTORY_SCALE` times the first, plus this."""
+ON_CI = bool(os.environ.get("CI"))
+
+Made = list[tuple[ProjectInfo, Path, list[FleetAgent]]]
+
+
+class FollowCost(UserWarning):
+    """The numbers this check measured, said on every run."""
 
 
 @pytest.fixture
-def fleet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> list[ProjectInfo]:
-    """15 agents in 3 projects on the test's own tmux server, nothing changing; and ``param``
-    ended rows of earlier agents, spread over the projects."""
-    made = spawned_fleet(tmp_path, monkeypatch, PROJECTS, AGENTS_PER_PROJECT)
-    ended = getattr(request, "param", 0)
+def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Made:
+    """15 agents in 3 projects on the test's own tmux server, nothing changing."""
+    return spawned_fleet(tmp_path, monkeypatch, PROJECTS, AGENTS_PER_PROJECT)
+
+
+def _proc_cpu(pid: int) -> float:
+    """``pid``'s CPU seconds so far, its own and its waited-for children's (Linux's ``/proc``)."""
+    if sys.platform != "linux":  # the callers ask on Linux only; this says so to mypy
+        raise NotImplementedError("/proc is Linux's")
+    stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    fields = stat[stat.rindex(")") + 2 :].split()  # from field 3, state: past a name with spaces
+    utime, stime, cutime, cstime = (int(fields[n]) for n in (11, 12, 13, 14))  # fields 14-17
+    return (utime + stime + cutime + cstime) / os.sysconf("SC_CLK_TCK")
+
+
+def _marks(file: Path) -> dict[str, float]:
+    """The follower's CPU lines (``fleet_follow.cpu_mark``): each mark's own plus children's."""
+    if not file.exists():
+        return {}
+    lines = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+    return {line["mark"]: line["own"] + line["children"] for line in lines}
+
+
+class Measured:
+    """One follower, its quiet cost measured from its start batch."""
+
+    def __init__(self, folder: Path, name: str, *words: str, start_lines: int) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        self.file = folder / f"cpu-{name}.jsonl"
+        self.follower = FollowerProcess(
+            *words, env={**child_env(), fleet_follow.CPU_FILE_ENV: str(self.file)}
+        )
+        self.start_lines = start_lines
+        self.at_start = 0.0
+
+    def _cpu(self) -> float:
+        return _proc_cpu(self.follower.process.pid)
+
+    def begin(self) -> None:
+        """Waits for its start batch and its start mark; its CPU then."""
+        self.follower.wait_for(self.start_lines, seconds=180)
+        deadline = time.monotonic() + 30
+        while "synced" not in _marks(self.file):
+            assert time.monotonic() < deadline, ("no start mark", self.follower.argv)
+            time.sleep(0.05)
+        self.at_start = self._cpu() if sys.platform == "linux" else _marks(self.file)["synced"]
+
+    def finish(self) -> float:
+        """Ends it; its CPU since its start batch."""
+        at_end = self._cpu() if sys.platform == "linux" else None
+        self.follower.end()
+        if at_end is None:
+            at_end = _marks(self.file)["end"]
+        return at_end - self.at_start
+
+
+def _quiet_minute(folder: Path, one: ProjectInfo) -> tuple[dict[str, float], dict[str, list[str]]]:
+    """Each follower's minute with nothing changing, and the lines each printed."""
+    every = Measured(folder, "every", "--every-project", "--follow", start_lines=PROJECTS + 1)
+    single = Measured(folder, "single", "-P", one.id, "--follow", start_lines=1)
+    every.begin()
+    single.begin()
+    time.sleep(QUIET_SECONDS)
+    spent = {"every": every.finish(), "single": single.finish()}
+    return spent, {"every": every.follower.lines, "single": single.follower.lines}
+
+
+def _cold_ls(project: ProjectInfo) -> float:
+    """One cold ``rlx --json fleet ls --all -P <project>``: its CPU and its children's."""
+    process = subprocess.Popen(
+        follower_argv("-P", project.id),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=child_env(),
+    )
+    code, spent = reap_within(process.pid, 120)
+    process.returncode = code
+    assert code == 0, code
+    return spent
+
+
+def _add_history(made: Made) -> None:
+    """:data:`HISTORY` ended rows of earlier agents, spread over the projects."""
     now = datetime.now(UTC)
     with store_session() as store:
-        for n in range(ended):
+        for n in range(HISTORY):
             project, root, _ = made[n % PROJECTS]
             began = now - timedelta(days=2, minutes=n)
             store.upsert_fleet_agent(
@@ -65,35 +175,30 @@ def fleet(
                     exit_status=0,
                 )
             )
-    return [project for project, _, _ in made]
 
 
-@pytest.mark.parametrize(
-    "fleet", [0, HISTORY], ids=["15 live rows", "and 500 ended"], indirect=True
-)
-@pytest.mark.usefixtures("keychain_fake_for_children")
-def test_a_quiet_fleet_prints_its_start_alone_and_costs_under_1_percent_of_a_core(
-    fleet: list[ProjectInfo],
+def test_a_quiet_minute_costs_less_than_one_cold_ls_and_history_does_not_grow_it(
+    fleet: Made, tmp_path: Path
 ) -> None:
-    one = fleet[0]
-    # Each follower's start alone: ended at its start batch.
-    every_start = FollowerProcess("--every-project", "--follow")
-    single_start = FollowerProcess("-P", one.id, "--follow")
-    every_start.wait_for(PROJECTS + 1, seconds=120)
-    single_start.wait_for(1, seconds=120)
-    start_cost = {"every": every_start.end(), "single": single_start.end()}
-    # Then each again, kept 60 s past its start batch.
-    every = FollowerProcess("--every-project", "--follow")
-    single = FollowerProcess("-P", one.id, "--follow")
-    every.wait_for(PROJECTS + 1)
-    single.wait_for(1)
-    time.sleep(QUIET_SECONDS)
-    total_cost = {"every": every.end(), "single": single.end()}
-    steady = {name: total_cost[name] - start_cost[name] for name in total_cost}
-    print(f"start {start_cost}, start + {QUIET_SECONDS:.0f} s {total_cost}, steady {steady}")
+    one = fleet[0][0]
+    cold = min(_cold_ls(one) for _ in range(2))  # the cheaper: the yardstick at its strictest
+    live, live_lines = _quiet_minute(tmp_path / "live", one)
+    _add_history(fleet)
+    history, history_lines = _quiet_minute(tmp_path / "history", one)
+    said = (
+        f"one cold fleet ls --all: {cold:.3f} s; a quiet {QUIET_SECONDS:.0f} s, 15 live rows: "
+        f"{live}; with {HISTORY} ended rows too: {history}; CI: {ON_CI}"
+    )
+    warnings.warn(said, FollowCost, stacklevel=1)
 
-    assert len(every.lines) == PROJECTS + 1, every.lines  # the start batch, then synced
-    assert '"synced": true' in every.lines[-1], every.lines
-    assert len(single.lines) == 1, single.lines
-    for name, spent in steady.items():
-        assert spent < BUDGET_SECONDS, f"{name}: {spent:.3f} s in {QUIET_SECONDS:.0f} s ({steady})"
+    for lines in (live_lines, history_lines):
+        assert len(lines["every"]) == PROJECTS + 1, lines  # the start batch, then synced
+        assert '"synced": true' in lines["every"][-1], lines
+        assert len(lines["single"]) == 1, lines
+    for name in ("every", "single"):
+        assert history[name] <= HISTORY_SCALE * live[name] + HISTORY_SLACK, (name, said)
+        assert live[name] < cold, (name, said)
+        assert history[name] < cold, (name, said)
+        if not ON_CI:
+            assert live[name] < BUDGET_SECONDS, (name, said)
+            assert history[name] < BUDGET_SECONDS, (name, said)

@@ -286,6 +286,7 @@ class Follower:
             return
         if self.every:
             self.write(synced_line(count))
+        cpu_mark("synced")
         last = self.clock()
         due = last + TICK
         pending = False
@@ -342,8 +343,36 @@ def follow(
         for watch in (follower.store, follower.reader):
             if watch is not None:
                 watch.close()
+    if keep_following:
+        cpu_mark("end")
     if follower.ended_by == "reader":
         quiet_stdout()
+
+
+CPU_FILE_ENV = "RLX_TEST_FOLLOW_CPU_FILE"
+"""Tests only (#91's cost check, on an OS with no ``/proc``): when set, a following process
+appends its CPU so far to this file, one JSON line after its start batch (``synced``) and one
+as it ends (``end``), so a test reads its steady cost from the one process, its start aside."""
+
+
+def cpu_mark(mark: str) -> None:
+    """``{"mark", "own", "children"}``: this process's CPU seconds and its waited-for children's
+    (its tmux clients), as ``resource.getrusage`` says, appended to :data:`CPU_FILE_ENV`'s file
+    when that is set; nothing otherwise, and nothing on Windows."""
+    path = os.environ.get(CPU_FILE_ENV)
+    if not path or sys.platform == "win32":
+        return
+    import resource
+
+    own = resource.getrusage(resource.RUSAGE_SELF)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    line = {
+        "mark": mark,
+        "own": own.ru_utime + own.ru_stime,
+        "children": children.ru_utime + children.ru_stime,
+    }
+    with contextlib.suppress(OSError), open(path, "a", encoding="utf-8") as file:
+        file.write(json.dumps(line) + "\n")
 
 
 def quiet_stdout() -> None:
