@@ -146,7 +146,8 @@ class ProjectInfo(BaseModel):
     """Manual order inside its scope (its group, or the top level); ``None`` = never
     arranged, which sorts after every arranged project, by name."""
     pinned_at: datetime | None = None
-    """Set when the project is pinned: it renders in the Pinned section, in pin order."""
+    """Set when the project is pinned: it is listed at the top, with the other pinned rows, in
+    pin order, a ★ after its name (PN1)."""
     nickname: str | None = None
     """What a person calls the project, free text like a browser tab's name; ``None``
     shows the directory's name. Unlike the codename it names nothing else, so it can
@@ -244,6 +245,10 @@ class DoctorCheck(BaseModel):
     """An ok row's optional improvement, as the shell would run it (``rlx accounts statusline
     --install``, ``gh auth login``): asq's Doctor makes it a quiet button in the folded passing
     section, which opens it in a pane. Never a problem, never counted (0.10.2, #15)."""
+    notice: bool = False
+    """An ok row worth seeing though nothing failed: both Doctors show it with its ``fix``,
+    plain words here, and asq's keeps it above the fold of the passing ones. Never counted: the
+    mark beside Doctor is for what failed and needs a person (FS1)."""
 
 
 class PromptRecord(BaseModel):

@@ -9,7 +9,7 @@ yes`` at its approval found none, and ``paste … submit=True`` at its folder-tr
 not refused, its Enter picking "1. Trust and continue", the owner's decision made by the
 captain. They ask the pane's own agent now (``services.captain.screen``, by the placed
 row's agent): Codex's trust is refused as Claude Code's is, its approval is a chooser on
-``1`` and Esc, and every other dialog of its own is the owner's.
+its approve key ``y`` (CC2) and Esc, and every other dialog of its own is the owner's.
 
 The screens are Codex's own, measured on 0.162.1 (``tests/fixtures/agent_screens/
 codex.json``), on ``tests/test_captain_actions.py``'s recorders.
@@ -96,16 +96,16 @@ def test_a_press_at_a_codex_agents_folder_trust_dialog_is_refused(
     assert codex.typed == []
 
 
-def test_press_yes_at_a_codex_approval_sends_its_1_and_reads_the_prompt_gone(
+def test_press_yes_at_a_codex_approval_sends_its_approve_key_and_reads_the_prompt_gone(
     alpha: ProjectInfo, codex: Pane
 ) -> None:
-    """Its approval view is a chooser: ``1. Yes, proceed (y)`` takes its digit (the first
-    option that says Yes), as Remote's quick answers send it."""
+    """Its approval view is a chooser: yes is Codex's approve key ``y``, the one its ``1. Yes,
+    proceed (y)`` draws, which approves this one call alone (CC2), never a digit."""
     codex.screen = list(APPROVAL)
-    codex.answers = {"1": list(IDLE)}
+    codex.answers = {"y": list(IDLE)}
     result = ok(actions.press("alpha", "coder-1", "yes"))
-    assert codex.keys == [("1",)]
-    assert (result["sent"], result["answered"]) == ("1", True)
+    assert codex.keys == [("y",)]
+    assert (result["sent"], result["answered"]) == ("y", True)
     assert result["prompt"].startswith("Would you like to run the following command?")
 
 
@@ -166,13 +166,13 @@ def test_the_captain_approves_a_codex_approval_with_no_owner_words(
     alpha: ProjectInfo, codex: Pane, call: str
 ) -> None:
     codex.screen = list(APPROVAL)
-    codex.answers = {"1": list(IDLE)}
+    codex.answers = {"y": list(IDLE)}
     target = {"project": "alpha", "label": "coder-1"}
     if call == "press yes":
         ok(actions.press("alpha", "coder-1", "yes", utterance=""))
     else:
         ok(actions.act(call, target, utterance=""))
-    assert codex.keys == [("1",)], "its 1. Yes, proceed, pressed"
+    assert codex.keys == [("y",)], "its approve key, for its 1. Yes, proceed"
     assert suite.audit(alpha.id)[-1]["ok"] is True
 
 

@@ -1607,7 +1607,8 @@ def reap(
             "--finished",
             help="Stop the workers that have finished instead (\\[fleet] auto_stop_roles): "
             "a task closed or a result posted, nothing claimed, queued or unread, idle "
-            "auto_stop_idle_minutes, an empty input box. The exit says actor auto-stop.",
+            "auto_stop_idle_minutes, an empty input box. The exit says actor auto-stop. "
+            "Runs with \\[fleet] auto_stop_finished off too: you asked for it.",
         ),
     ] = False,
     dry_run: Annotated[

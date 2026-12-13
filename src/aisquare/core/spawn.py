@@ -105,9 +105,15 @@ narrowing their environment would be change without a reason:
     every process at once, for ``fleet top``, asq's Agent resources page, a stopped agent's tree
     (``services.suspended``) and auto-stop's look for an agent's own running work (AS1). A
     listing, no model.
-  * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
-    the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
-    (#92). A listing, no model.
+  * ``core/file_events.py::_run`` — ``ps -A -o pid=,ppid=,uid=,comm=`` then ``top -l 1 -pid
+    <pid>`` on macOS: the footprint of the file-event service, fseventsd, for the Doctor, a
+    busy hold's reason, power saver and the watcher (#92, FS1). A listing and a size, no model.
+  * ``services/file_events.py::_ask_macos`` — ``osascript`` on macOS: the Doctor's *Free it*,
+    fseventsd restarted behind macOS's own administrator dialog (FS1). One fixed line, only
+    ever from a person's click. No model.
+  * ``services/leftovers.py::_ps`` — ``ps -U <uid>``: this user's processes, for the
+    background processes an ended agent left running, which rlx says and never ends (FS1). A
+    listing, no model.
   * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
     agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
@@ -703,11 +709,23 @@ SEAMS: dict[str, Seam] = {
         "(#283); no model",
         strips_identity=True,
     ),
-    "aisquare/core/file_events.py::_ps": Seam(
+    "aisquare/core/file_events.py::_run": Seam(
         EXCLUDED,
-        "`ps -A -o rss=,comm=` (macOS): the resident size of macOS's file-event service, "
-        "fseventsd, for the Doctor, a busy hold's reason and the watcher (#92); numbers and "
-        "names, no model",
+        "`ps -A -o pid=,ppid=,uid=,comm=` and `top -l 1 -pid <pid>` (macOS): the footprint of "
+        "macOS's file-event service, fseventsd, for the Doctor, a busy hold's reason, power "
+        "saver and the watcher (#92, FS1); numbers and names, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/file_events.py::_ask_macos": Seam(
+        EXCLUDED,
+        "`osascript` (macOS): the Doctor's Free it, fseventsd restarted behind macOS's own "
+        "administrator dialog (FS1); one fixed line, from a person's click, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/leftovers.py::_ps": Seam(
+        EXCLUDED,
+        "`ps -U <uid>`: this user's processes, for the background processes an ended agent "
+        "left running, which rlx says and never ends (FS1); a listing, no model",
         strips_identity=True,
     ),
     "aisquare/core/load.py::_notifyutil": Seam(

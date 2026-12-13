@@ -126,6 +126,7 @@ def test_the_duration_field_reads_a_time_as_a_person_types_it_and_shows_it_norma
         ("9" * 400, "the idle time is 1 min to 24 h"),
         ("9" * 400 + "h", "the idle time is 1 min to 24 h"),
         ("1h " + "9" * 400 + "m", "the idle time is 1 min to 24 h"),
+        ("-" + "9" * 400, "what was typed is not a length of time; try 5, 90 min, 2h or 1h30m"),
         ("", "nothing typed is a length of time"),
     ],
     ids=lambda value: value[:12] + ("..." if len(value) > 12 else ""),
@@ -640,6 +641,36 @@ def test_from_a_fleet_agents_environment_the_click_changes_nothing_and_says_whos
     on, said = drive(go)
     assert on is False and load_config().power_saver.enabled is False
     assert len(said) == 1 and "owner" in said[0] and "nothing was changed" in said[0], said
+
+
+@pytest.mark.skipif(WINDOWS, reason="no toggle on native Windows: its own test below")
+def test_from_a_fleet_agents_environment_the_toast_says_where_it_is_turned_never_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R13 (QT1's tester): the refusal's toast named the command the owner types. asq never
+    points a person at the command line: it says why this rlx may not, and where in rlx power
+    saver is turned, in rlx's words. A shell, an agent's, is still told the command (its own
+    test, ``test_shell_advice``)."""
+    from aisquare.cli.ui.views.doctor import COMMAND
+
+    monkeypatch.setenv(FLEET_AGENT_ENV_VAR, "agt_an_agent")
+    told = toast_log.record_from_start(monkeypatch, FleetApp)
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = fleet_app(pilot)
+        await to_the_sidebar(app)
+        await pilot.click(TOGGLE)
+        await settle(app)
+        return [m for m in told if "power saver" in m]
+
+    said = drive(go)
+    assert said == [
+        "power saver is the owner's switch, and this rlx runs in an agent's session, so nothing "
+        "was changed: the tray's menu, or Power saver in rlx opened outside the agents' "
+        "sessions, turns it on"
+    ], said
+    assert COMMAND.search(said[0]) is None and "`" not in said[0]
+    assert load_config().power_saver.enabled is False
 
 
 @pytest.mark.skipif(WINDOWS, reason="no toggle on native Windows: its own test below")

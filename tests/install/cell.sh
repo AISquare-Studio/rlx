@@ -520,11 +520,14 @@ pinned=0.5.0
 # skipped behind "could not read the latest version from PyPI". Losing the one
 # assertion that proves the section 3.9.1 trap is handled, to a log line that
 # reads like a network blip, is the worst way for it to go.
-latest=$(
-    curl -fsSL https://pypi.org/pypi/aisquare-cli/json 2>/dev/null ||
-        wget -qO- https://pypi.org/pypi/aisquare-cli/json 2>/dev/null
-)
-latest=$(printf '%s' "$latest" | tr ',' '\n' | sed -n 's/^"version":"\([^"]*\)".*/\1/p' | head -1)
+pypi_latest() {
+    _pl_json=$(
+        curl -fsSL https://pypi.org/pypi/aisquare-cli/json 2>/dev/null ||
+            wget -qO- https://pypi.org/pypi/aisquare-cli/json 2>/dev/null
+    ) || return 1
+    printf '%s' "$_pl_json" | tr ',' '\n' | sed -n 's/^"version":"\([^"]*\)".*/\1/p' | head -1
+}
+latest=$(pypi_latest)
 
 if [ "$AGENT" = codex ]; then
     # PyPI's release is the target here, and 0.8.0 predates Codex support: its `init
@@ -565,18 +568,40 @@ else
     # the move then lands a capped release without it. The staging's --with
     # above stays, since 0.5.0 never caps typer. Whether the latest release
     # works as a user gets it is release-cell.sh's to say, uncapped.
-    # shellcheck disable=SC2086
-    env -u AISQUARE_INSTALL_PACKAGE UV_CONSTRAINT="$typer_cap" \
-        sh "$INSTALLER" --yes $AGENT_FLAG >"${TMPDIR:-/tmp}/run4.log" 2>&1 ||
-        {
-            cat "${TMPDIR:-/tmp}/run4.log"
-            fail "the upgrade run failed"
-        }
-    tail -20 "${TMPDIR:-/tmp}/run4.log"
+    upgrade_run() {
+        # shellcheck disable=SC2086
+        env -u AISQUARE_INSTALL_PACKAGE UV_CONSTRAINT="$typer_cap" \
+            sh "$INSTALLER" --yes $AGENT_FLAG >"${TMPDIR:-/tmp}/run4.log" 2>&1 ||
+            {
+                cat "${TMPDIR:-/tmp}/run4.log"
+                fail "the upgrade run failed"
+            }
+        tail -20 "${TMPDIR:-/tmp}/run4.log"
+    }
+    upgrade_run
+
+    # A RELEASE CAN BE PUBLISHED WHILE THIS RUNS (v0.10.4's was: three cells went red on
+    # it). Moments after one, the installer can find PyPI's index still behind, and says to
+    # run it again in a minute. So that is done, five times at most.
+    again=0
+    while [ "$again" -lt 5 ] &&
+        grep -q 'PyPI is still catching up with' "${TMPDIR:-/tmp}/run4.log"; do
+        again=$((again + 1))
+        echo "PyPI's index is behind its JSON: running the installer again in a minute ($again of 5)"
+        sleep 60
+        upgrade_run
+    done
 
     moved=$(aisquare --version | cut -d' ' -f2)
     [ "$moved" != "$pinned" ] || fail "the version did NOT move off the $pinned pin — this is exactly the \`uv tool upgrade\` silent no-op of section 3.9.1"
-    [ "$moved" = "$latest" ] || fail "expected $latest after the upgrade, got $moved"
+    # The latest as it was read before the run, or as it is now: the one the installer
+    # reached is the newer of the two when a release landed in between, and no third.
+    if [ "$moved" != "$latest" ]; then
+        latest_now=$(pypi_latest) || latest_now=unread
+        [ "$moved" = "$latest_now" ] ||
+            fail "expected $latest (or $latest_now, PyPI's latest now) after the upgrade, got $moved"
+        echo "PyPI's latest went from $latest to $latest_now while this ran"
+    fi
     head1 "upgrade: $pinned -> $moved"
 
     # tiktoken, in the CLI's OWN environment. `--force` replaces that

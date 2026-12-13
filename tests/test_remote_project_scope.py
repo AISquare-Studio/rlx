@@ -26,6 +26,7 @@ from aisquare.core.store import store_session
 from aisquare.core.workspace import find_project_root, project_id_for
 from aisquare.models import FleetAgent, FleetAgentState, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
+from aisquare.services import remote_server
 from aisquare.services.remote_server import (
     COOKIE,
     NoSuchAgent,
@@ -631,11 +632,35 @@ def test_a_key_name_cannot_forge_an_audit_line(
 
 
 def test_the_audit_line_written_to_disk_carries_the_key_name(
-    runtime: Runtime, tmp_path: Path, two_projects: tuple[str, str], fake_tmux: _FakeTmux
+    runtime: Runtime,
+    tmp_path: Path,
+    two_projects: tuple[str, str],
+    fake_tmux: _FakeTmux,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """End to end: through the HTTP write gate and into remote-audit.log."""
+    """End to end: through the HTTP write gate and into remote-audit.log.
+
+    However long the runner takes to bring the request to the agent's lock. A send-keys
+    whose request reached the server more than ``SEND_KEYS_LOCK_WAIT_SECONDS`` (2 s) before
+    it got there is refused 409 ``busy`` ("the machine was busy with other actions"), and a
+    loaded windows-py3.12 runner took that long here (FL2b; main CI 48908613415, shard 2/10),
+    as it did for the sweeps in test_remote_actions and test_remote_agent_pane. That rule is
+    not this test's, and nothing else holds the lock: the wait is 60 s, which bounds only a
+    hang, and the request reads as one that arrived 5 s before its handler ran, every run."""
     current, _other = two_projects
     _seed_agent(current, "coder-1", "%1")
+    monkeypatch.setattr(remote_server, "SEND_KEYS_LOCK_WAIT_SECONDS", 60.0)
+    resolve = remote_server._resolve_project
+    aged: list[float] = []
+
+    def as_a_loaded_runner_brings_it(project: str | None) -> ProjectInfo:
+        arrived = remote_server._WRITE_ARRIVED.get()
+        if arrived is not None:  # a write, timed from when it reached the server
+            remote_server._WRITE_ARRIVED.set(arrived - 5.0)
+            aged.append(arrived)
+        return resolve(project)
+
+    monkeypatch.setattr(remote_server, "_resolve_project", as_a_loaded_runner_brings_it)
     client = make_client(
         build_app(runtime, sources=_sources(FLEETS), writes=live_writes(), dist_dir=tmp_path)
     )
@@ -647,7 +672,8 @@ def test_the_audit_line_written_to_disk_carries_the_key_name(
     sent = client.post(
         f"/r/{runtime.token}/api/send-keys", json={"agent": "coder-1", "keys": ["C-c"]}
     )
-    assert sent.status_code == 200
+    assert sent.status_code == 200, sent.text
+    assert aged, "the premise: the send-keys read as one that reached the server 5 s before"
     line = remote_audit_path().read_text().splitlines()[-1]
     _ts, device_id, endpoint, summary = line.split(" ", 3)
     assert endpoint == "send-keys"

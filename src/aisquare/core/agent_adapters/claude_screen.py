@@ -88,21 +88,34 @@ to the call (``Yes, and always allow access to …``, ``Yes, and don't ask again
 auto-accept edits``, ``Yes, manually approve edits`` and ``Yes, clear context`` set how the
 session goes on; and its warning at a start in bypass permissions, ``Yes, I accept``, says
 nothing of the mode it accepts."""
+ONE_CALL_TARGET = re.compile(
+    r"yes, allow \w+ (?:from|to|in|into|on|at) ((?:[/\\~]|\.\.?[/\\]|[a-z]:[/\\])\S*)",
+    re.IGNORECASE,
+)
+"""The folder a one-call Yes names (``Yes, allow reading from <folder>``), group 1: the one
+word right after ``from``, ``to``… when it reads as a path, from ``/``, ``~``, ``./``, ``../``,
+``\\`` or a drive (``C:\\``). Its name is the person's, not the option's own words, so
+:data:`BEYOND_THIS_CALL` does not read it (CC2, from the review of CC1): a folder called
+``/tmp/always-on`` is a plain one-time Yes like any other. Nothing else is set aside: what a
+narrow pane wraps onto the next row after the folder (``during this session``), a folder's
+name past a space in it and a word that is no path (``everything``) are still read."""
 BEYOND_THIS_CALL = re.compile(
     r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default|session"
     r"|conversation|permanently|everything)\b|\bthis project\b|\bfrom now on\b",
     re.IGNORECASE,
 )
-"""Words that say an option answers more than this one call, read in its whole text, its rows a
-narrow pane wraps it onto joined (:func:`_option_text`), so a one-call Yes that goes on past
-the edge (``Yes, allow reading from <folder>`` over ``during this session``) is no yes: a mode
-(auto mode, ``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the
-mode names 2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no
-further prompts)``), a grant that lasts (``for this session``, ``for the rest of the
-session``, ``this conversation``, ``from this project``, ``always``, ``permanently``, ``from
-now on``, ``don't ask again``, ``remember``, ``all future``, ``as my default``), or one as wide
-as ``Yes, allow everything in /`` (the review of #924, NIT 3). Whole words, so a folder named
-with one reads as more too: the person answers it, the safe way round."""
+"""Words that say an option answers more than this one call, read in its own words: its whole
+text, its rows a narrow pane wraps it onto joined (:func:`_option_text`), and the folder it
+names set aside (:data:`ONE_CALL_TARGET`). So a one-call Yes that goes on past the edge (``Yes,
+allow reading from <folder>`` over ``during this session``) is no yes: a mode (auto mode,
+``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the mode names
+2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no further
+prompts)``), a grant that lasts (``for this session``, ``for the rest of the session``, ``this
+conversation``, ``from this project``, ``always``, ``permanently``, ``from now on``, ``don't
+ask again``, ``remember``, ``all future``, ``as my default``), or one as wide as ``Yes, allow
+everything in /`` (the review of #924, NIT 3). Whole words. A folder's name past a space in
+it, or broken onto the next row, is read as words: the person answers it, the safe way
+round."""
 API_KEY_QUESTION = re.compile(r"\bcustom API key\b|\buse this API key\b", re.IGNORECASE)
 """Claude Code's question at its start about an API key in its environment (``Detected a custom
 API key in your environment`` over ``Do you want to use this API key?``, 2.1.341's strings),
@@ -462,13 +475,21 @@ def dialog_region(rows: Sequence[str]) -> list[str]:
     return shown[rules[-1] + 1 :] if rules else shown
 
 
+def _own_words(text: str) -> str:
+    """An option's ``text`` with the folder it names left out (:data:`ONE_CALL_TARGET`): the
+    words that say what it answers."""
+    named = ONE_CALL_TARGET.match(text)
+    return text if named is None else text[: named.start(1)] + text[named.end(1) :]
+
+
 def _one_call_yes(text: str) -> bool:
-    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) that
-    says nothing more (:data:`BEYOND_THIS_CALL`), and none cut short (:data:`CUT_OFF`)."""
+    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) whose
+    own words say nothing more (:data:`BEYOND_THIS_CALL`, :func:`_own_words`), and none cut
+    short (:data:`CUT_OFF`)."""
     text = text.strip()
     return (
         bool(ONE_CALL_YES.fullmatch(text))
-        and not BEYOND_THIS_CALL.search(text)
+        and not BEYOND_THIS_CALL.search(_own_words(text))
         and not text.endswith(CUT_OFF)
     )
 

@@ -230,6 +230,39 @@ def test_unpressed_again_it_disarms_after_its_time(monkeypatch: pytest.MonkeyPat
     assert seen == [(None, True), (True, None)]
 
 
+def test_its_window_is_one_a_person_can_press_twice_in(product_armed_for: float) -> None:
+    """The suite holds ``ARMED_FOR`` long (``tests/conftest.py``), so the flows' tests no longer
+    see the product's own window: this is where its length is pinned. Under 2 s a person
+    reading "click again" cannot; over 10 s a click meant for something else, long after,
+    still confirms Reset all or Remove from fleet."""
+    assert 2.0 <= product_armed_for <= 10.0, product_armed_for
+
+
+def test_a_first_press_sets_the_disarm_to_its_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The disarm timer runs for ``ARMED_FOR`` seconds as it stands: not a thousandth of it,
+    nor any other unit. With the window pinned above, the button waits as long as it says."""
+    timers: list[tuple[float, str | None]] = []
+    set_timer = ConfirmButton.set_timer
+
+    def spy(button: ConfirmButton, delay: float, *args: object, **kwargs: object) -> object:
+        name = kwargs.get("name")
+        timers.append((delay, name if isinstance(name, str) else None))
+        return set_timer(button, delay, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ConfirmButton, "set_timer", spy)
+
+    async def go(pilot: Pilot[None], host: Host) -> bool:
+        await pilot.click("#clear")
+        await settle_page(host)
+        return host.button().armed
+
+    armed = drive(go)
+    assert [delay for delay, name in timers if name == "confirm-disarm"] == [
+        confirm_button.ARMED_FOR
+    ]
+    assert armed, "the first press armed it"
+
+
 @pytest.mark.parametrize("how", ["escape", "blur", "view", "screen"])
 def test_it_disarms_and_gives_its_label_and_note_back(how: str) -> None:
     async def go(pilot: Pilot[None], host: Host) -> list[object]:

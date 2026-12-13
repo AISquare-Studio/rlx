@@ -3614,7 +3614,9 @@ def test_escape_while_a_write_is_on_its_way_does_not_say_nothing_changed(
             await pilot.press(*"work", "enter")
             assert await asyncio.to_thread(entered.wait, HOLD_S)  # the write is on its way…
             await pilot.press("escape")  # …when Esc is pressed
-            await pilot.pause()
+            # The close is handled once the field's message has bubbled up to the page: waited
+            # for, not a pause (the held write is a worker, so no worker is waited for).
+            await settle_until(app, lambda: not row(view, 2).renaming, group=_NO_WORKER)
             closed = not row(view, 2).renaming
         finally:
             release.set()
@@ -4059,7 +4061,12 @@ def test_a_frame_while_a_name_is_renamed_leaves_the_mark_under_the_open_field(
 ) -> None:
     """The field covers the whole name column, the mark included (``open_rename``), and "a frame
     never touches what is being typed": the repaint a frame brings must not show the mark
-    again over it. Closed, the mark is back."""
+    again over it. Closed, the mark is back.
+
+    Esc's close is a message the field posts to itself, handled once it has bubbled up to the
+    page (``_rename_cancelled``), and ``Pilot.press`` can return before that: the mark read at
+    once was the open field's (windows-py3.12, main CI 48908613415: ``[F, F, T, F]``). So the
+    mark is read once the field has closed, which shows the mark in the same call."""
     no_network["usage"] = _table_usage
 
     async def run() -> list[Any]:
@@ -4075,6 +4082,7 @@ def test_a_frame_while_a_name_is_renamed_leaves_the_mark_under_the_open_field(
             await settle(app)
             seen += [row(view, 2).cell("agent").display, field(view, 2).display]
             await pilot.press("escape")
+            await settle_until(app, lambda: not row(view, 2).renaming, group=_NO_WORKER)
             seen.append(row(view, 2).cell("agent").display)
             return seen
 
