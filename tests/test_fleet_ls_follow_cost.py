@@ -60,7 +60,10 @@ from tests.live_fleet import (
     FollowerProcess,
     child_env,
     follower_argv,
+    hook,
     reap_within,
+    rlx,
+    settle,
     spawned_fleet,
 )
 
@@ -226,3 +229,105 @@ def test_a_quiet_minute_costs_less_than_one_cold_ls_and_history_does_not_grow_it
         if ASKED and not ON_CI:
             assert live[name] < BUDGET_SECONDS, (name, said)
             assert history[name] < BUDGET_SECONDS, (name, said)
+
+
+# --- #88: agents on rlxd in the mix ---------------------------------------------------------
+
+ON_RLXD_PER_PROJECT = 2
+"""Of each project's :data:`AGENTS_PER_PROJECT`, the agents started on rlxd; the rest on tmux."""
+
+
+def _mixed_fleet(tmp_path: Path, home: Path) -> Made:
+    """:data:`PROJECTS` projects of :data:`AGENTS_PER_PROJECT` agents, :data:`ON_RLXD_PER_PROJECT`
+    of each on rlxd, read until nothing changes. The stand-in ``claude`` ends in ``exec sleep``,
+    so its process reads as a program of its own (``sleep``), as Claude Code's (``claude``,
+    ``node``) does, and not as a shell, which a PTY's name read would never settle on."""
+    from aisquare.core.orchestrator import team_project
+    from aisquare.services import fleet as fleet_service
+    from tests import fakebin
+
+    bin_dir = tmp_path / "bin"
+    fakebin.executable_fake(
+        bin_dir, "claude", windows="", posix='echo "fake claude: $*"\nexec sleep 86400'
+    )
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    (home / "config.toml").write_text(
+        'api_url = "http://127.0.0.1:9"\n\n[sharing]\nactive_ping = false\n\n'
+        "[fleet]\nmax_agents_per_project = 10\nmin_free_mb = 0\nmax_agents_total = 0\n",
+        encoding="utf-8",
+    )
+    made: Made = []
+    for n in range(PROJECTS):
+        root = tmp_path / f"mixed-{n}"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        os.chdir(root)
+        rlx("team", "on")
+        info = team_project(root)
+        with store_session() as store:
+            store.onboard_project(info)
+        agents = []
+        for m in range(AGENTS_PER_PROJECT):
+            rlx("config", "set", "fleet.host", "rlxd" if m < ON_RLXD_PER_PROJECT else "tmux")
+            agent = fleet_service.spawn(info, "coder", worktree=False).agent
+            hook(agent, root, "SessionStart", "session-start")
+            hook(agent, root, "Stop", "stop")
+            agents.append(agent)
+        made.append((info, root, agents))
+    settle([info for info, _, _ in made])
+    return made
+
+
+def test_a_quiet_minute_with_agents_on_rlxd_in_the_mix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#88's measure of #91's quiet minute with a third of the fleet on rlxd (the real rlxd
+    ``RLXD_BIN`` names, in a home with a short path): each read lists rlxd's PTYs once
+    (``rlxd call pty.list``) beside tmux's listing, and reads no process table once each PTY's
+    program has settled. Said as a :class:`FollowCost` warning; held to one cold ``fleet ls``
+    and to the budget as the tmux-only minute is (:data:`BUDGET_ENV`)."""
+    import contextlib
+    import shutil
+    import tempfile
+
+    from aisquare.services import upgrade_daemons
+    from tests.real_rlxd import _rlxd, rlx_program
+
+    binary = _rlxd()
+    home = Path(tempfile.mkdtemp(prefix="fc-"))
+    tools = home / "tools"
+    tools.mkdir()
+    (tools / "rlxd").symlink_to(binary)
+    for name, value in (
+        ("AISQUARE_HOME", str(home)),
+        ("RLX_HOME", str(home)),
+        ("UV_TOOL_BIN_DIR", str(tools)),
+        ("RLXD_CLAUDE_BIN", str(home / "no-claude")),
+        ("RLXD_RLX_BIN", rlx_program()),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    monkeypatch.chdir(tmp_path)
+    try:
+        made = _mixed_fleet(tmp_path, home)
+        hosts = {agent.host for _, _, agents in made for agent in agents}
+        assert hosts == {"tmux", "rlxd"}, hosts
+        one = made[0][0]
+        cold = min(_cold_ls(one) for _ in range(2))
+        spent, lines = _quiet_minute(tmp_path / "mixed", one)
+        said = (
+            f"one cold fleet ls --all: {cold:.3f} s; a quiet {QUIET_SECONDS:.0f} s, 15 live rows, "
+            f"{PROJECTS * ON_RLXD_PER_PROJECT} on rlxd: {spent}; CI: {ON_CI}; {BUDGET_ENV}: {ASKED}"
+        )
+        warnings.warn(said, FollowCost, stacklevel=1)
+        assert len(lines["every"]) == PROJECTS + 1, lines
+        assert len(lines["single"]) == 1, lines
+        for name in ("every", "single"):
+            if ON_CI or ASKED:
+                assert spent[name] < cold, (name, said)
+            if ASKED and not ON_CI:
+                assert spent[name] < BUDGET_SECONDS, (name, said)
+    finally:
+        with contextlib.suppress(upgrade_daemons.RlxdError):
+            upgrade_daemons.Rlxd((str(binary),)).stop()
+        shutil.rmtree(home, ignore_errors=True)

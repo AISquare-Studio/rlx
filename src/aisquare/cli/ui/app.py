@@ -6171,6 +6171,7 @@ def _waited_reads() -> dict[str, str]:
         tmux_page.READ_WORKER: "Settings ▸ tmux's read of the windows",
         app_settings.ACCOUNTS_WORKER: "App settings' accounts",
         app_settings.SIZE_WORKER: "App settings' disk size",
+        app_settings.HOST_WORKER: "whether the fleet's other host is empty",
         welcome.worker_name("look"): "Welcome's checks",
         welcome.worker_name("candidates"): "Welcome's folder list",
         welcome.worker_name("validate"): "Welcome's folder check",

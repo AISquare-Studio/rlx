@@ -691,6 +691,18 @@ pub struct PtyInfo {
     )]
     #[schemars(transform = drop_null, regex(pattern = "^[a-z_]{1,64}$"))]
     pub error: Option<String>,
+    /// When it last printed, in RFC 3339 UTC: what the fleet tells a working agent from a
+    /// quiet one by, as tmux's `window_activity` (#88). Absent before its first output.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(
+        transform = drop_null,
+        regex(pattern = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
+    )]
+    pub last_output_at: Option<String>,
 }
 
 /// `pty.list`'s reply: every PTY of the home, whichever connection spawned it, in the
@@ -1374,9 +1386,17 @@ impl PtyInfo {
             status: None,
             signal: None,
             error: None,
+            last_output_at: None,
         };
         info.validate()?;
         Ok(info)
+    }
+
+    /// This PTY, which last printed at `at` (RFC 3339 UTC), or has not yet (`None`).
+    pub fn with_last_output(mut self, at: Option<String>) -> Result<Self, Invalid> {
+        self.last_output_at = at;
+        self.validate()?;
+        Ok(self)
     }
 
     /// This PTY, whose process rlxd is ending or has ended itself, for `error`.
@@ -1414,6 +1434,9 @@ impl PtyInfo {
         check::pid("pid", self.pid)?;
         check_size(self.cols, self.rows)?;
         check::date_time("started_at", &self.started_at)?;
+        if let Some(at) = &self.last_output_at {
+            check::date_time("last_output_at", at)?;
+        }
         exit_fields(self.exited, self.status, self.signal)?;
         check_error("error", self.error.as_deref())
     }

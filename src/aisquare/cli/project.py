@@ -662,9 +662,11 @@ def _emit_fresh(report: FreshReport) -> None:
         console.print(f"  ⚠ kept {where} — {kept.reason}", markup=False)
     if report.manager is not None:
         session = (report.manager.session_id or "")[:8]
+        where = f"pane {report.manager.pane_id}"
+        if report.manager.host == "rlxd":  # its PTY (#88)
+            where = fleet_service.where_line(report.manager, None)
         console.print(
-            f"  ✓ a new manager started: {report.manager.id} · session {session} "
-            f"· pane {report.manager.pane_id}",
+            f"  ✓ a new manager started: {report.manager.id} · session {session} · {where}",
             markup=False,
         )
     elif report.manager_error is not None:

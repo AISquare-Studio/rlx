@@ -240,7 +240,11 @@ pub fn call(args: CallArgs) -> ExitCode {
     let Some(method) = args.method.as_deref() else {
         return out::usage("call needs a method, or --raw");
     };
-    let params = match parse_object(args.params.as_deref(), "<params-json>") {
+    let params = match params_text(args.params.as_deref()) {
+        Ok(text) => text,
+        Err(message) => return out::usage(&message),
+    };
+    let params = match parse_object(params.as_deref(), "<params-json>") {
         Ok(params) => params.unwrap_or_default(),
         Err(message) => return out::usage(&message),
     };
@@ -941,6 +945,20 @@ fn read_secret(path: &Path, what: &str) -> Result<String, String> {
 fn read_credential(file: &Path) -> Option<String> {
     let credential = read_secret(file, "gate credential").ok()?;
     (!credential.is_empty()).then_some(credential)
+}
+
+/// `rlxd call`'s params as given, or from stdin for `-`: a command line is visible to other
+/// users and bounded (128 KiB an argument on Linux), and `pty.write`'s text and `pty.spawn`'s
+/// environment are neither's business.
+fn params_text(given: Option<&str>) -> Result<Option<String>, String> {
+    if given != Some("-") {
+        return Ok(given.map(str::to_owned));
+    }
+    let mut text = String::new();
+    io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read the params from stdin: {e}"))?;
+    Ok(Some(text))
 }
 
 /// `text`, a JSON object, or `None` when not given.

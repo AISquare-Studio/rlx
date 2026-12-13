@@ -3156,9 +3156,17 @@ def _may_run(row: _LiveRow, reads: SocketReads | None = None) -> SocketAnswer | 
     which writes nothing and waits seconds, not 30, for a server that does not answer.
     """
     _label, socket_name, created, recorded, booted, started = row
-    return server_may_run(
-        asking_server(socket_name), recorded, booted, created, started, reads=reads
-    )
+    return server_may_run(_asked(socket_name), recorded, booted, created, started, reads=reads)
+
+
+def _asked(socket_name: str) -> TmuxServer:
+    """The server at a row's ``tmux_socket``: rlxd for an agent on it (#88), which says itself
+    whether it runs; asked of tmux at that name, it read as gone under its running agents."""
+    from aisquare.services import fleet as fleet_service
+
+    if socket_name == fleet_service.RLXD_SOCKET:
+        return fleet_service.rlxd_server()
+    return asking_server(socket_name)
 
 
 def _fleet_answers() -> tuple[tuple[tuple[str, SocketAnswer], ...], int, str | None]:

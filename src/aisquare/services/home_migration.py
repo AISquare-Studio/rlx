@@ -617,6 +617,8 @@ def _rlx_server_panes(but: Collection[str] = (), *, watcher: bool = False) -> li
     pausing = {launch_seal.digest(agent_id) for agent_id in but}
     theirs: list[tuple[str, str | None, str]] = []
     for digest, window in launch_seal.recorded_windows():
+        if window.host == "rlxd":
+            continue  # no tmux pane: its PTY is among rlxd's terminals (`rlxd_on_home`)
         servers[(window.tmux_socket, window.socket_path)] = None
         if digest in pausing:
             theirs.append((window.tmux_socket, window.socket_path, window.pane_id))
@@ -680,11 +682,16 @@ def _pane_pids_of(agents: Sequence[PausedAgent]) -> set[int]:
     for digest, window in launch_seal.recorded_windows():
         if digest not in wanted:
             continue
-        server = asking_server(window.tmux_socket)
+        if window.host == "rlxd":
+            from aisquare.services import fleet as fleet_service
+
+            server = fleet_service.rlxd_server()
+        else:
+            server = asking_server(window.tmux_socket)
         if window.socket_path is not None:
             server = server.at(Path(window.socket_path))
         try:
-            pid = server.pane_pid(window.pane_id)
+            pid = server.pane_pid(window.handle)
         except TmuxError:
             continue
         if pid is not None:

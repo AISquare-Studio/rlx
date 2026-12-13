@@ -1403,7 +1403,7 @@ def action_stop(body: dict[str, Any]) -> tuple[dict[str, object], str]:
             )
     released = [task.id for task in receipt.released]
     result: dict[str, object] = {
-        "agent": receipt.agent.model_dump(mode="json"),
+        "agent": fleet_service.agent_json(receipt.agent),
         "claims_released": released,
         "release_failed": receipt.release_failed,
         # Why its window was killed with no exit command, as `fleet stop --json` says it.

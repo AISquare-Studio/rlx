@@ -318,6 +318,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
         # off (#289); the manager's quiet-point compaction, off, and the task contract's
         # blocks (P1 WS-4, #281).
         "fleet": {
+            # Where a new agent runs (#88): tmux, rlxd on native Windows.
+            "host": "rlxd" if sys.platform == "win32" else "tmux",
             "max_agents_total": 0,
             "min_free_mb": 2048,
             "test_gate_mb": 0,

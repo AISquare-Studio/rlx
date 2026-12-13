@@ -399,7 +399,7 @@ class ManagerTab(Vertical):
             if wanted is not None:
                 # The row's own server, where its spawn said it listened: `-L` by the name
                 # alone, from another TMUX_TMPDIR, shows and types into another's %N.
-                pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
+                pane.server = fleet_service.view_server(status.agent, status.socket_at, TmuxServer)
             pane.attach(wanted)
         tell_pane(pane, status)
 

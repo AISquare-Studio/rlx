@@ -32,6 +32,7 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -71,6 +72,7 @@ from aisquare.core import (
     shell_line,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
+from aisquare.core import config as core_config
 from aisquare.core import load as load_core
 from aisquare.core import memory as memory_core
 from aisquare.core import names as names_core
@@ -103,9 +105,11 @@ from aisquare.core.config import (
     CLAUDE_PERMISSION_MODES,
     LAST_ARGS_ONLY_DENY,
     REVIEWER_ARGS,
+    FleetHost,
     FleetRoleSettings,
     FleetSettings,
     built_in_extra_args,
+    config_problem,
     load_config,
     replacing_the_former_reviewer_default_first,
 )
@@ -131,6 +135,7 @@ from aisquare.core.tmux import (
     SocketAnswer,
     TmuxError,
     TmuxServer,
+    TmuxTimedOut,
     TmuxUnavailable,
     WindowInfo,
 )
@@ -174,6 +179,7 @@ from aisquare.services import (
     manager_seat,
     model_memory,
     pane_idle,
+    rlxd_host,
     suspended,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
@@ -310,6 +316,9 @@ _BOARD_STATES: dict[str, FleetAgentState] = {
 }
 
 
+_log = logging.getLogger(__name__)
+
+
 class FleetError(RuntimeError):
     """Anything the fleet cannot do, with the reason in the message."""
 
@@ -317,6 +326,20 @@ class FleetError(RuntimeError):
 class FleetUnavailable(FleetError):
     """tmux is missing or too old for the fleet (§8.2), or would not answer what a command
     has to know before it acts; the command is to be tried again."""
+
+
+class HostUnavailable(FleetUnavailable):
+    """The host an agent must start on cannot be used (#88): tmux missing, rlxd not installed
+    or not starting. Never a fall-back to the other host. ``ref`` is ``fleet.host`` for a new
+    agent, on the setting (pin (c)), or the agent's label for a restart, a resume or a switch,
+    on its own host (pin (e)); ``hint`` is one sentence naming the fix, which the app shows as
+    it is, and ``cause`` the failure as it was met (``detail``)."""
+
+    def __init__(self, ref: str, cause: str, hint: str) -> None:
+        super().__init__(f"{cause} — {hint}")
+        self.ref = ref
+        self.cause = cause
+        self.hint = hint
 
 
 class InsideTheFleet(FleetError):
@@ -423,7 +446,7 @@ class SwitchReceipt:
     resumed: bool
     """True when the replacement resumed the old session's transcript; False when it
     started fresh with a hand-off prompt built from the board."""
-    tmux_session: str
+    tmux_session: str | None
     notes: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
     """The notes that say what the switch could NOT do with its replacement up: a first
@@ -468,7 +491,8 @@ class SpawnReceipt:
 
     agent: FleetAgent
     asked_label: str | None
-    tmux_session: str
+    tmux_session: str | None
+    """The tmux session its window is in; ``None`` for an agent on rlxd (#88)."""
     notes: list[str] = field(default_factory=list)
     """Anything the caller should see: a suffixed label, a reused worktree (and the
     branch it was put on), a prompt that could not be typed, an agent that will not
@@ -776,6 +800,45 @@ class ShutdownPlan:
 # --- settings ---------------------------------------------------------------------
 
 
+RLXD_SOCKET = "rlxd/pty"
+"""The socket name an agent on rlxd is placed at (#88): no ``tmux -L`` name holds a ``/``, so
+no tmux server can answer at it; :func:`server_for` hands it to rlxd's PTY host
+(``services.rlxd_host``)."""
+
+
+def spawn_host() -> FleetHost:
+    """``[fleet] host`` now (#88): where ``fleet spawn`` starts a new agent, and what ``fleet ls``
+    says as ``spawn_host``. Read fresh: the config is its one truth, and nothing keeps it."""
+    return settings().host
+
+
+def row_json(status: FleetAgentStatus) -> dict[str, Any]:
+    """One ``fleet ls --json`` row: the status's dump, its ``host`` (#88), and for an agent on
+    rlxd every tmux handle null, kept, never left out: ``agent.pane_id``, ``agent.tmux_socket``,
+    ``agent.socket_path`` and ``tmux_session`` (and ``socket_at``), its ``agent.pty_id`` set; an
+    agent on tmux has ``agent.pty_id`` null (the pins rlx.app agreed, #88's (d))."""
+    row: dict[str, Any] = status.model_dump(mode="json")
+    host = status.agent.host
+    row["host"] = host
+    agent = agent_json(status.agent)
+    agent.pop("host", None)  # the row's, pinned there
+    row["agent"] = agent
+    if host == "rlxd":
+        row.update(tmux_session=None, socket_at=None)
+    return row
+
+
+def agent_json(agent: FleetAgent) -> dict[str, Any]:
+    """An agent as the CLI's JSON gives it (``fleet spawn``'s, ``restart``'s, ``stop``'s and
+    every other reply that names one): every key kept, its ``host``, its handle ``pty_id`` on
+    rlxd and ``pane_id`` on tmux, the other host's null (#88's pin (d)). ``fleet ls`` says the
+    host beside it, on the row (:func:`row_json`)."""
+    data: dict[str, Any] = agent.model_dump(mode="json")
+    if agent.host == "rlxd":
+        data.update(pane_id=None, tmux_socket=None, socket_path=None)
+    return data
+
+
 def settings() -> FleetSettings:
     """The ``[fleet]`` section; defaults when the config is unreadable (fail-open)."""
     try:
@@ -829,7 +892,11 @@ def server_for(socket: str, config: FleetSettings | None = None) -> TmuxServer:
     The socket is all :func:`server` reads of the config, so ``config.toml`` is read only
     for a row that recorded none: every quick answer's screen check and every snapshot of
     Remote's re-read it for a name they held (review of #259, round 9, 7/8).
+
+    :data:`RLXD_SOCKET` is rlxd's PTYs (#88, :func:`rlxd_server`), never a tmux server.
     """
+    if socket == RLXD_SOCKET:
+        return rlxd_server()
     if config is None:
         config = (
             FleetSettings().model_copy(update={"tmux_socket": socket}) if socket else settings()
@@ -837,6 +904,257 @@ def server_for(socket: str, config: FleetSettings | None = None) -> TmuxServer:
     elif socket and socket != config.tmux_socket:
         config = config.model_copy(update={"tmux_socket": socket})
     return server(config)
+
+
+def rlxd_server() -> TmuxServer:
+    """This home's rlxd, as the server its agents are put to (``rlxd_host.RlxdHost``): what
+    :func:`server_for` answers for :data:`RLXD_SOCKET`."""
+    return rlxd_host.RlxdHost(RLXD_SOCKET)
+
+
+def _host_fix(host: FleetHost, *, own: bool) -> str:
+    """The one sentence ``host_unavailable`` names as the fix: for a new agent the host or the
+    setting (pin (c)); for an agent's own host, that host alone (pin (e)). Its commands are a
+    shell's (``program.shell_advice``): rlx.app runs the CLI and shows them as they are; asq says
+    where the setting is instead. Native Windows has no tmux, to install or to choose."""
+    other = "tmux" if host == "rlxd" else "rlxd"
+    windows = core_config.native_windows()
+    if own:
+        then = "then restart the agent"
+        if host == "tmux":
+            return f"Install tmux, {then}"
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install, {then}", app=f"Install rlxd, {then}"
+        )
+    app = f"Install {host}, or have new agents run on {other}"
+    if windows and host == "rlxd":
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install", app="Install rlxd"
+        )
+    if windows:
+        return prog.shell_advice(
+            f"Run {prog.word()} config set fleet.host rlxd: native Windows has no tmux",
+            app="Have new agents run on rlxd: native Windows has no tmux",
+        )
+    if host == "rlxd":
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install, or run {prog.word()} config set "
+            "fleet.host tmux",
+            app=app,
+        )
+    return prog.shell_advice(
+        f"Install tmux, or run {prog.word()} config set fleet.host rlxd", app=app
+    )
+
+
+def host_server(host: FleetHost, config: FleetSettings, *, ref: str, own: bool) -> TmuxServer:
+    """The server an agent starts on: ``host``, installed, or :class:`HostUnavailable` naming
+    ``ref`` and the fix. Never the other host. ``own`` says ``host`` is an existing agent's (a
+    restart, a resume, a switch, a hand-over), which the setting does not decide. Starts
+    nothing: :func:`_ready_rlxd` does, once the agent is known."""
+    if host == "rlxd":
+        if not rlxd_host.installed():
+            raise HostUnavailable(ref, rlxd_host.RlxdMissing().said, _host_fix(host, own=own))
+        return rlxd_server()
+    srv = server(config)
+    try:
+        srv.require()
+    except TmuxUnavailable as exc:
+        raise HostUnavailable(ref, str(exc), _host_fix(host, own=own)) from exc
+    return srv
+
+
+def _ready_rlxd(agent: str | None, *, ref: str, own: bool) -> None:
+    """This home's rlxd, answering, started when none runs (disclaimed, told rlx's home:
+    ``rlxd_host.ensure_running``), for a PTY that runs ``agent`` (an adapter's id).
+    :class:`HostUnavailable` naming ``ref`` and the fix when it cannot be.
+
+    #20's rules for a tmux server hold for rlxd: it runs in the security session of the process
+    that started it, and so does every PTY, so one an SSH login on macOS started opens agents
+    that can't read a login kept in the Keychain. Such a start is refused for an agent whose
+    login is there (:func:`_refuse_a_server_from_ssh`), and marked for one whose login is a file
+    (``rlxd_host.mark_over_ssh``); and an rlxd so marked is given no agent whose login is in the
+    Keychain, from SSH or at the Mac. One started at the Mac is used from SSH as ever."""
+    over_ssh = _refuse_rlxd_over_ssh(agent)
+    try:
+        started = rlxd_host.ensure_running(hint=_host_fix("rlxd", own=own))
+    except rlxd_host.HostUnavailable as exc:
+        raise HostUnavailable(ref, exc.cause, exc.hint) from exc
+    if started and over_ssh:
+        rlxd_host.mark_over_ssh()
+
+
+def _refuse_rlxd_over_ssh(agent: str | None) -> bool:
+    """The SSH rules of :func:`_ready_rlxd`, asked of the session first, so off macOS rlxd is
+    asked nothing; whether an rlxd started now is one an SSH login starts."""
+    remote = login_session.remote_session()
+    if remote is None or (not remote and _keychain_login(agent) is not True):
+        return False
+    if not rlxd_host.rlxd_running():
+        return _refuse_a_server_from_ssh(agent, "rlxd")
+    if _keychain_login(agent) is True and rlxd_host.marked_over_ssh():
+        raise FleetError(
+            "not started: rlxd was started from an SSH login, and an agent it opens can't read "
+            "the Keychain."
+            + prog.shell_advice(
+                f" `rlxd stop` ends it, with everything it runs; then start {prog.word()} on the "
+                f"Mac, and {claude_accounts_core.agent_label(agent or DEFAULT_AGENT)} agents "
+                "start from SSH after that"
+            )
+        )
+    return False
+
+
+def _ready_host(host: FleetHost, agent: str | None, *, ref: str) -> None:
+    """What a replacement of an existing agent needs of its own ``host`` before the agent is
+    stopped, for a window that runs ``agent``: rlxd answering (:func:`_ready_rlxd`), or the SSH
+    rules of the fleet's tmux server (:func:`_refuse_a_server_start_from_ssh`), which are never
+    asked for an agent on rlxd. Its own host's, whatever ``[fleet] host`` says."""
+    if host == "rlxd":
+        _ready_rlxd(agent, ref=ref, own=True)
+    else:
+        _refuse_a_server_start_from_ssh(server(), agent)
+
+
+def _chosen_host(config: FleetSettings) -> FleetHost:
+    """``[fleet] host`` for a new agent, or :class:`HostUnavailable` when ``config.toml`` cannot
+    be read: :func:`settings` gives the defaults then, and an agent started on tmux by them
+    would be where its person did not choose (#88, review 1)."""
+    problem = config_problem()
+    if problem is not None:
+        raise HostUnavailable(
+            "fleet.host",
+            f"{problem}, so where new agents run can't be told",
+            prog.shell_advice(
+                f"Fix config.toml ({prog.word()} doctor says what is wrong with it), then start "
+                "the agent again",
+                app="Fix config.toml, then start the agent again",
+            ),
+        )
+    return config.host
+
+
+def where_line(agent: FleetAgent, tmux_session: str | None) -> str:
+    """Where an agent runs, as a human line says it: ``asq-x %3`` on tmux, ``rlxd <pty>`` on
+    rlxd (#88)."""
+    if agent.host == "rlxd":
+        return f"rlxd {agent.pty_id or ''}".rstrip()
+    return f"{tmux_session} {agent.pane_id}"
+
+
+def view_server(
+    agent: FleetAgent,
+    socket_at: Path | None,
+    tmux: Callable[[str], TmuxServer] = TmuxServer,
+) -> TmuxServer:
+    """The server a view shows ``agent``'s screen from, for an agent a listing placed
+    (``FleetAgentStatus.agent``, its socket and path its record's; ``socket_at``, the listing's):
+    its tmux server where its spawn said it listened, or for an agent on rlxd a view of its PTY
+    that types nothing (``rlxd_host.RlxdView``: Q6's v1 of #88, keys through ``fleet attach
+    --label``). ``tmux`` makes a tmux server: the view's own ``TmuxServer``, which its tests
+    stand in for."""
+    if agent.host == "rlxd":
+        return rlxd_host.RlxdView(RLXD_SOCKET)
+    return tmux(agent.tmux_socket).at(socket_at)
+
+
+_WIND_DOWN_SECONDS = 1.0
+"""How long :func:`_wind_down_tmux` waits to see the server gone once its last session is."""
+
+
+@dataclass(frozen=True)
+class WoundDown:
+    """What #88's cleanup did with the host the setting does not name: ``stopped`` it, or
+    ``kept`` it, why in one line (``None`` when it was not running)."""
+
+    host: FleetHost
+    stopped: bool = False
+    kept: str | None = None
+
+
+def wind_down_other_host(config: FleetSettings | None = None) -> WoundDown:
+    """The host ``[fleet] host`` does NOT name, ended when it is empty (#88's cleanup): after
+    ``fleet stop``, after an agent's end the listing or a reap noticed, after the setting is
+    changed (``config set fleet.host``, the TUI's Settings). The host the setting names is left
+    as it is. tmux's asq server ends when every pane it holds is dead or gone
+    (:func:`_wind_down_tmux`); rlxd stops when it holds nothing live (``rlxd_host.wind_down``).
+
+    Another rlx may start an agent there meanwhile (a restart keeps its own host), so neither
+    is a look and then a kill: each host itself decides as it ends, and nothing live is ended. A
+    host that cannot be asked is left as it is, with why, and so are both while ``config.toml``
+    cannot be read: the defaults it then reads as name no one's choice."""
+    config = config or settings()
+    other: FleetHost = "tmux" if config.host == "rlxd" else "rlxd"
+    problem = config_problem()
+    if problem is not None:
+        return WoundDown(other, kept=f"{problem}, so which host is unused can't be told")
+    try:
+        stopped, kept = rlxd_host.wind_down() if other == "rlxd" else _wind_down_tmux(config)
+    except TmuxError as exc:  # rlxd's too (``RlxdUnreachable``): asked nothing, ended nothing
+        return WoundDown(other, kept=f"{other} could not be asked whether it is empty ({exc})")
+    return WoundDown(other, stopped, kept)
+
+
+def other_host_kept(config: FleetSettings | None = None) -> str | None:
+    """Why the host ``[fleet] host`` does not name is running still, in one line (#88: what
+    ``fleet ls`` and the doctor say), or ``None`` when it is not running or nothing keeps it.
+    Asks and ends nothing."""
+    config = config or settings()
+    if config_problem() is not None:
+        return None  # which host is the other can't be told; the config's own row says why
+    try:
+        if config.host == "tmux":
+            if not rlxd_host.rlxd_running():
+                return None
+            why = rlxd_host.why_kept()
+        else:
+            srv = server(config)
+            if not srv.available() or srv.server_absent():
+                return None
+            held = sum(len(panes) for panes in srv.live_panes_or_raise().values())
+            why = f"it holds {held} live pane(s)" if held else None
+            why = f"the tmux server {config.tmux_socket}: {why}" if why else None
+    except TmuxError as exc:
+        return f"the other host could not be asked ({exc})"
+    return None if why is None else f"stays up though new agents start on {config.host}: {why}"
+
+
+def _wind_down_quietly(config: FleetSettings) -> None:
+    """:func:`wind_down_other_host` for a reader that noticed an agent's end (a listing, a
+    reap): what it did is logged, and a failure costs the reader nothing."""
+    with contextlib.suppress(Exception):
+        wind_down_other_host(config)
+
+
+def _wind_down_tmux(config: FleetSettings) -> tuple[bool, str | None]:
+    """Today's asq server ended when it holds no live pane: its dead panes removed, each by its
+    id and only while tmux itself finds it dead (``TmuxServer.kill_dead_panes``), which leaves
+    it no session, and ``exit-empty`` ends it. Never a session or the server killed: an agent
+    that starts there at any moment of this keeps its pane, and the server with it. Any live
+    pane at the first look, an agent's or not, and nothing is touched."""
+    srv = server(config)
+    if not srv.available() or srv.server_absent():
+        return False, None
+    held = sum(len(panes) for panes in srv.live_panes_or_raise().values())
+    if held:
+        return False, f"the tmux server {config.tmux_socket} holds {held} live pane(s)"
+    srv.kill_dead_panes()
+    srv.end_when_empty()
+    deadline = _monotonic() + _WIND_DOWN_SECONDS
+    while not srv.server_absent():
+        if _monotonic() >= deadline:
+            return False, f"the tmux server {config.tmux_socket} is in use again"
+        _sleep(0.05)
+    _log.info(
+        "tmux server %s ended: the fleet's host is rlxd, and it held no live pane",
+        config.tmux_socket,
+    )
+    return True, None
+
+
+def host_of(record: launch_seal.LaunchRecord) -> FleetHost:
+    """The host a launch record places its agent on (#88); a record that places none, tmux."""
+    return record.window.host if record.window is not None else "tmux"
 
 
 @dataclass(frozen=True)
@@ -1368,7 +1686,7 @@ def _census_refusal(
         held_panes.setdefault((socket, pane), []).append((started, holder))
 
     for holder, window in launch_seal.recorded_windows():
-        hold(window.tmux_socket, window.pane_id, window.server_started_at, holder)
+        hold(window.tmux_socket, window.handle, window.server_started_at, holder)
     for project_id in projects:
         for entry in launch_seal.project_windows(project_id):
             started = entry.server_started_at
@@ -1396,7 +1714,12 @@ def _census_refusal(
 
     for row in rows:
         label = held_labels.get(row.project_id, {}).get(row.label)
-        if holds_its_pane(row):
+        if row.host == "rlxd":  # every rlx that starts one there records it (#88)
+            refused[row.id] = (
+                f"{launch_seal.UNRECORDED}: the census takes no row on rlxd, where every agent "
+                "has a launch record from its start"
+            )
+        elif holds_its_pane(row):
             refused[row.id] = (
                 f"{launch_seal.UNRECORDED}: the census takes no row at a pane another "
                 "agent's launch record holds"
@@ -1517,7 +1840,9 @@ def resolve_place(
         for name, mine, recorded in (
             ("tmux socket", row.tmux_socket, place.tmux_socket),
             ("socket path", row_path, place.socket_path),
-            ("pane", row.pane_id, place.pane_id),
+            # Where it runs, and its pane or its PTY there (#88).
+            ("host", row.host, place.host),
+            ("pane", row.pane_id, place.handle),
             # A row from before adapters names no agent: Claude Code's, as its record says.
             ("agent", row.agent or DEFAULT_AGENT, record.agent),
             # Who the row is, too: two rows' labels swapped, `fleet stop coder-1` stopped
@@ -1542,7 +1867,9 @@ def resolve_place(
     placed = row.model_copy(
         update={
             "tmux_socket": place.tmux_socket,
-            "pane_id": place.pane_id,
+            "pane_id": place.handle,
+            "host": place.host,
+            "pty_id": place.pty_id,
             "socket_path": Path(place.socket_path) if place.socket_path is not None else None,
             "boot_id": place.boot_id,
             "created_at": place.created_at,
@@ -1557,7 +1884,9 @@ def resolve_place(
     )
     socket_path = Path(place.socket_path) if place.socket_path is not None else None
     address = _address(place.tmux_socket, socket_path, config)
-    pane = PlacedPane(address, place.pane_id, place.created_at, config, started_on)
+    # An agent on rlxd (#88) is acted on through its PTY at rlxd's place (RLXD_SOCKET,
+    # ``services.rlxd_host``): every verb of its pane, its pty_id the pane it names.
+    pane = PlacedPane(address, place.handle, place.created_at, config, started_on)
     session = (
         PlacedSession(
             address,
@@ -1931,13 +2260,16 @@ def server_state(agent: FleetAgent) -> tuple[ServerState, str]:
     does a server alive under another ``TMUX_TMPDIR``.
     """
     srv = server_of(agent)
+    host = "rlxd" if agent.host == "rlxd" else "tmux"
     try:
         if srv.reachable():
             return "up", ""
     except TmuxUnavailable as exc:
-        return "silent", f"tmux could not be run ({exc})"
+        return "silent", f"{host} could not be run ({exc})"
     except TmuxError as exc:
-        return "silent", f"tmux could not be asked ({exc})"
+        return "silent", f"{host} could not be asked ({exc})"
+    if host == "rlxd":  # it says none runs, and no PTY outlives its rlxd (#88)
+        return "gone", "rlxd is not running, and the agents it ran ended with it"
     try:
         path = srv.socket_path()
     except TmuxError as exc:
@@ -4169,6 +4501,8 @@ def _activity_times(srv: TmuxServer) -> dict[str, datetime]:
     (they read as waiting), never the listing.
     """
     try:
+        if isinstance(srv, rlxd_host.RlxdHost):  # its one pty.list says it (#88)
+            return srv.every_window()[1]
         out = srv.run("list-panes", "-a", "-F", _ACTIVITY_FORMAT)
     except TmuxError:
         return {}
@@ -4408,6 +4742,10 @@ def _observe(
             for group in _census_sessions(placements):
                 for named in _census_windows(group, every.get(group.session.name), lambda: every):
                     windows.setdefault(named.pane_id, named)
+            output_at = times if live else {}
+        elif isinstance(srv, rlxd_host.RlxdHost):  # its one pty.list answers for every PTY
+            every, times = srv.every_window()
+            windows = {w.pane_id: w for found in every.values() for w in found}
             output_at = times if live else {}
         else:
             windows = {
@@ -5842,8 +6180,14 @@ def spawn(
     effort: str | None = None,
     running: model_memory.Running | None = None,
     picks: bool = True,
+    host: FleetHost | None = None,
 ) -> SpawnReceipt:
     """Start an agent for ``project`` in the fleet's tmux server and record it.
+
+    WHERE (#88): ``host``, an existing agent's own (a restart, a resume, a switch, a
+    hand-over), else ``[fleet] host``, read once here and nowhere else: tmux's private server,
+    or a PTY of this home's rlxd. A host that cannot be used is :class:`HostUnavailable`, with
+    no fall-back to the other.
 
     THE FIRST MESSAGE (P0-W1a, #122) is ``prompt``, and with ``task_id`` and ``kickoff`` a
     kickoff before it that names the task as the agent's ASSIGNED TO YOU block does
@@ -6049,8 +6393,11 @@ def spawn(
             )
             + ", which gives it its brain folder and no tool but its own server"
         )
-    srv = server(config)
-    _require_tmux(srv)
+    on_host: FleetHost = host if host is not None else _chosen_host(config)
+    on_rlxd = on_host == "rlxd"
+    own_host = host is not None
+    host_ref = (label or role) if own_host else "fleet.host"
+    srv = host_server(on_host, config, ref=host_ref, own=own_host)
     notes: list[str] = []
     if undecodable:  # said, as the agent runs what it was given otherwise
         notes.append(
@@ -6125,8 +6472,9 @@ def spawn(
     # new server would answer for their rows. Asked here so the refusal comes before the
     # project is captured or a worktree made (#139), and again as the window opens
     # (`open_window`), as a server can exit while the worktree is checked out.
-    exited = _before_a_server_starts(srv, config, selected.adapter.id).exited
-    if exited:
+    if on_rlxd:
+        _ready_rlxd(selected.adapter.id, ref=host_ref, own=own_host)
+    elif exited := _before_a_server_starts(srv, config, selected.adapter.id).exited:
         notes.append(_exited_note(srv, exited))
     from aisquare.core.agent_adapters.types import fleet_extra_args
 
@@ -6632,7 +6980,7 @@ def spawn(
             prospective,
             selected.adapter,
             home,
-            _window_path(config, selected.profile.env),
+            _window_path(config, selected.profile.env, on_host),
         )
     # Its hooks where its window starts, for an agent whose hooks are its home's alone:
     # installed now in a slot aisquare made where they are not, a home of the user's refused
@@ -6916,7 +7264,8 @@ def spawn(
     # under `asq-<codename>`, a name read from the store: two projects' codenames swapped,
     # the window went into the other's session, its record named it, and `shutdown` took
     # that session down with the other project's agents in it (review r7 of #113, 2).
-    joined = _session_to_join(project.id, placements, config)
+    # An agent on rlxd joins no session: it has none (#88).
+    joined = None if on_rlxd else _session_to_join(project.id, placements, config)
     width, height = size if size is not None else (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
     # Before the window: a session start since this moment is this launch's (`_type_prompt`).
     launched = _now()
@@ -7084,43 +7433,41 @@ def spawn(
         # `shutdown` never looked (review of #456, 3). The branch keeps the name it was given.
         renamed = _stored_codename(project.id)
         if renamed is not None and renamed != codename:
-            codename, tmux_session = renamed, session_name(renamed)
+            codename = renamed
         try:
             # Every pair is this window's alone: `spawn_window` keeps them out of
             # the session environment, so a later spawn — or a window opened by hand
             # — starts from the server's environment and sets its own (review of
             # #203, rounds 3 and 4; §7.6 for the opt-out).
+            shape: dict[str, Any] = {
+                "name": picked,
+                "cwd": cwd,
+                "command": command,
+                "env": env,
+                "width": width,
+                "height": height,
+                "notes": notes,
+                "agent": selected.adapter.id,
+            }
             window = (
-                joined.new_window(
-                    name=picked,
-                    cwd=cwd,
-                    command=command,
-                    env=env,
-                    width=width,
-                    height=height,
-                    notes=notes,
-                    agent=selected.adapter.id,
+                open_window(
+                    srv, rlxd_host.SESSION, config=config, ref=host_ref, own=own_host, **shape
                 )
-                if joined is not None
-                else _new_session_window(
-                    srv,
-                    session_name(codename),
-                    name=picked,
-                    cwd=cwd,
-                    command=command,
-                    env=env,
-                    width=width,
-                    height=height,
-                    config=config,
-                    notes=notes,
-                    agent=selected.adapter.id,
+                if on_rlxd
+                else _joined_or_new_window(
+                    joined, srv, session_name(codename), config=config, **shape
                 )
             )
+        except HostUnavailable:  # rlxd, gone since it was readied, would not start again
+            if prompt_file is not None:
+                delivery.discard_prompt_file(prompt_file)
+            raise
         except TmuxError as exc:
             if prompt_file is not None:
                 delivery.discard_prompt_file(prompt_file)
-            raise FleetError(f"tmux could not start the window: {exc}") from exc
-        tmux_session = window.session
+            raise FleetError(f"{on_host} could not start the window: {exc}") from exc
+        # An agent on rlxd has no tmux session, its PTY its handle (#88).
+        tmux_session: str | None = None if on_rlxd else window.session
         if window.resize_refused is not None:
             # The agent runs either way; what it costs is #149 itself, so it is said
             # rather than left for the diff panel to explain (review of #162, round 1).
@@ -7153,8 +7500,10 @@ def spawn(
         unplaced = launch_seal.placed(
             agent_id,
             launch_seal.WindowPlace(
-                tmux_socket=config.tmux_socket,
-                pane_id=window.pane_id,
+                tmux_socket=RLXD_SOCKET if on_rlxd else config.tmux_socket,
+                pane_id="" if on_rlxd else window.pane_id,
+                host=on_host,
+                pty_id=window.pane_id if on_rlxd else None,
                 socket_path=str(socket_path) if socket_path is not None else None,
                 boot_id=boot,
                 created_at=created_at,
@@ -7208,8 +7557,10 @@ def spawn(
             role=role,
             binary=wrapper or resolution.binary,
             agent=selected.adapter.id,
-            tmux_socket=config.tmux_socket,
+            tmux_socket=RLXD_SOCKET if on_rlxd else config.tmux_socket,
             pane_id=window.pane_id,
+            host=on_host,
+            pty_id=window.pane_id if on_rlxd else None,
             # A fresh hand-over's row starts on the session whose claims it inherits,
             # the state `_take_over` moves it out of (and the agent's own start hook
             # would, should that move not happen).
@@ -7947,6 +8298,30 @@ def _session_to_join(
     return None
 
 
+def _joined_or_new_window(
+    joined: PlacedSession | None,
+    srv: TmuxServer,
+    session: str,
+    *,
+    config: FleetSettings,
+    **window: Any,
+) -> WindowInfo:
+    """A window in ``joined`` (:func:`_session_to_join`), or in a new session named ``session``
+    when there is none, or none any more: an ended agent's session goes with its last dead pane
+    when another rlx winds tmux down (:func:`_wind_down_tmux`), at any moment after the spawn
+    found it. Only once tmux confirms it gone, so nothing opened in it; a window tmux did not
+    answer for in time may have."""
+    if joined is not None:
+        try:
+            return joined.new_window(**window)
+        except TmuxTimedOut:
+            raise
+        except TmuxError:
+            if joined.present_or_raise():
+                raise
+    return _new_session_window(srv, session, config=config, **window)
+
+
 def _new_session_window(
     srv: TmuxServer,
     session: str,
@@ -8272,7 +8647,7 @@ def _file_login_agents() -> str:
     return " or ".join(f"a {name} agent" for name in names)
 
 
-def _refuse_a_server_from_ssh(agent: str | None = None) -> bool:
+def _refuse_a_server_from_ssh(agent: str | None = None, what: str = "fleet tmux server") -> bool:
     """Refuse to start the fleet's tmux server from an SSH login on macOS for ``agent`` unless
     its login is no Keychain item (#20); whether this start is one from an SSH login, which
     :func:`open_window` marks on the server it starts (:func:`_mark_a_server_started_over_ssh`).
@@ -8286,14 +8661,15 @@ def _refuse_a_server_from_ssh(agent: str | None = None) -> bool:
     agent whose login is a file in its home (Codex's ``auth.json``) runs there as at the Mac:
     its start is let through, and marked. A server the Mac started is joined from SSH as
     ever. Asked once :func:`_before_a_server_starts` read that no server listens, so a spawn
-    into a running server pays nothing for it.
+    into a running server pays nothing for it. ``what`` is the host that would start: rlxd,
+    which the same holds for (:func:`_ready_rlxd`).
     """
     if not login_session.remote_session():
         return False
     if _keychain_login(agent) is not False:
         others = _file_login_agents()
         raise FleetError(
-            f"not started: {SSH_START_REFUSAL}. No fleet tmux server runs yet: start an agent "
+            f"not started: {SSH_START_REFUSAL}. No {what} runs yet: start an agent "
             "in rlx at the Mac, and agents start from SSH after that"
             + (f"; {others} can start it from here" if others else "")
         )
@@ -8484,6 +8860,8 @@ def open_window(
     notes: list[str] | None = None,
     create: bool = False,
     agent: str | None = None,
+    ref: str = "fleet.host",
+    own: bool = False,
 ) -> WindowInfo:
     """A window on the fleet's tmux server ``srv`` (:func:`server`), opened once what must hold
     before a server starts there does (:func:`_before_a_server_starts`): the one way anything
@@ -8498,7 +8876,22 @@ def open_window(
     (:func:`_new_session_window`). ``agent`` is the agent the window runs (an adapter's id),
     whose accounts slot says whether an SSH login may start the server for it
     (``keychain_login``); ``None`` for a window that runs none. A server this window starts
-    from an SSH login is marked so (:func:`_mark_a_server_started_over_ssh`)."""
+    from an SSH login is marked so (:func:`_mark_a_server_started_over_ssh`). On rlxd (#88) the
+    window is a PTY, and no tmux server starts (:func:`_open_pty`), ``ref`` and ``own`` being
+    what its :class:`HostUnavailable` names (:func:`_ready_rlxd`)."""
+    if isinstance(srv, rlxd_host.RlxdHost):
+        # Its PATH is this process's unless `env` names one: where its binary was found. rlxd's
+        # own is whatever started it, a login item or rlx.app.
+        here = {"PATH": os.environ["PATH"]} if "PATH" in os.environ else {}
+        given = {**here, **(env or {})}
+        return _open_pty(
+            lambda: srv.spawn_window(
+                session, name=name, cwd=cwd, command=command, env=given, width=width, height=height
+            ),
+            agent,
+            ref=ref,
+            own=own,
+        )
     check = _before_a_server_starts(srv, config or settings(), agent)
     if check.exited and notes is not None:
         notes.append(_exited_note(srv, check.exited))
@@ -8515,6 +8908,29 @@ def open_window(
     if check.over_ssh:
         _mark_a_server_started_over_ssh(srv)
     return window
+
+
+_OPEN_PTY_SECONDS = 45.0
+"""How long :func:`_open_pty` goes on while rlxd is stopping: longer than its stop takes."""
+
+
+def _open_pty(
+    opens: Callable[[], WindowInfo], agent: str | None, *, ref: str, own: bool
+) -> WindowInfo:
+    """A new agent's PTY on rlxd, by ``opens`` (:func:`open_window`'s). One rlxd refused with
+    nothing started, as it was stopping or had stopped since it was readied (another rlx's
+    :func:`wind_down_other_host` found it empty in between), is asked for again once rlxd is
+    back: started by this, as a spawn starts it."""
+    deadline = _monotonic() + _OPEN_PTY_SECONDS
+    while True:
+        try:
+            return opens()
+        except rlxd_host.RlxdUnreachable as exc:
+            refused = exc.code in (rlxd_host.STOPPING, rlxd_host.NOT_RUNNING)
+            if not refused or _monotonic() >= deadline:
+                raise
+        _sleep(0.25)
+        _ready_rlxd(agent, ref=ref, own=own)
 
 
 def _refuse_occupied_worktree(
@@ -11594,6 +12010,8 @@ def _statuses(
         row.id: resolve_place(row, records[row.id], config)  # the store's row again (r6, 8)
         for row in (_end_dead_rows(placements, views, best_effort=True) if write else ())
     }
+    if ended:  # an end this listing noticed: the host the setting does not name (#88)
+        _wind_down_quietly(config)
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]
     needed: frozenset[str] = frozenset()
@@ -14646,8 +15064,17 @@ def _shutdown_sockets(
         for _, placements in targets
         for placement in _placed_only(placements)
     }
-    addresses.add(_Address(config.tmux_socket))
+    if not (_all_on_rlxd(targets) and not server(config).available()):
+        addresses.add(_Address(config.tmux_socket))
     return sorted(addresses, key=lambda address: (address.name, str(address.path or "")))
+
+
+def _all_on_rlxd(targets: Sequence[tuple[ProjectInfo, list[Placement]]]) -> bool:
+    """Whether ``targets`` are agents on rlxd and nothing else (#88): a fleet that needs no
+    tmux, and where none is installed has none to ask. Not so with no agent at all, or one no
+    record places."""
+    every = [placement for _, placements in targets for placement in placements]
+    return bool(every) and all(isinstance(p, Placed) and p.agent.host == "rlxd" for p in every)
 
 
 def _require_usable_tmux(config: FleetSettings) -> None:
@@ -14677,7 +15104,9 @@ def _require_usable_tmux(config: FleetSettings) -> None:
         ) from exc
 
 
-def _shutdown_tmux(config: FleetSettings, *, forget: bool) -> str | None:
+def _shutdown_tmux(
+    config: FleetSettings, project: ProjectInfo | None, *, forget: bool
+) -> str | None:
     """``None`` when tmux is usable (:func:`_require_usable_tmux`); else, with ``forget``,
     why not, and every row is ended unchecked on the operator's word, but for one whose
     socket answers (:func:`_unreached`, which needs no tmux).
@@ -14686,10 +15115,14 @@ def _shutdown_tmux(config: FleetSettings, *, forget: bool) -> str | None:
     whose tmux is gone had no way to end its rows otherwise, and ``uninstall`` refuses for
     as long as one may be running (round 27 of #257). Not "no tmux, so no server": a
     server outlives its program leaving ``PATH``, which only the operator can rule out.
+
+    Where none is installed and every agent in scope is on rlxd, none is needed (#88).
     """
     try:
         _require_usable_tmux(config)
     except FleetUnavailable as exc:
+        if not server(config).available() and _all_on_rlxd(_shutdown_targets(project)):
+            return None
         if forget:
             return str(exc)
         raise FleetUnavailable(
@@ -15523,7 +15956,11 @@ def _cannot_run(row: FleetAgent) -> bool:
     with suppress(TmuxError):
         return (
             tmux_core.server_may_run(
-                server(), row.socket_path, row.boot_id, row.created_at, row.server_started_at
+                rlxd_server() if row.host == "rlxd" else server(),
+                row.socket_path,
+                row.boot_id,
+                row.created_at,
+                row.server_started_at,
             )
             is None
         )
@@ -15916,7 +16353,7 @@ def shutdown_plan(
     the plan says it stops, leaves live or records lost is what the run does with it.
     """
     config = settings()
-    unusable = _shutdown_tmux(config, forget=forget)
+    unusable = _shutdown_tmux(config, project, forget=forget)
     targets = _shutdown_targets(project)
     if unusable is None:
         targets, _ = _still_running(targets, _lately_ended(targets), say=False)
@@ -16111,7 +16548,7 @@ def shutdown(
     # after every row was ended and every claim released (rounds 5 to 7).
     phase = "before anything was stopped"
     try:
-        unusable = _shutdown_tmux(config, forget=forget)
+        unusable = _shutdown_tmux(config, project, forget=forget)
         targets = _shutdown_targets(project, say=True)
         lingering = _lately_ended(targets)
         if unusable is None:
@@ -16516,14 +16953,18 @@ def switch(
             project, record, target.config_dir, branch=agent.branch, notes=notes
         )
     try:
+        # Its own host, usable, before anything is stopped (#88), as `restart` asks it.
+        host_server(host_of(record), settings(), ref=label, own=True)
         # The replacement's window opens in the fleet's server, which from SSH on macOS starts
         # for no agent whose login is in the Keychain, and which an SSH login started takes
         # none of, from SSH or at the Mac (#20). Asked of the agent the replacement runs
         # (`onto`), before the stop, as `restart` asks it: after it, a Codex agent switched
         # onto Claude Code there, by hand, from Remote or by the automatic hand-over, was
         # stopped and its replacement refused, the agent lost and its task back in the pool
-        # (review r36 of #113, finding 1).
-        _refuse_a_server_start_from_ssh(server(), onto)
+        # (review r36 of #113, finding 1). An agent on rlxd is asked rlxd's (`_ready_host`).
+        _ready_host(host_of(record), onto, ref=label)
+    except HostUnavailable:  # pin (e), as `restart` says it
+        raise
     except FleetError as exc:
         raise FleetError(f"cannot switch {label!r}: {exc}") from exc
     if before_stop is not None:
@@ -16852,7 +17293,7 @@ def _refuse_a_cross_agent_start(
             Path(record.cwd),
             selected.adapter,
             home or selected.config_dir,
-            _window_path(None, selected.profile.env),
+            _window_path(None, selected.profile.env, host_of(record)),
         )
     _hooks_installed_first(
         selected.adapter,
@@ -16865,9 +17306,10 @@ def _refuse_a_cross_agent_start(
     tree = Path(record.cwd)
     if record.worktree and not tree.exists():
         _branch_of_a_gone_tree(project.root, tree, branch)
-    config = settings()
-    srv = server(config)
-    _refuse_a_freed_socket(srv, config, srv.listener())
+    if host_of(record) == "tmux":  # the fleet's tmux socket is nothing to an agent on rlxd (#88)
+        config = settings()
+        srv = server(config)
+        _refuse_a_freed_socket(srv, config, srv.listener())
 
 
 def _respawn(
@@ -17014,6 +17456,9 @@ def _respawn(
     receipt = spawn(
         project,
         record.role if replay or role is None else role,
+        # Its own host, never the setting's (#88): a lost, stopped or paused agent comes back
+        # where it ran, or is refused there (pin (e)).
+        host=host_of(record),
         label=agent.label,
         task_id=agent.task_id,
         worktree=record.worktree,
@@ -17208,16 +17653,21 @@ def _resumable(
 
 
 def _window_path(
-    config: FleetSettings | None, bound: Mapping[str, str] | None = None
+    config: FleetSettings | None,
+    bound: Mapping[str, str] | None = None,
+    host: FleetHost = "tmux",
 ) -> str | None:
     """The ``PATH`` a fleet window's ``aisquare launch`` checks with: the role binding's
     (``bound``, the profile's ``env``, which that launch lays over its environment before
     it asks: review r15 of #113, finding 7), else the fleet server's, which every window
     inherits (``carry_environment`` carries none), while one answers; else this
     process's, which a server it starts takes (r14, finding 6: asked with the caller's, a
-    spawn took a receipt for a window its launch refused)."""
+    spawn took a receipt for a window its launch refused), and an agent on rlxd is given
+    (:func:`open_window`)."""
     if bound and "PATH" in bound:
         return bound["PATH"]
+    if host == "rlxd":
+        return os.environ.get("PATH")
     with suppress(Exception):
         found = server(config).global_environment("PATH")
         if found is not None:
@@ -17565,7 +18015,7 @@ def _refuse_a_replay_that_cannot_start(
             Path(record.cwd),
             selected.adapter,
             account or selected.config_dir,
-            _window_path(None, selected.profile.env),
+            _window_path(None, selected.profile.env, host_of(record)),
         )
     _hooks_installed_first(
         selected.adapter,
@@ -17578,9 +18028,10 @@ def _refuse_a_replay_that_cannot_start(
     tree = Path(record.cwd)
     if record.worktree and not tree.exists():
         _branch_of_a_gone_tree(project.root, tree, branch)
-    config = settings()
-    srv = server(config)
-    _refuse_a_freed_socket(srv, config, srv.listener())
+    if host_of(record) == "tmux":  # the fleet's tmux socket is nothing to an agent on rlxd (#88)
+        config = settings()
+        srv = server(config)
+        _refuse_a_freed_socket(srv, config, srv.listener())
 
 
 def _launch_record(project: ProjectInfo, agent: FleetAgent, verb: str) -> launch_seal.LaunchRecord:
@@ -17812,7 +18263,7 @@ class RestartReceipt:
     resumed: bool
     was_running: bool
     """True when the agent was still alive and had to be stopped first."""
-    tmux_session: str
+    tmux_session: str | None
     notes: list[str] = field(default_factory=list)
     prompt_typed: Typed = "yes"
     """Whether the replacement's first line reached its pane, as on :class:`SwitchReceipt`."""
@@ -17916,6 +18367,13 @@ def restart(
     nothing, and a refused restart leaves the 💤 row and its last screen as
     they were. So is a row a hand-over is already moving (:func:`_handed_over`):
     that hand-over ends it and starts the replacement itself.
+
+    Its own host is among them (:func:`_ready_host`), but for one case no check before the
+    stop can close (#88, accepted in review): over SSH on macOS, an agent on rlxd whose login
+    is in the Keychain, when another rlx's cleanup stops the rlxd this restart just emptied,
+    before the new PTY opens. Starting rlxd again from SSH is then refused, rightly, with the
+    agent stopped: ``fleet restart`` at the Mac brings it back. A :func:`switch` is the same.
+
     ``agent_id`` pins the row, as for :func:`stop`: the agent view's Restart
     means the row it shows, never a replacement that took the label since.
 
@@ -18028,6 +18486,10 @@ def restart(
             raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
         recent = _handoff_events(store, agent)
     _refuse_the_captain_while_off(agent)
+    # Its own host, installed, before anything else is asked (#88), else pin (e), naming the
+    # agent; started, when it is down, once every other refusal has been (`_ready_host`), and
+    # still before the stop. Never the other host.
+    host_server(host_of(record), settings(), ref=label, own=True)
     # `spawn`'s refusals for the binary and the account, asked here for the same
     # reason. The account is the record's slot, whose number outlives a removed slot,
     # and none when its spawn chose none: never the one the session's row says it ran
@@ -18118,8 +18580,11 @@ def restart(
         # The replacement's spawn opens its window where no server may listen: from SSH on
         # macOS it would refuse to start one there for an agent whose login is in the
         # Keychain, or join one an SSH login started, so the restart refuses now, with the
-        # row and its last screen as they were (#20; review of #464).
-        _refuse_a_server_start_from_ssh(server(), onto if onto is not None else whose)
+        # row and its last screen as they were (#20; review of #464). An agent on rlxd is asked
+        # rlxd's own (`_ready_host`), never tmux's.
+        _ready_host(host_of(record), onto if onto is not None else whose, ref=label)
+    except HostUnavailable:
+        raise
     except (FleetError, claude_accounts_service.NoSuchAccount) as exc:
         raise FleetError(f"cannot {verb} {label!r}: {exc}") from exc
     # The row's own slot is no new pin; a take-over's account is the human's choice.
@@ -19735,6 +20200,8 @@ class BulkReceipt:
     dead: bool = False
     """Whether the agent had no process when the plan was read (:attr:`BulkRow.dead`): a
     restart started it again rather than handing a running one over (#38)."""
+    refused: HostUnavailable | None = None
+    """For a failure: its own host could not be used (#88's pin (e)), said as such."""
 
     @property
     def release_failed(self) -> str | None:
@@ -20493,6 +20960,8 @@ def _bulk_one(
         # started again meanwhile (#38). Nothing was done to any of them.
         why = ALREADY_EXITED if action in ("stop", "pause") else str(exc)
         return BulkReceipt(project, agent, "skipped", why, dead=dead)
+    except HostUnavailable as exc:  # its own host, never the other (#88's pin (e))
+        return BulkReceipt(project, agent, "failed", str(exc), dead=dead, refused=exc)
     except FleetError as exc:
         return BulkReceipt(project, agent, "failed", str(exc), dead=dead)
     except Exception as exc:  # one agent's failure is its receipt, never the rest's
@@ -20761,6 +21230,8 @@ def reap(
     # costs nothing but the sweep, never the reap.
     with suppress(Exception):
         report.temp_dirs_removed.extend(agent_tmp.sweep_ended())
+    if report.ended or report.lost:  # ends a reap noticed: the other host's cleanup (#88)
+        _wind_down_quietly(config)
     return report
 
 
@@ -22092,6 +22563,42 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
     )
 
 
+@dataclass(frozen=True)
+class AgentAttach:
+    """How a terminal attaches to one agent (``fleet attach --label``, #88): ``argv`` to run,
+    and ``env``, the variables to run it with over the caller's: the home rlx reads, for
+    ``rlxd attach`` (``core.spawn.rlxd_env``: rlxd's socket is that home's), none for tmux."""
+
+    argv: list[str]
+    env: dict[str, str]
+
+
+def agent_attach(project: ProjectInfo, label: str) -> AgentAttach:
+    """How to attach to ``label``, a live agent, on its own host: ``rlxd attach <pty>`` for an
+    agent on rlxd (keys go to it until Ctrl-] detaches), its session's ``tmux attach`` for one
+    on tmux. Placed by its launch record (:func:`resolve_place`), never the row's columns.
+    :class:`HostUnavailable`, naming the agent, when rlxd is not installed beside rlx."""
+    with store_session() as store:
+        agent = _live_agent(store, project, label)
+    placement = resolve_place(agent)
+    if isinstance(placement, Unplaced):
+        raise FleetError(f"{label} is not placed: {placement.why}")
+    if placement.agent.host == "rlxd":
+        from aisquare.core.spawn import rlxd_env
+        from aisquare.services import upgrade_daemons
+
+        rlxd = upgrade_daemons.installed_rlxd()
+        if rlxd is None:
+            raise HostUnavailable(
+                label, "rlxd is not installed beside rlx", _host_fix("rlxd", own=True)
+            )
+        home = {k: v for k, v in rlxd_env().items() if k in ("RLX_HOME", "AISQUARE_HOME")}
+        return AgentAttach([str(rlxd), "attach", placement.pane.pane_id], home)
+    if placement.session is None or not placement.session.present():
+        raise FleetError(f"{label}'s tmux session is not running — nothing to attach to")
+    return AgentAttach(placement.session.attach_command(), {})
+
+
 def attach_argv(project: ProjectInfo) -> list[str]:
     """The ``tmux attach`` command for the project's fleet session (the escape hatch).
 
@@ -22123,6 +22630,17 @@ def attach_argv(project: ProjectInfo) -> list[str]:
     for session in _project_sessions(project.id, placements, config):
         if session.present():
             return session.attach_command()
+    on_rlxd = [
+        p.agent.label for p in placements if isinstance(p, Placed) and p.agent.host == "rlxd"
+    ]
+    if on_rlxd:  # its agents run on rlxd, each attached to on its own (#88)
+        raise FleetError(
+            f"no tmux session of {_name(project)} is running; its agents on rlxd are attached "
+            "to one at a time"
+            + prog.shell_advice(
+                f": `{project_service.fleet_command('attach', project, '--label', on_rlxd[0])}`"
+            )
+        )
     if codename is None:
         raise FleetError(
             f"no fleet session for {_name(project)} — nothing to attach to"

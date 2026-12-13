@@ -4534,9 +4534,9 @@ def test_the_install_check_reads_the_path_a_role_binding_gives_the_window(
     asked: list[object] = []
     real = fleet_service._window_path
 
-    def window_path(config: object, bound: object = None) -> str | None:
+    def window_path(config: object, bound: object = None, host: str = "tmux") -> str | None:
         asked.append(bound)
-        return real(config, bound)  # type: ignore[arg-type]
+        return real(config, bound, host)  # type: ignore[arg-type]
 
     monkeypatch.setattr(fleet_service, "_window_path", window_path)
     fleet_service.spawn(project, "tester", label="tester-b", agent="codex", worktree=False)

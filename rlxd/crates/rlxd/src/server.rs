@@ -66,6 +66,7 @@ use crate::brain::Brain;
 use crate::bus::{self, Audience, Bus, Cursor, Line, Topics};
 use crate::connector_map::ConnectorMap;
 use crate::connectors::Connectors;
+use crate::door::{Door, Shut};
 use crate::env::Env;
 use crate::gate::{self, AnswerError, Approver, Gate, Hold, Refused, Route, UnpairError};
 use crate::listener::Hangup;
@@ -128,6 +129,8 @@ pub struct Daemon {
     ptys: Arc<Host>,
     stopping: AtomicBool,
     stop: watch::Sender<bool>,
+    /// What every request that starts work goes through, so `stop_if_idle` is one step.
+    door: Arc<Door>,
     gate: Arc<Gate>,
     brain: Arc<Brain>,
     /// Claude Code's secrets the app set (#52): their names, and the brain that keeps them.
@@ -198,8 +201,9 @@ struct Counted {
 enum Answer {
     /// A reply, and the connection goes on.
     Reply(Envelope),
-    /// A reply, then rlxd stops.
-    Stop(Envelope),
+    /// A reply, then rlxd stops. For `stop_if_idle`, the door it shut: if the reply is never
+    /// sent, so rlxd doesn't stop, the door opens again.
+    Stop(Envelope, Option<Shut>),
     /// A reply that carries a new gate credential: see [`Minted`].
     Paired(Envelope, Minted),
     /// The event stream, whose last frame is the reply.
@@ -340,6 +344,7 @@ impl Daemon {
             env,
             stopping: AtomicBool::new(false),
             stop: watch::Sender::new(false),
+            door: Arc::new(Door::default()),
             gate,
             brain,
             secrets,
@@ -396,6 +401,7 @@ impl Daemon {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.door.shut_for_good();
         info!("stopping: {reason}");
         // The stop is signalled when this goes, even if publishing panics: an rlxd that
         // was asked to stop always does.
@@ -424,6 +430,68 @@ impl Daemon {
         }
         self.runner.shutdown();
         self.gate.flush();
+    }
+
+    /// What rlxd holds that a stop would end, or that counts on it running: one line for a
+    /// person, or `None` when it holds nothing.
+    fn held(&self) -> Option<String> {
+        let count = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        if self.service.status().wanted {
+            return Some("rlxd runs the service, which its login item keeps".to_owned());
+        }
+        let ptys = u64::try_from(self.ptys.live()).unwrap_or(u64::MAX);
+        if ptys > 0 {
+            return Some(format!("rlxd holds {}", count(ptys, "live PTY")));
+        }
+        // One that has no PTY yet: its reply came before, and a thread of its own starts it.
+        let logins = u64::try_from(self.connectors.logins_going()).unwrap_or(u64::MAX);
+        if logins > 0 {
+            return Some(format!(
+                "rlxd has {} going",
+                count(logins, "connector sign-in")
+            ));
+        }
+        let (live, queued) = self.runner.counts();
+        let runs = live.saturating_add(queued);
+        if runs > 0 {
+            return Some(format!("rlxd has {} going or queued", count(runs, "run")));
+        }
+        if let Ok(scheduler) = &self.scheduler {
+            let jobs = scheduler.list().jobs;
+            let enabled = jobs.iter().filter(|job| job.enabled && !job.paused).count();
+            let enabled = u64::try_from(enabled).unwrap_or(u64::MAX);
+            if enabled > 0 {
+                return Some(format!("rlxd has {}", count(enabled, "enabled job")));
+            }
+        }
+        let clients = *self.clients();
+        let connected: Vec<&str> = [
+            ("app", self.gate.app_connections()),
+            ("tui", clients.tui),
+            ("remote", clients.remote),
+        ]
+        .into_iter()
+        .filter_map(|(role, n)| (n > 0).then_some(role))
+        .collect();
+        (!connected.is_empty())
+            .then(|| format!("rlxd has a connected {} client", connected.join(" and ")))
+    }
+
+    /// `stop_if_idle`: the door, shut on an rlxd that holds nothing, or why it goes on. What
+    /// is held is read again once the door is shut: until then something may still start.
+    async fn shut_if_idle(&self) -> Result<Shut, String> {
+        if let Some(why) = self.held() {
+            return Err(why);
+        }
+        test_hold().await;
+        let Some(shut) = self.door.shut_if_quiet() else {
+            return Err("rlxd is starting something".to_owned());
+        };
+        if let Some(why) = self.held() {
+            return Err(why);
+        }
+        test_hold().await;
+        Ok(shut)
     }
 
     /// Resolves once [`Daemon::stop`] was called.
@@ -696,6 +764,21 @@ impl Daemon {
             }
         };
         let id = request.id;
+        // Inside until this request's answer is made: `stop_if_idle` sees what it started.
+        let _inside = if starts_work(&request.method) {
+            match self.door.enter() {
+                Some(inside) => Some(inside),
+                None => {
+                    let refused = error(
+                        stopping_code(&request.method),
+                        "rlxd is stopping, so nothing was started: ask again once it is back",
+                    );
+                    return Answer::Reply(Envelope::err(refused).with_id(id));
+                }
+            }
+        } else {
+            None
+        };
         let outcome = match request.method.as_str() {
             methods::STATUS => self.status(session).await,
             methods::RUN_EVENTS | methods::EVENTS_SUBSCRIBE if streaming => Err(error(
@@ -747,8 +830,23 @@ impl Daemon {
             }
             methods::STOP => {
                 let data = object(&json!({"pid": self.pid}));
-                return Answer::Stop(Envelope::ok(data).with_id(id));
+                return Answer::Stop(Envelope::ok(data).with_id(id), None);
             }
+            methods::STOP_IF_IDLE => match cli_only(session, methods::STOP_IF_IDLE) {
+                Err(refused) => Err(refused),
+                Ok(()) => {
+                    let data = object(&json!({"pid": self.pid}));
+                    if self.stopping.load(Ordering::SeqCst) {
+                        return Answer::Stop(Envelope::ok(data).with_id(id), None);
+                    }
+                    match self.shut_if_idle().await {
+                        Ok(shut) => {
+                            return Answer::Stop(Envelope::ok(data).with_id(id), Some(shut));
+                        }
+                        Err(why) => Err(error(codes::NOT_IDLE, &why)),
+                    }
+                }
+            },
             methods::AUTOSTART_REFRESH => self
                 .service
                 .refresh_autostart()
@@ -2294,7 +2392,7 @@ where
                     return;
                 }
             }
-            Answer::Stop(reply) => {
+            Answer::Stop(reply, _shut) => {
                 if send(&mut writer, &reply).await.is_err() {
                     return;
                 }
@@ -2721,7 +2819,7 @@ where
     };
     match answer {
         Answer::Reply(reply) => send(writer, &reply).await.is_err().then_some(Flow::Close),
-        Answer::Stop(reply) => {
+        Answer::Stop(reply, _shut) => {
             if send(writer, &reply).await.is_err() {
                 return Some(Flow::Close);
             }
@@ -3299,11 +3397,55 @@ fn screen_too_long(long: usize) -> ErrorBody {
     .with_hint("Ask for less scrollback.")
 }
 
+/// Test builds only: `RLXD_TEST_STOP_IF_IDLE_MS` holds `stop_if_idle` that long after its
+/// first look, and again before its stop, so a test starts something in each gap.
+#[cfg(feature = "debug-methods")]
+async fn test_hold() {
+    let hold = std::env::var("RLXD_TEST_STOP_IF_IDLE_MS").ok();
+    if let Some(ms) = hold.and_then(|text| text.parse().ok()) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
+/// A release build has no gap to hold open.
+#[cfg(not(feature = "debug-methods"))]
+async fn test_hold() {}
+
+/// Whether `method` starts something rlxd would end by stopping, or that keeps it running:
+/// these go through the [`Door`].
+fn starts_work(method: &str) -> bool {
+    #[cfg(feature = "debug-methods")]
+    if method == methods::DEBUG_RUN_START {
+        return true;
+    }
+    matches!(
+        method,
+        methods::PTY_SPAWN
+            | methods::RUN_START
+            | methods::RUN_RESUME
+            | methods::JOB_PUT
+            | methods::JOB_RESUME
+            | methods::JOB_RUN_NOW
+            | methods::SERVICE_START
+            | methods::CONNECTORS_LOGIN
+            | methods::CONNECTORS_CALL
+    )
+}
+
+/// What a stopping rlxd answers `method`: a run's own code, as the runner says it.
+fn stopping_code(method: &str) -> &'static str {
+    match method {
+        methods::RUN_START | methods::RUN_RESUME => codes::RUN_START_FAILED,
+        _ => codes::STOPPING,
+    }
+}
+
 /// The methods this rlxd serves after `hello`.
 fn served() -> Vec<&'static str> {
     let mut served = vec![
         methods::STATUS,
         methods::STOP,
+        methods::STOP_IF_IDLE,
         methods::SERVICE_START,
         methods::AUTOSTART_REFRESH,
         methods::HOOK_PING,
