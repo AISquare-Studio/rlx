@@ -166,7 +166,14 @@ mod posix {
 
     #[test]
     fn a_child_that_ends_on_purpose_is_not_started_again_until_asked() {
-        let home = TestHome::new().with_rlx(fake_service("ends"));
+        // Its why, read as it comes (ends-slowly), or after its exit was seen (ends).
+        for scenario in ["ends", "ends-slowly"] {
+            ends_on_purpose(scenario);
+        }
+    }
+
+    fn ends_on_purpose(scenario: &str) {
+        let home = TestHome::new().with_rlx(fake_service(scenario));
         home.start_with(&["--service"]);
         eventually_or(
             "it ended on purpose",
