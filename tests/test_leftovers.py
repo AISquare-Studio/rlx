@@ -306,12 +306,13 @@ def test_a_name_that_only_holds_rlxs_is_no_protection() -> None:
 
 
 def test_nothing_above_a_live_agent_or_a_tmux_is_ended(machine: Machine) -> None:
-    """A leftover with a live agent, or a tmux, anywhere below it stays whole."""
+    """A leftover with a live agent, or a tmux, anywhere below it stays whole. The live
+    one runs through a wrapper no name says is an agent: that its row is live says so."""
     gone, _live = agent(), agent("coder-2", KEY2, pid=600)
     machine.runs(
         proc(ROOT, 490, "claude"),
         proc(510, ROOT, "/bin/bash outer.sh"),
-        proc(600, 510, "claude"),
+        proc(600, 510, "/opt/house/bin/agent-wrapper"),
         proc(520, ROOT, "/bin/bash other.sh"),
         proc(521, 520, "tmux -S /private/tmp/s new-session -d"),
     )
