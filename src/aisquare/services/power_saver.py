@@ -1630,19 +1630,31 @@ def now_reading(
     at: datetime | None = None,
 ) -> Now:
     """Power saver now: the last tick's reading while it is fresh, else measured here with one
-    ``ps`` (no rlx is ticking), acting on nothing. Never raises."""
+    ``ps`` (no rlx is ticking), acting on nothing. Never raises.
+
+    With the last tick's reading stale, what turning off kept low (:attr:`State.kept_low`)
+    is what this ``ps`` still lists as those processes (:func:`still_ours`), not what the
+    file last said: after an off from the command line alone, with no rlx left to tick,
+    ``status`` said "Kept low" of processes that had ended, until the next tick (PS1 review,
+    NIT B). A fresh tick asked ``ps`` a moment ago. The file is left as it is: a tick
+    forgets them."""
     if settings is None:
         from aisquare.services.settings import power_saver_settings
 
         settings = power_saver_settings()
     state = read_state(state_file)
     when = at or _now()
-    usage: Usage | None = state.usage if state.fresh(when) else None
+    fresh = state.fresh(when)
+    usage: Usage | None = state.usage if fresh else None
     measured = False
     if usage is None:
         try:
-            usage = read_fleet(seams or default_seams()).usage
+            reading = read_fleet(seams or default_seams())
+            usage = reading.usage
             measured = True
+            if not fresh and state.kept_low and reading.table is not None:
+                kept = still_ours(state.kept_low, reading.started(when))
+                state = replace(state, kept_low=kept)
         except Exception:  # a store or tmux that will not answer: unread, so over nothing
             _log.info("power saver could not measure rlx", exc_info=True)
             usage = None
