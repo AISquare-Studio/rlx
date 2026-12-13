@@ -460,7 +460,7 @@ def test_fleet_payload_is_what_the_json_command_builds(two_projects: tuple[str, 
     target = fleet_service.resolve_project(other)
     expected = agents_json(target, fleet_service.list_agents(target, live_only=True))
     assert live_sources().fleet(other) == expected
-    assert set(expected) == {"project", "name", "codename", "tmux_session", "agents"}
+    assert set(expected) == {"project", "name", "codename", "tmux_session", "agents", "spawn_host"}
 
 
 def test_fleet_with_an_unknown_project_raises(two_projects: tuple[str, str]) -> None:

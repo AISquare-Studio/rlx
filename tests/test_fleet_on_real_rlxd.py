@@ -93,7 +93,13 @@ def test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed(
     assert any("echo:hello" in line for line in host.capture(pty_id).lines)
 
     host.kill_window(pty_id)
-    _until("it ended", lambda: (host.pane_facts(pty_id) or facts).dead)
+
+    def ended() -> bool:
+        now = host.pane_facts(pty_id)  # rlxd forgets a killed PTY: gone, as a killed tmux pane
+        return now is None or now.dead
+
+    _until("it ended", ended)
+    assert all(w.pane_id != pty_id or w.dead for w in host.every_window()[0].get("rlxd", []))
     host.kill_window(pty_id)  # killed again: as tmux's kill of a window it no longer holds
 
 
@@ -129,7 +135,7 @@ def test_the_rlxd_a_spawn_starts_serves_rlxs_own_home(three_homes: tuple[Path, P
     ``~/.rlx`` and ``~/.aisquare`` both there and ``RLX_HOME`` naming a third, rlxd serves the
     third. Its status names it; no socket appears in the other two."""
     user, third = three_homes
-    assert not rlxd_host.running()
+    assert not rlxd_host.rlxd_running()
     rlxd_host.ensure_running(hint="(not used)")  # what `fleet spawn` does on rlxd
     status = rlxd_host.status_or_none()
     assert status is not None

@@ -911,13 +911,27 @@ def rlxd_server() -> TmuxServer:
 
 def _host_fix(host: FleetHost, *, own: bool) -> str:
     """The one sentence ``host_unavailable`` names as the fix: for a new agent the host or the
-    setting (pin (c)); for an agent's own host, that host alone (pin (e))."""
-    word = prog.word()
+    setting (pin (c)); for an agent's own host, that host alone (pin (e)). Its commands are a
+    shell's (``program.shell_advice``): rlx.app runs the CLI and shows them as they are; asq says
+    where the setting is instead."""
     other = "tmux" if host == "rlxd" else "rlxd"
-    install = f"Install rlxd with {word} daemon install" if host == "rlxd" else "Install tmux"
     if own:
-        return f"{install}, then restart the agent"
-    return f"{install}, or run {word} config set fleet.host {other}"
+        then = "then restart the agent"
+        if host == "tmux":
+            return f"Install tmux, {then}"
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install, {then}", app=f"Install rlxd, {then}"
+        )
+    app = f"Install {host}, or have new agents run on {other} in Settings ▸ Fleet"
+    if host == "rlxd":
+        return prog.shell_advice(
+            f"Install rlxd with {prog.word()} daemon install, or run {prog.word()} config set "
+            "fleet.host tmux",
+            app=app,
+        )
+    return prog.shell_advice(
+        f"Install tmux, or run {prog.word()} config set fleet.host rlxd", app=app
+    )
 
 
 def host_server(host: FleetHost, config: FleetSettings, *, ref: str, own: bool) -> TmuxServer:
@@ -992,7 +1006,7 @@ def other_host_kept(config: FleetSettings | None = None) -> str | None:
     config = config or settings()
     try:
         if config.host == "tmux":
-            if not rlxd_host.running():
+            if not rlxd_host.rlxd_running():
                 return None
             why = rlxd_host.why_kept()
         else:
@@ -11851,16 +11865,11 @@ def _statuses(
         records = _records_of(agents) if write else records_as_read(agents)
     placements = _resolve_all(agents, config, records)
     views = _observe_sockets(placements, running, tick=tick)
-    ended_here: list[FleetAgent] = []
     ended = {
         row.id: resolve_place(row, records[row.id], config)  # the store's row again (r6, 8)
-        for row in (
-            _end_dead_rows(placements, views, best_effort=True, ended_here=ended_here)
-            if write
-            else ()
-        )
+        for row in (_end_dead_rows(placements, views, best_effort=True) if write else ())
     }
-    if ended_here:  # an end this listing noticed: the host the setting does not name (#88)
+    if ended:  # an end this listing noticed: the host the setting does not name (#88)
         _wind_down_quietly(config)
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]

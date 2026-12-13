@@ -773,6 +773,8 @@ def test_p7_config_get_and_set_fleet_host(rlx: Rlx) -> None:
     assert _document_of(bad.stdout) == {"error": "invalid_value", "ref": "fleet.host"}
 
 
+@covers(HOST_GET)
+@covers(HOST_SET)
 @pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own default and refusal")
 def test_p7_native_windows_runs_the_fleet_on_rlxd_and_refuses_tmux(rlx: Rlx) -> None:
     got = rlx("--json", "config", "get", "fleet.host")

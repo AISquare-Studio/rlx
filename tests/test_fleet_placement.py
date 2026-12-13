@@ -137,6 +137,11 @@ ACTS: dict[str, dict[str, str]] = {
             "only probed for being free, so no name read from the store chooses a session a "
             "window lands in (review r7 of #113, finding 2)"
         ),
+        "view_server": (
+            "the path a listed status's server is asked at (``FleetAgentStatus.socket_at``, its "
+            "launch record's, placed by the resolver), as the UI's views asked it themselves "
+            "before #88 moved it here"
+        ),
         "_wind_down_tmux": (
             "kills the sessions tmux itself listed on today's asq server, then the server, "
             "only while it holds no live pane, asked again before each kill (#88's cleanup)"

@@ -120,7 +120,7 @@ def status_or_none(call: Call | None = None) -> dict[str, Any] | None:
         return None
 
 
-def running(call: Call | None = None) -> bool:
+def rlxd_running(call: Call | None = None) -> bool:
     """Whether this home's rlxd answers."""
     try:
         (call or _call_rlxd)("status", {})
@@ -132,7 +132,7 @@ def running(call: Call | None = None) -> bool:
 def ensure_running(*, hint: str, call: Call | None = None) -> None:
     """This home's rlxd, started when it does not answer (:func:`_serve_detached`).
     :class:`HostUnavailable`, with ``hint``, when rlxd is not installed or does not start."""
-    if running(call):
+    if rlxd_running(call):
         return
     try:
         _serve_detached()
@@ -172,7 +172,7 @@ def why_kept(call: Call | None = None) -> str | None:
     status = ask("status", {})
     service = status.get("service")
     if isinstance(service, dict) and service.get("wanted"):
-        return "rlxd runs the rlx service (its login item keeps it)"
+        return "rlxd runs the service, which its login item keeps"
     ptys = ask("pty.list", {}).get("ptys")
     live = (
         [p for p in ptys if isinstance(p, dict) and not p.get("exited")]
@@ -205,7 +205,7 @@ def wind_down(call: Call | None = None) -> tuple[bool, str | None]:
     """This home's rlxd stopped (``rlxd stop``, told this home) when it runs and holds nothing
     live (:func:`why_kept`): ``(True, None)``. ``(False, why)`` when it stays, ``why`` one line,
     or ``None`` when no rlxd runs. Never a live process ended; one log line each stop."""
-    if not running(call):
+    if not rlxd_running(call):
         return False, None
     why = why_kept(call)
     if why is not None:
@@ -237,7 +237,7 @@ def _when(text: object) -> datetime | None:
         return None
 
 
-def _exit_code(info: Mapping[str, Any]) -> int | None:
+def _pty_exit_code(info: Mapping[str, Any]) -> int | None:
     """An ended PTY's exit as tmux's ``pane_dead_status`` says it: its status, else 128 plus
     the signal that ended it."""
     if not info.get("exited"):
@@ -329,13 +329,13 @@ class RlxdHost(TmuxServer):
         return self
 
     def answers(self) -> bool:
-        return running(self._call)
+        return rlxd_running(self._call)
 
     def reachable(self) -> bool:
-        return running(self._call)
+        return rlxd_running(self._call)
 
     def server_absent(self) -> bool:
-        return not running(self._call)
+        return not rlxd_running(self._call)
 
     def started_at(self) -> datetime | None:
         """``None``: a PTY id is never given again, so no start tells one rlxd's ids from
@@ -409,7 +409,7 @@ class RlxdHost(TmuxServer):
                 name=str(pty.get("label") or ""),
                 pane_id=str(pty["pty_id"]),
                 dead=bool(pty.get("exited")),
-                dead_status=_exit_code(pty),
+                dead_status=_pty_exit_code(pty),
                 current_command=self._command(pty, names),
                 activity=False,
                 pid=_pid(pty),
@@ -466,7 +466,7 @@ class RlxdHost(TmuxServer):
             alternate_on=bool(screen.get("alternate")),
             history_size=int(screen.get("history") or 0),
             dead=bool(screen.get("exited")),
-            dead_status=_exit_code(screen),
+            dead_status=_pty_exit_code(screen),
             in_mode=False,
             current_command=self._command(info, names),
             title="",

@@ -605,7 +605,8 @@ def test_ls_json_carries_the_project_and_every_agent_with_its_state(
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
-    assert set(payload) == {"project", "name", "codename", "tmux_session", "agents"}
+    # `spawn_host`: where a new agent starts now (#88, the CHANGELOG names it).
+    assert set(payload) == {"project", "name", "codename", "tmux_session", "agents", "spawn_host"}
     assert payload["name"] == "api"
     assert payload["codename"] == "amber-otter"
     assert payload["tmux_session"] == SESSION
@@ -624,7 +625,8 @@ def test_ls_json_names_where_each_agents_server_is_asked(
     it): the path its tmux server is asked at (`tmux -S`), or null where it is asked by
     its socket's name (`tmux -L`). The keys each agent has are pinned with it, so one
     added or dropped is a change the CHANGELOG has to name: `held` since (review of #259,
-    round 1), `remote_control` (#289), and `exit_command`, what a stop types into it (#60)."""
+    round 1), `remote_control` (#289), `exit_command`, what a stop types into it (#60), and
+    `host`, where it runs (#88)."""
     at = Path("/tmp/tmux-1000/asq")
     agents = [
         _status(_agent("coder-auth"), "working").model_copy(update={"socket_at": at}),
@@ -649,6 +651,7 @@ def test_ls_json_names_where_each_agents_server_is_asked(
             "held",
             "remote_control",
             "exit_command",
+            "host",
         }
         for agent in listed
     ), listed

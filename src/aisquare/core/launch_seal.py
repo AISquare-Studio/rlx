@@ -183,11 +183,6 @@ class WindowPlace(BaseModel):
     """Where the agent runs (#88); a record from before it is tmux's."""
     pty_id: str | None = None
     """Its PTY, as rlxd answered the spawner (``pty.spawn``), for an agent on rlxd."""
-
-    @property
-    def handle(self) -> str:
-        """What every act on its window names on its host: its PTY on rlxd, its pane on tmux."""
-        return self.pty_id if self.host == "rlxd" and self.pty_id else self.pane_id
     socket_path: str | None = None
     """Where the server said it listened (``tmux -S``), when it said."""
     boot_id: str | None = None
@@ -211,6 +206,11 @@ class WindowPlace(BaseModel):
     start is not later than :attr:`created_at`, where the id is still this session's.
     ``None`` in a record written before it was kept: that session is not joined or taken
     down as a whole, its windows only."""
+
+    @property
+    def handle(self) -> str:
+        """What every act on its window names on its host: its PTY on rlxd, its pane on tmux."""
+        return self.pty_id if self.host == "rlxd" and self.pty_id else self.pane_id
 
 
 class LaunchRecord(BaseModel):

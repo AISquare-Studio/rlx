@@ -1670,7 +1670,7 @@ def attach(
             error="not_a_tty",
         )
     try:
-        _exec_attach(argv, env)
+        _exec_attach(argv, env) if env else _exec_attach(argv)
     except OSError as exc:  # tmux vanished between the service's check and the exec
         fail(
             f"could not run {argv[0]}: {exc} — is tmux installed and on PATH?",

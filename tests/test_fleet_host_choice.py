@@ -386,7 +386,7 @@ def test_the_last_tmux_agent_ended_with_the_setting_on_rlxd_ends_the_asq_server(
     _settings(monkeypatch, host="rlxd")
     tmux.die(agent.pane_id, 0)  # it exited; remain-on-exit keeps its dead pane
     fleet_service.list_agents(project)  # the listing notices the end
-    assert tmux.sessions == {} and tmux.server_killed
+    assert tmux.sessions == {} and not tmux.running, "its sessions killed, the server ended"
     assert fake_rlxd.stops == 0, "the host the setting names is left as it is"
 
 
@@ -443,7 +443,7 @@ def test_the_last_rlxd_agent_stopped_with_the_setting_on_tmux_stops_rlxd(
         ("pty", "1 live PTY"),
         ("job", "1 enabled job"),
         ("client", "a connected app client"),
-        ("service", "rlx service"),
+        ("service", "runs the service"),
         ("run", "1 run going"),
     ],
 )
