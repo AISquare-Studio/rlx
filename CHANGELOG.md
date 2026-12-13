@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
+  keeping its label, task claim, worktree, account and session, and reads `paused`; the
+  fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
+  `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
+  running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
 - **The login item runs rlxd (#19, the second step).** Where rlxd is installed, this home's
   LaunchAgent or user unit runs `rlxd serve --at-login`: the same item 0.10.2 made, the same
   names, every other word of it unchanged, so an upgrade's refresh moves it to rlxd in place
