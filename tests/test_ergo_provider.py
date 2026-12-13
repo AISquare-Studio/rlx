@@ -26,8 +26,15 @@ from aisquare.core import pricing
 from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provided
 from aisquare.core.agent_adapters import claude_provider as provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus, UsageSpend
-from aisquare.services import account_provider, diagnostics, provider_bridge, provider_slots
+from aisquare.services import (
+    account_provider,
+    diagnostics,
+    metrics,
+    provider_bridge,
+    provider_slots,
+)
 from aisquare.services import claude_accounts as service
+from tests.fsperms import can_symlink
 
 ERGO_KEY = "ABSKZmFrZS1lcmdvLWtleS1mb3ItdGVzdHMtb25seQ=="
 GLOBAL_ID = "global.amazon.ergo-1.0"
@@ -36,22 +43,27 @@ BRIDGE_URL = "http://127.0.0.1:53211"
 
 
 class Bridge:
-    """A stand-in for ``services.bedrock_bridge``: what it was asked, never a process."""
+    """A stand-in for ``services.bedrock_bridge`` as EG1 round 2 (#953 at 48b1c938) has it:
+    what it was asked, never a process. ``port`` is where the next ``ensure_running`` answers
+    (a new port is a new token there, so the slot's settings must name it again)."""
 
     def __init__(self, *, state: str = "running", fails: bool = False) -> None:
         self.ensured: list[Any] = []
         self.forgotten: list[Path] = []
         self.state = state
         self.fails = fails
+        self.port = 53211
 
     def BridgeSlot(self, **fields: Any) -> SimpleNamespace:
         return SimpleNamespace(**fields)
 
     def ensure_running(self, slot: Any) -> SimpleNamespace:
         if self.fails:
-            raise OSError("port 53211 is taken by another program")
+            raise OSError(f"port {self.port} is taken by another program")
         self.ensured.append(slot)
-        return SimpleNamespace(base_url=BRIDGE_URL, port=53211, pid=4242, token_path=None)
+        return SimpleNamespace(
+            base_url=f"http://127.0.0.1:{self.port}", port=self.port, pid=4242, token_path=None
+        )
 
     def settings_for(self, slot: Any, running: Any) -> dict[str, Any]:
         return {
@@ -64,6 +76,9 @@ class Bridge:
 
     def forget(self, config_dir: Path) -> None:
         self.forgotten.append(config_dir)
+
+    def stop(self, config_dir: Path) -> bool:
+        return True  # round 2: whether no bridge runs after it
 
 
 @pytest.fixture
@@ -150,6 +165,13 @@ def test_each_slot_is_its_own_providers_and_the_plain_slot_is_nobodys(
     assert (found.region, found.model, found.profile) == ("us-west-2", GLOBAL_ID, "global")
     assert found.key == "ergo@us-west-2/global"
     assert provider.provider_of(kimi).key == "kimi@global"  # type: ignore[union-attr]
+
+
+def test_a_region_is_matched_whole() -> None:
+    """Review nit 11: a Region with a newline after it is no Region (``fullmatch``, not ``$``)."""
+    assert provider.bedrock_url("us-east-1") == "https://bedrock-runtime.us-east-1.amazonaws.com"
+    assert provider.bedrock_url("us-east-1\n") is None
+    assert provider.ergo_misfit("us-east-1\n", "global") is not None
 
 
 def test_a_marker_naming_a_region_bedrock_has_no_spelling_for_is_no_ergo_slot(
@@ -267,6 +289,39 @@ def test_a_bridge_that_will_not_start_stops_the_launch_before_anything_runs(
         account_provider.allow_board(routed)
 
 
+def test_settings_that_cannot_name_the_bridge_stop_the_launch_and_a_link_is_left_alone(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding 6: the bridge's key helper fails closed, so a launch whose settings.json
+    cannot be made to name the bridge stops before anything runs. A settings.json that is a
+    link is refused, never unlinked: what it points to keeps what it holds."""
+    from aisquare.core import atomic
+
+    account = _slot()
+    routed = account_provider.of_account(account)
+    assert routed is not None
+    bridge.port = 53299  # a new port: the settings must be written again
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("read-only")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(atomic, "write_replacing", refused)
+        with pytest.raises(provider.ModelRefused, match="does not name its Bedrock bridge"):
+            account_provider.allow_board(routed)
+
+    if not can_symlink():  # pragma: no cover - a privilege CI holds and a laptop does not
+        pytest.skip("this machine cannot create symlinks (needs privilege on Windows)")
+    settings = sharing.settings_path(account)
+    shared = fake_home / "shared-settings.json"
+    shared.write_text('{"hooks": {"Stop": []}}\n')
+    settings.unlink()
+    settings.symlink_to(shared)
+    with pytest.raises(provider.ModelRefused, match="a link"):
+        account_provider.allow_board(routed)
+    assert settings.is_symlink() and shared.read_text() == '{"hooks": {"Stop": []}}\n'
+
+
 # --------------------------------------------------------------------- refusals
 
 
@@ -316,6 +371,26 @@ def test_a_session_never_moves_between_kimi_ergo_or_two_ergo_routes(
     assert account_provider.crossing(agent, plain.slot, west) is not None
 
 
+def test_a_session_keeps_the_route_it_ran_on_after_a_rekey_moves_its_slot(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """Review nit 12: the launch spec records an Ergo session's route, not the name alone, so
+    a re-key that moves its slot to another Region leaves the session on the route that wrote
+    its thinking. Kimi's still records its bare name, as every Kimi spec on disk says it."""
+    agent = core.AGENT
+    west, east = _slot("us-west-2"), _slot("us-east-1")
+    ran = account_provider.recorded(agent, account_provider.of_account(west))
+    assert ran == f"{provider.ERGO}@us-west-2/global"
+    assert provider.provider_named(ran) == provider.ERGO
+    kimi_ran = account_provider.recorded(agent, account_provider.of_account(_kimi_slot()))
+    assert kimi_ran == provider.KIMI
+    provider_slots.write_slot(
+        west, ERGO_KEY, provider=provider.ERGO, region="us-east-1", model=GLOBAL_ID
+    )  # re-keyed in place: the slot now calls us-east-1
+    assert account_provider.crossing(agent, west.slot, east, ran_on=ran) is not None
+    assert account_provider.crossing(agent, west.slot, east) is None  # a session from now on
+
+
 # --------------------------------------------------------------------- limits
 
 
@@ -325,10 +400,23 @@ def test_a_bedrock_throttle_is_a_per_minute_limit_on_that_slot_alone() -> None:
     assert claude_ergo.limit_window(said) == claude_ergo.THROTTLED
     notice = core.ergo_limit_notice(said, now=now)
     assert notice is not None and notice.resets_at == now + timedelta(minutes=1)
-    assert claude_ergo.failure_words(said) == claude_ergo.BUSY
     assert claude_ergo.limit_window("AccessDeniedException: not authorized") is None
-    assert claude_ergo.failure_words("AccessDeniedException: no") == claude_ergo.KEY_OR_IAM
     assert claude_kimi.limit_window(said) is None  # Kimi's reading is Kimi's
+    assert not hasattr(claude_ergo, "failure_words")  # no words nothing reads (review 8)
+    assert "busy" in claude_ergo.BUSY and "quota" in claude_ergo.BUSY  # the feed line's
+
+
+def test_a_kimi_slots_429_never_reads_as_bedrocks_one_minute_throttle(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """``parse_limit_notice`` with the slot in hand: Bedrock's throttle on an Ergo slot, Kimi's
+    reading alone on a Kimi slot (review 10). "Too many requests" is in Bedrock's words."""
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+    said = "API Error: Request rejected (429) · Too many requests"
+    on_ergo = core.parse_limit_notice(said, account=_slot(), now=now)
+    assert on_ergo is not None and on_ergo.window == claude_ergo.THROTTLED
+    on_kimi = core.parse_limit_notice(said, account=_kimi_slot(), now=now)
+    assert on_kimi is None or on_kimi.window != claude_ergo.THROTTLED
 
 
 # --------------------------------------------------------------------- price and spend
@@ -341,6 +429,26 @@ def test_ergo_is_priced_as_bedrock_lists_it_never_as_anthropics() -> None:
     cached = pricing.RequestTokens(cache_read=1_000_000)
     assert pricing.cost_usd(GLOBAL_ID, cached) == pytest.approx(0.03)
     assert pricing.cost_usd(f"{GLOBAL_ID}[1m]", tokens) == pytest.approx(4.0)
+
+
+def test_a_summary_of_ergo_turns_cites_bedrocks_list_and_claudes_still_anthropics() -> None:
+    """Review finding 2: Ergo's dollars are Bedrock's, so the list a summary prints under them
+    is Bedrock's and its date, while Claude turns keep Anthropic's (``metrics._price_lists``,
+    what ``metrics stats`` and the token summary print)."""
+    bedrock = {
+        "agent": "Amazon Ergo",
+        "as_of": pricing.ERGO_PRICES_AS_OF,
+        "source": pricing.ERGO_PRICES_SOURCE,
+    }
+    assert metrics._price_lists([GLOBAL_ID]) == [bedrock]
+    assert metrics._price_lists([f"{US_ID}[1m]"]) == [bedrock]
+    [anthropic] = metrics._price_lists(["claude-opus-5-5"])
+    assert (anthropic["agent"], anthropic["source"]) == ("Claude Code", pricing.PRICES_SOURCE)
+    both = metrics.price_lists_with_cost({"claude-opus-5-5": 2.0, GLOBAL_ID: 1.0})
+    assert [(listed["agent"], cost) for listed, cost in both] == [
+        ("Claude Code", 2.0),
+        ("Amazon Ergo", 1.0),
+    ]
 
 
 def _turn(ident: str, stamp: str, model: str, *, out: int, cache_read: int = 0) -> str:
@@ -392,7 +500,7 @@ def test_an_ergo_slot_reads_its_spend_as_room_and_says_pay_per_token(
     account = _slot()
     reading = claude_provided.usage(account, now=datetime(2026, 12, 13, tzinfo=UTC), fetch=None)  # type: ignore[arg-type]
     assert reading is not None and reading.available and reading.spend is not None
-    assert claude_provided.plan_label(account) == "pay per token"
+    assert claude_provided.plan_label(account) == "Amazon Ergo · pay per token"
     missing = _slot(key=None)
     none = claude_provided.usage(missing, now=datetime(2026, 12, 13, tzinfo=UTC), fetch=None)  # type: ignore[arg-type]
     assert none is not None and not none.available
@@ -418,6 +526,27 @@ def test_the_fleet_line_says_a_pay_per_token_slot_is_one_not_that_it_went_unread
     assert service.counted_words(three[:2], 2) == "All 2 Claude Code accounts"
     kimi = [status(1, None), status(4, provider.KIMI)]
     assert service.counted_words(kimi, 1) == "All 2 accounts, 1 read"  # Kimi has an allowance
+
+
+def test_a_cached_read_and_a_launch_pick_keep_an_ergo_slots_spend(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """Review finding 1: the five-minute cache kept windows alone, so the second read of an Ergo
+    slot had no dollars and a launch pick within the minute passed both slots over as unread.
+    A pay-per-token reading is a local scan, never cached: every read has its spend."""
+    first, second = _slot(), _slot()
+    for account in (first, second):
+        claude_kimi.set_auto(account, True)  # opted in: an automatic pick may take them
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+    for _ in range(2):
+        read = service.cached_usage([first], now=now, max_age=60)[first.slot]
+        assert read.available and read.spend is not None, read
+    shown = service.cached_usage_with_trends([first], now=now)
+    assert all(reading.spend is not None for reading, _ in shown.values()), shown
+    for _ in range(2):
+        picked = service.choose(spread=True, max_age=60)
+        assert picked.account is not None and picked.account.slot in (first.slot, second.slot)
+        assert not any("no reading" in note for note in picked.notes), picked.notes
 
 
 def test_a_reading_with_no_spend_serialises_as_it_always_did() -> None:
@@ -458,6 +587,27 @@ def test_a_stopped_bridge_is_no_problem_on_the_slots_row(
     rows = {row.name: row for row in diagnostics._provider_slot_checks(live=False)}
     row = rows[f"ergo-slot-{account.slot}"]
     assert row.status == "ok" and "starts with the slot's next agent" in row.detail
+
+
+def test_removing_a_live_ergo_slot_names_amazon_ergo_not_kimi(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding 5: a slot fleet agents still run on is refused in its own provider's
+    name."""
+    account = _slot()
+    monkeypatch.setattr(service, "_live_on", lambda account: [SimpleNamespace(label="coder-1")])
+    monkeypatch.setattr(service, "_stop_or_reap", lambda live: "stop coder-1")
+    with pytest.raises(service.LiveOnSlot) as refused:
+        service.remove(account)
+    assert "runs on Amazon Ergo" in str(refused.value)
+    assert "Kimi" not in str(refused.value)
+
+
+def test_the_slots_key_helper_ttl_is_the_bridges_own() -> None:
+    """Review nit 14: :data:`claude_provider.BRIDGE_TTL_MS` is the bridge's ``HELPER_TTL_MS``
+    (EG1's lifecycle), which the provider side spells for it. Runs once EG1 is in the tree."""
+    lifecycle = pytest.importorskip("aisquare.services.bedrock_bridge.lifecycle")
+    assert lifecycle.HELPER_TTL_MS == provider.BRIDGE_TTL_MS
 
 
 def test_removing_an_ergo_slot_forgets_its_bridge_and_its_key(

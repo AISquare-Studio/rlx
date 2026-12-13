@@ -20,12 +20,14 @@ counted once by its message id and priced at Ergo's list price (``core.pricing``
 $1 in / $3 out per million tokens, US-only 10% more), summed for the local day and the local
 calendar month. An ESTIMATE, labelled one: AWS's bill is the bill.
 
-**Limits** (:func:`limit_window`, :func:`failure_words`). Bedrock's 429 ``ThrottlingException``
-is a per-minute token or request quota per profile and Region, not a spent plan: Claude Code
-retries it by itself, and a turn that still fails on it is "busy / quota", lifting within a
-minute. A 403 (``AccessDeniedException``, ``UnrecognizedClientException``) is the key or its
-IAM permissions, which a new key or a policy fixes; a 400 ``ValidationException`` is the
-Region or profile.
+**Limits** (:func:`limit_window`). Bedrock's 429 ``ThrottlingException`` is a per-minute token
+or request quota per profile and Region, not a spent plan: Claude Code retries it by itself,
+and a turn that still fails on it is "busy / quota" (:data:`BUSY`, the feed line's words),
+lifting within a minute. A refused key
+(401, or 403 in Bedrock's own key words) needs another key; a 403 ``AccessDeniedException``
+otherwise is its IAM user's permissions, which a policy fixes; a 400 ``ValidationException`` is
+the Region or profile. The add says which (:func:`key_check_words`); the bridge's own Doctor
+row says it of the last failed turn.
 
 **Cost.** Ergo's tokens are priced (``claude_provider.Provider.priced``), never "included in a
 plan": the Claude Code price table has its rows.
@@ -152,7 +154,12 @@ BASIS: Final = (
 )
 
 PAY_PER_TOKEN: Final = "pay per token"
-"""What an Ergo slot's plan cell reads: Bedrock bills each token, no plan, no windows."""
+"""How an Ergo slot is billed: Bedrock bills each token, no plan, no windows."""
+
+PLAN: Final = f"{provider_core.ERGO_LABEL} · {PAY_PER_TOKEN}"
+"""What an Ergo slot's plan reads (``Amazon Ergo · pay per token``): the row names Amazon Ergo
+where a person sees it, as a Kimi slot's names Kimi Code. The Accounts page's narrow plan cell
+shows the part before the ``·`` and the tooltip the whole (``views.accounts.plan_cell``)."""
 
 
 @dataclass
@@ -387,17 +394,13 @@ _DENIED = re.compile(
 )
 _INVALID = re.compile(r"ValidationException|ResourceNotFoundException", re.IGNORECASE)
 
+
 BUSY: Final = (
     "Amazon Bedrock is busy, or the slot's per-minute quota for Ergo is spent "
     "(ThrottlingException): Claude Code retried it; it lifts within a minute"
 )
-KEY_OR_IAM: Final = (
-    "Amazon Bedrock refused the slot's key: it is wrong, revoked, made in another Region, or "
-    "its IAM user may not call Ergo"
-)
-ROUTE: Final = (
-    "Amazon Bedrock refused the request: the slot's Region or profile does not serve Ergo"
-)
+"""What a throttled Ergo agent's feed line says (``services.team``): busy / quota, never a plan
+spent."""
 
 
 def limit_window(text: str | None) -> str | None:
@@ -409,19 +412,6 @@ def limit_window(text: str | None) -> str | None:
 def limit_reset(window: str, *, now: datetime) -> datetime | None:
     """When a :data:`THROTTLED` limit hit at ``now`` lifts (:data:`THROTTLE_HOLD`)."""
     return now + THROTTLE_HOLD if window == THROTTLED else None
-
-
-def failure_words(text: str | None) -> str | None:
-    """What an Ergo turn's failure means, in words: busy / quota (:data:`BUSY`), the key or IAM
-    (:data:`KEY_OR_IAM`), the Region or profile (:data:`ROUTE`); ``None`` for any other."""
-    said = text or ""
-    if _THROTTLE.search(said):
-        return BUSY
-    if _DENIED.search(said):
-        return KEY_OR_IAM
-    if _INVALID.search(said):
-        return ROUTE
-    return None
 
 
 _OTHER_REGION = re.compile(r"scoped to a valid region", re.IGNORECASE)
@@ -455,11 +445,19 @@ def key_notes(key: str) -> tuple[str, ...]:
 
 
 def key_check_words(
-    status: int | None, code: str | None, message: str | None, *, region: str, profile: str
+    status: int | None,
+    code: str | None,
+    message: str | None,
+    *,
+    region: str,
+    profile: str,
+    key_refused: bool | None = None,
 ) -> str:
     """Why Bedrock would not take a key at the add, AWS's own words first and then what they
-    mean: a key made for another Region; a key wrong, expired or revoked, or its IAM user
-    without Ergo (401, 403); the profile not served in the Region (404, 400); no answer, the
+    mean: a key made for another Region; a key wrong, expired or revoked (``key_refused``: the
+    bridge read Bedrock refusing the key itself, ``KeyCheck.key_refused``), or its IAM user
+    without Ergo (a 403 the bridge read as no refusal of the key), or either when the bridge
+    could not tell (``None``); the profile not served in the Region (404, 400); no answer, the
     network. Never the key."""
     aws = ": ".join(part for part in (code, message) if part) or (
         f"HTTP {status}" if status is not None else "no answer"
@@ -472,6 +470,17 @@ def key_check_words(
             f"Amazon Bedrock refused the key in {region} ({aws}) — this key is for another "
             "Region: a Bedrock API key works only in the Region it was made in, so name that "
             "one (--region), or make a key in this one"
+        )
+    if key_refused or (key_refused is None and status == 401):
+        return (
+            f"Amazon Bedrock refused the key ({aws}) — it is wrong, expired or revoked: make "
+            f"another long-term Bedrock API key in {region} (Bedrock console, API keys)"
+        )
+    if key_refused is False and status == 403:
+        return (
+            f"Amazon Bedrock took the key but refused the call ({aws}) — its IAM user may not "
+            f"call {profile_id}: give it access to Ergo (bedrock:InvokeModel and "
+            "bedrock:InvokeModelWithResponseStream on the profile)"
         )
     if status in (401, 403) or _DENIED.search(aws):
         return (

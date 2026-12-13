@@ -59,12 +59,13 @@ def usage(account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch) ->
 
 def plan_label(account: ClaudeAccount) -> str | None:
     """What a provider-backed slot's plan cell reads: Kimi's tier (``claude_kimi.plan_label``),
-    or ``pay per token`` for Ergo; ``None`` for an account of Anthropic's."""
+    or ``Amazon Ergo · pay per token`` for Ergo (``claude_ergo.PLAN``); ``None`` for an account
+    of Anthropic's."""
     provider = provider_core.provider_of(account)
     if provider is None:
         return None
     if provider.name == provider_core.ERGO:
-        return claude_ergo.PAY_PER_TOKEN
+        return claude_ergo.PLAN
     return claude_kimi.plan_label(account)
 
 

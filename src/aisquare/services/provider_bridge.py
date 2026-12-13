@@ -86,14 +86,19 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
     env and the bridge's base URL and key helper set over what the file holds, everything else
     kept (``claude_provider.apply_settings``). Idempotent: written only when it changed (a new
     port, a moved home). Whether it was written. :class:`BridgeDown` when the bridge would not
-    start; an ``OSError`` when the file cannot be written."""
+    start; an ``OSError`` when the file cannot be written, and when it is a link: what it
+    points to is not the slot's to write, and unlinking it would drop what it holds, so it is
+    refused and left as it is (a re-add, *Replace key*, gives the slot a file of its own)."""
     from aisquare.core import atomic
     from aisquare.core import claude_sharing as sharing
 
-    found = bridge_settings(account, provider)
     target = sharing.settings_path(account)
     if target.is_symlink():
-        target.unlink()  # never write the key helper through a link into another file
+        raise OSError(
+            "it is a link, not a file of the slot's own; rlx writes no bridge through it "
+            "(replace the slot's key to give it one)"
+        )
+    found = bridge_settings(account, provider)
     try:
         own: Any = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -141,12 +146,15 @@ def forget(account: ClaudeAccount) -> None:
 @dataclass(frozen=True)
 class KeyCheck:
     """What Bedrock said of a key at the add: ``ok``, else its HTTP status (``None``: no
-    answer) and AWS's own error code and message, the key redacted by the bridge."""
+    answer) and AWS's own error code and message, the key redacted by the bridge;
+    ``key_refused``, whether the bridge read Bedrock refusing the key itself (another key
+    fixes it) rather than its IAM user's permissions, ``None`` when it does not say."""
 
     ok: bool
     status: int | None = None
     code: str | None = None
     message: str | None = None
+    key_refused: bool | None = None
 
 
 def check_key(key: str, region: str, profile: str) -> KeyCheck:
@@ -171,4 +179,10 @@ def check_key(key: str, region: str, profile: str) -> KeyCheck:
         status=getattr(found, "status", None),
         code=getattr(found, "aws_code", None) or getattr(found, "code", None),
         message=getattr(found, "aws_message", None) or getattr(found, "message", None),
+        key_refused=_refused(getattr(found, "key_refused", None)),
     )
+
+
+def _refused(said: Any) -> bool | None:
+    """The bridge's ``KeyCheck.key_refused`` as a bool, ``None`` when it has none."""
+    return said if isinstance(said, bool) else None

@@ -143,8 +143,8 @@ it.
 ### Run Claude Code on Amazon Ergo
 
 An Amazon Ergo account is a Claude Code account whose model is Amazon Ergo on Amazon Bedrock,
-paid per token on your AWS bill. rlx runs its own small bridge to Bedrock for it, on
-`127.0.0.1`:
+paid per token on your AWS bill. rlx runs its own small bridge to Bedrock for it, on your
+own machine (loopback):
 
 ```sh
 rlx accounts add --ergo --region us-west-2       # asks for an Amazon Bedrock API key

@@ -119,6 +119,20 @@ has."""
 
 PRICES.update(ERGO_PRICES)
 
+ERGO_LIST_NAME = "Amazon Ergo"
+"""What a summary calls :data:`ERGO_PRICES`' list beside an agent's (``Amazon Ergo prices as of
+…``): Bedrock's, not Anthropic's."""
+
+
+def ergo_list(model: str) -> tuple[str, str, str] | None:
+    """The list an Ergo profile id is priced off (``types.PriceTable.own_list``): Bedrock's
+    (:data:`ERGO_PRICES_SOURCE`, as of :data:`ERGO_PRICES_AS_OF`); ``None`` for any other
+    model, which Anthropic's list prices."""
+    if canonical_model(model) not in ERGO_PRICES:
+        return None
+    return ERGO_LIST_NAME, ERGO_PRICES_AS_OF, ERGO_PRICES_SOURCE
+
+
 _DATE_SUFFIX = re.compile(r"-\d{8}$")
 _CONTEXT_SUFFIX = re.compile(r"\[[^\]]*\]$")
 

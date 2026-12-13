@@ -260,8 +260,9 @@ ERGO_DENIED: tuple[str, ...] = ("WebSearch",)
 """Tools an Ergo slot's settings deny: Claude Code's web search is a server tool Anthropic's API
 runs, which no other provider serves."""
 
-_REGION = re.compile(r"^[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}$")
-"""An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``)."""
+_REGION = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
+"""An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``), matched
+whole (``fullmatch``: a ``$`` would let ``us-east-1`` plus a newline through)."""
 _SUFFIX = re.compile(r"\[[^\]]*\]$")
 """A context-window suffix Claude Code puts on a model id (``[1m]``)."""
 
@@ -269,7 +270,7 @@ _SUFFIX = re.compile(r"\[[^\]]*\]$")
 def bedrock_url(region: str) -> str | None:
     """``https://bedrock-runtime.<region>.amazonaws.com``: Bedrock's runtime in ``region``, where
     the bridge sends an Ergo slot's requests; ``None`` for a spelling no AWS Region has."""
-    if not _REGION.match(region):
+    if not _REGION.fullmatch(region):
         return None
     return f"https://bedrock-runtime.{region}.amazonaws.com"
 
@@ -340,6 +341,11 @@ class Provider:
     """``Kimi``, ``Ergo``: the provider in a short phrase (``Kimi slot 8``)."""
     key_noun: str
     """``Kimi key``, ``Bedrock key``: the slot's key as a short line names it."""
+    records_place: bool = False
+    """Whether a launch's spec records the slot's route with the name (``ergo@us-west-2/global``,
+    ``LaunchSpec.provider``), so a session written on one Region or profile stays that route's
+    after a re-key moves its slot. Kimi's records its bare name, as every Kimi spec on disk
+    says it; its sessions are read at their slot's place while the slot is Kimi's."""
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
@@ -398,15 +404,22 @@ ERGO_ROW: Final = Provider(
     key_source="the Amazon Bedrock console (API keys, long-term)",
     short="Ergo",
     key_noun="Bedrock key",
+    records_place=True,
 )
 
 PROVIDERS: Mapping[str, Provider] = MappingProxyType({KIMI: KIMI_ROW, ERGO: ERGO_ROW})
 """Every provider a Claude Code slot can run on beside Anthropic, by name: Kimi first."""
 
 
-def row(name: str) -> Provider | None:
+def provider_row(name: str) -> Provider | None:
     """The table's row for provider ``name``, else ``None``."""
     return PROVIDERS.get(name)
+
+
+def provider_named(recorded: str | None) -> str | None:
+    """The provider's name in what a launch spec recorded (``LaunchSpec.provider``:
+    ``ergo@us-west-2/global`` → ``ergo``, ``kimi`` → ``kimi``), ``None`` for none."""
+    return recorded.partition("@")[0] if recorded is not None else None
 
 
 def provider_key(name: str, place: str | None) -> str:
@@ -607,7 +620,7 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
         return None
     recorded = _recorded(_marker(account))
     name = recorded.get("name") if recorded is not None else None
-    spec = row(name) if isinstance(name, str) else None
+    spec = provider_row(name) if isinstance(name, str) else None
     if recorded is None or spec is None:
         return None
     region = recorded.get("region")

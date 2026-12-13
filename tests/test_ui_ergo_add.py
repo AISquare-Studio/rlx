@@ -16,13 +16,14 @@ from typing import Any
 import pytest
 from textual.app import App
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, Select, Static
+from textual.widgets import Button, Input, OptionList, Select, Static
 
 from aisquare.cli.ui import provider_dialog
 from aisquare.cli.ui.account_menus import ERGO
 from aisquare.cli.ui.provider_dialog import ADD_ANOTHER, ErgoAddScreen, KeySlot, added_words
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_ergo
 from aisquare.models import (
     AccountProvider,
     AccountsOverview,
@@ -72,7 +73,7 @@ def _status(
         label=core.label(account),
         identity=ClaudeIdentity(email="Amazon Bedrock key", organization=region),
         signed_in=True,
-        subscription="pay per token",
+        subscription=claude_ergo.PLAN,
         hooks_installed=True,
         provider=_provider(region, model),
     )
@@ -125,6 +126,8 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
             assert isinstance(screen, ErgoAddScreen)
             key = screen.query_one("#ergo-key", Input)
             focused = app.focused is key
+            intro = str(screen.query_one(".picker-header", Static).render())
+            focused = focused and provider_dialog.LONG_TERM_ADVICE in " ".join(intro.split())
             region_field = screen.query_one("#ergo-region", Input)
             region = region_field.value
             focused = (
@@ -259,12 +262,16 @@ SPENT = ClaudeUsage(
 )
 
 
-def test_an_ergo_rows_cells_are_its_dollars_an_estimate_and_pay_per_token() -> None:
+def test_an_ergo_rows_cells_are_its_dollars_an_estimate_and_name_amazon_ergo() -> None:
+    """The row names Amazon Ergo where a person sees it (the manager's row words on round 1):
+    the plan is ``Amazon Ergo · pay per token``, its narrow cell the provider on two lines."""
     cells = accounts_view.account_cells(_status(), SPENT, now=NOW)
     assert cells["session"].plain == "$4.00 today\n≈ estimate"
     assert cells["week"].plain == "—"
     assert cells["month"].plain == "$5.10\nthis month"
-    assert cells["plan"].plain.split() == ["pay", "per", "token"]
+    assert claude_ergo.PLAN == "Amazon Ergo · pay per token"
+    assert cells["plan"].plain == "Amazon\nErgo"
+    assert accounts_view.plan_cell("Kimi Allegretto").plain == "Kimi\nAllegretto"  # as it was
     said = accounts_view.spend_tooltip(SPENT)
     assert said == "$4.00 today · $5.10 this month — an estimate: priced here"
     assert accounts_view.row_action(_status(), SPENT) == accounts_view.REPLACE_KEY
@@ -298,3 +305,23 @@ def test_the_add_menus_ergo_entry_and_an_ergo_rows_replace_key_open_the_ergo_box
     from_menu, target, focused = drive(run, overview=_overview(_status(9)))
     assert from_menu and target == "9"
     assert isinstance(focused, Input) and focused.id == "ergo-key"
+
+
+def test_the_add_menu_at_80x24_without_claude_code_fits_the_screen() -> None:
+    """Review finding 9: the add button's ▾ sized its box at one line per option, but without
+    Claude Code the Kimi and Ergo entries' install link wraps at 80 columns, so the box ran
+    off the bottom by three rows. Sized from the lines its options render, it fits whole."""
+    missing = AccountsOverview(claude=ClaudeInstall(installed=False), installs={})
+
+    async def run(pilot: Pilot[None]) -> tuple[int, int, int]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(80, 24)
+        await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle_page(app)
+        box = app.screen.query_one(".account-menu")
+        shown = app.screen.query_one(OptionList)
+        return box.region.bottom, app.size.height, shown.option_count
+
+    bottom, rows, count = drive(run, overview=missing)
+    assert count == 4 and bottom <= rows, (bottom, rows)

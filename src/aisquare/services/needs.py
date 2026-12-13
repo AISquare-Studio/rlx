@@ -269,7 +269,7 @@ def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -
     its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8)."""
     error = failure.split(":", 1)[0].strip()
     if _SIGNED_OUT.search(error):
-        found = claude_provider.row(provider) if provider is not None else None
+        found = claude_provider.provider_row(provider) if provider is not None else None
         if found is not None:
             return f"{label}'s {found.key_noun} was refused: open Accounts"
         return f"{label}'s login expired: open it to sign in"
@@ -336,7 +336,7 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
         return crashed_said(label)
     if kind == FAILED:
         spec = status.agent.launch_spec
-        provider = spec.provider if spec is not None else None
+        provider = claude_provider.provider_named(spec.provider if spec is not None else None)
         return failed_turn_said(label, status.turn_failed or "", provider=provider)
     if kind == HANDOVER:
         return handover_said(

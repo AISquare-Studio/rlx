@@ -43,6 +43,13 @@ from aisquare.services import ergo_slots, provider_slots
 ADD_ANOTHER = "new"
 """The *What this key is for* pick that adds an account beside the ones there are."""
 
+LONG_TERM_ADVICE = (
+    "AWS advises long-term keys for exploration only; give the key's IAM user access to Ergo "
+    "and nothing else."
+)
+"""AWS's advice on long-term Bedrock API keys, as the box says it: a limit, not an endorsement
+(the docs page says the same)."""
+
 REGION_TITLE = "AWS Region"
 """The Region field's title, on its border: the Region the Bedrock key was made in."""
 ERGO_ADD_WORKER = "ergo-add"
@@ -330,7 +337,7 @@ class ErgoAddScreen(ProviderAddScreen):
             style="dim",
         )
         intro.append(
-            "\nAWS recommends long-term keys for exploration; give its IAM user Ergo alone.",
+            f"\n{LONG_TERM_ADVICE}",
             style="dim",
         )
         return intro

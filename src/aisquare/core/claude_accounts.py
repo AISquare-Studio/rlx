@@ -1894,7 +1894,9 @@ def parse_limit_notice(
     Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
     :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
     such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
-    record, whose window says the reset the message does not. Any other account's message, or
+    record, whose window says the reset the message does not. An Amazon Ergo slot's is read by
+    :func:`ergo_limit_notice` alone, and a Kimi slot's never by it, so a Kimi 429 never reads as
+    Bedrock's one-minute throttle. Any other account's message, or
     one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
     caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
     hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
@@ -1906,7 +1908,11 @@ def parse_limit_notice(
     if match is None:
         if account is None or provider_fingerprint(account) is None:
             return None
-        return kimi_limit_notice(text, now=now, reading=reading) or ergo_limit_notice(text, now=now)
+        from aisquare.core.agent_adapters import claude_provider
+
+        if claude_provider.is_ergo(account):  # Bedrock's throttle is Ergo's, never Kimi's
+            return ergo_limit_notice(text, now=now)
+        return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
     when = (match.group("when") or "").strip()

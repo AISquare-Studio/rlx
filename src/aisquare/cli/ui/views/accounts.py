@@ -1009,8 +1009,13 @@ def plan_cell(plan: str) -> Text:
     """The plan cell: ``max 5x``, and a plan wider than its column on two lines, as many of its
     words on the first as fit and the rest under them (``Kimi`` / ``Allegretto``): the row is
     two lines tall, so a Kimi tier past ``Ultra`` reads whole rather than cut (the tester on
-    #106). A word wider than the column is still cut, its whole in the tooltip."""
+    #106). A word wider than the column is still cut, its whole in the tooltip. A plan in two
+    parts (``Amazon Ergo · pay per token``, ``claude_ergo.PLAN``) that two lines cannot hold
+    shows its first, the provider (``Amazon`` / ``Ergo``), and the tooltip the whole."""
     width = next(column.width for column in COLUMNS if column.key == "plan")
+    head, dot, _ = plan.partition(PLAN_PARTS)
+    if dot and cell_len(plan) > 2 * width:
+        plan = head
     words = plan.split()
     if cell_len(plan) <= width or len(words) < 2:
         return Text(plan, style="dim")
@@ -1019,6 +1024,10 @@ def plan_cell(plan: str) -> Text:
     while rest and cell_len(f"{first} {rest[0]}") <= width:
         first = f"{first} {rest.pop(0)}"
     return Text(f"{first}\n{' '.join(rest)}", style="dim") if rest else Text(plan, style="dim")
+
+
+PLAN_PARTS = " · "
+"""What parts a plan in two (``Amazon Ergo · pay per token``): :func:`plan_cell` keeps the first."""
 
 
 SPEND_MARK = "≈"
@@ -1894,6 +1903,8 @@ class AccountRow(Vertical, can_focus=True):
             return f"{said}\nslot {self.ref}{plan}{model}"
         if key in (SESSION_WINDOW, MONTH_WINDOW) and (spent := spend_tooltip(self.usage)):
             return spent  # pay per token: its dollars and how they were reckoned
+        if key == "plan" and PLAN_PARTS in (self.status.subscription or ""):
+            return self.status.subscription  # the cell shows its first part (plan_cell)
         lines = [text.plain.split("\n", 1)[0]] if text.plain else []
         reset = reset_tooltip(self.usage, key) if key in WINDOWS else None
         if reset is not None:

@@ -300,13 +300,19 @@ def keep_bridge(routed: Routed) -> list[str]:
     starts, at every launch, so a bridge that exited idle or moved port is back. A line when
     the settings changed. ``provider_bridge.BridgeDown`` (a ``claude_provider.ModelRefused``,
     which every launch site stops on) when the bridge would not start: its sessions would
-    reach nothing. A settings.json that cannot be written is a line, as for the key helper."""
+    reach nothing. So too when its settings.json cannot be written (or is a link,
+    ``provider_bridge.ensure``): the bridge's key helper fails closed, handing out its token
+    only to settings that name the bridge's own port, so a session on stale settings could
+    never authenticate (EG2 review, finding 6). Kimi's key helper, by contrast, is a line."""
     from aisquare.services import provider_bridge
 
     try:
         changed = provider_bridge.ensure(routed.account, routed.provider)
     except OSError as exc:
-        return [f"{routed.name}'s settings.json does not name its Bedrock bridge ({exc})"]
+        raise provider_bridge.BridgeDown(
+            f"{routed.name}'s settings.json does not name its Bedrock bridge ({exc}): its "
+            "sessions could not sign in to it"
+        ) from None
     return (
         [f"{routed.name} now reaches {routed.label} through rlx's Bedrock bridge"]
         if changed
@@ -502,11 +508,17 @@ def scrub_note(routed: Routed | None, dropped: list[str], *, label: str | None =
 
 def recorded(agent: str, routed: Routed | None) -> str | None:
     """What a launch of ``agent`` on ``routed`` records as its session's provider
-    (``LaunchSpec.provider``): another provider's name (``kimi``), :data:`OWN_KEY` on its
-    agent's own, ``None`` for an agent no provider backs."""
+    (``LaunchSpec.provider``): another provider's name (``kimi``), with its route where its row
+    keeps one (``ergo@us-west-2/global``: ``Provider.records_place``, so a re-key that moves
+    the slot never moves its sessions' route with it), :data:`OWN_KEY` on its agent's own,
+    ``None`` for an agent no provider backs. ``claude_provider.provider_named`` reads the name
+    back."""
     if not claude_provider.hosts(agent):
         return None
-    return OWN_KEY if routed is None else routed.provider.name
+    if routed is None:
+        return OWN_KEY
+    found = routed.provider
+    return found.key if found.spec.records_place else found.name
 
 
 def ran_on(spec: LaunchSpec | None) -> str | None:
@@ -615,7 +627,7 @@ def _same_route(a: str, b: str) -> bool:
 def _label(key: str) -> str:
     """``Kimi Code``, ``Amazon Ergo`` for a provider's key, else the agent's own provider as
     prose names it."""
-    found = claude_provider.row(_name(key))
+    found = claude_provider.provider_row(_name(key))
     return found.label if found is not None else AGENT_OWN_PROVIDER
 
 

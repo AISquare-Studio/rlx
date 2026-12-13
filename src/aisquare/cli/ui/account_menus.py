@@ -118,7 +118,7 @@ class _AnchoredMenu(ModalScreen[str | None]):
             for _, words in self.options
         )
         width = min(screen_width, max(widest, len(self.TITLE) + 2) + 4)
-        height = options.option_count + 2
+        height = self._lines(width - 2) + 2  # inside its round border, and the border
         x = self.near.right - width if self.RIGHT else self.near.x
         box.styles.width = width
         box.styles.offset = (
@@ -127,6 +127,21 @@ class _AnchoredMenu(ModalScreen[str | None]):
         )
         options.highlighted = self.first
         options.focus()
+
+    def _lines(self, width: int) -> int:
+        """How many lines the options take ``width`` cells wide: one each, and more for one
+        that wraps (an install link at 80 columns), so the box is placed to fit whole and
+        never runs off the bottom of the screen (EG2 review, finding 9)."""
+        console = self.app.console
+        return sum(
+            # The OptionList wraps a prompt whatever its own no_wrap says: count it so too.
+            len(
+                (Text(words) if isinstance(words, str) else words).wrap(
+                    console, max(1, width), no_wrap=False, overflow="fold"
+                )
+            )
+            for _, words in self.options
+        )
 
     @on(OptionList.OptionSelected)
     def _chosen(self, event: OptionList.OptionSelected) -> None:

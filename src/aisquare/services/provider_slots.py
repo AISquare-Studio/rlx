@@ -33,6 +33,7 @@ same number, the same hooks, the same transcripts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -159,9 +160,27 @@ def make(
         notes = write(account, True)
         status = accounts_service.complete_sign_in(account)
     except BaseException:
+        _forget_provider(account)
         core.discard_account(account)
         raise
     return Added(status=status, refreshed=False, notes=notes)
+
+
+def _forget_provider(account: ClaudeAccount) -> None:
+    """What a new slot that failed holds of its provider, let go before the slot is discarded:
+    its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted.
+    The discard's ``rmtree`` ignores errors, so on Windows a file the bridge still held open
+    could have kept the folder, the key in it (EG2 review, nit 13). Best effort: the add's own
+    error is what is raised."""
+    found = provider_core.provider_of(account)
+    if found is None:  # no marker yet: nothing of a provider was written
+        return
+    if found.spec.bridged:
+        from aisquare.services import provider_bridge
+
+        provider_bridge.forget(account)
+    with contextlib.suppress(OSError):
+        provider_core.forget_key(account)
 
 
 def write_slot(

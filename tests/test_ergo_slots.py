@@ -25,6 +25,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_ergo
 from aisquare.core.agent_adapters import claude_provider as provider
+from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import ergo_slots, provider_bridge, provider_slots
 
 ERGO_KEY = "ABSKZmFrZS1lcmdvLWtleS1mb3ItdGVzdHMtb25seQ=="
@@ -54,6 +55,7 @@ class Bedrock:
         self.fails = fails
         self.checked: list[tuple[str, str, int]] = []
         self.ensured: list[Any] = []
+        self.forgotten: list[Path] = []
 
     def check_key(self, key: str, region: str, profile: str) -> SimpleNamespace:
         assert key.startswith(("ABSK", "bedrock-api-key-")), "the key as typed, trimmed"
@@ -75,11 +77,18 @@ class Bedrock:
         return {"apiKeyHelper": "rlx-token", "env": {"ANTHROPIC_BASE_URL": running.base_url}}
 
     def forget(self, config_dir: Path) -> None:
-        return None
+        self.forgotten.append(config_dir)
 
 
-def _refusal(status: int, code: str, message: str) -> SimpleNamespace:
-    return SimpleNamespace(ok=False, status=status, aws_code=code, aws_message=message)
+def _refusal(
+    status: int, code: str, message: str, *, key_refused: bool | None = None
+) -> SimpleNamespace:
+    """A refusal as EG1's ``KeyCheck`` gives it (``key_refused``: its round-2 property, absent
+    from an older bridge, as ``None`` stands for here)."""
+    answer = SimpleNamespace(ok=False, status=status, aws_code=code, aws_message=message)
+    if key_refused is not None:
+        answer.key_refused = key_refused
+    return answer
 
 
 @pytest.fixture
@@ -127,6 +136,63 @@ def test_an_add_checks_the_key_first_then_makes_the_slot_on_the_bridge(
     first = json.loads(core.claude_json_path(account).read_text())
     assert first["hasCompletedOnboarding"] is True
     assert not core.auto_selectable(account), "out of automatic selection until enabled"
+
+
+def test_a_new_slot_that_fails_after_its_bridge_started_forgets_bridge_and_key(
+    fake_home: Path, bedrock: Bedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review nit 13: a new slot taken away again lets go of its bridge and its key first, so
+    a file the bridge held open on Windows never keeps the key behind in a half-deleted slot."""
+    kept: list[Path] = []
+
+    def refused(account: Any) -> Any:
+        kept.append(account.config_dir / provider.ERGO_KEY_FILE)
+        assert kept[0].is_file()  # the key was written, and the bridge started
+        raise OSError("the sign-in could not be completed")
+
+    monkeypatch.setattr(accounts_service, "complete_sign_in", refused)
+    with pytest.raises(OSError, match="sign-in"):
+        ergo_slots.add(ERGO_KEY)
+    [key] = kept
+    assert bedrock.forgotten == [key.parent] and bedrock.ensured
+    assert not key.exists() and core.managed_accounts() == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "says", "never"),
+    [
+        (
+            _refusal(403, "AccessDeniedException", "Authentication failed", key_refused=True),
+            "make another long-term Bedrock API key",
+            "IAM",
+        ),
+        (
+            _refusal(
+                403,
+                "AccessDeniedException",
+                "User is not authorized to perform: bedrock:InvokeModelWithResponseStream",
+                key_refused=False,
+            ),
+            "its IAM user may not call",
+            "make another",
+        ),
+    ],
+    ids=["the-key-itself", "its-iam-user"],
+)
+def test_the_bridge_telling_key_from_iam_says_the_one_fix(
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: SimpleNamespace,
+    says: str,
+    never: str,
+) -> None:
+    """EG1's ``KeyCheck.key_refused`` (review 8): a key Bedrock refused itself needs another
+    key; a 403 with the key taken is its IAM user's permissions. Either way nothing is made."""
+    _use(monkeypatch, Bedrock(answer))
+    with pytest.raises(ergo_slots.KeyRejected) as refused:
+        ergo_slots.add(ERGO_KEY)
+    assert says in str(refused.value) and never not in str(refused.value)
+    assert core.managed_accounts() == []
 
 
 def test_a_refused_key_makes_no_slot_and_says_awss_words_then_what_they_mean(

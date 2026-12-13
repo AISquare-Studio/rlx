@@ -2579,8 +2579,9 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     ``None`` with none to send (no credentials, or, given ``now``, a token already expired
     at ``now``); for another agent whose usage leaves the machine (``network_usage``), the
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``). ``None``
-    for an agent whose usage is read from its own home (Codex's): read on every call, it
-    is never served from the cache.
+    for an agent whose usage is read from its own home (Codex's), and for a pay-per-token
+    slot (Amazon Ergo's, ``claude_provider.Provider.priced``), whose reading is a local scan:
+    read on every call, it is never served from the cache.
 
     Read when the reading is recorded, a few milliseconds after the fetch sent it: a
     token swapped in between is a race no surface could act on.
@@ -2590,6 +2591,13 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
         return None
     provided = core.provider_fingerprint(account)
     if provided is not None:
+        found = claude_provider.provider_of(account)
+        if found is not None and found.spec.priced:
+            # An Amazon Ergo slot's reading is its spend, a scan of its own transcripts (each
+            # file memoised by size and mtime) that sends no request: read every call. Kept,
+            # the sample holds windows alone, so a cached read lost the dollars and a launch
+            # pick passed the slot over as unread (EG2 review, finding 1).
+            return None
         return provided  # a Kimi-backed slot's key: no token, no expiry
     creds = core.credentials(account)
     if creds is not None:
@@ -4628,7 +4636,7 @@ def _pay_per_token(status: ClaudeAccountStatus) -> bool:
     allowance, nothing for the fleet line's share left to read."""
     if status.provider is None:
         return False
-    found = claude_provider.row(status.provider.name)
+    found = claude_provider.provider_row(status.provider.name)
     return found is not None and found.priced
 
 
@@ -7106,9 +7114,10 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     ``notes`` collects what happened to role bindings that named the slot by
     number (see :func:`_retarget_bindings`), for the caller to show.
 
-    A Kimi Code-backed slot that fleet agents still run on is refused (:class:`LiveOnSlot`)
-    unless ``force``: the removal deletes its key, which their next request reads
-    (``apiKeyHelper``). Forced, ``notes`` names them. Any other slot is removed as before.
+    A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
+    refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
+    deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
+    Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
@@ -7123,8 +7132,10 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
         their, them = ("its", "it") if one else ("their", "them")
         if not force:
+            found = claude_provider.provider_of(account)
+            runs_on = found.spec.label if found is not None else claude_provider.LABEL
             raise LiveOnSlot(
-                f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
+                f"{core.label(account)} (slot {account.slot}) runs on {runs_on} "
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
                 f"{their} next request fails — stop {them} first, or reap {them} if {their} "
                 "window is gone"

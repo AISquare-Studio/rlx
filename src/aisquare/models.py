@@ -350,7 +350,7 @@ class AccountProvider(BaseModel):
         (``claude_provider.Provider.short``); its name for one the table has no row for."""
         from aisquare.core.agent_adapters import claude_provider
 
-        found = claude_provider.row(self.name)
+        found = claude_provider.provider_row(self.name)
         return found.short if found is not None else self.name
 
 

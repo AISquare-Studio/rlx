@@ -85,7 +85,12 @@ def check_key(key: str, region: str, profile: str) -> tuple[str, ...]:
     if found.ok:
         return notes
     said = claude_ergo.key_check_words(
-        found.status, found.code, found.message, region=region, profile=profile
+        found.status,
+        found.code,
+        found.message,
+        region=region,
+        profile=profile,
+        key_refused=found.key_refused,
     )
     if found.status is None:
         raise ErgoUnreachable(said)

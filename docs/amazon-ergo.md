@@ -6,14 +6,15 @@ agents work in the fleet like any other.
 
 Bedrock has no Anthropic Messages API for Ergo, so Claude Code does not talk to Bedrock
 directly. rlx runs a small bridge of its own for each Ergo account, on `127.0.0.1`, that
-translates each request to Bedrock's Converse API. The bridge starts when an agent starts on the
-account and stops by itself when it has been idle for 30 minutes. It holds no third-party code.
+translates each request to Bedrock's Converse API. The bridge starts when you add the account
+and whenever an agent starts on it. It stops by itself once no Claude Code session of the
+account runs and it has been idle for 30 minutes. It holds no third-party code.
 
 ## Adding the account
 
 You need an Amazon Bedrock API key. Make a long-term one in the Bedrock console (API keys) in the
-AWS Region you will call. A key works only in the Region it was made in. AWS recommends
-long-term keys for exploration; give the key's IAM user access to Ergo and nothing else.
+AWS Region you will call. A key works only in the Region it was made in. AWS advises long-term
+keys for exploration only; give the key's IAM user access to Ergo and nothing else.
 
 ```sh
 rlx accounts add --ergo                                   # asks for the key (input hidden)
