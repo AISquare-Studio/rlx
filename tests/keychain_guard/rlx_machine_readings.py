@@ -3,20 +3,22 @@
 conftest's autouse fixtures give the run's own process a machine of the suite's: plenty of
 memory (``roomy_memory``: ``memory.headroom``), an idle CPU and a cool die (``calm_machine``:
 ``load.cpu_load``, ``load.thermal``), and no listing of this Mac's processes
-(``unread_file_events``: ``file_events._ps``). A child the run starts imports its own copies:
+(``unread_file_events``: ``file_events._sample``). A child the run starts imports its own copies:
 the installer's doctor, an ``aisquare --json doctor``, a ``fleet gate``. Those read this
-machine. On a Mac up for days, with fseventsd at 6.6 GB (the doctor warns from 2 GB) and
+machine. On a Mac up for days, with fseventsd at 6.6 GB (the doctor warns from 1 GB) and
 memory pressure at warn, the installer's doctor listed "file events", then "fleet capacity", as
 unexpected, and two tests that expect no warning failed there alone (#8060). ``file_events``
-runs ``/bin/ps`` by its absolute path, so a stand-in ``ps`` first on ``PATH`` never reaches it.
+runs ``ps`` and ``top`` by their absolute paths, so a stand-in first on ``PATH`` never reaches it.
 
 The guard's ``sitecustomize`` installs this in every child that inherits the run's
 ``PYTHONPATH``. A finder first on ``sys.meta_path`` waits for each module in
 :data:`STAND_INS`, lets it load as it would, and then replaces those functions with the
 fixtures' answers. A child that never imports one imports nothing more for it.
 
-``RLX_TESTS_FILE_EVENTS`` names a stand-in listing, ``ps -A -o rss=,comm=``'s output, for a
-test to give its children. Unset, a child's ``_ps`` answers ``None``: unread, as in-process.
+``RLX_TESTS_FILE_EVENTS`` names a stand-in sample, ``top -stats pid,command,mem``'s output, for
+a test to give its children. Unset, a child's ``_sample`` answers ``None``: unread, as
+in-process. A child never asks macOS to restart the service, and never lists processes to end
+(``services.leftovers``, FS1).
 Not a test module.
 """
 
@@ -32,11 +34,11 @@ from types import ModuleType
 from typing import Any
 
 LISTING_VAR = "RLX_TESTS_FILE_EVENTS"
-"""A file whose text a child's ``file_events._ps`` answers with, as ``ps`` would print it."""
+"""A file whose text a child's ``file_events._sample`` answers with, as ``top`` prints it."""
 
 
 def file_events_listing() -> str | None:
-    """What a child's ``file_events._ps`` answers: the listing :data:`LISTING_VAR` names, or
+    """What a child's ``file_events._sample`` answers: the one :data:`LISTING_VAR` names, or
     ``None`` (unread) when it names none or the file cannot be read."""
     listing = os.environ.get(LISTING_VAR)
     if not listing:
@@ -48,7 +50,11 @@ def file_events_listing() -> str | None:
 
 
 STAND_INS: dict[str, Callable[[ModuleType], dict[str, Callable[[], Any]]]] = {
-    "aisquare.core.file_events": lambda module: {"_ps": file_events_listing},
+    "aisquare.core.file_events": lambda module: {"_sample": file_events_listing},
+    "aisquare.services.file_events": lambda module: {
+        "_ask_macos": lambda: (1, "a test's child never asks macOS"),
+    },
+    "aisquare.services.leftovers": lambda module: {"_listing": lambda: None},
     "aisquare.core.memory": lambda module: {
         "headroom": lambda: module.Headroom(65_536, 131_072, "normal", None, "test"),
     },

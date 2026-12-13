@@ -93,7 +93,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from aisquare.core import atomic, locking, paths, process_table
+from aisquare.core import atomic, file_events, locking, paths, process_table
 from aisquare.core.config import PowerSaverSettings
 from aisquare.core.load import Signal
 from aisquare.core.memory import Pressure
@@ -235,14 +235,31 @@ class Usage:
     """Agent trees found in the table."""
     processes: int = 0
     """Processes counted, every tree's, each once."""
+    file_events: int | None = None
+    """What macOS's file-event service holds, in bytes, read only while pressure is at warn or
+    worse (``core.file_events``, FS1); ``None``: unread."""
+
+    @property
+    def file_events_heavy(self) -> bool:
+        """Whether macOS's file-event service holds enough to be what the pressure is about:
+        memory that pausing an agent never brings back."""
+        return file_events.heavy(self.file_events)
+
+    def pressure_said(self) -> str:
+        """``memory pressure warn``, with the file-event service and its size when it is the
+        cause: ``memory pressure warn (fseventsd, macOS's file-event service, holds 67.6 GB)``."""
+        line = f"memory pressure {self.pressure}"
+        if self.file_events is not None and self.file_events_heavy:
+            line += f" ({file_events.holds_said(self.file_events)})"
+        return line
 
     def said(self) -> str:
-        """``18% CPU · 9% memory``, and ``memory pressure warn`` when it is."""
+        """``18% CPU · 9% memory``, and :meth:`pressure_said` when pressure is at warn."""
         cpu = _percent(self.cpu_percent)
         memory = _percent(self.memory_percent)
         line = f"{cpu} CPU · {memory} memory"
         if self.pressure in PRESSURE_OVER:
-            line += f" · memory pressure {self.pressure}"
+            line += f" · {self.pressure_said()}"
         return line
 
     def as_json(self) -> dict[str, Any]:
@@ -252,6 +269,7 @@ class Usage:
             "pressure": self.pressure,
             "agents": self.agents,
             "processes": self.processes,
+            "file_events": self.file_events,
         }
 
     @classmethod
@@ -265,6 +283,7 @@ class Usage:
             pressure if pressure in ("normal", "warn", "critical") else "unknown",
             _whole(data.get("agents")) or 0,
             _whole(data.get("processes")) or 0,
+            _whole(data.get("file_events")),
         )
 
 
@@ -354,7 +373,7 @@ class Verdict:
         if self.memory:
             parts.append(f"memory {_percent(usage.memory_percent)} over {settings.memory_percent}%")
         if self.pressure:
-            parts.append(f"memory pressure {usage.pressure}")
+            parts.append(usage.pressure_said())
         return "; ".join(parts) or "under both limits"
 
 
@@ -814,7 +833,7 @@ def note_on(settings: PowerSaverSettings, usage: Usage | None) -> str:
         else "not measured yet"
     )
     if usage is not None and usage.pressure in PRESSURE_OVER:
-        at += f", memory pressure {usage.pressure}"
+        at += f", {usage.pressure_said()}"
     return (
         f"Your person needs the machine right now (power saver: {settings.cpu_percent}% CPU / "
         f"{settings.memory_percent}% memory; rlx is at {at}). Don't start test suites or "
@@ -1145,6 +1164,8 @@ def read_fleet(seams: Seams) -> Reading:
         pressure=pressure,
         singles=servers - {0, 1},
     )
+    if pressure in PRESSURE_OVER:  # read only then: the one time it is named
+        usage = replace(usage, file_events=file_events.footprint_bytes())
     return Reading(rows, roots, table, usage, read_at)
 
 
@@ -1308,13 +1329,15 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
             did.append(f"lowered {len(done)} new process(es)")
         sessions = _agent_sessions(seams, reading.lowered_roots(), started, state.sessions)
     # Step 4: memory over for PAUSE_AFTER, one agent with nothing of its own running at a
-    # time, PAUSE_EVERY apart, the largest (its own memory) first.
+    # time, PAUSE_EVERY apart, the largest (its own memory) first. Never for pressure macOS's
+    # file-event service causes (FS1): a pause would cost an agent and bring none of it back.
     over_since = (state.memory_over_since or now) if verdict.memory_over else None
     paused = list(state.paused)
     last_pause = state.last_pause_at
     spaced = last_pause is None or not timedelta(0) <= now - last_pause < PAUSE_EVERY
     if (
         over_since is not None
+        and (verdict.memory or usage is None or not usage.file_events_heavy)
         and now - over_since >= PAUSE_AFTER
         and spaced
         and reading.table is not None

@@ -3338,18 +3338,19 @@ def _check_fleet_capacity() -> DoctorCheck:
 
 
 def _check_file_events() -> DoctorCheck | None:
-    """``file events`` (#92): the memory macOS's file-event service, fseventsd, holds. It
-    keeps what it grows to until it restarts: 11 GB on the owner's Mac after ten days up, with
-    swap full and every busy hold saying only "memory pressure warn". Warns from
-    ``file_events.WARN_BYTES`` (2 GB). The fix restarts it, which only the Mac's owner can do
-    (sudo; macOS starts it again at once), so the shell's fix says who runs it and asq says it
-    in rlx's words (R13). ``None`` (no row) off macOS, or when ``ps`` cannot read it."""
+    """``file events`` (#92, FS1): the memory macOS's file-event service, fseventsd, holds,
+    compressed memory counted. It keeps what it grows to until it restarts: 63 GB on one Mac
+    after eight days up, with swap full. Warns from ``file_events.WARN_BYTES`` (1 GB). The fix
+    restarts it, which takes the Mac's administrator (macOS starts it again at once): at a
+    shell the Mac's owner runs it, and asq's Doctor has a button for it, *Free it*, which macOS
+    asks about in its own dialog (``services.file_events.free``; its button,
+    ``onboarding.fix_commands``). ``None`` (no row) off macOS, or when it cannot be read."""
     from aisquare.core import file_events
 
-    found = file_events.resident_bytes()
+    found = file_events.footprint_bytes()
     if found is None:
         return None
-    name = "file events"
+    name = file_events.CHECK
     held = file_events.size_said(found)
     if not file_events.heavy(found):
         return _ok(
@@ -3365,8 +3366,9 @@ def _check_file_events() -> DoctorCheck | None:
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",
         ui_fix=(
-            "It gives the memory back when it restarts, which needs this Mac's administrator, so "
-            "rlx never does it itself; restarting the Mac does it too"
+            "Free it, below, restarts it and gives the memory back. macOS asks for this Mac's "
+            "administrator first, in its own dialog, and rlx never sees the password. Spotlight "
+            "or Time Machine may look over the disk again"
         ),
     )
 

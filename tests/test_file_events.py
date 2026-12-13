@@ -1,20 +1,25 @@
-"""#92: macOS's file-event service, fseventsd, holding GBs of memory, said by rlx.
+"""#92, FS1: macOS's file-event service, fseventsd, holding GBs of memory: read truly, said by
+rlx, and given back from the app.
 
-On the owner's Mac fseventsd held 11 GB after ten days up, and every busy hold said only
-"memory pressure warn". rlx can't give that memory back (a restart needs sudo, which rlx never
-runs), so it says it in three places: the Doctor's ``file events`` row (warns from 2 GB; the
-shell's fix is ``sudo killall fseventsd``, asq says it in rlx's words), the memory signal a
-busy hold and ``fleet capacity`` name, and one quiet watcher line a day at most.
+fseventsd can stop freeing after days of file activity and grow to tens of GB. rlx read its
+resident size, which leaves out compressed memory: it said 10 GB of 63. It reads the footprint
+now, as ``top`` prints it, and says it in the Doctor's ``file events`` row (from 1 GB), the
+memory signal a busy hold and ``fleet capacity`` name, power saver's words, and one quiet
+watcher line a day at most. The row's *Free it* restarts the service behind macOS's own
+administrator dialog.
 
-Every reading here comes from a stand-in ``ps`` listing (``core.file_events._ps``): no test
-lists this machine's processes, and nothing is ever signalled. The suite's own fixture
-(``conftest.unread_file_events``) makes every other test read nothing.
+Every reading here is a stand-in ``top`` sample (``core.file_events._sample``) and every
+restart a stand-in answer (``services.file_events._ask_macos``): no test lists this machine's
+processes, runs ``osascript`` or ``killall``, or signals anything. The suite's own fixture
+(``conftest.unread_file_events``) makes every other test read nothing, and fail if it asks.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -23,23 +28,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.app import App, ComposeResult
+from textual.widgets import Button
 
-from aisquare.cli.ui.views.doctor import COMMAND, names_a_command, ui_way
+from aisquare.cli.ui.views.doctor import COMMAND, DoctorView, names_a_command, ui_way
 from aisquare.core import file_events, load, memory, paths, spawn
-from aisquare.core.config import WatchSettings
+from aisquare.core.agent_adapters import adapters
+from aisquare.core.config import PowerSaverSettings, WatchSettings
 from aisquare.core.store import store_session
 from aisquare.models import CheckStatus, ProjectInfo, TeamSession
-from aisquare.services import diagnostics
+from aisquare.services import diagnostics, onboarding, power_saver
 from aisquare.services import file_events as file_events_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
+from tests.test_captain_sidebar import until
 from tests.test_remote_needs import Fleet, _sources
 
-REAL_PS = file_events._ps
-"""The real listing, kept before the suite's fixture turns it off."""
+REAL_SAMPLE = file_events._sample
+REAL_ASK = file_events_service._ask_macos
+"""The real reader and the real restart, kept before the suite's fixture turns them off; run
+here only against stand-in programs."""
 T0 = datetime(2026, 12, 1, 5, 0, tzinfo=UTC)
 GB = 10**9
+MIB = 1024**2
 BOARD_A = "prj_fseventsaaaa01"
 BOARD_B = "prj_fseventsbbbb01"
 FSEVENTSD = (
@@ -47,43 +59,44 @@ FSEVENTSD = (
     "FSEvents.framework/Versions/A/Support/fseventsd"
 )
 
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a stand-in ps is a shell script")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a stand-in top is a shell script")
 
 
-def listing(kib: int | None) -> str:
-    """``ps -A -o rss=,comm=`` as macOS prints it: right-aligned KiB, then the executable,
-    which may hold spaces; fseventsd's line only when ``kib`` is given."""
+def sample(size: str | None) -> str:
+    """``top -l 1 -pid <pid> -stats pid,command,mem`` as macOS prints it: the machine's summary,
+    the columns' heads, then fseventsd's row, only when ``size`` is given."""
     lines = [
-        "    16 /sbin/launchd",
-        " 52000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "  4000 /usr/libexec/fseventsd-helper",
-        "  3000 /opt/bin/notfseventsd",
+        "Processes: 537 total, 7 running, 530 sleeping, 2773 threads ",
+        "PhysMem: 47G used (3464M wired, 26G compressor), 412M unused.",
+        "Swapins: 343312(0), 9903556(0)",
+        "",
+        "PID    COMMAND   MEM   ",
     ]
-    if kib is not None:
-        lines.insert(2, f"{kib:>9} {FSEVENTSD}")
+    if size is not None:
+        lines.append(f"7172   fseventsd {size:<6}")
     return "\n".join(lines) + "\n"
 
 
-def kib_for(count: int) -> int:
-    """The KiB ``ps`` prints for a resident size of ``count`` bytes (rounded up)."""
-    return -(-count // 1024)
+def mib_for(count: int) -> int:
+    """The MiB ``top`` prints for ``count`` bytes (rounded up)."""
+    return -(-count // MIB)
 
 
 @pytest.fixture
 def mac(monkeypatch: pytest.MonkeyPatch) -> Callable[[int | None], list[int]]:
-    """This process on macOS, its ``ps`` the stand-in: ``mac(bytes)`` sets what fseventsd
-    holds (``None``: not running) and returns the list each listing appends to."""
+    """This process on macOS, its ``top`` the stand-in: ``mac(bytes)`` sets what fseventsd
+    holds (``None``: not running) and returns the list each sample appends to."""
     calls: list[int] = []
     monkeypatch.setattr(sys, "platform", "darwin")
 
     def set_to(count: int | None) -> list[int]:
-        text = listing(None if count is None else kib_for(count))
+        text = sample(None if count is None else f"{mib_for(count)}M")
 
-        def ps() -> str:
+        def top() -> str:
             calls.append(1)
             return text
 
-        monkeypatch.setattr(file_events, "_ps", ps)
+        monkeypatch.setattr(file_events, "_sample", top)
         return calls
 
     return set_to
@@ -92,118 +105,155 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> Callable[[int | None], list[int]]:
 # --- the probe -------------------------------------------------------------------------------
 
 
-def test_parse_reads_fseventsds_line_in_kib_and_no_other() -> None:
-    assert file_events.parse(listing(11_345_920)) == 11_345_920 * 1024
-    assert file_events.parse(listing(None)) is None, "a helper or a longer name is not it"
-    assert file_events.parse("") is None and file_events.parse(None) is None
-    assert file_events.parse(f"  12k {FSEVENTSD}\n") is None, "no number, no reading"
-    assert file_events.parse("9216 fseventsd\n") == 9216 * 1024, "a bare name too"
+def test_parse_reads_the_footprint_top_prints_compressed_memory_counted() -> None:
+    """The incident's own figures: ``top`` said 63G where ``ps``'s resident size was 10.3 GB."""
+    assert file_events.parse(sample("63G")) == 63 * 1024**3
+    assert file_events.size_said(63 * 1024**3) == "67.6 GB"
+    assert file_events.parse(sample("3632K")) == 3632 * 1024
+    assert file_events.parse(sample("2861M+")) == 2861 * MIB, "grew since the last sample"
+    assert file_events.parse(sample("2861M-")) == 2861 * MIB
+    assert file_events.parse(sample("1.5G")) == 3 * 1024**3 // 2
+    assert file_events.parse(sample("512B")) == 512
+
+
+def test_parse_reads_no_other_row_and_no_size_it_does_not_know() -> None:
+    assert file_events.parse(sample(None)) is None and file_events.parse(None) is None
+    assert file_events.parse("7172 fseventsd-helper 63G\n") is None
+    assert file_events.parse("7172 fseventsd N/A\n") is None
+    assert file_events.parse("7172 fseventsd 10562412\n") is None, "a bare number has no unit"
+
+
+def test_the_service_is_found_by_its_whole_name() -> None:
+    listing = (
+        "    1 /sbin/launchd\n"
+        "  812 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n"
+        "  900 /usr/libexec/fseventsd-helper\n"
+        "  901 /opt/bin/notfseventsd\n"
+        f" 7172 {FSEVENTSD}\n"
+    )
+    assert file_events.service_pid(listing) == 7172
+    assert file_events.service_pid(listing.replace(FSEVENTSD, "/bin/x")) is None
+    assert file_events.service_pid(None) is None
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32", "cygwin"])
-def test_off_macos_nothing_is_read_and_ps_never_runs(
-    platform: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_off_macos_nothing_is_read_or_run(platform: str, monkeypatch: pytest.MonkeyPatch) -> None:
     ran: list[int] = []
 
-    def ps() -> str:
+    def top() -> str:
         ran.append(1)
-        return listing(kib_for(11 * GB))
+        return sample("63G")
 
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(file_events, "_ps", ps)
-    assert file_events.resident_bytes() is None
+    monkeypatch.setattr(file_events, "_sample", top)
+    assert file_events.footprint_bytes() is None
     assert diagnostics._check_file_events() is None, "no row off macOS"
     head = memory.Headroom(500, 32_000, "warn", None, "proc")
     assert load.file_events_held(head) is None
     assert file_events_service.after_tick(T0) is None
-    assert ran == [], "ps is never run off macOS"
+    assert file_events_service.free() == "only macOS has this service"
+    assert ran == [], "top is never run off macOS"
 
 
-def test_on_macos_it_reads_the_listing_and_never_raises(
+def test_on_macos_it_reads_the_sample_and_never_raises(
     mac: Callable[[int | None], list[int]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = mac(11 * GB)
-    assert file_events.resident_bytes() == kib_for(11 * GB) * 1024 and calls == [1]
+    assert file_events.footprint_bytes() == mib_for(11 * GB) * MIB and calls == [1]
     mac(None)
-    assert file_events.resident_bytes() is None, "no fseventsd running"
+    assert file_events.footprint_bytes() is None, "no fseventsd running"
 
     def broken() -> str:
-        raise OSError("ps went away")
+        raise OSError("top went away")
 
-    monkeypatch.setattr(file_events, "_ps", broken)
-    assert file_events.resident_bytes() is None
-    monkeypatch.setattr(file_events, "_ps", lambda: None)
-    assert file_events.resident_bytes() is None
+    monkeypatch.setattr(file_events, "_sample", broken)
+    assert file_events.footprint_bytes() is None
+    monkeypatch.setattr(file_events, "_sample", lambda: None)
+    assert file_events.footprint_bytes() is None
 
 
-def test_heavy_is_from_2_gb_and_sizes_are_said_as_rlx_says_them() -> None:
-    assert file_events.WARN_BYTES == 2 * GB
-    assert not file_events.heavy(2 * GB - 1) and file_events.heavy(2 * GB)
+def test_heavy_is_from_1_gb_and_sizes_are_said_as_rlx_says_them() -> None:
+    assert file_events.WARN_BYTES == GB
+    assert not file_events.heavy(GB - 1) and file_events.heavy(GB)
     assert not file_events.heavy(None)
-    assert file_events.size_said(2 * GB) == "2.0 GB"
+    assert file_events.size_said(GB) == "1.0 GB"
     assert file_events.size_said(11_618_222_080) == "11.6 GB"
     assert file_events.size_said(18_200_000) == "18.2 MB"
     assert file_events.size_said(4_000) == "4 KB" and file_events.size_said(999) == "999 B"
 
 
+def _stand_in(path: Path, body: str) -> str:
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return str(path)
+
+
 @posix_only
-def test_the_real_listing_runs_ps_once_in_c_locale_without_our_identity(
+def test_the_real_reader_asks_ps_then_top_for_that_pid_without_our_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``_ps`` against a stand-in binary (never the real ``/bin/ps``): its argv, ``LC_ALL=C``,
-    no identity variable, and ``None`` on a failure or with no binary."""
+    """``_sample`` against stand-in programs (never the real ones): their argv, ``LC_ALL=C``, no
+    identity variable, and nothing read when either fails or is not there."""
     seen = tmp_path / "seen"
-    stand_in = tmp_path / "ps"
-    stand_in.write_text(
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$*" "LC_ALL=$LC_ALL" "ID=${spawn.IDENTITY_ENV_VARS[0]}" > "{seen}"\n'
-        f'printf "  9216 {FSEVENTSD}\\n"\n'
-    )
-    stand_in.chmod(0o755)
-    monkeypatch.setattr(file_events, "_ps", REAL_PS)
-    monkeypatch.setattr(file_events, "_PS", str(stand_in))
-    monkeypatch.setenv(spawn.IDENTITY_ENV_VARS[0], "a-session-of-ours")
+    identity = spawn.IDENTITY_ENV_VARS[0]
+    note = f'printf "%s\\n" "$(basename "$0") $*" "LC_ALL=$LC_ALL" "ID=${identity}" >> "{seen}"\n'
+    ps = _stand_in(tmp_path / "ps", note + f'printf "    1 /sbin/launchd\\n 7172 {FSEVENTSD}\\n"\n')
+    top = _stand_in(tmp_path / "top", note + 'printf "PID COMMAND MEM\\n7172 fseventsd 63G\\n"\n')
+    monkeypatch.setattr(file_events, "_sample", REAL_SAMPLE)
+    monkeypatch.setattr(file_events, "_PS", ps)
+    monkeypatch.setattr(file_events, "_TOP", top)
+    monkeypatch.setenv(identity, "a-session-of-ours")
     monkeypatch.setattr(sys, "platform", "darwin")
 
-    assert file_events.resident_bytes() == 9216 * 1024
-    assert seen.read_text().splitlines() == ["-A -o rss=,comm=", "LC_ALL=C", "ID="]
+    assert file_events.footprint_bytes() == 63 * 1024**3
+    assert seen.read_text().splitlines() == [
+        "ps -A -o pid=,comm=",
+        "LC_ALL=C",
+        "ID=",
+        "top -l 1 -pid 7172 -stats pid,command,mem",
+        "LC_ALL=C",
+        "ID=",
+    ]
 
-    stand_in.write_text("#!/bin/sh\nexit 1\n")
-    assert REAL_PS() is None, "a ps that fails reads nothing"
-    monkeypatch.setattr(file_events, "_PS", str(tmp_path / "no-such-ps"))
-    assert REAL_PS() is None
+    _stand_in(tmp_path / "top", "exit 1\n")
+    assert REAL_SAMPLE() is None, "a top that fails reads nothing"
+    monkeypatch.setattr(file_events, "_TOP", str(tmp_path / "no-such-top"))
+    assert REAL_SAMPLE() is None
+    _stand_in(tmp_path / "ps", 'printf "    1 /sbin/launchd\\n"\n')
+    assert REAL_SAMPLE() is None, "no fseventsd: top is not asked"
 
 
 # --- the Doctor's row ------------------------------------------------------------------------
 
 
-def test_the_row_is_ok_with_the_size_under_2_gb(mac: Callable[[int | None], list[int]]) -> None:
-    mac(18_200_000)
+def test_the_row_is_ok_with_the_size_under_1_gb(mac: Callable[[int | None], list[int]]) -> None:
+    mac(18 * MIB)
     row = diagnostics._check_file_events()
-    assert row is not None and row.name == "file events" and row.status is CheckStatus.ok
-    assert "fseventsd" in row.detail and "18.2 MB" in row.detail and "2.0 GB" in row.detail
+    assert row is not None and row.name == file_events.CHECK and row.status is CheckStatus.ok
+    assert "fseventsd" in row.detail and "18.9 MB" in row.detail and "1.0 GB" in row.detail
     assert row.fix is None and row.ui_fix is None
-    mac(2 * GB - 1024)
-    edge = diagnostics._check_file_events()
-    assert edge is not None and edge.status is CheckStatus.ok
+    assert onboarding.fix_commands([row]) == [], "nothing to free"
 
 
-@pytest.mark.parametrize("held", [2 * GB, 11_618_222_080])
-def test_from_2_gb_it_warns_the_shell_gets_the_restart_and_asq_rlxs_words(
+@pytest.mark.parametrize("held", [GB, 67_645_734_912])
+def test_from_1_gb_it_warns_the_shell_gets_the_restart_and_asq_a_button(
     held: int, mac: Callable[[int | None], list[int]]
 ) -> None:
     mac(held)
     row = diagnostics._check_file_events()
     assert row is not None and row.status is CheckStatus.warn
-    said = file_events.size_said(kib_for(held) * 1024)
+    said = file_events.size_said(mib_for(held) * MIB)
     assert f"macOS's file-event service (fseventsd) is using {said}" in row.detail
     assert row.fix is not None and row.fix.startswith("sudo killall fseventsd")
     assert "no agent runs sudo" in row.fix and "owner" in row.fix
     assert names_a_command(row.fix), "so asq never shows the shell's fix as plain words"
     assert row.ui_fix is not None and not COMMAND.search(row.ui_fix)
     assert "sudo" not in row.ui_fix and "killall" not in row.ui_fix
-    assert ui_way(row, {}, manager="manager") == row.ui_fix, "no Ask button: a manager can't sudo"
+    assert "Free it, below" in row.ui_fix and "never sees the password" in row.ui_fix
+    assert ui_way(row, {}, manager="manager") == row.ui_fix, "no Ask button: a manager can't"
+    [fix] = onboarding.fix_commands([row])
+    assert (fix.title, fix.label, fix.check) == ("Free it", "Free it", "file events")
+    assert fix.in_app and fix.scope == "machine" and not fix.pane and not fix.quiet
 
 
 def test_a_sudo_line_is_a_command_asq_never_shows() -> None:
@@ -216,7 +266,7 @@ def test_a_sudo_line_is_a_command_asq_never_shows() -> None:
 def test_the_doctor_lists_it_between_fleet_capacity_and_the_watcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(file_events, "resident_bytes", lambda: 11 * GB)
+    monkeypatch.setattr(file_events, "footprint_bytes", lambda: 11 * GB)
     names = [row.name for row in diagnostics.doctor()]
     at = names.index("file events")
     assert names[at - 1] == "fleet capacity" and names[at + 1] == "fleet watcher", names
@@ -233,7 +283,7 @@ def _warn_head() -> memory.Headroom:
     return memory.Headroom(900, 49_152, "warn", None, "darwin")
 
 
-def test_the_memory_signal_names_it_from_2_gb_and_only_then() -> None:
+def test_the_memory_signal_names_it_from_1_gb_and_only_then() -> None:
     calm, heat, at = load.CpuLoad(0.5, 14, None), load.Thermal(0, "test"), load.Thresholds()
     named = load.evaluate(calm, _warn_head(), heat, at, file_events=11_618_222_080).busy
     assert named is not None and named.name == "memory pressure"
@@ -241,7 +291,7 @@ def test_the_memory_signal_names_it_from_2_gb_and_only_then() -> None:
         "memory pressure warn (fseventsd, macOS's file-event service, holds 11.6 GB), "
         "busy at >= warn"
     )
-    under = load.evaluate(calm, _warn_head(), heat, at, file_events=2 * GB - 1).busy
+    under = load.evaluate(calm, _warn_head(), heat, at, file_events=GB - 1).busy
     assert under is not None and under.said() == "memory pressure warn, busy at >= warn"
     unread = load.evaluate(calm, _warn_head(), heat, at).busy
     assert unread is not None and "fseventsd" not in unread.said()
@@ -273,6 +323,172 @@ def test_fleet_capacity_names_it_beside_memory_pressure(
     assert row.status is CheckStatus.warn and "fseventsd" in row.detail
 
 
+# --- Free it ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[int]]:
+    """macOS answering *Free it* with a stand-in: ``asked(status, stderr)`` sets the answer and
+    returns the list each ask appends to. In a person's session, not an agent's."""
+    for name in (spawn.LAUNCH_AGENT_ENV, *_tool_shell_marks()):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls: list[int] = []
+
+    def answer(status: int = 0, said: str = "", raises: Exception | None = None) -> list[int]:
+        def ask() -> tuple[int, str]:
+            calls.append(1)
+            if raises is not None:
+                raise raises
+            return status, said
+
+        monkeypatch.setattr(file_events_service, "_ask_macos", ask)
+        return calls
+
+    return answer
+
+
+def _tool_shell_marks() -> list[str]:
+    return [a.capabilities.tool_shell_env for a in adapters() if a.capabilities.tool_shell_env]
+
+
+def test_what_macos_is_asked_to_run_is_one_fixed_line_behind_its_own_dialog() -> None:
+    """The whole of it: the administrator's dialog is macOS's, no password is given in the
+    script, and nothing is put into it."""
+    script = file_events_service.RESTART
+    assert script == (
+        'do shell script "/usr/bin/killall fseventsd" with prompt '
+        "\"rlx would like to restart macOS's file-event service, to free the memory it "
+        'holds." with administrator privileges'
+    )
+    assert "password" not in script and "user name" not in script and "sudo" not in script
+
+
+@posix_only
+def test_the_real_restart_hands_that_line_to_osascript_and_no_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_ask_macos`` against a stand-in program, never the real ``osascript``."""
+    seen = tmp_path / "seen"
+    program = _stand_in(
+        tmp_path / "osascript",
+        f'for each in "$@"; do printf "[%s]\\n" "$each"; done > "{seen}"\n'
+        'echo "execution error: User canceled. (-128)" >&2\nexit 1\n',
+    )
+    assert file_events_service._OSASCRIPT == "/usr/bin/osascript"
+    monkeypatch.setattr(file_events_service, "_OSASCRIPT", program)
+    status, said = REAL_ASK()
+    assert status == 1 and "(-128)" in said
+    assert seen.read_text() == f"[-e]\n[{file_events_service.RESTART}]\n"
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        ((0, ""), None),
+        (
+            (1, "0:99: execution error: User canceled. (-128)"),
+            "macOS's dialog was closed, so nothing changed",
+        ),
+        (
+            (1, "0:99: execution error: No matching processes (1)"),
+            "macOS did not restart it; restarting the Mac gives the memory back too",
+        ),
+        (
+            (0, "", subprocess.TimeoutExpired("osascript", 300)),
+            "macOS's dialog had no answer for 5 minutes, so nothing changed",
+        ),
+        ((0, "", OSError("gone")), "this Mac could not show its administrator dialog"),
+    ],
+)
+def test_free_says_what_came_of_it_in_rlxs_words(
+    answer: tuple[Any, ...], why: str | None, asked: Callable[..., list[int]]
+) -> None:
+    calls = asked(*answer)
+    assert file_events_service.free() == why and calls == [1]
+    assert why is None or not COMMAND.search(why)
+
+
+def test_an_agents_session_never_puts_the_dialog_on_the_persons_screen(
+    asked: Callable[..., list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = asked()
+    monkeypatch.setenv(spawn.LAUNCH_AGENT_ENV, "claude-code")
+    why = file_events_service.free()
+    assert why is not None and "an agent's session never asks" in why and calls == []
+
+
+def test_the_button_runs_the_restart_and_no_command_of_rlxs(
+    asked: Callable[..., list[int]], mac: Callable[[int | None], list[int]]
+) -> None:
+    def never(args: Any, *, cwd: Path | None = None) -> Any:
+        pytest.fail(f"Free it ran a command: {args}")
+
+    mac(5 * GB)
+    row = diagnostics._check_file_events()
+    assert row is not None
+    [fix] = onboarding.fix_commands([row])
+    calls = asked()
+    done = onboarding.apply_fix(fix, None, run=never)
+    assert done.ok and done.said() == "✓ Free it" and calls == [1]
+    asked(1, "User canceled. (-128)")
+    refused = onboarding.apply_fix(fix, None, run=never)
+    assert refused.said() == "✗ Free it: macOS's dialog was closed, so nothing changed"
+
+
+def test_the_doctor_asks_macos_only_when_its_button_is_pressed(
+    asked: Callable[..., list[int]], mac: Callable[[int | None], list[int]]
+) -> None:
+    """Drawn, re-checked and left alone, the Doctor asks for nothing; one press asks once, and
+    the checks run again after it."""
+    mac(5 * GB)
+    heavy = diagnostics._check_file_events()
+    mac(4 * MIB)
+    light = diagnostics._check_file_events()
+    assert heavy is not None and light is not None
+    after = [light]
+    calls = asked()
+
+    class Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield DoctorView(refresh=lambda cwd: list(after))
+
+    async def go() -> None:
+        app = Host()
+        async with app.run_test(size=(110, 40)) as pilot:
+            view = app.query_one(DoctorView)
+            view.show([heavy])
+            await until(pilot, lambda: bool(view.fixes), what="the button")
+            [button] = [b for b in view.query(Button) if str(b.label) == "Free it"]
+            assert button.tooltip is not None and not names_a_command(str(button.tooltip))
+            view.show([heavy])
+            await until(pilot, lambda: bool(view.query("#fix-0")), what="the button again")
+            assert calls == []
+            view.query_one("#fix-0", Button).press()
+            await until(pilot, lambda: view.checks == after, what="the checks run again")
+            assert calls == [1]
+            await until(pilot, lambda: not view.fixes, what="the button gone")
+
+    asyncio.run(go())
+
+
+# --- power saver -----------------------------------------------------------------------------
+
+
+def test_power_saver_names_it_beside_the_pressure_it_causes() -> None:
+    usage = power_saver.Usage(20.0, 12.0, "warn", file_events=67_645_734_912)
+    named = "memory pressure warn (fseventsd, macOS's file-event service, holds 67.6 GB)"
+    settings = PowerSaverSettings(enabled=True)
+    assert usage.said() == f"20% CPU · 12% memory · {named}"
+    verdict = power_saver.judge(usage, settings, "darwin")
+    assert verdict.pressure and named in verdict.why(usage, settings)
+    assert named in power_saver.note_on(settings, usage)
+    assert power_saver.Usage.from_saved(usage.as_json()) == usage, "kept between ticks"
+    light = replace(usage, file_events=20 * MIB)
+    assert light.said() == "20% CPU · 12% memory · memory pressure warn"
+    assert not light.file_events_heavy and usage.file_events_heavy
+
+
 # --- the watcher's line ----------------------------------------------------------------------
 
 
@@ -294,14 +510,15 @@ def _notes(board: str) -> list[Any]:
         return [e for e in store.recent_events(board, limit=50) if e.kind == "note"]
 
 
-def test_from_2_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
+def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
     mac(11_618_222_080)
     said = file_events_service.after_tick(T0)
     assert said == (
         "macOS's file-event service (fseventsd) is using 11.6 GB of memory, and keeps it until "
-        "it restarts. rlx's Doctor says how to get it back. This line comes at most once a day."
+        "it restarts. To get it back, press Free it in rlx's Doctor. This line comes at most "
+        "once a day."
     )
     assert not COMMAND.search(said) and "sudo" not in said
     [note] = _notes(BOARD_B)
@@ -316,13 +533,13 @@ def test_from_2_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     )
     assert team_service.wake_class(note, manager) == "info", "it wakes no one"
     stamp = json.loads(file_events_service.stamp_path().read_text())
-    assert stamp == {"said_at": T0.isoformat(), "bytes": kib_for(11_618_222_080) * 1024}
+    assert stamp == {"said_at": T0.isoformat(), "bytes": mib_for(11_618_222_080) * MIB}
 
 
-def test_under_2_gb_or_with_no_live_agent_it_says_nothing(
+def test_under_1_gb_or_with_no_live_agent_it_says_nothing(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
-    mac(2 * GB - 1024)
+    mac(900 * MIB)
     assert file_events_service.after_tick(T0) is None
     mac(5 * GB)
     boards.clear()

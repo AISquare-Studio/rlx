@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,9 @@ second or two of starting, and its own gate then sees this one: younger than thi
 is far more likely one of those than an old release started at the same moment."""
 
 _PROGRAMS = frozenset({"asq", "aisquare"})
+"""What an asq older than the registry was started as."""
+PROGRAMS = _PROGRAMS | {"rlx", "relax"}
+"""Every name rlx's CLI is started as (``pyproject.toml``'s scripts)."""
 _GLOBAL_FLAGS = frozenset({"--verbose", "-v", "--quiet", "-q", "--no-color"})
 """``aisquare``'s global options that take no value and still open the UI."""
 _NEVER_THE_UI = frozenset({"--json", "--version", "-V", "--help", "-h"})
@@ -94,23 +98,30 @@ def _name(token: str) -> str:
 
 def ui_command(command: str) -> bool:
     """Whether ``command`` (``ps``'s, arguments joined by spaces) runs asq's UI."""
+    args = rlx_args(command, _PROGRAMS)
+    return args is not None and _opens_the_ui(args)
+
+
+def rlx_args(command: str, programs: Collection[str] = PROGRAMS) -> list[str] | None:
+    """The arguments ``command`` (``ps``'s, arguments joined by spaces) gives rlx's own CLI,
+    started as one of ``programs`` or as a module; ``None`` when it does not run it."""
     tokens = command.split()
     if not tokens:
-        return False
-    if _name(tokens[0]) in _PROGRAMS:
-        return _opens_the_ui(tokens[1:])
+        return None
+    if _name(tokens[0]) in programs:
+        return tokens[1:]
     if not _name(tokens[0]).startswith("python"):
-        return False
+        return None
     at = 1
     while at < len(tokens) and tokens[at].startswith("-") and tokens[at] not in ("-m", "-c", "-"):
         at += 2 if tokens[at] in _INTERPRETER_VALUES else 1
     if at >= len(tokens):
-        return False
+        return None
     if tokens[at] == "-m":
-        return tokens[at + 1 : at + 2] == ["aisquare"] and _opens_the_ui(tokens[at + 2 :])
-    if _name(tokens[at]) in _PROGRAMS:
-        return _opens_the_ui(tokens[at + 1 :])
-    return False  # -c, a script of another name, or stdin
+        return tokens[at + 2 :] if tokens[at + 1 : at + 2] == ["aisquare"] else None
+    if _name(tokens[at]) in programs:
+        return tokens[at + 1 :]
+    return None  # -c, a script of another name, or stdin
 
 
 def _opens_the_ui(args: list[str]) -> bool:

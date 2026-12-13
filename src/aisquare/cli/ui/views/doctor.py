@@ -592,6 +592,11 @@ class DoctorView(VerticalScroll):
                 tooltip = Text("Optional: opens it in a pane of its own here.")
             elif fix.pane:
                 tooltip = Text(f"Fixes the {check_name} check, in a pane of its own here.")
+            elif fix.argv == onboarding.FREE_FILE_EVENTS:
+                tooltip = Text(
+                    "Restarts macOS's file-event service, which gives its memory back. macOS "
+                    "asks for an administrator first."
+                )
             if slot is not None:
                 tooltip = Text(f"Opens the Accounts page to sign in to account {slot}.")
             if fix.scope == "project" and self.cwd is None:

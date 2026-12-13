@@ -439,13 +439,20 @@ class Watcher:
         from aisquare.services import fleet as fleet_service
 
         fleet_service.retry_deferred_nudges(scheduled_only=True)
+        # Background processes an ended agent left running (FS1), on every tick: what live
+        # agents run is noted, so a later tick knows whose an orphan is. Before the sweep
+        # below, which removes the records that say whose a key was.
+        with contextlib.suppress(Exception):
+            from aisquare.services import leftovers
+
+            leftovers.after_tick(now)
         # Ended agents' own temporary directories (#57), on every tick: quiet, and a sweep
         # that fails costs the tick nothing.
         with contextlib.suppress(Exception):
             from aisquare.services import agent_tmp
 
             agent_tmp.sweep_ended()
-        # macOS's file-event service holding 2 GB or more (#92): one quiet board line a day at
+        # macOS's file-event service holding 1 GB or more (#92): one quiet board line a day at
         # most, looked at every ten minutes; a look that fails costs the tick nothing.
         with contextlib.suppress(Exception):
             from aisquare.services import file_events

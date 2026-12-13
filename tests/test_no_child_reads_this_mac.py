@@ -35,26 +35,22 @@ from aisquare.core.store import store_session
 from tests.keychain_guard.rlx_machine_readings import LISTING_VAR
 from tests.test_install_script_functions import _the_cli, base_path, sh
 
-FSEVENTSD = (
-    "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/"
-    "FSEvents.framework/Versions/A/Support/fseventsd"
-)
-HEAVY = f"  2929688 {FSEVENTSD}\n     1024 /usr/sbin/cfprefsd\n"
-"""A stand-in ``ps -A -o rss=,comm=`` listing: fseventsd at 2,929,688 KiB, which the doctor
-says as 3.0 GB (it warns from 2 GB). No Mac's figure: this Mac's was 6.6 GB."""
+HEAVY = "PID    COMMAND   MEM\n4242   fseventsd 2861M\n"
+"""A stand-in ``top -stats pid,command,mem`` sample: fseventsd at 2,861 MiB, which the doctor
+says as 3.0 GB (it warns from 1 GB). No Mac's figure: this Mac's was 6.6 GB."""
 
 READ = (
     "import sys\n"
     "print('aisquare.core.file_events' in sys.modules)\n"
     "from aisquare.core import file_events\n"
     "import rlx_machine_readings as guard\n"
-    "assert file_events._ps is guard.file_events_listing, 'the real _ps: not calling it'\n"
-    "listing = file_events._ps()\n"
+    "assert file_events._sample is guard.file_events_listing, 'the real _sample'\n"
+    "listing = file_events._sample()\n"
     "print(repr(listing))\n"
     "print(file_events.parse(listing))\n"
 )
 """Run in a child: whether ``file_events`` was imported before the child asked for it, then
-what its ``_ps`` answers and the size read from that."""
+what its ``_sample`` answers and the size read from that."""
 
 MACHINE = (
     "from aisquare.core import load, memory\n"
@@ -90,7 +86,7 @@ def _in_a_child(code: str, **env: str) -> list[str]:
 def test_a_child_reads_no_listing_of_this_mac_s_processes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no listing given, a child's ``_ps`` answers ``None``, as the run's own does: no
+    """With no sample given, a child's ``_sample`` answers ``None``, as the run's own does: no
     size, so no doctor row, no busy hold naming fseventsd, no watcher line. And the module was
     not imported until the child asked for it: the stand-in waits, it imports nothing."""
     monkeypatch.delenv(LISTING_VAR, raising=False)
@@ -99,14 +95,14 @@ def test_a_child_reads_no_listing_of_this_mac_s_processes(
 
 
 def test_a_child_reads_the_listing_a_test_gives_it(tmp_path: Path) -> None:
-    """``RLX_TESTS_FILE_EVENTS`` names the listing a child's ``_ps`` answers with, so a test
+    """``RLX_TESTS_FILE_EVENTS`` names what a child's ``_sample`` answers with, so a test
     can give a child a heavy fseventsd, as the in-process tests give their own process one."""
     listing = tmp_path / "ps.txt"
     listing.write_text(HEAVY, encoding="utf-8")
 
     seen = _in_a_child(READ, **{LISTING_VAR: str(listing)})
 
-    assert seen == ["False", repr(HEAVY), str(2_929_688 * 1024)]
+    assert seen == ["False", repr(HEAVY), str(2861 * 1024 * 1024)]
 
 
 def test_a_child_reads_the_memory_and_load_the_run_reads() -> None:

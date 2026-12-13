@@ -272,6 +272,20 @@ def _agent_gone(
     return now - made >= ORPHAN_AGE
 
 
+def fleet_agent_gone(key: str, row: FleetAgent | None, now: datetime) -> bool | None:
+    """Whether the fleet agent ``key`` was minted for has ended for good: its newest ``row``
+    ended, not paused, at least :data:`GRACE` ago (a hand-over's or a restart's replacement
+    has the key by then), and its process runs no more. ``None`` with no row to say."""
+    owner = read_owner(key)
+    if owner is not None and (owner.kind != "fleet" or _owner_runs(owner)):
+        return False
+    if row is None:
+        return None
+    if row.ended_at is None or row.paused_at is not None:
+        return False
+    return now - row.ended_at >= GRACE
+
+
 def _owner_runs(owner: Owner) -> bool:
     """Whether the process the directory was made for still runs. A pid another process has
     now is not it; one that cannot be told apart is taken to run (the safe side)."""
