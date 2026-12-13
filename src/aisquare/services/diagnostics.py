@@ -4803,6 +4803,8 @@ def _check_fleet_hosts() -> list[DoctorCheck]:
     for a host that does not run."""
     from aisquare.services import rlxd_host
 
+    if _uncreated_home("fleet host") is not None:
+        return []  # no home yet: no host rlx started, and nothing to ask (as the terminal row)
     config = fleet_service.settings()
     kept = fleet_service.other_host_kept(config)
     rows: list[DoctorCheck] = []

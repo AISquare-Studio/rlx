@@ -922,7 +922,7 @@ def _host_fix(host: FleetHost, *, own: bool) -> str:
         return prog.shell_advice(
             f"Install rlxd with {prog.word()} daemon install, {then}", app=f"Install rlxd, {then}"
         )
-    app = f"Install {host}, or have new agents run on {other} in Settings ▸ Fleet"
+    app = f"Install {host}, or have new agents run on {other}"
     if host == "rlxd":
         return prog.shell_advice(
             f"Install rlxd with {prog.word()} daemon install, or run {prog.word()} config set "
@@ -962,15 +962,20 @@ def where_line(agent: FleetAgent, tmux_session: str | None) -> str:
     return f"{tmux_session} {agent.pane_id}"
 
 
-def view_server(agent: FleetAgent, socket_at: Path | None) -> TmuxServer:
+def view_server(
+    agent: FleetAgent,
+    socket_at: Path | None,
+    tmux: Callable[[str], TmuxServer] = TmuxServer,
+) -> TmuxServer:
     """The server a view shows ``agent``'s screen from, for an agent a listing placed
     (``FleetAgentStatus.agent``, its socket and path its record's; ``socket_at``, the listing's):
     its tmux server where its spawn said it listened, or for an agent on rlxd a view of its PTY
     that types nothing (``rlxd_host.RlxdView``: Q6's v1 of #88, keys through ``fleet attach
-    --label``)."""
+    --label``). ``tmux`` makes a tmux server: the view's own ``TmuxServer``, which its tests
+    stand in for."""
     if agent.host == "rlxd":
         return rlxd_host.RlxdView(RLXD_SOCKET)
-    return TmuxServer(agent.tmux_socket).at(socket_at)
+    return tmux(agent.tmux_socket).at(socket_at)
 
 
 @dataclass(frozen=True)

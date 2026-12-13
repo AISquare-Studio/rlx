@@ -972,7 +972,9 @@ class AgentView(Vertical):
         # Both are defaults the caller may override (§3.10): the agent's own
         # socket names its server, asked where its spawn said it listened
         # (`FleetAgentStatus.socket_at`); the escape key comes from ``[fleet]``.
-        self.server = server or fleet_service.view_server(status.agent, status.socket_at)
+        self.server = server or fleet_service.view_server(
+            status.agent, status.socket_at, TmuxServer
+        )
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self.labels = SlotLabels()
         self.usage: Mapping[AccountKey, float] = usage or {}

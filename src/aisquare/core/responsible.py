@@ -201,7 +201,10 @@ def spawn_disclaimed(
     finally:
         libc.posix_spawnattr_destroy(ctypes.byref(attributes))
     started = pid.value
-    threading.Thread(target=_reap, args=(started,), name=f"reap-{started}", daemon=True).start()
+    # Its own name first: the config-write guard reads a call by its name, and a bare
+    # `.start()` would be every function called `start` (tests/test_config_writes_stay_in_the_cli).
+    reaper = threading.Thread(target=_reap, args=(started,), name=f"reap-{started}", daemon=True)
+    reaper.start()
     return started
 
 
