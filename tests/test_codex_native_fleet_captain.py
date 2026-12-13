@@ -11,9 +11,11 @@ every request): no account, login, provider credential or model spend.
 - The captain's ``press`` (A1c): a Codex coder on ``workspace:ask`` asks to run a command
   outside its sandbox, its approval view in a fleet window, and ``press yes``
   (``services.captain.actions``, as its Actions server runs it) reads that view by Codex's
-  own screens and sends ``1``, and the command runs; at the next approval ``press no``
-  sends Esc, and it does not. Read with Claude Code's shapes, as the captain read every
-  pane before, the view showed no prompt and ``press yes`` was refused.
+  own screens and sends Codex's approve key ``y`` (CC2), and the command runs; at the next
+  approval ``press no`` sends Esc, and it does not. Read with Claude Code's shapes, as the
+  captain read every pane before, the view showed no prompt and ``press yes`` was refused.
+  The native CI legs run it (``tests/run_codex_native.py``'s ``CAPTAIN_TEST``), the one live
+  test of the key the captain's yes sends.
 - A hand-off Fork into its own worktree (SMOKE8 of #113, check 12): Codex comes up in the
   worktree with the source's turns and the fork's line, never at its ``Working directory ·
   fork`` chooser, whose default is the source's checkout.
@@ -349,7 +351,7 @@ def test_the_captain_presses_yes_and_no_at_a_real_codex_approval(
 
         yes = press("yes")
 
-        assert (yes["sent"], yes["answered"]) == ("1", True), yes
+        assert (yes["sent"], yes["answered"]) == ("y", True), yes
         assert f"touch {first}" in yes["prompt"], "the view's words name its command"
         live.until(first.exists, 30, "the command the captain approved ran", pane)
 

@@ -12,6 +12,13 @@ import pytest
 from tests import run_codex_native
 from tests.test_ci_covers_the_ambient_environment import _strip_comments
 
+#: The captain's live press at a real Codex approval as pytest reports it, passing
+#: (``run_codex_native.CAPTAIN_TEST``, which every leg runs beside the native module).
+CAPTAIN = (
+    f'<testcase classname="tests.{run_codex_native.CAPTAIN_MODULE.stem}" '
+    f'name="{run_codex_native.CAPTAIN_TEST}"/>'
+)
+
 
 @pytest.mark.parametrize(
     "outcome,message",
@@ -24,6 +31,10 @@ from tests.test_ci_covers_the_ambient_environment import _strip_comments
         ("failure", "tests failed"),
         ("empty", "No test cases"),
         ("wrong-module", "No test cases"),
+        ("captain-skipped", None),
+        ("captain-missing", "No test case reported for test_codex_native_fleet_captain.py"),
+        ("captain-renamed", "No test case reported for test_codex_native_fleet_captain.py"),
+        ("captain-failure", "tests failed in test_codex_native_fleet_captain.py"),
     ],
 )
 def test_native_runner_rejects_green_pytest_runs_without_native_assertions(
@@ -34,6 +45,8 @@ def test_native_runner_rejects_green_pytest_runs_without_native_assertions(
             return subprocess.CompletedProcess(command, 0, stdout="codex-cli 0.166.0\n")
         assert kwargs["env"]["AISQUARE_TEST_CODEX"] == "1"  # type: ignore[index]
         assert any(arg.endswith("test_codex_native.py") for arg in command)
+        captain_node = f"{run_codex_native.CAPTAIN_MODULE}::{run_codex_native.CAPTAIN_TEST}"
+        assert captain_node in command, "the captain's live test runs on every leg"
         path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
         name = "test_renamed" if outcome == "renamed" else "test_native"
         if outcome == "parameterized":
@@ -59,6 +72,14 @@ def test_native_runner_rejects_green_pytest_runs_without_native_assertions(
             case += (
                 '<testcase classname="tests.unrelated" name="test_skipped"><skipped/></testcase>'
             )
+        if outcome == "captain-skipped":
+            case += CAPTAIN.replace("/>", "><skipped/></testcase>")
+        elif outcome == "captain-renamed":
+            case += CAPTAIN.replace(run_codex_native.CAPTAIN_TEST, "test_renamed")
+        elif outcome == "captain-failure":
+            case += CAPTAIN.replace("/>", "><failure/></testcase>")
+        elif outcome != "captain-missing":
+            case += CAPTAIN
         path.write_text(f"<testsuites><testsuite>{case}</testsuite></testsuites>")
         return subprocess.CompletedProcess(command, 0)
 
@@ -84,13 +105,37 @@ def test_no_skips_fails_a_leg_where_a_native_test_skipped(
         path.write_text(
             '<testsuites><testsuite><testcase classname="tests.test_codex_native" name="ran"/>'
             '<testcase classname="tests.test_codex_native" name="test_sandboxed"><skipped/>'
-            "</testcase></testsuite></testsuites>"
+            f"</testcase>{CAPTAIN}</testsuite></testsuites>"
         )
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", execute)
     assert run_codex_native.run(["--version", "0.166.0"]) == 0
     with pytest.raises(RuntimeError, match="skipped where this leg runs them all: test_sandboxed"):
+        run_codex_native.run(["--version", "0.166.0", "--no-skips"])
+
+
+def test_no_skips_fails_a_leg_where_the_captains_live_test_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CC2: the captain's press at a real approval is the one live test of the key its yes
+    sends. A leg where it skipped proved nothing of that key, and under ``--no-skips`` (every
+    CI leg) fails."""
+
+    def execute(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if command == ["codex", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="codex-cli 0.166.0\n")
+        path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        skipped = CAPTAIN.replace("/>", "><skipped/></testcase>")
+        path.write_text(
+            '<testsuites><testsuite><testcase classname="tests.test_codex_native" name="ran"/>'
+            f"{skipped}</testsuite></testsuites>"
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", execute)
+    assert run_codex_native.run(["--version", "0.166.0"]) == 0
+    with pytest.raises(RuntimeError, match=f"them all: {run_codex_native.CAPTAIN_TEST}$"):
         run_codex_native.run(["--version", "0.166.0", "--no-skips"])
 
 
@@ -191,7 +236,7 @@ def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
         path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
         path.write_text(
             '<testsuites><testsuite><testcase classname="tests.test_codex_native" name="ran"/>'
-            "</testsuite></testsuites>"
+            f"{CAPTAIN}</testsuite></testsuites>"
         )
         return subprocess.CompletedProcess(command, 0)
 
