@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import load, locking, paths, process_table
+from aisquare.core import file_events, load, locking, paths, process_table
 from aisquare.core.config import PowerSaverSettings, load_config
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
@@ -1022,6 +1022,29 @@ def test_macos_memory_pressure_alone_counts_as_memory_over_for_the_pause(fleet: 
             fleet.seams("darwin"), settings=under, state_file=fleet.state_file, lock_file=fleet.lock
         )
     assert fleet.paused == ["coder-1"]
+
+
+@pytest.mark.parametrize(
+    ("memory_percent", "paused"), [(80, []), (10, ["coder-1"])], ids=["pressure alone", "share too"]
+)
+def test_no_agent_is_paused_for_memory_macos_file_event_service_holds(
+    memory_percent: int, paused: list[str], fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pause would cost an agent and bring none of fseventsd's memory back (FS1). rlx's own
+    share over its limit is another matter: that a pause does bring back."""
+    monkeypatch.setattr(file_events, "footprint_bytes", lambda: 63 * 1024**3)
+    fleet.pressure = "warn"
+    for minutes in (0, 2):
+        fleet.now = T0 + timedelta(minutes=minutes)
+        report = ps.tick_power_saver(
+            fleet.seams("darwin"),
+            settings=_on(memory_percent=memory_percent),
+            state_file=fleet.state_file,
+            lock_file=fleet.lock,
+        )
+    assert fleet.paused == paused
+    assert report.state.over_memory, "still over: the managers are told, spawns are held"
+    assert "fseventsd, macOS's file-event service, holds 63 GB" in report.said()
 
 
 def test_off_leaves_an_agent_paused_with_its_project_and_forgets_it(fleet: Fleet) -> None:

@@ -221,6 +221,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
             *_optional(_check_file_events()),
             _check_watcher(),
+            *_optional(_check_left_behind()),
             # Beside the watcher, whose periodic tidy frees what it counts (#60). Late: it warns
             # at 1 GB to free, which never pushes an urgent row out of the sidebar's first three.
             _check_disk(),
@@ -464,6 +465,12 @@ def _ok(name: str, detail: str, *, offer: str | None = None) -> DoctorCheck:
     """A passing row; ``offer`` is an optional improvement asq's Doctor makes a quiet button
     of (``DoctorCheck.offer``, #15), never a problem."""
     return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, offer=offer)
+
+
+def _notice(name: str, detail: str, says: str) -> DoctorCheck:
+    """A row worth seeing though nothing failed (``DoctorCheck.notice``): ``says``, in plain
+    words, what the person can do about it, if anything."""
+    return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail, fix=says, notice=True)
 
 
 def _warn(name: str, detail: str, fix: str, *, ui_fix: str | None = None) -> DoctorCheck:
@@ -1015,12 +1022,14 @@ def _check_database() -> DoctorCheck:
         return _fail(
             "database",
             "; ".join([lacks, *costs]),
-            f"{why}keep a copy ({keep}) and report this line, with the output of "
-            f"`{prog.word()} --version`, at {_ISSUES_URL}",
+            f"{why}keep a copy ({keep}), with {database.name}-wal and {database.name}-shm beside "
+            "it when they are there, as the newest writes are in them, and report this line, "
+            f"with the output of `{prog.word()} --version`, at {_ISSUES_URL}",
             # The app's Doctor shows a fix naming no command as it is: this one's copy and
             # version are the shell's (#79, reviewer #5120).
-            ui_fix=f"{why}keep a copy of {database}, and report this row, with the version of "
-            f"rlx you run, at {_ISSUES_URL}",
+            ui_fix=f"{why}keep a copy of {database}, with {database.name}-wal and "
+            f"{database.name}-shm beside it when they are there, as the newest writes are in "
+            f"them, and report this row, with the version of rlx you run, at {_ISSUES_URL}",
         )
     marker = paths.truncation_marker_path()
     if marker.exists():
@@ -3338,18 +3347,19 @@ def _check_fleet_capacity() -> DoctorCheck:
 
 
 def _check_file_events() -> DoctorCheck | None:
-    """``file events`` (#92): the memory macOS's file-event service, fseventsd, holds. It
-    keeps what it grows to until it restarts: 11 GB on the owner's Mac after ten days up, with
-    swap full and every busy hold saying only "memory pressure warn". Warns from
-    ``file_events.WARN_BYTES`` (2 GB). The fix restarts it, which only the Mac's owner can do
-    (sudo; macOS starts it again at once), so the shell's fix says who runs it and asq says it
-    in rlx's words (R13). ``None`` (no row) off macOS, or when ``ps`` cannot read it."""
+    """``file events`` (#92, FS1): the memory macOS's file-event service, fseventsd, holds,
+    compressed memory counted. It keeps what it grows to until it restarts: 63 GB on one Mac
+    after eight days up, with swap full. Warns from ``file_events.WARN_BYTES`` (1 GB). The fix
+    restarts it, which takes the Mac's administrator (macOS starts it again at once): at a
+    shell the Mac's owner runs it, and asq's Doctor has a button for it, *Free it*, which macOS
+    asks about in its own dialog (``services.file_events.free``; its button,
+    ``onboarding.fix_commands``). ``None`` (no row) off macOS, or when it cannot be read."""
     from aisquare.core import file_events
 
-    found = file_events.resident_bytes()
+    found = file_events.footprint_bytes()
     if found is None:
         return None
-    name = "file events"
+    name = file_events.CHECK
     held = file_events.size_said(found)
     if not file_events.heavy(found):
         return _ok(
@@ -3359,15 +3369,46 @@ def _check_file_events() -> DoctorCheck | None:
         )
     return _warn(
         name,
-        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory, and "
-        "keeps it until it restarts",
+        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory. It is a "
+        "known macOS problem: after days of activity the service keeps memory it no longer needs "
+        "until it restarts",
         "sudo killall fseventsd, which the Mac's owner runs in a terminal of their own (no agent "
         "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
         "the disk again",
         ui_fix=(
-            "It gives the memory back when it restarts, which needs this Mac's administrator, so "
-            "rlx never does it itself; restarting the Mac does it too"
+            "Press Free it, below: it restarts the service, which gives the memory back. macOS "
+            "asks for this Mac's administrator first, in its own dialog, and rlx never sees the "
+            "password. Spotlight or Time Machine may look over the disk again"
         ),
+    )
+
+
+def _check_left_behind() -> DoctorCheck | None:
+    """``left behind by agents`` (FS1): the background processes ended agents started that still
+    run (``services.leftovers``), each by its program, its number and how long it has run. rlx
+    ends none of them, so the row has no button and names no command: whether one is in use by
+    now is the person's to know. A notice, never a warning: nothing failed, and one may be left
+    on purpose. ``None`` (no row) where no watcher has noted anything, or the processes cannot
+    be read."""
+    from aisquare.services import leftovers
+
+    name = "left behind by agents"
+    try:
+        left = leftovers.found_now(datetime.now(UTC))
+        if left is None:
+            return None
+        if not left:
+            return _ok(name, "0 processes: nothing an ended agent started still runs")
+        with store_session() as store:
+            rows = {each.project: store.get_project(each.project) for each in left}
+    except Exception:  # a look that fails says nothing: the store's own rows say what is wrong
+        return None
+    names = {project: row.root.name for project, row in rows.items() if row is not None}
+    return _notice(
+        name,
+        leftovers.row_said(left, names),
+        "rlx lists them and ends none, as one may be in use by now. One you know is not needed "
+        "can be ended in Activity Monitor, or your system's own list of processes, by its number",
     )
 
 
