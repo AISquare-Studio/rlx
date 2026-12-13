@@ -692,20 +692,24 @@ WHOLE_DIGITS = 18
 setting's range holds, and fewer than a 64-bit integer's 19, the most a TOML file holds. A
 longer one is off the range whatever it says, so it is refused in the range's words, never
 read: Python's ``int`` reads 4,300 digits before it refuses with words of its own."""
-_WHOLE = re.compile(r"([+-]?)0*([0-9]+)")
-"""A whole number as a person types it: a sign, then ASCII digits only. ``int`` also reads
-``1_000`` and other scripts' digits (``١٢``), which no field shows back as typed."""
 
 
 def whole_number(words: str, low: int, high: int, refusal: str) -> int:
     """``words`` (around any spaces) as a whole number from ``low`` to ``high``; else
     ``ValueError(refusal)``: the field's own calm words, said in the line under it
     (``save_model.SavesAsYouGo.refuse``). Never what was typed: a paste of 400 digits would
-    fill the line."""
-    found = _WHOLE.fullmatch(words.strip())
-    if found is None or len(found.group(2)) > WHOLE_DIGITS:
+    fill the line.
+
+    A sign, then ASCII digits only: ``int`` also reads ``1_000`` and other scripts' digits
+    (``١٢``), which no field shows back as typed. Read in one pass, the sign and the leading
+    zeros taken off first: a pattern that matched them took seconds on the UI thread over a
+    long run of zeros and a letter (reviewer of SF1)."""
+    said = words.strip()
+    sign, digits = (said[0], said[1:]) if said[:1] in ("+", "-") else ("", said)
+    digits = digits.lstrip("0") or digits[-1:]  # "000" is 0; "" stays nothing
+    if not (digits.isascii() and digits.isdigit()) or len(digits) > WHOLE_DIGITS:
         raise ValueError(refusal)
-    number = int(found.group(1) + found.group(2))
+    number = int(sign + digits)
     if not low <= number <= high:
         raise ValueError(refusal)
     return number

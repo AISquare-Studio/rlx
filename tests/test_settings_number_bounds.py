@@ -23,7 +23,7 @@ from aisquare.cli.ui.save_model import CommitInput
 from aisquare.cli.ui.views import app_settings as settings_mod
 from aisquare.cli.ui.views.app_settings import AGENT_ADVANCED, AppSettingsView
 from aisquare.core import paths
-from aisquare.core.config import load_config
+from aisquare.core.config import load_config, save_config
 from tests.test_ui_app_settings import AppHost, drive, settle
 
 PASTED = "9" * 400
@@ -87,10 +87,26 @@ def test_the_kits_whole_number_reads_inside_its_range_and_refuses_in_its_own_wor
     assert read("+7", 1, 100, "no") == 7
     assert read("0007", 1, 100, "no") == 7, "leading zeros are no digits of the number"
     assert read("0", 0, 10, "no") == 0
-    for words in ("", "x", "4.5", "1e3", "1_000", "١٢", "101", "0", PASTED, "9" * 5000):
+    assert read("000", 0, 10, "no") == 0
+    assert read("-0", 0, 10, "no") == 0
+    for words in (
+        "",
+        "+",
+        "-",
+        "x",
+        "4.5",
+        "1e3",
+        "1_000",
+        "١٢",
+        "101",
+        "0",
+        PASTED,
+        "9" * 5000,
+        "0" * 100_000 + "x",  # read in one pass: a pattern over it took seconds (reviewer)
+    ):
         with pytest.raises(ValueError) as refused:
             read(words, 1, 100, "the words")
-        assert str(refused.value) == "the words", words
+        assert str(refused.value) == "the words", words[:12]
 
 
 @pytest.mark.parametrize("wid", ["max-agents", "accounts-wait-minutes"])
@@ -162,6 +178,59 @@ def test_each_range_says_its_own_numbers() -> None:
     assert f"at least {low} and at most {high}" in settings_mod.MAX_AGENTS_REFUSED
     assert "auto" in settings_mod.MAX_AGENTS_REFUSED
     low, high = settings_mod.WAIT_MINUTES_RANGE
-    assert f"from {low} to {high} (a week)" in settings_mod.WAIT_MINUTES_REFUSED
-    assert high == 7 * 24 * 60
+    assert f"from {low} to {high} (31 days)" in settings_mod.WAIT_MINUTES_REFUSED
+    assert high == 31 * 24 * 60, "a Kimi Code plan's monthly window, the longest rlx reads"
     assert str(settings_mod.LIMIT_GB_HIGH) in settings_mod.LIMIT_GB_REFUSED
+
+
+@pytest.mark.parametrize(
+    ("wid", "held", "typed"),
+    [
+        ("max-agents", 150, "50"),  # 0.10.4's field took it; this one's range is 1 to 100
+        ("accounts-wait-minutes", 60 * 24 * 60, "30"),  # 60 days, past 31
+        (settings_mod.AUTO_STOP_IDLE, 66 * 60.0, "10"),  # 66 h, past the field's range
+    ],
+)
+def test_ctrl_z_puts_back_a_number_the_file_held_past_the_fields_range(
+    wid: str, held: object, typed: str
+) -> None:
+    """A value set elsewhere past a field's range is the person's: it shows, the field takes a
+    new one, and ctrl+z puts the file's value back, on disk and in the field, with no line
+    under it. Through the form, the range refused it, and the field and the file disagreed
+    (reviewer of SF1)."""
+    section, name = FIELDS[wid]
+    config = load_config()
+    setattr(config, section, getattr(config, section).model_copy(update={name: held}))
+    save_config(config)
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> dict[str, Any]:
+        await settle(pilot)
+        host.query_one(f"#{AGENT_ADVANCED}", Collapsible).collapsed = False
+        await settle(pilot)
+        view = host.query_one(AppSettingsView)
+        field = host.query_one(f"#{wid}", CommitInput)
+        shown = field.value
+        field.value = typed
+        field.commit()
+        await settle(pilot)
+        seen: dict[str, Any] = {
+            "shown": shown,
+            "saved": _held(_file_reads_strictly(), (section, name)),
+        }
+        view.action_undo_change()
+        await settle(pilot)
+        seen["undone"] = (
+            _held(_file_reads_strictly(), (section, name)),
+            field.value,
+            view.problem(field),
+            host.notices[-1][0],
+        )
+        return seen
+
+    seen = drive(scenario)
+    assert seen["shown"] not in ("", typed), "the file's value shows as it is"
+    assert seen["saved"] == float(typed), "the new value saved"
+    on_disk, in_field, line, said = seen["undone"]
+    assert on_disk == held, "the file holds its value again"
+    assert in_field == seen["shown"], "and the field shows it"
+    assert line == "" and said.startswith("Undone: "), said

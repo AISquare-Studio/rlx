@@ -506,13 +506,22 @@ switch_at`` holds it."""
 SWITCH_AT_REFUSED = (
     "the line new agents pick under must be between 1 and 100 (a percentage of a usage window)"
 )
-WAIT_MINUTES_RANGE = (0, 7 * 24 * 60)
-"""*wait if reset within (min)* (SF1): none to a week, the longest usage window. Every reset is
-within a week, so a longer wait is the week's."""
+WAIT_MINUTES_RANGE = (0, 31 * 24 * 60)
+"""*wait if reset within (min)* (SF1): none to 31 days, the longest usage window rlx reads (a
+Kimi Code plan's monthly limit, ``models.MONTH_WINDOW``). Every reset is within it."""
 WAIT_MINUTES_REFUSED = (
     "wait if reset within is a whole number of minutes, from "
-    f"{WAIT_MINUTES_RANGE[0]} to {WAIT_MINUTES_RANGE[1]} (a week)"
+    f"{WAIT_MINUTES_RANGE[0]} to {WAIT_MINUTES_RANGE[1]} (31 days)"
 )
+NUMBER_SETTINGS: dict[str, tuple[str, str]] = {
+    "max-agents": ("fleet", "max_agents_per_project"),
+    AUTO_STOP_IDLE: ("fleet", "auto_stop_idle_minutes"),
+    "accounts-switch-at": ("accounts", "switch_at"),
+    "accounts-wait-minutes": ("accounts", "wait_if_reset_within_minutes"),
+}
+"""Each ranged number field's setting, by the field's id: what its Undo puts back as the file
+held it (:meth:`AppSettingsView._put_number_back`), never through the field's range. A value
+set elsewhere past it (150 agents, which 0.10.4's field took) is the person's (SF1)."""
 LIMIT_GB_HIGH = 100_000
 """The largest size typed for rlx's folders, in GB (SF1): 100 TB, past any disk rlx runs on.
 A pasted number of 300 digits read as a size of 1e299 GB, which the pick then offered."""
@@ -2440,10 +2449,45 @@ class AppSettingsView(SavesAsYouGo, ExplainsSettings, Vertical):
                 added = settings_service.added_since(held)
                 self.kept(self._said(wid, now), lambda: self._put_limit_back(limit, added))
             return
+        if wid in NUMBER_SETTINGS:
+            # Undo puts the setting back as the file held it, not the field's text through its
+            # range, which a value set elsewhere is past (reviewer of SF1).
+            section, key = NUMBER_SETTINGS[wid]
+            held_value = getattr(getattr(self, section), key)
+            if self._save_fields({wid}):
+                added = settings_service.added_since(held)
+                self.kept(
+                    self._said(wid, now), lambda: self._put_number_back(wid, held_value, added)
+                )
+            return
         if not self._save_fields({wid}):
             return
         added = settings_service.added_since(held)
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before, added))
+
+    def _put_number_back(
+        self, wid: str, value: object, unset: frozenset[Key] = frozenset()
+    ) -> bool:
+        """Undo of a number field (:data:`NUMBER_SETTINGS`): its setting as the file held it,
+        written as it was, and shown; not set again, when the change was its first (``unset``).
+        As the size's Undo (:meth:`_put_limit_back`), not through the form: the field's range
+        refused a value set elsewhere past it (150 agents, a wait of 60 days), and the field
+        and the file then disagreed (reviewer of SF1)."""
+        section, key = NUMBER_SETTINGS[wid]
+        try:
+            config = load_config()
+            setattr(config, section, getattr(config, section).model_copy(update={key: value}))
+            save_config(config, unset=unset)
+        except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
+            self.notify(
+                f"could not put {self._said(wid, value)} back: {exc}",
+                severity="error",
+                timeout=8,
+                markup=False,
+            )
+            return False
+        self.reload_form(saved={wid})
+        return True
 
     def _put_limit_back(self, limit: float | str, unset: frozenset[Key] = frozenset()) -> bool:
         """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen; not

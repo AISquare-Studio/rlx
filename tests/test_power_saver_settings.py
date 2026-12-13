@@ -25,6 +25,7 @@ from textual.widgets import Static, Switch, TabbedContent
 from aisquare.cli.ui import app as ui_app
 from aisquare.cli.ui import settings_kit
 from aisquare.cli.ui.power_saver_mark import PowerSaverMark
+from aisquare.cli.ui.save_model import page_of
 from aisquare.cli.ui.settings_kit import HelpPanel, Section, SettingRow, fit
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views import settings_power_saver as section_view
@@ -386,6 +387,12 @@ def test_the_bottom_bars_toggle_moves_the_open_switch_at_once_not_at_its_file_re
         )
         section._save_pending()
         seen["rested"] = load_config().power_saver
+        page = page_of(section)
+        assert page is not None
+        page.action_undo_change()  # the slider's change, taken back
+        await settle(app)
+        seen["undone"] = load_config().power_saver
+        seen["switch after"] = switch.value
         return seen
 
     seen = drive(go, size=(120, 40))
@@ -395,6 +402,54 @@ def test_the_bottom_bars_toggle_moves_the_open_switch_at_once_not_at_its_file_re
     rested = seen["rested"]
     assert isinstance(rested, PowerSaverSettings)
     assert (rested.enabled, rested.cpu_percent) == (False, 30)
+    undone = seen["undone"]
+    assert isinstance(undone, PowerSaverSettings)
+    assert (undone.enabled, undone.cpu_percent, seen["switch after"]) == (False, 25, False), (
+        "the slider's Undo takes the slider back and leaves power saver as the toggle left it"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no power saver toggle on native Windows")
+def test_the_toggle_from_another_page_starts_no_live_reads_on_the_hidden_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """App settings stays mounted behind another page once opened. The bottom bar's toggle
+    turned on from that other page shows power saver on the hidden section (SF1), and must
+    start no "rlx now" reads there: the live line is read while the section shows. Shown
+    again, it reads (reviewer of SF1)."""
+    reads: list[int] = []
+
+    def counted() -> power_saver.Now:
+        reads.append(1)
+        return power_saver.Now(
+            PowerSaverSettings(enabled=True),
+            None,
+            power_saver.Verdict(False, False),
+            power_saver.State(),
+            False,
+        )
+
+    monkeypatch.setattr(section_view, "read_now", counted)
+    monkeypatch.setattr(section_view, "FILE_EVERY", 3600.0)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app, section = await _section(pilot)
+        switch = section.query_one(f"#{section_view.SWITCH}", Switch)
+        await app.action_welcome()  # another page: App settings hidden, still mounted
+        await settle(app)
+        await pilot.click("#power-saver-toggle")
+        await settle(app)
+        seen: dict[str, object] = {
+            "hidden": (switch.value, section._now_timer is None, len(reads)),
+        }
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        seen["shown"] = (section._now_timer is not None, len(reads) >= 1)
+        return seen
+
+    seen = drive(go, size=(120, 40))
+    assert seen["hidden"] == (True, True, 0), "switched on, and no live read while hidden"
+    assert seen["shown"] == (True, True), "shown again, the live line reads"
 
 
 def test_each_slider_steps_by_key_saves_once_it_rests_and_reads_again_with_the_form() -> None:
