@@ -606,3 +606,116 @@ def test_native_windows_runs_the_whole_fleet_on_rlxd(
     assert fake_rlxd.killed == [agent.pty_id]
     started = fleet_service.restart(project, agent.label).started
     assert started.host == "rlxd" and len(fake_rlxd.spawned) == 2
+
+
+def test_a_setting_flip_leaves_a_running_agent_where_it_runs(
+    tmux: FakeTmux,  # noqa: F811
+    fake_rlxd: FakeRlxd,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    runner: CliRunner,
+) -> None:
+    """Acceptance 3 of #88, through the config as `config set` writes it: a flip moves,
+    restarts and signals no running agent, and its host stays up for it."""
+    assert runner.invoke(app, ["config", "set", "fleet.host", "rlxd"]).exit_code == 0
+    agent = _spawn_coder(project)
+    pty = fake_rlxd.ptys[str(agent.pty_id)]
+    before = (pty["pid"], len(fake_rlxd.typed))
+
+    flipped = runner.invoke(app, ["config", "set", "fleet.host", "tmux"])
+
+    assert flipped.exit_code == 0, flipped.output
+    assert fake_rlxd.stops == 0 and fake_rlxd.killed == []
+    assert (pty["pid"], len(fake_rlxd.typed), pty["exited"]) == (*before, False)
+    [status] = fleet_service.list_agents(project)
+    assert (status.agent.id, status.agent.host) == (agent.id, "rlxd")
+    assert tmux.spawned == []
+
+
+def test_the_tuis_view_of_an_agent_on_rlxd_types_and_sizes_nothing() -> None:
+    """Q6's v1: a read-only ``pty.screen`` view; keys reach the agent through
+    ``fleet attach --label``."""
+    asked: list[str] = []
+
+    def call(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        asked.append(method)
+        return {}
+
+    view = rlxd_host.RlxdView(fleet_service.RLXD_SOCKET, call=call)
+    view.send_keys("a" * 32, "Enter")
+    view.send_literal("a" * 32, "/exit")
+    view.paste("a" * 32, "hello")
+    view.send_bytes("a" * 32, b"x")
+    view.resize("a" * 32, 80, 24)
+    assert view.resize_unless_owned("a" * 32, 80, 24, owner_pid=1) is None
+    assert asked == []
+    agent = FleetAgent.model_validate(
+        {
+            "id": "agt_v",
+            "project_id": "prj_v",
+            "label": "coder-1",
+            "role": "coder",
+            "binary": "claude",
+            "tmux_socket": fleet_service.RLXD_SOCKET,
+            "pane_id": "",
+            "cwd": "/",
+            "created_at": "2026-12-13T10:00:00Z",
+            "host": "rlxd",
+            "pty_id": "b" * 32,
+        }
+    )
+    assert isinstance(fleet_service.view_server(agent, None), rlxd_host.RlxdView)
+
+
+@pytest.mark.parametrize("own", ["rlxd", "tmux"])
+@pytest.mark.parametrize("left", ["lost", "stopped", "paused"])
+def test_a_lost_stopped_or_paused_agent_comes_back_on_its_own_host(
+    tmux: FakeTmux,  # noqa: F811
+    fake_rlxd: FakeRlxd,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    left: str,
+) -> None:
+    """Acceptance 4 of #88: under a flipped setting, a restart (a resume for a paused one)
+    starts the agent on its own host and nothing on the other."""
+    other = "tmux" if own == "rlxd" else "rlxd"
+    _settings(monkeypatch, host=own)
+    agent = _spawn_coder(project)
+    if left == "lost":  # its window gone under it, its row still live
+        if own == "rlxd":
+            del fake_rlxd.ptys[str(agent.pty_id)]
+        else:
+            tmux.vanish(agent.pane_id)
+    elif left == "stopped":
+        fleet_service.stop(project, agent.label, force=True)
+    else:
+        fleet_service.pause_agent(project, agent.label, force=True)
+    _settings(monkeypatch, host=other)
+    before = (len(tmux.spawned), len(fake_rlxd.spawned))
+
+    started = fleet_service.restart(
+        project, agent.label, verb="resume" if left == "paused" else "restart"
+    ).started
+
+    assert started.host == own and started.label == agent.label
+    grew = (len(tmux.spawned) - before[0], len(fake_rlxd.spawned) - before[1])
+    assert grew == ((0, 1) if own == "rlxd" else (1, 0)), "on its own host, nothing on the other"
+
+
+def test_with_no_tmux_anywhere_a_spawn_on_rlxd_runs(
+    tmux: FakeTmux,  # noqa: F811
+    fake_rlxd: FakeRlxd,
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Handoff 1.8's Accept: with tmux absent and ``fleet.host`` rlxd, a spawn runs, and the
+    listing has the agent live on rlxd."""
+    _settings(monkeypatch, host="rlxd")
+    tmux.installed = False
+    agent = _spawn_coder(project)
+    [status] = fleet_service.list_agents(project)
+    assert (status.agent.id, status.agent.host) == (agent.id, "rlxd")
+    assert status.state not in ("lost", "unknown", "exited")
