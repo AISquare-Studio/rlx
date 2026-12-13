@@ -1,0 +1,434 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CliUpgradeCheck",
+  "description": "`rlx --json --schema-version 1 upgrade --check`: one envelope, its data 7.8's keys and the daemons, runs in flight and live PTYs an upgrade reckons with (4.2).",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "description": "The schema version this document follows.",
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "anyOf": [
+    {
+      "description": "It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0\nwith its failing checks in its data (its bare `--json` exits 1 for one, as before), and\nso does `upgrade --check`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "What the command printed.",
+          "$ref": "#/$defs/UpgradeCheckData"
+        },
+        "ok": {
+          "description": "`true`.",
+          "const": true
+        }
+      },
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "required": [
+        "ok",
+        "data"
+      ]
+    },
+    {
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nyet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form\nat all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label, a setting).",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong.",
+          "$ref": "#/$defs/Error"
+        },
+        "ok": {
+          "description": "`false`.",
+          "const": false
+        }
+      },
+      "not": {
+        "required": [
+          "data"
+        ]
+      },
+      "required": [
+        "ok",
+        "error"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "Error": {
+      "title": "Error",
+      "description": "Why a request was refused or failed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A stable, machine-readable code, such as `unauthorized`, `unknown_method`,\n`incompatible_protocol`, `not_gate` or `not_a_tty`. A client also accepts codes it\ndoes not know.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "More about what went wrong: a string, such as an underlying error's text, or an\nobject whose fields the code defines, such as `incompatible_protocol`'s\n`{\"supported\": [1]}` or `denied`'s `{\"by\": …}`. Never `null`: absent instead.",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "hint": {
+          "description": "What to do about it, for a person.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong, for a person.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "incompatible_protocol"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "supported": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "maximum": 4294967295,
+                      "minimum": 1
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "supported"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "since_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "head": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  },
+                  "since": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "head"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "LivePty": {
+      "description": "One of rlxd's live PTYs.",
+      "type": "object",
+      "properties": {
+        "argv": {
+          "description": "Its command line.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "description": "Its label, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "Its process id.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "pty_id": {
+          "description": "The PTY's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "RunInFlight": {
+      "description": "One of rlxd's runs in flight.",
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "description": "The job that started it, when one did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "Its kind (`task`, `watch`, …).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_id": {
+          "description": "The run's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Its state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UpgradeCheckData": {
+      "description": "`upgrade --check`'s data (7.8): today's keys, among them the 11 rlx.app reads, which are\nrequired, and the daemons, runs in flight and live PTYs an upgrade reckons with (4.2).",
+      "type": "object",
+      "properties": {
+        "asqs": {
+          "description": "The asq UIs that run on this home: the upgrade refuses while one does.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "description": "The command that upgrades this install.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "commands_taken": {
+          "description": "Another program's `rlx` or `relax` the reinstall would replace: the same.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current": {
+          "description": "The rlx that runs.",
+          "type": "string"
+        },
+        "daemons": {
+          "description": "rlx's non-UI processes (4.1).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpgradeDaemon"
+          }
+        },
+        "latest": {
+          "description": "The newest release, when it could be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "launchers": {
+          "description": "The `rlx launch` sessions holding the install's files (Windows): the same.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "live_agents": {
+          "description": "The fleet agents that run, by label: the upgrade restarts none of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ptys": {
+          "description": "rlxd's live PTYs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LivePty"
+          }
+        },
+        "reason": {
+          "description": "Why not, when it can't.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "remote": {
+          "description": "Remote Control, when it is on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rlxd_error": {
+          "description": "Why rlxd's runs and PTYs are not known, when they are not.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "rlxd_version": {
+          "description": "The version this host's rlxd says it is, when it answers.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "rlxd_version_mismatch": {
+          "description": "Whether that rlxd is behind the rlx that runs.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "route": {
+          "description": "How this install upgrades (`uv-tool`, `pipx`, …).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "runnable": {
+          "description": "Whether `rlx upgrade` can run it here.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "runs_in_flight": {
+          "description": "rlxd's runs in flight.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunInFlight"
+          }
+        },
+        "target": {
+          "description": "The version it upgrades to: a pin, or `latest`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "update_available": {
+          "description": "Whether it is newer than `current`; `null` when that can't be told.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "current",
+        "live_agents",
+        "asqs",
+        "launchers",
+        "commands_taken",
+        "daemons",
+        "runs_in_flight",
+        "ptys"
+      ]
+    },
+    "UpgradeDaemon": {
+      "description": "One of rlx's non-UI processes, as the upgrade counts it (4.1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its record's id.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "What it is (`rlxd`, `watch`, …).",
+          "type": "string"
+        },
+        "pid": {
+          "description": "Its process id; `null` for a record this release can't read.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "readable": {
+          "description": "Whether this release could read its record.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "readable"
+      ]
+    }
+  }
+}

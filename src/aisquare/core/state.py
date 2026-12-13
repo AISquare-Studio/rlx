@@ -14,6 +14,9 @@ class RuntimeState:
     json_output: bool = False
     profile: str = "default"
     no_color: bool = False
+    schema_version: str | None = None
+    """``--schema-version``'s value as given (``cli.envelope``): ``None`` without it. Kept as
+    the text given, so a version this rlx doesn't print is refused naming it."""
 
 
 FLAGS: dict[str, str] = {
@@ -22,6 +25,7 @@ FLAGS: dict[str, str] = {
     "quiet": "--quiet",
     "json_output": "--json",
     "profile": "--profile",
+    "schema_version": "--schema-version",
 }
 """The flag that sets each :class:`RuntimeState` field, by field.
 

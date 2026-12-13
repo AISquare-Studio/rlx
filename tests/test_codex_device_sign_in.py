@@ -540,13 +540,21 @@ def test_a_device_code_sign_in_with_no_login_names_where_it_is_turned_on_and_bro
 
 @pytest.mark.usefixtures("help_console")
 def test_accounts_add_help_lists_browser_as_codexs_option() -> None:
-    """The one line ``accounts add --help`` gains, the only one a Claude Code user sees. Drawn
+    """The one row ``accounts add --help`` gains, the only one a Claude Code user sees. Drawn
     with no styles (``help_console``): CI forces a terminal, whose styles split ``--browser``
-    into ``-`` and ``-browser``."""
+    into ``-`` and ``-browser``. Read with the line it wraps onto: #7's ``--schema-version``
+    widened the options' column."""
     result = CliRunner().invoke(app, ["accounts", "add", "--help"])
     assert result.exit_code == 0, result.output
-    [line] = [each for each in result.stdout.splitlines() if "--browser" in each]
-    assert "Codex: sign in with the browser (`codex login`), not a device code" in line
+    lines = result.stdout.splitlines()
+    [at] = [i for i, each in enumerate(lines) if "--browser" in each]
+    row = [lines[at]]
+    for each in lines[at + 1 :]:
+        if not each.startswith("│ ") or each[2:].lstrip().startswith("-"):
+            break  # the box's end, or the next option
+        row.append(each)
+    said = " ".join(" ".join(each.strip("│ ").split()) for each in row)
+    assert "Codex: sign in with the browser (`codex login`), not a device code" in said
 
 
 # --------------------------------------------------------------------------- asq → Accounts

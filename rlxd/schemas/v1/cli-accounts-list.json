@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CliAccountsList",
+  "description": "`rlx --json --schema-version 1 accounts list [--usage]`: one envelope, its data the agents installed and every account slot, each with its `keychain` (7.4, 4.3).",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "description": "The schema version this document follows.",
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "anyOf": [
+    {
+      "description": "It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0\nwith its failing checks in its data (its bare `--json` exits 1 for one, as before), and\nso does `upgrade --check`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "What the command printed.",
+          "$ref": "#/$defs/AccountsListData"
+        },
+        "ok": {
+          "description": "`true`.",
+          "const": true
+        }
+      },
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "required": [
+        "ok",
+        "data"
+      ]
+    },
+    {
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nyet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form\nat all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label, a setting).",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong.",
+          "$ref": "#/$defs/Error"
+        },
+        "ok": {
+          "description": "`false`.",
+          "const": false
+        }
+      },
+      "not": {
+        "required": [
+          "data"
+        ]
+      },
+      "required": [
+        "ok",
+        "error"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "AccountIdentity": {
+      "description": "Who is signed in on a slot.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "description": "The account's email.",
+          "type": "string"
+        },
+        "organization": {
+          "description": "Its organization, when it names one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "email"
+      ]
+    },
+    "AccountRow": {
+      "description": "One account slot.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The slot and its homes.",
+          "$ref": "#/$defs/AccountSlot"
+        },
+        "detail": {
+          "description": "One line about it, for a person.",
+          "type": "string"
+        },
+        "hooks_installed": {
+          "description": "Whether rlx's hooks are in its settings.",
+          "type": "boolean"
+        },
+        "identity": {
+          "description": "Who is signed in, when anyone is.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keychain": {
+          "description": "What its Keychain item answered here (4.3); `none` off macOS.",
+          "$ref": "#/$defs/KeychainCode"
+        },
+        "label": {
+          "description": "Its name in rlx: `default` for slot 1, its alias, or `account N`.",
+          "type": "string"
+        },
+        "signed_in": {
+          "description": "Whether it is signed in.",
+          "type": "boolean"
+        },
+        "subscription": {
+          "description": "The plan its credentials name (`max`, `team`, …), when they do.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token_state": {
+          "description": "The stored OAuth token's state: `ok`, `expired`, `missing` or `unreadable` (a\nKeychain that would not show it; the slot still counts as signed in).",
+          "type": "string"
+        },
+        "usage": {
+          "description": "Its session and weekly usage, with `--usage` (and why there is none); `null`\nwithout.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "account",
+        "label",
+        "signed_in",
+        "token_state",
+        "hooks_installed",
+        "detail",
+        "keychain"
+      ]
+    },
+    "AccountSlot": {
+      "description": "A slot's number, its agent and its homes.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "description": "The agent whose account it is (`claude-code`, `codex`).",
+          "type": "string"
+        },
+        "alias": {
+          "description": "Its alias, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config_dir": {
+          "description": "Its config dir (`CLAUDE_CONFIG_DIR`).",
+          "type": "string"
+        },
+        "disabled": {
+          "description": "Whether it is out of automatic selection.",
+          "type": "boolean"
+        },
+        "slot": {
+          "description": "Its number.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "slot",
+        "agent",
+        "config_dir",
+        "disabled"
+      ]
+    },
+    "AccountsListData": {
+      "description": "`accounts list`'s data: the coding agents installed, and every account slot (7.4, 4.3).",
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "description": "Every account slot, in priority order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountRow"
+          }
+        },
+        "claude": {
+          "description": "Claude Code's install.",
+          "$ref": "#/$defs/AgentInstall"
+        },
+        "installs": {
+          "description": "Each agent with account slots, by its adapter id (Claude Code's is `claude`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/AgentInstall"
+          }
+        }
+      },
+      "required": [
+        "claude",
+        "accounts",
+        "installs"
+      ]
+    },
+    "AgentInstall": {
+      "description": "Whether a coding agent is on this machine, and which one.",
+      "type": "object",
+      "properties": {
+        "binary": {
+          "description": "The program, when it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installed": {
+          "description": "Whether it is installed.",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "Its version, when it says one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "installed"
+      ]
+    },
+    "Error": {
+      "title": "Error",
+      "description": "Why a request was refused or failed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A stable, machine-readable code, such as `unauthorized`, `unknown_method`,\n`incompatible_protocol`, `not_gate` or `not_a_tty`. A client also accepts codes it\ndoes not know.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "More about what went wrong: a string, such as an underlying error's text, or an\nobject whose fields the code defines, such as `incompatible_protocol`'s\n`{\"supported\": [1]}` or `denied`'s `{\"by\": …}`. Never `null`: absent instead.",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "hint": {
+          "description": "What to do about it, for a person.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong, for a person.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "incompatible_protocol"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "supported": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "maximum": 4294967295,
+                      "minimum": 1
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "supported"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "since_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "head": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  },
+                  "since": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "head"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "KeychainCode": {
+      "description": "What a slot's Keychain item answered (4.3): the six codes.",
+      "oneOf": [
+        {
+          "description": "It was read.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "The login Keychain is locked.",
+          "type": "string",
+          "const": "locked"
+        },
+        {
+          "description": "Access was refused, or the unlock cancelled.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "It did not answer in time.",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "The read failed another way.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "There is no Keychain to ask (off macOS), or no item.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    }
+  }
+}

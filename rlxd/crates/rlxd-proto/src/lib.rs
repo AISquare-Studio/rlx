@@ -4,6 +4,9 @@
 //!
 //! - [`Envelope`] (7.2): every response, from the CLI under `--json --schema-version 1`
 //!   and from the socket, where it also carries the request's `id`;
+//! - [`cli`] (3.1, 7.1): the five rlx commands with a `--schema-version 1` form, each
+//!   document a [`cli::CliEnvelope`] whose `data` is that command's (`accounts list`,
+//!   `board`, `doctor`, `fleet ls`, `upgrade --check`);
 //! - [`Request`] (7.2): one newline-delimited request frame on the socket;
 //! - [`HelloParams`] and [`HelloData`] (7.2, 5.1): the protocol handshake, the first
 //!   frame on a connection and its reply;
@@ -207,6 +210,7 @@
 pub mod b64;
 mod brain;
 mod check;
+pub mod cli;
 mod connector;
 mod daemon;
 mod env;

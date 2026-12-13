@@ -196,6 +196,14 @@ Within this project, `rlx fleet ls` and `rlx fleet tell <label> "done"` are enou
 waiting agent has the message typed at its prompt; a busy one gets it later, when its
 turn ends or at its next prompt.
 
+A program that reads rlx should ask for a versioned document: `rlx --json
+--schema-version 1 <command>` prints exactly one `{"schema_version": 1, "ok": true,
+"data": …}` (or `"ok": false` with an `error`), whatever happens, with a schema in
+[rlxd/schemas/v1](https://github.com/AISquare-Studio/rlx/blob/main/rlxd/schemas/v1/README.md),
+one file per command. `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check`
+have one so far; any other command refuses the flag rather than print something
+unversioned.
+
 ## Requirements
 
 - macOS, Linux, or Windows through WSL2.

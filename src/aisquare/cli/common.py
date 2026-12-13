@@ -19,6 +19,7 @@ from rich import box
 from rich.table import Table
 from rich.text import Text
 
+from aisquare.cli import envelope
 from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.claude_accounts import format_reset as _format_reset
@@ -1057,7 +1058,7 @@ def emit_status(report: StatusReport) -> None:
 _CHECK_SYMBOL = {CheckStatus.ok: "✓", CheckStatus.warn: "⚠", CheckStatus.fail: "✗"}
 
 
-def emit_doctor(checks: list[DoctorCheck]) -> None:
+def emit_doctor(checks: list[DoctorCheck], *, fixes: list[str] | None = None) -> None:
     """Render diagnostic check results, with a fix hint for anything not OK.
 
     Details and fixes are DATA, not markup: a check may carry text from a
@@ -1071,9 +1072,17 @@ def emit_doctor(checks: list[DoctorCheck]) -> None:
     escaping for a parser that is switched off prints the backslash it was
     meant to hide. The protection moved down a layer; the reason for it did not
     change.
+
+    Under ``--json --schema-version 1`` it is one envelope (#7), whose ``data`` is
+    ``{checks, fixes}``: the rows bare ``--json`` prints as a list, and what ``--fix`` did,
+    an array either way.
     """
+    rows = [check.model_dump(mode="json") for check in checks]
+    if envelope.on():
+        envelope.echo(envelope.ok({"checks": rows, "fixes": list(fixes or [])}))
+        return
     if get_state().json_output:
-        typer.echo(json.dumps([check.model_dump(mode="json") for check in checks]))
+        typer.echo(json.dumps(rows))
         return
     from aisquare.core.agent_adapters import stage_mark_of
 
@@ -1274,7 +1283,7 @@ def fail(
     error: str,
     ref: str | None = None,
     hint: str | None = None,
-    detail: str | None = None,
+    detail: str | Mapping[str, Any] | None = None,
     exit_code: int = 1,
 ) -> NoReturn:
     """Report a runtime error and exit.
@@ -1293,9 +1302,22 @@ def fail(
     only people who will ever see it are reading ``--json``. Caught by
     ``coder3`` while implementing a message whose whole purpose was to stop an
     operator looking at the wrong directory.
+
+    Under ``--json --schema-version 1`` the object is the v1 envelope's error,
+    ``{schema_version, ok: false, error: {code, message, hint?, detail?, ref?}}``
+    (:mod:`aisquare.cli.envelope`): ``message`` is in it, which the bare object leaves out.
+    ``detail`` may be an object there, as its code defines it.
     """
+    if envelope.given() and get_state().json_output:
+        typer.echo(
+            json.dumps(
+                envelope.refused(error, message, hint=hint, detail=detail, ref=ref),
+                separators=(",", ":"),
+            )
+        )
+        raise typer.Exit(exit_code)
     if get_state().json_output:
-        payload = {"error": error}
+        payload: dict[str, Any] = {"error": error}
         if ref is not None:
             payload["ref"] = ref
         if hint is not None:

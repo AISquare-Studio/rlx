@@ -33,10 +33,22 @@ too. A `time` with second `60` is refused: RFC 3339 allows a leap second, but
 check-jsonschema refuses every one and the jsonschema crate accepts some, so `59` is the
 bound both validators agree on.
 
+The `cli-*.json` files are the rlx CLI's documents under `--json --schema-version 1`
+(`rlxd-proto`'s `cli` module, #7): each is `envelope.json` with its `data` typed as one
+command's, and every object in that `data` also takes fields it does not name, so a field rlx
+adds keeps v1. The exit follows `ok`: a doctor that ran exits 0. A command with no v1 form yet
+is refused, `no_versioned_form`, with exit 70. Without `--schema-version`, `--json` prints the bare `data`, as before
+(`doctor`'s as the list of `checks`, its fixes as `fix:` lines before it).
+
 | File | What it describes |
 |---|---|
 | `daemon-record.json` | One record in `<home>/daemons/` (4.1): `{id, kind, pid, host, version, started_at, heartbeat_at, argv, restartable, cwd?}`, which Python's registry and rlxd share. `pid` is 1 to 2^31 - 1, Python's `core.registry.PID_MAX` |
 | `envelope.json` | Every response: `{schema_version, ok: true, data}` or `{schema_version, ok: false, error{code, message, hint?, detail?}}`, never both, plus `id` on the socket. `detail` is a string or an object. `incompatible_protocol` must carry `detail.supported`, and `since_ahead` `detail.head`. `ok: true` means exit 0, except `rlxd here`'s exits 3 and 4 |
+| `cli-accounts-list.json` | `rlx --json --schema-version 1 accounts list [--usage]`'s document (3.1, 7.4): the envelope, its `data` `{claude, accounts, installs}`, each account `{account{slot, agent, config_dir, alias, disabled}, label, identity, signed_in, token_state, subscription, hooks_installed, detail, usage, keychain}`, `keychain` one of `ok`, `locked`, `denied`, `timeout`, `failed` or `none` (4.3) |
+| `cli-board.json` | `rlx --json --schema-version 1 board [--project P]`'s: `data` `{project, sessions, tasks, events}`, each task `{id, number, title, status, role, claimed_by, updated_at, detail}`, each update `{kind, ts, payload{text}}` |
+| `cli-doctor.json` | `rlx --json --schema-version 1 doctor [--fix] [--live]`'s: `data` `{checks, fixes}`, each check `{name, status, detail, fix, ui_fix, offer}` with `status` `ok`, `warn` or `fail`; `fixes` is what `--fix` repaired, `[]` without it. A doctor that ran exits 0, a failing check in `data.checks` |
+| `cli-fleet-ls.json` | `rlx --json --schema-version 1 fleet ls [--all] [--project P]`'s: `data` `{project, name, codename, tmux_session, spawn_host?, agents}`, each row `{agent, state, detail, session, tmux_session, socket_at, held, remote_control, exit_command, host?}`, `agent.id` its `fleet_agent` row's id, which its processes carry as `AISQUARE_FLEET_AGENT`. `host` (`tmux` or `rlxd`), `agent.pty_id` and `spawn_host` arrive with #88, optional and nullable |
+| `cli-upgrade-check.json` | `rlx --json --schema-version 1 upgrade --check`'s: `data` with 7.8's keys, `current`, `latest`, `update_available`, `live_agents`, `remote`, `asqs`, `launchers`, `commands_taken`, `daemons`, `runs_in_flight` and `ptys` required, and the rest of today's |
 | `event.json` | One event: `{schema_version, seq, time, topic, type, data}`. `topic` is snake_case. `type` is `<topic>.<event>`, the event one or more snake_case names joined by `.` (`run.text`, `connector.login.open_url`). On the `run` topic, `data` also carries `run_id`, `run_seq`, `kind`, `attempt` and `job_id?` (7.5) |
 | `event-list.json` | A JSON array of events, as `jq -s .` makes of `rlxd events`' lines |
 | `events-subscribe.json` | `events.subscribe`'s params: `{topics?, since?, follow?}`. `topics` is a non-empty list, absent for every topic; `since` replays the events after that seq first; `follow` (default `true`) goes on with live events |

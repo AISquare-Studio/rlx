@@ -28,6 +28,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
+from aisquare.cli import envelope
 from aisquare.cli.common import USAGE_ERROR, fail, format_reset, refuse_conflicting_scope
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
 from aisquare.core import harness
@@ -230,7 +231,7 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     bell`` off) with no needs-you dot, a row that needs the person still saying so in words
     (:func:`_agent_line`). ``--json`` is the data, and says each row's derived state as it is."""
     if get_state().json_output:
-        typer.echo(json.dumps(agents_json(project, agents)))
+        envelope.emit(agents_json(project, agents))
         return
     quiet = settings_service.ui_settings().silenced
     console = stdout_console()
@@ -509,6 +510,7 @@ def manager_policy(
 
 
 @app.command("ls")
+@envelope.versioned_command()
 def ls(
     project: ProjectRef = None,
     show_all: Annotated[
