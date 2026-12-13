@@ -46,7 +46,9 @@ SOCKET = "/tmp/tmux-501/asq"
 PATHS = (ROOT, WORKTREE, CONFIG_1, CONFIG_2, SOCKET)
 """The fixtures' paths, as POSIX writes them: the goldens hold them so."""
 
-PROJECT = ProjectInfo(id="prj_01envelope", root=Path(ROOT), codename="amber-otter", onboarded_at=NOW)
+PROJECT = ProjectInfo(
+    id="prj_01envelope", root=Path(ROOT), codename="amber-otter", onboarded_at=NOW
+)
 
 MANAGER = "aaaa1111-0000-4000-8000-000000000001"
 CODER = "bbbb2222-0000-4000-8000-000000000002"
@@ -233,7 +235,12 @@ CHECKS = [
         detail="no status line",
         offer="rlx accounts statusline --install",
     ),
-    DoctorCheck(name="tmux", status=CheckStatus.fail, detail="tmux is not installed", fix="brew install tmux"),
+    DoctorCheck(
+        name="tmux",
+        status=CheckStatus.fail,
+        detail="tmux is not installed",
+        fix="brew install tmux",
+    ),
 ]
 """``doctor``'s rows: one of each status, and a failing one (exit 1)."""
 
@@ -287,9 +294,7 @@ def stub_accounts_list(monkeypatch: pytest.MonkeyPatch) -> None:
     from aisquare.cli import accounts as accounts_cli
 
     monkeypatch.setattr(accounts_cli.accounts_service, "overview", _overview)
-    monkeypatch.setattr(
-        accounts_cli.core, "keychain_code", lambda account: KEYCHAIN[account.slot]
-    )
+    monkeypatch.setattr(accounts_cli.core, "keychain_code", lambda account: KEYCHAIN[account.slot])
 
 
 PLAN_JSON: dict[str, Any] = {
@@ -299,7 +304,7 @@ PLAN_JSON: dict[str, Any] = {
     "latest_error": None,
     "latest_cutoff": None,
     "latest_python": None,
-    "update_available": "0.11.1",
+    "update_available": True,
     "route": "uv-tool",
     "install": "a uv tool",
     "runnable": True,
@@ -311,11 +316,21 @@ PLAN_JSON: dict[str, Any] = {
     "refresh": [{"config_dir": str(Path(CONFIG_1)), "agent": "claude-code"}],
     "hooks_off": [],
     "hooks_left": [],
-    "live_agents": 1,
+    "live_agents": ["manager"],
+    "fleet_error": None,
     "remote": None,
     "asqs": [],
     "launchers": [],
     "commands_taken": [],
+    "env_files_dropped": [],
+    "tools_regained": [],
+    "config_defaults_lost": [],
+    "home_move": None,
+    "home_refusal": None,
+    "home_busy": [],
+    "home_blocked": None,
+    "home_warning": None,
+    "adds_tray": False,
 }
 """``upgrade --check``'s plan, as ``cli.install._plan_json`` writes one: 7.8's keys among them.
 Its paths are strings, as ``_plan_json`` writes ``str(path)``: this OS's."""
