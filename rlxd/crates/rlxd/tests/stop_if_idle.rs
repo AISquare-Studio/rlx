@@ -235,3 +235,19 @@ fn call_reads_its_params_from_stdin() {
     let bad = home.rlxd_with_stdin(&["call", "pty.spawn", "-"], Some("[1]"));
     assert_eq!(bad.code(), Some(2), "{bad:?}");
 }
+
+#[test]
+fn it_takes_with_service_and_nothing_else() {
+    let home = TestHome::new();
+    home.start();
+    for (params, why) in [
+        (json!({"with_service": "yes"}), "not a boolean"),
+        (json!({"force": true}), "not one of its params"),
+    ] {
+        let refused = call(&home, "stop_if_idle", &params);
+        assert_eq!(refused.error_code(), "invalid_params", "{why}: {refused:?}");
+    }
+    let stopped = call(&home, "stop_if_idle", &json!({"with_service": true}));
+    assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+    home.wait_until_gone();
+}

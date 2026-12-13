@@ -433,10 +433,11 @@ impl Daemon {
     }
 
     /// What rlxd holds that a stop would end, or that counts on it running: one line for a
-    /// person, or `None` when it holds nothing.
-    fn held(&self) -> Option<String> {
+    /// person, or `None` when it holds nothing. `with_service`: the rlx service is to end
+    /// with it, so it holds nothing.
+    fn held(&self, with_service: bool) -> Option<String> {
         let count = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-        if self.service.status().wanted {
+        if !with_service && self.service.status().wanted {
             return Some("rlxd runs the service, which its login item keeps".to_owned());
         }
         let ptys = u64::try_from(self.ptys.live()).unwrap_or(u64::MAX);
@@ -479,15 +480,15 @@ impl Daemon {
 
     /// `stop_if_idle`: the door, shut on an rlxd that holds nothing, or why it goes on. What
     /// is held is read again once the door is shut: until then something may still start.
-    async fn shut_if_idle(&self) -> Result<Shut, String> {
-        if let Some(why) = self.held() {
+    async fn shut_if_idle(&self, with_service: bool) -> Result<Shut, String> {
+        if let Some(why) = self.held(with_service) {
             return Err(why);
         }
         test_hold().await;
         let Some(shut) = self.door.shut_if_quiet() else {
             return Err("rlxd is starting something".to_owned());
         };
-        if let Some(why) = self.held() {
+        if let Some(why) = self.held(with_service) {
             return Err(why);
         }
         test_hold().await;
@@ -832,14 +833,16 @@ impl Daemon {
                 let data = object(&json!({"pid": self.pid}));
                 return Answer::Stop(Envelope::ok(data).with_id(id), None);
             }
-            methods::STOP_IF_IDLE => match cli_only(session, methods::STOP_IF_IDLE) {
+            methods::STOP_IF_IDLE => match cli_only(session, methods::STOP_IF_IDLE)
+                .and_then(|()| params_of::<StopIfIdle>(methods::STOP_IF_IDLE, request.params))
+            {
                 Err(refused) => Err(refused),
-                Ok(()) => {
+                Ok(asked) => {
                     let data = object(&json!({"pid": self.pid}));
                     if self.stopping.load(Ordering::SeqCst) {
                         return Answer::Stop(Envelope::ok(data).with_id(id), None);
                     }
-                    match self.shut_if_idle().await {
+                    match self.shut_if_idle(asked.with_service).await {
                         Ok(shut) => {
                             return Answer::Stop(Envelope::ok(data).with_id(id), Some(shut));
                         }
@@ -3395,6 +3398,16 @@ fn screen_too_long(long: usize) -> ErrorBody {
         ),
     )
     .with_hint("Ask for less scrollback.")
+}
+
+/// `stop_if_idle`'s params.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopIfIdle {
+    /// The rlx service rlxd runs ends with it, rather than keeping it: the login item is
+    /// being taken away (#19, SP3).
+    #[serde(default)]
+    with_service: bool,
 }
 
 /// Test builds only: `RLXD_TEST_STOP_IF_IDLE_MS` holds `stop_if_idle` that long after its

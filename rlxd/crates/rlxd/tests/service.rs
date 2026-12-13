@@ -15,7 +15,7 @@ mod posix {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::common::{TestHome, alive, eventually, eventually_or, kill_hard, workspace};
 
@@ -149,6 +149,34 @@ mod posix {
         let run = home.rlxd(&["call", "stop_if_idle"]);
         assert_eq!(run.error_code(), "not_idle", "{run:?}");
         assert!(service(&home)["pid"].is_u64(), "the service runs on");
+    }
+
+    /// Taking the login item away (#19, SP3): the service is to end with rlxd, so it keeps
+    /// nothing, but whatever else rlxd holds still does.
+    #[test]
+    fn stop_if_idle_with_the_service_ends_both_and_never_a_live_pty() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start_with(&["--service"]);
+        eventually("the service runs", || {
+            home.status()["service"]["pid"].is_u64()
+        });
+        let with_service = json!({"with_service": true}).to_string();
+        let pty = json!({"argv": ["sleep", "60"], "cols": 80, "rows": 24}).to_string();
+        let pty = home.rlxd(&["call", "pty.spawn", &pty]).data()["pty_id"].clone();
+
+        let held = home.rlxd(&["call", "stop_if_idle", &with_service]);
+        assert_eq!(held.error_code(), "not_idle", "{held:?}");
+        assert_eq!(
+            held.json()["error"]["message"],
+            "rlxd holds 1 live PTY",
+            "the service is not why"
+        );
+        assert!(home.status()["service"]["pid"].is_u64(), "both run on");
+
+        home.rlxd(&["call", "pty.kill", &json!({"pty_id": pty}).to_string()]);
+        let stopped = home.rlxd(&["call", "stop_if_idle", &with_service]);
+        assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+        home.wait_until_gone();
     }
 
     #[test]

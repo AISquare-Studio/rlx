@@ -156,6 +156,12 @@ enum Action {
         /// already runs is no failure (exit 0), so the OS does not start it again.
         #[arg(long)]
         at_login: bool,
+        /// A variable of the named home this starts for, `NAME=VALUE`, as often as needed:
+        /// a Windows logon task gives its program no environment of its own (#19, SP3).
+        /// Only what says which home it is and where its agents log in ([`AT_LOGIN_ENV`]).
+        #[arg(long = "env", value_name = "NAME=VALUE", hide = true, requires = "at_login",
+              value_parser = at_login_env)]
+        env: Vec<(String, String)>,
     },
     /// Start rlx at login, or not: rlx adds or takes away this home's login item and writes
     /// the choice, then prints `status.autostart`.
@@ -427,6 +433,47 @@ macro_rules! dev_options {
 dev_options!(CallOptions);
 dev_options!(EventsOptions);
 
+/// What `serve --at-login --env` may set: the variable that names a home, and those that say
+/// where that home's agents log in and its tmux runs. rlx writes a login item's from the same
+/// list (`service_login.service_env`, `core.spawn.place_env_vars`), and both are held to
+/// `tests/fixtures/at-login-env.json`.
+const AT_LOGIN_ENV: [&str; 11] = [
+    "RLX_HOME",
+    "AISQUARE_HOME",
+    "TMUX_TMPDIR",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_TMPDIR",
+    "AISQUARE_PLAIN_CLAUDE_CONFIG_DIR",
+    "AISQUARE_PLAIN_CLAUDE_CODE_TMPDIR",
+    "CODEX_HOME",
+    "AISQUARE_PLAIN_CODEX_HOME",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "AISQUARE_KEYCHAIN_PIN",
+];
+
+/// `NAME=VALUE`, its name in [`AT_LOGIN_ENV`].
+fn at_login_env(text: &str) -> Result<(String, String), String> {
+    let (name, value) = text.split_once('=').ok_or("it is not NAME=VALUE")?;
+    if !AT_LOGIN_ENV.contains(&name) {
+        return Err(format!("a login item sets no {name}"));
+    }
+    if value.is_empty() || value.contains('\0') {
+        return Err(format!("{name} has no value"));
+    }
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+/// Takes `--env` into this process's environment, which everything rlxd resolves and starts
+/// reads it from.
+#[allow(unsafe_code)]
+fn take_env(env: Vec<(String, String)>) {
+    for (name, value) in env {
+        // SAFETY: `main` does this first, before any thread starts, so nothing reads the
+        // environment as it changes.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 /// `rlxd`, as its command line says.
 pub fn main() -> ExitCode {
     match Command::parse().action {
@@ -435,15 +482,23 @@ pub fn main() -> ExitCode {
             gate_dev_mode,
             service,
             at_login,
+            env,
             ..
-        } => serve::detach(gate_dev_mode, service || at_login),
+        } => {
+            take_env(env);
+            serve::detach(gate_dev_mode, service || at_login)
+        }
         Action::Serve {
             background,
             gate_dev_mode,
             service,
             at_login,
+            env,
             ..
-        } => serve::serve(background, gate_dev_mode, service || at_login, at_login),
+        } => {
+            take_env(env);
+            serve::serve(background, gate_dev_mode, service || at_login, at_login)
+        }
         Action::Autostart { state } => autostart::autostart(state == OnOff::On),
         Action::Status { json } => cli::status(json),
         Action::Stop => cli::stop(),
@@ -530,6 +585,39 @@ pub fn main() -> ExitCode {
                     gate_credential_file,
                 },
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AT_LOGIN_ENV, at_login_env};
+
+    /// rlx writes a login item's variables from `core.spawn.place_env_vars`, held to the same
+    /// file (`tests/test_service_login_task.py`): one it adds there must be taken here.
+    #[test]
+    fn the_variables_a_login_item_sets_are_rlxs_own_list() {
+        let listed: Vec<String> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/at-login-env.json"))
+                .unwrap();
+        assert_eq!(listed, AT_LOGIN_ENV);
+    }
+
+    #[test]
+    fn nothing_but_a_homes_own_variables_is_taken() {
+        assert_eq!(
+            at_login_env("RLX_HOME=C:\\a=b"),
+            Ok(("RLX_HOME".to_owned(), "C:\\a=b".to_owned()))
+        );
+        for refused in [
+            "PATH=/x",
+            "RLXD_RLX_BIN=/x",
+            "RLX_HOME",
+            "RLX_HOME=",
+            "=x",
+            "",
+        ] {
+            assert!(at_login_env(refused).is_err(), "{refused}");
         }
     }
 }
