@@ -40,6 +40,7 @@ from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, T
 from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.ids import new_prompt_id
+from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.models import (
     CLAIM_KEEPING_STATUSES,
     CLOSED_STATUSES,
@@ -1959,6 +1960,7 @@ class ContextStore(Protocol):
     def usage_turn_rows(
         self, since: datetime | None, until: datetime | None
     ) -> list[UsageTurnRow]: ...
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
@@ -4739,7 +4741,11 @@ class SqliteStore:
 
     def usage_turn_rows(self, since: datetime | None, until: datetime | None) -> list[UsageTurnRow]:
         """The turn rows recorded in ``[since, until)`` (either end open), oldest first, each
-        with the account and repository its session ran under: the dashboard's raw material."""
+        with the account it ran on and the repository its session ran in: the dashboard's raw
+        material. The account is the one the session's fleet row of that moment names
+        (:meth:`session_runs`), so a session moved to another account is split where it moved;
+        without one, the session's own. A turn on another account than the session's carries no
+        subscription type: the one recorded is the session's account's."""
         clauses: list[str] = []
         params: list[Any] = []
         if since is not None:
@@ -4756,18 +4762,62 @@ class SqliteStore:
             f"{where}ORDER BY t.recorded_at, t.id",
             tuple(params),
         ).fetchall()
-        return [
-            UsageTurnRow(
-                session_id=row["session_id"],
-                repo_id=row["repo_id"],
-                recorded_at=datetime.fromisoformat(row["recorded_at"]),
-                usage=_json_object(row["usage"]),
-                account_slot=row["account_slot"],
-                account_type=row["account_type"],
-                agent=row["agent"],
+        runs = self.session_runs() if rows else {}
+        never = SessionRuns()
+        turns: list[UsageTurnRow] = []
+        for row in rows:
+            recorded_at = datetime.fromisoformat(row["recorded_at"])
+            own = row["account_slot"]
+            slot = runs.get(row["session_id"], never).slot_at(recorded_at, own)
+            turns.append(
+                UsageTurnRow(
+                    session_id=row["session_id"],
+                    repo_id=row["repo_id"],
+                    recorded_at=recorded_at,
+                    usage=_json_object(row["usage"]),
+                    account_slot=slot,
+                    account_type=row["account_type"] if slot == own else None,
+                    agent=row["agent"],
+                )
             )
-            for row in rows
-        ]
+        return turns
+
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]:
+        """Each session the fleet ran → the accounts it ran on and from when
+        (``core.session_runs``), or ``session_id``'s alone; a session no row names is left out.
+
+        A row's session is its own column, else the one its launch bound (``fleet-session:``),
+        as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps."""
+        owned = (
+            "COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id))"
+        )
+        if session_id is None:
+            which, held = f"{owned} IS NOT NULL", "held.key >= ? AND held.key < ?"
+            params: tuple[Any, ...] = (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+            )
+        else:
+            which, held = f"{owned} = ?", "held.key = ?"
+            params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
+        found: dict[str, list[SessionRun]] = {}
+        for row in self._conn.execute(
+            f"SELECT {owned} AS owned, account_slot, created_at, agent FROM fleet_agent "
+            f"WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent "
+            "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
+            f"WHERE {held}",
+            params,
+        ).fetchall():
+            found.setdefault(str(row["owned"]), []).append(
+                SessionRun(
+                    datetime.fromisoformat(row["created_at"]), row["account_slot"], row["agent"]
+                )
+            )
+        return {owner: SessionRuns(runs) for owner, runs in found.items()}
 
     def fleet_activity(
         self, since: datetime, until: datetime
@@ -7642,8 +7692,9 @@ FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:
 :meth:`SqliteStore.adopt_fleet_agent_session`). The board names such a session as that row
-is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140); nothing else reads it. It
-goes with the session (:data:`_SESSION_META_KINDS`)."""
+is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140), and the usage figures count
+its turns under the account that row ran on (:meth:`SqliteStore.session_runs`). It goes with
+the session (:data:`_SESSION_META_KINDS`)."""
 
 
 def _just_past(prefix: str) -> str:
