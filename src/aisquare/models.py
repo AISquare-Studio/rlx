@@ -1106,8 +1106,10 @@ class SessionUsage(BaseModel):
     updated_at: datetime
     ended_at: datetime | None = None
     account_slot: int | None = None
-    """The Claude Code account the session ran under (``claude_account`` slot; 1 is the
-    machine's plain ``claude``); ``None`` for a directory no slot names, or before it was read."""
+    """The account whose folder holds the session's transcript (``claude_account`` slot; 1 is the
+    machine's plain ``claude``): the one it began on. One moved to another since keeps it, and
+    its turns are counted under the account each ran on (``store.session_runs``). ``None`` for a
+    directory no slot names, or before it was read."""
     account_type: str | None = None
     """That account's subscription type (``pro``, ``max``, ``team``, ``api`` …) when the
     session was recorded or first attributed; ``None`` until it could be read."""
@@ -1198,8 +1200,8 @@ USAGE_RANGES: tuple[UsageRange, ...] = ("today", "7d", "30d", "lifetime")
 
 
 class UsageTurnRow(BaseModel):
-    """A recorded turn with the account and repository its session ran under: what the
-    dashboard sums (``store.usage_turn_rows``)."""
+    """A recorded turn with the account it ran on and the repository its session ran in: what
+    the dashboard sums (``store.usage_turn_rows``)."""
 
     session_id: str
     repo_id: str

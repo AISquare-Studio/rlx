@@ -30,14 +30,16 @@ experiment never measured.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
+from typing import TYPE_CHECKING
 
 from aisquare.core import paths, pricing, prompt_origin
 from aisquare.core import usage as usage_core
 from aisquare.core.ids import new_trace_id, new_usage_id
+from aisquare.core.session_runs import SessionRuns
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import active_project
 from aisquare.models import (
@@ -53,6 +55,9 @@ from aisquare.models import (
     TurnUsage,
     UsageTrigger,
 )
+
+if TYPE_CHECKING:
+    from aisquare.core.agent_adapters.types import TurnsScan
 
 
 def baseline_turn(
@@ -320,8 +325,19 @@ def _record_usage(
         else:
             project_id = existing.project_id
             attribution = (None, None, None)
+        state = existing.state if existing else None
+        own = existing.account_slot if existing else attribution[0]
+        runs = store.session_runs(session_id).get(session_id)
         began = time.perf_counter()
-        scan = reader.usage(transcript, existing.state if existing else None)
+        scanned: TurnsScan | None = None
+        if runs is not None and runs.moved_since(existing.updated_at if existing else None, own):
+            # It went on to another account since its last record. What it added may begin with
+            # a turn of the account it left, which no hook recorded (killed mid-turn): read
+            # turn by turn, as the sweep does, each kept at the time it ended, so each counts
+            # under the account it ran on. The late SessionEnd of the process it left is this
+            # too: all it adds ended before the move.
+            scanned = reader.turns(transcript, state, _slot_cut(runs, own))
+        scan = scanned.scan if scanned is not None else reader.usage(transcript, state)
         scan_ms = (time.perf_counter() - began) * 1000
         if scan is None:
             return None  # no token record in this agent's transcript: never a 0-token row
@@ -331,8 +347,12 @@ def _record_usage(
         total = usage_core.Usage.from_dict(existing.usage) if existing else usage_core.Usage()
         total.add(delta)
         session_totals = total.totals()
-        turn_totals = delta.totals()
-        turns = (existing.turns if existing else 0) + (0 if delta.is_empty() else 1)
+        stretches = [] if delta.is_empty() else [(now, delta)]
+        if scanned is not None and scanned.turns:
+            stretches = [
+                (_usage_ended_at(chunk.ended_at, now), chunk.usage) for chunk in scanned.turns
+            ]
+        turns = (existing.turns if existing else 0) + len(stretches)
         session = SessionUsage(
             session_id=session_id,
             project_id=project_id,
@@ -354,36 +374,56 @@ def _record_usage(
             # not an end and adds nothing returned above.
             ended_at=now if ended else None,
         )
-        turn = (
-            None
-            if delta.is_empty()
-            else TurnUsage(
-                id=new_usage_id(),
-                session_id=session_id,
-                project_id=project_id,
-                trace_id=trace_id,
-                seq=turns,
-                trigger=trigger,
-                recorded_at=now,
-                usage=delta.to_dict(),
-                total_tokens=turn_totals.total,
-                weighted=turn_totals.weighted,
-                cost_usd=turn_totals.cost_usd,
-                scan_ms=round(scan_ms, 3),
+        rows: list[TurnUsage] = []
+        counts = (0, 0, 0)
+        for seq, (ended_at, spent) in enumerate(stretches, start=turns - len(stretches) + 1):
+            closes = seq == turns  # the turn this hook closes; one before it no hook recorded
+            figures = spent.totals()
+            counts = (
+                figures.input + figures.cache_write + figures.cache_read,
+                figures.output,
+                spent.tool_calls,
             )
-        )
-        counts = (
-            turn_totals.input + turn_totals.cache_write + turn_totals.cache_read,
-            turn_totals.output,
-            delta.tool_calls,
-        )
+            rows.append(
+                TurnUsage(
+                    id=new_usage_id(),
+                    session_id=session_id,
+                    project_id=project_id,
+                    trace_id=trace_id if closes else None,
+                    seq=seq,
+                    trigger=trigger if closes else "stop",
+                    recorded_at=ended_at,
+                    usage=spent.to_dict(),
+                    total_tokens=figures.total,
+                    weighted=figures.weighted,
+                    cost_usd=figures.cost_usd,
+                    scan_ms=round(scan_ms, 3) if closes else None,
+                )
+            )
+        turn = rows.pop() if rows else None
         written = store.record_usage(
             session,
             turn,
-            previous_state=existing.state if existing else None,
+            previous_state=state,
             metric_counts=counts,
+            more_turns=rows,
         )
     return turn if written else None
+
+
+def _slot_cut(runs: SessionRuns, own: int | None) -> Callable[[str], str]:
+    """What a moved session's transcript is cut by: the account it ran on at each entry."""
+    from aisquare.services import usage_stats  # lazy: it imports this module
+
+    return lambda stamp: usage_stats.slot_key(runs, stamp, own)
+
+
+def _usage_ended_at(stamp: str, now: datetime) -> datetime:
+    """When a turn read off the transcript ended: never after ``now``, and ``now`` where its
+    entries carry no time."""
+    from aisquare.services import usage_stats  # lazy: it imports this module
+
+    return min(usage_stats._transcript_stamp(stamp) or now, now)
 
 
 def _attribution(
