@@ -28,13 +28,15 @@
 //!   SIGTERM, [`KILL_GRACE`], then SIGKILL). `rlxd stop` waits 30 s for all of rlxd's stop.
 //! - **Native Windows** has no rlx service in this release (`rlx service run` refuses
 //!   there): `service.start` starts nothing, and `status.service.error` says
-//!   `service_unsupported`.
+//!   `service_unsupported`. Its logon task starts rlxd all the same (#19, SP3), so rlxd reads
+//!   start at login itself there, as the child does elsewhere: `rlx service reconcile` as
+//!   rlxd starts and every [`AUTOSTART_EVERY`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use rlxd_client::{Home, install};
@@ -75,6 +77,10 @@ const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 /// The longest line the child may write; a longer one is passed over.
 const MAX_LINE: usize = 1 << 20;
+
+/// How often start at login is read again where no child reads it
+/// (`service_rlxd.AUTOSTART_SECONDS`, the child's).
+pub const AUTOSTART_EVERY: Duration = Duration::from_secs(600);
 
 /// The logs, and their size and old logs kept.
 const LOG_NAME: &str = "service.log";
@@ -156,6 +162,7 @@ impl Service {
             env: env.clone(),
         });
         let (stop, stopping) = watch::channel(false);
+        let until = stopping.clone();
         let wants = shared.wanted.subscribe();
         let task = tokio::spawn(supervise(Arc::clone(&shared), wants, stopping, env));
         let service = Arc::new(Self {
@@ -165,6 +172,9 @@ impl Service {
         });
         if wanted {
             service.ask();
+        }
+        if reads_autostart_itself() {
+            tokio::spawn(keep_autostart_read(Arc::downgrade(&service), until));
         }
         Ok(service)
     }
@@ -235,6 +245,51 @@ impl Service {
             .take();
         if let Some(task) = task {
             let _ = task.await;
+        }
+    }
+}
+
+/// Whether rlxd reads start at login itself: on native Windows, whose rlx service has no
+/// child to say it.
+#[cfg(not(feature = "debug-methods"))]
+fn reads_autostart_itself() -> bool {
+    cfg!(windows)
+}
+
+/// Test builds: `RLXD_TEST_READS_AUTOSTART=1` too, so the read is tested on every platform.
+#[cfg(feature = "debug-methods")]
+fn reads_autostart_itself() -> bool {
+    cfg!(windows) || std::env::var_os("RLXD_TEST_READS_AUTOSTART").is_some_and(|on| on == "1")
+}
+
+/// Reads start at login now and every [`AUTOSTART_EVERY`] until rlxd stops: the choice is
+/// written off when the OS took the login item away, never added back (addendum 7.2). A read
+/// that fails leaves `status.autostart` as it was, and is said once.
+async fn keep_autostart_read(service: Weak<Service>, mut stopping: watch::Receiver<bool>) {
+    let mut said = false;
+    loop {
+        let Some(now) = service.upgrade() else {
+            return;
+        };
+        let read = tokio::select! {
+            biased;
+            () = stopped(&mut stopping) => return,
+            read = now.refresh_autostart() => read,
+        };
+        drop(now);
+        match read {
+            Ok(_) => said = false,
+            Err(error) if !said => {
+                info!("start at login was not read: {}", error.message);
+                said = true;
+            }
+            Err(_) => {}
+        }
+        if timeout(AUTOSTART_EVERY, stopped(&mut stopping))
+            .await
+            .is_ok()
+        {
+            return;
         }
     }
 }

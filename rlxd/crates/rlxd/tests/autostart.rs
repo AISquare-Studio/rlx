@@ -154,6 +154,24 @@ fn the_service_tells_rlxd_start_at_login_as_it_starts() {
     );
 }
 
+/// Native Windows' rlxd has no child to read it, so it reads it as it starts, by itself
+/// (#19, SP3): the OS's removal of the task is then written off with nobody asking.
+#[test]
+fn an_rlxd_with_no_service_child_reads_start_at_login_itself_as_it_starts() {
+    let home = TestHome::new()
+        .with_rlx(fake_service("autostart"))
+        .with_env("RLXD_TEST_READS_AUTOSTART", "1");
+    home.start();
+    eventually("status.autostart, read by rlxd", || {
+        !home.status()["autostart"].is_null()
+    });
+    assert_eq!(
+        calls(&home),
+        ["--json service reconcile"],
+        "read once, as it starts"
+    );
+}
+
 #[test]
 fn an_rlxd_the_os_started_at_login_says_so() {
     let home = TestHome::new().with_rlx(fake_service("runs"));
