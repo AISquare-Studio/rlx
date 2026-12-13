@@ -124,7 +124,11 @@ def _told_as_windows_tells_a_junction(
     def lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
         found = real_lstat(path, *args, **kwargs)
         if kwargs.get("dir_fd") is None and disguised(path):
-            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG)
+            own = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+            # The link's own owner, size, times and volume, as a junction's lstat has its own
+            # (JF2's walks size and date what they meet): only its kind is a junction's.
+            own.update(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG)
+            return SimpleNamespace(**own)
         return found
 
     def stat_of(path: Any, *args: Any, follow_symlinks: bool = True, **kwargs: Any) -> Any:

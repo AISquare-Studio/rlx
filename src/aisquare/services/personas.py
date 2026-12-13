@@ -1367,8 +1367,11 @@ def _copy_without_links(
     ``<repo>/.aisquare/personas``, the layer that is committed, and an export wrote it
     out again (review of #240, finding 15). The owner's ruling is to skip and say so: a
     link, to a file or a directory, at any depth and wherever it points, is never
-    followed, its target never copied and the link itself not recreated. Everything else
-    is copied as before; ``leave_out`` names what the top level also leaves behind.
+    followed, its target never copied and the link itself not recreated. A Windows junction
+    is such a link (``paths.is_link_or_junction``): ``is_symlink`` says it is none, and
+    ``copytree`` goes into one on purpose, so the copy took in a folder that was not the
+    persona's (JF2). Everything else is copied as before; ``leave_out`` names what the top
+    level also leaves behind.
 
     Each caller refuses a copy into itself and counts the copy first; this is the belt under
     both (SL-1): a ``staged`` inside ``origin`` is refused here too, and the copy stops at the
@@ -1380,7 +1383,7 @@ def _copy_without_links(
 
     def ignore(folder: str, names: list[str]) -> list[str]:
         here = Path(folder)
-        links = [name for name in names if (here / name).is_symlink()]
+        links = [name for name in names if _a_link(here / name)]
         skipped.extend((here / name).relative_to(origin).as_posix() for name in links)
         left = [*links, *leave_out] if here == origin else links
         budget.take(entries=sum(1 for name in names if name not in left))
@@ -1435,7 +1438,11 @@ class _Budget:
             skip = leave_out if folder == origin else ()
             try:
                 with os.scandir(folder) as listing:
-                    entries = [e for e in listing if not e.is_symlink() and e.name not in skip]
+                    entries = [
+                        e
+                        for e in listing
+                        if not paths.lists_a_link_or_junction(e) and e.name not in skip
+                    ]
             except OSError:
                 continue  # the copy itself says what it cannot read
             for entry in entries:
@@ -1558,6 +1565,16 @@ def _write_provenance(
     )
 
 
+def _a_link(path: Path | str) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (``paths.is_link_or_junction``, JF2); ``False`` where it cannot be looked at, as
+    ``is_symlink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
+
+
 def _occupied(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
@@ -1638,7 +1655,8 @@ def _clear_away(top: Path) -> list[Path]:
     read-only folder (a home's module caches are) stopped ``rmtree``. Where the system can, an
     entry goes by its name in its folder, through the folder's descriptor, so no path is spelled
     whole and a copy nested past the system's path limit still goes; on Windows each path is
-    spelled with the ``\\\\?\\`` prefix, which lifts its 260-character limit."""
+    spelled with the ``\\\\?\\`` prefix, which lifts its 260-character limit. A link or a
+    Windows junction in it is removed, or named as left, itself: never gone into (JF2)."""
     if not _occupied(top):
         return []
     if sys.platform != "win32" and _BY_DESCRIPTOR:
@@ -1658,8 +1676,10 @@ def _clear_away(top: Path) -> list[Path]:
     if not _occupied(top):
         return []
     found: list[Path] = []
-    for folder, _folders, files in os.walk(top):
-        found.extend(Path(folder) / name for name in files)
+    for folder, inside, files in os.walk(top):
+        links = [name for name in inside if _a_link(os.path.join(folder, name))]
+        inside[:] = [name for name in inside if name not in links]  # named, never gone into
+        found.extend(Path(folder) / name for name in (*links, *files))
         if len(found) > _LEFT_NAMED:
             break
     return found[: _LEFT_NAMED + 1] or [top]
@@ -1667,17 +1687,32 @@ def _clear_away(top: Path) -> list[Path]:
 
 def _clear_by_path(top: str) -> None:
     """:func:`_clear_away` where no descriptor names an entry (Windows): each file made writable
-    (a read-only one cannot be deleted there), then removed, deepest first, by its whole path."""
-    for folder, folders, files in os.walk(top, topdown=False):
+    (a read-only one cannot be deleted there), then removed, and each folder after all it
+    holds, by its whole path. A link or a Windows junction met is removed itself, never made
+    writable nor gone into: ``os.walk`` asks ``islink``, which says a junction is none, so it
+    went into one, and emptied the folder it leads to (JF2)."""
+    folders: list[str] = []
+    for folder, inside, files in os.walk(top):
         _make_writable(folder)
+        folders.append(folder)
+        own: list[str] = []
+        for name in inside:
+            path = os.path.join(folder, name)
+            if _a_link(path):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)  # the link itself, never where it leads
+            else:
+                own.append(name)
+        inside[:] = own  # the walk goes into none of them
         for name in files:
             path = os.path.join(folder, name)
-            _make_writable(path)
+            if not _a_link(path):
+                _make_writable(path)
             with contextlib.suppress(OSError):
                 os.unlink(path)
-        for name in folders:
-            with contextlib.suppress(OSError):
-                os.rmdir(os.path.join(folder, name))
+    for folder in reversed(folders[1:]):  # deepest first: each after all it holds
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
 
 
 def _make_writable(path: str) -> None:
@@ -1717,7 +1752,10 @@ def _replace_file(path: Path, data: bytes) -> None:
 
 
 def _discard(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
+    """Remove the persona ``path`` a publish replaced: a link, or a Windows junction, as a
+    link (``unlink`` removes a junction itself, never what it leads to). ``rmtree`` refuses a
+    junction given it, so a replaced junction failed the publish after its rename (JF2)."""
+    if _a_link(path) or path.is_file():
         path.unlink()
     else:
         shutil.rmtree(path)

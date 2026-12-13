@@ -8,7 +8,10 @@ judgement of an ended agent's tree (``services.fleet._why_kept``) read it here, 
 never by a directory's name, so no language's build output is special.
 
 Every walk here is ``lstat``-based and follows no symlink, so a link out of a tree is never
-read through, and a tagged directory is not descended into: its contents are the cache's.
+read through, and a tagged directory is not descended into: its contents are the cache's. A
+Windows junction is a link here too (``paths.is_folder_of_its_own``, JF2): its ``lstat`` and
+its listing say it is a directory, so the walks went where it leads, judged what lies there,
+and walked a cycle of junctions (two workspace packages linked to each other) without end.
 
 **A tag never authorises a root, nor anything holding a git checkout** (review of #58, C2): a
 ``CACHEDIR.TAG`` at the root of what is judged (a tree, a checkout, a scratchpad, a session)
@@ -30,6 +33,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from aisquare.core import paths
+
 TAG = "CACHEDIR.TAG"
 SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 """What a ``CACHEDIR.TAG`` starts with, by the spec; a file without it tags nothing."""
@@ -41,7 +46,7 @@ for a live coder's tree only (``services.tidy``)."""
 
 def _is_dir(path: Path) -> bool:
     try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
+        return paths.is_folder_of_its_own(os.lstat(path))
     except OSError:
         return False
 
@@ -201,7 +206,7 @@ def holds_repository(path: Path, *, below_only: bool = False) -> bool:
                 if top and below_only:
                     continue  # the checkout's own repository: never walked into, nor counted
                 return True
-            if not entry.is_dir(follow_symlinks=False):
+            if not paths.lists_a_folder_of_its_own(entry):
                 if (
                     entry.is_file(follow_symlinks=False)
                     and _bundle_or_unread(entry.path) is not False
@@ -247,7 +252,7 @@ def newest_mtime(path: Path, *, limit: int = 200_000) -> float | None:
             except OSError:
                 return None
             newest = max(newest, info.st_mtime)
-            if stat.S_ISDIR(info.st_mode):
+            if paths.is_folder_of_its_own(info):
                 if _device(entry.path) != device:
                     return None  # a mount: what is on it is not ours to date (M3)
                 pending.append(Path(entry.path))
@@ -305,7 +310,7 @@ def cache_dirs(root: Path, *, skip: Callable[[Path], bool] | None = None) -> lis
 
 
 def _subdirectories(path: Path) -> list[Path]:
-    return [Path(entry.path) for entry in _entries(path) if entry.is_dir(follow_symlinks=False)]
+    return [Path(entry.path) for entry in _entries(path) if paths.lists_a_folder_of_its_own(entry)]
 
 
 def _there(path: Path) -> bool:
@@ -434,7 +439,7 @@ def remove_within(path: Path, root: Path, *, allows: Callable[[Path], bool] | No
     ``root``'s (a tree reached through a link deletes nothing outside it), and one ``allows``
     (a caller's own roots: ``rlx tidy``'s) refuses (review of #58)."""
     info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode):
+    if paths.is_link_or_junction(info):
         raise ValueError(f"{path} is a link")
     if allows is not None and not allows(path):
         raise ValueError(f"{path} is outside the folders the caller may delete in")
@@ -469,7 +474,7 @@ def allocated_bytes(root: Path) -> int:
     except OSError:
         return 0
     total = counted(top)
-    if not stat.S_ISDIR(top.st_mode):
+    if not paths.is_folder_of_its_own(top):
         return total
     pending = [root]
     while pending:
@@ -480,6 +485,6 @@ def allocated_bytes(root: Path) -> int:
             except OSError:
                 continue
             total += counted(info)
-            if stat.S_ISDIR(info.st_mode) and _device(entry.path) == top.st_dev:
+            if paths.is_folder_of_its_own(info) and _device(entry.path) == top.st_dev:
                 pending.append(Path(entry.path))
     return total

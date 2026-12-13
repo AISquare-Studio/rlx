@@ -47,8 +47,6 @@ from tests.test_claude_accounts import _sign_in
 from tests.test_claude_keychain import _item
 from tests.test_lifecycle_upgrade import Machine, Tool, machine, tool  # noqa: F401
 from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
-    JUNCTION_TAG,
-    ON_WINDOWS,
     _told_as_windows_tells_a_junction,
 )
 from tests.test_ui_doctor_handoff import Terminal, terminal  # noqa: F401
@@ -577,52 +575,36 @@ def test_a_crash_before_the_old_logins_go_rolls_back_to_the_home_as_it_was(
     assert home_migration.planned_move() is not None  # and it can be run again
 
 
-@pytest.mark.parametrize(
-    "made",
-    [
-        pytest.param("a junction", marks=ON_WINDOWS),
-        "a symbolic link told as Windows tells a junction",
-    ],
-)
 def test_a_crash_after_the_link_is_made_rolls_back_a_junction_too(
     old_home: Path,
     user_home: Path,
     keychain: FakeSecurity,
     monkeypatch: pytest.MonkeyPatch,
-    made: str,
 ) -> None:
     """JF1's sweep, reviewer-l's NIT: a crash after the move made the link at ``~/.aisquare``
     and before the journal said so. The roll-back then tells that link by looking at it, and
     asked ``is_symlink``, which says a junction is none: on Windows without Developer Mode the
     move makes a junction there (``_make_junction``), and the roll-back left it, so the root
     was never renamed back (``_undo_root`` found ``~/.aisquare`` there) and ``~/.rlx`` stayed.
-    A real junction on Windows, the move's own (``os.symlink`` refused there, as without
-    Developer Mode); on every OS a symbolic link told as Windows tells a junction."""
+    The whole move and roll-back, the move's symbolic link told as Windows tells a junction:
+    this module is POSIX's (its Keychain is a POSIX script). A real junction, the move's own,
+    is rolled back on Windows' legs by
+    ``test_a_junction_is_a_link_where_rlx_makes_or_removes_folders.py``
+    (JF2: a "junction" param here ran on no leg)."""
     aisquare = user_home / ".aisquare"
     before, items = _tree(old_home), keychain.items()
     rows = _store_rows(old_home, paths.OLD_STORE)
-    real_symlink = os.symlink
-
-    def no_symlink_at_the_old_home(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-        if made == "a junction" and Path(dst).name == paths.OLD_HOME_NAME:
-            raise OSError(errno.EPERM, "A required privilege is not held by the client")
-        real_symlink(src, dst, *args, **kwargs)
 
     with pytest.MonkeyPatch.context() as crash:
-        crash.setattr(os, "symlink", no_symlink_at_the_old_home)
         _crash_in(crash, "link", "after")
         with pytest.raises(Crash):
             home_migration.move_home()
     unfinished = home_migration.planned_move()
     assert unfinished is not None and unfinished.journal is not None, "the premise: a journal"
     assert unfinished.journal.flipped and not unfinished.journal.linked, "the premise: unsaid"
-    if made == "a junction":
-        assert getattr(os.lstat(aisquare), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
-    else:
-        assert aisquare.is_symlink(), "the premise: the move's link"
-    told = (aisquare,) if made.endswith("tells a junction") else ()
+    assert aisquare.is_symlink(), "the premise: the move's link"
 
-    with _told_as_windows_tells_a_junction(monkeypatch, *told):
+    with _told_as_windows_tells_a_junction(monkeypatch, aisquare):
         assert home_migration.roll_back_move() is True
 
     assert not os.path.lexists(user_home / ".rlx")

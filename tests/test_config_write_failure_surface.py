@@ -21,8 +21,10 @@ is the half of this that makes the ruling mean anything.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -36,6 +38,11 @@ from aisquare.core import paths
 from aisquare.core.config import AppConfig, save_config
 from aisquare.core.state import RuntimeState, set_state
 from tests.fsperms import can_deny_writes, can_symlink, unwritable
+from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
+    ON_WINDOWS,
+    _junction,
+    _told_as_windows_tells_a_junction,
+)
 
 
 def _config_symlinked_into_an_unwritable_directory(tmp_path: Path) -> Path:
@@ -491,3 +498,43 @@ def test_home_blocker_names_a_dangling_symlink(
     dangling.symlink_to(tmp_path / "nowhere")
     monkeypatch.setenv(paths.HOME_ENV_VAR, str(dangling))
     assert common.home_blocker() == dangling
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        pytest.param(
+            "a symbolic link told as Windows tells a junction",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="a real junction is made there instead"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("below", [False, True], ids=["at the home", "on the way to it"])
+def test_home_blocker_names_a_dangling_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, below: bool
+) -> None:
+    """JF2: a dangling Windows junction blocks the home as a dangling symlink does (``mkdir``
+    refuses, ``FileExistsError``), but ``is_symlink()`` says a junction is none, so the walk
+    went past it to the folder above and named nothing: the refusal named the home, not the
+    junction to move. It is named now, at the home or on the way to it. A real junction on
+    Windows, its folder removed after it was made; elsewhere a dangling symbolic link told as
+    Windows tells a junction."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    dangling = tmp_path / "dangling"
+    if kind == "a junction":
+        _junction(dangling, gone)
+        told: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    else:
+        dangling.symlink_to(gone, target_is_directory=True)
+        told = _told_as_windows_tells_a_junction(monkeypatch, dangling)
+    gone.rmdir()
+    home = dangling / "nested" / "home" if below else dangling
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(home))
+
+    with told:
+        assert not dangling.exists() and not dangling.is_symlink(), "the premise: unseen"
+        assert common.home_blocker() == dangling
