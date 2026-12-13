@@ -37,9 +37,12 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
 
 On macOS, Linux and WSL2, the line above installs only what your machine is
 missing: uv, a Python of its own, rlx, tmux, gh, git and Claude Code, and Node for
-browser tools if you want them. It registers the git repo you run it from, wires
-your agent's hooks so every session gets its memory, and offers to open rlx.
-Running it again is a no-op. For Codex too, end the line with `| sh -s -- --agent both` instead of
+browser tools if you want them. It registers the git repo you run it from and
+wires your agent's hooks so every session gets its memory. On a new install it
+ends in rlx, which asks for the first repo to work on. Running it again is a
+no-op when everything is current; over an older install it upgrades rlx in place
+and keeps your projects, accounts and agents as they are, with nothing to remove
+first. For Codex too, end the line with `| sh -s -- --agent both` instead of
 `| sh` (`| sh -s -- --agent codex` for Codex alone). To read it first, it is
 `install.sh` at the root of this repository.
 
@@ -55,14 +58,15 @@ The package is `aisquare-cli`. Its command is `rlx`; `relax`, `asq` and
 
 ## Get started
 
-`rlx` opens on Welcome, three steps to a running fleet:
+A new install opens rlx on Welcome, which asks for the first git repo to work on:
 
-1. **Project:** use the folder you are in, or choose another.
+1. **Pick a repo:** the repository you installed from is offered first, or type
+   another folder.
 2. **Coding agent:** Claude Code or Codex. Connect it: Welcome links its
    install page if it is missing, and offers the sign-in if it is signed out.
-3. **Fleet:** press *Start fleet*: the manager's pane opens. Answer the
-   agent's one-time question about trusting the folder there, and the two
-   coders start on their own: a manager and two coders, each a real session.
+3. **Manager:** picking the repo starts its manager, and its pane opens. Answer the
+   agent's one-time question about trusting the folder there. The manager starts
+   coders, testers and reviewers itself when there is work, each a real session.
    **Type your goal to the manager in plain words.**
 
 Click an agent to drive its session. **Press `F12`** to hand focus back to the

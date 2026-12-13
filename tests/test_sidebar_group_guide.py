@@ -18,17 +18,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.segment import Segment
 from textual import events
 from textual.color import Color
 from textual.containers import VerticalScroll
-from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.strip import Strip
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import GroupEmptyLine, GroupHeader, ProjectCard, ProjectTitle
-from aisquare.cli.ui.theme import GUIDE_STRENGTH, RLX_THEME, guide_colours
+from aisquare.cli.ui.theme import BAND_ACCENT_VARIABLE, GUIDE_STRENGTH, RLX_THEME, guide_colours
 from aisquare.core.store import store_session
 from aisquare.services import project_groups as groups_service
 from tests.test_ui_agent_mark_contrast import contrast
@@ -83,22 +84,34 @@ def _name(widget: Widget) -> str:
 
 def _column(app: FleetApp) -> list[Cell]:
     """The list's first column, top to bottom, as drawn: one cell per row of every row shown.
-    The rows are checked to touch, so the cells are the screen's column, with no gap."""
+    The rows are checked to touch, so the cells are the screen's column, with no gap. Read off
+    the screen, not each row's own render: a member card's line is drawn by its lines (its
+    header, its agents), each a widget of its own (SB1)."""
     holder = app.sidebar.query_one("#projects", VerticalScroll)
     shown = [w for w in holder.children if w.display and w.outer_size.height]
     cells: list[Cell] = []
     for above, below in itertools.pairwise(shown):
         assert below.region.y == above.region.bottom, (_name(above), _name(below))
+    screen = [strip for (strip,) in app.screen._compositor.render_full_update(simplify=True).strips]
     for widget in shown:
-        for y in range(widget.outer_size.height):
-            strip = widget.render_lines(Region(0, y, widget.outer_size.width, 1))[0]
-            first = next(iter(strip))
+        for y in range(widget.region.y, widget.region.bottom):
+            first = _cell_at(screen[y], holder.region.x)
             style = first.style
             ink = style.color if style is not None else None
             ground = style.bgcolor if style is not None else None
             number = ink.number if ink is not None else None
             cells.append((_name(widget), first.text[:1], _rgb(ink), _rgb(ground), number))
     return cells
+
+
+def _cell_at(strip: Strip, x: int) -> Segment:
+    """The one-cell segment drawn at column ``x`` of a screen line."""
+    start = 0
+    for segment in strip:
+        if start + segment.cell_length > x:
+            return Segment(segment.text[x - start], segment.style)
+        start += segment.cell_length
+    raise AssertionError(f"no cell at {x}")
 
 
 def _runs(rows: list[str]) -> list[str]:
@@ -135,8 +148,12 @@ MEMBERS = {"prj_a", "prj_b", "prj_d", "empty"}
 
 
 async def _theme(pilot: Pilot[None], name: str) -> FleetApp:
+    """The list under ``name``, no row highlighted: a highlighted member's line draws its accent
+    in the line's cell (SB1, :func:`test_a_highlighted_members_accent_takes_the_lines_cell`)."""
     app = fleet_app(pilot)
     app.theme = name
+    await settle(app)
+    app.sidebar.select(None)
     await settle(app)
     return app
 
@@ -248,7 +265,8 @@ def test_the_line_costs_no_column(size: tuple[int, int], seeded: None) -> None:
         out = {}
         for project_id in ("prj_a", "prj_c"):
             card = card_for(app, project_id)
-            out[project_id] = card.content_region.x - card.region.x
+            header = card.query_one("#card-header")
+            out[project_id] = header.content_region.x - card.region.x
         out["lined"] = len(_lined_exactly(_column(app), MEMBERS))
         return out
 
@@ -298,11 +316,30 @@ def test_a_pinned_groups_members_draw_the_line_too(seeded: None) -> None:
         return _column(await _theme(pilot, "textual-dark"))
 
     cells = drive(go, size=(100, 30))
-    assert _runs([row for row, *_ in cells])[:5] == [
-        "SectionLabel",
+    assert _runs([row for row, *_ in cells])[:4] == [
         "group:tools",
         "prj_a",
         "prj_b",
         "prj_d",
     ], cells
     assert _lined_exactly(cells, MEMBERS) == [], cells
+
+
+def test_a_highlighted_members_accent_takes_the_lines_cell(seeded: None) -> None:
+    """cli highlighted, the keyboard elsewhere: its header's first cell is the highlight's
+    accent, ``▎`` in its own ink on the band, where the line was (SB1); its other lines and
+    every other member's draw the line, which runs on through it."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[Cell], str]:
+        app = await _theme(pilot, "textual-dark")
+        app.sidebar.select("project:prj_b")
+        app.screen.set_focus(None)
+        await settle(app)
+        return _column(app), app.get_css_variables()[BAND_ACCENT_VARIABLE]
+
+    cells, ink = drive(go, size=(100, 30))
+    header = cells.index(next(cell for cell in cells if cell[0] == "prj_b"))
+    accent = cells[header]
+    assert accent[1] == "\u258e" and accent[2] == Color.parse(ink).rgb, accent
+    rest = cells[:header] + cells[header + 1 :]
+    assert _lined_exactly(rest, MEMBERS) == [], rest

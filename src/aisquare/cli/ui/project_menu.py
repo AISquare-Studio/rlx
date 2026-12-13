@@ -236,7 +236,7 @@ class ProjectMenu(RowMenu):
             yield Static(Text(display_name(self.project)), id="project-menu-title")
             yield MenuOptions(
                 Option("✎ Rename", id=RENAME),
-                Option(f"📌 {pin}", id=PIN),
+                Option(icons.with_icon(icons.PINNED_ICON, pin), id=PIN),
                 Option(f"{icons.SETTINGS_ICON} Open settings", id=SETTINGS),
                 None,
                 *self.agent_options(),
@@ -304,7 +304,7 @@ class GroupMenu(RowMenu):
             yield Static(title, id="project-menu-title")
             yield MenuOptions(
                 Option("✎ Rename…", id=RENAME),
-                Option(f"📌 {pin}", id=PIN),
+                Option(icons.with_icon(icons.PINNED_ICON, pin), id=PIN),
                 Option(fold, id=COLLAPSE),
                 *([None, *moves] if moves else []),
                 id="project-menu-options",

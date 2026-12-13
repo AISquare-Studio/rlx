@@ -4,16 +4,18 @@ Every mark the app drew as an emoji is here, one table per kind, and every drawe
 here: a role's icon (its row in the sidebar, the agent view's header, the project view's team
 line, the Board's team block and Stream), a group's and a project's, the four state marks that
 were emoji (an agent at its usage limit, one that exited, one paused, one that could not be
-moved), Settings' and silence's. The owner's model is waiting's ``◦``: one cell, a text glyph,
-in the theme's ink, the same on macOS, Linux and Windows. An emoji took two cells, or one or
-two by terminal and font, and painted its own colours over the theme's.
+moved) and done's (an agent that finished and was stopped, AS1), Settings', silence's and power
+saver's quick toggle's (QT1). The
+owner's model is waiting's ``◦``: one cell, a text glyph, in the theme's ink, the same on
+macOS, Linux and Windows. An emoji took two cells, or one or two by terminal and font, and
+painted its own colours over the theme's.
 
 How each is tinted is the drawer's: a role's icon in its role's ink (``theme.role_ink``, the
 colour the Board gives that role, BF13), the bar's own text colour on the highlight bar; a group
 and a project in the muted ink; a state mark in its state's tone (``sidebar.STATE_TONE``).
 
 The owner's four sets are here whole (:data:`SETS`), and the person picks the one drawn: ``[ui]
-icons`` (App settings ▸ Display ▸ *Icons*: Outline, the default, Solid, Symbols or a colour
+icons`` (App settings ▸ Display ▸ *Icons*: Outline, Solid, Symbols, the default, or a colour
 bar; :data:`STYLES`). The shell applies it at its start and again as it is chosen
 (:func:`draw_style`), and every export below is then that set's. So a drawer reads a mark
 here as it draws it (``icons.GROUP_ICON``, :func:`role_icon`), never a copy taken at its
@@ -57,9 +59,15 @@ class IconSet(NamedTuple):
     paused: str
     """An agent paused: Resume brings it back on the same task. The Pause button and menu
     entries draw it too: one mark, one meaning (Q4)."""
+    suspended: str
+    """An agent suspended (CZ1): its process, or one it runs, stopped, which asq's Resume
+    continues (``services.suspended``). Its row's mark and its pane's bar."""
     not_moved: str
     """A hand-over that failed: an agent at its limit that could not be moved to another
     account (RA11), on its row, in the needs-you lane and in its view."""
+    done: str
+    """An agent that had finished and that auto-stop stopped (AS1): its row is dim, ``done ·
+    wakes when told``, and anything addressed to it brings it back with its session."""
     settings: str
     """*Settings*' row in the sidebar's footer, the hub's title, and the words that name it."""
     sound_on: str
@@ -67,6 +75,13 @@ class IconSet(NamedTuple):
     sound_off: str
     """The toggle while silence is on, struck through in the muted ink (``sidebar.SilenceToggle``):
     where it is :attr:`sound_on`'s glyph, the stroke says silence is on."""
+    power_saver: str
+    """Power saver's quick toggle (QT1, ``sidebar.PowerSaverToggle``), beside silence's: muted
+    while power saver is off, lit in the theme's accent while it is on."""
+    pinned: str
+    """A pinned group's or project's mark (PN1): after its name on its sidebar row, in the muted
+    ink, and on the Pin / Unpin entries of its menu. It took the place of a "Pinned" heading
+    line, whose colour emoji no theme followed."""
 
 
 def _roles(
@@ -92,12 +107,26 @@ def _roles(
     }
 
 
-_STATES = {"exited": "◌", "limited": "◔", "paused": "‖", "not_moved": "⊘"}
+_STATES = {
+    "exited": "◌",
+    "limited": "◔",
+    "paused": "‖",
+    "suspended": "☾",
+    "not_moved": "⊘",
+    "done": "✓",
+}
 """The state marks, the same in every set."""
 _GEAR = "\u2699\ufe0e"
 """⚙ in its text presentation (VS15): a monotone gear, never the coloured emoji."""
 _SOUND = {"sound_on": "♪", "sound_off": "♪"}
 """Silence's toggle in every set: one glyph, muted while silence is on."""
+_POWER = {"power_saver": "\u21af"}
+"""↯ (U+21AF, a downward zigzag arrow), power saver's quick toggle in every set (QT1), until the
+owner picks one: one cell, a text glyph in the theme's ink. Never ⚡, an emoji: two cells, and
+a colour of its own."""
+_PIN = {"pinned": "\u2605"}
+"""★, the pinned mark in every set (the owner's pick, PN1): read as "kept at the top". Its
+East-Asian width is ambiguous, as the sets' ◇, □ and ♪ are."""
 
 SETS: dict[str, IconSet] = {
     "A": IconSet(
@@ -109,6 +138,8 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_POWER,
+        **_PIN,
     ),
     "B": IconSet(
         name="Outline",
@@ -119,6 +150,8 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_POWER,
+        **_PIN,
     ),
     "C": IconSet(
         name="Symbols",
@@ -129,6 +162,8 @@ SETS: dict[str, IconSet] = {
         settings=_GEAR,
         **_STATES,
         **_SOUND,
+        **_POWER,
+        **_PIN,
     ),
     "D": IconSet(
         name="Bar",
@@ -139,6 +174,8 @@ SETS: dict[str, IconSet] = {
         settings="≡",
         **_STATES,
         **_SOUND,
+        **_POWER,
+        **_PIN,
     ),
 }
 """The owner's four candidate sets (IC1), as the contract gives them."""
@@ -171,10 +208,14 @@ PROJECT_ICON = ACTIVE.project
 EXITED_ICON = ACTIVE.exited
 LIMITED_ICON = ACTIVE.limited
 PAUSED_ICON = ACTIVE.paused
+SUSPENDED_ICON = ACTIVE.suspended
 NOT_MOVED_ICON = ACTIVE.not_moved
+DONE_ICON = ACTIVE.done
 SETTINGS_ICON = ACTIVE.settings
 SOUND_ON_ICON = ACTIVE.sound_on
 SOUND_OFF_ICON = ACTIVE.sound_off
+POWER_SAVER_ICON = ACTIVE.power_saver
+PINNED_ICON = ACTIVE.pinned
 SETTINGS_NAME = f"{SETTINGS_ICON} Settings"
 """*Settings* as the sidebar draws it, for the words that name it ("Restart all… under
 Settings"): one mark, the drawn one."""
@@ -187,8 +228,8 @@ def draw_style(style: object) -> bool:
     this module exports is that set's. Whether that changed the set drawn: the shell then
     repaints, as for a theme change."""
     global ACTIVE, ROLE_ICON, CUSTOM_ROLE_ICON, GROUP_ICON, PROJECT_ICON, EXITED_ICON
-    global LIMITED_ICON, PAUSED_ICON, NOT_MOVED_ICON, SETTINGS_ICON, SOUND_ON_ICON
-    global SOUND_OFF_ICON, SETTINGS_NAME, _applied
+    global LIMITED_ICON, PAUSED_ICON, SUSPENDED_ICON, NOT_MOVED_ICON, DONE_ICON, SETTINGS_ICON
+    global SOUND_ON_ICON, SOUND_OFF_ICON, POWER_SAVER_ICON, PINNED_ICON, SETTINGS_NAME, _applied
     _applied = True
     chosen = SETS[STYLES[icon_style_of(style)]]
     if chosen is ACTIVE:
@@ -201,10 +242,14 @@ def draw_style(style: object) -> bool:
     EXITED_ICON = chosen.exited
     LIMITED_ICON = chosen.limited
     PAUSED_ICON = chosen.paused
+    SUSPENDED_ICON = chosen.suspended
     NOT_MOVED_ICON = chosen.not_moved
+    DONE_ICON = chosen.done
     SETTINGS_ICON = chosen.settings
     SOUND_ON_ICON = chosen.sound_on
     SOUND_OFF_ICON = chosen.sound_off
+    POWER_SAVER_ICON = chosen.power_saver
+    PINNED_ICON = chosen.pinned
     SETTINGS_NAME = f"{chosen.settings} Settings"
     return True
 

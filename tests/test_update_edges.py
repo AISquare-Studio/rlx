@@ -23,6 +23,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates
 from aisquare.services.install_route import LatestRelease
+from tests import toast_log
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.test_lifecycle_upgrade import Machine, Tool, machine, tool  # noqa: F401
 from tests.test_release_check import NOW, _answered_at, running  # noqa: F401
@@ -31,7 +32,6 @@ from tests.test_ui_update_row import (
     OFFER,
     _drive,
     _open_by_keyboard,
-    _toasts,
     _two_alive,
     fresh,  # noqa: F401 — autouse: the dialog's ask of PyPI as it opens, stood in for
     planned,  # noqa: F401
@@ -97,13 +97,16 @@ def test_the_app_asks_again_on_its_own_schedule_and_toasts_a_newer_release(
         asked.append(1)
         return OFFER if len(asked) == 1 else newer
 
+    # the second ask's word, kept past the asks after it
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def body(pilot: Pilot[None], app: FleetApp) -> tuple[str | None, list[str]]:
         for _ in range(40):
             await pilot.pause(0.05)
             if len(asked) >= 3:
                 break
         await settle_page(app)
-        return app.query_one(UpdateRow).version, await _toasts(app)
+        return app.query_one(UpdateRow).version, list(posted)
 
     version, toasts = _drive(body, release_check=release_check)
 

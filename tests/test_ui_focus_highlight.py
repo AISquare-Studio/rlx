@@ -3,7 +3,8 @@
 The owner (2026-11-16): the active pane's cue was there but faint. While the sidebar holds the
 keyboard, its highlighted row (a project, an agent, ⚙ Settings, any row) is a coloured bar,
 the theme's ``primary`` with text that reads on it. While it does not, the row is exactly as
-before: the neutral ``$primary 35%`` under the fade. Nothing else changes: the fade, the
+before: the neutral highlight under the fade (``$primary 35%`` then; the theme's band since
+SB1, #118). Nothing else changes: the fade, the
 product mark out of it, the faded buttons' labels, every size.
 
 Measured as drawn in the real ``FleetApp``: the highlighted row's colours in both states under
@@ -26,7 +27,7 @@ from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
 
 from aisquare.cli.ui.app import FleetApp, Panes
-from aisquare.cli.ui.sidebar import Activatable, ProjectSelected
+from aisquare.cli.ui.sidebar import KEYBOARD_STYLED, Activatable, ProjectSelected
 from aisquare.cli.ui.terminal import EscapeToSidebar
 from aisquare.cli.ui.theme import (
     HIGHLIGHT_TEXT_VARIABLE,
@@ -286,11 +287,11 @@ def test_a_flip_changes_nothing_on_screen_but_the_highlighted_row(
         async def toggled(side: Widget) -> set[int]:
             before = _screen(app)
             side.set_class(False, KEYBOARD_CLASS)
-            app.stylesheet.update_nodes([side, *side.query("Activatable.selected")])
+            app.stylesheet.update_nodes([side, *side.query(KEYBOARD_STYLED)])
             await settle(app)
             after = _screen(app)
             side.set_class(True, KEYBOARD_CLASS)
-            app.stylesheet.update_nodes([side, *side.query("Activatable.selected")])
+            app.stylesheet.update_nodes([side, *side.query(KEYBOARD_STYLED)])
             await settle(app)
             return {y for y, (a, b) in enumerate(zip(before, after, strict=True)) if a != b}
 

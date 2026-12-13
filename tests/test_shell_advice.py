@@ -286,6 +286,15 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_paused_by_the_owner": (
         "agent: the refusal to one who is not the owner, who asks the owner"
     ),
+    "services/settings.py::_owners_switch": (
+        "agent: power saver's refusal to one who is not the owner, who asks the owner (PS1)"
+    ),
+    "services/settings.py::_owners_limits": (
+        "agent: power saver's refusal to one who is not the owner, who asks the owner (PS1)"
+    ),
+    "services/settings.py::_owners_key": (
+        "agent: power saver's refusal of config set or unset to one who is not the owner (PS1)"
+    ),
     "services/fleet.py::_refuse_an_agents_opening_command": (
         "agent: the refusal of a spawn an agent makes"
     ),

@@ -71,6 +71,41 @@ def test_on_linux_the_fleet_help_reads_as_it_did(monkeypatch: pytest.MonkeyPatch
     assert not {"⌘", "⌥"} & set(text)
 
 
+@pytest.mark.parametrize(
+    ("platform", "rows"),
+    [
+        (
+            "darwin",
+            [
+                "ctrl+j ⌥⏎ a new line in an agent's prompt; Enter sends it",
+                "⌥⏎ needs Use Option as Meta key in Terminal.app's Settings",
+                "ctrl+z undo your last edit in an agent's prompt",
+                "⌥← ⌥→ back or forward a word in an agent's prompt",
+            ],
+        ),
+        (
+            "linux",
+            [
+                "ctrl+j a new line in an agent's prompt; Enter sends it",
+                "ctrl+z undo your last edit in an agent's prompt",
+                "alt+← alt+→ back or forward a word in an agent's prompt",
+            ],
+        ),
+    ],
+)
+def test_the_fleet_help_names_the_new_line_and_word_keys_before_wheel(
+    monkeypatch: pytest.MonkeyPatch, platform: str, rows: list[str]
+) -> None:
+    """A terminal without the kitty keyboard protocol sends shift+Enter as Enter, which sends
+    an agent's prompt: the help names the keys that put a new line in it instead, ctrl+z's
+    undo (CZ1), and the word moves, in a Mac's words on a Mac (Option+Enter needs
+    Terminal.app's Meta setting)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    shown = _rows(HelpScreen("f12").keys_text().plain)
+    wheel = next(i for i, row in enumerate(shown) if row.startswith("wheel "))
+    assert shown[wheel - len(rows) : wheel] == rows
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_every_help_row_fits_its_box(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
     """The fleet's help box shows 72 columns and the board's own 66 (width less border and
@@ -78,9 +113,10 @@ def test_every_help_row_fits_its_box(monkeypatch: pytest.MonkeyPatch, platform: 
     from rich.cells import cell_len
 
     monkeypatch.setattr(sys, "platform", platform)
-    for key, _what in (*HelpScreen.MAC_COPY_KEYS, *board_keys()):
+    fleet = (*HelpScreen.MAC_COPY_KEYS, *HelpScreen.MAC_PROMPT_KEYS, *HelpScreen.PROMPT_KEYS)
+    for key, _what in (*fleet, *board_keys()):
         assert cell_len(key) <= 11, key
-    assert all(2 + 11 + 1 + cell_len(what) <= 72 for _key, what in HelpScreen.MAC_COPY_KEYS)
+    assert all(2 + 11 + 1 + cell_len(what) <= 72 for _key, what in fleet)
     assert all(2 + 11 + 1 + cell_len(what) <= 66 for _key, what in board_keys())
 
 

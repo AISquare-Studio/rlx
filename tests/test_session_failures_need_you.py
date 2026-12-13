@@ -19,7 +19,7 @@ manager was woken for.
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,9 @@ from aisquare.cli.ui import icons
 from aisquare.cli.ui import spawn as spawn_ui
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow, NeedRow, fit_label, fit_need
-from aisquare.cli.ui.sidebar import CardChips
+from aisquare.cli.ui.sidebar import CardChips, bells_of
 from aisquare.core import tmux as tmux_core
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
 from aisquare.services import fleet as fleet_service
@@ -46,10 +47,10 @@ from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
     Script,
     card_for,
-    composited,
     composited_text,
     drive,
     fleet_app,
+    on_screen,
     refreshed,
     row_for,
     seed,
@@ -345,7 +346,7 @@ def test_a_hand_over_whose_replacement_did_not_start_takes_one_lane_row_and_ring
         _abandoned(ended)
         await _again(pilot, panel)
         seen["abandoned"] = (_lane(panel), _chips(pilot), list(bells))
-        seen["row"] = composited(row_for(app, CODER))
+        seen["row"] = on_screen(row_for(app, CODER))  # its padding is the row's own (SB1)
         await _again(pilot, panel)
         await _again(pilot, panel)
         seen["later"] = (_lane(panel), _chips(pilot), list(bells))
@@ -822,3 +823,33 @@ def test_every_kind_has_a_short_form_ending_at_its_action_that_fits_70_columns()
             + cell_len(short.removeprefix("coder-1"))
             <= 38
         )
+
+
+# --- silence's critical-only choice (SM1) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"state": "waiting", "turn_failed": "authentication_failed: OAuth token has expired."},
+        {"state": "exited", "not_restarted": True},
+    ],
+    ids=["failed turn", "not restarted"],
+)
+@pytest.mark.parametrize("silence", [SILENCE_CRITICAL, SILENCE_ALL], ids=["critical-only", "all"])
+def test_a_failed_turn_and_a_hand_over_that_did_not_restart_ring_through_critical_only(
+    failure: dict[str, Any], silence: Silence
+) -> None:
+    """SM1: both are rlx failing with a person to act, so critical (``needs.CRITICAL``):
+    silence's critical-only choice still hears them, a bell for the flip and the card's dot
+    (``sidebar.bells_of``). Silence hears neither."""
+    heard = needs.heard_kinds(silence)
+    working = status("prj_alpha", "coder-1", "coder", "working", minute=1)
+    failed = working.model_copy(update=failure)
+    bell = needs.Bell()
+    start = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    bell.ring(needs.frame([working]), start, heard=heard)
+    rang = bell.ring(needs.frame([failed]), start + timedelta(seconds=1), heard=heard)
+    critical = silence == SILENCE_CRITICAL
+    assert rang is critical, (failure, silence)
+    assert (bells_of([failed], heard) == 1) is critical, (failure, silence)

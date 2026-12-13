@@ -39,6 +39,8 @@ from AppKit import (
     NSApplication,
     NSApplicationActivationPolicyAccessory,
     NSBitmapImageRep,
+    NSControlStateValueOff,
+    NSControlStateValueOn,
     NSImage,
     NSMenu,
     NSMenuItem,
@@ -112,6 +114,8 @@ def menu_item(row: MenuItem, target: Any) -> Any:
     item.setTarget_(target)
     item.setRepresentedObject_(row.action)
     item.setEnabled_(row.action is not None or bool(row.children))
+    if row.checked is not None:  # a check item: power saver's (PS1)
+        item.setState_(NSControlStateValueOn if row.checked else NSControlStateValueOff)
     if row.children:
         sub = NSMenu.new()
         sub.setAutoenablesItems_(False)

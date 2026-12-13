@@ -86,6 +86,7 @@ from aisquare.services import auth as auth_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import device_flow, iam
 from aisquare.services import fleet as fleet_service
+from tests import toast_log
 from tests import windows_timers as windows_timers_module
 from tests.pane_harness import asks_a_server, socket_of
 from tests.test_ui_shell import to_the_sidebar
@@ -4752,6 +4753,8 @@ def test_a_rename_is_kept_and_ctrl_z_names_the_slot_as_it_was(
     the registry."""
     core.create_account()
     accounts_service.set_alias("2", "work")
+    # the rename's toast, kept past ctrl+z
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(
         pilot: Pilot[None],
@@ -4766,7 +4769,7 @@ def test_a_rename_is_kept_and_ctrl_z_names_the_slot_as_it_was(
         row(view, 2).focus()
         await pilot.press("ctrl+z")
         await settle(app)
-        return renamed, aliases(), [n.message for n in app._notifications]
+        return renamed, aliases(), list(posted)
 
     renamed, undone, toasts = drive_registry(go)
     assert renamed == {1: None, 2: "home"}

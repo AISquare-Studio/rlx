@@ -152,9 +152,9 @@ def test_the_default_is_one_word_and_an_unknown_style_draws_it(
     this release does not know (a typo, a later release's) draws it, with no error; applying the
     set already drawn changes nothing, so nothing repaints."""
     assert tuple(icons.STYLES) == ICON_STYLES and set(icons.STYLE_NAMES) == set(ICON_STYLES)
-    assert DEFAULT_ICON_STYLE == "outline" and icons.STYLES[DEFAULT_ICON_STYLE] == "B"
+    assert DEFAULT_ICON_STYLE in ICON_STYLES and icons.STYLES[DEFAULT_ICON_STYLE] in icons.SETS
     assert set(icons.STYLES.values()) == set(icons.SETS)
-    _draw_with(monkeypatch, "A")
+    _draw_with(monkeypatch, next(s for s in icons.SETS if s != icons.STYLES[DEFAULT_ICON_STYLE]))
     assert icons.draw_style("sparkly") is True and icons.active_style() == DEFAULT_ICON_STYLE
     assert icons.draw_style(None) is False and icons.draw_style(DEFAULT_ICON_STYLE) is False
 
@@ -327,10 +327,14 @@ EXPORTS: dict[str, str] = {
     "EXITED_ICON": "exited",
     "LIMITED_ICON": "limited",
     "PAUSED_ICON": "paused",
+    "SUSPENDED_ICON": "suspended",
     "NOT_MOVED_ICON": "not_moved",
+    "DONE_ICON": "done",
     "SETTINGS_ICON": "settings",
     "SOUND_ON_ICON": "sound_on",
     "SOUND_OFF_ICON": "sound_off",
+    "POWER_SAVER_ICON": "power_saver",
+    "PINNED_ICON": "pinned",
 }
 """Each mark ``icons`` exports, by its :class:`icons.IconSet` field."""
 

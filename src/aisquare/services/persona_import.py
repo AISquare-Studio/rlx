@@ -35,7 +35,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -301,30 +301,36 @@ def draft_with_manager(
             raise EngineUnavailable(f"manager engine: {exc}") from None
         if cancel is not None and cancel.is_set():
             raise ImportCancelled("the import was cancelled before the manager engine started")
+        # From before the agent starts to its answer, every way out ends what was started: a
+        # Ctrl-C while it starts is held until Popen has handed it back (_ctrl_c_held), and
+        # comes here, where it is ended (FL1b).
+        process: subprocess.Popen[str] | None = None
         try:
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=str(home),
-                env=env,
-                # Its own session: a cancel ends the agent and whatever it started, and the
-                # terminal's Ctrl-C reaches this process, which ends it, not the child directly.
-                start_new_session=os.name != "nt",
-            )
-        except FileNotFoundError:
-            raise EngineUnavailable(f"manager engine: {binary!r} is not on PATH") from None
-        except OSError as exc:
-            raise EngineUnavailable(
-                f"manager engine: {binary!r} could not start ({exc.strerror or exc})"
-            ) from None
-        deadline = time.monotonic() + limit
-        pending: str | None = stdin
-        try:
+            with _ctrl_c_held():
+                try:
+                    process = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        cwd=str(home),
+                        env=env,
+                        # Its own session: a cancel ends the agent and whatever it started, and
+                        # the terminal's Ctrl-C reaches this process, which ends it, not the
+                        # child directly.
+                        start_new_session=os.name != "nt",
+                    )
+                except FileNotFoundError:
+                    raise EngineUnavailable(f"manager engine: {binary!r} is not on PATH") from None
+                except OSError as exc:
+                    raise EngineUnavailable(
+                        f"manager engine: {binary!r} could not start ({exc.strerror or exc})"
+                    ) from None
+            deadline = time.monotonic() + limit
+            pending: str | None = stdin
             while True:
                 if cancel is not None and cancel.is_set():
                     raise ImportCancelled("the import was cancelled while the manager engine ran")
@@ -336,7 +342,8 @@ def draft_with_manager(
                 if time.monotonic() >= deadline:
                     raise EngineUnavailable(f"manager engine: no answer within {limit:.0f} s")
         except BaseException:
-            _stop(process)
+            if process is not None:
+                _stop(process)
             raise
         on = f" on {routed.where()}" if routed is not None else ""
         if process.returncode != 0:
@@ -354,6 +361,45 @@ def draft_with_manager(
         return PersonaDraft.model_validate(answer)
     except ValidationError:
         raise EngineUnavailable("manager engine: the answer carried no persona draft") from None
+
+
+@contextlib.contextmanager
+def _ctrl_c_held() -> Iterator[None]:
+    """Hold a Ctrl-C that lands while the block starts the engine's agent, and hand it on once
+    the block is over (FL1b).
+
+    ``subprocess.Popen`` hands the agent back only once it runs. A ``KeyboardInterrupt`` raised
+    inside it, with the agent started and not yet handed back, left nothing to end: the agent
+    and what it started ran on, in their own session. So while the block runs, SIGINT is
+    answered by a handler that notes it. After the block the handler from before is back, and
+    a noted Ctrl-C goes to it, as it would have gone, now that the caller holds the agent to end.
+
+    A Python-level handler, never ``SIG_IGN`` (``claude_accounts.run_session`` says why) or a
+    blocked mask: the agent would inherit either across ``exec`` and keep it, where a handler
+    is reset to the default in the child. Only over a Python handler, on the main thread: no other
+    thread gets ``KeyboardInterrupt``, a handler cannot be set from one, and a SIGINT ignored
+    or left to the system stays as it was.
+    """
+    before = (
+        signal.getsignal(signal.SIGINT)
+        if threading.current_thread() is threading.main_thread()
+        else None
+    )
+    if not callable(before):
+        yield
+        return
+    noted: list[int] = []
+
+    def note(number: int, frame: object) -> None:
+        noted.append(number)
+
+    signal.signal(signal.SIGINT, note)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+        if noted:
+            before(signal.SIGINT, None)  # Python's own raises KeyboardInterrupt here
 
 
 def _stop(process: subprocess.Popen[str]) -> None:

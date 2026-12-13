@@ -39,6 +39,7 @@ from aisquare.cli import board_names
 from aisquare.cli.common import format_reset
 from aisquare.core import event_time, harness, paths
 from aisquare.core import program as prog
+from aisquare.core.config import SILENCE_ALL, Silence, silence_of
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -675,15 +676,34 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             settings ▸ Display saved it. No bell, and no needs-you mark (``theme.silenced``).
             Read at start, and again with each fleet read: a toggle in asq reaches this board
             within a tick."""
+            self.silence: Silence = ui.silence
+            """How silent (``UiSettings.silence``): silence's critical-only choice (SM1) still
+            hears a critical need, its bell and the lane's (``theme.silence_level``). Read as
+            :attr:`silenced` is."""
+            self._ringing_for_a_need = False
+            """Set while :meth:`need_bell` rings, so :meth:`bell` lets it through silence's
+            critical-only choice."""
             from aisquare.cli.ui import icons
 
             icons.draw_style(ui.icons)  # the person's set of marks (IC1), as asq draws them
 
         def bell(self) -> None:
             """The terminal bell, unless silence mode is on (OA2): every bell this app sounds,
-            the board's own and Textual's, comes through here."""
-            if not self.silenced:
+            the board's own (:meth:`need_bell`) and Textual's, comes through here. Silence's
+            critical-only choice (SM1) lets a need's through, which the board's bell rang for a
+            kind it hears (``needs.heard_kinds``); Textual's own stay silent in it."""
+            if not self.silenced or (self._ringing_for_a_need and self.silence != SILENCE_ALL):
                 super().bell()
+
+        def need_bell(self) -> None:
+            """The bell for a need the board's bell heard (``needs.Bell``, given the kinds
+            :attr:`silence` hears): :meth:`bell`, told it is a need's, so a critical need rings
+            through silence's critical-only choice (SM1), and nothing rings through silence."""
+            self._ringing_for_a_need = True
+            try:
+                self.bell()
+            finally:
+                self._ringing_for_a_need = False
 
         def get_theme_variable_defaults(self) -> dict[str, str]:
             return {**super().get_theme_variable_defaults(), **theme_variable_defaults(self)}
@@ -763,11 +783,13 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
                 return
             if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, tuple):
                 self._fleet_said_unread = False
-                rows, bell = event.worker.result
-                quiet = self.silenced if bell is None else not bell  # unreadable: as shown
-                if quiet != self.silenced:  # turned on or off in asq, or in the file
-                    self.silenced = quiet
-                    board.show_silence()
+                rows, setting = event.worker.result
+                if setting is not None:  # unreadable: as shown
+                    bell, critical = setting
+                    self.silence = silence_of(bell, critical)  # before the rows can ring (SM1)
+                    if bell == self.silenced:  # turned on or off in asq, or in the file
+                        self.silenced = not bell
+                        board.show_silence()
                 board.show_agents(rows)
             elif event.state is WorkerState.ERROR:
                 _log.warning("board -w could not read the fleet (%r)", event.worker.error)
@@ -826,13 +848,14 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
 
 def _fleet_and_silence(
     list_agents: Any, project: ProjectInfo
-) -> tuple[list[FleetAgentStatus], bool | None]:
+) -> tuple[list[FleetAgentStatus], settings_service.SilenceSetting | None]:
     """``board -w``'s fleet read (``fleet.list_agents``, passed in as the app reads it), and
-    ``[ui] bell`` now (OA2: off is silence mode; ``None`` when the file cannot be read, and
-    the board keeps what it shows): one read of the config file a tick, off the UI thread,
-    beside the fleet's (``settings.bell_setting``)."""
+    ``[ui] bell`` and ``[ui] critical_while_silenced`` now (OA2: bell off is silence mode; SM1:
+    its critical-only choice; ``None`` when the file cannot be read, and the board keeps what
+    it shows): one read of the config file a tick, off the UI thread, beside the fleet's
+    (``settings.silence_setting``)."""
     rows = list_agents(project)
-    return rows, settings_service.bell_setting()
+    return rows, settings_service.silence_setting()
 
 
 def _run_tui(interval: float, project: ProjectInfo | None = None) -> None:
