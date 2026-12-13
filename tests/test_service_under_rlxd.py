@@ -32,6 +32,7 @@ from aisquare.core.version import __version__
 from aisquare.services import service_host, service_rlxd, service_tray, tray, upgrade_daemons
 from aisquare.services.service_host import PartHealth, ServiceError
 from aisquare.services.service_rlxd import Pipe, RegisteredRemote
+from aisquare.services.upgrade_daemons import RlxdError
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason=service_host.NOT_HERE)
 
@@ -153,7 +154,11 @@ def child() -> Iterator[Callable[..., threading.Thread]]:
 class FakeRlxd:
     """rlxd's command line as rlx drives it: what it was asked, in order, in ``calls``.
     ``serve --detach --service`` brings it up running the service (``on_serve``: what the real
-    one's child does then, such as register); ``stop`` ends it."""
+    one's child does then, such as register); ``stop`` ends it, with every terminal in it.
+
+    ``ptys`` are its live terminals, by id, and ``holds`` what else keeps it from being idle, in
+    its words. ``lost`` are those that ended with it and nobody ended by name: what a test looks
+    at to see an agent survive (#101)."""
 
     command = ("/fake/rlxd",)
 
@@ -169,6 +174,54 @@ class FakeRlxd:
         self.up, self.runs = up, runs
         self.calls = [] if calls is None else calls
         self.on_serve, self.on_stop = on_serve, on_stop
+        self.ptys: dict[str, str] = {}
+        self.holds: str | None = None
+        self.killed: list[str] = []
+        self.lost: list[str] = []
+        self.before_stop: Callable[[], None] | None = None
+        """Run once, as the next ``stop_if_idle`` comes: what another rlx does just then."""
+
+    def _down(self) -> None:
+        self.lost += list(self.ptys)
+        self.up = self.runs = False
+        self.ptys.clear()
+        if self.on_stop is not None:
+            self.on_stop()
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.calls.append(method)
+        if not self.up:
+            raise RlxdError("not_running", "rlxd is not running for this home")
+        if method == "pty.list":
+            live = [{"pty_id": i, "label": n, "exited": False} for i, n in self.ptys.items()]
+            return {"ptys": [*live, {"pty_id": "0", "label": "over", "exited": True}]}
+        if method == "pty.kill":
+            assert params is not None
+            self.killed.append(params["pty_id"])
+            del self.ptys[params["pty_id"]]
+        elif method == "service.stop":
+            self.runs = False
+            if self.on_stop is not None:
+                self.on_stop()
+        elif method == "service.restart":
+            if self.on_stop is not None:
+                self.on_stop()
+            self.runs = True
+            if self.on_serve is not None:
+                self.on_serve()
+        else:
+            assert method == "stop_if_idle", method
+            if self.before_stop is not None:
+                just_then, self.before_stop = self.before_stop, None
+                just_then()
+            if self.ptys:
+                n = len(self.ptys)
+                raise RlxdError("not_idle", f"rlxd holds {n} live PTY{'' if n == 1 else 's'}")
+            if self.holds is not None and not (params or {}).get("ptys_only"):
+                raise RlxdError("not_idle", self.holds)
+            assert not self.runs or (params or {}).get("ptys_only"), "the service was left wanted"
+            self._down()
+        return {}
 
     def daemon_status(self) -> dict[str, Any] | None:
         if not self.up:
@@ -187,9 +240,7 @@ class FakeRlxd:
 
     def stop(self) -> None:
         self.calls.append("stop")
-        self.up = self.runs = False
-        if self.on_stop is not None:
-            self.on_stop()
+        self._down()
 
 
 @pytest.fixture
@@ -514,19 +565,21 @@ def test_start_asks_rlxd_to_run_the_service_and_waits_for_its_child(rlxd: FakeRl
     assert rlxd.calls == ["serve --detach --service"]
 
 
-def test_stop_is_rlxd_stop_and_restart_stops_then_starts(rlxd: FakeRlxd) -> None:
+def test_stop_ends_the_service_then_an_idle_rlxd_and_restart_leaves_rlxd(rlxd: FakeRlxd) -> None:
     CliRunner().invoke(app, ["service", "start"])
     stopped = CliRunner().invoke(app, ["--json", "service", "stop"])
     assert stopped.exit_code == 0, stopped.output
-    assert json.loads(stopped.stdout) == {"stopped": True}
-    assert rlxd.calls[-1] == "stop" and service_host.running_service() is None
+    said = json.loads(stopped.stdout)
+    assert said["stopped"] is True and said["rlxd"]["running"] is False
+    assert rlxd.calls[-2:] == ["service.stop", "stop_if_idle"] and not rlxd.up
+    assert service_host.running_service() is None
     assert service_host.stopped_by_you(), "a stop the person asked for, as before"
     nothing = CliRunner().invoke(app, ["--json", "service", "stop"])
     assert json.loads(nothing.stdout) == {"stopped": False}, "an rlxd not running it is left"
     CliRunner().invoke(app, ["service", "start"])
     restarted = CliRunner().invoke(app, ["--json", "service", "restart"])
     assert restarted.exit_code == 0, restarted.output
-    assert rlxd.calls[-2:] == ["stop", "serve --detach --service"]
+    assert rlxd.calls[-1] == "service.restart" and rlxd.up, "in the same rlxd (#101)"
 
 
 STATUS_FIELDS = {

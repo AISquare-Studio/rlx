@@ -2038,7 +2038,8 @@ def _stop_the_service(command: str) -> bool:
     from aisquare.services import service_host
 
     try:
-        return service_host.stop_service()
+        # Its rlxd is the daemons' step's, which asks what runs in it first (#101).
+        return service_host.stop_service(rlxd="keep")
     except service_host.ServiceError as exc:
         raise UpgradeRefused(f"{exc}: the upgrade replaces nothing under it", command) from exc
 
@@ -3097,6 +3098,32 @@ def _live_fleet_agents() -> tuple[tuple[_LiveRow, ...], str | None]:
         ),
         None,
     )
+
+
+def agents_in_rlxd() -> dict[str, str]:
+    """Each live fleet agent on rlxd (#88), by its PTY: named as :func:`running_fleet` names it.
+    What an rlxd that stops ends, for the question that says so (#101). ``{}`` where the fleet
+    cannot be read, or is from before rlxd had any: the terminal is then named as rlxd has it.
+    Read as :func:`_live_fleet_agents` reads, writing nothing."""
+    database = paths.db_path()
+    try:
+        if not database.is_file() or database.stat().st_size == 0:
+            return {}
+        connection = sqlite3.connect(str(database), timeout=2.0)
+    except (OSError, sqlite3.Error):
+        return {}
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        rows = connection.execute(
+            "SELECT f.label, p.root, f.pty_id FROM fleet_agent AS f "
+            "LEFT JOIN project AS p ON p.id = f.project_id WHERE f.ended_at IS NULL"
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+    shown = _shown_as(tuple((label, root) for label, root, _ in rows))
+    return {str(pty): shown[label, root] for label, root, pty in rows if pty}
 
 
 def _shown_as(rows: Sequence[tuple[str, str | None]]) -> dict[tuple[str, str | None], str]:
