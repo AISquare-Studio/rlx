@@ -448,7 +448,7 @@ def test_macos_priority_is_what_taskpolicy_b_calls_and_0_puts_it_back() -> None:
     assert calls == [(4, 5, 0x1000), (4, 6, 0x1000), (4, 5, 0)]
 
 
-def test_linux_priority_is_nice_19_and_idle_io_and_a_nice_only_root_can_raise_is_said() -> None:
+def test_linux_priority_is_nice_19_and_idle_io_and_a_nice_only_root_can_undo_is_said() -> None:
     calls: list[tuple[int, int, int]] = []
     ran_: list[list[str]] = []
 

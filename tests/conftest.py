@@ -1033,6 +1033,32 @@ def _pilot_aims_at_what_is_laid_out() -> Iterator[None]:
         yield
 
 
+ARMED_HELD_FOR = 600.0
+"""Seconds an inline confirm stays armed in a test: longer than any test runs."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _confirms_wait_for_their_second_press() -> Iterator[None]:
+    """An armed confirm (``cli.ui.confirm_button``: Reset all, a binding's Clear, Remove from
+    fleet, Take over, attaching a persona) waits :data:`ARMED_HELD_FOR` seconds for its second
+    press, not ``ARMED_FOR``'s 3.
+
+    Tests arm one, settle, then read the question or press again. On a loaded runner a settle
+    can outlast 3 s of wall time, the timer disarms the button first, and the second press
+    only arms it again: a binding's Clear wrote nothing (release PR #926, Linux py3.12, a 35 s
+    call). What these tests check is the question and its answer, not the clock, so the clock
+    waits for them. A test of the disarm itself sets its own short time
+    (``tests/test_confirm_button.py``)."""
+    from aisquare.cli.ui import confirm_button
+
+    armed_for = confirm_button.ARMED_FOR
+    confirm_button.ARMED_FOR = ARMED_HELD_FOR
+    try:
+        yield
+    finally:
+        confirm_button.ARMED_FOR = armed_for
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _sweep_private_fleets() -> Iterator[None]:
     """End every private tmux server and remove every private folder the tests left.
