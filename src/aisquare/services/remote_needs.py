@@ -4567,6 +4567,7 @@ class RemoteNeedsWatcher:
             self._rescan = threading.Timer(
                 NEEDS_RESCAN_AFTER_ANSWER, prog.phone_lane(self._needs_rescan)
             )
+            self._rescan.name = "asq-remote-needs-rescan"  # a Timer left running names itself
             self._rescan.daemon = True
             self._rescan.start()
 

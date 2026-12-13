@@ -1018,6 +1018,25 @@ def _stopped(codex: Codex) -> None:
     codex.hook("Stop", THREAD_ONE, turn_id="turn-1", stop_hook_active=False)
 
 
+def _stopped_as_told(codex: Codex, timer: FakeClock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """:func:`_stopped`, and the ``tell`` after it arriving as the ``Stop`` is stamped, however
+    long the runner takes to bring it: the wall clock ``tell`` reads (``fleet._now``) stands at
+    the stamp and moves only with the fake clock its wait counts on.
+
+    The quiet is owed from the stamp, on the wall clock, while the wait counts on the fake
+    one. Left on the real wall clock, a windows-py3.12 runner that took 0.8 s from the hook to
+    the tell had served most of the quiet before the first read: typed at 0.2, and at 0.0
+    past 1 s, under a turn whose status line was not drawn yet (FL2b)."""
+    _stopped(codex)
+    session_id = _row(codex.agent.id).session_id
+    assert session_id is not None
+    with store_session() as store:
+        session = store.get_session(session_id)
+    assert session is not None
+    stamped = session.last_seen_at
+    monkeypatch.setattr(fleet_service, "_now", lambda: stamped + timedelta(seconds=timer.now))
+
+
 def test_a_tell_waits_for_the_turn_its_stop_ended_to_leave_codexs_screen(
     codex_agent: tuple[Codex, TeamTask],
     tmux: FakeTmux,  # noqa: F811
@@ -1031,7 +1050,7 @@ def test_a_tell_waits_for_the_turn_its_stop_ended_to_leave_codexs_screen(
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     assert fleet_service.status_of(_row(codex.agent.id)).state == "waiting"
     _drawn(tmux, clock, pane, lambda now: now < 0.2)
     typed = _timed_input(tmux, clock, monkeypatch)
@@ -1057,7 +1076,7 @@ def test_a_screen_at_rest_before_the_hooks_status_line_is_drawn_is_not_the_turns
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     _drawn(tmux, clock, pane, lambda now: 0.1 <= now < 0.5)
     typed = _timed_input(tmux, clock, monkeypatch)
 
@@ -1100,7 +1119,7 @@ def test_past_the_wait_a_tell_is_typed_as_before_which_codex_holds(
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     _drawn(tmux, clock, pane, lambda now: True)
     typed = _timed_input(tmux, clock, monkeypatch)
 
@@ -1124,7 +1143,7 @@ def test_the_quiet_is_owed_from_the_stop_not_from_the_sessions_start(
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     session_id = _row(codex.agent.id).session_id
     assert session_id is not None
     with store_session() as store:
@@ -1157,7 +1176,7 @@ def test_a_long_rest_before_the_hooks_status_line_is_not_the_turns_end_either(
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     _drawn(tmux, clock, pane, lambda now: 0.3 <= now < 0.8)
     typed = _timed_input(tmux, clock, monkeypatch)
 
@@ -1179,7 +1198,7 @@ def test_a_stop_hook_of_a_few_seconds_is_waited_out_within_the_bound(
     codex, _ = codex_agent
     pane = codex.agent.pane_id
     tmux.set_command(pane, "codex")
-    _stopped(codex)
+    _stopped_as_told(codex, clock, monkeypatch)
     _drawn(tmux, clock, pane, lambda now: now < 3.0)
     typed = _timed_input(tmux, clock, monkeypatch)
 
