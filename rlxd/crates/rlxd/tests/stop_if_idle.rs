@@ -257,3 +257,26 @@ fn call_reads_its_params_from_stdin() {
     let bad = home.rlxd_with_stdin(&["call", "pty.spawn", "-"], Some("[1]"));
     assert_eq!(bad.code(), Some(2), "{bad:?}");
 }
+
+/// A person's quit (#101): a job or an open client does not keep rlxd then, and a PTY still
+/// does, as an agent may have started since they were told which run.
+#[test]
+fn ptys_only_is_kept_by_a_pty_and_by_nothing_else() {
+    let home = TestHome::new();
+    home.start();
+    let _open = connect(&home, Role::Tui);
+    assert_eq!(kept(&home), "rlxd has a connected tui client");
+    let spawned = call(&home, "pty.spawn", &waits());
+    let ptys_only = json!({"ptys_only": true});
+    let held = call(&home, "stop_if_idle", &ptys_only);
+    assert_eq!(held.error_code(), "not_idle", "{held:?}");
+    assert_eq!(held.json()["error"]["message"], "rlxd holds 1 live PTY");
+
+    let id = spawned.data()["pty_id"].clone();
+    call(&home, "pty.kill", &json!({"pty_id": id}));
+    let wrong = call(&home, "stop_if_idle", &json!({"force": true}));
+    assert_eq!(wrong.error_code(), "invalid_params", "{wrong:?}");
+    let stopped = call(&home, "stop_if_idle", &ptys_only);
+    assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+    home.wait_until_gone();
+}
