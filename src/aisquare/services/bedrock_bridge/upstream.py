@@ -1,23 +1,32 @@
 """The bridge's one way out: an HTTPS request to Amazon Bedrock with the slot's key.
 
 **Where a request may go.** Only to Bedrock's runtime endpoint for the slot's region
-(``https://bedrock-runtime.<region>.amazonaws.com``), or to a loopback ``http://`` endpoint
-(the fake Bedrock the tests run). :func:`checked_endpoint` refuses anything else, so a
-``config.json`` someone edited cannot send the key to another host.
+(``https://bedrock-runtime.<region>.amazonaws.com``, :func:`endpoint_in_use`). No file names
+another: the one other place is a loopback ``http://`` endpoint that a test names in
+:data:`TEST_ENDPOINT_ENV`, honoured only inside a pytest run, so neither an edited file nor a
+variable left set in a shell can send the key anywhere else, or over clear HTTP.
 
 **TLS** is rlx's one verified context (``core.tls.ssl_context``), and an ``HTTPS_PROXY`` the
 machine names is honoured (``NO_PROXY`` too) through a ``CONNECT`` tunnel, as urllib does.
 
 **The key** goes in one header, ``Authorization: Bearer <key>`` (a Bedrock API key), on the
 connection to Bedrock alone. No error raised here quotes a header.
+
+**Ending a request at once.** When Claude Code hangs up (Esc), the handler sets the request's
+:class:`Cancel`, which shuts its socket down wherever its reader is: waiting for Bedrock's
+first byte or in the middle of its stream. Closing alone would wait on the reader.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
+import os
 import re
-from dataclasses import dataclass
+import socket
+import threading
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
@@ -26,22 +35,32 @@ from aisquare.core import tls
 if TYPE_CHECKING:
     import http.client
 
-REGION: Final = re.compile(r"^[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}$")
-"""An AWS region name: ``us-east-1``, ``eu-west-3``, ``us-gov-west-1``."""
+REGION: Final = re.compile(r"[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}")
+"""An AWS region name: ``us-east-1``, ``eu-west-3``, ``us-gov-west-1`` (:func:`region_ok`)."""
 
 CONNECT_TIMEOUT_S: Final = 30.0
 READ_TIMEOUT_S: Final = 600.0
 """How long a read from Bedrock may wait: a reasoning model can think a long while before its
 first token, and Claude Code's own request timeout is ten minutes."""
 
+TEST_ENDPOINT_ENV: Final = "AISQUARE_TEST_BEDROCK_ENDPOINT"
+"""rlx's tests' switch: the loopback ``http://127.0.0.1:<port>`` of their fake Bedrock. Taken
+only inside a pytest run (``PYTEST_CURRENT_TEST`` set too) and only as loopback; set anywhere
+else, every request is refused rather than sent to AWS or elsewhere."""
+
 
 class EndpointRefused(ValueError):
     """An endpoint the key may not be sent to."""
 
 
+def region_ok(region: str) -> bool:
+    """Whether ``region`` is an AWS region name, whole (no trailing line break)."""
+    return REGION.fullmatch(region) is not None
+
+
 def endpoint_for(region: str) -> str:
     """Bedrock's runtime endpoint for ``region``."""
-    if not REGION.match(region):
+    if not region_ok(region):
         raise EndpointRefused(f"{region!r} is not an AWS region name")
     return f"https://bedrock-runtime.{region}.amazonaws.com"
 
@@ -50,18 +69,72 @@ def _loopback(host: str | None) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
-def checked_endpoint(endpoint: str, region: str) -> str:
-    """``endpoint`` when the key may go there: Bedrock's own for ``region``, or loopback
-    ``http://`` (the tests' fake Bedrock). :class:`EndpointRefused` otherwise."""
-    parts = urlsplit(endpoint)
-    if parts.scheme == "https" and endpoint.rstrip("/") == endpoint_for(region):
-        return endpoint.rstrip("/")
-    if parts.scheme == "http" and _loopback(parts.hostname) and parts.path in ("", "/"):
-        return endpoint.rstrip("/")
+def endpoint_in_use(region: str) -> str:
+    """Where a request for ``region`` goes: Bedrock's own endpoint, or inside a pytest run the
+    fake Bedrock its test names (:data:`TEST_ENDPOINT_ENV`). :class:`EndpointRefused` for a
+    region that is no such name, or the switch set where it is not taken."""
+    named = os.environ.get(TEST_ENDPOINT_ENV)
+    if not named:
+        return endpoint_for(region)
+    parts = urlsplit(named)
+    if (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        and parts.scheme == "http"
+        and _loopback(parts.hostname)
+        and parts.path in ("", "/")
+    ):
+        return named.rstrip("/")
     raise EndpointRefused(
-        f"the bridge sends the slot's key only to Amazon Bedrock in {region}, not to "
-        f"{parts.hostname or endpoint!r}"
+        f"{TEST_ENDPOINT_ENV} is for rlx's own tests: the bridge sends the slot's key only to "
+        f"Amazon Bedrock in {region}"
     )
+
+
+class Cancel:
+    """One request's cancel switch. :meth:`watch` registers the request's socket as it
+    connects; :meth:`set` (the handler, when Claude Code hung up) shuts every socket so
+    registered down at once, and a socket registered after it is refused."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._set = False
+
+    def is_set(self) -> bool:
+        with self._lock:
+            return self._set
+
+    def watch(self, sock: socket.socket | None) -> bool:
+        """Whether the request may go on: ``False`` once the switch is set."""
+        with self._lock:
+            if self._set:
+                return False
+            if sock is not None:
+                self._sockets.append(sock)
+            return True
+
+    def set(self) -> None:
+        with self._lock:
+            self._set = True
+            sockets, self._sockets = self._sockets, []
+        for sock in sockets:
+            _shut(sock)
+
+
+def _shut(sock: socket.socket | None) -> None:
+    """Shut ``sock`` down both ways: a read blocked on it in another thread returns at once."""
+    if sock is not None:
+        with contextlib.suppress(OSError, ValueError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+class UpstreamUnreachable(OSError):
+    """Bedrock could not be reached (DNS, connect, TLS, a proxy), or its answer's head never
+    came: its words never quote a header."""
+
+
+class UpstreamBroken(OSError):
+    """Bedrock's answer broke off before its end: a chunked body cut, the connection reset."""
 
 
 @dataclass
@@ -72,14 +145,26 @@ class Response:
     headers: dict[str, str]
     raw: http.client.HTTPResponse
     connection: http.client.HTTPConnection
+    sock: socket.socket | None = field(default=None, repr=False)
+    """The request's socket, kept: ``http.client`` lets go of it once a response will close the
+    connection, and :meth:`close` must still shut it down."""
 
     def read(self) -> bytes:
+        """The whole body; :class:`UpstreamBroken` when it broke off."""
+        import http.client
+
         try:
             return self.raw.read()
+        except (OSError, http.client.HTTPException) as exc:
+            words = f"Amazon Bedrock's answer broke off ({type(exc).__name__})"
+            raise UpstreamBroken(words) from None
         finally:
             self.close()
 
     def close(self) -> None:
+        """End the response at once: its socket shut down first, so a read in another thread
+        returns rather than holding the close."""
+        _shut(self.sock)
         try:
             self.raw.close()
         finally:
@@ -110,11 +195,6 @@ def _connection(endpoint: str) -> http.client.HTTPConnection:
     return connection
 
 
-class UpstreamUnreachable(OSError):
-    """Bedrock could not be reached (DNS, connect, TLS, a proxy): its words never quote a
-    header."""
-
-
 def post(
     endpoint: str,
     path: str,
@@ -123,12 +203,13 @@ def post(
     *,
     accept: str = "application/json",
     read_timeout: float = READ_TIMEOUT_S,
+    cancel: Cancel | None = None,
 ) -> Response:
     """POST ``body`` (JSON) to ``endpoint`` + ``path`` with ``key`` as a bearer token; the open
-    response, whatever its status. :class:`UpstreamUnreachable` when no response came."""
+    response, whatever its status. :class:`UpstreamUnreachable` when no response came, or
+    ``cancel`` was set first."""
     import http.client
 
-    connection = _connection(endpoint)
     payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
@@ -137,17 +218,27 @@ def post(
         "Content-Length": str(len(payload)),
         "User-Agent": "rlx-bedrock-bridge",
     }
+    connection: http.client.HTTPConnection | None = None
     try:
+        connection = _connection(endpoint)
         connection.connect()
-        if connection.sock is not None:
-            connection.sock.settimeout(read_timeout)
+        sock = connection.sock
+        if cancel is not None and not cancel.watch(sock):
+            raise UpstreamUnreachable("Claude Code hung up before Amazon Bedrock answered")
+        if sock is not None:
+            sock.settimeout(read_timeout)
         connection.request("POST", path, body=payload, headers=headers)
         raw = connection.getresponse()
+    except UpstreamUnreachable:
+        if connection is not None:
+            connection.close()
+        raise
     except (OSError, http.client.HTTPException) as exc:
-        connection.close()
+        if connection is not None:
+            connection.close()
         raise UpstreamUnreachable(_unreachable_words(exc)) from None
     found = {name.lower(): value for name, value in raw.getheaders()}
-    return Response(raw.status, found, raw, connection)
+    return Response(raw.status, found, raw, connection, sock)
 
 
 def _unreachable_words(exc: BaseException) -> str:

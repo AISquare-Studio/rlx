@@ -15,7 +15,10 @@ Messages                                Converse
 ``cache_control`` on a block            ``{cachePoint: {type: default}}`` after it; system and
                                         messages only, at most :data:`MAX_CACHE_POINTS` (the
                                         system's and the latest kept)
-a ``role: system`` entry mid-way        its text folded into the next user message
+a ``role: system`` entry mid-way        user text where it stands (merged with the
+                                        run of user turns it falls in); never moved by
+                                        what follows, so each request's turns are a
+                                        prefix of the next one's
 consecutive messages of one role        one message; a user message's ``toolResult`` first
 ``text``                                ``{text}``; an empty one dropped, never filled
 ``image`` / ``document``                a ``{text}`` note (a text document: its text)
@@ -49,6 +52,8 @@ way; ``stopReason`` by :data:`STOP_REASONS` (``malformed_model_output`` an error
 **Errors** (:func:`upstream_error`, :func:`stream_exception`): each Bedrock error under the
 status Claude Code acts on, its words starting with the AWS exception's name, and the
 ``capability_rejected:`` token that sets off Claude Code's own recovery where one applies.
+A key Bedrock refuses in its own words (:data:`KEY_WORDS`: wrong, expired, cut short, of
+another region) is a 401 with the re-key fix and Bedrock's words, whatever the name.
 """
 
 from __future__ import annotations
@@ -260,39 +265,27 @@ def _system(system: Any) -> list[dict[str, Any]]:
 
 
 def _turns(items: Any) -> list[dict[str, Any]]:
-    """The messages as Converse turns: a ``system`` entry's text folded into the next user
-    message (the last one when none follows), then one message per run of a role, a user
-    message's tool results first, and none left empty."""
-    turns: list[dict[str, Any]] = []
-    folded: list[dict[str, Any]] = []
+    """The messages as Converse turns: a ``system`` entry becomes user text where it stands,
+    then one message per run of a role (a user message's tool results first), none left
+    empty. Where an entry lands never depends on what comes after it, so a conversation's turns
+    are the same in each later request, and Bedrock's prompt cache keeps matching them."""
+    merged: list[dict[str, Any]] = []
     for item in items or []:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
         if role == "system":
-            folded += [{"text": text} for text in _texts_of(item.get("content"))]
-            continue
-        if role not in ("user", "assistant"):
-            continue
-        content = _content(str(role), item.get("content"))
-        if role == "user" and folded:
-            content = folded + content
-            folded = []
-        turns.append({"role": role, "content": content})
-    if folded:
-        users = [turn for turn in turns if turn["role"] == "user"]
-        if users:
-            users[-1]["content"].extend(folded)
+            role, content = "user", [{"text": text} for text in _texts_of(item.get("content"))]
+        elif role in ("user", "assistant"):
+            content = _content(str(role), item.get("content"))
         else:
-            turns.append({"role": "user", "content": folded})
-    merged: list[dict[str, Any]] = []
-    for turn in turns:
-        if not any("cachePoint" not in block for block in turn["content"]):
             continue
-        if merged and merged[-1]["role"] == turn["role"]:
-            merged[-1]["content"].extend(turn["content"])
+        if not any("cachePoint" not in block for block in content):
+            continue
+        if merged and merged[-1]["role"] == role:
+            merged[-1]["content"].extend(content)
         else:
-            merged.append({"role": turn["role"], "content": list(turn["content"])})
+            merged.append({"role": role, "content": list(content)})
     for turn in merged:
         if turn["role"] == "user":
             results = [block for block in turn["content"] if "toolResult" in block]
@@ -402,9 +395,29 @@ def effort_of(body: dict[str, Any]) -> str | None:
     return effort if effort in EFFORTS else None
 
 
+def _checked(body: dict[str, Any]) -> None:
+    """:class:`Refused` for a body that is no Messages request: its messages, system, tools or
+    a message's content of another kind than the API's."""
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        raise Refused("the request's messages are not a list of messages")
+    for item in messages:
+        content = item.get("content") if isinstance(item, dict) else None
+        if content is not None and not isinstance(content, str | list):
+            raise Refused("a message's content is neither text nor a list of blocks")
+    system = body.get("system")
+    if system is not None and not isinstance(system, str | list):
+        raise Refused("the request's system is neither text nor a list of blocks")
+    tools = body.get("tools")
+    if tools is not None and not isinstance(tools, list):
+        raise Refused("the request's tools are not a list")
+
+
 def request(body: dict[str, Any]) -> Translated:
     """The Converse request for ``body``, a Messages request. :class:`Refused` for one the
-    bridge will not send: no message, or a server tool Bedrock cannot run."""
+    bridge will not send: no message, a body that is no Messages request, or a server tool
+    Bedrock cannot run."""
+    _checked(body)
     names: dict[str, str] = {}
     system = _system(body.get("system"))
     turns = _turns(body.get("messages"))
@@ -572,6 +585,26 @@ class StreamTranslator:
     opened: bool = False
     scanned: str = ""
     text_tool_calls: int = 0
+    shape: dict[str, int] = field(default_factory=dict)
+    """What the stream held, for the bridge's log line: blocks by kind (``reasoning``,
+    ``signed``, ``redacted``, ``text``, ``tools``)."""
+    bedrock_stop: str | None = None
+    """Converse's own ``stopReason`` (``malformed_tool_use`` among them), for the log."""
+
+    def _count(self, what: str) -> None:
+        self.shape[what] = self.shape.get(what, 0) + 1
+
+    def described(self) -> str:
+        """The stream's shape in the log's words: ``reasoning=1 signed=1 redacted=0 text=1
+        tools=2 bedrock_stop=tool_use in=1200 out=40 cache_read=0 cache_write=0``."""
+        kinds = ("reasoning", "signed", "redacted", "text", "tools")
+        said = " ".join(f"{kind}={self.shape.get(kind, 0)}" for kind in kinds)
+        used = self.usage
+        return (
+            f"{said} bedrock_stop={self.bedrock_stop or '-'} in={used.input_tokens} "
+            f"out={used.output_tokens} cache_read={used.cache_read_input_tokens} "
+            f"cache_write={used.cache_creation_input_tokens}"
+        )
 
     def __post_init__(self) -> None:
         self.out = MessageStream(self.model, id=message_id(self.request_id))
@@ -607,6 +640,7 @@ class StreamTranslator:
             return []
         events = self._finish_block() if self.kind is not None else []
         self.index, self.kind = index, kind
+        self._count({"thinking": "reasoning"}.get(kind, kind))
         if kind == "thinking":
             events += self.out.block_start({"type": "thinking", "thinking": "", "signature": ""})
         return events
@@ -643,6 +677,7 @@ class StreamTranslator:
         if isinstance(reasoning.get("signature"), str):
             events = self._block_at(index, "thinking")
             self.signed = True
+            self._count("signed")
             return events + self.out.block_delta(
                 {"type": "signature_delta", "signature": reasoning["signature"]}
             )
@@ -670,6 +705,7 @@ class StreamTranslator:
                 return []
             events = self._finish_block() if self.kind is not None else []
             self.index, self.kind = index, "tool_use"
+            self._count("tools")
             name = str(use.get("name") or "")
             return events + self.out.block_start(
                 {
@@ -700,6 +736,7 @@ class StreamTranslator:
             return []
         if kind == "messageStop":
             events = self._finish_block() if self.kind is not None else []
+            self.bedrock_stop = str(payload.get("stopReason") or "") or None
             self.stop = stop_reason(payload.get("stopReason"))
             return events
         if kind == "metadata":
@@ -739,6 +776,14 @@ _CONTEXT_WORDS: Final = re.compile(
     re.IGNORECASE,
 )
 _SIGNATURE_WORDS: Final = re.compile(r"signature|reasoningcontent|redacted", re.IGNORECASE)
+KEY_WORDS: Final = re.compile(
+    r"authentication failed|api key is valid|bearer token has expired|invalid api key format"
+    r"|scoped to a valid region",
+    re.IGNORECASE,
+)
+"""Bedrock's own words when it refuses a Bedrock API key itself (wrong, expired, cut short, made
+in another region), whatever exception name or status they come under (a 403 among them):
+matched before the name, so such a key is told to be re-keyed, never sent to IAM."""
 
 
 @dataclass(frozen=True)
@@ -806,12 +851,32 @@ def _refused(name: str, detail: str) -> str:
     return f"{name}: Amazon Bedrock refused the request" + (f": {detail}" if detail else "")
 
 
+def key_refused(name: str | None, detail: str | None) -> bool:
+    """Whether Bedrock refused the key itself: its words say so (:data:`KEY_WORDS`), or the
+    exception's name does."""
+    return bool(detail and KEY_WORDS.search(detail)) or (name or "") in _KEY_REFUSALS
+
+
+def _key_refusal(name: str, detail: str) -> Mapped:
+    lowered = detail.lower()
+    if "scoped to a valid region" in lowered:
+        lead = "this key was made for another region"
+    elif "expired" in lowered:
+        lead = "the slot's key has expired"
+    else:
+        lead = "Amazon Bedrock rejected the slot's key"
+    said = f"{name}: {lead}: {REKEY}"
+    return Mapped(401, said + (f" (Amazon Bedrock said: {detail})" if detail else ""), retry=False)
+
+
 def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
     detail = " ".join(detail.split())[:500]
     lowered = detail.lower()
     if not name:
         fallback = "InternalServerException" if status >= 500 else "ValidationException"
         name = _BY_STATUS.get(status, fallback)
+    if key_refused(name, detail):
+        return _key_refusal(name, detail)
     if name == "ValidationException":
         said = _refused(name, detail)
         if _CONTEXT_WORDS.search(detail):
@@ -821,12 +886,6 @@ def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
         return Mapped(400, said, retry=False)
     if name == "AccessDeniedException":
         return Mapped(403, f"{name}: Amazon Bedrock refused the request: {IAM}", retry=False)
-    if name in _KEY_REFUSALS:
-        if "scoped to a valid region" in lowered:
-            return Mapped(
-                401, f"{name}: this key was made for another region: {REKEY}", retry=False
-            )
-        return Mapped(401, f"{name}: Amazon Bedrock rejected the slot's key: {REKEY}", retry=False)
     if name == "ResourceNotFoundException":
         said = f"{name}: the Amazon Ergo profile is not available to this key in its region"
         return Mapped(404, said + (f": {detail}" if detail else ""), retry=False)
@@ -848,10 +907,14 @@ def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
     return Mapped(400, _refused(name, detail), retry=False)
 
 
-def upstream_error(status: int, headers: Mapping[str, str], body: bytes) -> Mapped:
+def upstream_error(
+    status: int, headers: Mapping[str, str], body: bytes, *, in_stream: bool = False
+) -> Mapped:
     """A Bedrock error answer as Claude Code gets it. Bedrock's own message is kept only where
-    it says what to fix (a refused request, a missing profile); an explicit ``retry-after``
-    from Bedrock wins over the default."""
+    it says what to fix (a refused request, a missing profile, a refused key); an explicit
+    ``retry-after`` from Bedrock wins over the default. ``in_stream``: the answer came after
+    the bridge had opened Claude Code's stream, so it goes out as an exception inside a stream
+    would (a throttle as ``overloaded_error``)."""
     try:
         found: Any = json.loads(body or b"{}")
     except ValueError:
@@ -861,7 +924,7 @@ def upstream_error(status: int, headers: Mapping[str, str], body: bytes) -> Mapp
     if isinstance(found, dict):
         detail = str(found.get("message") or found.get("Message") or "")
         typed = typed or str(found.get("__type") or "")
-    mapped = _mapped(exception_name(typed) if typed else "", status, detail, in_stream=False)
+    mapped = _mapped(exception_name(typed) if typed else "", status, detail, in_stream=in_stream)
     given = headers.get("retry-after")
     if mapped.retry and given and given.strip().isdigit():
         return Mapped(mapped.status, mapped.words, mapped.retry, given.strip(), mapped.kind)

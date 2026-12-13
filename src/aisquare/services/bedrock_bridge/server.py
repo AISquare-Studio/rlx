@@ -1,33 +1,49 @@
 """The bridge process: a Messages endpoint on 127.0.0.1 that answers through Bedrock Converse.
 
-**What it answers** (every route but ``HEAD`` asks for the slot's local token, in
-:data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its ``apiKeyHelper``'s
-output; anything else gets 401):
+**What it answers** (every route but ``HEAD`` and the proof asks for the slot's local token,
+in :data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its
+``apiKeyHelper``'s output; anything else gets 401):
 
 - ``POST /v1/messages``: streamed (server-sent events) or not, through ConverseStream or
-  Converse (``converse``).
+  Converse (``converse``). A body that is no Messages request is a 400; anything that fails
+  inside the bridge is still answered (a 500, or an error event in a stream that began).
 - ``POST /v1/messages/count_tokens``: 404, which Claude Code takes as a gateway without
   one and counts with its own estimate (Bedrock counts no tokens for Ergo).
 - ``HEAD`` (Claude Code's warming probe, ``/api/hello``): 200, empty, no token needed.
+- ``GET /_bridge/proof?nonce=<hex>``: no token needed, and none given: the HMAC of the nonce,
+  this port and this pid under the slot's token (:func:`proof`), which ``lifecycle`` checks
+  before it sends the token to a port, so a program that took the slot's port never gets it.
 - ``GET /_bridge/health`` and ``POST /_bridge/stop``: for ``lifecycle``.
 - Anything else: 404 in the Messages API's words.
 
 **Streaming.** A streamed reply waits for Bedrock's status (at most :data:`HEADERS_GRACE_S`),
 so an error before the stream keeps its own status: Claude Code retries a 429 or a 529 as
-such. Then ``message_start`` goes at once, with an estimate of the prompt's size, and every
-event is written as it comes. Ergo can think for 15 to 25 seconds before its first word and
-then send its reasoning at once, so a ``ping`` goes whenever nothing has gone out for
-:data:`PING_EVERY_S`: Claude Code's idle watchdog would otherwise end the stream.
+such; an error status that comes later goes out as an exception inside the stream would (a
+throttle as ``overloaded_error``). Then ``message_start`` goes at once, with an estimate of
+the prompt's size, and every event is written as it comes. Ergo can think for 15 to 25
+seconds before its first word and then send its reasoning at once, so a ``ping`` goes whenever
+nothing has gone out for :data:`PING_EVERY_S`: Claude Code's idle watchdog would otherwise end
+the stream. Bedrock's side is read by a worker thread that always says how it ended (an
+answer cut off mid-body included); when Claude Code hangs up (Esc) the request to Bedrock is
+shut at once (``upstream.Cancel``).
+
+**Secrets in answers.** Every byte of every answer passes :meth:`Handler._clean`, which takes
+out the key this request carries and the slot's token: an error Bedrock words with either in
+it reaches Claude Code redacted, whether as a status or inside a stream.
 
 **Where it listens.** 127.0.0.1 alone, on the port the slot's last bridge had when it is
-free (so the base URL in the slot's settings stays right), else another.
+free (so the base URL in the slot's settings stays right), else another. Bound without asking
+the resolver for the machine's name (a reverse lookup that is slow on some macOS machines).
 
-**When it ends.** After its config's ``idle_seconds`` without a request, when its slot's
-config is gone (the slot was removed), on ``/_bridge/stop``, or on SIGTERM.
+**When it ends.** After its config's ``idle_seconds`` without a request, but never while a
+Claude Code session of the slot runs (:func:`sessions_running`): the slot's settings name this
+port, so it is held for them. Also when its slot's config is gone (the slot was removed), on
+``/_bridge/stop``, or on SIGTERM.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
@@ -35,6 +51,7 @@ import queue
 import random
 import signal
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -43,7 +60,9 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import parse_qs, urlsplit
 
+from aisquare.core import procs
 from aisquare.core.version import __version__
 from aisquare.services.bedrock_bridge import converse, eventstream, slot_files, upstream
 from aisquare.services.bedrock_bridge.messages import (
@@ -67,12 +86,44 @@ WATCH_EVERY_S: Final = 5.0
 """How often the bridge looks whether it is idle or its slot is gone."""
 HEADERS_GRACE_S: Final = 5.0
 PING_EVERY_S: Final = 10.0
+CLIENT_TIMEOUT_S: Final = 60.0
+"""How long a client socket may sit without sending what the bridge reads (a request's line,
+headers or body) or taking what it writes: a connection that sends half a request holds a
+thread no longer than this."""
 MAX_BODY_BYTES: Final = 64 * 1024 * 1024
 API_KEY_HEADER: Final = "X-Api-Key"
 """Where Claude Code sends its key helper's output, besides ``Authorization: Bearer``, as its
 settings docs spell the header (HTTP names are read without case)."""
 HEALTH: Final = "/_bridge/health"
 STOP: Final = "/_bridge/stop"
+PROOF: Final = "/_bridge/proof"
+SESSIONS: Final = "sessions"
+"""Where Claude Code keeps one ``<pid>.json`` per session running in a config dir."""
+
+
+def proof(token: str, nonce: str, port: int, pid: int) -> str:
+    """What the slot's bridge on ``port``, process ``pid``, answers to ``nonce``: its HMAC under
+    the slot's token. A listener without the token cannot make it, and a listener that relays
+    the nonce to the real bridge on another port gets the wrong one."""
+    message = f"rlx-bedrock-bridge:{nonce}:{port}:{pid}".encode()
+    return hmac.new(token.encode(), message, "sha256").hexdigest()
+
+
+def nonce_ok(nonce: str) -> bool:
+    return 16 <= len(nonce) <= 128 and all(ch in "0123456789abcdef" for ch in nonce)
+
+
+def sessions_running(config_dir: Path) -> list[int]:
+    """The pids of the Claude Code sessions running on the slot now. Each keeps
+    ``sessions/<pid>.json`` in its config dir while it runs (2.1.318 and later); one whose
+    process is gone (killed, so its file stayed) is not counted. Only the names are read."""
+    try:
+        entries = list((config_dir / SESSIONS).iterdir())
+    except OSError:
+        return []
+    named = (entry for entry in entries if entry.suffix == ".json" and entry.stem.isdigit())
+    pids = (int(entry.stem) for entry in named)
+    return [pid for pid in pids if pid != os.getpid() and procs.alive(pid)]
 
 
 class BridgeServer(ThreadingHTTPServer):
@@ -95,11 +146,18 @@ class BridgeServer(ThreadingHTTPServer):
         super().__init__((HOST, port), Handler)
 
     def server_bind(self) -> None:
+        """Bind as ``socketserver`` does, and no more: ``HTTPServer.server_bind`` then asks the
+        resolver for this machine's name (``socket.getfqdn``, a reverse lookup of 127.0.0.1),
+        which the bridge never reads and which held a start past its wait on a macOS runner
+        (as ``services.native_telemetry``'s receiver once was)."""
         if sys.platform == "win32":
             exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
             if exclusive is not None:
                 self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
-        super().server_bind()
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
     @property
     def port(self) -> int:
@@ -133,22 +191,24 @@ class BridgeServer(ThreadingHTTPServer):
         return slot_files.read_token(self.config_dir)
 
     def known_secrets(self) -> list[str | None]:
-        """What no log line, state or error may hold: the token and the slot's key."""
+        """What no log line or state may hold: the token and the slot's key as its file is now
+        (a request's own key is added by its handler)."""
         config = self.slot_config()
         key = slot_files.read_key(config.key_path) if config is not None else None
         return [self.local_token(), key]
 
-    def bridge_log(self, line: str) -> None:
-        slot_files.log_line(self.config_dir, slot_files.redacted(line, self.known_secrets()))
+    def bridge_log(self, line: str, secrets_: Iterable[str | None] = ()) -> None:
+        said = slot_files.redacted(line, [*secrets_, *self.known_secrets()])
+        slot_files.log_line(self.config_dir, said)
 
-    def remember_error(self, status: int, words: str) -> None:
+    def remember_error(self, status: int, words: str, secrets_: Iterable[str | None] = ()) -> None:
         """Keep Bedrock's last error in the state file, for the doctor's row."""
         state = slot_files.read_state(self.config_dir)
         if state is None or state.pid != os.getpid():
             return
-        said = slot_files.redacted(f"{status}: {words}", self.known_secrets())[:300]
+        said = slot_files.redacted(f"{status}: {words}", [*secrets_, *self.known_secrets()])
         slot_files.write_state(
-            self.config_dir, replace(state, last_error=said, last_error_at=time.time())
+            self.config_dir, replace(state, last_error=said[:300], last_error_at=time.time())
         )
 
     def remember_ok(self) -> None:
@@ -182,27 +242,78 @@ class BridgeServer(ThreadingHTTPServer):
             threading.Thread(target=self.shutdown, daemon=True).start()
 
 
+@dataclass
+class _Stats:
+    """What one streamed request's log line says besides its outcome, for the live check."""
+
+    pings: int = 0
+    longest_gap: float = 0.0
+    last_upstream: float = 0.0
+
+    def heard(self) -> None:
+        now = time.monotonic()
+        self.longest_gap = max(self.longest_gap, now - self.last_upstream)
+        self.last_upstream = now
+
+
 class Handler(BaseHTTPRequestHandler):
     server: BridgeServer
     protocol_version = "HTTP/1.1"
     server_version = "rlx-bedrock-bridge"
     sys_version = ""
 
+    _secrets: tuple[str, ...] = ()
+    _answered: bool = False
+    _said: str = ""
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(CLIENT_TIMEOUT_S)  # half a request holds no thread for long
+
     def log_message(self, format: str, *args: object) -> None:
         pass  # the bridge logs its own lines (BridgeServer.log), never a header
 
     # -- plumbing -----------------------------------------------------------------------
 
+    def _fresh(self) -> None:
+        """A new request on this connection: nothing kept from the last one."""
+        self._secrets, self._answered, self._said = (), False, ""
+
+    def _keep_secret(self, secret: str | None) -> None:
+        if secret and len(secret) >= 8 and secret not in self._secrets:
+            self._secrets = (*self._secrets, secret)
+
+    def _clean(self, data: bytes) -> bytes:
+        """The one place every answer's bytes pass (a whole body, or one streamed chunk) before
+        they go out: the key this request carries and the slot's token taken out, so an error
+        Bedrock words with either in it reaches Claude Code redacted, HTTP or in-stream."""
+        for secret in self._secrets:
+            data = data.replace(secret.encode(), slot_files.REDACTED.encode())
+        return data
+
+    def _remember(self, status: int, words: str) -> None:
+        self.server.remember_error(status, words, self._secrets)
+
+    def _log(self, line: str) -> None:
+        self.server.bridge_log(line, self._secrets)
+
     def _route(self) -> str:
         return self.path.split("?", 1)[0].rstrip("/") or "/"
 
-    def _send_json(self, status: int, data: dict[str, Any], *, retry: bool | None = None) -> None:
-        body = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    def _send_json(
+        self,
+        status: int,
+        data: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        body = self._clean(json.dumps(data, separators=(",", ":")).encode("utf-8"))
+        self._answered = True
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
-        if retry is not None:
-            self.send_header("x-should-retry", "true" if retry else "false")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -217,30 +328,25 @@ class Handler(BaseHTTPRequestHandler):
         request_id: str | None = None,
     ) -> None:
         """An error as the Messages API words one; ``x-should-retry`` says whether Claude Code
-        should retry (by the status unless ``retry`` says), with no key or token in it."""
-        said = slot_files.redacted(words, self.server.known_secrets())
-        found = error_body(status, said)
+        should retry (by the status unless ``retry`` says)."""
+        found = error_body(status, words)
         if kind is not None:
             found["error"]["type"] = kind
         if request_id:
             found["request_id"] = request_id
-        body = json.dumps(found, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(body)))
         again = status in RETRIED if retry is None else retry
-        self.send_header("x-should-retry", "true" if again else "false")
+        headers = {"x-should-retry": "true" if again else "false"}
         if retry_after and again:
-            self.send_header("retry-after", retry_after)
+            headers["retry-after"] = retry_after
         if request_id:
-            self.send_header("request-id", request_id)
-        self.end_headers()
-        self.wfile.write(body)
+            headers["request-id"] = request_id
+        self._send_json(status, found, headers=headers)
 
     def _authorized(self) -> bool:
         expected = self.server.local_token()
         if expected is None:
             return False
+        self._keep_secret(expected)
         offered = self.headers.get(API_KEY_HEADER) or ""
         bearer = self.headers.get("authorization") or ""
         if not offered and bearer.lower().startswith("bearer "):
@@ -261,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if not self._authorized():
             self.close_connection = True  # its body is unread
-            self.server.bridge_log(f"{self.command} {self._route()} 401 no or wrong local token")
+            self._log(f"{self.command} {self._route()} 401 no or wrong local token")
             self._error(
                 401,
                 "this rlx bridge needs its local token; start Claude Code on the Ergo slot "
@@ -283,6 +389,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         try:
             found: Any = json.loads(self.rfile.read(size) or b"{}")
+        except RecursionError:
+            self._error(400, "the request body is nested deeper than the bridge reads")
+            return None
         except ValueError:
             self._error(400, "the request body is not JSON")
             return None
@@ -294,15 +403,22 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes -------------------------------------------------------------------------
 
     def do_HEAD(self) -> None:
+        self._fresh()
         self.send_response(200)
         self.send_header("content-length", "0")
         self.end_headers()
 
     def do_GET(self) -> None:
+        self._fresh()
+        route = self._route()
+        if route == PROOF:
+            self._prove()
+            return
         if self._refused():
             return
-        route = self._route()
         if route == HEALTH:
+            with self.server.lock:
+                inflight = self.server.inflight
             self._send_json(
                 200,
                 {
@@ -311,18 +427,32 @@ class Handler(BaseHTTPRequestHandler):
                     "port": self.server.port,
                     "slot": str(self.server.config_dir),
                     "version": __version__,
+                    "inflight": inflight,
                 },
             )
             return
         self._error(404, f"the bridge has no {route}")
 
+    def _prove(self) -> None:
+        """The proof that this listener holds the slot's token, asked without it."""
+        if not self._local_host():
+            self._error(403, "the bridge answers only requests made to 127.0.0.1")
+            return
+        nonce = (parse_qs(urlsplit(self.path).query).get("nonce") or [""])[0]
+        token = self.server.local_token()
+        if not nonce_ok(nonce) or token is None:
+            self._error(400, "a proof needs a nonce of hex digits, and a slot with a token")
+            return
+        self._send_json(200, {"proof": proof(token, nonce, self.server.port, os.getpid())})
+
     def do_POST(self) -> None:
+        self._fresh()
         if self._refused():
             return
         route = self._route()
         if route == STOP:
             self._send_json(200, {"ok": True})
-            self.server.bridge_log("stop asked")
+            self._log("stop asked")
             self.server.end_bridge()
             return
         self.server.request_began()
@@ -336,13 +466,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             outcome = self._messages(body)
             session = (self.headers.get("x-claude-code-session-id") or "-")[:64]
-            self.server.bridge_log(
+            self._log(
                 f"POST {route} {outcome} stream={int(bool(body.get('stream')))} "
-                f"session={session} {time.monotonic() - started:.2f}s"
+                f"session={session} {time.monotonic() - started:.2f}s{self._said}"
             )
-        except (BrokenPipeError, ConnectionResetError):
-            self.server.bridge_log(f"POST {route} client hung up {time.monotonic() - started:.2f}s")
+        except (ConnectionError, TimeoutError):
+            self._log(f"POST {route} client hung up {time.monotonic() - started:.2f}s")
             self.close_connection = True
+        except Exception as exc:  # never a request left without an answer
+            self._log(f"POST {route} failed in the bridge: {type(exc).__name__}")
+            self.close_connection = True
+            if not self._answered:
+                with contextlib.suppress(OSError):
+                    self._error(500, f"the bridge failed on this request ({type(exc).__name__})")
         finally:
             self.server.request_finished()
 
@@ -360,24 +496,30 @@ class Handler(BaseHTTPRequestHandler):
                 "the Amazon Ergo slot's Bedrock key file is missing or does not hold one key: "
                 + converse.REKEY
             )
-            self.server.remember_error(401, words)
+            self._remember(401, words)
             self._error(401, words, retry=False)
             return "401 no key"
+        self._keep_secret(key)
         try:
-            endpoint = upstream.checked_endpoint(config.endpoint, config.region)
+            endpoint = upstream.endpoint_in_use(config.region)
             translated = converse.request(body)
         except (converse.Refused, upstream.EndpointRefused) as exc:
             self._error(400, str(exc))
             return "400 refused"
+        except (TypeError, AttributeError, KeyError, ValueError, RecursionError) as exc:
+            self._error(400, "the request body is not a Messages API request")
+            return f"400 not a Messages request ({type(exc).__name__})"
         model = str(body.get("model") or config.profile)
         call = _Call(endpoint, converse.path(config.profile, stream=bool(body.get("stream"))), key)
         if not body.get("stream"):
             return self._whole(call, translated, model)
         return self._streamed(call, translated, model, body)
 
-    def _failed(self, status: int, headers: dict[str, str], raw: bytes) -> converse.Mapped:
-        mapped = converse.upstream_error(status, headers, raw)
-        self.server.remember_error(mapped.status, mapped.words)
+    def _failed(
+        self, status: int, headers: dict[str, str], raw: bytes, *, in_stream: bool = False
+    ) -> converse.Mapped:
+        mapped = converse.upstream_error(status, headers, raw, in_stream=in_stream)
+        self._remember(mapped.status, mapped.words)
         return mapped
 
     def _send_failed(self, mapped: converse.Mapped, request_id: str | None) -> None:
@@ -394,11 +536,18 @@ class Handler(BaseHTTPRequestHandler):
         try:
             response = upstream.post(call.endpoint, call.path, translated.body, call.key)
         except upstream.UpstreamUnreachable as exc:
-            self.server.remember_error(502, str(exc))
+            self._remember(502, str(exc))
             self._error(502, str(exc))
             return "502 unreachable"
-        raw = response.read()
         request_id = response.headers.get("x-amzn-requestid")
+        try:
+            raw = response.read()
+        except upstream.UpstreamBroken as exc:
+            if response.status < 400:
+                self._remember(502, str(exc))
+                self._error(502, str(exc))
+                return "502 broken answer"
+            raw = b""  # an error status whose body broke off: said by its status alone
         if response.status >= 400:
             mapped = self._failed(response.status, response.headers, raw)
             self._send_failed(mapped, request_id)
@@ -412,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(502, "Amazon Bedrock's answer was not JSON")
             return "502 not json"
         except converse.Failed as failed:
-            self.server.remember_error(failed.status, failed.words)
+            self._remember(failed.status, failed.words)
             self._error(failed.status, failed.words, kind=failed.kind, request_id=request_id)
             return f"{failed.status} {failed.kind}"
         self.server.remember_ok()
@@ -426,23 +575,21 @@ class Handler(BaseHTTPRequestHandler):
         self, call: _Call, translated: converse.Translated, model: str, body: dict[str, Any]
     ) -> str:
         inbox: queue.Queue[tuple[str, Any]] = queue.Queue()
-        opened: list[upstream.Response] = []
+        cancel = upstream.Cancel()
         worker = threading.Thread(
             target=_pump_upstream,
-            args=(call, translated.body, inbox, opened),
+            args=(call, translated.body, inbox, cancel),
             daemon=True,
             name="bedrock-bridge-upstream",
         )
+        stats = _Stats(last_upstream=time.monotonic())
         worker.start()
         estimate = _Usage(input_tokens=estimate_tokens(body))
-        began = False
+        translator: converse.StreamTranslator | None = None
         try:
-            try:
-                kind, item = inbox.get(timeout=HEADERS_GRACE_S)
-            except queue.Empty:
-                kind, item = "quiet", None
+            kind, item = _next(inbox, worker, HEADERS_GRACE_S)
             if kind == "unreachable":
-                self.server.remember_error(502, str(item))
+                self._remember(502, str(item))
                 self._error(502, str(item))
                 return "502 unreachable"
             if kind == "failed":
@@ -450,27 +597,41 @@ class Handler(BaseHTTPRequestHandler):
                 mapped = self._failed(status, headers, raw)
                 self._send_failed(mapped, headers.get("x-amzn-requestid"))
                 return f"{mapped.status} upstream={status}"
+            if kind == "broken":
+                words = "Amazon Bedrock's answer broke off before it began"
+                self._remember(502, words)
+                self._error(502, words)
+                return "502 broken before the stream"
             request_id = item.get("x-amzn-requestid") if kind == "opened" else None
             translator = converse.StreamTranslator(model, translated.names, request_id)
             self._begin_stream(request_id)
-            began = True
             last_out = time.monotonic()
             self._write(translator.message_start(estimate))
             while True:
-                wrote, outcome = self._step(translator, kind, item)
+                if kind not in ("quiet", "opened"):
+                    stats.heard()
+                elif kind == "quiet":
+                    stats.pings += 1
+                try:
+                    wrote, outcome = self._step(translator, kind, item)
+                except (ConnectionError, TimeoutError):
+                    raise
+                except Exception as exc:  # a failure of the bridge's own, in the stream
+                    words = f"the bridge failed in this stream ({type(exc).__name__})"
+                    self._write(translator.out.stream_error(500, words, "api_error"))
+                    return f"500 in stream ({type(exc).__name__})"
                 if wrote:
                     last_out = time.monotonic()
                 if outcome is not None:
                     return outcome
-                try:
-                    wait = max(0.0, PING_EVERY_S - (time.monotonic() - last_out))
-                    kind, item = inbox.get(timeout=wait)
-                except queue.Empty:
-                    kind, item = "quiet", None
+                wait = max(0.0, PING_EVERY_S - (time.monotonic() - last_out))
+                kind, item = _next(inbox, worker, wait)
         finally:
-            for response in opened:
-                response.close()
-            if began:
+            cancel.set()  # Bedrock's request ends at once: Claude Code hung up, or it is done
+            if translator is not None:
+                self._said = (
+                    f" pings={stats.pings} gap={stats.longest_gap:.1f}s {translator.described()}"
+                )
                 self._end_stream()
 
     def _step(
@@ -483,18 +644,18 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "opened":
             return False, None
         if kind == "unreachable":
-            self.server.remember_error(502, str(item))
+            self._remember(502, str(item))
             return self._write(
                 translator.out.stream_error(502, str(item), "api_error")
             ), "502 in stream"
         if kind == "failed":
             status, headers, raw = item
-            mapped = self._failed(status, headers, raw)
+            mapped = self._failed(status, headers, raw, in_stream=True)
             events = translator.out.stream_error(mapped.status, mapped.words, mapped.error_type)
             return self._write(events), f"{mapped.status} upstream={status} (in stream)"
         if kind == "broken":
             words = "ModelStreamErrorException: Amazon Bedrock's stream broke off"
-            self.server.remember_error(502, words)
+            self._remember(502, words)
             return self._write(
                 translator.out.stream_error(502, words, "api_error")
             ), "502 broken stream"
@@ -502,9 +663,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 wrote = self._write(translator.feed_event(item))
             except converse.Failed as failed:
-                self.server.remember_error(failed.status, failed.words)
+                self._remember(failed.status, failed.words)
                 if translator.text_tool_calls:
-                    self.server.bridge_log("Ergo wrote a tool call as text: the turn was ended")
+                    self._log("Ergo wrote a tool call as text: the turn was ended")
                 return self._write(translator.fail_stream(failed)), f"{failed.status} {failed.kind}"
             if translator.out.stopped:
                 self.server.remember_ok()
@@ -517,6 +678,7 @@ class Handler(BaseHTTPRequestHandler):
         return wrote, f"200 stop={translator.stop}"
 
     def _begin_stream(self, request_id: str | None) -> None:
+        self._answered = True
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
@@ -526,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _write(self, events: Iterable[Event]) -> bool:
-        data = sse(events)
+        data = self._clean(sse(events))
         if data:
             self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
         return bool(data)
@@ -545,36 +707,65 @@ class _Call:
     key: str
 
 
+def _next(
+    inbox: queue.Queue[tuple[str, Any]], worker: threading.Thread, wait: float
+) -> tuple[str, Any]:
+    """The worker's next word within ``wait`` seconds; ``quiet`` when it said nothing, and
+    ``broken`` when it has ended without its last word (it never should: the stream must not
+    wait on a worker that is gone)."""
+    try:
+        return inbox.get(timeout=wait)
+    except queue.Empty:
+        if not worker.is_alive() and inbox.empty():
+            return "broken", None
+        return "quiet", None
+
+
 def _pump_upstream(
     call: _Call,
     body: dict[str, Any],
     inbox: queue.Queue[tuple[str, Any]],
-    opened: list[upstream.Response],
+    cancel: upstream.Cancel,
 ) -> None:
-    """Open the ConverseStream and put what comes into ``inbox``: ``unreachable``, or
-    ``failed`` (an error status), or ``opened`` (its headers), each ``event``, then ``end`` or
-    ``broken``."""
+    """Open the ConverseStream and put what comes into ``inbox``: ``opened`` (its headers) and
+    each ``event``, then always one last word, whatever happens: ``unreachable``, ``failed``
+    (an error status, its body), ``end``, or ``broken`` (a frame that is no frame, a body cut
+    off mid-way, the connection shut under the read, any failure here)."""
+    last: tuple[str, Any] = ("broken", None)
+    response: upstream.Response | None = None
     try:
-        response = upstream.post(
-            call.endpoint, call.path, body, call.key, accept="application/vnd.amazon.eventstream"
-        )
-    except upstream.UpstreamUnreachable as exc:
-        inbox.put(("unreachable", str(exc)))
-        return
-    opened.append(response)
-    if response.status >= 400:
-        inbox.put(("failed", (response.status, response.headers, response.read())))
-        return
-    inbox.put(("opened", response.headers))
-    try:
+        try:
+            response = upstream.post(
+                call.endpoint,
+                call.path,
+                body,
+                call.key,
+                accept="application/vnd.amazon.eventstream",
+                cancel=cancel,
+            )
+        except upstream.UpstreamUnreachable as exc:
+            last = ("unreachable", str(exc))
+            return
+        if cancel.is_set():
+            return  # Claude Code hung up while Bedrock's head came
+        if response.status >= 400:
+            try:
+                raw = response.read()
+            except upstream.UpstreamBroken:
+                raw = b""  # said by its status alone
+            last = ("failed", (response.status, response.headers, raw))
+            return
+        inbox.put(("opened", response.headers))
         for message in eventstream.messages(response.raw.read):
             inbox.put(("event", message))
-    except (OSError, ValueError, AttributeError):
-        # A frame that is broken, or the connection closed under the read: by the handler
-        # when Claude Code hung up, or by Bedrock.
-        inbox.put(("broken", None))
-        return
-    inbox.put(("end", None))
+        last = ("end", None)
+    except Exception:
+        last = ("broken", None)
+    finally:
+        if response is not None:
+            with contextlib.suppress(Exception):
+                response.close()
+        inbox.put(last)
 
 
 # --- the process -------------------------------------------------------------------------
@@ -600,13 +791,24 @@ def bind_slot(config_dir: Path) -> BridgeServer:
 
 def _watch_slot(server: BridgeServer, idle_seconds: float) -> None:
     every = max(0.01, min(WATCH_EVERY_S, idle_seconds / 4))
+    kept = False
     while not server.ended.wait(every):
         if server.slot_config() is None:
             server.bridge_log("the slot's bridge config is gone: ending")
             server.end_bridge()
         elif server.idle_for() >= idle_seconds:
-            server.bridge_log(f"idle for {idle_seconds:.0f}s: ending")
-            server.end_bridge()
+            running = sessions_running(server.config_dir)
+            if not running:
+                server.bridge_log(f"idle for {idle_seconds:.0f}s: ending")
+                server.end_bridge()
+            elif not kept:
+                server.bridge_log(
+                    f"idle for {idle_seconds:.0f}s, but {len(running)} Claude Code session(s) "
+                    "of the slot run: keeping the port their settings name"
+                )
+                kept = True
+        else:
+            kept = False
 
 
 def serve_slot(config_dir: Path) -> int:

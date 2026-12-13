@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import queue
 import threading
 import time
 from collections.abc import Iterator
@@ -20,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from aisquare.services.bedrock_bridge import server, slot_files
+from aisquare.services.bedrock_bridge import server, slot_files, upstream
 from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Reply
 
@@ -72,7 +73,7 @@ class Bridge:
         return (slot_files.folder(self.slot) / slot_files.STATE).read_text(encoding="utf-8")
 
 
-def _slot(tmp_path: Path, endpoint: str, *, idle: float = 600.0) -> tuple[Path, str]:
+def _slot(tmp_path: Path, *, idle: float = 600.0) -> tuple[Path, str]:
     slot = tmp_path / "slot-9"
     slot.mkdir()
     key = slot / "ergo.key"
@@ -84,7 +85,6 @@ def _slot(tmp_path: Path, endpoint: str, *, idle: float = 600.0) -> tuple[Path, 
             region="us-east-1",
             profile="global.amazon.ergo-1.0",
             key_path=key,
-            endpoint=endpoint,
             idle_seconds=idle,
         ),
     )
@@ -92,14 +92,15 @@ def _slot(tmp_path: Path, endpoint: str, *, idle: float = 600.0) -> tuple[Path, 
 
 
 @pytest.fixture
-def fake() -> Iterator[FakeBedrock]:
+def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBedrock]:
     with FakeBedrock() as running:
+        monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, running.url)
         yield running
 
 
 @pytest.fixture
 def bridge(tmp_path: Path, fake: FakeBedrock) -> Iterator[Bridge]:
-    slot, token = _slot(tmp_path, fake.url)
+    slot, token = _slot(tmp_path)
     srv = server.bind_slot(slot)
     slot_files.write_state(
         slot, slot_files.State(pid=os.getpid(), port=srv.port, started_at=0.0, version="t")
@@ -202,8 +203,9 @@ def test_a_streamed_turn_goes_to_converse_stream_with_the_slots_key_and_comes_ba
         "message_delta",
         "message_stop",
     ]
-    assert response.getheader("request-id") == bedrock_fake.Reply().request_id
-    assert events[0][1]["message"]["id"] == f"msg_bdrk_{bedrock_fake.Reply().request_id}"
+    (request_id,) = bridge.fake.request_ids
+    assert response.getheader("request-id") == request_id
+    assert events[0][1]["message"]["id"] == f"msg_bdrk_{request_id}"
     assert events[0][1]["message"]["model"] == "ergo-pinned"
     assert events[-2][1]["usage"]["cache_read_input_tokens"] == 4096
     (sent,) = bridge.fake.received
@@ -308,8 +310,9 @@ def test_a_throttled_request_is_a_429_claude_code_retries_with_bedrocks_retry_af
     assert response.status == 429
     assert body["error"]["type"] == "rate_limit_error"
     assert body["error"]["message"].startswith("ThrottlingException: ")
-    assert body["request_id"] == bedrock_fake.Reply().request_id
-    assert response.getheader("request-id") == bedrock_fake.Reply().request_id
+    (request_id,) = bridge.fake.request_ids
+    assert body["request_id"] == request_id
+    assert response.getheader("request-id") == request_id
     assert response.getheader("x-should-retry") == "true"
     assert response.getheader("retry-after") == "7"
 
@@ -379,11 +382,13 @@ def test_missing_permissions_stop_claude_code_with_the_iam_actions_it_needs(brid
     assert "bedrock:InvokeModelWithResponseStream" in body["error"]["message"]
 
 
-def test_a_bedrock_that_cannot_be_reached_is_a_502_claude_code_retries(tmp_path: Path) -> None:
+def test_a_bedrock_that_cannot_be_reached_is_a_502_claude_code_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     closed = FakeBedrock()
-    url = closed.url
+    monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, closed.url)
     closed.server_close()  # nothing listens there now
-    slot, token = _slot(tmp_path, url)
+    slot, token = _slot(tmp_path)
     srv = server.bind_slot(slot)
     slot_files.write_state(
         slot, slot_files.State(pid=os.getpid(), port=srv.port, started_at=0.0, version="t")
@@ -500,7 +505,7 @@ def test_the_key_and_token_are_in_no_reply_error_log_or_state_even_when_bedrock_
 
 
 def test_it_binds_the_port_its_last_bridge_had(tmp_path: Path, fake: FakeBedrock) -> None:
-    slot, _ = _slot(tmp_path, fake.url)
+    slot, _ = _slot(tmp_path)
     first = server.bind_slot(slot)
     port = first.port
     first.server_close()
@@ -515,7 +520,7 @@ def test_it_binds_the_port_its_last_bridge_had(tmp_path: Path, fake: FakeBedrock
 def test_a_port_held_by_another_program_gets_the_slot_a_new_one(
     tmp_path: Path, fake: FakeBedrock
 ) -> None:
-    slot, _ = _slot(tmp_path, fake.url)
+    slot, _ = _slot(tmp_path)
     holder = server.bind_slot(slot)
     try:
         slot_files.write_state(
@@ -551,7 +556,7 @@ def _until_listening(slot: Path) -> slot_files.State:
 
 
 def test_it_ends_when_idle_and_says_it_stopped(tmp_path: Path, fake: FakeBedrock) -> None:
-    slot, _ = _slot(tmp_path, fake.url, idle=0.2)
+    slot, _ = _slot(tmp_path, idle=0.2)
     thread = _serving(slot)
     _until_listening(slot)
     thread.join(timeout=20)
@@ -562,7 +567,7 @@ def test_it_ends_when_idle_and_says_it_stopped(tmp_path: Path, fake: FakeBedrock
 
 
 def test_it_ends_when_its_slot_is_forgotten(tmp_path: Path, fake: FakeBedrock) -> None:
-    slot, _ = _slot(tmp_path, fake.url, idle=600)
+    slot, _ = _slot(tmp_path, idle=600)
     thread = _serving(slot)
     _until_listening(slot)
     (slot_files.folder(slot) / slot_files.CONFIG).unlink()
@@ -571,7 +576,7 @@ def test_it_ends_when_its_slot_is_forgotten(tmp_path: Path, fake: FakeBedrock) -
 
 
 def test_it_ends_when_asked_with_its_token(tmp_path: Path, fake: FakeBedrock) -> None:
-    slot, token = _slot(tmp_path, fake.url, idle=600)
+    slot, token = _slot(tmp_path, idle=600)
     thread = _serving(slot)
     state = _until_listening(slot)
     connection = http.client.HTTPConnection("127.0.0.1", state.port, timeout=10)
@@ -587,6 +592,499 @@ def test_it_ends_when_asked_with_its_token(tmp_path: Path, fake: FakeBedrock) ->
 
 
 def test_it_refuses_to_start_without_a_token(tmp_path: Path, fake: FakeBedrock) -> None:
-    slot, _ = _slot(tmp_path, fake.url)
+    slot, _ = _slot(tmp_path)
     slot_files.token_file(slot).unlink()
     assert server.serve_slot(slot) == 2
+
+
+# --- review round 2: each test below failed before its fix ---------------------------------------
+
+
+def _events_within(
+    response: http.client.HTTPResponse, seconds: float = 10.0
+) -> list[tuple[str, dict[str, Any]]]:
+    """The stream's events, failing when it has not ended within ``seconds``: a stream the
+    bridge never ends is kept open by its pings for good."""
+    deadline = time.monotonic() + seconds
+    found: list[tuple[str, dict[str, Any]]] = []
+    name = None
+    while True:
+        assert time.monotonic() < deadline, f"no end within {seconds}s: {[n for n, _ in found]}"
+        line = response.readline()
+        if not line:
+            return found
+        text = line.decode("utf-8").rstrip("\r\n")
+        if text.startswith("event: "):
+            name = text[7:]
+        elif text.startswith("data: ") and name is not None:
+            found.append((name, json.loads(text[6:])))
+            name = None
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "HEADERS_GRACE_S", 0.05)
+    monkeypatch.setattr(server, "PING_EVERY_S", 0.05)
+
+
+# 1: a cut Bedrock answer never hangs the turn
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_chunked_stream_bedrock_cuts_off_ends_in_an_error_event_and_never_hangs(
+    bridge: Bridge,
+) -> None:
+    reply = bedrock_fake.stream_reply(text="an answer cut short by the network")
+    reply.chunked, reply.cut = True, True
+    reply.events = reply.events[:4]
+    bridge.fake.queue.append(reply)
+    response = bridge.call("POST", "/v1/messages", _ask())
+    assert response.status == 200
+    events = _events_within(response)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["error"]["type"] == "api_error"
+    assert "broke off" in events[-1][1]["error"]["message"]
+    assert "502 broken stream" in bridge.log("502 broken stream")
+
+
+def test_a_chunked_stream_that_ends_well_is_read_whole(bridge: Bridge) -> None:
+    reply = bedrock_fake.stream_reply(text="all of it, in chunks")
+    reply.chunked = True
+    bridge.fake.queue.append(reply)
+    events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
+    assert [name for name, _ in events][-2:] == ["message_delta", "message_stop"]
+
+
+@pytest.mark.usefixtures("quick")
+def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(bridge: Bridge) -> None:
+    bridge.fake.queue.append(
+        Reply(status=400, cut=True, error={"message": "a refusal whose body never ends"})
+    )
+    response = bridge.call("POST", "/v1/messages", _ask())
+    body = json.loads(response.read())
+    assert response.status == 400
+    assert body["type"] == "error"
+
+
+@pytest.mark.parametrize(("status", "said"), [(200, 502), (429, 429)])
+def test_a_whole_answer_cut_off_is_answered_never_a_dropped_connection(
+    bridge: Bridge, status: int, said: int
+) -> None:
+    whole = {"output": {"message": {"role": "assistant", "content": [{"text": "x" * 400}]}}}
+    bridge.fake.queue.append(
+        Reply(
+            status=status,
+            whole=whole,
+            cut=True,
+            headers={"x-amzn-errortype": "ThrottlingException"} if status == 429 else {},
+        )
+    )
+    response = bridge.call("POST", "/v1/messages", _ask(stream=False))
+    body = json.loads(response.read())
+    assert response.status == said
+    assert body["type"] == "error"
+
+
+def test_an_https_proxy_that_cannot_be_dialled_is_bedrock_unreachable_which_the_worker_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aisquare.core import tls
+
+    for name in ("NO_PROXY", "no_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:not-a-port")  # nothing is dialled
+    with pytest.raises(upstream.UpstreamUnreachable) as raised:
+        upstream.post(upstream.endpoint_for("us-east-1"), "/model/x/converse", {}, FAKE_KEY)
+    assert tls.PROXY_FIX in str(raised.value)
+    assert FAKE_KEY not in str(raised.value)
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_failure_inside_the_upstream_worker_still_ends_the_stream(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(read: Any) -> Iterator[Any]:
+        raise RuntimeError("a decoder bug")
+        yield  # a generator, as the real one is
+
+    monkeypatch.setattr(server.eventstream, "messages", broken)
+    bridge.fake.queue.append(bedrock_fake.stream_reply(text="never decoded"))
+    events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
+    assert events[-1][0] == "error"
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_worker_gone_without_its_last_word_ends_the_stream_instead_of_pinging_for_good(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def silent(call: Any, body: Any, inbox: queue.Queue[tuple[str, Any]], *rest: Any) -> None:
+        inbox.put(("opened", {}))
+
+    monkeypatch.setattr(server, "_pump_upstream", silent)
+    events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
+    assert events[-1][0] == "error"
+
+
+# 2: the key and the token never reach Claude Code, whether the error is a status or in a stream
+
+
+def _echo(bridge: Bridge) -> str:
+    return f"header Authorization: Bearer {FAKE_KEY} and x-api-key {bridge.token} are invalid"
+
+
+@pytest.mark.usefixtures("quick")
+@pytest.mark.parametrize("where", ["late status", "exception frame"])
+def test_an_error_bedrock_words_with_the_key_is_redacted_inside_the_stream_too(
+    bridge: Bridge, where: str
+) -> None:
+    echoed = _echo(bridge)
+    if where == "late status":  # a 400 that comes after the grace: the stream began
+        reply = Reply(
+            status=400,
+            delay=0.4,
+            headers={"x-amzn-errortype": "ValidationException"},
+            error={"message": echoed},
+        )
+    else:
+        reply = bedrock_fake.stream_reply(text=None, thinking=None)
+        reply.events = reply.events[:1]
+        reply.exception = ("validationException", {"message": echoed})
+    bridge.fake.queue.append(reply)
+    response = bridge.call("POST", "/v1/messages", _ask())
+    raw = json.dumps(_events_within(response))
+    assert response.status == 200
+    assert "[redacted]" in raw
+    for text in (raw, bridge.log("POST /v1/messages"), bridge.state_text()):
+        assert FAKE_KEY not in text
+        assert bridge.token not in text
+
+
+def test_a_key_replaced_while_its_request_runs_is_still_taken_out_of_the_answer(
+    bridge: Bridge,
+) -> None:
+    rekeyed = "ABSKcmVrZXllZC13aGlsZS10aGUtcmVxdWVzdC1ydW5zLTAwMDA="
+
+    def answer(received: bedrock_fake.Received) -> Reply:
+        (bridge.slot / "ergo.key").write_text(rekeyed + "\n", encoding="utf-8")  # a re-key lands
+        return Reply(
+            status=400,
+            headers={"x-amzn-errortype": "ValidationException"},
+            error={"message": f"bad header Bearer {FAKE_KEY}"},
+        )
+
+    bridge.fake.answer = answer
+    response = bridge.call("POST", "/v1/messages", _ask(stream=False))
+    said = response.read().decode()
+    assert response.status == 400
+    assert "[redacted]" in said
+    for text in (said, bridge.state_text(), bridge.log("POST /v1/messages")):
+        assert FAKE_KEY not in text
+
+
+# 4: bound without a reverse lookup
+
+
+def test_it_binds_without_asking_the_resolver_for_the_machines_name(
+    tmp_path: Path, fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    def no_lookup(*args: object) -> str:
+        raise AssertionError("a reverse lookup while binding")
+
+    monkeypatch.setattr(socket, "getfqdn", no_lookup)
+    slot, _ = _slot(tmp_path)
+    srv = server.bind_slot(slot)
+    try:
+        assert srv.server_name == "127.0.0.1"
+    finally:
+        srv.server_close()
+
+
+# 5: the port is held while a Claude Code session of the slot runs
+
+
+def test_it_holds_its_port_past_idle_while_a_claude_code_session_of_the_slot_runs(
+    tmp_path: Path, fake: FakeBedrock
+) -> None:
+    import subprocess
+    import sys
+
+    slot, _ = _slot(tmp_path, idle=0.2)
+    session = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (slot / "sessions").mkdir()  # Claude Code's, one <pid>.json a running session
+        (slot / "sessions" / f"{session.pid}.json").write_text("{}", encoding="utf-8")
+        thread = _serving(slot)
+        _until_listening(slot)
+        thread.join(timeout=1.5)
+        assert thread.is_alive()
+        log = (slot_files.folder(slot) / slot_files.LOG).read_text(encoding="utf-8")
+        assert "keeping the port their settings name" in log
+    finally:
+        session.kill()
+        session.wait(timeout=10)
+    assert session.poll() is not None
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+
+
+def test_a_session_file_whose_process_is_gone_does_not_hold_the_port(
+    tmp_path: Path, fake: FakeBedrock
+) -> None:
+    import subprocess
+    import sys
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait(timeout=30)
+    slot, _ = _slot(tmp_path, idle=0.2)
+    (slot / "sessions").mkdir()
+    (slot / "sessions" / f"{gone.pid}.json").write_text("{}", encoding="utf-8")
+    thread = _serving(slot)
+    _until_listening(slot)
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+
+
+# 7: Bedrock's own words for a refused key are a 401 with the re-key fix, in the doctor too
+
+
+def test_a_key_bedrock_refuses_in_its_own_words_gets_the_rekey_fix_from_the_doctor(
+    bridge: Bridge,
+) -> None:
+    from aisquare.services.bedrock_bridge import converse, doctor
+
+    said = "Authentication failed: Please make sure your API Key is valid."
+    bridge.fake.queue.append(Reply(status=403, error={"Message": said}))
+    response = bridge.call("POST", "/v1/messages", _ask())
+    body = json.loads(response.read())
+    assert response.status == 401
+    assert converse.REKEY in body["error"]["message"]
+    assert said in body["error"]["message"]
+    row = doctor.row(bridge.slot, 9)
+    assert row is not None and not row.ok
+    assert row.fix is not None and "re-key" in row.fix
+
+
+# 8: Esc ends Bedrock's request at once
+
+
+def test_esc_ends_the_request_to_bedrock_at_once(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    monkeypatch.setattr(server, "PING_EVERY_S", 0.05)
+    reply = bedrock_fake.stream_reply(text="a long answer Claude Code stops reading")
+    reply.chunked, reply.stall_after = True, 2
+    bridge.fake.queue.append(reply)
+    connection = http.client.HTTPConnection("127.0.0.1", bridge.srv.port, timeout=30)
+    connection.request(
+        "POST",
+        "/v1/messages",
+        body=json.dumps(_ask()).encode(),
+        headers={"x-api-key": bridge.token, "content-type": "application/json"},
+    )
+    response = connection.getresponse()
+    assert response.status == 200
+    assert response.readline().startswith(b"event: ")
+    assert connection.sock is not None
+    connection.sock.shutdown(socket.SHUT_RDWR)  # Esc: Claude Code drops the stream
+    response.close()
+    connection.close()
+    assert bridge.fake.hung_up.wait(5), "Bedrock's request outlived Claude Code's"
+
+
+def test_a_request_claude_code_already_left_is_never_sent_to_bedrock(fake: FakeBedrock) -> None:
+    cancel = upstream.Cancel()
+    cancel.set()
+    inbox: queue.Queue[tuple[str, Any]] = queue.Queue()
+    call = server._Call(fake.url, "/model/x/converse-stream", FAKE_KEY)
+    server._pump_upstream(call, {"messages": []}, inbox, cancel)
+    assert inbox.get_nowait()[0] == "unreachable"
+    assert fake.received == []
+
+
+# 9: config.json names no endpoint the key would follow
+
+
+def test_an_endpoint_written_into_config_json_is_not_where_the_key_goes(
+    bridge: Bridge,
+) -> None:
+    path = slot_files.folder(bridge.slot) / slot_files.CONFIG
+    with FakeBedrock() as elsewhere:
+        written = json.loads(path.read_text(encoding="utf-8"))
+        written["endpoint"] = elsewhere.url
+        path.write_text(json.dumps(written), encoding="utf-8")
+        bridge.fake.queue.append(bedrock_fake.stream_reply(text="from the right place"))
+        bridge.call("POST", "/v1/messages", _ask()).read()
+        assert elsewhere.received == []
+    assert len(bridge.fake.received) == 1
+
+
+# 10: a client that sends half a request is let go
+
+
+def test_a_client_that_sends_half_a_request_is_let_go(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    monkeypatch.setattr(server, "CLIENT_TIMEOUT_S", 0.3, raising=False)
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        began = time.monotonic()
+        assert sock.recv(1024) == b""
+        assert time.monotonic() - began < 5
+
+
+# 11: JSON that is no Messages request, and the bridge's own failures, are still answered
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"messages": 5},
+        {"messages": [{"role": "user", "content": 5}]},
+        {"messages": [{"role": "user", "content": "hi"}], "system": 5},
+        {"messages": [{"role": "user", "content": "hi"}], "tools": 5},
+    ],
+)
+def test_json_that_is_no_messages_request_is_a_400(bridge: Bridge, body: dict[str, Any]) -> None:
+    response = bridge.call("POST", "/v1/messages", body)
+    said = json.loads(response.read())
+    assert response.status == 400
+    assert said["type"] == "error"
+
+
+def test_json_nested_deeper_than_python_reads_is_a_400(bridge: Bridge) -> None:
+    depth = 100_000
+    raw = b'{"messages": ' + b"[" * depth + b"]" * depth + b"}"
+    connection = http.client.HTTPConnection("127.0.0.1", bridge.srv.port, timeout=30)
+    connection.request(
+        "POST",
+        "/v1/messages",
+        body=raw,
+        headers={"x-api-key": bridge.token, "content-type": "application/json"},
+    )
+    response = connection.getresponse()
+    assert response.status == 400
+    assert json.loads(response.read())["type"] == "error"
+
+
+def test_a_failure_of_the_bridges_own_is_still_answered(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.services.bedrock_bridge import converse
+
+    def bug(body: Any) -> Any:
+        raise RuntimeError("a bug of the bridge's own")
+
+    monkeypatch.setattr(converse, "request", bug)
+    response = bridge.call("POST", "/v1/messages", _ask())
+    said = json.loads(response.read())
+    assert response.status == 500
+    assert "RuntimeError" in said["error"]["message"]
+    assert "a bug" not in said["error"]["message"]
+
+
+def test_a_failure_of_the_bridges_own_inside_a_stream_ends_it_with_an_error_event(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.services.bedrock_bridge import converse
+
+    def bug(self: Any, event: Any) -> Any:
+        raise RuntimeError("a bug of the bridge's own")
+
+    monkeypatch.setattr(converse.StreamTranslator, "feed_event", bug)
+    bridge.fake.queue.append(bedrock_fake.stream_reply(text="never translated"))
+    events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
+    assert events[-1][0] == "error"
+    assert "RuntimeError" in events[-1][1]["error"]["message"]
+
+
+# 12: a throttle after the stream began is an overloaded error
+
+
+@pytest.mark.usefixtures("quick")
+def test_a_throttle_that_comes_after_the_stream_began_is_an_overloaded_error(
+    bridge: Bridge,
+) -> None:
+    bridge.fake.queue.append(
+        Reply(
+            status=429,
+            delay=0.4,
+            headers={"x-amzn-errortype": "ThrottlingException"},
+            error={"message": "Too many requests, please wait before trying again."},
+        )
+    )
+    response = bridge.call("POST", "/v1/messages", _ask())
+    events = _events_within(response)
+    assert response.status == 200
+    assert events[-1][0] == "error"
+    assert events[-1][1]["error"]["type"] == "overloaded_error"
+
+
+# 13: control characters reach the log escaped
+
+
+def test_control_characters_in_a_path_or_a_session_id_reach_the_log_escaped(bridge: Bridge) -> None:
+    import socket
+
+    def send(raw: bytes) -> None:
+        with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+            sock.sendall(raw)
+            assert sock.recv(65536).startswith(b"HTTP/1.1 ")
+
+    send(b"GET /v1/a\x1b[2Jb HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+    body = json.dumps({"messages": []}).encode()
+    send(
+        b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Api-Key: "
+        + bridge.token.encode()
+        + b"\r\nx-claude-code-session-id: s\x1b]0;forged\x07\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\n\r\n"
+        + body
+    )
+    log = bridge.log("session=")
+    assert "\x1b" not in log
+    assert "\x07" not in log
+    assert "\\x1b" in log
+    assert all(line[:4].isdigit() for line in log.splitlines())
+
+
+# 15: what the live check reads is in the log, and each answer is its own message
+
+
+def test_a_streamed_turns_log_line_says_what_the_live_check_reads(bridge: Bridge) -> None:
+    bridge.fake.queue.append(
+        bedrock_fake.stream_reply(
+            text="reading it", tools=[("tooluse_1", "Read", {"file_path": "/x"})]
+        )
+    )
+    bridge.call("POST", "/v1/messages", _ask()).read()
+    line = bridge.log("200 stop=")
+    for said in ("pings=0", "gap=", "reasoning=1", "signed=1", "text=1", "tools=1"):
+        assert said in line
+    assert "bedrock_stop=tool_use" in line
+    assert "in=1200 out=40 cache_read=0 cache_write=0" in line  # the fake's usage
+
+
+def test_a_malformed_tool_call_is_named_in_the_log(bridge: Bridge) -> None:
+    bridge.fake.queue.append(
+        bedrock_fake.stream_reply(
+            text="trying", tools=[("tooluse_2", "Read", {"x": 1})], stop="malformed_tool_use"
+        )
+    )
+    bridge.call("POST", "/v1/messages", _ask()).read()
+    assert "bedrock_stop=malformed_tool_use" in bridge.log("200 stop=")
+
+
+def test_each_answer_from_bedrock_is_its_own_message_to_claude_code(bridge: Bridge) -> None:
+    bridge.fake.queue += [
+        bedrock_fake.stream_reply(text="first"),
+        bedrock_fake.stream_reply(text="second"),
+    ]
+    first = _events(bridge.call("POST", "/v1/messages", _ask()))
+    second = _events(bridge.call("POST", "/v1/messages", _ask()))
+    assert first[0][1]["message"]["id"] != second[0][1]["message"]["id"]

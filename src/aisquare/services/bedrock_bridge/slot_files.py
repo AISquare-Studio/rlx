@@ -6,16 +6,19 @@ Claude Code files and never in rlx's home, so the bridge of a slot goes where it
 
 - ``config.json``: what the bridge serves, written by ``lifecycle.ensure_running`` from the
   provider's :class:`~aisquare.services.bedrock_bridge.lifecycle.BridgeSlot`: the AWS region,
-  the inference profile, the path of the slot's Bedrock key file and the endpoint. Never the
-  key itself.
+  the inference profile and the path of the slot's Bedrock key file. Never the key itself,
+  and no endpoint: where the key goes is the region's Bedrock endpoint alone
+  (``upstream.endpoint_in_use``).
 - ``token``: the random local token Claude Code sends (0600). Made once per slot and kept
-  across the bridge's restarts, so a running Claude Code keeps working when its bridge comes
-  back; :func:`forget` deletes it with the slot.
+  across the bridge's restarts on the slot's port, so a running Claude Code keeps working when
+  its bridge comes back; a bridge that had to take a new port gets a new one
+  (:func:`new_token`); :func:`forget` deletes it with the slot.
 - ``state.json``: what the running bridge says about itself (pid, port, when it started, the
   last error Bedrock answered with, redacted). The port is the one the next bridge of the
   slot binds again, so the base URL written into the slot's settings stays right.
-- ``bridge.log``: one line a request (method, path, status, time, the upstream's status),
-  capped; never a header or a body.
+- ``bridge.log``: one line a request (method, path, status, time, the upstream's status,
+  what the stream held), capped, every character that does not print escaped; never a header
+  or a body.
 - ``lock``: held while a bridge is made sure of, so two launches on one slot start one.
 
 **Secrets.** The slot's Bedrock key is read only by the bridge process, at each request
@@ -92,7 +95,6 @@ class Config:
     region: str
     profile: str
     key_path: Path
-    endpoint: str
     idle_seconds: float
 
     def as_json(self) -> dict[str, Any]:
@@ -100,7 +102,6 @@ class Config:
             "region": self.region,
             "profile": self.profile,
             "key_path": str(self.key_path),
-            "endpoint": self.endpoint,
             "idle_seconds": self.idle_seconds,
         }
 
@@ -111,13 +112,12 @@ def read_config(config_dir: Path) -> Config | None:
     if found is None:
         return None
     region, profile = found.get("region"), found.get("profile")
-    key_path, endpoint = found.get("key_path"), found.get("endpoint")
-    idle = found.get("idle_seconds")
-    if not all(isinstance(value, str) and value for value in (region, profile, key_path, endpoint)):
+    key_path, idle = found.get("key_path"), found.get("idle_seconds")
+    if not all(isinstance(value, str) and value for value in (region, profile, key_path)):
         return None
     if not isinstance(idle, int | float) or isinstance(idle, bool) or idle <= 0:
         return None
-    return Config(str(region), str(profile), Path(str(key_path)), str(endpoint), float(idle))
+    return Config(str(region), str(profile), Path(str(key_path)), float(idle))
 
 
 def write_config(config_dir: Path, config: Config) -> bool:
@@ -151,6 +151,12 @@ def ensure_token(config_dir: Path) -> str:
     found = read_token(config_dir)
     if found is not None:
         return found
+    return new_token(config_dir)
+
+
+def new_token(config_dir: Path) -> str:
+    """A new local token for the slot (random, 0600), in place of any it had: when its bridge
+    had to take a new port, so no token a listener on the old one may have seen still works."""
     import secrets  # here, not at import: the ratchet keeps it off rlx's start
 
     token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -167,12 +173,13 @@ def ensure_token(config_dir: Path) -> str:
 
 
 def cleaned_key(key: str) -> str | None:
-    """``key`` stripped; ``None`` when it is empty or holds a space or a character no Bedrock API
-    key has (a paste of two lines, or of a sentence around the key)."""
+    """``key`` stripped; ``None`` when it is not one key a request can carry, by the provider's
+    one rule (``claude_provider.key_flaw``: empty, split by a space or a line break, or holding
+    a character no key has)."""
+    from aisquare.core.agent_adapters import claude_provider  # here: it costs rlx's start
+
     key = key.strip()
-    if not key or not key.isascii() or any(ch.isspace() or not ch.isprintable() for ch in key):
-        return None
-    return key
+    return None if claude_provider.key_flaw(key) is not None else key
 
 
 def read_key(key_path: Path) -> str | None:
@@ -264,6 +271,7 @@ def log_line(config_dir: Path, line: str) -> None:
     :data:`LOG_CAP_BYTES`. A log that cannot be written is no failure of the request."""
     path = folder(config_dir) / LOG
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = printable(line)
     try:
         if path.exists() and path.stat().st_size > LOG_CAP_BYTES:
             os.replace(path, path.with_name(LOG + ".1"))
@@ -272,6 +280,15 @@ def log_line(config_dir: Path, line: str) -> None:
             handle.write(f"{stamp} {line}\n")
     except OSError:
         pass
+
+
+def printable(text: str) -> str:
+    """``text`` with every character that does not print escaped (``\\x1b``, ``\\n``): a
+    request's path or a header's value written into the log can neither split a line nor
+    reach a terminal that shows the log as a control sequence."""
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
 
 
 def log_tail(config_dir: Path, lines: int = 5) -> list[str]:

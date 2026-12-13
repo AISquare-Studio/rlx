@@ -7,7 +7,11 @@ frames Bedrock sends, so the bridge's decoder is what is tested.
 
 A reply is a :class:`Reply`: a status, and either a whole Converse answer or a list of
 stream events (``(event type, payload)``), optionally ended by an exception inside the
-stream, or held until the test releases it (to see the bridge's pings). The replies come
+stream, or held until the test releases it (to see the bridge's pings). Its body can go in
+chunked transfer as Bedrock's does (``chunked``), be cut off mid-way (``cut``: the connection
+closes inside a chunk), come late (``delay``), or stall after some events until the bridge hangs
+up (``stall_after``; :attr:`FakeBedrock.hung_up` says when). Every answer has its own
+``x-amzn-requestid``, as Bedrock's do, unless a test names one. The replies come
 from :data:`FIXTURES` (``tests/fixtures/bedrock_converse/*.json``, in Bedrock's documented
 wire shapes) or from a function of the request (:attr:`FakeBedrock.answer`), as the native
 test scripts a tool-using turn.
@@ -19,7 +23,9 @@ header and its JSON body, so a test asserts what the bridge sent.
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,8 +50,13 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
     error: dict[str, Any] | None = None
     hold: threading.Event | None = None
-    request_id: str = "fa4e0000-0000-4000-8000-000000000001"
-    """Bedrock's ``x-amzn-requestid``, sent with every answer as Bedrock does."""
+    request_id: str | None = None
+    """Bedrock's ``x-amzn-requestid``, sent with every answer as Bedrock does; a new one for
+    each answer when ``None``, so Claude Code never takes two turns for one message."""
+    chunked: bool = False
+    cut: bool = False
+    delay: float = 0.0
+    stall_after: int | None = None
 
 
 @dataclass
@@ -177,6 +188,11 @@ class FakeBedrock(ThreadingHTTPServer):
         self.queue: list[Reply] = answer if isinstance(answer, list) else []
         self.answer: Callable[[Received], Reply] | None = answer if callable(answer) else None
         self.thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
+        self.answered = 0
+        self.request_ids: list[str] = []
+        """Each answer's ``x-amzn-requestid``, in order."""
+        self.hung_up = threading.Event()
+        """Set when the bridge closed a stalled request's connection (``Reply.stall_after``)."""
 
     @property
     def url(self) -> str:
@@ -190,6 +206,13 @@ class FakeBedrock(ThreadingHTTPServer):
         self.shutdown()
         self.thread.join(timeout=5)
         self.server_close()
+
+    def request_id(self, reply: Reply) -> str:
+        with self.lock:
+            self.answered += 1
+            found = reply.request_id or f"fa4e0000-0000-4000-8000-{self.answered:012d}"
+            self.request_ids.append(found)
+            return found
 
     def next_reply(self, received: Received) -> Reply:
         with self.lock:
@@ -214,40 +237,86 @@ class _Handler(BaseHTTPRequestHandler):
             self.path, self.headers.get("authorization") or "", json.loads(raw or b"{}")
         )
         reply = self.server.next_reply(received)
+        request_id = self.server.request_id(reply)
+        if reply.delay:
+            time.sleep(reply.delay)
         if reply.status >= 400:
             body = json.dumps(reply.error or {"message": "fake Bedrock error"}).encode()
-            self.send_response(reply.status)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
-            self.send_header("x-amzn-requestid", reply.request_id)
-            for name, value in reply.headers.items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(body)
+            self._whole(reply, reply.status, body, request_id)
             return
         if not received.stream:
-            body = json.dumps(reply.whole or {}).encode()
-            self.send_response(200)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(body)))
-            self.send_header("x-amzn-requestid", reply.request_id)
-            self.end_headers()
-            self.wfile.write(body)
+            self._whole(reply, 200, json.dumps(reply.whole or {}).encode(), request_id)
             return
         self.send_response(200)
         self.send_header("content-type", "application/vnd.amazon.eventstream")
-        self.send_header("x-amzn-requestid", reply.request_id)
-        self.send_header("connection", "close")
+        self.send_header("x-amzn-requestid", request_id)
+        if reply.chunked:
+            self.send_header("transfer-encoding", "chunked")
+        else:
+            self.send_header("connection", "close")
         self.end_headers()
         self.close_connection = True
         self.wfile.flush()
         if reply.hold is not None:
             reply.hold.wait(timeout=60)
+        frames = [frame(event_type, payload) for event_type, payload in reply.events]
+        if reply.exception is not None:
+            frames.append(exception_frame(*reply.exception))
         try:
-            for event_type, payload in reply.events:
-                self.wfile.write(frame(event_type, payload))
-                self.wfile.flush()
-            if reply.exception is not None:
-                self.wfile.write(exception_frame(*reply.exception))
+            for at, data in enumerate(frames):
+                if reply.stall_after is not None and at == reply.stall_after:
+                    self._stall()
+                    return
+                self._send(data, chunked=reply.chunked)
+            if reply.cut:
+                self._cut(frames[-1] if frames else b"partial frame")
+                return
+            if reply.chunked:
+                self.wfile.write(b"0\r\n\r\n")
         except OSError:
             pass  # the bridge hung up
+
+    def _whole(self, reply: Reply, status: int, body: bytes, request_id: str) -> None:
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("x-amzn-requestid", request_id)
+        for name, value in reply.headers.items():
+            self.send_header(name, value)
+        if not (reply.chunked or reply.cut):
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_header("transfer-encoding", "chunked")
+        self.end_headers()
+        if reply.cut:
+            self._cut(body)
+            return
+        self._send(body, chunked=True)
+        self.wfile.write(b"0\r\n\r\n")
+
+    def _send(self, data: bytes, *, chunked: bool) -> None:
+        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+        self.wfile.flush()
+
+    def _cut(self, data: bytes) -> None:
+        """A chunk that says its size, half of it, and the connection closed: a body cut off."""
+        self.close_connection = True
+        self.wfile.write(b"%x\r\n%s" % (len(data), data[: len(data) // 2]))
+        self.wfile.flush()
+        self.connection.shutdown(socket.SHUT_RDWR)
+
+    def _stall(self) -> None:
+        """Send nothing more, and wait for the bridge to close the connection."""
+        self.close_connection = True
+        self.connection.settimeout(0.1)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                if not self.connection.recv(1):
+                    break
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+        self.server.hung_up.set()

@@ -415,7 +415,7 @@ def test_consecutive_messages_of_one_role_merge_with_tool_results_first_and_empt
     ]
 
 
-def test_a_system_entry_mid_conversation_folds_into_the_next_user_message() -> None:
+def test_a_system_entry_becomes_user_text_where_it_stands_merged_with_its_run() -> None:
     sent = _request(
         messages=[
             {"role": "user", "content": "first"},
@@ -967,3 +967,140 @@ def test_a_key_for_another_region_is_said_so_and_an_auth_refusal_keeps_no_arn() 
 def test_an_exception_name_in_the_body_is_read_when_the_header_is_missing() -> None:
     said = b'{"__type": "com.amazon.bedrock#ThrottlingException", "message": "x"}'
     assert converse.upstream_error(400, {}, said).status == 429
+
+
+# --- review round 2 ------------------------------------------------------------------------------
+
+MARK = {"cache_control": {"type": "ephemeral"}}
+HISTORY: list[dict[str, Any]] = [
+    {"role": "user", "content": [{"type": "text", "text": "fix the greeting", **MARK}]},
+    {"role": "system", "content": "# Environment\nWorking directory: /work"},
+    {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "Read it first.", "signature": "c2lnLTE="},
+            {"type": "text", "text": "Reading it."},
+            {"type": "tool_use", "id": "tooluse_1", "name": "Read", "input": {"file_path": "a"}},
+        ],
+    },
+    {
+        "role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "tooluse_1", "content": "hi", **MARK}],
+    },
+    {"role": "system", "content": [{"type": "text", "text": "<reminder>todo list</reminder>"}]},
+    {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "Now edit.", "signature": "c2lnLTI="},
+            {"type": "tool_use", "id": "tooluse_2", "name": "Edit", "input": {"old": "hi"}},
+        ],
+    },
+    {
+        "role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "tooluse_2", "content": "done"}],
+    },
+    {"role": "system", "content": "a hook said something"},
+    {"role": "user", "content": [{"type": "text", "text": "thanks, now the tests", **MARK}]},
+    {"role": "assistant", "content": [{"type": "text", "text": "On it."}]},
+]
+"""A conversation as Claude Code sends it, ``system`` entries among the turns (2.1.346 sends
+its environment as one right after the first user message), cache marks on the latest."""
+
+
+def _turns_without_cache_points(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    body = {"model": "ergo", "max_tokens": 32000, "messages": history}
+    return [
+        {
+            "role": turn["role"],
+            "content": [block for block in turn["content"] if "cachePoint" not in block],
+        }
+        for turn in converse.request(body).body["messages"]
+    ]
+
+
+@pytest.mark.parametrize("cut", range(1, len(HISTORY)))
+def test_each_requests_turns_are_a_prefix_of_every_later_requests(cut: int) -> None:
+    """Bedrock refuses reasoning whose earlier messages changed, and its prompt cache keys on
+    the prefix: what a request sent must be the start of what the next one sends."""
+    shorter = _turns_without_cache_points(HISTORY[:cut])
+    longer = _turns_without_cache_points(HISTORY)
+    assert longer[: len(shorter) - 1] == shorter[:-1]
+    last = len(shorter) - 1
+    assert longer[last]["role"] == shorter[last]["role"]
+    assert longer[last]["content"][: len(shorter[last]["content"])] == shorter[last]["content"]
+
+
+def test_claude_codes_environment_entry_stays_where_it_stood_as_the_conversation_goes_on() -> None:
+    first = [
+        {"role": "user", "content": "hello"},
+        {"role": "system", "content": "# Environment\nPlatform: darwin"},
+    ]
+    second = [
+        *first,
+        {"role": "assistant", "content": "Hello."},
+        {"role": "user", "content": "go on"},
+    ]
+    sent_first = _request(messages=first)["messages"]
+    sent_second = _request(messages=second)["messages"]
+    assert sent_second[: len(sent_first)] == sent_first
+    environment = {"text": "# Environment\nPlatform: darwin"}
+    assert sent_first == [{"role": "user", "content": [{"text": "hello"}, environment]}]
+
+
+@pytest.mark.parametrize(
+    ("status", "errortype", "said", "lead"),
+    [
+        (403, "", "Authentication failed: Please make sure your API Key is valid.", "rejected"),
+        (
+            403,
+            "AccessDeniedException",
+            "Authentication failed: Please make sure your API Key is valid.",
+            "rejected",
+        ),
+        (403, "AccessDeniedException", "Bearer Token has expired", "has expired"),
+        (
+            400,
+            "ValidationException",
+            "Invalid API Key format: Must start with pre-defined prefix",
+            "rejected",
+        ),
+        (403, "AccessDeniedException", "API Key is not scoped to a valid region", "another region"),
+    ],
+)
+def test_bedrocks_own_words_for_a_refused_key_are_a_401_with_the_rekey_fix_and_its_words(
+    status: int, errortype: str, said: str, lead: str
+) -> None:
+    headers = {"x-amzn-errortype": errortype} if errortype else {}
+    found = converse.upstream_error(status, headers, json.dumps({"Message": said}).encode())
+    assert (found.status, found.error_type, found.retry) == (401, "authentication_error", False)
+    assert lead in found.words
+    assert converse.REKEY in found.words
+    assert said in found.words
+    assert converse.IAM not in found.words
+
+
+def test_a_key_refused_inside_a_stream_is_a_401_with_the_rekey_fix_too() -> None:
+    frame = bedrock_fake.exception_frame(
+        "accessDeniedException", {"message": "Bearer Token has expired"}
+    )
+    status, words, kind = converse.stream_exception(eventstream.decode(frame))
+    assert (status, kind) == (401, "authentication_error")
+    assert converse.REKEY in words
+
+
+def test_access_denied_in_other_words_is_still_the_iam_fix() -> None:
+    found = converse.upstream_error(
+        403,
+        {"x-amzn-errortype": "AccessDeniedException"},
+        b'{"message": "You don\'t have access to the model with the specified model ID."}',
+    )
+    assert found.status == 403
+    assert converse.IAM in found.words
+
+
+def test_a_late_error_status_maps_as_one_inside_the_stream_would() -> None:
+    throttled = {"x-amzn-errortype": "ThrottlingException"}
+    assert converse.upstream_error(429, throttled, b"{}", in_stream=True).error_type == (
+        "overloaded_error"
+    )
+    assert converse.upstream_error(429, throttled, b"{}").error_type == "rate_limit_error"

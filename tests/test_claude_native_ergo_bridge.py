@@ -28,7 +28,7 @@ import pytest
 
 from aisquare.core import procs
 from aisquare.services import bedrock_bridge
-from aisquare.services.bedrock_bridge import lifecycle, slot_files
+from aisquare.services.bedrock_bridge import lifecycle, slot_files, upstream
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Received, Reply, stream_reply
 from tests.test_claude_native import QUIET_ENV, claude_json, installed_claude
 
@@ -150,7 +150,7 @@ def ergo_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ErgoS
     key_path.write_text(FAKE_KEY + "\n", encoding="utf-8")
     os.chmod(key_path, 0o600)
     with FakeBedrock() as fake:
-        monkeypatch.setattr(lifecycle, "endpoint_for", lambda region: fake.url)
+        monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, fake.url)
         slot = bedrock_bridge.BridgeSlot(config_dir, "us-east-1", PROFILE, key_path)
         running = bedrock_bridge.ensure_running(slot)
         settings = bedrock_bridge.settings_for(slot, running)

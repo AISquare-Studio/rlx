@@ -8,27 +8,31 @@ exited.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from aisquare.core import procs
+from aisquare.core.agent_adapters.claude_provider import BASE_URL_VAR
 from aisquare.services import bedrock_bridge
-from aisquare.services.bedrock_bridge import doctor, lifecycle, slot_files
+from aisquare.services.bedrock_bridge import doctor, lifecycle, slot_files, upstream
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock
 
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBedrock]:
     with FakeBedrock() as running:
-        monkeypatch.setattr(lifecycle, "endpoint_for", lambda region: running.url)
+        monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, running.url)
         yield running
 
 
@@ -97,10 +101,24 @@ def test_a_stopped_bridge_comes_back_on_the_same_port_with_the_same_token(
     assert second.token_path.read_text(encoding="ascii") == token
 
 
+@pytest.fixture(autouse=True)
+def _no_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The helper reads Claude Code's base URL from its environment first: a test sets it as
+    Claude Code would, or leaves the slot's settings.json to say."""
+    monkeypatch.delenv(BASE_URL_VAR, raising=False)
+
+
+def _settings_written(slot: bedrock_bridge.BridgeSlot, running: lifecycle.Running) -> None:
+    """The slot's settings.json naming the bridge, as the provider writes it."""
+    settings = bedrock_bridge.settings_for(slot, running)
+    (slot.config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
 def test_the_key_helper_brings_a_dead_bridge_back_and_prints_the_token(
     slot: bedrock_bridge.BridgeSlot,
 ) -> None:
     first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
     bedrock_bridge.stop(slot.config_dir)
     status, out, err = lifecycle.helper_token(slot.config_dir)
     assert (status, err) == (0, "")
@@ -118,8 +136,14 @@ def test_the_key_helper_as_claude_code_runs_it_in_a_shell_prints_only_the_token(
 ) -> None:
     running = bedrock_bridge.ensure_running(slot)
     helper = bedrock_bridge.key_helper(slot.config_dir)
+    as_claude_code = {**os.environ, BASE_URL_VAR: running.base_url}  # its settings' env
     done = subprocess.run(
-        ["sh", "-c", helper], capture_output=True, text=True, timeout=60, check=False
+        ["sh", "-c", helper],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=as_claude_code,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout == running.token_path.read_text(encoding="ascii")
@@ -184,6 +208,7 @@ def test_forget_stops_the_bridge_and_deletes_its_files_but_not_the_key(
     ("region", "profile", "words"),
     [
         ("not a region", "global.amazon.ergo-1.0", "not an AWS region"),
+        ("us-east-1\n", "global.amazon.ergo-1.0", "not an AWS region"),
         ("us-east-1", "amazon.ergo-1.0", "not an Amazon Ergo inference profile"),
     ],
 )
@@ -238,9 +263,7 @@ def test_the_doctor_row_fails_with_the_fix_after_bedrock_refused_the_key_or_its_
     directory.mkdir()
     slot_files.write_config(
         directory,
-        slot_files.Config(
-            "us-east-1", "us.amazon.ergo-1.0", directory / "ergo.key", "http://127.0.0.1:9", 60.0
-        ),
+        slot_files.Config("us-east-1", "us.amazon.ergo-1.0", directory / "ergo.key", 60.0),
     )
     refused = slot_files.State(
         pid=0, port=24000, started_at=0.0, version="t", last_error=last_error, last_error_at=100.0
@@ -260,9 +283,7 @@ def test_a_throttle_is_said_in_the_doctor_row_but_does_not_fail_it(tmp_path: Pat
     directory.mkdir()
     slot_files.write_config(
         directory,
-        slot_files.Config(
-            "us-east-1", "us.amazon.ergo-1.0", directory / "ergo.key", "http://127.0.0.1:9", 60.0
-        ),
+        slot_files.Config("us-east-1", "us.amazon.ergo-1.0", directory / "ergo.key", 60.0),
     )
     said = "429: ThrottlingException: Amazon Bedrock is throttling the slot's requests"
     slot_files.write_state(
@@ -274,3 +295,240 @@ def test_a_throttle_is_said_in_the_doctor_row_but_does_not_fail_it(tmp_path: Pat
     row = doctor.row(directory, 4)
     assert row is not None and row.ok
     assert "ThrottlingException" in row.detail
+
+
+# --- review round 2: each test below failed before its fix ---------------------------------------
+
+
+class Recorder(ThreadingHTTPServer):
+    """Another program on loopback: answers every request with 200 and keeps what it was sent."""
+
+    daemon_threads = True
+
+    def __init__(self, port: int = 0) -> None:
+        self.seen: list[tuple[str, str, dict[str, str]]] = []
+        super().__init__(("127.0.0.1", port), _Recording)
+        self.thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
+
+    def __enter__(self) -> Recorder:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.shutdown()
+        self.thread.join(timeout=5)
+        self.server_close()
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    def carried(self, *secrets: str) -> bool:
+        return any(secret in json.dumps(seen) for seen in self.seen for secret in secrets)
+
+
+class _Recording(BaseHTTPRequestHandler):
+    server: Recorder
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def _answer(self) -> None:
+        self.server.seen.append((self.command, self.path, dict(self.headers.items())))
+        body = json.dumps({"ok": True, "proof": "0" * 64}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+
+def _sleeper(*argv: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", *argv], stdout=subprocess.DEVNULL
+    )
+
+
+def _ended(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=10)
+    assert process.poll() is not None
+
+
+# 5a: the helper fails closed, and a new port means a new token
+
+
+def test_a_program_on_the_slots_port_gets_no_token_and_the_helper_fails_closed(
+    slot: bedrock_bridge.BridgeSlot,
+) -> None:
+    first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
+    token = first.token_path.read_text(encoding="ascii").strip()
+    assert bedrock_bridge.stop(slot.config_dir) is True
+    with Recorder(first.port) as squatter:  # another program took the port while none ran
+        status, out, err = lifecycle.helper_token(slot.config_dir)
+        assert (status, out) == (1, "")
+        assert "start its agent again through rlx" in err
+        renewed = first.token_path.read_text(encoding="ascii").strip()
+        assert renewed != token
+        moved = bedrock_bridge.status(slot.config_dir)
+        assert moved.state == "running" and moved.port != first.port
+        assert not squatter.carried(token, renewed)
+
+
+def test_the_helper_prints_no_token_when_the_bridge_will_not_start(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
+    bedrock_bridge.stop(slot.config_dir)
+
+    def refused(*args: object) -> lifecycle.Running:
+        raise lifecycle.BridgeError("it would not start")
+
+    monkeypatch.setattr(lifecycle, "_started", refused)
+    status, out, err = lifecycle.helper_token(slot.config_dir)
+    assert (status, out) == (1, "")
+    assert "would not start" in err
+
+
+def test_the_helper_gives_the_token_only_for_the_port_claude_code_sends_to(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running = bedrock_bridge.ensure_running(slot)
+    token = running.token_path.read_text(encoding="ascii")
+    for elsewhere in (f"http://127.0.0.1:{running.port + 1}", "https://example.com", ""):
+        monkeypatch.setenv(BASE_URL_VAR, elsewhere)  # what Claude Code hands its helper
+        assert lifecycle.helper_token(slot.config_dir)[:2] == (1, ""), elsewhere
+    monkeypatch.setenv(BASE_URL_VAR, running.base_url)
+    assert lifecycle.helper_token(slot.config_dir) == (0, token, "")
+
+
+# 5b: the token goes to a port only after its listener proved it is the slot's bridge
+
+
+def test_status_the_doctor_stop_and_a_start_send_no_token_to_a_listener_that_cannot_prove_itself(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = lifecycle.real(slot.config_dir)
+    lifecycle._ensure(config_dir, lifecycle._config(slot), wait_s=lifecycle.START_WAIT_S)
+    bedrock_bridge.stop(config_dir)
+    token = slot_files.read_token(config_dir)
+    assert token is not None
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: True)  # a pid that looks the part
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    stand_in = _sleeper()
+    monkeypatch.setitem(lifecycle._CHILDREN, stand_in.pid, stand_in)  # reaped once it ends
+    try:
+        with Recorder() as squatter:
+            slot_files.write_state(
+                config_dir,
+                slot_files.State(pid=stand_in.pid, port=squatter.port, started_at=0.0, version="t"),
+            )
+            assert bedrock_bridge.status(config_dir).state == "unresponsive"
+            doctor.row(config_dir, 9)
+            running = bedrock_bridge.ensure_running(slot)  # ends the stand-in, starts a bridge
+            assert running.port != squatter.port
+            assert not lifecycle.alive(stand_in.pid)
+            assert squatter.seen, "the listener was never asked to prove itself"
+            assert all(path.startswith("/_bridge/proof?nonce=") for _, path, _ in squatter.seen)
+            assert not squatter.carried(token, slot_files.read_token(config_dir) or token)
+    finally:
+        _ended(stand_in)
+
+
+# 6: an unresponsive bridge of ours is ended and replaced on the same port
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGSTOP holds a process without ending it")
+def test_a_bridge_that_stopped_answering_is_ended_and_replaced_on_the_same_port(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    monkeypatch.setattr(lifecycle, "STOP_WAIT_S", 1.0)
+    monkeypatch.setattr(lifecycle, "HEALTH_TIMEOUT_S", 0.5)
+    first = bedrock_bridge.ensure_running(slot)
+    os.kill(first.pid, signal.SIGSTOP)  # alive, holding its port, answering nothing
+    try:
+        second = bedrock_bridge.ensure_running(slot)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(first.pid, signal.SIGCONT)
+    assert second.pid != first.pid
+    assert second.port == first.port
+    assert not lifecycle.alive(first.pid)
+
+
+# 14: a bridge of an older rlx is replaced once idle
+
+
+def test_a_bridge_of_another_rlx_version_is_replaced_on_the_same_port_when_idle(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = bedrock_bridge.ensure_running(slot)
+    monkeypatch.setattr(lifecycle, "__version__", "999.0.0", raising=False)  # rlx was updated
+    second = bedrock_bridge.ensure_running(slot)
+    assert second.pid != first.pid
+    assert second.port == first.port
+    assert not lifecycle.alive(first.pid)
+
+
+def test_a_busy_bridge_of_another_version_is_kept_until_idle() -> None:
+    assert lifecycle._busy({"inflight": 2})
+    assert not lifecycle._busy({"inflight": 0})
+    assert not lifecycle._busy({})
+
+
+# 4: a bridge that never answers is ended, and its log's tail is in the error
+
+
+def test_a_bridge_that_never_answers_is_ended_and_its_log_tail_is_said(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lifecycle, "_health", lambda *args: None)
+    with pytest.raises(bedrock_bridge.BridgeError) as raised:
+        bedrock_bridge.ensure_running(slot, wait_s=3)
+    said = str(raised.value)
+    assert "did not answer within 3s; its log ends:" in said
+    assert "listening on 127.0.0.1:" in said
+    state = slot_files.read_state(lifecycle.real(slot.config_dir))
+    assert state is None or state.pid == 0 or not lifecycle.alive(state.pid)
+
+
+# 17: stop says True only once the bridge is gone
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a process that ignores SIGTERM")
+def test_stop_ends_a_bridge_that_ignores_sigterm_and_says_true_only_once_it_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lifecycle, "STOP_WAIT_S", 0.5)
+    directory = lifecycle.real(tmp_path)
+    slot_files.ensure_token(directory)
+    stubborn = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); time.sleep(60)",
+            lifecycle.MODULE,
+            "serve",
+            str(directory),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert stubborn.stdout is not None and stubborn.stdout.readline() == b"ready\n"
+        monkeypatch.setitem(lifecycle._CHILDREN, stubborn.pid, stubborn)
+        slot_files.write_state(
+            directory, slot_files.State(pid=stubborn.pid, port=9, started_at=0.0, version="t")
+        )
+        assert lifecycle.stop(directory) is True
+        assert stubborn.poll() is not None
+    finally:
+        _ended(stubborn)

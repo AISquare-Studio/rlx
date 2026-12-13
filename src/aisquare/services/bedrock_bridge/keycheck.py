@@ -41,21 +41,28 @@ class KeyCheck:
     aws_code: str | None = None
     aws_message: str | None = None
 
+    @property
+    def key_refused(self) -> bool:
+        """Bedrock refused the key itself (wrong, expired, cut short, of another region), in its
+        own words or by the exception's name: the fix is another key, not IAM."""
+        return not self.ok and converse.key_refused(self.aws_code, self.aws_message)
 
-def check_key(key: str, region: str, profile_id: str, *, endpoint: str | None = None) -> KeyCheck:
+
+def check_key(key: str, region: str, profile_id: str) -> KeyCheck:
     """Ask Bedrock in ``region`` whether ``key`` can run ``profile_id`` (one of
     :data:`converse.PROFILES`). Raises nothing for a refusal: Bedrock's answer is the
     :class:`KeyCheck`. :class:`ValueError` for a region, profile or key that is no such thing
     (nothing is sent); :class:`upstream.UpstreamUnreachable` (an :class:`OSError`) when no
-    answer came. ``endpoint`` is for tests: a loopback fake in place of AWS."""
-    if not upstream.REGION.match(region):
+    answer came. It goes to Bedrock's endpoint for ``region`` alone
+    (``upstream.endpoint_in_use``)."""
+    if not upstream.region_ok(region):
         raise ValueError("the Region is not an AWS Region name")
     if profile_id not in converse.PROFILES:
         raise ValueError("the profile is not an Amazon Ergo inference profile")
     cleaned = slot_files.cleaned_key(key)
     if cleaned is None:
         raise ValueError("the key holds spaces or characters a Bedrock API key never has")
-    target = upstream.checked_endpoint(endpoint or upstream.endpoint_for(region), region)
+    target = upstream.endpoint_in_use(region)
     response = upstream.post(
         target,
         converse.path(profile_id, stream=True),

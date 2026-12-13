@@ -19,13 +19,14 @@ PROFILE = "global.amazon.ergo-1.0"
 
 
 @pytest.fixture
-def fake() -> Iterator[FakeBedrock]:
+def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBedrock]:
     with FakeBedrock() as running:
+        monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, running.url)
         yield running
 
 
 def _check(fake: FakeBedrock, key: str = FAKE_KEY, region: str = "us-east-1") -> KeyCheck:
-    return check_key(key, region, PROFILE, endpoint=fake.url)
+    return check_key(key, region, PROFILE)
 
 
 def test_a_good_key_is_one_small_converse_stream_call_and_ok(fake: FakeBedrock) -> None:
@@ -109,6 +110,7 @@ def test_bedrocks_words_never_carry_the_key_back(fake: FakeBedrock) -> None:
     ("key", "region", "profile"),
     [
         (FAKE_KEY, "not a region", PROFILE),
+        (FAKE_KEY, "us-east-1\n", PROFILE),
         (FAKE_KEY, "us-east-1", "amazon.ergo-1.0"),
         ("two words", "us-east-1", PROFILE),
         ("", "us-east-1", PROFILE),
@@ -119,20 +121,78 @@ def test_a_region_profile_or_key_that_is_no_such_thing_is_refused_and_nothing_is
     fake: FakeBedrock, key: str, region: str, profile: str
 ) -> None:
     with pytest.raises(ValueError):
-        check_key(key, region, profile, endpoint=fake.url)
+        check_key(key, region, profile)
     assert fake.received == []
 
 
-def test_an_endpoint_that_is_neither_aws_nor_loopback_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("named", "in_pytest"),
+    [
+        ("https://bedrock.example.com", True),
+        ("http://10.0.0.7:8080", True),
+        ("http://127.0.0.1:8080/steal", True),
+        ("http://127.0.0.1:8080", False),
+    ],
+)
+def test_the_test_endpoint_switch_is_loopback_alone_and_inside_pytest_alone_and_else_refuses(
+    monkeypatch: pytest.MonkeyPatch, named: str, in_pytest: bool
+) -> None:
+    monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, named)
+    if not in_pytest:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST")
     with pytest.raises(upstream.EndpointRefused):
-        check_key(FAKE_KEY, "us-east-1", PROFILE, endpoint="https://bedrock.example.com")
+        check_key(FAKE_KEY, "us-east-1", PROFILE)
 
 
-def test_no_answer_is_an_oserror_that_names_no_key() -> None:
+def test_without_the_switch_the_key_goes_to_the_regions_bedrock_endpoint_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(upstream.TEST_ENDPOINT_ENV, raising=False)
+    assert (
+        upstream.endpoint_in_use("eu-west-3") == "https://bedrock-runtime.eu-west-3.amazonaws.com"
+    )
+
+
+def test_no_answer_is_an_oserror_that_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
     closed = FakeBedrock()
-    url = closed.url
+    monkeypatch.setenv(upstream.TEST_ENDPOINT_ENV, closed.url)
     closed.server_close()  # nothing listens there now
     with pytest.raises(OSError) as raised:
-        check_key(FAKE_KEY, "us-east-1", PROFILE, endpoint=url)
+        check_key(FAKE_KEY, "us-east-1", PROFILE)
     assert isinstance(raised.value, upstream.UpstreamUnreachable)
     assert FAKE_KEY not in str(raised.value)
+
+
+def test_a_key_bedrock_refuses_in_its_own_words_is_said_to_need_another_key(
+    fake: FakeBedrock,
+) -> None:
+    said = "Authentication failed: Please make sure your API Key is valid."
+    fake.queue.append(Reply(status=403, error={"Message": said}))
+    found = _check(fake)
+    assert not found.ok
+    assert found.key_refused
+    assert found.aws_message == said
+
+
+def test_missing_permissions_are_no_refused_key(fake: FakeBedrock) -> None:
+    fake.queue.append(
+        Reply(
+            status=403,
+            headers={"x-amzn-errortype": "AccessDeniedException"},
+            error={"message": "not authorized to perform bedrock:InvokeModelWithResponseStream"},
+        )
+    )
+    found = _check(fake)
+    assert not found.ok
+    assert not found.key_refused
+
+
+def test_the_key_rule_is_the_providers_one(
+    fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core.agent_adapters import claude_provider
+
+    monkeypatch.setattr(claude_provider, "key_flaw", lambda key: "split")
+    with pytest.raises(ValueError):
+        _check(fake)
+    assert fake.received == []
