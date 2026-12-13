@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aisquare.core import atomic, clipboard, paths
+from aisquare.core import atomic, clipboard, drawing, paths
 from aisquare.services import persona_import, star
 from aisquare.services.share import card, highlight, places, state, words, writer
 from aisquare.services.share.card import CardChoices
@@ -53,9 +53,9 @@ def test_a_week_is_measured_from_the_turns_and_the_tasks() -> None:
     assert found.night_hours == pytest.approx(2)
     assert found.hands_off == timedelta(hours=4), "from 10:00 to 14:00: the 5 minutes are no gap"
     monday, tuesday, wednesday = found.hours[:3]
-    assert monday[10] == Hour(1.0, True)
-    assert monday[13].work == pytest.approx(55 / 60 + 5 / 60, abs=0.1)
-    assert not monday[13].typed
+    assert monday[10] == Hour(1.5, True), "one for the hour, another for half of it"
+    assert monday[11] == Hour(1.0, False)
+    assert monday[12].agents == pytest.approx(55 / 60)
     assert tuesday[23] == Hour(1.0, True)
     assert wednesday[0] == Hour(1.0, False), "past midnight is the next day's"
     assert found.hours[4] == (Hour(),) * 24
@@ -71,6 +71,12 @@ def test_the_week_before_and_a_month_are_their_own_windows() -> None:
     september = highlight.measure("month", back=1, now=NOW, tz=IST)
     assert september.empty
     assert september.since == datetime(2026, 9, 1, tzinfo=IST)
+
+
+def test_the_lights_add_up_to_the_hours() -> None:
+    turns = [_worked(1.25, 3.5), _worked(2, 1.1, session="t"), _worked(23.5, 2)]
+    grid = highlight.hours_of(turns)
+    assert sum(one.agents for day in grid for one in day) == pytest.approx(3.5 + 1.1 + 2)
 
 
 def _worked(start: float, hours: float, *, yours: bool = False, session: str = "s") -> Worked:
@@ -217,27 +223,55 @@ def test_the_same_week_is_the_same_picture_and_another_is_not() -> None:
     assert card.draw_card(week(hours=highlight.NO_HOURS), "wide") != first
 
 
-def test_the_lights_are_the_hours_and_off_they_are_nobodys() -> None:
-    """The row of Monday: lit at 10:00, white at 09:00, dark at 03:00; with the hours off, two
-    people's water is the same."""
-    place = card.place_of("portrait")
-    canvas_rows = read_png(card.draw_card(week(), "portrait"))[2]
-    friday = 4
-    depths = [card.ROW_GROWTH**day for day in range(7)]
+def _lights(shape: card.Shape, day: int) -> tuple[list[int], list[bytes], int]:
+    """The middle column of each hour, the picture's rows, and the middle row of ``day``."""
+    place = card.place_of(shape)
+    rows = read_png(card.draw_card(week(), shape))[2]
+    depths = [card.ROW_GROWTH**at for at in range(7)]
     unit = (place.water_end - place.horizon) / sum(depths)
-    middle = round(place.horizon + unit * (sum(depths[:friday]) + depths[friday] * 0.6))
+    middle = round(place.horizon + unit * (sum(depths[:day]) + depths[day] * 0.6))
     cell = (place.width - 2 * place.margin) / 24
+    return [round(place.margin + cell * (hour + 0.5)) for hour in range(24)], rows, middle
 
-    def brightness(hour: int) -> int:
-        x = round(place.margin + cell * (hour + 0.5)) * 3
-        return sum(canvas_rows[middle][x : x + 3])
 
-    assert brightness(9) > 720
-    assert 350 < brightness(10) < 720
-    assert brightness(6) < 200
+def _bright(rows: list[bytes], x: int, y: int) -> int:
+    return sum(rows[y][x * 3 : x * 3 + 3])
+
+
+def test_the_lights_are_the_hours_and_off_they_are_nobodys() -> None:
+    """Friday: white at 09:00, lit at 10:00, dark at 06:00; with the hours off, two people's
+    water is the same."""
+    hours, rows, middle = _lights("portrait", 4)
+    assert _bright(rows, hours[9], middle) > 720
+    assert 250 < _bright(rows, hours[10], middle) < 660
+    assert _bright(rows, hours[6], middle) < 200
     off = CardChoices(hours=False)
     ours = card.draw_card(week(), "wide", off)
     assert ours == card.draw_card(week(hours=highlight.NO_HOURS), "wide", off)
+
+
+@pytest.mark.parametrize("shape", list(card.SIZES))
+def test_the_farthest_row_is_thick_enough_for_a_phone(shape: card.Shape) -> None:
+    """Monday's light, the one nearest the horizon, measured down its middle: 3 px on a card 1200
+    wide was nothing on a phone."""
+    hours, rows, middle = _lights(shape, 0)
+    tall = sum(
+        _bright(rows, hours[9], y) > 600 for y in range(middle - 20, middle + 20)
+    )  # 09:00 is white, under any sky
+    assert tall >= card.THINNEST[shape] - 1
+
+
+@pytest.mark.parametrize("sky", list(card.SKIES))
+def test_no_agents_light_comes_near_yours(sky: card.Sky) -> None:
+    """The brightest an agent's light can be, right by the sun, is well under white."""
+    inks = card.SKIES[sky]
+    ours = sum(drawing.mix(inks.water[0][1], inks.light, card.BRIGHTEST))
+    assert sum(card.WHITE) * 0.97 - ours > 150, inks.name
+
+
+def test_the_card_says_what_its_lights_are() -> None:
+    assert card.lights_key(week()) == "Mon to Sun, hour by hour. lit: agents, white: me"
+    assert card.lights_key(week(period="month")).startswith("a typical week, hour by hour.")
 
 
 def test_names_are_on_the_card_only_when_asked() -> None:
@@ -257,8 +291,6 @@ def test_much_work_overnight_is_the_night_shifts_sky() -> None:
     "answer", ["ran", "slept through it", "w" * 44, "watched the sunset with them"]
 )
 def test_the_headline_fits_and_leaves_no_word_alone(shape: card.Shape, answer: str) -> None:
-    from aisquare.core import drawing
-
     place = card.place_of(shape)
     most_rows = 3 if shape in ("wide", "square") else 4
     for angle in words.angles(week()):
@@ -306,7 +338,8 @@ def _weeks_of(*hours: float, now: datetime = NOW) -> None:
 
 def test_a_record_week_needs_weeks_to_beat_and_is_offered_once() -> None:
     _weeks_of(6, 8, 11)
-    assert state.milestone(now=NOW, tz=IST) is None, "two weeks before it are not enough"
+    found = state.milestone(now=NOW, tz=IST)
+    assert found is None, "two weeks before it are not enough"
     _weeks_of(5, 0, 0, 0)
     found = state.milestone(now=NOW, tz=IST)
     assert found is not None
@@ -318,6 +351,17 @@ def test_a_record_week_needs_weeks_to_beat_and_is_offered_once() -> None:
 def test_a_week_that_beats_nothing_is_no_milestone() -> None:
     _weeks_of(6, 20, 8, 11)
     assert state.milestone(now=NOW, tz=IST) is None
+
+
+def test_the_first_full_week_is_offered_once_when_it_is_over() -> None:
+    _weeks_of(12, 0)  # last week's, and nothing before it
+    found = state.milestone(now=NOW, tz=IST)
+    assert found is not None
+    assert (found.kind, found.back) == ("first", 1)
+    assert found.headline == "Your first full week: your agents worked 12 hours."
+    assert state.milestone(now=NOW, tz=IST, asked=["first"]) is None
+    _weeks_of(1, 1, 0, 0)
+    assert state.milestone(now=NOW, tz=IST) is None, "two weeks before it: not the first"
 
 
 def test_a_round_number_is_offered_once_and_never_a_lower_one_after() -> None:
@@ -379,7 +423,7 @@ def test_it_is_offered_rarely_and_each_rule_says_why(clock: list[datetime]) -> N
 
     assert why(old, setting_on=False) == ["turned off in App settings"]
     assert why(old, silenced=True) == ["silence mode is on"]
-    assert why(new) == ["rlx was first used here less than 2 weeks ago"]
+    assert why(new) == ["rlx was first used here less than a week ago"]
     assert why(asked) == ["rlx asked for a star less than a week ago"]
 
 

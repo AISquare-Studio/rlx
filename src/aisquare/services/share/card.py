@@ -1,11 +1,11 @@
 """The share card: the week as a low sun on water, drawn here at each network's size.
 
 **The picture is the data.** Under the horizon, seven rows of light, Monday nearest the horizon to
-Sunday nearest you, 24 hours across: a lit one is an hour an agent was at work, brighter the more
-of it they worked, warm by the sun and blue away from it, as light lies on water; a white one is
-an hour you typed in; a dark one was quiet. So no two people's are alike, and it says nothing of
-what was worked on. Turned off (it shows the hours you keep), the water is only water
-(:func:`still_water`).
+Sunday nearest you, 24 hours across: a lit one is an hour agents were at work, brighter the more
+of them, warm by the sun and blue away from it, as light lies on water; a white one is an hour
+you typed in, and nothing else is as bright; a dark one was quiet. So no two people's are alike,
+and it says nothing of what was worked on. Turned off (it shows the hours you keep), the water is
+only water (:func:`still_water`).
 
 **The sky** (:data:`SKIES`) is the period's own by default (:func:`sky_of`): *Dusk*; *Night shift*,
 a moon, when much of the work was overnight; or *Dawn*, *Deep blue* if you choose.
@@ -54,8 +54,15 @@ WHITE = (255, 255, 255)
 STORY_TOP, STORY_BOTTOM = 250, 340
 """A story's rows its app draws over, at the top and the bottom: no words there."""
 
-ROW_GROWTH = 1.34
+ROW_GROWTH = 1.16
 """How much deeper each day's row of water is than the one before: nearer you."""
+
+THINNEST = {"wide": 8.0, "square": 10.0, "portrait": 10.0, "story": 10.0}
+"""The least a light's height, in pixels: a phone shows a card at about a third of its size."""
+
+FAINTEST, BRIGHTEST = 0.5, 0.92
+"""What an agent's light is laid on at, from the fewest at work in an hour to the most: always
+under yours, which is all but white."""
 
 Sky = Literal["dusk", "night", "dawn", "deep"]
 
@@ -75,7 +82,9 @@ class SkyInks:
     body: tuple[tuple[float, RGB], ...]
     """Down the sun, or the moon."""
     warm: RGB
-    """The lights nearest the sun, and your line of the headline."""
+    """Your line of the headline."""
+    light: RGB
+    """The agents' lights nearest the sun: never near white, which is yours."""
     cool: RGB
     """The lights farthest from it."""
     up: float = 0.28
@@ -100,6 +109,7 @@ SKIES: dict[Sky, SkyInks] = {
         near=rgb("#8A4424"),
         body=_c((0, "#FFE9B8"), (1, "#FF9466")),
         warm=rgb("#FFC48A"),
+        light=rgb("#FFAE66"),
         cool=BLUE,
     ),
     "night": SkyInks(
@@ -110,6 +120,7 @@ SKIES: dict[Sky, SkyInks] = {
         near=rgb("#243A62"),
         body=_c((0, "#F6F4EA"), (1, "#C8D6F0")),
         warm=rgb("#DCE6FA"),
+        light=rgb("#9DB9F2"),
         cool=BLUE,
         up=1.75,
         size=0.5,
@@ -124,6 +135,7 @@ SKIES: dict[Sky, SkyInks] = {
         near=rgb("#6A4828"),
         body=_c((0, "#FFF6DA"), (1, "#FFC07C")),
         warm=rgb("#FFDCA4"),
+        light=rgb("#F2BE72"),
         cool=rgb("#2FB8AC"),
         up=0.05,
     ),
@@ -135,6 +147,7 @@ SKIES: dict[Sky, SkyInks] = {
         near=rgb("#1E4488"),
         body=_c((0, "#DCE9FF"), (1, "#5E97FF")),
         warm=rgb("#A9C8FF"),
+        light=rgb("#78A5FF"),
         cool=BLUE,
     ),
 }
@@ -191,13 +204,13 @@ def place_of(shape: Shape) -> Place:
     width, height = SIZES[shape]
     if shape == "wide":
         return Place(
-            width, height, 56, 46, height - 36, 392, height - 86, (width * 0.765, 104),
-            (176, 62, 680), 22,
+            width, height, 56, 46, height - 34, 378, height - 84, (width * 0.765, 100),
+            (172, 62, 680), 22,
         )  # fmt: skip
     if shape == "square":
         return Place(
-            width, height, 76, 72, height - 66, 636, height - 162, (width / 2, 112),
-            (224, 78, width - 152), 27,
+            width, height, 76, 72, height - 66, 636, height - 180, (width / 2, 108),
+            (242, 78, width - 152), 27,
         )  # fmt: skip
     if shape == "portrait":
         return Place(
@@ -234,9 +247,11 @@ def scene(
     inks: SkyInks,
     *,
     fine: bool = True,
+    thinnest: float = 1.0,
 ) -> Canvas:
     """The picture without its words: sky, sun, water and the week's lights on it. ``fine``: the
-    stars and the line of the horizon too, which a preview is too small for."""
+    stars and the line of the horizon too, which a preview is too small for. ``thinnest``: the
+    least a light's height."""
     canvas = Canvas(width, height)
     across, radius = sun[0] if inks.across is None else width * inks.across, sun[1] * inks.size
     reach = sun[1]
@@ -251,7 +266,7 @@ def scene(
     canvas.glow(across, horizon, reach * 1.9, inks.near, 0.6, top=horizon, flat=1.1)
     if fine:
         canvas.run(horizon, 0, width, mix(inks.water[0][1], inks.near, 0.5))
-    _lights(canvas, horizon, water_end, across, margin, hours, inks)
+    _lights(canvas, horizon, water_end, across, margin, hours, inks, thinnest)
     return canvas
 
 
@@ -270,23 +285,26 @@ def _lights(
     margin: int,
     hours: Hours,
     inks: SkyInks,
+    thinnest: float,
 ) -> None:
     """Seven rows of 24, each row deeper than the one before it."""
+    most = max((one.agents for day in hours for one in day), default=0.0) or 1.0
     depths = [ROW_GROWTH**day for day in range(7)]
     unit = (water_end - horizon) / sum(depths)
     cell = (canvas.width - 2 * margin) / 24
     top = float(horizon)
     for day, depth in enumerate(depths):
         row = unit * depth
-        tall = max(min(row * 0.36, cell * 0.6), 1.0)
+        tall = max(min(row * 0.42, cell * 0.6), min(thinnest, row * 0.7))
         middle = top + row * 0.6
         for hour, one in enumerate(hours[day]):
             left = margin + cell * hour
             away = min(1.0, abs(left + cell / 2 - across) / (canvas.width * 0.46))
             if one.typed:
                 colour, alpha = WHITE, 0.97
-            elif one.work > 0.02:
-                colour, alpha = mix(inks.warm, inks.cool, away**0.85), 0.42 + 0.58 * one.work
+            elif one.agents > 0.02:
+                colour = mix(inks.light, inks.cool, away**0.85)
+                alpha = FAINTEST + (BRIGHTEST - FAINTEST) * (one.agents / most) ** 0.6
             else:
                 colour, alpha = inks.cool, 0.12
             canvas.pill(left + cell * 0.1, middle - tall / 2, cell * 0.8, tall, colour, alpha)
@@ -297,9 +315,6 @@ def _lights(
 
 ORPHAN = 8
 """A last row shorter than this is a word left alone: a smaller size comes before it."""
-
-LIGHTS = "lit: agents at work, white: me"
-"""What the lights are, in the card's small type."""
 
 TRACKING = -0.02
 """The headline's letters, a touch closer than typed."""
@@ -330,35 +345,46 @@ def draw_card(
     hours = week.hours if picked.hours else still_water()
     canvas = scene(
         place.width, place.height, place.horizon, place.water_end, place.sun, place.margin,
-        hours, inks,
+        hours, inks, thinnest=THINNEST[shape],
     )  # fmt: skip
-    _draw_top(canvas, place, week, picked)
     offered = words.angles(week)
     angle = next((a for a in offered if a.key == picked.angle), offered[0])
+    _draw_top(canvas, place, week, angle, picked, shape)
     _draw_headline(canvas, place, week, angle, picked, inks, shape)
-    _draw_foot(canvas, place, week, angle, picked, shape)
+    _draw_foot(canvas, place, week, picked, shape)
     canvas.grain(2)
     return canvas.png(note="rlx")
 
 
-def _draw_top(canvas: Canvas, place: Place, week: Highlight, picked: CardChoices) -> None:
-    """rlx's mark with its address beside it, and which week or month this is."""
+def _draw_top(
+    canvas: Canvas,
+    place: Place,
+    week: Highlight,
+    angle: words.Angle,
+    picked: CardChoices,
+    shape: Shape,
+) -> None:
+    """rlx's mark with its address beside it; which week or month this is, and under it the one
+    small figure and the projects' names. The square has room for one of those two."""
     tall = place.small * 1.9
     base = place.top + tall * 0.88
     if picked.mark:
         scale = tall / VIEW_BOX[1]
         canvas.path(MARK_PATH, place.margin, place.top, scale, INK)
         after = place.margin + VIEW_BOX[0] * scale + place.small * 0.8
-        canvas.text(after, base, words.LINK, place.small * 0.74, INK, weight="medium", alpha=0.5)
+        canvas.text(after, base, words.LINK, place.small * 0.82, INK, weight="medium", alpha=0.66)
+    named = ", ".join(week.projects[:3]) if picked.names else ""
+    under = [line for line in (words.small_line(week, angle.key), named) if line]
+    if shape == "square":
+        under = under[-1:]
+    right = place.width - place.margin
     canvas.text(
-        place.width - place.margin, base, period_line(week), place.small, INK,
-        weight="medium", anchor="end", alpha=0.72,
-    )  # fmt: skip
-    if picked.names and week.projects:
-        said = drawing.drawable(", ".join(week.projects[:3]))
+        right, base, period_line(week), place.small, INK, weight="medium", anchor="end", alpha=0.8
+    )
+    for row, line in enumerate(under, start=1):
         canvas.text(
-            place.width - place.margin, base + place.small * 1.5, said, place.small * 0.82, INK,
-            weight="medium", anchor="end", alpha=0.72,
+            right, base + place.small * 1.42 * row, drawing.drawable(line), place.small * 0.86,
+            INK, weight="medium", anchor="end", alpha=0.72,
         )  # fmt: skip
 
 
@@ -389,26 +415,19 @@ def _draw_headline(
 
 
 def _draw_foot(
-    canvas: Canvas,
-    place: Place,
-    week: Highlight,
-    angle: words.Angle,
-    picked: CardChoices,
-    shape: Shape,
+    canvas: Canvas, place: Place, week: Highlight, picked: CardChoices, shape: Shape
 ) -> None:
-    """The small figure, what the lights are, and the signature."""
-    small = words.small_line(week, angle.key)
+    """What the lights are, and the signature."""
     right = place.width - place.margin
     size = 40 if shape == "wide" else 60
-    key = LIGHTS if picked.hours else ""
-    if shape == "wide":
-        under = 4.6 if picked.names and week.projects else 3.2
-        canvas.text(right, place.top + place.small * under, small, place.small, INK,
-                    weight="medium", anchor="end", alpha=0.72)  # fmt: skip
-    else:
-        line, type_size = place.foot - size * 1.42, place.small * 0.82
-        canvas.text(place.margin, line, small, type_size, INK, weight="medium", alpha=0.8)
-        canvas.text(right, line, key, type_size, INK, weight="medium", anchor="end", alpha=0.55)
+    if picked.hours:
+        key = lights_key(week)
+        if shape == "wide":  # between the signature and the question, on their line
+            canvas.text(place.width * 0.425, place.foot, key, 17, INK, weight="medium",
+                        anchor="middle", alpha=0.66)  # fmt: skip
+        else:
+            canvas.text(place.margin, place.foot - size * 1.5, key, place.small * 0.88, INK,
+                        weight="medium", alpha=0.72)  # fmt: skip
     canvas.text(place.margin, place.foot, "Relax", size, INK, tracking=TRACKING)
     dot = size * 0.125
     after = place.margin + size * (drawing.advance() + TRACKING) * 5 + dot + size * 0.06
@@ -418,6 +437,12 @@ def _draw_foot(
         right, place.foot, words.QUESTION, place.small, INK, weight="medium", anchor="end",
         alpha=0.88,
     )  # fmt: skip
+
+
+def lights_key(week: Highlight) -> str:
+    """What the lights are, for someone who has never seen one of these."""
+    days = "Mon to Sun" if week.period == "week" else "a typical week"
+    return f"{days}, hour by hour. lit: agents, white: me"
 
 
 # --- the preview ------------------------------------------------------------------------------

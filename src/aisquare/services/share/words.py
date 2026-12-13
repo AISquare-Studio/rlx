@@ -158,8 +158,8 @@ def small_line(week: Highlight, angle: str = "hours") -> str:
 def style_of(week: Highlight) -> str:
     """One true label for how the period went, by a rule anyone can check: what a month's card
     says beside its name. Never a rank: rlx has nobody to compare you with."""
-    weekend = sum(hour.work for day in week.hours[5:] for hour in day)
-    all_days = sum(hour.work for day in week.hours for hour in day)
+    weekend = sum(hour.agents for day in week.hours[5:] for hour in day)
+    all_days = sum(hour.agents for day in week.hours for hour in day)
     if week.night_share > 0.5:
         return "Night shift"
     if week.side_by_side >= 8:
@@ -180,7 +180,7 @@ def alt_text(
     chosen = angle if angle is not None else angles(week)[0]
     parts = [f"A card from rlx for {week.label}.", chosen.said, your_line(answer, week, chosen.key)]
     if hours:
-        worked = sum(1 for day in week.hours for hour in day if hour.work > 0.02)
+        worked = sum(1 for day in week.hours for hour in day if hour.agents > 0.02)
         typed = sum(1 for day in week.hours for hour in day if hour.typed)
         parts.append(
             "The picture is a low sun over water. The lights on the water are the week, hour by "

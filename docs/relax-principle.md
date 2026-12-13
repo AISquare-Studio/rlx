@@ -169,9 +169,9 @@ A small card in the corner with your own week as its picture and three answers: 
 
 It shows only at a milestone, when the agents have come to rest or 2 minutes after rlx opened with
 none at work: the most agent-hours of any week (with 3 weeks before it to beat), a round number of
-agent-hours in all (100, 250, 500…), or a month just over. Each milestone is offered once. And only
+agent-hours in all (100, 250, 500…), a month just over, or your first full week. Each milestone is offered once. And only
 when all of these hold: the setting is on; at least 30 days have passed since the last offer, and 7
-since the star ask; rlx first saw this home at least 2 weeks ago; silence mode and power saver are
+since the star ask; rlx first saw this home at least a week ago; silence mode and power saver are
 off; nothing needs you; no dialog is open. *Not now*, or no answer, rests it 30 days, a second in a
 row 180, and after a third rlx does not offer it again.
 

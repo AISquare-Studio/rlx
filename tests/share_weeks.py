@@ -15,7 +15,7 @@ def hours() -> tuple[tuple[Hour, ...], ...]:
     return tuple(
         tuple(
             Hour(
-                0.8 if (day < 5 and (hour >= 9 or (day and hour < 4))) else 0.0,
+                1.2 if (day < 5 and (hour >= 9 or (day and hour < 4))) else 0.0,
                 day < 5 and hour in (9, 13),
             )
             for hour in range(24)

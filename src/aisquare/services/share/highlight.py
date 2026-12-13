@@ -4,8 +4,8 @@ Measured by ``services.outcomes`` from the turns, tasks and transcripts this mac
 same rows and rules ``outcomes`` reports, so the two never disagree. Beside its figures, three it
 does not have, from the same turns:
 
-- **the hours** (:attr:`Highlight.hours`): 7 days by 24 hours, how much of each hour an agent was
-  at work in, and whether you typed in it: the lights on the card's water;
+- **the hours** (:attr:`Highlight.hours`): 7 days by 24 hours, how many agents were at work in
+  each, and whether you typed in it: the lights on the card's water;
 - **the night**: agent time between :data:`NIGHT_FROM` and :data:`NIGHT_TO`, local;
 - **hands off**: the longest stretch agents kept at it (no gap over :data:`GAP`) between two
   prompts of yours. An approval is not recorded as a prompt, so it is "without a prompt from you".
@@ -44,8 +44,8 @@ MONTHS = (
 class Hour:
     """One hour of the week on the card."""
 
-    work: float = 0.0
-    """How much of it an agent was at work in, 0 to 1."""
+    agents: float = 0.0
+    """How many agents were at work in it, on average: 2 for the whole hour, or 4 for half."""
     typed: bool = False
     """You prompted an agent in it."""
 
@@ -215,9 +215,9 @@ def _pieces(turn: Worked) -> list[tuple[datetime, float]]:
 
 
 def hours_of(turns: Sequence[Worked], weeks: float = 1.0) -> Hours:
-    """Each weekday's hours: the share of it an agent worked in (two side by side count once
-    between them up to the whole hour), and whether you typed. Over a month, the mean week, and
-    an hour you typed in on half its weeks or more."""
+    """Each weekday's hours: how many agents were at work in it on average, and whether you typed.
+    Over a month, the mean week, and an hour you typed in on half its weeks or more. Over a week
+    they add up to its agent-hours."""
     worked = [[0.0] * 24 for _ in range(7)]
     typed = [[0] * 24 for _ in range(7)]
     for turn in turns:
@@ -228,8 +228,7 @@ def hours_of(turns: Sequence[Worked], weeks: float = 1.0) -> Hours:
     need = max(1.0, weeks / 2)
     return tuple(
         tuple(
-            Hour(min(1.0, worked[day][hour] / (3600 * weeks)), typed[day][hour] >= need)
-            for hour in range(24)
+            Hour(worked[day][hour] / (3600 * weeks), typed[day][hour] >= need) for hour in range(24)
         )
         for day in range(7)
     )

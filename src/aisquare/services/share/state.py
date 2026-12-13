@@ -5,6 +5,8 @@
 - a **record**: the most agent-hours of any week on record, with :data:`WEEKS_FOR_RECORD` before
   it to beat and :data:`RECORD_HOURS` at least;
 - a **round number** of agent-hours in all (:data:`ROUND_HOURS`), once each;
+- the **first full week**: the week just over, with :data:`RECORD_HOURS` of agent work and at
+  most the part of one before it, once ever;
 - a **month** just over, in its successor's first :data:`MONTH_DAYS` days, with
   :data:`MONTH_HOURS` of agent work in it.
 
@@ -55,7 +57,7 @@ STAR_GAP = timedelta(days=7)
 START_WAIT = timedelta(minutes=2)
 """How long after the app opens it may be offered."""
 
-FIRST_ASK_AFTER = timedelta(days=14)
+FIRST_ASK_AFTER = timedelta(days=7)
 """How long after rlx first saw this home it may be offered at all."""
 
 LOOK_EVERY = timedelta(hours=6)
@@ -72,7 +74,7 @@ WEEKS_READ = 26
 ASK_SECONDS = 45.0
 """How long the offer stays, its time stopped while the pointer is over it."""
 
-Kind = Literal["record", "round", "month"]
+Kind = Literal["record", "round", "month", "first"]
 
 
 @dataclass(frozen=True)
@@ -206,7 +208,13 @@ def milestone(
     else:
         with store_session() as owned:
             turns = _turn_hours(owned, when)
-    for found in (_month_over(turns, when, tz), _round(turns, asked), _record(turns, when, tz)):
+    looks = (
+        _month_over(turns, when, tz),
+        _round(turns, asked),
+        _record(turns, when, tz),
+        _first_week(turns, when, tz),
+    )
+    for found in looks:
         if found is not None and found.key not in asked:
             return found
     return None
@@ -238,6 +246,20 @@ def _round(turns: Sequence[tuple[datetime, float]], asked: Sequence[str]) -> Mil
         return None
     return Milestone(
         "round", f"round:{passed[-1]}", f"Your agents have worked {passed[-1]:,} hours for you."
+    )
+
+
+def _first_week(
+    turns: Sequence[tuple[datetime, float]], now: datetime, tz: tzinfo | None
+) -> Milestone | None:
+    since, until = window("week", now=now, tz=tz, back=1)
+    hours = _hours_between(turns, since, until)
+    earlier = {window("week", now=at, tz=tz)[0] for at, _ in turns if at < since}
+    before = _hours_between(turns, datetime.min.replace(tzinfo=UTC), since)
+    if hours < RECORD_HOURS or len(earlier) > 1 or before >= RECORD_HOURS:
+        return None
+    return Milestone(
+        "first", "first", f"Your first full week: your agents worked {int(hours):,} hours.", back=1
     )
 
 
@@ -299,7 +321,7 @@ def why_not(
     if state.rest_until is not None and now < state.rest_until:
         said.append(f"resting until {state.rest_until.astimezone():%Y-%m-%d}")
     if starred.first_seen is None or now < starred.first_seen + FIRST_ASK_AFTER:
-        said.append("rlx was first used here less than 2 weeks ago")
+        said.append("rlx was first used here less than a week ago")
     if starred.last_ask_at is not None and now < starred.last_ask_at + STAR_GAP:
         said.append("rlx asked for a star less than a week ago")
     if silenced:
