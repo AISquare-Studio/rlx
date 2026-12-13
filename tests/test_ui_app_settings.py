@@ -1276,9 +1276,16 @@ def test_unset_key_and_clear_write_what_team_bind_writes() -> None:
     assert seen["empty"] is True
 
 
-def test_the_role_bindings_section_fits_80_columns() -> None:
+def test_the_role_bindings_section_fits_80_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fleet UI runs in an 80-column tmux pane as often as not: a binding's row, its
-    called-out paths and its three buttons stay inside it, its Clear armed too."""
+    called-out paths and its three buttons stay inside it, its Clear armed too.
+
+    An armed button disarms after ``ARMED_FOR``, 3 s, which the settle outlasted on a loaded
+    runner (run 49159553250, py3.12 shard 4/4): the layout is tested here, not its time, so it
+    stays armed until read, as in ``tests/test_app_settings_fits_an_80x24_terminal.py``."""
+    from aisquare.cli.ui import confirm_button
+
+    monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
     _bind_cli("reviewer", "--env", "CLAUDE_CONFIG_DIR=/srv/claude-accounts/2", "--arg", "-v")
 
     async def run() -> tuple[int, list[int], int]:

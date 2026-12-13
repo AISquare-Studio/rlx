@@ -252,9 +252,12 @@ def test_config_list_overrides_with_none_still_prints_toml(runner: CliRunner) ->
 # --- version 1 -> 2 --------------------------------------------------------------------
 
 
-def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_the_agents() -> None:
+def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_the_agents(
+    real_fleet_default: None,
+) -> None:
     """The snapshot is version 1's defaults, frozen. When a default changes later, or a
     setting is added, it changes here — never in ``_V1_DEFAULTS``, which is what 0.8.0 wrote.
+    The fleet's host is this platform's own, which the suite pins to tmux elsewhere (#88).
     A section removed since is one of ``RETIRED_SECTIONS``: 0.8.0 wrote ``[snapshot]``."""
     changed = {
         "accounts": {
