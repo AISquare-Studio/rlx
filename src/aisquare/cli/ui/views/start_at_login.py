@@ -114,7 +114,7 @@ class StartAtLogin(Vertical):
                 if on:
                     done = service_login.register_at_login()
                     return Written(on, undo, done.state, done.notes)
-                return Written(on, undo, service_login.unregister_at_login())
+                return Written(on, undo, service_login.unregister_at_login()[0])
             except service_login.LoginError as exc:
                 return Written(on, undo, str(exc))
             except OSError as exc:  # config.toml that cannot be written: said, as a field's is

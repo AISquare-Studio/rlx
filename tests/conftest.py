@@ -1535,11 +1535,14 @@ def real_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 class LoginOs:
     """The OS's login tools as a test sees them (``service_login._service_manager``): every call
     kept in :attr:`calls`, each answered by the last :meth:`reply` its words start with, else
-    exit 0 with nothing said."""
+    exit 0 with nothing said, but for ``launchctl print`` of a label booted out since, which is
+    launchd's "not found" (113) until a ``launchctl bootstrap``: a bootout taken away waits for
+    exactly that (``service_login._unloaded``)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self._replies: list[tuple[tuple[str, ...], int, str]] = []
+        self.booted_out: set[str] = set()
 
     def reply(self, *words: str, code: int = 0, said: str = "") -> None:
         self._replies.insert(0, (words, code, said))
@@ -1551,9 +1554,15 @@ class LoginOs:
 
         call = tuple(str(word) for word in argv)
         self.calls.append(call)
+        if call[:2] == ("launchctl", "bootout") and len(call) > 2:
+            self.booted_out.add(call[2])
+        elif call[:2] == ("launchctl", "bootstrap"):
+            self.booted_out.clear()
         for words, code, said in self._replies:
             if call[: len(words)] == words:
                 return OsReply(code, said)
+        if call[:2] == ("launchctl", "print") and len(call) > 2 and call[2] in self.booted_out:
+            return OsReply(113, f'Could not find service "{call[2]}" in domain')
         return OsReply(0, "")
 
     def changes(self) -> list[tuple[str, ...]]:

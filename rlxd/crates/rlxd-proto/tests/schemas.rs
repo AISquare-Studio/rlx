@@ -2833,6 +2833,21 @@ fn a_status_says_the_service_rlxd_runs_and_one_from_before_it_reads_as_none() {
 }
 
 #[test]
+fn a_status_says_start_at_login_a_choice_never_made_null_and_at_login_when_so() {
+    let mut status = example("status-reply.json");
+    status["autostart"] = json!({"choice": null, "registered": false});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["autostart"] = json!({"choice": false, "registered": false});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["service"] = json!({"wanted": true, "restarts": 0, "pid": 7, "at_login": true});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["autostart"] = json!({"choice": true});
+    both_refuse::<StatusData>("status-reply.json", status.clone());
+    status["autostart"] = json!({"choice": "on", "registered": true});
+    both_refuse::<StatusData>("status-reply.json", status);
+}
+
+#[test]
 fn a_status_says_why_no_brain_runs_and_how_long_until_the_next_start() {
     let mut status = example("status-reply.json");
     status["brain"] = json!({"restarts": 3, "handled": 41, "queued": 2, "backoff_ms": 2000,

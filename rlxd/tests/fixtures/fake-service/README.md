@@ -16,8 +16,9 @@ check starts none. Each writes what it saw under `$RLX_HOME`:
 
 | Scenario | What it is |
 |---|---|
-| `runs` | Says its hello, asks for the `tray` below when `$RLX_HOME/fake-service-wants-tray` exists, writes down what it hears, and exits 0 when its stdin closes, as the real child does |
+| `runs` | Says its hello and start at login (`{"autostart": {"choice": true, "registered": true}}`), asks for the `tray` below when `$RLX_HOME/fake-service-wants-tray` exists, writes down what it hears, and exits 0 when its stdin closes, as the real child does |
 | `dies` | Exits 1 as it starts: a crash loop, which rlxd restarts with backoff |
 | `ends` | Says its hello, then `{"ended": "asked to quit"}`, and exits 0: rlxd does not start it again until asked |
 | `ends-slowly` | As `ends`, but exits a second after: rlxd reads why as it comes, not only once the child has ended |
+| `autostart` | rlx as `rlxd autostart` and `autostart.refresh` run it: `--json service install --no-linger` and `uninstall` keep the choice in `$RLX_HOME/fake-autostart.choice`, `--json service reconcile` says it back, every command noted in `$RLX_HOME/fake-autostart.calls`; an install fails, with rlx's own words, while `$RLX_HOME/fake-autostart-fails` exists |
 | `tray` | The tray process: writes its pid to `$RLX_HOME/fake-tray.pid`, and exits when its stdin, rlxd's lifeline, closes, or at a SIGTERM to its group, noting its end either way |

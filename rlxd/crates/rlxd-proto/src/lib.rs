@@ -298,7 +298,9 @@ pub use run::{
     RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolCallData,
     RunToolDecidedData, RunToolResultData, Usage, run_types,
 };
-pub use service::{Service, ServiceInput, ServiceOutput, TrayCommand, codes as service_codes};
+pub use service::{
+    Autostart, Service, ServiceInput, ServiceOutput, TrayCommand, codes as service_codes,
+};
 pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,
     SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,

@@ -341,7 +341,15 @@ def test_the_child_refuses_beside_another_live_service(wire: Wire) -> None:
 
 def test_the_childs_parts_are_the_services_with_the_tray_started_by_rlxd(wire: Wire) -> None:
     parts = service_rlxd.parts(wire.pipe, RLXD_PID)
-    assert [part.name for part in parts] == ["remote", "usage", "nudges", "sweep", "ship", "tray"]
+    assert [part.name for part in parts] == [
+        "remote",
+        "usage",
+        "nudges",
+        "sweep",
+        "ship",
+        "autostart",
+        "tray",
+    ]
     assert isinstance(parts[0], RegisteredRemote)
     tray_part = parts[-1]
     assert isinstance(tray_part, service_tray.TrayPart)

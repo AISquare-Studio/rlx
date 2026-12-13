@@ -71,6 +71,34 @@ pub struct Service {
     )]
     #[schemars(transform = drop_null, range(min = 1, max = 2147483647))]
     pub tray_pid: Option<u32>,
+    /// Whether the OS started this rlxd at login, as the rlx service (`rlxd serve
+    /// --at-login`, #19 SP2). Absent when it did not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub at_login: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// `status.autostart` (handoff addendum 7.2, #19 SP2): start at login, as rlx says it.
+/// `choice` is `config.toml`'s `[service] start_at_login`, the one store, `null` while none
+/// was made (which means on); `registered`, whether this home's login item is in place and
+/// the OS starts it. rlxd's settings hold no such key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct Autostart {
+    /// The person's choice: `true`, `false`, or `null` while none was made.
+    pub choice: Option<bool>,
+    /// Whether this home's login item is registered, the OS starting it.
+    pub registered: bool,
+}
+
+impl Autostart {
+    /// Start at login as `choice` and `registered` say it.
+    pub fn new(choice: Option<bool>, registered: bool) -> Self {
+        Self { choice, registered }
+    }
 }
 
 /// The codes of [`Service::error`].
@@ -85,6 +113,9 @@ pub mod codes {
     pub const SERVICE_ENDED: &str = "service_ended";
     /// The service does not run on this OS (native Windows in this release).
     pub const SERVICE_UNSUPPORTED: &str = "service_unsupported";
+    /// `rlxd autostart on|off`, or `autostart.refresh`, could not do what it was asked:
+    /// the message is rlx's own (#19, SP2).
+    pub const AUTOSTART_FAILED: &str = "autostart_failed";
 }
 
 /// The tray the child asks rlxd to start: `argv`, run in exactly `env`.
@@ -111,6 +142,8 @@ pub enum ServiceOutput {
     Tray(Option<TrayCommand>),
     /// It ends on purpose, and why: rlxd does not start it again until asked to.
     Ended(String),
+    /// Start at login as it stands now, for `status.autostart` (#19, SP2).
+    Autostart(Autostart),
 }
 
 /// A line rlxd writes on the child's stdin.

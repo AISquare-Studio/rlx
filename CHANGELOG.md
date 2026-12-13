@@ -26,6 +26,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
   `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
   running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
+- **The login item runs rlxd (#19, the second step).** Where rlxd is installed, this home's
+  LaunchAgent or user unit runs `rlxd serve --at-login`: the same item 0.10.2 made, the same
+  names, every other word of it unchanged, so an upgrade's refresh moves it to rlxd in place
+  and adds no second one. `rlxd autostart on|off` turns start at login on or off through
+  rlx's own `service install` and `uninstall`, and `rlxd status` says it, `autostart:
+  {choice, registered}`. When the OS took the item away (its file removed, off in Login Items,
+  its unit disabled or masked), the next read writes `start_at_login = false` and never adds
+  it back. rlxd's settings refuse any start-at-login key: `config.toml` holds the one choice.
+  The OS gives rlxd's stop its 30 s (`ExitTimeOut`, `TimeoutStopSec`) rather than killing it
+  midway, and `rlx service uninstall` on macOS returns once launchd has finished stopping it.
 - **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
   It prints the fleet at once, then a new line only when an agent starts, ends or changes
   state, detail, host or handle, at most one per project every 0.5 s. With

@@ -129,6 +129,11 @@ pub mod methods {
     /// --under-rlxd`, and the tray it asks for, unless they run; on native Windows it
     /// starts nothing, and `error` says `service_unsupported`.
     pub const SERVICE_START: &str = "service.start";
+    /// Reads start at login again (#19, SP2): no params in, [`Autostart`](crate::Autostart)
+    /// (as `status.autostart`) out. rlxd runs `rlx --json service reconcile`, which writes
+    /// the choice off when the OS took the item away, and keeps what it says; a failure is
+    /// `autostart_failed`, with rlx's message.
+    pub const AUTOSTART_REFRESH: &str = "autostart.refresh";
     /// Asks the resident Python brain (1.6) to answer, through its queue like a hook:
     /// no params in, `{pid}` (the brain's) out. While no brain runs, or it does not take
     /// the request within 5 s, a `brain_*` error says why. rlxd-hook's `ping` (1.5); only a
