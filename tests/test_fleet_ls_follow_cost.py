@@ -16,11 +16,13 @@ start batch and 60 s later, and the steady cost is the difference.
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from aisquare.models import ProjectInfo
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgent, ProjectInfo
 from tests.live_fleet import LIVE, FollowerProcess, spawned_fleet
 
 pytestmark = LIVE
@@ -32,13 +34,43 @@ PROJECTS = 3
 AGENTS_PER_PROJECT = 5
 
 
+HISTORY = 500
+"""Ended rows across the projects for the history-sized check (the manager's, #91): ``--all``
+lists them all, and each is derived once (``fleet._statuses``'s ``settled``)."""
+
+
 @pytest.fixture
-def fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[ProjectInfo]:
-    """15 agents in 3 projects on the test's own tmux server, nothing changing."""
+def fleet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> list[ProjectInfo]:
+    """15 agents in 3 projects on the test's own tmux server, nothing changing; and ``param``
+    ended rows of earlier agents, spread over the projects."""
     made = spawned_fleet(tmp_path, monkeypatch, PROJECTS, AGENTS_PER_PROJECT)
+    ended = getattr(request, "param", 0)
+    now = datetime.now(UTC)
+    with store_session() as store:
+        for n in range(ended):
+            project, root, _ = made[n % PROJECTS]
+            began = now - timedelta(days=2, minutes=n)
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=f"agt_history_{n:04d}",
+                    project_id=project.id,
+                    label=f"history-{n}",
+                    role="coder",
+                    pane_id=f"%{10_000 + n}",
+                    cwd=root,
+                    created_at=began,
+                    ended_at=began + timedelta(minutes=30),
+                    exit_status=0,
+                )
+            )
     return [project for project, _, _ in made]
 
 
+@pytest.mark.parametrize(
+    "fleet", [0, HISTORY], ids=["15 live rows", "and 500 ended"], indirect=True
+)
 @pytest.mark.usefixtures("keychain_fake_for_children")
 def test_a_quiet_fleet_prints_its_start_alone_and_costs_under_1_percent_of_a_core(
     fleet: list[ProjectInfo],
@@ -47,8 +79,8 @@ def test_a_quiet_fleet_prints_its_start_alone_and_costs_under_1_percent_of_a_cor
     # Each follower's start alone: ended at its start batch.
     every_start = FollowerProcess("--every-project", "--follow")
     single_start = FollowerProcess("-P", one.id, "--follow")
-    every_start.wait_for(PROJECTS + 1)
-    single_start.wait_for(1)
+    every_start.wait_for(PROJECTS + 1, seconds=120)
+    single_start.wait_for(1, seconds=120)
     start_cost = {"every": every_start.end(), "single": single_start.end()}
     # Then each again, kept 60 s past its start batch.
     every = FollowerProcess("--every-project", "--follow")

@@ -11170,7 +11170,8 @@ def _statuses(
     config: FleetSettings | None = None,
     tick: _Tick | None = None,
     write: bool = True,
-    records: Mapping[str, launch_seal.LaunchRecord | str] | None = None,
+    records: dict[str, launch_seal.LaunchRecord | str] | None = None,
+    settled: dict[str, Settled] | None = None,
 ) -> list[FleetAgentStatus]:
     """:func:`list_agents`'s answer for what :func:`_listing` read: tmux asked, dead rows
     ended, each row's state derived. ``tick`` shares each server's answer across projects.
@@ -11179,8 +11180,14 @@ def _statuses(
     row is ended and no failed turn recorded. Each row's state is derived the same, death read
     from its pane first (:func:`_derive`), so a dead row reads ``exited`` either way; only its
     ``ended_at`` and ``exit_status`` wait for a reader that records the death. Its launch
-    records are read writing nothing too (:func:`records_as_read`), or taken from ``records``,
-    every row of the listing's, as a read that writes nothing read them before."""
+    records are read writing nothing too (:func:`records_as_read`); ``records`` keeps them
+    for the next read, by row id, and is filled with each one read here.
+
+    ``settled`` (with every row listed, ``live_only=False``): a reader's ended rows, each
+    derived once and taken again while its row and its session are as they were (an ended
+    row does not change: a restart makes a new one), so a long history costs one derivation,
+    not one per read. Only a row no pane runs, no pause holds and no hand-over keeps
+    (:func:`_settled_row`); filled with each such row derived here."""
     current, agents, sessions, by_id = (
         listing.project,
         listing.agents,
@@ -11205,12 +11212,27 @@ def _statuses(
             or agent.id in running
             or agent.id in paused
         ]  # fmt: skip
+    order = [agent.id for agent in agents]
+    reused: dict[str, FleetAgentStatus] = {}
+    if settled is not None and not live_only:
+        for agent in agents:
+            before = settled.get(agent.id)
+            if before is None or not _settled_row(agent, running, paused, listing):
+                continue
+            row, session, status = before
+            if (row is agent or row == agent) and session == _session_of(listing, agent):
+                reused[agent.id] = status
+        agents = [agent for agent in agents if agent.id not in reused]
+    rows = {agent.id: agent for agent in agents}  # each as the store holds it, not as placed
     # Each row's launch record, read once for this listing (review r6 of #113, finding 11),
     # places it: asq's pane view types the human's keys into the pane a listed row names
     # (`FleetAgentStatus.socket_at`), and a row the sandbox pointed at another pane showed
     # that pane there, and was ended when that one was dead (r5, finding 1). One no record
     # places is asked about nowhere, and reads lost (`_status`).
     if records is not None:
+        missing = [agent for agent in agents if agent.id not in records]
+        if missing:
+            records.update(_records_of(missing) if write else records_as_read(missing))
         records = {agent.id: records[agent.id] for agent in agents}
     else:
         records = _records_of(agents) if write else records_as_read(agents)
@@ -11276,9 +11298,43 @@ def _statuses(
         for status in statuses
     ]
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
-    return _with_first_prompts(
+    statuses = _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+    if settled is None or live_only:
+        return statuses
+    for status in statuses:
+        stored = rows.get(status.agent.id)
+        if stored is not None and _settled_row(stored, running, paused, listing):
+            settled[stored.id] = (stored, _session_of(listing, stored), status)
+    derived = {status.agent.id: status for status in statuses}
+    return [derived.get(row) or reused[row] for row in order if row in derived or row in reused]
+
+
+Settled = tuple[FleetAgent, TeamSession | None, FleetAgentStatus]
+"""An ended row a reader derived (:func:`_statuses`'s ``settled``): the row and its session as
+they were then, and what they derived to."""
+
+
+def _settled_row(
+    agent: FleetAgent, running: Collection[str], paused: Collection[str], listing: _Listing
+) -> bool:
+    """Whether ``agent``'s status can't change while its row and its session are as they are:
+    it ended, no pane of it runs, no pause holds it (``fleet resume`` brings a paused head
+    back) and no hand-over keeps it (:data:`NOT_RESTARTED_WINDOW`)."""
+    return (
+        agent.ended_at is not None
+        and agent.id not in running
+        and agent.id not in paused
+        and agent.id not in listing.not_restarted
+    )
+
+
+def _session_of(listing: _Listing, agent: FleetAgent) -> TeamSession | None:
+    """``agent``'s session as :func:`_statuses` reads it: its board's, else the one by its id."""
+    if not agent.session_id:
+        return None
+    return listing.sessions.get(agent.session_id) or listing.by_id.get(agent.session_id)
 
 
 def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
@@ -11458,6 +11514,7 @@ def read_fleet(
     *,
     live_only: bool = True,
     reuse: FleetRead | None = None,
+    settled: dict[str, Settled] | None = None,
 ) -> FleetRead:
     """One read of many projects' agents that writes nothing, for ``fleet ls --follow`` and
     ``--every-project`` (#91): ONE store session for every project ``choose`` picks in it, ONE
@@ -11467,11 +11524,14 @@ def read_fleet(
     With ``reuse``, the store is not read: that read's rows, sessions and launch records are
     derived again, with the time now and tmux's answer now, as asq's tick derives them. A
     reader hands it back only while the store is unchanged (no commit since, as ``PRAGMA
-    data_version`` tells) and before its :attr:`FleetRead.stale_at`."""
+    data_version`` tells) and before its :attr:`FleetRead.stale_at`.
+
+    ``settled``, every row listed: the reader's ended rows, each derived once and taken again
+    while it is as it was (:func:`_statuses`), across reads, a fresh store read too."""
     if reuse is None:
         with store_session() as store:
             listings = [_listing(store, project) for project in choose(store)]
-        records = records_as_read([agent for listing in listings for agent in listing.agents])
+        records: dict[str, launch_seal.LaunchRecord | str] = {}
         read_at = _now()
     else:
         listings, records, read_at = reuse.listings, reuse.records, reuse.read_at
@@ -11488,6 +11548,7 @@ def read_fleet(
                 tick=tick,
                 write=False,
                 records=records,
+                settled=None if live_only else settled,
             )
         except Exception as exc:  # one project's failure is that project's: said, not raised
             errors[listing.project.id] = exc

@@ -113,34 +113,63 @@ def child_env() -> dict[str, str]:
     return dict(os.environ)
 
 
-class FollowerProcess:
-    """One ``rlx --json fleet ls … --follow`` process, its stdout lines read as they come."""
+def read_line(fd: int, seconds: float) -> str:
+    """One line from ``fd``, read with no buffer of Python's (``os.read``), within ``seconds``:
+    a hang is a failure, never a stuck run."""
+    import select
 
-    def __init__(self, *words: str, stdout: int = subprocess.PIPE) -> None:
+    got = b""
+    deadline = time.monotonic() + seconds
+    while not got.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        assert left > 0, f"no line within {seconds} s: {got!r}"
+        ready, _, _ = select.select([fd], [], [], left)
+        if ready:
+            chunk = os.read(fd, 1)
+            assert chunk, f"the stream ended: {got!r}"
+            got += chunk
+    return got.decode("utf-8")
+
+
+def reap_within(pid: int, seconds: float) -> tuple[int, float]:
+    """``pid``'s exit code and the CPU it and its waited children spent (``os.wait4``), within
+    ``seconds``: a process that does not end fails the test, after a SIGKILL."""
+    import signal
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        done, status, usage = os.wait4(pid, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status), usage.ru_utime + usage.ru_stime
+        time.sleep(0.02)
+    os.kill(pid, signal.SIGKILL)
+    os.wait4(pid, 0)
+    raise AssertionError(f"pid {pid} did not end within {seconds} s")
+
+
+class FollowerProcess:
+    """One ``rlx --json fleet ls … --follow`` process. ``collect``: its stdout lines read as they
+    come, by a thread; without it the test reads its stdout itself (:func:`read_line`)."""
+
+    def __init__(self, *words: str, collect: bool = True, env: dict[str, str] | None = None):
         import threading
 
         self.argv = follower_argv(*words)
         self.process = subprocess.Popen(
             self.argv,
             stdin=subprocess.DEVNULL,
-            stdout=stdout,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            env=child_env(),
+            env=env or child_env(),
         )
         self.lines: list[str] = []
-        self._reader = threading.Thread(target=self._read, daemon=True)
-        if stdout == subprocess.PIPE:
-            self._reader.start()
+        if collect:
+            threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
         assert self.process.stdout is not None
-        try:
-            for line in self.process.stdout:
-                self.lines.append(line)
-        except ValueError:  # the test closed its end
-            return
+        for line in self.process.stdout:
+            self.lines.append(line.decode("utf-8"))
 
     def wait_for(self, count: int, seconds: float = 60.0) -> None:
         """Until ``count`` lines have come."""
@@ -151,20 +180,21 @@ class FollowerProcess:
             time.sleep(0.05)
 
     def stderr(self) -> str:
-        return self.process.stderr.read() if self.process.stderr else ""
+        """What it wrote on stderr: read once it has ended."""
+        return self.process.stderr.read().decode("utf-8") if self.process.stderr else ""
 
-    def reap(self) -> tuple[int, float]:
-        """Its exit code and the CPU it and its waited children spent (``os.wait4``)."""
-        _, status, usage = os.wait4(self.process.pid, 0)
-        self.process.returncode = os.waitstatus_to_exitcode(status)
-        return self.process.returncode, usage.ru_utime + usage.ru_stime
+    def reap(self, seconds: float = 10.0) -> tuple[int, float]:
+        """Its exit code and the CPU it and its waited children spent, within ``seconds``."""
+        code, spent = reap_within(self.process.pid, seconds)
+        self.process.returncode = code
+        return code, spent
 
     def end(self) -> float:
-        """SIGTERM; it exits 0 with nothing on stderr. The CPU it spent."""
+        """SIGTERM; it exits 0 with nothing on stderr, within 3 s. The CPU it spent."""
         import signal
 
         self.process.send_signal(signal.SIGTERM)
-        code, spent = self.reap()
+        code, spent = self.reap(3.0)
         assert code == 0, (self.argv, code, self.stderr())
         assert self.stderr() == "", self.argv
         return spent

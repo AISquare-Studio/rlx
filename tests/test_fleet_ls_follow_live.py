@@ -35,7 +35,16 @@ from aisquare.core import paths
 from aisquare.core import tmux as tmux_core
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
-from tests.live_fleet import LIVE, FollowerProcess, child_env, follower_argv, hook, rlx, spawn
+from tests.live_fleet import (
+    LIVE,
+    FollowerProcess,
+    child_env,
+    follower_argv,
+    hook,
+    read_line,
+    rlx,
+    spawn,
+)
 from tests.live_fleet import spawned_fleet as _spawned_fleet
 
 pytestmark = [LIVE, pytest.mark.usefixtures("keychain_fake_for_children")]
@@ -157,19 +166,20 @@ def test_sigterm_ends_it_and_stdin_at_dev_null_does_not(fleet: Fleet) -> None:
     assert follower.process.poll() is None, "stdin at /dev/null ended it"
     started = time.monotonic()
     follower.process.send_signal(signal.SIGTERM)
-    code, _ = follower.reap()
+    code, _ = follower.reap(5.0)
     assert code == 0 and time.monotonic() - started < 3
     assert follower.stderr() == ""
 
 
 def test_a_closed_reader_ends_it_within_3_seconds_with_nothing_changing(fleet: Fleet) -> None:
     project = fleet[0][0]
-    follower = FollowerProcess("-P", project.id, "--follow")
-    follower.wait_for(1)
-    started = time.monotonic()
+    follower = FollowerProcess("-P", project.id, "--follow", collect=False)
     assert follower.process.stdout is not None
-    follower.process.stdout.close()
-    code, _ = follower.reap()
+    fd = follower.process.stdout.fileno()
+    assert json.loads(read_line(fd, 60))["project"]["id"] == project.id
+    started = time.monotonic()
+    follower.process.stdout.close()  # the reader goes; nothing changes, nothing is written
+    code, _ = follower.reap(5.0)
     assert code == 0 and time.monotonic() - started < 3, time.monotonic() - started
     assert follower.stderr() == ""
 
@@ -189,12 +199,12 @@ def test_its_parents_death_ends_it_within_3_seconds(fleet: Fleet) -> None:
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         env=child_env(),
     )
-    assert parent.stdout is not None
-    pid = int(parent.stdout.readline())
-    snapshot = parent.stdout.readline()  # its first line, through the parent's stdout
+    assert parent.stdout is not None and parent.stderr is not None
+    fd = parent.stdout.fileno()
+    pid = int(read_line(fd, 60))
+    snapshot = read_line(fd, 60)  # its first line, through the parent's stdout
     assert json.loads(snapshot)["project"]["id"] == project.id
     started = time.monotonic()
     parent.kill()
@@ -209,7 +219,7 @@ def test_its_parents_death_ends_it_within_3_seconds(fleet: Fleet) -> None:
 
     _until("the follower ended", gone, 3.0)
     assert time.monotonic() - started < 3
-    assert parent.stderr is not None and parent.stderr.read() == ""
+    assert parent.stderr.read() == b""
 
 
 # --- acceptance 5: no side effects -----------------------------------------------------------
@@ -276,20 +286,10 @@ def test_it_asks_tmux_only_to_read_starts_no_rlxd_and_leaves_the_home_as_it_was(
     home = paths.aisquare_home()
     before = _home_files(home)
     env = {**child_env(), "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
-    process = subprocess.Popen(
-        follower_argv("--every-project", "--follow"),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    assert process.stdout is not None
-    for _ in range(3):  # two projects, then synced
-        process.stdout.readline()
+    follower = FollowerProcess("--every-project", "--follow", env=env)
+    follower.wait_for(3)  # two projects, then synced
     time.sleep(5)  # a few ticks
-    process.send_signal(signal.SIGTERM)
-    assert process.wait(timeout=10) == 0, process.stderr.read() if process.stderr else ""
+    follower.end()
 
     asked = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
     assert asked, "the follower asked tmux nothing"
@@ -326,7 +326,8 @@ def test_its_chips_are_asqs_agent_for_agent(fleet: Fleet) -> None:
 def counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
     """How many store sessions and tmux processes a read starts."""
     counts = {"store": 0, "tmux": 0}
-    real_session = fleet_service.store_session
+    from aisquare.core.store import store_session as real_session
+
     real_tmux = tmux_core._tmux
 
     def session() -> Any:
@@ -351,3 +352,53 @@ def test_one_read_is_one_store_session_and_one_listing_however_many_projects(
     fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False, reuse=read)
     assert counted == {"store": 0, "tmux": 1}, counted  # the store's half taken again
     assert rlx("--json", "fleet", "ls", "--all", "-P", read.projects[0].id)
+
+
+def test_ended_rows_are_derived_once_and_read_as_a_fresh_derivation_reads_them(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--all lists a project's whole history: each ended row is derived once (``settled``),
+    and the same as a read that derives every row says, so a long history costs once."""
+    from datetime import UTC, datetime, timedelta
+
+    from aisquare.core.store import store_session
+
+    (project, root, _live), _ = fleet
+    now = datetime.now(UTC)
+    with store_session() as store:
+        for n in range(6):
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=f"agt_old_{n}",
+                    project_id=project.id,
+                    label=f"old-{n}",
+                    role="coder",
+                    pane_id=f"%{900 + n}",
+                    cwd=root,
+                    created_at=now - timedelta(days=3),
+                    ended_at=now - timedelta(days=2, hours=n),
+                    exit_status=n % 2,
+                )
+            )
+    settled: dict[str, Any] = {}
+    first = fleet_service.read_fleet(
+        fleet_service.sidebar_projects, live_only=False, settled=settled
+    )
+    assert {row for row in settled if row.startswith("agt_old_")} == {
+        f"agt_old_{n}" for n in range(6)
+    }
+    derived: list[str] = []
+    real_status = fleet_service._status
+
+    def counted(placement: Any, *args: Any) -> Any:
+        derived.append(placement.row.id)
+        return real_status(placement, *args)
+
+    monkeypatch.setattr(fleet_service, "_status", counted)
+    again = fleet_service.read_fleet(
+        fleet_service.sidebar_projects, live_only=False, reuse=first, settled=settled
+    )
+    assert not [row for row in derived if row.startswith("agt_old_")], derived
+    assert sorted(derived) == sorted(agent.id for _, _, agents in fleet for agent in agents)
+    everything = fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False)
+    assert again.many.agents == everything.many.agents

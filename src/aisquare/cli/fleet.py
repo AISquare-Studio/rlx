@@ -514,8 +514,11 @@ FOLLOW_HELP = (
     "With --json, for an app: stay running and print the fleet as NDJSON, a snapshot at once, "
     "then a new one whenever an agent starts, ends or changes state, detail, host or handle "
     "(at most one per project per 0.5 s). Each line is what the command prints without "
-    "--follow, and no field changes with the clock alone. It writes nothing, and ends when "
-    "its parent or its reader goes, or on SIGTERM; on Windows an app ends it itself."
+    "--follow, but that it writes nothing: a dead agent reads exited from its pane, and its "
+    "ended_at and exit_status fill in on the line after fleet ls, reap or asq records them. "
+    "The one change it does not print: a limited agent's countdown in its detail ('limit "
+    "resets in 2h 10m'); show the time from its session's limit_resets_at. It ends when its "
+    "parent or its reader goes, or on SIGTERM; on Windows an app ends it itself."
 )
 EVERY_PROJECT_HELP = (
     "With --json: one line per project asq's sidebar lists, each what `fleet ls <project>` "

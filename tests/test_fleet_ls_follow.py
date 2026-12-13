@@ -94,7 +94,9 @@ class Script:
     """Each read: ``True`` when it read the store (no ``reuse``)."""
     stale_at: datetime | None = None
 
-    def read(self, choose: Any, *, live_only: bool, reuse: Any = None) -> fleet_service.FleetRead:
+    def read(
+        self, choose: Any, *, live_only: bool, reuse: Any = None, settled: Any = None
+    ) -> fleet_service.FleetRead:
         self.reads.append(reuse is None)
         agents = {p.id: list(self.agents.get(p.id, [])) for p in self.projects}
         for project_id in self.errors:

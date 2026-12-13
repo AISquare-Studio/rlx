@@ -199,7 +199,8 @@ class Follower:
     parent: ParentWatch | None = None
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    read: Callable[..., fleet_service.FleetRead] = field(default=fleet_service.read_fleet)
+    read: Callable[..., fleet_service.FleetRead] | None = None
+    """The read (``fleet.read_fleet``, looked up at each read when ``None``)."""
     wall: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     stop: bool = False
     printed: dict[str, str] = field(default_factory=dict)
@@ -207,8 +208,15 @@ class Follower:
     codenames: dict[str, str | None] = field(default_factory=dict)
     reads: int = 0
     """How many reads, and of them how many read the store."""
+    ended_by: str = ""
+    """Why :meth:`run` returned: ``parent``, ``reader``, ``stop`` (a signal), or empty."""
     store_reads: int = 0
     last: fleet_service.FleetRead | None = None
+    settled: dict[str, fleet_service.Settled] = field(default_factory=dict)
+    """The ended rows derived once (``fleet._statuses``), kept across reads."""
+    derived: dict[str, list[FleetAgentStatus]] = field(default_factory=dict)
+    """Project id → the statuses its last line was made of: the same again is no new line,
+    and is not rendered again."""
 
     def batch(self, *, fresh: bool = True) -> int:
         """One read, and a line for each project whose facts changed since its last line (all
@@ -216,7 +224,8 @@ class Follower:
         many projects the read covered. Unless ``fresh``, the last read's store half is taken
         again while it holds (:meth:`_reusable`)."""
         reuse = None if fresh else self._reusable()
-        read = self.read(self.choose, live_only=self.live_only, reuse=reuse)
+        reader = self.read or fleet_service.read_fleet
+        read = reader(self.choose, live_only=self.live_only, reuse=reuse, settled=self.settled)
         self.last = read
         self.reads += 1
         self.store_reads += reuse is None
@@ -231,16 +240,24 @@ class Follower:
                 seen.add(project.id)  # mid-stream: its last line stands, as asq keeps it
                 continue
             seen.add(project.id)
+            if (
+                project.id in self.printed
+                and self.derived.get(project.id) == statuses
+                and self.codenames.get(project.id) == project.codename
+            ):
+                continue  # nothing derived differently: no line, and nothing to render
             line = self.render(project, statuses)
             facts = _facts(line)
             if self.printed.get(project.id) != facts:
                 self.write(line)
                 self.printed[project.id] = facts
+            self.derived[project.id] = statuses
             self.codenames[project.id] = project.codename
         if self.every:
             for gone in [project_id for project_id in self.printed if project_id not in seen]:
                 self.write(removed_line(gone, self.codenames.pop(gone, None)))
                 del self.printed[gone]
+                self.derived.pop(gone, None)
         return len(seen)
 
     def _reusable(self) -> fleet_service.FleetRead | None:
@@ -271,8 +288,10 @@ class Follower:
         pending = False
         while not self.stop:
             if self.parent is not None and self.parent.gone():
+                self.ended_by = "parent"
                 return
             if self.reader is not None and self.reader.closed():
+                self.ended_by = "reader"
                 return
             if self.store is not None and self.store.changed():
                 pending = True
@@ -283,6 +302,7 @@ class Follower:
                 due = last + TICK
                 pending = False
             self.sleep(POLL)
+        self.ended_by = "stop"
 
 
 def _facts(line: Mapping[str, Any]) -> str:
@@ -297,8 +317,8 @@ def follow(
     keep_following: bool = True,
 ) -> None:
     """Runs ``follower`` until it should end: SIGTERM and SIGINT end it quietly, a closed
-    reader too, and stdout is pointed at the null device first, so nothing an interpreter's
-    exit flushes reaches a pipe no one reads (or says so on stderr)."""
+    reader too. Once the reader is gone, stdout is pointed at the null device, so nothing the
+    interpreter's exit flushes reaches a pipe no one reads (or says so on stderr)."""
 
     def stop(signum: int, frame: FrameType | None) -> None:
         follower.stop = True
@@ -307,10 +327,11 @@ def follow(
     try:
         follower.run(follow=keep_following)
     except (BrokenPipeError, ConnectionResetError):
-        pass
+        follower.ended_by = "reader"
     except OSError as exc:
         if exc.errno not in (errno.EPIPE, errno.EINVAL):
             raise
+        follower.ended_by = "reader"
     finally:
         for sig, handler in previous.items():
             with contextlib.suppress(ValueError, TypeError):
@@ -318,7 +339,8 @@ def follow(
         for watch in (follower.store, follower.reader):
             if watch is not None:
                 watch.close()
-    quiet_stdout()
+    if follower.ended_by == "reader":
+        quiet_stdout()
 
 
 def quiet_stdout() -> None:
