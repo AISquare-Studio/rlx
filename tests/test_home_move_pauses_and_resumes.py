@@ -1692,7 +1692,7 @@ def test_one_server_spelled_two_ways_is_counted_once(monkeypatch: pytest.MonkeyP
         def live_panes_or_raise(self) -> dict[str, set[str]]:
             return {"rlxs": {f"%{n}" for n in range(11)}}
 
-    window = SimpleNamespace(tmux_socket="asq", socket_path="/tmp/tmux-501/asq")
+    window = SimpleNamespace(tmux_socket="asq", socket_path="/tmp/tmux-501/asq", host="tmux")
     monkeypatch.setattr(tmux_module, "asking_server", Server)
     monkeypatch.setattr(launch_seal, "recorded_windows", lambda: [("d1", window), ("d2", window)])
     monkeypatch.delenv("TMUX_PANE", raising=False)

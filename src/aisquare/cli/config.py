@@ -77,6 +77,18 @@ def set_(
     moved = settings_service.clamped_on_set(key, value, stored)
     if moved:  # said under --json too, on stderr: stdout's one object holds the stored value
         typer.echo(f"note: {moved}", err=True)
+    _after_the_fleet_host(key)
+
+
+def _after_the_fleet_host(key: str) -> None:
+    """``fleet.host`` set or unset (#88): the host it no longer names winds down when it is
+    empty (``services.fleet.wind_down_other_host``). Nothing on stdout under ``--json``."""
+    if key != "fleet.host":
+        return
+    from aisquare.cli.fleet import wound_down_line
+    from aisquare.services import fleet as fleet_service
+
+    wound_down_line(fleet_service.wind_down_other_host())
 
 
 @app.command("unset")
@@ -98,6 +110,7 @@ def config_unset(
     # model ties) would read back unchanged under a line saying it follows the default.
     if not get_state().json_output and settings_service.reads_the_default(key):
         stdout_console().print(f"{key} is the system default's now, and follows it", style="dim")
+    _after_the_fleet_host(key)
 
 
 @app.command("redaction")

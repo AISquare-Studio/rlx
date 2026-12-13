@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -875,8 +876,34 @@ MaxAgents = Annotated[Annotated[int, Field(ge=1)] | Literal["auto"], BeforeValid
 ``config set`` of 0 saved, and every spawn was then refused "already runs 0 agents"."""
 
 
+FleetHost = Literal["tmux", "rlxd"]
+"""Where the fleet runs an agent (#88): a window on its private tmux server, or a PTY of
+rlxd's."""
+
+FLEET_HOSTS: tuple[FleetHost, ...] = ("tmux", "rlxd")
+
+
+def native_windows() -> bool:
+    """Whether this is native Windows, which has no tmux, so ``rlxd`` is the one host a person
+    can choose there (#88): what the setting's default, its writers and its fixes ask. A
+    ``tmux`` written into ``config.toml`` by hand is read as tmux all the same, and a spawn
+    then says it has none."""
+    return sys.platform == "win32"
+
+
+def default_fleet_host() -> FleetHost:
+    """``[fleet] host`` when the config names none: tmux, today's fleet; rlxd on native Windows
+    (:func:`native_windows`). Looked up as each config is made, so the suite can pin it."""
+    return "rlxd" if native_windows() else "tmux"
+
+
 class FleetSettings(BaseModel):
     """The fleet: one private tmux server, one session per project, agents as windows.
+
+    ``host`` (#88) is where a NEWLY spawned agent runs, ``tmux`` or ``rlxd`` (rlxd's PTYs): read
+    by ``fleet spawn`` alone, once at its start. A running agent keeps its own host whatever it
+    says, and its restart, resume or pause act there. rlx and rlx.app share it through
+    ``rlx config get|set fleet.host``; this file is its one truth.
 
     ``tmux_socket`` names the private server (``tmux -L``); ``escape_key`` is the
     key that hands focus from an embedded agent pane back to the sidebar;
@@ -959,6 +986,7 @@ class FleetSettings(BaseModel):
     """
 
     tmux_socket: str = "asq"
+    host: FleetHost = Field(default_factory=lambda: default_fleet_host())
     escape_key: str = "f12"
     max_agents_per_project: MaxAgents = "auto"
     worktree_dir: str = ".aisquare-worktrees"
@@ -2009,6 +2037,17 @@ def as_if(config: AppConfig, path: Path | None = None) -> Iterator[None]:
 _LAST_PARSE: tuple[Path, bytes, AppConfig] | None = None
 """The last file :func:`load_config` parsed: its path, its bytes, and what they validated to,
 which no caller that may change it is handed (each gets a copy; ``copy=False`` reads it)."""
+
+
+def config_problem() -> str | None:
+    """Why ``config.toml`` cannot be read, in one line, or ``None`` when it can (or is not
+    there): for a reader that must not act on the defaults in its place."""
+    try:
+        load_config(copy=False)
+    except Exception as exc:  # TOMLDecodeError, a ValidationError, an OSError: all say why
+        said = " ".join(str(exc).split())  # pydantic's is four lines: one, as a note is
+        return f"config.toml cannot be read ({type(exc).__name__}: {said})"
+    return None
 
 
 def load_config(path: Path | None = None, *, copy: bool = True) -> AppConfig:

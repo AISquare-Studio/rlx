@@ -33,6 +33,7 @@ from typer.testing import CliRunner
 import aisquare
 from aisquare.core import agents as agent_core
 from aisquare.core import code_index, experimental, insights, instance_scan, login_session, program
+from aisquare.core import config as core_config
 from aisquare.core.paths import HOME_ENV_VAR
 from aisquare.core.spawn import (
     LAUNCH_PID_ENV,
@@ -1185,6 +1186,40 @@ def at_the_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     a fleet spawn refuses to start a tmux server (#20), and the suite run there would refuse
     every spawn that starts one. A test of that refusal patches it back."""
     monkeypatch.setattr(login_session, "remote_session", lambda: False)
+
+
+_REAL_FLEET_DEFAULT = core_config.default_fleet_host
+
+
+@pytest.fixture(autouse=True)
+def the_suites_fleet_is_tmuxs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``[fleet] host`` is ``tmux`` for a test that does not say, on every platform (#88): the
+    suite's fleet is a fake tmux (``tests.test_fleet_service.FakeTmux``), and on native Windows,
+    where the default is rlxd, each of its spawns asked for an rlxd (2,578 tests, on the run at
+    932bbd8f8). The default alone is pinned, with no ``config.toml`` written: a test may say its
+    home is not there yet, or write the whole file. :func:`real_fleet_default` gives a test the
+    platform's own, and :func:`native_windows_here` native Windows' on any platform."""
+    monkeypatch.setattr(core_config, "default_fleet_host", lambda: "tmux")
+
+
+@pytest.fixture
+def real_fleet_default(the_suites_fleet_is_tmuxs: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """This platform's own default host, as rlx has it."""
+    monkeypatch.setattr(core_config, "default_fleet_host", _REAL_FLEET_DEFAULT)
+
+
+@pytest.fixture
+def native_windows_here(real_fleet_default: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fleet's host as on native Windows, which has no tmux (``config.native_windows``):
+    its default, its refusal of ``tmux`` and its fixes."""
+    monkeypatch.setattr(core_config, "native_windows", lambda: True)
+
+
+@pytest.fixture
+def both_hosts_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both hosts can be chosen, as anywhere but native Windows: for a test that sets one and
+    then the other, which runs there too."""
+    monkeypatch.setattr(core_config, "native_windows", lambda: False)
 
 
 @pytest.fixture(autouse=True)

@@ -51,7 +51,7 @@ from typing import Any, Literal, TypeVar
 
 from aisquare.core import atomic, paths, spawn
 from aisquare.core import program as prog
-from aisquare.core.config import load_config, save_config
+from aisquare.core.config import config_problem, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
 
 LABEL = "studio.aisquare.rlx.service"
@@ -611,12 +611,7 @@ class ConfigUnreadable(LoginError):
 
 def config_unreadable() -> str | None:
     """Why ``config.toml`` cannot be read, or ``None`` when it can (or is not there)."""
-    try:
-        load_config()
-    except Exception as exc:  # TOMLDecodeError, a ValidationError, an OSError: all say why
-        said = " ".join(str(exc).split())  # pydantic's is four lines: one, as a note is
-        return f"config.toml cannot be read ({type(exc).__name__}: {said})"
-    return None
+    return config_problem()
 
 
 def _readable_or_refused() -> None:

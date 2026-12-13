@@ -301,6 +301,11 @@ pub mod codes {
     /// A client command: rlxd closed the connection, or failed to answer, before it sent
     /// a reply.
     pub const DISCONNECTED: &str = "disconnected";
+    /// `stop_if_idle`: rlxd holds something, so it goes on. The message says what.
+    pub const NOT_IDLE: &str = "not_idle";
+    /// A request that would start something, such as `pty.spawn`, reached an rlxd that is
+    /// stopping: nothing of it started. Send it once rlxd is back.
+    pub const STOPPING: &str = "stopping";
     /// `rlxd stop`: rlxd took the request but was still running when the wait ran out.
     pub const STOP_TIMED_OUT: &str = "stop_timed_out";
     /// A request's params are not what its method takes: a field missing, of the wrong

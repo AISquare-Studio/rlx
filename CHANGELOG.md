@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Choose where new agents run: tmux or rlxd (`fleet.host`, #88).** `rlx config set
+  fleet.host rlxd` starts each new agent in a PTY of rlxd's instead of a tmux window; `tmux`
+  stays the default, and native Windows runs the fleet on rlxd alone. Only a spawn reads the
+  setting: every agent keeps its own host, so restart, resume, pause, tell, stop and attach act
+  on it where it runs, a lost or paused one comes back there, and a flip moves nobody. A host
+  that cannot be used is `host_unavailable` with the fix as its `hint`, never a start on the
+  other. `fleet ls --json` adds `spawn_host` and each row's `host`, with the agent's handle in
+  `agent.pty_id` on rlxd or `agent.pane_id` on tmux, the other host's keys null.
+  `rlx fleet attach --label <label>` attaches to one agent on its own host, and the TUI shows
+  an agent on rlxd read-only. A host the setting no longer names ends once it holds nothing
+  live, and the host itself decides that as it ends, so an agent starting there meanwhile is
+  never ended; `fleet ls` and `rlx doctor` say what keeps it. While `config.toml` can't be
+  read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
+  its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
+  end it, and the doctor names who each running host belongs to.
 - **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
   keeping its label, task claim, worktree, account and session, and reads `paused`; the
   fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt

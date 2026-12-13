@@ -64,6 +64,34 @@ fn request(connection: &mut Connection, method: &str, params: Value) -> rlxd_cli
         .unwrap()
 }
 
+/// `pty.list` says when each PTY last printed (#88: the fleet tells a working agent from a
+/// quiet one by it, as tmux's `window_activity`), no earlier than its start.
+#[test]
+fn the_list_says_when_a_pty_last_printed() {
+    let home = TestHome::new();
+    home.start();
+    let id = spawn(&home, json!({"argv": ready_argv(), "cols": 80, "rows": 24}));
+    eventually("it printed", || {
+        screen(&home, &id)["text"]
+            .as_str()
+            .unwrap()
+            .contains("ready")
+    });
+    let listed = list(&home);
+    let row = listed["ptys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["pty_id"] == id.as_str())
+        .unwrap()
+        .clone();
+    let started = row["started_at"].as_str().unwrap();
+    let printed = row["last_output_at"]
+        .as_str()
+        .expect("last_output_at, once it printed");
+    assert!(printed >= started, "{printed} before {started}");
+}
+
 #[test]
 fn check_1_spawn_then_the_screen_says_ready() {
     let home = TestHome::new();

@@ -54,6 +54,7 @@ mod clock;
 mod config;
 mod connector_map;
 mod connectors;
+mod door;
 mod durable;
 mod env;
 mod events;
@@ -398,7 +399,8 @@ struct CallOptions {
     /// The method to call, such as status.
     #[arg(required_unless_present = "raw")]
     method: Option<String>,
-    /// Its params, a JSON object.
+    /// Its params, a JSON object, or `-` to read them from stdin. Prefer stdin for text
+    /// and environments: a command line is visible to other users.
     #[arg(value_name = "PARAMS_JSON")]
     params: Option<String>,
 }

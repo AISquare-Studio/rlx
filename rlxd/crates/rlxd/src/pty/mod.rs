@@ -158,6 +158,8 @@ struct State {
     drained: bool,
     /// Why rlxd is ending the process itself, once it is: [`pty_errors`].
     error: Option<&'static str>,
+    /// When the program last printed (RFC 3339 UTC), for `pty.list` (#88).
+    last_output_at: Option<String>,
 }
 
 impl State {
@@ -270,6 +272,7 @@ impl Pty {
             None => info,
         };
         info.and_then(|info| info.with_error(state.error.map(str::to_owned)))
+            .and_then(|info| info.with_last_output(state.last_output_at.clone()))
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 }
@@ -300,6 +303,14 @@ impl Host {
     /// Whether the PTY `id` is still the home's.
     pub fn exists(&self, id: &str) -> bool {
         self.ptys().iter().any(|pty| pty.id == id)
+    }
+
+    /// How many PTYs' processes run, whoever sees them: a sign-in's too.
+    pub fn live(&self) -> usize {
+        let ptys = self.ptys();
+        ptys.iter()
+            .filter(|pty| !pty.exited.load(Ordering::Acquire))
+            .count()
     }
 
     fn ptys(&self) -> MutexGuard<'_, Vec<Arc<Pty>>> {
@@ -462,6 +473,7 @@ impl Host {
                 exit: None,
                 drained: false,
                 error: None,
+                last_output_at: None,
             }),
             changed: Condvar::new(),
             master: Mutex::new(Some(pair.master)),
@@ -829,6 +841,7 @@ fn read_output(pty: &Arc<Pty>, mut reader: Box<dyn Read + Send>, bus: &Bus) {
                 // Cut short as the PTY ends: no one is to see this output.
                 continue;
             }
+            state.last_output_at = Some(clock::now());
             let data = PtyOutput::new(&pty.id, base64(chunk)).and_then(|o| o.to_data());
             let published = match data {
                 Ok(data) => pty.publish(bus, event_types::PTY_OUTPUT, data).map(|_| ()),

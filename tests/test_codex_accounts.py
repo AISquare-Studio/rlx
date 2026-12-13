@@ -1477,6 +1477,9 @@ def test_a_codex_switch_goes_fresh_to_the_codex_account_with_room(
     assert agent is not None
     monkeypatch.setattr(fleet, "_live_agent", lambda store, project, label, agent_id=None: agent)
     monkeypatch.setattr(fleet, "_require_role", lambda role: None)
+    # Its host, asked before the stop (#88): no window opens here, and this machine may have
+    # no tmux.
+    monkeypatch.setattr(fleet, "host_server", lambda *a, **k: Mock())
     monkeypatch.setattr(
         fleet,
         "_refuse_a_replay_that_cannot_start",

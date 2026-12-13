@@ -39,7 +39,7 @@ from aisquare.core.claude_accounts import agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.store import ContextStore
-from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
 from aisquare.services import claude_accounts as accounts_service
@@ -104,12 +104,16 @@ def _fail_fleet(exc: Exception) -> NoReturn:
     """The service's reason, on stderr for a human and as ``detail`` under ``--json``.
 
     Most specific first — every subclass is also a ``FleetError``, so the order
-    here IS the mapping: ``fleet_unavailable`` (no usable tmux), ``not_found``
+    here IS the mapping: ``host_unavailable`` (the host an agent starts on cannot be used,
+    #88), ``fleet_unavailable`` (no usable tmux), ``not_found``
     (the project reference), ``no_such_agent`` (the label), a capacity refusal's
     own code (``capacity_project``, ``capacity_fleet``, ``capacity_memory``,
     ``capacity_group``, ``capacity_busy`` — whose ``hint`` is its earliest retry), and
     ``fleet_error`` for everything else the service refused with a reason.
     """
+    if isinstance(exc, fleet_service.HostUnavailable):
+        # #88's pins (c) and (e): the fix as ``hint``, the cause as ``detail``.
+        fail(str(exc), error="host_unavailable", ref=exc.ref, hint=exc.hint, detail=exc.cause)
     if isinstance(exc, fleet_service.FleetUnavailable):
         fail(str(exc), error="fleet_unavailable", detail=str(exc))
     if isinstance(exc, fleet_service.NoSuchProject):
@@ -126,6 +130,21 @@ def _fail_fleet(exc: Exception) -> NoReturn:
         # A number two agents' accounts hold, as `accounts` refuses it (#100's reopen 2, E2).
         fail(str(exc), error="ambiguous_account", ref=ambiguous.ref, detail=str(exc))
     fail(str(exc), error="fleet_error", detail=str(exc))
+
+
+def _pane_word(agent: FleetAgent, tmux: str = "pane ") -> str:
+    """The agent's pane for a person: ``pane %3`` on tmux (``tmux``, the word before it), ``rlxd
+    <pty>`` on rlxd (#88)."""
+    if agent.host == "rlxd":
+        return fleet_service.where_line(agent, None)
+    return f"{tmux}{agent.pane_id}"
+
+
+def _in_where(agent: FleetAgent, tmux_session: str | None) -> str:
+    """``%3 in asq-x`` for an agent on tmux; ``on rlxd <pty>`` for one on rlxd (#88)."""
+    if agent.host == "rlxd":
+        return f"on {fleet_service.where_line(agent, tmux_session)}"
+    return f"{agent.pane_id} in {tmux_session}"
 
 
 def _project(ref: str | None) -> ProjectInfo:
@@ -201,7 +220,7 @@ def _agent_line(
     kind = f"{words} " if words else ""
     return (
         f"  {agent.label:<24} {agent.role:<10} {kind}{chip}{where}{on}{persona}{extra}"
-        f"  {agent.pane_id}"
+        f"  {_pane_word(agent, '')}"
     )
 
 
@@ -223,10 +242,12 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
     a stop types into it (``exit_command``, ``fleet_service.exit_command_for``), which
     Remote's Stop sheet says rather than spelling one (#60)."""
     payload = _project_json(project)
+    # Where a NEW agent would run now (#88): the app's refresh keeps its switch in sync by it.
+    payload["spawn_host"] = fleet_service.spawn_host()
     rows: list[dict[str, object]] = []
     for status in agents:
         spec = status.agent.launch_spec
-        row = status.model_dump(mode="json")
+        row = fleet_service.row_json(status)
         row["remote_control"] = spec is not None and spec.remote_control
         row["exit_command"] = fleet_service.exit_command_for(status.agent)
         rows.append(row)
@@ -431,7 +452,7 @@ def spawn(
         typer.echo(
             json.dumps(
                 {
-                    "agent": receipt.agent.model_dump(mode="json"),
+                    "agent": fleet_service.agent_json(receipt.agent),
                     "asked_label": receipt.asked_label,
                     "tmux_session": receipt.tmux_session,
                     "notes": receipt.notes,
@@ -451,7 +472,7 @@ def spawn(
     console = stdout_console()
     console.print(
         f"✓ spawned {receipt.agent.label}{asked} ({receipt.agent.id}) → "
-        f"{receipt.tmux_session} {receipt.agent.pane_id}{persona}"
+        f"{fleet_service.where_line(receipt.agent, receipt.tmux_session)}{persona}"
     )
     if receipt.prompt_acked:
         console.print(f"  ✓ {_first_prompt_line(receipt.prompt_delivery)}")
@@ -567,6 +588,10 @@ def ls(
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     _emit_agents(target, agents)
+    if not get_state().json_output:  # why the host the setting does not name stays up (#88)
+        kept = fleet_service.other_host_kept()
+        if kept is not None:
+            stdout_console().print(f"  {kept}", markup=False, style="dim")
 
 
 def _follow(project: str | None, *, live_only: bool, every: bool, keep_following: bool) -> None:
@@ -711,7 +736,7 @@ def restart(
     before = "stopped and " if receipt.was_running else ""
     console.print(
         f"✓ {label}: {before}restarted — {receipt.how} "
-        f"({receipt.started.pane_id} in {receipt.tmux_session})",
+        f"({_in_where(receipt.started, receipt.tmux_session)})",
         markup=False,
     )
     for note in receipt.notes:
@@ -799,8 +824,8 @@ def switch(
         typer.echo(
             json.dumps(
                 {
-                    "stopped": receipt.stopped.model_dump(mode="json"),
-                    "started": receipt.started.model_dump(mode="json"),
+                    "stopped": fleet_service.agent_json(receipt.stopped),
+                    "started": fleet_service.agent_json(receipt.started),
                     "from_slot": receipt.from_slot,
                     "to_slot": receipt.to_slot,
                     "from_agent": receipt.from_agent,
@@ -835,7 +860,7 @@ def switch(
         target_name = f"{agent_label(receipt.to_agent)} {target_name}"
     console.print(
         f"✓ {label}: moved from {origin} to {target_name} — {receipt.how} "
-        f"({receipt.started.pane_id} in {receipt.tmux_session})",
+        f"({_in_where(receipt.started, receipt.tmux_session)})",
         markup=False,
     )
     for note in receipt.notes:
@@ -917,11 +942,23 @@ def stop(
             console.print(f"✓ stopped {agent.label} ({agent.id})")
         for line in _stop_notes(receipt, target):
             console.print(f"  {line}", markup=False)
+    wound_down_line(fleet_service.wind_down_other_host())
     if receipt.release_failed:
         # One contract with `shutdown`: a claim left with a session that no
         # longer exists is not a clean stop, whichever command produced it, and
         # a script gating on the code must not read it as one (round 5).
         raise typer.Exit(code=1)
+
+
+def wound_down_line(wound: fleet_service.WoundDown) -> None:
+    """The one line #88's cleanup is said in, for a person: the host it stopped. Nothing under
+    ``--json``, whose stdout is the command's one object, nor for a host left running."""
+    if wound.stopped and not get_state().json_output:
+        stdout_console().print(
+            f"  {wound.host} stopped: it held nothing live, and new agents start on the other host",
+            markup=False,
+            style="dim",
+        )
 
 
 def _one_or_every(
@@ -1010,10 +1047,32 @@ def _bulk(
         raise typer.Exit(code=1)
 
 
+def _only_host_refusals(report: fleet_service.BulkReport) -> fleet_service.BulkReceipt | None:
+    """The first agent a ``fleet resume`` could not start on its own host (#88's pin (e)),
+    when that is all it did: every agent it tried refused so, none done, none unread. ``None``
+    otherwise, and the report says each agent's outcome (a refused one's ``error``)."""
+    if report.action != "resume" or report.unread or report.interrupted:
+        return None
+    tried = [receipt for receipt in report.receipts if receipt.outcome != "skipped"]
+    if tried and all(receipt.refused is not None for receipt in tried):
+        return tried[0]
+    return None
+
+
 def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: bool) -> None:
     """What ``--all`` says once its agents are done with, or once it was interrupted: the
     whole report under ``--json``, else what the agents' own lines have not said."""
     if as_json:
+        refused = _only_host_refusals(report)
+        refusal = refused.refused if refused is not None else None
+        if refused is not None and refusal is not None:  # #88's pin (e): the resume did no more
+            fail(
+                str(refusal),
+                error="host_unavailable",
+                ref=refused.agent.label,
+                hint=refusal.hint,
+                detail=refusal.cause,
+            )
         typer.echo(json.dumps(_bulk_json(report)))
         return
     for unread, why in report.unread:
@@ -1144,11 +1203,13 @@ def _bulk_json(report: fleet_service.BulkReport) -> dict[str, object]:
     def receipt_of(receipt: fleet_service.BulkReceipt) -> dict[str, object]:
         out: dict[str, object] = {
             "project": project_of(receipt.project),
-            "agent": receipt.agent.model_dump(mode="json"),
+            "agent": fleet_service.agent_json(receipt.agent),
             "outcome": receipt.outcome,
             "why": receipt.why,
             "was": "dead" if receipt.dead else "running",  # when the plan was read (#38)
         }
+        if receipt.refused is not None:  # its own host unusable (#88's pin (e))
+            out |= {"error": "host_unavailable", "hint": receipt.refused.hint}
         result = receipt.result
         if isinstance(result, fleet_service.RestartReceipt):
             out |= _restart_json(result)
@@ -1185,8 +1246,8 @@ def _restart_json(receipt: fleet_service.RestartReceipt) -> dict[str, object]:
     built twice, the two had drifted, and a script written against one broke on the other
     (review of #266, round 3)."""
     return {
-        "replaced": receipt.replaced.model_dump(mode="json"),
-        "started": receipt.started.model_dump(mode="json"),
+        "replaced": fleet_service.agent_json(receipt.replaced),
+        "started": fleet_service.agent_json(receipt.started),
         "resumed": receipt.resumed,
         "prompt_typed": fleet_service.prompt_typed_json(receipt.prompt_typed),
         "prompt_delivery": receipt.prompt_delivery,
@@ -1219,7 +1280,7 @@ def _first_prompt_line(way: str | None) -> str:
 def _stop_json(receipt: fleet_service.StopReceipt) -> dict[str, object]:
     """One stop as ``fleet stop --json`` prints it, and each of ``stop --all``'s."""
     return {
-        "agent": receipt.agent.model_dump(mode="json"),
+        "agent": fleet_service.agent_json(receipt.agent),
         "claims_released": [task.id for task in receipt.released],
         "release_failed": receipt.release_failed,
         "killed": receipt.killed,
@@ -1239,8 +1300,11 @@ def _released_line(count: int) -> str:
     return f"🔓 {count} claimed task(s) released back to the board"
 
 
-def _exec_attach(argv: list[str]) -> None:
-    """Replace this process with `tmux attach` (indirection so tests can intercept)."""
+def _exec_attach(argv: list[str], env: Mapping[str, str] | None = None) -> None:
+    """Replace this process with `tmux attach`, or `rlxd attach` with ``env`` (the home rlx
+    reads) over this one's (indirection so tests can intercept)."""
+    if env:
+        os.execvpe(argv[0], argv, {**os.environ, **env})
     os.execvp(argv[0], argv)
 
 
@@ -1257,7 +1321,7 @@ def _stdin_is_a_terminal() -> bool:
 
 def _row_json(row: fleet_service.ShutdownRow) -> dict[str, object]:
     """A row with the reason the SERVICE gave for it — never a cause guessed here."""
-    return {"agent": row.agent.model_dump(mode="json"), "reason": row.reason}
+    return {"agent": fleet_service.agent_json(row.agent), "reason": row.reason}
 
 
 def _emit_shutdown_plan(plan: fleet_service.ShutdownPlan) -> None:
@@ -1272,7 +1336,7 @@ def _emit_shutdown_plan(plan: fleet_service.ShutdownPlan) -> None:
                 {
                     "dry_run": True,
                     "projects": [p.model_dump(mode="json") for p in plan.projects],
-                    "agents": [a.model_dump(mode="json") for a in plan.agents],
+                    "agents": [fleet_service.agent_json(a) for a in plan.agents],
                     "sessions": plan.sessions,
                     "absent_sockets": plan.absent_sockets,
                     "held": plan.held,
@@ -1311,7 +1375,7 @@ def _emit_shutdown_plan(plan: fleet_service.ShutdownPlan) -> None:
             why = plan.lost_why.get(agent.id) or f"no server answers on '{plan.lost[agent.id]}'"
             console.print(f"  ✗ {agent.label} · {where} — recorded lost: {why}")
         else:
-            console.print(f"  💤 {agent.label} · {where} — stopped ({agent.pane_id})")
+            console.print(f"  💤 {agent.label} · {where} — stopped ({_pane_word(agent, '')})")
     for session in plan.sessions:
         console.print(f"  ⌧ tmux session {session}")
 
@@ -1326,7 +1390,7 @@ def _emit_shutdown(report: fleet_service.ShutdownReport, target: ProjectInfo | N
         typer.echo(
             json.dumps(
                 {
-                    "stopped": [a.model_dump(mode="json") for a in report.stopped],
+                    "stopped": [fleet_service.agent_json(a) for a in report.stopped],
                     "recorded": [_row_json(row) for row in report.recorded],
                     "failed": [_row_json(row) for row in report.failed],
                     "sessions_killed": report.sessions_killed,
@@ -1579,15 +1643,31 @@ def _not_down(report: fleet_service.ShutdownReport) -> bool:
 
 
 @app.command("attach")
-def attach(project: ProjectRef = None) -> None:
-    """Attach this terminal to the project's fleet session (full-fidelity tmux)."""
+def attach(
+    project: ProjectRef = None,
+    label: Annotated[
+        str | None,
+        typer.Option(
+            "--label",
+            help="One agent, on its own host: an agent on rlxd is attached to alone "
+            "(Ctrl-] detaches), one on tmux in its session.",
+        ),
+    ] = None,
+) -> None:
+    """Attach this terminal to the project's fleet session (full-fidelity tmux), or to one
+    agent (``--label``), on tmux or on rlxd (#88)."""
     target = _project(project)
+    env: dict[str, str] = {}
     try:
-        argv = fleet_service.attach_argv(target)
+        if label is None:
+            argv = fleet_service.attach_argv(target)
+        else:
+            found = fleet_service.agent_attach(target, label)
+            argv, env = found.argv, found.env
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
-        typer.echo(json.dumps({"argv": argv}))
+        typer.echo(json.dumps({"argv": argv, "env": env} if env else {"argv": argv}))
         return
     if not interactive_terminal():
         # `tmux attach` cannot work without a terminal anyway — and refusing
@@ -1599,7 +1679,7 @@ def attach(project: ProjectRef = None) -> None:
             error="not_a_tty",
         )
     try:
-        _exec_attach(argv)
+        _exec_attach(argv, env) if env else _exec_attach(argv)
     except OSError as exc:  # tmux vanished between the service's check and the exec
         fail(
             f"could not run {argv[0]}: {exc} — is tmux installed and on PATH?",
@@ -1708,8 +1788,8 @@ def reap(
         typer.echo(
             json.dumps(
                 {
-                    "ended": [a.model_dump(mode="json") for a in report.ended],
-                    "lost": [a.model_dump(mode="json") for a in report.lost],
+                    "ended": [fleet_service.agent_json(a) for a in report.ended],
+                    "lost": [fleet_service.agent_json(a) for a in report.lost],
                     "worktrees_removed": [str(p) for p in report.worktrees_removed],
                     "worktrees_kept": [
                         {"path": str(path), "reason": reason}
@@ -1744,7 +1824,7 @@ def reap(
         code = f" (exit {agent.exit_status})" if agent.exit_status is not None else ""
         console.print(f"  💤 {agent.label}{code}")
     for agent in report.lost:
-        console.print(f"  ✗ {agent.label}  pane {agent.pane_id} gone")
+        console.print(f"  ✗ {agent.label}  {_pane_word(agent)} gone", markup=False)
     for row in report.held:
         # Its agent may still run where no tmux client reaches it (the one rule `shutdown`
         # and `uninstall` ask): another server answers on its socket, on any reap, or, with
@@ -1838,7 +1918,7 @@ def relabel(
             "wanted": receipt.wanted,  # the label `typed` became, before any suffix
             "typed": typed,
             "changed": receipt.changed,
-            "agent": receipt.agent.model_dump(mode="json"),
+            "agent": fleet_service.agent_json(receipt.agent),
             "notes": receipt.notes,
         }
         typer.echo(json.dumps(payload))
@@ -1916,7 +1996,7 @@ def adopt(
         typer.echo(
             json.dumps(
                 {
-                    "agent": receipt.agent.model_dump(mode="json"),
+                    "agent": fleet_service.agent_json(receipt.agent),
                     "tmux_session": receipt.tmux_session,
                     "notes": receipt.notes,
                 }
@@ -1926,7 +2006,7 @@ def adopt(
     console = stdout_console()
     console.print(
         f"✓ adopted {receipt.agent.session_id} as {receipt.agent.label} ({receipt.agent.id}) → "
-        f"{receipt.tmux_session} {receipt.agent.pane_id}",
+        f"{fleet_service.where_line(receipt.agent, receipt.tmux_session)}",
         markup=False,
     )
     for note in receipt.notes:
