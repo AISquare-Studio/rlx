@@ -686,6 +686,20 @@ _APPROVE_KEY = "y"
 #: at a row's start. A title a narrow pane wraps keeps them; one cut off the top has none,
 #: and then there is no yes.
 _APPROVAL_TITLE = re.compile(r"\s*Would you like to (?:run|send|make)\b")
+#: Every option Codex draws on those views, its key dropped (:data:`_SHORTCUT`): a command's
+#: and a terminal's (exec_options, approval_overlay.rs:859-941 at rust-v0.167.0, with no
+#: network host) and an edit's (patch_options, :1042-1060). A view showing any other option (a
+#: permissions, network or form view, whose approve key answers other than a one-time Yes, or
+#: a label a narrow pane cuts off) has no yes (CC2's review).
+_RUN_SEND_EDIT_OPTION = re.compile(
+    r"Yes, proceed"
+    r"|Yes, and don't ask again for commands that start with `.+`"
+    r"|Yes, and don't ask again for this command in this session"
+    r"|Yes, and allow these permissions for this session"
+    r"|Yes, and don't ask again for these files"
+    r"|No, continue without running it"
+    r"|No, and tell Codex what to do differently"
+)
 
 
 def _approval_options(region: Sequence[str]) -> tuple[list[tuple[str, str]], bool]:
@@ -732,9 +746,10 @@ def _approval_yes(rows: Sequence[str], region: Sequence[str]) -> str | None:
 
     Only on a view read whole from its title down: the topmost row that opens an approval
     view's title (:data:`_APPROVAL_TITLE`), and under it exactly one chosen row and exactly
-    one ``1.`` row; its options a whole 1..n run (:func:`_approval_options`); its first plain
-    one-time Yes (:func:`_one_call_yes`) drawn with the approve key's hint, ``(y)``, and no
-    other option with it. Anything else is no yes, and the person answers it."""
+    one ``1.`` row; its options a whole 1..n run (:func:`_approval_options`), each one Codex
+    draws on such a view (:data:`_RUN_SEND_EDIT_OPTION`); its first plain one-time Yes
+    (:func:`_one_call_yes`) drawn with the approve key's hint, ``(y)``, and no other option
+    with it. Anything else is no yes, and the person answers it."""
     title = next((at for at, row in enumerate(rows) if _APPROVAL_TITLE.match(row)), None)
     if title is None:
         return None
@@ -744,6 +759,9 @@ def _approval_yes(rows: Sequence[str], region: Sequence[str]) -> str | None:
     if sum(1 for row in below if _FIRST_OPTION.match(row)) != 1:
         return None
     labels, whole_run = _approval_options(region)
+    drawn = (_SHORTCUT.sub("", label.strip()) for _, label in labels)
+    if not all(_RUN_SEND_EDIT_OPTION.fullmatch(label) for label in drawn):
+        return None
     plain = [label for _, label in labels if _one_call_yes(label)]
     hinted = [label for _, label in labels if label.endswith(f"({_APPROVE_KEY})")]
     if not whole_run or not plain or hinted != plain[:1]:

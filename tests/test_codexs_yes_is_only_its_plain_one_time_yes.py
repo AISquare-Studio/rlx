@@ -247,3 +247,88 @@ def test_the_captains_yes_presses_codexs_approve_key_even_with_the_grant_drawn_f
     result = ok(actions.press("alpha", "coder-1", "yes"))
     assert (result["sent"], result["answered"]) == ("y", True)
     assert codex_pane.keys == [("y",)]
+
+
+#: Options Codex draws only on its other approval views, as drawn, their keys included
+#: (approval_overlay.rs at rust-v0.167.0: a network host's exec_options, permissions_options,
+#: elicitation_options; a form's accept from 0.174.0), and a label a narrow pane cut off.
+OTHER_VIEWS = [
+    "Yes, just this once (y)",
+    "Yes, and allow this host for this conversation (a)",
+    "Yes, and allow this host in the future (p)",
+    "No, and block this host in the future (d)",
+    "Yes, grant these permissions for this turn (y)",
+    "Yes, grant for this turn with strict auto review (r)",
+    "Yes, grant these permissions for this session (a)",
+    "No, continue without permissions (d)",
+    "Yes, provide the requested info (y)",
+    "Accept without optional fields (y)",
+    "No, but continue without it (d)",
+    "Cancel this request (esc)",
+    "No, and tell Codex what to do differ…",
+]
+
+
+@pytest.mark.parametrize("label", OTHER_VIEWS)
+def test_a_view_showing_an_option_codex_draws_only_on_its_other_views_has_no_yes(
+    label: str,
+) -> None:
+    """CC2's third review: Codex's approve key answers a run, send or edit view with its
+    one-time ``Yes, proceed``, but a permissions, network or form view otherwise. So a view
+    has a yes only when every option it shows is one Codex draws on a run, send or edit view;
+    with any other, or a label cut off, there is no yes and the person answers it."""
+    prompt = _read(_options(APPROVAL, PROCEED, label, NO))
+    assert (prompt.yes_key, prompt.yes_option) == (None, PROCEED)
+
+
+def test_a_permissions_views_options_under_a_run_views_rows_have_no_yes() -> None:
+    """CC2's third review: a permissions view's options 2 to 4, its 4 chosen, under rows that
+    read as a run view's title and first option, are not a run view's options: no yes."""
+    prompt = _read(
+        _drawn(
+            f"  1. {PROCEED}",
+            "  2. Yes, grant for this turn with strict auto review (r)",
+            "  3. Yes, grant these permissions for this session (a)",
+            f"{CHOSEN}4. No, continue without permissions (d)",
+        )
+    )
+    assert prompt.yes_key is None
+
+
+def _titled(title: str, *labels: str) -> list[str]:
+    """APPROVAL with its title row replaced by ``title`` and its options by ``labels``."""
+    rows = _options(APPROVAL, *labels)
+    at = rows.index(f"  {TITLE}")
+    return [*rows[:at], f"  {title}", *rows[at + 1 :]]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _options(
+            APPROVAL,
+            PROCEED,
+            GRANT,
+            "Yes, and don't ask again for this command in this session (a)",
+            "No, continue without running it (d)",
+            NO,
+        ),
+        _options(APPROVAL, PROCEED, "Yes, and allow these permissions for this session (a)", NO),
+        _titled(
+            "Would you like to make the following edits?",
+            PROCEED,
+            "Yes, and don't ask again for these files (a)",
+            NO,
+        ),
+        _titled("Would you like to send input to the existing terminal?", PROCEED, NO),
+        _titled("Would you like to send input to terminal 4?", PROCEED, NO),
+    ],
+    ids=["a-command-every-option", "a-command-more-permissions", "an-edit", "input", "input-4"],
+)
+def test_every_option_codex_draws_on_a_run_send_or_edit_view_keeps_its_yes(
+    rows: list[str],
+) -> None:
+    """The control: a command's view with every option Codex draws on one, an edit's and a
+    terminal input's, each read whole, keep their yes, Codex's approve key."""
+    prompt = _read(rows)
+    assert (prompt.yes_key, prompt.yes_option) == ("y", PROCEED)
