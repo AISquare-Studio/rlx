@@ -263,14 +263,15 @@ def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -
     (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
     at 100 columns, its key's words too, for a label of up to 10 characters.
 
-    An agent on a Kimi Code key (``provider``, its launch spec's: ``LaunchSpec.provider``) has
-    no login to sign in again: the key was refused, and a new one goes in on the Accounts page
-    (its row's *Replace key*). A sign-in in its pane would put an Anthropic login into the Kimi
-    slot (RR1 of 0.10.3, MINOR 8)."""
+    An agent on another provider's key (a Kimi Code key, an Amazon Bedrock key: ``provider``,
+    its launch spec's ``LaunchSpec.provider``) has no login to sign in again: the key was
+    refused, and a new one goes in on the Accounts page (its row's *Replace key*). A sign-in in
+    its pane would put an Anthropic login into the slot (RR1 of 0.10.3, MINOR 8)."""
     error = failure.split(":", 1)[0].strip()
     if _SIGNED_OUT.search(error):
-        if provider == claude_provider.KIMI:
-            return f"{label}'s Kimi key was refused: open Accounts"
+        found = claude_provider.row(provider) if provider is not None else None
+        if found is not None:
+            return f"{label}'s {found.key_noun} was refused: open Accounts"
         return f"{label}'s login expired: open it to sign in"
     if _OUT_OF_CREDIT.search(error):
         return f"{label} is out of credit: open it to move it"

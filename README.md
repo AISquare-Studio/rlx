@@ -140,6 +140,22 @@ agents run in `acceptEdits`).
 quota, usage, limits and cost, what stands aside and why, troubleshooting, and how to remove
 it.
 
+### Run Claude Code on Amazon Ergo
+
+An Amazon Ergo account is a Claude Code account whose model is Amazon Ergo on Amazon Bedrock,
+paid per token on your AWS bill. rlx runs its own small bridge to Bedrock for it, on
+`127.0.0.1`:
+
+```sh
+rlx accounts add --ergo --region us-west-2       # asks for an Amazon Bedrock API key
+rlx accounts enable <slot>                       # let rlx pick it automatically too
+```
+
+`rlx accounts usage` shows an estimate of what it spent today and this month. What stands aside
+on a Kimi account stands aside on it too.
+[Amazon Ergo](https://github.com/AISquare-Studio/rlx/blob/main/docs/amazon-ergo.md) has the
+key, Regions and profiles, Bedrock's refusals, cost, and how to remove it.
+
 ## Over SSH
 
 You can open `rlx` over SSH into the same Mac while the Mac's own is open: both
@@ -218,6 +234,7 @@ turn ends or at its next prompt.
 | Page | What is in it |
 | --- | --- |
 | [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
+| [Amazon Ergo](https://github.com/AISquare-Studio/rlx/blob/main/docs/amazon-ergo.md) | Run Claude Code on Amazon Ergo through Amazon Bedrock: the key and its Region, the inference profiles, what Bedrock's refusals mean, what the account runs, usage and cost (an estimate), what stands aside, the Doctor's rows, and removing it |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 
 ## Community

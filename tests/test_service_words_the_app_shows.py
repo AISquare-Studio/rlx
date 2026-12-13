@@ -156,6 +156,10 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
         "(Replace key, #106) in the app (tested below)"
     ),
+    ("services/claude_accounts.py::<module>", "--ergo"): (
+        "data: KEY_REFUSED_FIXES' Ergo re-add, the shell's; usage_fix says _APP_FIXES' "
+        "(Replace key) in the app (tested below)"
+    ),
     ("services/claude_accounts.py::<module>", "--slot"): (
         "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
         "(Replace key, #106) in the app (tested below)"

@@ -44,6 +44,7 @@ from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     adapters,
     claude_kimi,
+    claude_provided,
     claude_provider,
     default_adapter,
     get_adapter,
@@ -154,11 +155,21 @@ KimiOpt = Annotated[
         "runs on Kimi. Again later: replaces that slot's key in place.",
     ),
 ]
+ErgoOpt = Annotated[
+    bool,
+    typer.Option(
+        "--ergo",
+        help="A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an "
+        "Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with "
+        "Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local "
+        "Bedrock bridge. Again later: replaces that slot's key in place.",
+    ),
+]
 KeyFileOpt = Annotated[
     Path | None,
     typer.Option(
         "--key-file",
-        help="--kimi: read the key from this file (`-`: from stdin) instead of asking.",
+        help="--kimi, --ergo: read the key from this file (`-`: from stdin) instead of asking.",
         metavar="PATH",
     ),
 ]
@@ -166,7 +177,8 @@ RegionOpt = Annotated[
     str | None,
     typer.Option(
         "--region",
-        help="--kimi: global (kimi.ai) or china (kimi.com). Found by trying both when not given.",
+        help="--kimi: global (kimi.ai) or china (kimi.com), found by trying both when not "
+        "given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
         metavar="REGION",
     ),
 ]
@@ -175,7 +187,8 @@ KimiModelOpt = Annotated[
     typer.Option(
         "--model",
         help="--kimi: the model the slot pins: k3.1-pro (the default, 256K context) or "
-        "k3.1-pro[1m] (1M context, Pro plans and up).",
+        "k3.1-pro[1m] (1M context, Pro plans and up). --ergo: its inference profile, global "
+        "(any commercial Region, the default) or us (US Regions only, 10% more).",
         metavar="MODEL",
     ),
 ]
@@ -183,13 +196,13 @@ KimiSlotOpt = Annotated[
     str | None,
     typer.Option(
         "--slot",
-        help="--kimi: the Kimi account whose key (and region or model) to replace in place.",
+        help="--kimi, --ergo: the account whose key (and region or model) to replace in place.",
         metavar="SLOT",
     ),
 ]
 KimiNewOpt = Annotated[
     bool,
-    typer.Option("--new", help="--kimi: add another Kimi account beside the one there is."),
+    typer.Option("--new", help="--kimi, --ergo: add another such account beside the one there is."),
 ]
 
 BROWSER_STEPS = "finish the sign-in in the browser it opens"
@@ -272,6 +285,9 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
         return _DASH, _DASH, _DASH
     if not usage.available:
         return accounts_service.explain_usage(usage), "", ""
+    if usage.spend is not None:  # pay per token (an Ergo slot): its dollars, no windows
+        estimate = f"{usage.spend.today_said} (estimate)"
+        return estimate, _DASH, f"{usage.spend.month_said} (estimate)"
     session = (
         accounts_service.NO_SESSION_LIMIT
         if usage.weekly_only
@@ -420,9 +436,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         if status.identity and not status.signed_in:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
         provider = status.provider
-        if provider is not None:  # a Kimi-backed slot: its region where an email would be
-            # and its model, which the plan cell said before it said the tier (#106)
-            who = Text(f"Kimi · {provider.region} · {provider.model}")
+        if provider is not None:  # a provider-backed slot: where it runs, where an email
+            # would be, and its model, which the plan cell said before it said the tier (#106)
+            who = Text(f"{provider.short} · {provider.region} · {provider.model}")
             if not status.signed_in:
                 # Why, in its usage's and doctor's words: a file there may hold no one key.
                 reason = accounts_service.no_key_reason(status.account)
@@ -443,8 +459,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             ),
             label,
             who,
-            # A Kimi-backed slot's plan is its membership's tier, as every row's is its plan
-            # (``claude_kimi.plan_label``); its model is beside its region.
+            # A provider-backed slot's plan is its membership's tier (Kimi), or pay per token
+            # (Ergo), as every row's is its plan (``claude_provided.plan_label``); its model
+            # is beside its region.
             status.subscription or _DASH,
             Text("✓", style="green") if status.hooks_installed else Text("✗", style="red"),
         ]
@@ -473,9 +490,10 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
     for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
-        if ref is not None:
+        if ref is not None and status.provider is not None:
             console.print(
-                f"{status.label} (Kimi) is out of automatic selection until you opt it in: "
+                f"{status.label} ({status.provider.short}) is out of automatic selection "
+                "until you opt it in: "
                 f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
                 "a default use it now",
                 markup=False,
@@ -1189,11 +1207,10 @@ def default(
             f"✓ machine default: {_who(chosen)} — moved to rank 1 of the priority order",
             markup=False,
         )
-        if claude_provider.is_kimi(chosen):
+        if (provided := claude_provider.provider_of(chosen)) is not None:
             # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
             stdout_console().print(
-                f"  · it runs on {claude_provider.LABEL}: as the default it is in automatic "
-                "selection too",
+                f"  · it runs on {provided.label}: as the default it is in automatic selection too",
                 markup=False,
             )
         if not accounts_service.is_signed_in(chosen):
@@ -1337,8 +1354,8 @@ def _toggle(ref: str, *, disabled: bool) -> None:
         )
     else:
         said = f"✓ {_who(account)} is enabled"
-        if claude_provider.is_kimi(account):
-            said += f" — {claude_kimi.ENABLED_NOTE}"  # the enable is the slot's opt-in too
+        if (note := claude_provided.enabled_note(account)) is not None:
+            said += f" — {note}"  # the enable is the slot's opt-in too
         stdout_console().print(said, markup=False)
 
 
@@ -1359,6 +1376,7 @@ def add(
     agent: AgentOpt = None,
     browser: BrowserOpt = False,
     kimi: KimiOpt = False,
+    ergo: ErgoOpt = False,
     key_file: KeyFileOpt = None,
     region: RegionOpt = None,
     model: KimiModelOpt = None,
@@ -1370,21 +1388,29 @@ def add(
     Claude Code's first session signs in; ``--agent codex`` runs ``codex login``
     in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
     ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,
-    from its Console key: no session is opened, and ``--json`` is honoured.
+    from its Console key; ``--ergo`` one that runs on Amazon Ergo on Bedrock, from a Bedrock
+    API key: no session is opened, and ``--json`` is honoured.
     """
-    kimi_only = {
+    key_only = {
         "--key-file": key_file is not None,
         "--region": region is not None,
         "--model": model is not None,
         "--slot": slot is not None,
         "--new": new,
     }
+    if kimi and ergo:
+        fail("--kimi and --ergo each add one kind of account: one or the other", error="usage")
     if kimi:
         _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
         return
-    stray = [flag for flag, given in kimi_only.items() if given]
+    if ergo:
+        _add_ergo(
+            agent, browser, key_file=key_file, region=region, profile=model, slot=slot, new=new
+        )
+        return
+    stray = [flag for flag, given in key_only.items() if given]
     if stray:
-        fail(f"{', '.join(stray)} go with --kimi only", error="usage")
+        fail(f"{', '.join(stray)} go with --kimi only, or with --ergo", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
     if browser and not slots.browser_sign_in_args():
@@ -1476,9 +1502,14 @@ def add(
     )
 
 
-def _read_key(key_file: Path | None) -> str:
-    """The Kimi key: from ``key_file`` (``-``: stdin), else asked for with hidden input on a
-    terminal. Never echoed, never printed."""
+def _read_key(
+    key_file: Path | None,
+    *,
+    flag: str = "--kimi",
+    prompt: str = "Kimi Code key (from the Kimi Code Console; input hidden): ",
+) -> str:
+    """The key (Kimi's unless ``flag`` says another): from ``key_file`` (``-``: stdin), else
+    asked for with hidden input on a terminal, with ``prompt``. Never echoed, never printed."""
     if key_file is not None:
         if str(key_file) == "-":
             return sys.stdin.read()
@@ -1489,7 +1520,7 @@ def _read_key(key_file: Path | None) -> str:
     reason = not_interactive_reason()
     if reason is not None:
         fail(
-            f"accounts add --kimi asks for the key in a terminal ({reason}) — give it with "
+            f"accounts add {flag} asks for the key in a terminal ({reason}) — give it with "
             "--key-file PATH (or --key-file - on stdin)",
             error="not_a_tty",
             detail=reason,
@@ -1497,7 +1528,7 @@ def _read_key(key_file: Path | None) -> str:
     import getpass
 
     try:
-        return getpass.getpass("Kimi Code key (from the Kimi Code Console; input hidden): ")
+        return getpass.getpass(prompt)
     except (EOFError, KeyboardInterrupt):
         fail("No key given. Nothing was added.", error="cancelled", exit_code=130)
 
@@ -1539,6 +1570,14 @@ def _add_kimi(
         fail(str(exc), error="not_found", ref=slot)
     except (kimi_slots.KimiError, OSError) as exc:
         fail(str(exc), error="kimi_failed")
+    _say_added(added, kind="Kimi")
+
+
+def _say_added(added: Any, *, kind: str) -> None:
+    """What an add of a key account (``kind``: ``Kimi``, ``Ergo``) says: ``--json``'s object,
+    or the line naming the slot and where it runs, its notes, its hooks, how to open it, and
+    how to opt it into automatic selection."""
+    console = stderr_console()
     status = added.status
     account = status.account
     provider = status.provider
@@ -1563,7 +1602,7 @@ def _add_kimi(
         else ""
     )
     did = "Replaced the key of" if added.refreshed else "Added"
-    console.print(Text.assemble(("✓ ", "green"), f"{did} Kimi account {account.slot} ({where})"))
+    console.print(Text.assemble(("✓ ", "green"), f"{did} {kind} account {account.slot} ({where})"))
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
     for note in added.notes:
@@ -1587,6 +1626,52 @@ def _add_kimi(
         console.print("  " + hint, style="dim")
 
 
+def _add_ergo(
+    agent: str | None,
+    browser: bool,
+    *,
+    key_file: Path | None,
+    region: str | None,
+    profile: str | None,
+    slot: str | None,
+    new: bool,
+) -> None:
+    """``accounts add --ergo``: a Claude Code slot on Amazon Ergo (``services.ergo_slots``)."""
+    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.services import ergo_slots, provider_bridge
+
+    if agent is not None and not claude_provider.hosts(_agent(agent)):
+        fail("--ergo makes a Claude Code account: it takes no --agent", error="usage")
+    if browser:
+        fail("--browser is for a Codex sign-in; --ergo signs in with a key", error="usage")
+    if slot is not None and new:
+        fail(
+            "--slot replaces an Ergo account's key; --new adds another: one or the other",
+            error="usage",
+        )
+    key = _read_key(
+        key_file,
+        flag="--ergo",
+        prompt="Amazon Bedrock API key (long-term, from the Bedrock console; input hidden): ",
+    )
+    console = stderr_console()
+    if not get_state().json_output:
+        console.print("Checking the key with Amazon Bedrock…", style="dim")
+    try:
+        added = ergo_slots.add(key, region=region, profile=profile, slot=slot, new=new)
+    except accounts_service.ClaudeNotInstalled as exc:
+        _fail_not_installed(exc)
+    except ergo_slots.KeyRejected as exc:
+        fail(f"{exc}. Nothing was added.", error="key_rejected")
+    except accounts_service.NoSuchAccount as exc:
+        fail(str(exc), error="not_found", ref=slot)
+    except provider_bridge.BridgeDown as exc:
+        fail(str(exc), error="ergo_failed")
+    except (ergo_slots.ErgoError, OSError) as exc:
+        fail(str(exc), error="ergo_failed")
+    _say_added(added, kind="Ergo")
+
+
 @app.command("remove", context_settings=SLOT_ARGS)
 def remove(
     slot: SlotRef,
@@ -1594,7 +1679,8 @@ def remove(
         bool,
         typer.Option(
             "--force",
-            help="Remove a Kimi account even while fleet agents run on it (they lose its key).",
+            help="Remove a Kimi or Ergo account even while fleet agents run on it (they lose "
+            "its key).",
         ),
     ] = False,
 ) -> None:
@@ -1752,8 +1838,8 @@ def settings(
         typer.Option(
             "--sync",
             help="Link every managed account's settings.json to the plain claude's now "
-            "(each one's own is kept beside it as settings.json.own-<stamp>); a Kimi "
-            "account takes the plain claude's permissions into its own instead.",
+            "(each one's own is kept beside it as settings.json.own-<stamp>); a Kimi or "
+            "Ergo account takes the plain claude's permissions into its own instead.",
         ),
     ] = False,
     unshare: Annotated[

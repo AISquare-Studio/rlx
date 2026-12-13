@@ -250,8 +250,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_other_accounts_headroom_checks(live),
             # Leaves the machine (one usage request per account), so --live only (#146).
             *_live_only(live, _claude_account_headroom_check),
-            # One row per slot whose model provider is not Anthropic (a Kimi-backed slot): its
-            # key file offline, its endpoint, key and model --live (one GET of /models).
+            # One row per slot whose model provider is not Anthropic: a Kimi-backed slot's key
+            # file offline, its endpoint, key and model --live (one GET of /models); an Ergo
+            # slot's key file, Region, profile and bridge, offline.
             *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
@@ -426,10 +427,13 @@ def _sandbox_path_check(cwd: Path | None = None) -> DoctorCheck | None:
 
 
 def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
-    """A Kimi-backed slot's row (``agent_adapters.claude_kimi.doctor_row``): key file present
-    and 0600, and with ``live`` the endpoint reachable, the key accepted and the pinned model
-    listed by its ``/models``. Nothing for a machine with none; never the key."""
-    from aisquare.core.agent_adapters import claude_kimi
+    """A provider-backed slot's row. A Kimi-backed slot's (``agent_adapters.claude_kimi.
+    doctor_row``): key file present and 0600, and with ``live`` the endpoint reachable, the key
+    accepted and the pinned model listed by its ``/models``. An Amazon Ergo slot's
+    (``agent_adapters.claude_ergo.doctor_row``): key file present and 0600, its Region and
+    profile, and its Bedrock bridge's state and last Bedrock error (``services.provider_bridge.
+    state``, no request). Nothing for a machine with none; never the key."""
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
 
     try:
         accounts = claude_accounts_core.all_managed_accounts()
@@ -438,7 +442,12 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
     fetch = claude_accounts_service.http_get if live else None
     rows: list[DoctorCheck] = []
     for account in accounts:
-        row = claude_kimi.doctor_row(account, fetch=fetch)
+        if claude_provider.is_ergo(account):
+            from aisquare.services import provider_bridge
+
+            row = claude_ergo.doctor_row(account, bridge=provider_bridge.state(account))
+        else:
+            row = claude_kimi.doctor_row(account, fetch=fetch)
         if row is None:
             continue
         if row.ok:
@@ -3822,7 +3831,7 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
                 "no gateway address or extra headers for Anthropic set anywhere an agent here "
                 "reads, so they reach Anthropic directly",
             )
-        kimi = {id(s): said for s in foreign if (said := _kimi_endpoint(s)) is not None}
+        kimi = {id(s): said for s in foreign if (said := _provider_endpoint(s)) is not None}
         parts: list[str] = []
         gateways = [s for s in foreign if id(s) not in kimi]
         if gateways:
@@ -3866,6 +3875,24 @@ def _place(source: explainability_ops.RoutingSource) -> str:
     if source.kind == "tmux":
         return "the fleet tmux server's environment"
     return source.where
+
+
+def _provider_endpoint(source: explainability_ops.RoutingSource) -> str | None:
+    """How the routing row names a URL that is a provider-backed slot's own, never an
+    operator's gateway: Kimi Code's endpoint (:func:`_kimi_endpoint`), or an Amazon Ergo slot's
+    Bedrock bridge on loopback in that slot's own settings (``Amazon Ergo · us-west-2 · global
+    profile (Bedrock) for account 9: http://127.0.0.1:53211 in <its settings.json> (the slot's
+    own Bedrock bridge)``). ``None`` for any other URL."""
+    found = _kimi_endpoint(source)
+    if found is not None or source.kind != "settings" or source.path is None:
+        return found
+    from aisquare.services import account_provider
+
+    routed = account_provider.of_home(claude_accounts_core.AGENT, source.path.parent)
+    if routed is None or not routed.provider.spec.bridged or not source.base_url:
+        return None
+    at = f"{source.base_url} in {_place(source)}"
+    return f"{routed.provider.place_label} for {routed.name}: {at} (the slot's own Bedrock bridge)"
 
 
 def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:

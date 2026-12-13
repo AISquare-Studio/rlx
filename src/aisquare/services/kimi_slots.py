@@ -2,8 +2,9 @@
 
 A Kimi slot is a managed Claude Code slot (``core.claude_accounts``) whose provider is Kimi
 Code (``core.agent_adapters.claude_provider``, the seam every other module asks). Adding one
-takes no sign-in session: the key is checked against Kimi first, and only a key Kimi takes
-makes a slot. Then, in the new slot alone:
+takes no sign-in session: the key is checked against Kimi first (:func:`check_key`, this
+module's own), and only a key Kimi takes makes a slot. Then, in the new slot alone (the
+add every provider shares, ``services.provider_slots``):
 
 - the marker records the provider (region, base URL, model, the key's file);
 - the key goes into a 0600 file beside it, and nowhere else;
@@ -31,71 +32,37 @@ asked first, and its model is kept.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Any
 
-from aisquare.core import atomic
-from aisquare.core import claude_accounts as core
-from aisquare.core import claude_sharing as sharing
-from aisquare.core import program as prog
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.types import UsageFetch
-from aisquare.core.places import APP_SETTINGS
-from aisquare.models import ClaudeAccount, ClaudeAccountStatus
+from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts as accounts_service
+from aisquare.services import provider_slots
 
-ONBOARDED: Mapping[str, Any] = {"hasCompletedOnboarding": True}
-"""What a Kimi slot's first ``.claude.json`` says: onboarding done, so Claude Code opens at its
-prompt. Measured with Claude Code 2.1.335 (2026-12-03) in a scratch config dir: without it the
-first session opens on the theme picker; with it and the key helper, straight at the prompt
-(no API-key or login question). Folder trust is asked as on any slot, and shared to it as to
-any slot (``core.claude_sharing``)."""
+ONBOARDED: Mapping[str, Any] = provider_slots.ONBOARDED
 
+KimiError = provider_slots.ProviderError
+"""Why a Kimi account was not added or refreshed, in words for the terminal (every
+provider's, ``services.provider_slots``)."""
 
-class KimiError(accounts_service.AccountsError):
-    """Why a Kimi account was not added or refreshed, in words for the terminal."""
+KeyRejected = provider_slots.KeyRejected
+"""Kimi answered that the key is not a Kimi Code key it takes."""
 
+KimiUnreachable = provider_slots.Unreachable
+"""Kimi could not be asked: the network, TLS or Kimi itself failed."""
 
-class KeyRejected(KimiError):
-    """Kimi answered that the key is not a Kimi Code key it takes."""
-
-
-class KimiUnreachable(KimiError):
-    """Kimi could not be asked: the network, TLS or Kimi itself failed."""
-
-
-@dataclass(frozen=True)
-class KimiAdded:
-    """What :func:`add` did: the slot's status, whether it was an existing slot refreshed, and
-    what could not be done beside it (the plain claude's permissions not merged in)."""
-
-    status: ClaudeAccountStatus
-    refreshed: bool
-    notes: tuple[str, ...] = ()
+KimiAdded = provider_slots.Added
+"""What :func:`add` did: the slot's status, whether it was an existing slot refreshed, and
+what could not be done beside it (the plain claude's permissions not merged in)."""
 
 
 def clean_key(raw: str) -> str:
     """The key as typed or read: one token, whitespace around it dropped. :class:`KimiError`
     for an empty one, or one with whitespace or control characters inside: nothing to send."""
-    key = raw.strip()
-    flaw = provider_core.key_flaw(key)  # THE rule, the one the key's reader applies too
-    if flaw == "empty":
-        raise KimiError("no key was given — paste the key from the Kimi Code Console")
-    if flaw == "split":
-        raise KimiError(
-            "that is not one key: it has spaces, line breaks or control characters inside"
-        )
-    if flaw == "not_ascii":
-        # A key is ASCII; a pasted one cut short ends in '…'. Said here, not by the HTTP
-        # layer, which cannot put it in a header and read as a network failure.
-        raise KimiError(
-            "that is not a whole key: it has a character no key has (a '…' where it was "
-            "cut short?) — copy it again from the Kimi Code Console"
-        )
-    return key
+    return provider_slots.clean_key(raw, source=provider_core.KIMI_ROW.key_source)
 
 
 def check_key(
@@ -152,31 +119,15 @@ def _reason(exc: BaseException) -> str:
 
 def kimi_accounts() -> list[ClaudeAccount]:
     """Every Kimi-backed slot, lowest first."""
-    return [a for a in core.managed_accounts() if provider_core.is_kimi(a)]
+    return provider_slots.provider_accounts(provider_core.KIMI)
 
 
 def _target(slot: str | None, *, new: bool) -> ClaudeAccount | None:
-    """The slot an add refreshes in place, or ``None`` for a new one: the slot named, else
-    the one Kimi slot there is (re-adding replaces its key). Two or more and none named is
-    refused: which one is the human's to say."""
-    if slot is not None:
-        account = accounts_service.resolve(slot)
-        if not provider_core.is_kimi(account):
-            raise KimiError(
-                f"slot {account.slot} is not a Kimi account — its key cannot be replaced; "
-                "add a Kimi account without --slot"
-            )
-        return account
-    if new:
-        return None
-    existing = kimi_accounts()
-    if len(existing) > 1:
-        slots = ", ".join(str(a.slot) for a in existing)
-        raise KimiError(
-            f"there are several Kimi accounts (slots {slots}) — name the one whose key this "
-            "replaces with --slot, or add another with --new"
-        )
-    return existing[0] if existing else None
+    """The slot an add refreshes in place, or ``None`` for a new one
+    (``provider_slots.target``): the slot named, else the one Kimi slot there is (re-adding
+    replaces its key). Two or more and none named is refused: which one is the human's to
+    say."""
+    return provider_slots.target(provider_core.KIMI, slot, new=new)
 
 
 def add(
@@ -191,8 +142,9 @@ def add(
     """Add a Kimi-backed Claude Code account from ``key``, or refresh one's key in place.
 
     The key is checked first (:func:`check_key`): nothing is made or changed before Kimi
-    takes it. A new slot that fails to be written is taken away again. ``model`` is one of
-    ``claude_provider.KIMI_MODELS`` (default ``k3.1-pro``; a refresh keeps the slot's)."""
+    takes it. A new slot that fails to be written is taken away again
+    (``provider_slots.make``). ``model`` is one of ``claude_provider.KIMI_MODELS`` (default
+    ``k3.1-pro``; a refresh keeps the slot's)."""
     key = clean_key(key)
     if region is not None and region not in provider_core.REGIONS:
         raise KimiError(f"no Kimi region {region!r} — {' or '.join(provider_core.REGIONS)}")
@@ -203,88 +155,26 @@ def add(
     found = check_key(key, region, fetch=fetch, first=current.region if current else None)
     if target is not None:
         kept = model or (current.model if current is not None else provider_core.DEFAULT_MODEL)
-        notes = write_slot(target, key, region=found, model=kept, onboard=False)
-        return KimiAdded(
-            status=accounts_service.complete_sign_in(target), refreshed=True, notes=notes
-        )
-    agent = provider_core.host_agent()
-    if not accounts_service.install(agent).installed:
-        raise accounts_service.not_installed(agent)
-    account = core.create_account(agent)
-    try:
-        notes = write_slot(account, key, region=found, model=model or provider_core.DEFAULT_MODEL)
-        status = accounts_service.complete_sign_in(account)
-    except BaseException:
-        core.discard_account(account)
-        raise
-    return KimiAdded(status=status, refreshed=False, notes=notes)
+    else:
+        kept = model or provider_core.DEFAULT_MODEL
+    # `write_slot` looked up at the call: a test stands in for it there.
+    return provider_slots.make(
+        target,
+        lambda account, onboard: write_slot(
+            account, key, region=found, model=kept, onboard=onboard
+        ),
+    )
 
 
 def write_slot(
     account: ClaudeAccount, key: str, *, region: str, model: str, onboard: bool = True
 ) -> tuple[str, ...]:
-    """Make ``account`` a Kimi slot, or bring one up to date: the key's file, the marker's
-    provider, its settings (everything else in them kept, rlx's hooks among it) with the
-    plain claude's permissions merged in, and, for a new slot (``onboard``), its first-run
-    answers. The key first: a slot whose marker says Kimi always has its key. What could not
-    be done beside it, in words (the permissions not merged: the slot is made all the same)."""
-    record = provider_core.marker_record(region, model)
-    key_path = account.config_dir / record["key_file"]
-    provider_core.write_key(key_path, key)
-    provider_core.update_marker(account, lambda data: _record(data, record), load=_json_object)
-    provider = provider_core.provider_of(account)
-    if provider is None:  # just written: only a marker that cannot be read again
-        raise KimiError(f"slot {account.slot}'s marker could not be read back after writing")
-    settings = sharing.settings_path(account)
-    if settings.is_symlink():
-        settings.unlink()  # never write the key helper through a link into another file
-    merged = provider_core.apply_settings(_json_object(settings), provider)
-    atomic.write_replacing(settings, provider_core.dump(merged), keep_mode=False)
-    notes = _merge_plain_permissions(account)
-    if onboard:
-        first = core.claude_json_path(account)
-        answers = {**_json_object(first), **ONBOARDED}
-        atomic.write_replacing(first, json.dumps(answers, indent=2) + "\n", owner_only=True)
-    return notes
-
-
-def _merge_plain_permissions(account: ClaudeAccount) -> tuple[str, ...]:
-    """The plain claude's permissions merged into ``account``'s settings.json; nothing to
-    say when it has none to give (no settings.json), a note when its file cannot be read."""
-    source = accounts_service.settings_source()
-    if not source.is_file():
-        return ()
-    try:
-        sharing.merge_permissions(
-            account,
-            source,
-            own_rules=provider_core.board_rules(),
-            retired=provider_core.retired_board_rules(),
-        )
-    except (sharing.SharingError, OSError) as exc:
-        return (
-            f"the plain claude's permissions were not merged into it ({exc})"
-            + prog.shell_advice(
-                f" — fix that, then run: {prog.word()} accounts settings --sync",
-                app=f" — fix that, then turn on share settings.json in {APP_SETTINGS}",
-            ),
-        )
-    return ()
-
-
-def _record(data: dict[str, Any], record: dict[str, str]) -> bool:
-    """The marker ``data`` with the provider ``record`` in it: always something to write."""
-    data[provider_core.MARKER_FIELD] = record
-    return True
-
-
-def _json_object(path: Any) -> dict[str, Any]:
-    try:
-        loaded: Any = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        raise KimiError(f"{path} could not be read ({exc})") from exc
-    if not isinstance(loaded, dict):
-        raise KimiError(f"{path} holds no JSON object")
-    return loaded
+    """Make ``account`` a Kimi slot, or bring one up to date (``provider_slots.write_slot``):
+    the key's file, the marker's provider, its settings (everything else in them kept, rlx's
+    hooks among it) with the plain claude's permissions merged in, and, for a new slot
+    (``onboard``), its first-run answers. The key first: a slot whose marker says Kimi always
+    has its key. What could not be done beside it, in words (the permissions not merged: the
+    slot is made all the same)."""
+    return provider_slots.write_slot(
+        account, key, provider=provider_core.KIMI, region=region, model=model, onboard=onboard
+    )

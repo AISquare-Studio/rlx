@@ -6597,15 +6597,16 @@ def spawn(
             + f", and {selected.adapter.label} has no account slots"
         )
     if choice.account is not None:
-        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed slot) is
-        # refused now, before a window that would only say so in its first line.
-        from aisquare.core.agent_adapters import claude_kimi
+        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed or an
+        # Amazon Ergo slot) is refused now, before a window that would only say so in its
+        # first line.
+        from aisquare.core.agent_adapters import claude_provided, claude_provider
 
         # The model it runs (`models.runs`, read off these same arguments) and each fallback
         # it names: the launch's own rewrite asks the same of the final argv.
         given = [*native, *arguments.argv]
-        asked = [models.runs.model, *claude_kimi.fallback_models(given)]
-        refused = claude_kimi.refusal(choice.account, asked)
+        asked = [models.runs.model, *claude_provider.fallback_models(given)]
+        refused = claude_provided.refusal(choice.account, asked)
         if refused is not None:
             raise FleetError(refused)
     # The lists again, under the home the window runs in now that its account is chosen: what

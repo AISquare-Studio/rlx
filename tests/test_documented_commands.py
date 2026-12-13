@@ -124,6 +124,8 @@ DOCUMENTED = (
     # Kimi Code-backed Claude Code accounts (task #94): adding the account, opting it into
     # automatic selection, spawning on it and removing it are steps a reader types.
     "docs/kimi-code.md",
+    # Amazon Ergo accounts (EG2): adding the account, its Region and profile, opting it in.
+    "docs/amazon-ergo.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -806,8 +808,9 @@ CENSUS = {
     # plain-command block gained `fleet relabel`. Re-measured 2026-11-03 at 14, when it
     # gained `fleet top` and `outcomes` (#485) beside `instances` (#474). Re-measured
     # 2026-11-16 at 15 when it presented rlx: every command written `rlx …`, and an
-    # accounts block of four beside the memory and plain-command blocks.
-    "README.md": (15, 2),
+    # accounts block of four beside the memory and plain-command blocks. Re-measured 2026-12-13
+    # at 24 when it gained Amazon Ergo's block of two (EG2); it had read 22 before that.
+    "README.md": (24, 2),
     # 2026-10-30 (#20): `aisquare instances` and its `--json`, in one block.
     "docs/multi-instance.md": (2, 0),
     # Measured 2026-10-14 on the day the page was written: three fenced commands
@@ -820,6 +823,9 @@ CENSUS = {
     # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured the same
     # day at 9 by the docs pass for the merged feature (#99), which added `doctor --live`.
     "docs/kimi-code.md": (9, 0),
+    # Amazon Ergo accounts (EG2), measured 2026-12-13 on the day the page was written: four
+    # fenced commands (`accounts add --ergo` three ways, `accounts enable`) and no other mention.
+    "docs/amazon-ergo.md": (4, 0),
 }
 
 

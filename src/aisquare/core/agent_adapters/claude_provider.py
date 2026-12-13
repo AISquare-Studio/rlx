@@ -1,12 +1,22 @@
-"""The model provider behind a Claude Code slot: Anthropic's, or Kimi Code's.
+"""The model provider behind a Claude Code slot: Anthropic's, or another provider's.
 
-A Kimi-backed account is an ordinary managed Claude Code slot (``core.claude_accounts``) whose
-model backend is Kimi Code's Anthropic-compatible endpoint, authenticated by a Kimi Code Console
-key, so its requests draw on the owner's Kimi Code membership quota. Everything rlx does for a
-Claude Code slot (hooks, folder trust, resume, the fleet) holds for it, because the agent is
-still Claude Code. This module is the one place that says whether an account is such a slot,
-and what its provider is: every other module asks :func:`provider_of` (or :func:`is_kimi`) and
-never reads the marker's ``provider`` field or the slot's key itself.
+A provider-backed account is an ordinary managed Claude Code slot (``core.claude_accounts``)
+whose model backend is another provider's, authenticated by a key of that provider's: Kimi
+Code's Anthropic-compatible endpoint on a Kimi Code Console key, or Amazon Ergo on Amazon
+Bedrock on a Bedrock API key, through rlx's own local bridge (``services.bedrock_bridge``:
+Bedrock serves no Anthropic Messages API for Ergo). Everything rlx does for a Claude Code slot
+(hooks, folder trust, resume, the fleet) holds for it, because the agent is still Claude Code.
+This module is the one place that says whether an account is such a slot, and what its
+provider is: every other module asks :func:`provider_of` (or :func:`is_provided`, and
+:func:`is_kimi` / :func:`is_ergo` for what is one provider's alone) and never reads the
+marker's ``provider`` field or the slot's key itself.
+
+**The table.** :data:`PROVIDERS` holds one :class:`Provider` row per provider: its name, label
+and identity words, its hosts (Kimi's regions; Bedrock's regions for Ergo), its models and
+their context windows, its key file, its default effort and any extra environment, whether a
+local bridge stands between Claude Code and it (Ergo's), and whether its tokens are priced
+(Ergo: pay per token) or included in a plan (Kimi). Kimi is the first row, unchanged; Amazon
+Ergo the second.
 
 **The record.** The slot's marker (``core.claude_accounts.MARKER``) carries a ``provider``
 object (:data:`MARKER_FIELD`)::
@@ -14,27 +24,33 @@ object (:data:`MARKER_FIELD`)::
     "provider": {"name": "kimi", "region": "global",
                  "base_url": "https://api.kimi.ai/coding/", "model": "k3.1-pro",
                  "key_file": "kimi-code.key"}
+    "provider": {"name": "ergo", "region": "us-west-2",
+                 "base_url": "https://bedrock-runtime.us-west-2.amazonaws.com",
+                 "model": "global.amazon.ergo-1.0", "key_file": "ergo-bedrock.key"}
 
 ``key_file`` is relative to the slot's directory. A marker without the field is an
 Anthropic-backed slot, as every slot made before this module is.
 
-**The key** sits in the slot alone, in a 0600 file (:data:`KEY_FILE`), and nowhere else: the
-slot's ``settings.json`` names it through ``apiKeyHelper`` (``cat <that file>``), so the key is
-in no settings file, no environment rlx builds and no log. :func:`read_key` is the one reader;
-nothing prints what it returns.
+**The key** sits in the slot alone, in a 0600 file, and nowhere else. A Kimi slot's
+``settings.json`` names it through ``apiKeyHelper`` (``cat <that file>``), so the key is in no
+settings file, no environment rlx builds and no log. An Ergo slot's ``apiKeyHelper`` is the
+bridge's, which prints the bridge's LOCAL token: the Bedrock key is read by the bridge alone,
+and never reaches Claude Code. :func:`read_key` is the one reader; nothing prints what it
+returns.
 
-**The settings** (:func:`settings_env`) are Kimi's own Claude Code configuration
-(https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html): the region's base URL,
-the model pinned in ``ANTHROPIC_MODEL``, every ``ANTHROPIC_DEFAULT_*_MODEL`` and the subagents',
-effort high, and the context window. Only Kimi's ids are ever written: an id Kimi does not know
-falls back, silently, to another model without thinking, and K3.1 Pro refuses a request with
-thinking off.
+**The settings** (:func:`settings_env`) are the provider's own Claude Code configuration: its
+base URL (Kimi's region's; for Ergo the bridge's loopback URL), the model pinned in
+``ANTHROPIC_MODEL``, every ``ANTHROPIC_DEFAULT_*_MODEL`` and the subagents', the default
+effort, and the context window. Only the provider's ids are ever written: an id Kimi does not
+know falls back, silently, to another model without thinking, and K3.1 Pro refuses a request
+with thinking off; the bridge sends every Ergo request to the slot's inference profile.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -127,15 +143,15 @@ BOARD_COMMANDS: tuple[str, ...] = (
     "team focus",
     "team signals",
 )
-"""rlx's commands a fleet agent runs to take part in its team: add, claim, show, review and
-finish a task, leave a note, read the board and a teammate's update. A Kimi slot's own
-``settings.json`` allows them (:func:`board_rules`), under every name a printed command starts
-with: its sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's
-auto mode is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person,
-and the plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these: a
-test run, a commit or any other real work is not allowed by rlx (board #31291). Written at the
-add and a re-key, and made sure of at every launch onto the slot and at ``accounts settings
---sync``, so a slot made before they were (the owner's slot 8) has them too (board #31421).
+"""rlx's commands a fleet agent runs to take part in its team: add, claim, show, review and finish a
+task, leave a note, read the board and a teammate's update. A provider-backed (Kimi, Ergo) slot's
+own ``settings.json`` allows them (:func:`board_rules`), under every name a printed command starts
+with: its sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's auto
+mode is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person, and the
+plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these: a test run, a
+commit or any other real work is not allowed by rlx (board #31291). Written at the add and a re-key,
+and made sure of at every launch onto the slot and at ``accounts settings --sync``, so a slot made
+before they were (the owner's slot 8) has them too (board #31421).
 
 Each by its subcommand, never a whole group (:data:`RETIRED_BOARD_COMMANDS`): ``team`` also
 holds ``team spawn --bin <program> --exec``, which runs any program, and ``team bind --bin
@@ -158,17 +174,246 @@ LOGIN_OVERRIDES: tuple[str, ...] = (
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 )
-"""Variables a launching shell may carry that would reach Kimi in the slot's stead or beside
+"""Variables a launching shell may carry that would reach the provider (Kimi, the bridge) in
+the slot's stead or beside
 its key (a key, a token, a header, a cloud provider): Claude Code sends a shell's
 ``ANTHROPIC_API_KEY`` as ``x-api-key`` over the key helper's, and a shell's custom headers to
 whatever base URL the settings name (measured with 2.1.335 by coder-kimi-fleet, board seq
-31220). A launch onto a Kimi slot drops them (:func:`launch_drops`, applied in
+31220). A launch onto a provider-backed slot drops them (:func:`launch_drops`, applied in
 ``core.claude_accounts.apply_launch_env``, so every launch path gets it)."""
+
+# --- Amazon Ergo, on Amazon Bedrock through rlx's own bridge ----------------------------------
+
+ERGO: Final = "ergo"
+"""The provider name of an Amazon Ergo slot (``AccountProvider.name``)."""
+
+ERGO_LABEL: Final = "Amazon Ergo"
+
+ERGO_IDENTITY: Final = "Amazon Bedrock key"
+"""What an Ergo slot reads as where an Anthropic slot shows its email: it is signed in by a
+Bedrock API key (long-term, from the Bedrock console), not by a person's login."""
+
+ERGO_KEY_FILE: Final = "ergo-bedrock.key"
+"""The slot's Bedrock API key file, beside its marker, mode 0600: read by the bridge alone."""
+
+ERGO_DEFAULT_REGION: Final = "us-west-2"
+"""The AWS Region an Ergo slot calls when none is named. A Bedrock API key works only in the
+Region it was made in, so the person names theirs."""
+
+ERGO_PROFILES: Mapping[str, str] = MappingProxyType(
+    {"global": "global.amazon.ergo-1.0", "us": "us.amazon.ergo-1.0"}
+)
+"""Ergo's inference profiles by the person's choice: ``global`` (served from any commercial
+Region, the cheaper) or ``us`` (kept in US Regions). The bare ``amazon.ergo-1.0`` is refused
+by Bedrock, so a slot pins a profile id, which is also the model id every request asks for."""
+
+ERGO_DEFAULT_PROFILE: Final = "global"
+
+ERGO_WINDOW: Final = 1_000_000
+"""The context window an Ergo slot tells Claude Code, in tokens: the model card's 1M, as AWS's
+own Ergo launcher sets it. Not 1,048,568: Claude Code compacts at the window less its output
+reserve, which past 1,000,000 would make a long session's first overflow a refused request
+instead of a compaction (the accepted bridge spec, ER2, section 4)."""
+
+ERGO_CONTEXT_WINDOWS: Mapping[str, int] = MappingProxyType(
+    dict.fromkeys(ERGO_PROFILES.values(), ERGO_WINDOW)
+)
+
+ERGO_EFFORT: Final = "medium"
+"""An Ergo slot's default effort: medium, Ergo's own (Bedrock's ``reasoning_config`` default,
+and AWS's sample setting), reached by pinning none. Ergo always reasons (effort none is
+refused) and takes low, medium, high, xhigh and max, Claude Code's five one for one. A pinned
+``CLAUDE_CODE_EFFORT_LEVEL`` would override ``/effort`` and take the choice from the person, and
+every level above medium bills more output tokens at Ergo's output price on every turn, so
+medium until a person or a launch's ``--effort`` says otherwise."""
+
+ALWAYS_EFFORT_VAR: Final = "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT"
+"""Claude Code sends an effort for a model id it does not know only with this set (its env
+vars page): without it an Ergo slot's effort would never reach the bridge."""
+
+ERGO_ENV: Mapping[str, str] = MappingProxyType(
+    {
+        ALWAYS_EFFORT_VAR: "1",
+        # Bedrock holds each request's whole output limit against the per-minute quota, so a
+        # fixed one keeps that predictable; Ergo's longest answers seen stay well under it.
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
+        # Claude Code's attribution block would otherwise ride in the prompt to another
+        # provider (its gateway protocol page).
+        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+        # Beta request fields Ergo cannot take (context management, strict tools, tool search):
+        # without it each new conversation pays a refusal and a retry.
+        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+    }
+)
+"""What else an Ergo slot's settings ``env`` carries (the accepted bridge spec, ER2, section 4)."""
+
+BRIDGE_TTL_VAR: Final = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
+"""How often Claude Code runs a slot's key helper again: a bridged slot's settings set it (the
+bridge's token helper also wakes a bridge that exited), so a session's children carry it."""
+
+ERGO_DENIED: tuple[str, ...] = ("WebSearch",)
+"""Tools an Ergo slot's settings deny: Claude Code's web search is a server tool Anthropic's API
+runs, which no other provider serves."""
+
+_REGION = re.compile(r"^[a-z]{2}(?:-gov)?-[a-z]+-\d{1,2}$")
+"""An AWS Region's spelling (``us-west-2``, ``eu-central-1``, ``ap-southeast-2``)."""
+_SUFFIX = re.compile(r"\[[^\]]*\]$")
+"""A context-window suffix Claude Code puts on a model id (``[1m]``)."""
+
+
+def bedrock_url(region: str) -> str | None:
+    """``https://bedrock-runtime.<region>.amazonaws.com``: Bedrock's runtime in ``region``, where
+    the bridge sends an Ergo slot's requests; ``None`` for a spelling no AWS Region has."""
+    if not _REGION.match(region):
+        return None
+    return f"https://bedrock-runtime.{region}.amazonaws.com"
+
+
+def ergo_profile(model: str) -> str | None:
+    """``global`` or ``us``: the profile choice ``model`` (a profile id) is, else ``None``."""
+    return next((name for name, pinned in ERGO_PROFILES.items() if pinned == model), None)
+
+
+def ergo_misfit(region: str, profile: str) -> str | None:
+    """Why ``region`` cannot serve ``profile`` (:data:`ERGO_PROFILES`'s keys), else ``None``:
+    a Region no AWS Region is spelled as, a profile Ergo has none of, or the US-only profile
+    called from a Region outside the US (Bedrock serves it from US commercial Regions)."""
+    if bedrock_url(region) is None:
+        return f"{region!r} is not an AWS Region (e.g. {ERGO_DEFAULT_REGION})"
+    if profile not in ERGO_PROFILES:
+        return f"no Ergo profile {profile!r} — {' or '.join(ERGO_PROFILES)}"
+    if profile == "us" and (not region.startswith("us-") or "-gov-" in region):
+        return f"the US-only profile is served from US Regions, not {region}: pick a us- Region"
+    return None
+
+
+def is_ergo_model(model: str | None) -> bool:
+    """Whether ``model`` is one of Ergo's ids (an inference profile's, any context suffix
+    dropped), as a transcript, a launch or a pane's environment spells it."""
+    if not model or not model.strip():
+        return False
+    lowered = _SUFFIX.sub("", model.strip().lower())
+    return lowered in ERGO_CONTEXT_WINDOWS or lowered == "amazon.ergo-1.0"
+
+
+# --- the provider table -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Provider:
+    """One row of :data:`PROVIDERS`: what rlx knows of one model provider a Claude Code slot
+    can run on, beside Anthropic."""
+
+    name: str
+    """``kimi``, ``ergo``: the marker's ``provider.name``."""
+    label: str
+    """``Kimi Code``, ``Amazon Ergo``: the provider as a person reads it."""
+    identity: str
+    """What a slot of it reads as where an email would be (``ClaudeIdentity.email``)."""
+    key_file: str
+    """The slot's key file's name."""
+    models: Mapping[str, int]
+    """The models a slot may pin, with the context window of each."""
+    default_model: str
+    effort: str | None
+    """The effort a slot's settings pin Claude Code at (``CLAUDE_CODE_EFFORT_LEVEL``); ``None``
+    pins none, so the provider's own default holds until ``/effort`` or ``--effort`` says
+    another (Ergo's: :data:`ERGO_EFFORT`)."""
+    extra_env: Mapping[str, str]
+    """What else the slot's settings ``env`` carries for this provider."""
+    denied: tuple[str, ...]
+    """Tools the slot's settings deny (``permissions.deny``): ones only Anthropic serves."""
+    bridged: bool
+    """Whether rlx's own local bridge stands between Claude Code and the provider (Ergo on
+    Bedrock): the slot's base URL is then the bridge's, and its key helper the bridge's."""
+    priced: bool
+    """Whether its tokens are paid for one by one (Ergo on Bedrock), shown in dollars, rather
+    than included in a plan with windows of its own (Kimi Code's membership)."""
+    key_source: str
+    """Where a person makes the key, for the add's words."""
+    short: str
+    """``Kimi``, ``Ergo``: the provider in a short phrase (``Kimi slot 8``)."""
+    key_noun: str
+    """``Kimi key``, ``Bedrock key``: the slot's key as a short line names it."""
+
+    def base_url(self, region: str) -> str | None:
+        """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
+        Ergo: Bedrock's runtime in that AWS Region), else ``None``: no host of this
+        provider's."""
+        if self.name == KIMI:
+            return REGIONS.get(region)
+        return bedrock_url(region)
+
+    def place_label(self, region: str, model: str) -> str:
+        """``Kimi Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile
+        (Bedrock)``: where a slot of it runs, as a person reads it."""
+        if self.name == KIMI:
+            return region_label(region)
+        profile = ergo_profile(model) or model
+        return f"{self.label} · {region} · {profile} profile (Bedrock)"
+
+    def place(self, region: str, model: str) -> str:
+        """What two slots of this provider must share for a session to move between them
+        (:func:`provider_key`): Kimi's region (kimi.ai's and kimi.com's are two
+        deployments), Ergo's Region and profile (each its own Bedrock route)."""
+        if self.name == KIMI:
+            return region
+        return f"{region}/{ergo_profile(model) or model}"
+
+
+KIMI_ROW: Final = Provider(
+    name=KIMI,
+    label=LABEL,
+    identity=IDENTITY,
+    key_file=KEY_FILE,
+    models=CONTEXT_WINDOWS,
+    default_model=DEFAULT_MODEL,
+    effort=EFFORT,
+    extra_env=MappingProxyType({}),
+    denied=(),
+    bridged=False,
+    priced=False,
+    key_source="the Kimi Code Console",
+    short="Kimi",
+    key_noun="Kimi key",
+)
+
+ERGO_ROW: Final = Provider(
+    name=ERGO,
+    label=ERGO_LABEL,
+    identity=ERGO_IDENTITY,
+    key_file=ERGO_KEY_FILE,
+    models=ERGO_CONTEXT_WINDOWS,
+    default_model=ERGO_PROFILES[ERGO_DEFAULT_PROFILE],
+    effort=None,
+    extra_env=ERGO_ENV,
+    denied=ERGO_DENIED,
+    bridged=True,
+    priced=True,
+    key_source="the Amazon Bedrock console (API keys, long-term)",
+    short="Ergo",
+    key_noun="Bedrock key",
+)
+
+PROVIDERS: Mapping[str, Provider] = MappingProxyType({KIMI: KIMI_ROW, ERGO: ERGO_ROW})
+"""Every provider a Claude Code slot can run on beside Anthropic, by name: Kimi first."""
+
+
+def row(name: str) -> Provider | None:
+    """The table's row for provider ``name``, else ``None``."""
+    return PROVIDERS.get(name)
+
+
+def provider_key(name: str, place: str | None) -> str:
+    """``kimi@global``, ``ergo@us-west-2/global``: a provider and its place, as THE crossing
+    rule compares two slots (``services.account_provider``). A recorded name with no place
+    (a session spawned before places were compared) is its name alone."""
+    return name if place is None else f"{name}@{place}"
 
 
 @dataclass(frozen=True)
 class SlotProvider:
-    """What a Kimi-backed slot's marker records, with its key file made absolute."""
+    """What a provider-backed slot's marker records, with its key file made absolute."""
 
     name: str
     region: str
@@ -177,23 +422,45 @@ class SlotProvider:
     key_path: Path
 
     @property
+    def spec(self) -> Provider:
+        """Its row of :data:`PROVIDERS`."""
+        return PROVIDERS[self.name]
+
+    @property
     def api_base(self) -> str:
         """The region's OpenAI-style base (``…/coding/v1``): ``/models``, ``/usages``."""
         return api_base(self.base_url)
 
     @property
     def context_window(self) -> int:
-        return CONTEXT_WINDOWS.get(self.model, CONTEXT_WINDOWS[DEFAULT_MODEL])
+        models = self.spec.models
+        return models.get(self.model, models[self.spec.default_model])
 
     @property
     def label(self) -> str:
-        """``Kimi Code``: the provider as a person reads it."""
-        return LABEL
+        """``Kimi Code``, ``Amazon Ergo``: the provider as a person reads it."""
+        return self.spec.label
 
     @property
     def host(self) -> str:
-        """``api.kimi.ai``: where its requests go, for a dim line."""
+        """``api.kimi.ai``, ``bedrock-runtime.us-west-2.amazonaws.com``: where its requests
+        go, for a dim line."""
         return host(self.base_url)
+
+    @property
+    def place_label(self) -> str:
+        """Where it runs, as a person reads it (:meth:`Provider.place_label`)."""
+        return self.spec.place_label(self.region, self.model)
+
+    @property
+    def key(self) -> str:
+        """THE crossing key of a session on it (:func:`provider_key`)."""
+        return provider_key(self.name, self.spec.place(self.region, self.model))
+
+    @property
+    def profile(self) -> str | None:
+        """An Ergo slot's profile choice (``global``, ``us``); ``None`` for any other."""
+        return ergo_profile(self.model) if self.name == ERGO else None
 
     def public(self) -> AccountProvider:
         """What a listing shows (``ClaudeAccountStatus.provider``): never the key's path."""
@@ -334,22 +601,28 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     if not getattr(account, "managed", False) or not _claude_code(account.agent):
         return None
     recorded = _recorded(_marker(account))
-    if recorded is None or recorded.get("name") != KIMI:
+    name = recorded.get("name") if recorded is not None else None
+    spec = row(name) if isinstance(name, str) else None
+    if recorded is None or spec is None:
         return None
     region = recorded.get("region")
     model = recorded.get("model")
-    key_file = recorded.get("key_file") or KEY_FILE
-    if not isinstance(region, str) or region not in REGIONS:
+    key_file = recorded.get("key_file") or spec.key_file
+    base_url = spec.base_url(region) if isinstance(region, str) else None
+    if not isinstance(region, str) or base_url is None:
         return None
-    if not isinstance(model, str) or model not in CONTEXT_WINDOWS:
+    if not isinstance(model, str) or model not in spec.models:
+        return None
+    if spec.name == ERGO and ergo_misfit(region, ergo_profile(model) or "") is not None:
         return None
     if not isinstance(key_file, str):
         return None
     return SlotProvider(
-        name=KIMI,
+        name=spec.name,
         region=region,
-        # The region's own URL, whatever else the marker says: the key goes to Kimi alone.
-        base_url=REGIONS[region],
+        # The region's own URL, whatever else the marker says: the key goes to its provider
+        # alone (Kimi's region; for Ergo, Bedrock in the slot's Region, through the bridge).
+        base_url=base_url,
         model=model,
         key_path=account.config_dir / Path(key_file).name,
     )
@@ -373,7 +646,23 @@ def region_label(region: str) -> str:
 
 
 def is_kimi(account: ClaudeAccount) -> bool:
-    """Whether ``account`` is a Kimi Code-backed Claude Code slot."""
+    """Whether ``account`` is a Kimi Code-backed Claude Code slot: for what is Kimi's alone
+    (its plan tier, its ``/usages``, its model ids). "Another provider's" is
+    :func:`is_provided`."""
+    found = provider_of(account)
+    return found is not None and found.name == KIMI
+
+
+def is_ergo(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is an Amazon Ergo slot (Bedrock, through rlx's bridge)."""
+    found = provider_of(account)
+    return found is not None and found.name == ERGO
+
+
+def is_provided(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is a Claude Code slot whose model provider is not Anthropic (any
+    row of :data:`PROVIDERS`): the refusals, the launch's drops, the key in place of a login,
+    the opt-in to automatic selection all go by this."""
     return provider_of(account) is not None
 
 
@@ -438,22 +727,28 @@ def key_file_flaw(provider: SlotProvider) -> KeyFlaw | None:
 
 
 def read_key(provider: SlotProvider) -> str | None:
-    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or holds no one key
-    (:func:`key_flaw`: empty, or a hand-edited file with a line break inside), which is then
-    never sent. The one reader of the key: what it returns is sent to Kimi and never printed,
-    logged or stored."""
+    """The slot's key (a Kimi Code key, a Bedrock API key), stripped; ``None`` when its file is
+    missing or holds no one key (:func:`key_flaw`: empty, or a hand-edited file with a line
+    break inside), which is then never sent. The one reader of the key: what it returns is
+    sent to the provider (an Ergo slot's by the bridge alone) and never printed, logged or
+    stored."""
     key = _key_text(provider)
     return key if key is not None and key_flaw(key) is None else None
 
 
-def marker_record(region: str, model: str) -> dict[str, str]:
-    """The marker's ``provider`` object for a new Kimi slot."""
+def marker_record(region: str, model: str, *, provider: str = KIMI) -> dict[str, str]:
+    """The marker's ``provider`` object for a new slot of ``provider`` (Kimi's unless named):
+    ``KeyError`` for a region no host of its answers to."""
+    spec = PROVIDERS[provider]
+    base_url = spec.base_url(region)
+    if base_url is None:
+        raise KeyError(region)
     return {
-        "name": KIMI,
+        "name": spec.name,
         "region": region,
-        "base_url": REGIONS[region],
+        "base_url": base_url,
         "model": model,
-        "key_file": KEY_FILE,
+        "key_file": spec.key_file,
     }
 
 
@@ -479,13 +774,18 @@ def stale_key_helper(helper: object, key_path: Path) -> str | None:
     return key_helper(real)
 
 
-def settings_env(model: str, base_url: str) -> dict[str, str]:
-    """The ``env`` block of a Kimi slot's ``settings.json``: Kimi's Claude Code configuration."""
-    window = str(CONTEXT_WINDOWS[model])
+def settings_env(model: str, base_url: str, *, provider: str = KIMI) -> dict[str, str]:
+    """The ``env`` block of a provider-backed slot's ``settings.json`` (Kimi's unless named):
+    the provider's Claude Code configuration. ``base_url`` is where Claude Code sends its
+    requests: Kimi's region's, or the bridge's loopback URL for a bridged provider (Ergo)."""
+    spec = PROVIDERS[provider]
+    window = str(spec.models[model])
     env = {BASE_URL_VAR: base_url}
     env.update(dict.fromkeys(MODEL_VARS, model))
-    env[EFFORT_VAR] = EFFORT
+    if spec.effort is not None:
+        env[EFFORT_VAR] = spec.effort
     env.update(dict.fromkeys(WINDOW_VARS, window))
+    env.update(spec.extra_env)
     return env
 
 
@@ -497,7 +797,7 @@ def board_rules() -> list[str]:
 
 def retired_board_rules() -> list[str]:
     """``Bash(aisquare team:*)`` and the like: :data:`RETIRED_BOARD_COMMANDS`' rules, which no
-    Kimi slot keeps."""
+    provider-backed slot keeps."""
     return _rules(RETIRED_BOARD_COMMANDS)
 
 
@@ -521,28 +821,74 @@ def board_commands_said(commands: Sequence[str] = BOARD_COMMANDS) -> str:
     )
 
 
-def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, Any]:
+def apply_settings(
+    settings: Mapping[str, Any],
+    provider: SlotProvider,
+    *,
+    bridge: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """``settings`` (a slot's parsed ``settings.json``) with the provider's keys set over it:
     the key helper and :func:`settings_env`, and rlx's board commands added to its own
     ``permissions.allow`` (:func:`board_rules`) where it lacks them; everything else (rlx's
     hooks among it, its other rules) kept. A ``permissions`` or ``allow`` that is not what
-    Claude Code reads is left as it is."""
+    Claude Code reads is left as it is.
+
+    A bridged provider's (Ergo's) base URL and key helper are the bridge's: ``bridge`` is what
+    the running bridge says the slot's settings hold (``services.bedrock_bridge.settings_for``:
+    ``apiKeyHelper``, and an ``env`` with its loopback ``ANTHROPIC_BASE_URL``), merged over
+    the provider's own env. ``ValueError`` for a bridged provider given none: its settings
+    never name the provider's own host, where Claude Code cannot talk."""
     merged = dict(settings)
     env = merged.get("env")
-    merged["env"] = {
-        **(env if isinstance(env, dict) else {}),
-        **settings_env(provider.model, provider.base_url),
-    }
-    merged[KEY_HELPER] = key_helper(provider.key_path)
+    spec = provider.spec
+    if spec.bridged:
+        bridge_env = bridge.get("env") if bridge is not None else None
+        helper = bridge.get(KEY_HELPER) if bridge is not None else None
+        if not isinstance(bridge_env, Mapping) or not isinstance(helper, str):
+            raise ValueError(f"{spec.label}'s settings need its bridge's (none given)")
+        base_url = str(bridge_env.get(BASE_URL_VAR, ""))
+        if not base_url:
+            raise ValueError(f"{spec.label}'s bridge gave no {BASE_URL_VAR}")
+        merged["env"] = {
+            **(env if isinstance(env, dict) else {}),
+            **settings_env(provider.model, base_url, provider=spec.name),
+            **{str(name): str(value) for name, value in bridge_env.items()},
+        }
+        merged[KEY_HELPER] = helper
+    else:
+        merged["env"] = {
+            **(env if isinstance(env, dict) else {}),
+            **settings_env(provider.model, provider.base_url, provider=spec.name),
+        }
+        merged[KEY_HELPER] = key_helper(provider.key_path)
     from aisquare.core.claude_sharing import with_allowed
 
-    return with_allowed(merged, board_rules(), retired=retired_board_rules())
+    return _denying(with_allowed(merged, board_rules(), retired=retired_board_rules()), spec)
+
+
+def _denying(settings: dict[str, Any], spec: Provider) -> dict[str, Any]:
+    """``settings`` with ``spec``'s denied tools in its ``permissions.deny`` where it lacks
+    them, its other rules kept; a ``permissions`` or ``deny`` Claude Code would not read left
+    as it is."""
+    if not spec.denied:
+        return settings
+    permissions = settings.get("permissions", {})
+    if not isinstance(permissions, dict):
+        return settings
+    deny = permissions.get("deny", [])
+    if not isinstance(deny, list):
+        return settings
+    missing = [tool for tool in spec.denied if tool not in deny]
+    if not missing:
+        return settings
+    return {**settings, "permissions": {**permissions, "deny": [*deny, *missing]}}
 
 
 def launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
-    """The launching shell's variables a session on ``account`` must not inherit: for a Kimi
-    slot, every login Claude Code would prefer to its key helper (:data:`LOGIN_OVERRIDES`)."""
-    return LOGIN_OVERRIDES if is_kimi(account) else ()
+    """The launching shell's variables a session on ``account`` must not inherit: for a slot
+    of another provider (Kimi's, Ergo's), every login Claude Code would prefer to its key
+    helper (:data:`LOGIN_OVERRIDES`)."""
+    return LOGIN_OVERRIDES if is_provided(account) else ()
 
 
 def write_key(path: Path, key: str) -> None:
@@ -557,8 +903,9 @@ def write_key(path: Path, key: str) -> None:
 
 
 def forget_key(account: ClaudeAccount) -> bool:
-    """Delete a Kimi slot's key file: before its slot is retired (``accounts remove`` keeps
-    the directory beside itself, and the key must not stay there). Whether one was deleted."""
+    """Delete a provider-backed slot's key file: before its slot is retired (``accounts
+    remove`` keeps the directory beside itself, and the key must not stay there). Whether one
+    was deleted."""
     provider = provider_of(account)
     if provider is None:
         return False
@@ -616,3 +963,103 @@ def update_marker(
         atomic.write_replacing(marker, dump(data))
         forget(marker)  # this process's kept answer is the old bytes' (a number reused, too)
     return True
+
+
+# --- models and effort at a launch (every provider's, by its rules) ---------------------------
+
+
+class ModelRefused(ValueError):
+    """A model a provider-backed slot cannot run, said plainly with what it can."""
+
+
+@dataclass(frozen=True)
+class ModelRules:
+    """How one provider maps rlx's model and effort choices onto what its slot runs: its
+    ``model_for(requested, provider, slot)`` (the slot's id, or :class:`ModelRefused`), its
+    ``effort_for(requested)`` (onto its scale, ``None`` for the slot's own), and its scale as a
+    launch's note names it (``claude_kimi.RULES``, ``claude_ergo.RULES``)."""
+
+    label: str
+    model_for: Callable[[str | None, SlotProvider, int | None], str]
+    effort_for: Callable[[str | None], str | None]
+    scale: str
+
+
+@dataclass(frozen=True)
+class LaunchModel:
+    """A provider launch's model choice, mapped: the flags' new values and what was changed."""
+
+    model: str
+    effort: str | None
+    notes: tuple[str, ...]
+
+
+MODEL_FLAG: Final = "--model"
+FALLBACK_FLAG: Final = "--fallback-model"
+"""Claude Code's models to fall back to when the first is overloaded, comma-separated; it takes
+them in any session (2.1.335). rlx never adds one, so only a typed one is here."""
+EFFORT_FLAG: Final = "--effort"
+
+
+def fallback_models(args: list[str]) -> list[str]:
+    """Each model ``args`` names with :data:`FALLBACK_FLAG`, read as Claude Code reads its
+    options (``types.option_occurrences``), every comma-separated one apart."""
+    from aisquare.core.agent_adapters.types import option_occurrences
+
+    return [
+        part.strip()
+        for item in option_occurrences(args, FALLBACK_FLAG)
+        for part in item.value.split(",")
+        if part.strip()
+    ]
+
+
+def _replaced(args: list[str], flag: str, value: str) -> list[str]:
+    """``args`` with every ``flag``'s value ``value``, read as Claude Code reads them up to its
+    own ``--`` (``types.option_occurrences``): ``--model X`` and ``--model=X`` alike."""
+    from aisquare.core.agent_adapters.types import option_occurrences
+
+    out = list(args)
+    for item in option_occurrences(args, flag):
+        out[item.value_index] = item.prefix + value
+    return out
+
+
+def map_launch_args(
+    args: list[str], provider: SlotProvider, rules: ModelRules, *, slot: int | None = None
+) -> tuple[list[str], LaunchModel]:
+    """``args`` (a Claude Code launch's whole argv after the binary) as a provider-backed slot
+    runs them, by its ``rules``: every ``--model`` the slot's id (``rules.model_for``;
+    :class:`ModelRefused` for one it cannot run, before anything starts), each model of every
+    ``--fallback-model`` likewise (an Anthropic one would fall back off the provider, hard
+    reviewer's N1 on #744), every ``--effort`` on the provider's scale (``rules.effort_for``).
+    ``--model`` is added when none is given, so the session asks for the slot's model whatever
+    a settings file under it says."""
+    from aisquare.core.agent_adapters.types import option_occurrences
+
+    notes: list[str] = []
+    models = [item.value for item in option_occurrences(args, MODEL_FLAG)]
+    chosen = provider.model
+    out = list(args)
+    for value in models:
+        chosen = rules.model_for(value, provider, slot)
+        if chosen != value:
+            notes.append(f"model {value!r} → {chosen!r} ({rules.label})")
+    out = _replaced(out, MODEL_FLAG, chosen) if models else [MODEL_FLAG, chosen, *out]
+    for item in option_occurrences(out, FALLBACK_FLAG):
+        parts = fallback_models([FALLBACK_FLAG, item.value])
+        value = ",".join(dict.fromkeys(rules.model_for(part, provider, slot) for part in parts))
+        if parts and value != item.value:
+            notes.append(f"fallback model {item.value!r} → {value!r} ({rules.label})")
+            out[item.value_index] = item.prefix + value
+    effort: str | None = None
+    for item in option_occurrences(out, EFFORT_FLAG):
+        mapped = rules.effort_for(item.value)
+        if mapped is None:
+            continue
+        effort = mapped
+        if mapped != item.value.strip().lower():
+            notes.append(f"effort {item.value!r} → {mapped!r} ({rules.label}: {rules.scale})")
+    if effort is not None:
+        out = _replaced(out, EFFORT_FLAG, effort)
+    return out, LaunchModel(chosen, effort, tuple(dict.fromkeys(notes)))

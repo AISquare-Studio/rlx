@@ -20,7 +20,7 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList
 
-from aisquare.cli.ui.account_menus import KIMI
+from aisquare.cli.ui.account_menus import ERGO, KIMI
 from aisquare.cli.ui.kimi_dialog import KimiAddScreen
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView, account_kinds
@@ -161,7 +161,7 @@ def test_a_fresh_homes_button_says_it_adds_a_claude_code_account_and_does(
     (label, tooltip), entries, at = drive(go, overview=EVERYTHING)
     assert label == LABELS[CLAUDE]
     assert tooltip == "add a new Claude Code account · ▾ changes which kind this button adds"
-    assert list(entries) == [CLAUDE, CODEX, KIMI]
+    assert list(entries) == [CLAUDE, CODEX, KIMI, ERGO]
     assert marked(entries) == [CLAUDE] and at == CLAUDE
     assert started == [CLAUDE]
     assert stored() is None, "nothing was chosen: nothing is kept"

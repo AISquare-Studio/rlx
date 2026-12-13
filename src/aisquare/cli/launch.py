@@ -921,10 +921,11 @@ def launch(
     # session's base URL and model pins, which every process it starts inherits.
     routed = account_provider.in_env(env, selected.adapter.id, known=choice.account)
     if selected.adapter.capabilities.model_proxy:
+        said = account_provider.routing_label(env) if routed is None else None
         dropped = account_provider.scrub(env, routed)
         if dropped:
             stderr_console().print(
-                f"accounts: {account_provider.scrub_note(routed, dropped)}",
+                f"accounts: {account_provider.scrub_note(routed, dropped, label=said)}",
                 style="dim",
                 markup=False,
             )
