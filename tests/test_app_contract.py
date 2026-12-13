@@ -121,6 +121,8 @@ SERVE = "rlxd serve --detach"
 STATUS = "rlxd status --json"
 STOP = "rlxd stop"
 AUTOSTART = "rlxd autostart on|off"
+FOLLOW_EVERY = "rlx --json --schema-version 1 fleet ls --all --every-project --follow"
+FOLLOW_ONE = "rlx --json --schema-version 1 fleet ls --all --project <id> --follow"
 
 ROWS: tuple[Row, ...] = (
     Row("P1", (INSTALL_SH, INSTALL_PS1), "process", "needs 0.10.2: #568"),
@@ -139,6 +141,7 @@ ROWS: tuple[Row, ...] = (
     Row("P9", (UI,), "process, in the user's terminal", "independent"),
     Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
     Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
+    Row("P12", (FOLLOW_EVERY, FOLLOW_ONE), "process", "independent"),
     Row("R1", ("hello",), "socket", "independent"),
     Row("R2", ("gate.pair", "gate.pair_wait"), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
@@ -868,6 +871,74 @@ def test_p11_rlxd_autostart_on_off() -> None:
     pytest.skip(reason)
 
 
+# --- P12: fleet ls --follow, one project and every project ---------------------------------
+
+FLEET_LS_SCHEMA = _validator(V1 / "cli-fleet-ls.json")
+EVERY_PROJECT_SCHEMA = _validator(V1 / "cli-fleet-ls-every-project.json")
+
+
+@pytest.fixture
+def fake_fleet(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """tests/cli_envelope_fixtures.py's fleet (a working manager, an ended coder) and a second
+    project with none, as the read that writes nothing returns them (``fleet.read_fleet``), and
+    a parent gone at the follower's first look, so ``--follow`` ends after its start batch."""
+    from datetime import UTC, datetime
+
+    from aisquare.cli import fleet as fleet_cli
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import fleet_follow
+    from tests import cli_envelope_fixtures as fixtures
+
+    first = fixtures.PROJECT
+    second = first.model_copy(update={"id": "prj_02second", "codename": "birch-wren"})
+    agents = {first.id: fixtures.stub_agents(), second.id: []}
+
+    class Store:
+        """What the follower's choice of projects asks the store: the sidebar's, or one's."""
+
+        def list_projects(self, *, all: bool = False) -> list[Any]:
+            return [first, second]
+
+        def get_project(self, project_id: str) -> Any:
+            return next(p for p in (first, second) if p.id == project_id)
+
+        def ui_state(self, key: str) -> None:
+            return None
+
+    def read(choose: Any, **_: Any) -> fleet_service.FleetRead:
+        projects = list(choose(Store()))
+        many = fleet_service.ManyAgents({p.id: agents[p.id] for p in projects}, {})
+        return fleet_service.FleetRead(projects, many, [], {}, datetime.now(UTC), None)
+
+    monkeypatch.setattr(fleet_service, "read_fleet", read)
+    monkeypatch.setattr(fleet_follow.ParentWatch, "gone", lambda self: True)
+    monkeypatch.setattr(fleet_cli, "_project", lambda ref: first)
+    return [first, second]
+
+
+@covers(FOLLOW_EVERY)
+@covers(FOLLOW_ONE)
+def test_p12_fleet_ls_follow_prints_one_v1_envelope_per_line(
+    fake_fleet: list[Any], rlx: Rlx
+) -> None:
+    """Every project's snapshot, then ``synced``; one project's snapshot: each line one v1
+    envelope, valid against its schema (#91)."""
+    every = rlx("--json", "--schema-version", "1", "fleet", "ls", "--all", "--every-project",
+                "--follow")  # fmt: skip
+    assert every.code == 0, every
+    lines = [json.loads(line) for line in every.stdout.splitlines()]
+    for line in lines:
+        _valid(line, EVERY_PROJECT_SCHEMA, "fleet ls --every-project --follow")
+    assert [line["data"]["project"]["id"] for line in lines[:2]] == [p.id for p in fake_fleet]
+    assert lines[2:] == [{"schema_version": 1, "ok": True, "data": {"synced": True, "projects": 2}}]
+    one = rlx("--json", "--schema-version", "1", "fleet", "ls", "--all", "--project",
+              fake_fleet[0].id, "--follow")  # fmt: skip
+    assert one.code == 0, one
+    [line] = [json.loads(said) for said in one.stdout.splitlines()]
+    _valid(line, FLEET_LS_SCHEMA, "fleet ls --project --follow")
+    assert [row["agent"]["label"] for row in line["data"]["agents"]] == ["manager", "coder-auth"]
+
+
 # --- the table's own checks --------------------------------------------------------------
 
 
@@ -904,7 +975,7 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
     rows = {name for name in tests if re.match(r"test_p\d+_", name)}
     assert sorted(rows - set(registered)) == [], "a row's test no call registers"
     ids = [row.id for row in ROWS]
-    assert ids == [f"P{n}" for n in range(1, 12)] + [f"R{n}" for n in range(1, 11)]
+    assert ids == [f"P{n}" for n in range(1, 13)] + [f"R{n}" for n in range(1, 11)]
 
 
 def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:

@@ -65,6 +65,14 @@ pub fn all() -> Vec<SchemaFile> {
             "`rlx --json --schema-version 1 fleet ls [--all] [--project P]`: one envelope, \
              its data one project's fleet agents and their live state.",
         ),
+        cli_file::<cli::FleetLsEveryProjectLine>(
+            "cli-fleet-ls-every-project.json",
+            "CliFleetLsEveryProject",
+            "One line of `rlx --json --schema-version 1 fleet ls --all --every-project \
+             [--follow]`: one envelope, its data a project's snapshot (as fleet ls prints it), \
+             a removed project {project{id}, codename, removed: true}, or the synced line \
+             {synced: true, projects}.",
+        ),
         cli_file::<cli::UpgradeCheckData>(
             "cli-upgrade-check.json",
             "CliUpgradeCheck",

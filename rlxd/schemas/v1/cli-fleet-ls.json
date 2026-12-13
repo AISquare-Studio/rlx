@@ -332,7 +332,7 @@
       ]
     },
     "FleetLsData": {
-      "description": "`fleet ls`'s data: one project's fleet agents (every form: the default, `--all`,\n`--project P`). A stream of them, as `fleet ls --follow` will print (#91), is one\nenvelope of this per line.",
+      "description": "`fleet ls`'s data: one project's fleet agents (every form: the default, `--all`,\n`--project P`). `fleet ls --follow` (#91) prints one envelope of this per line, each a\nwhole snapshot; `--every-project`'s lines are [`FleetLsEveryProjectLine`]s.",
       "type": "object",
       "properties": {
         "agents": {
