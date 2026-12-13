@@ -626,8 +626,8 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    (`AISQUARE_LAUNCH_ID`: a run's is the same for each of its attempts, a probe's and a
    read's fresh for each start) and its working folder, resolved, as its tree
    (`AISQUARE_AGENT_TREE`: a run's space, a call's own empty folder,
-   `rlxd/connectors-probe/`, `rlxd/connectors-read/<slot>/`), and no
-   `AISQUARE_MANAGER_DIR`. rlx 0.10.3's board rule reads them, so a board command run
+   `rlxd/connectors-probe/`, `rlxd/connectors-read/<slot>/`; on Windows its spelling as
+   given follows when that differs, an 8.3 short name), and no `AISQUARE_MANAGER_DIR`. rlx 0.10.3's board rule reads them, so a board command run
    below it, through an MCP server the run mounted for one, reads a file it is named only
    in that folder (`task add --detail-file`) and acts only as its own launch's session, of
    which it has none (no rlx hook runs under rlxd): every `--as` is refused. rlx's MCP

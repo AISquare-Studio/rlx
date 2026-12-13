@@ -11,6 +11,11 @@
 //! ([`FIRST_FILE`]) are what a process below it, a tool's or an MCP server's,
 //! does with the environment it inherits: a file written in its working folder, then three
 //! board commands. Its fixture log keeps what each said.
+//!
+//! Paths are compared resolved: on Windows the test's temp folder may be an 8.3 short name
+//! (`C:\Users\RUNNER~1\…`), the child's working folder spelled so, and its tree names the
+//! long one first. There rlx reads no file by name for an agent at all, so the file in its tree
+//! is refused too, as rlx's own tests have it (tests/test_agent_detail_file_scope.py).
 
 mod common;
 
@@ -51,6 +56,15 @@ fn resolved(path: &Path) -> PathBuf {
     match text.strip_prefix(r"\\?\") {
         Some(plain) if !plain.starts_with("UNC\\") => PathBuf::from(plain),
         _ => path,
+    }
+}
+
+/// Whether `a` and `b` name one place, compared resolved: an 8.3 short name and its long one
+/// (Windows: `C:\Users\RUNNER~1`, `C:\Users\runneradmin`) are one.
+fn same_place(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
 
@@ -212,11 +226,23 @@ impl Board {
             first[2]
         );
         assert_ne!(first[2]["code"], 0, "{:#}", first[2]);
-        assert_eq!(
-            first[3]["code"], 0,
-            "a file in its tree is read: {:#}",
-            first[3]
-        );
+        // A file in its tree is read into a task, but on native Windows, where rlx's rule has
+        // an agent's board command read no file by name at all, in its tree or not, and
+        // refuses it fail-closed (0.10.3, #104; `services.store_broker.open_in_tree`).
+        let reads_in_its_tree = !cfg!(windows);
+        if reads_in_its_tree {
+            assert_eq!(
+                first[3]["code"], 0,
+                "a file in its tree is read: {:#}",
+                first[3]
+            );
+        } else {
+            assert!(
+                said(&first[3]).contains(r#""error":"out_of_scope""#),
+                "no file is read by name on Windows: {:#}",
+                first[3]
+            );
+        }
         // The board holds the one in the tree, its detail read there, and nothing of the
         // two refused.
         let tasks = self.tasks();
@@ -224,37 +250,64 @@ impl Board {
             .iter()
             .filter_map(|task| task["title"].as_str())
             .collect();
-        assert_eq!(titles, ["in the tree"], "{tasks:#?}");
-        assert_eq!(tasks[0]["detail"], INSIDE, "{tasks:#?}");
+        if reads_in_its_tree {
+            assert_eq!(titles, ["in the tree"], "{tasks:#?}");
+            assert_eq!(tasks[0]["detail"], INSIDE, "{tasks:#?}");
+        } else {
+            assert!(titles.is_empty(), "{tasks:#?}");
+        }
         let notes = self.notes();
         assert!(
             !notes.iter().any(|note| note == "as another session"),
             "{notes:?}"
         );
-        // And the marks it ran with: its folder alone, a launch id of its own.
+        // And the marks it ran with: its folder alone, resolved, first; on Windows also the
+        // spelling it was started in when that differs (an 8.3 short name), as its own working
+        // folder, and every path made from it, is spelled. A launch id of its own.
         let env = &start["env"];
-        assert_eq!(
-            env["AISQUARE_AGENT_TREE"],
-            tree.display().to_string(),
-            "{start:#}"
+        let named: Vec<PathBuf> =
+            std::env::split_paths(env["AISQUARE_AGENT_TREE"].as_str().unwrap_or_default())
+                .collect();
+        assert_eq!(named.first(), Some(&tree.to_path_buf()), "{start:#}");
+        assert!(
+            named.iter().all(|root| same_place(root, tree)),
+            "one folder: {start:#}"
         );
+        let wrote = Path::new(first[0]["wrote"].as_str().unwrap_or_default());
+        let started_in = wrote.parent().unwrap_or(wrote);
+        if cfg!(windows) {
+            assert!(
+                named.iter().any(|root| root
+                    .as_os_str()
+                    .eq_ignore_ascii_case(started_in.as_os_str())),
+                "its working folder's spelling, {}: {start:#}",
+                started_in.display()
+            );
+        } else {
+            assert_eq!(named.len(), 1, "{start:#}");
+        }
         let launch = env["AISQUARE_LAUNCH_ID"].as_str().unwrap_or_default();
         assert_eq!(launch.len(), 36, "a launch id of its own: {start:#}");
         assert!(env.get("AISQUARE_MANAGER_DIR").is_none(), "{start:#}");
     }
 }
 
-/// The start in `home`'s fixture log whose first step wrote in `tree`.
+/// The start in `home`'s fixture log whose first step wrote in `tree`, however its working
+/// folder was spelled ([`same_place`]).
 fn start_in(home: &TestHome, tree: &Path) -> Value {
     let log = fixture_log(home);
-    let wrote = tree.join("inside.md").display().to_string();
+    let inside = tree.join("inside.md");
     log["starts"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|start| start["first"][0]["wrote"] == wrote.as_str())
+        .find(|start| {
+            start["first"][0]["wrote"]
+                .as_str()
+                .is_some_and(|wrote| same_place(Path::new(wrote), &inside))
+        })
         .cloned()
-        .unwrap_or_else(|| panic!("no start wrote {wrote}: {log:#}"))
+        .unwrap_or_else(|| panic!("no start wrote {}: {log:#}", inside.display()))
 }
 
 #[test]

@@ -20,7 +20,8 @@
 //! call's own empty folder, the probe's `<home>/rlxd/connectors-probe/`, a read's
 //! `<home>/rlxd/connectors-read/<slot>/`. rlx names the same for an agent launched there,
 //! as a space has no `.git` and no project marker (`crate::spaces`), and rlxd's is never
-//! wider. A folder that can't be resolved names none, as rlx's own launch does: the agent's
+//! wider; on Windows its spelling as given follows it when that differs, an 8.3 short name
+//! ([`tree_of`]). A folder that can't be resolved names none, as rlx's own launch does: the agent's
 //! board commands then read no file. A run's launch id is its run's, the same for each of
 //! its attempts in this rlxd; a probe's and a read's is fresh for each start. No rlx hook
 //! runs under rlxd (each has `--setting-sources project` and rlxd's own settings), so
@@ -65,10 +66,31 @@ pub fn new_launch_id() -> Option<String> {
 
 /// The tree of an agent that works in `cwd`: `cwd` resolved, without Windows' verbatim
 /// prefix ([`crate::spaces::resolved`]); empty, so no file is read, when it can't be.
+///
+/// On Windows, `cwd` as given too, after it, when it is another spelling of that folder: an
+/// 8.3 short name (`C:\Users\RUNNER~1\…`, resolved `C:\Users\runneradmin\…`), in which
+/// the child's working folder, and every path it makes from it, are spelled. One folder, so
+/// never a wider tree: the variable is a path list. On macOS and Linux a spelling differs
+/// from the resolved one only through a link (macOS's `/var`, `/private/var`), and rlx takes
+/// a tree's roots resolved and follows a link on the way into them
+/// (`services.store_broker._resolve`), so the resolved one alone is named there.
 pub fn tree_of(cwd: &Path) -> OsString {
     crate::spaces::resolved(cwd)
-        .map(|resolved| resolved.into_os_string())
+        .map(|resolved| tree_from(&resolved, cwd, cfg!(windows)))
         .unwrap_or_default()
+}
+
+/// `resolved`, and with `spellings` `given` after it when it is another absolute spelling
+/// of that folder, as the OS joins a path list ([`tree_of`]).
+fn tree_from(resolved: &Path, given: &Path, spellings: bool) -> OsString {
+    if spellings
+        && given.is_absolute()
+        && given != resolved
+        && let Ok(both) = std::env::join_paths([resolved, given])
+    {
+        return both;
+    }
+    resolved.as_os_str().to_owned()
 }
 
 /// Marks `env`, a child's variables in order (later ones win, [`crate::child_env::vars`]),
@@ -125,18 +147,38 @@ mod tests {
         ];
         let mut unset: Vec<OsString> = vec![LAUNCH_ID_ENV.into(), "CLAUDE_CONFIG_DIR".into()];
         mark(&mut env, &mut unset, "the-launch", &dir);
-        let resolved = crate::spaces::resolved(&dir).unwrap().into_os_string();
+        // The temp folder resolved first; on Windows its 8.3 spelling may follow it.
+        let resolved = crate::spaces::resolved(&dir).unwrap();
+        let tree = tree_of(&dir);
+        assert_eq!(std::env::split_paths(&tree).next(), Some(resolved));
         assert_eq!(
             env,
             [
                 ("PATH".into(), "/bin".into()),
                 (LAUNCH_ID_ENV.into(), "the-launch".into()),
-                (AGENT_TREE_ENV.into(), resolved),
+                (AGENT_TREE_ENV.into(), tree),
             ]
         );
         assert_eq!(
             unset,
             [OsString::from("CLAUDE_CONFIG_DIR"), MANAGER_DIR_ENV.into()]
+        );
+    }
+
+    #[test]
+    fn another_spelling_of_the_folder_is_named_after_it_where_spellings_differ() {
+        let resolved = std::env::temp_dir().join("runneradmin");
+        let short = std::env::temp_dir().join("RUNNER~1");
+        let named = |tree: OsString| std::env::split_paths(&tree).collect::<Vec<_>>();
+        let both = named(tree_from(&resolved, &short, true));
+        assert_eq!(both, vec![resolved.clone(), short.clone()]);
+        // Off Windows, the resolved one alone; the same spelling, or a relative one, once.
+        let alone = vec![resolved.clone()];
+        assert_eq!(named(tree_from(&resolved, &short, false)), alone);
+        assert_eq!(named(tree_from(&resolved, &resolved, true)), alone);
+        assert_eq!(
+            named(tree_from(&resolved, Path::new("RUNNER~1"), true)),
+            alone
         );
     }
 
