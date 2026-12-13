@@ -267,8 +267,11 @@
           "minLength": 1
         },
         "pane_id": {
-          "description": "Its tmux pane: its handle on the tmux host.",
-          "type": "string"
+          "description": "Its tmux pane: its handle on the tmux host; `null` for an rlxd agent (#88), whose\nhandle is `pty_id`. The key is always there.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "paused_at": {
           "description": "When it was paused, while it is.",
@@ -312,8 +315,11 @@
           ]
         },
         "tmux_socket": {
-          "description": "The tmux socket's name it runs on.",
-          "type": "string"
+          "description": "The tmux socket's name it runs on; `null` for an rlxd agent (#88).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "worktree": {
           "description": "Whether it runs in a worktree of its own.",
@@ -324,8 +330,6 @@
         "id",
         "label",
         "role",
-        "pane_id",
-        "tmux_socket",
         "cwd",
         "worktree",
         "created_at"

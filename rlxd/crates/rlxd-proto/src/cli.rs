@@ -405,13 +405,14 @@ pub struct FleetAgent {
     pub label: String,
     /// Its role.
     pub role: String,
-    /// Its tmux pane: its handle on the tmux host.
-    pub pane_id: String,
+    /// Its tmux pane: its handle on the tmux host; `null` for an rlxd agent (#88), whose
+    /// handle is `pty_id`. The key is always there.
+    pub pane_id: Option<String>,
     /// Its rlxd PTY: its handle on the rlxd host; `null` for a tmux agent (#88).
     #[serde(default)]
     pub pty_id: Option<String>,
-    /// The tmux socket's name it runs on.
-    pub tmux_socket: String,
+    /// The tmux socket's name it runs on; `null` for an rlxd agent (#88).
+    pub tmux_socket: Option<String>,
     /// The tmux socket's path, when rlx recorded one.
     pub socket_path: Option<String>,
     /// Its folder.
