@@ -1032,7 +1032,7 @@ def test_no_agent_is_paused_for_memory_macos_file_event_service_holds(
 ) -> None:
     """A pause would cost an agent and bring none of fseventsd's memory back (FS1). rlx's own
     share over its limit is another matter: that a pause does bring back."""
-    monkeypatch.setattr(file_events, "footprint_bytes", lambda: 67_645_734_912)
+    monkeypatch.setattr(file_events, "footprint_bytes", lambda: 63 * 1024**3)
     fleet.pressure = "warn"
     for minutes in (0, 2):
         fleet.now = T0 + timedelta(minutes=minutes)
@@ -1044,7 +1044,7 @@ def test_no_agent_is_paused_for_memory_macos_file_event_service_holds(
         )
     assert fleet.paused == paused
     assert report.state.over_memory, "still over: the managers are told, spawns are held"
-    assert "fseventsd, macOS's file-event service, holds 67.6 GB" in report.said()
+    assert "fseventsd, macOS's file-event service, holds 63 GB" in report.said()
 
 
 def test_off_leaves_an_agent_paused_with_its_project_and_forgets_it(fleet: Fleet) -> None:

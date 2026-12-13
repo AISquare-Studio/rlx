@@ -17,6 +17,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -33,7 +34,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui.views.doctor import names_a_command, ui_way
-from aisquare.core import orchestrator, paths, procs
+from aisquare.core import orchestrator, paths, process_table, procs
 from aisquare.core.config import WatchSettings
 from aisquare.core.spawn import TMP_KEY_ENV
 from aisquare.core.store import store_session
@@ -69,11 +70,13 @@ def proc(pid: int, ppid: int, command: str, *, pgid: int | None = None) -> lefto
 
 
 class Machine:
-    """A machine of this file's own: its processes, and what their ``TMPDIR`` says."""
+    """A machine of this file's own: its processes, what their ``TMPDIR`` says, and where each
+    works."""
 
     def __init__(self) -> None:
         self.procs: dict[int, leftovers.Proc] = {}
         self.keys: dict[int, str] = {}
+        self.folders: dict[int, str] = {}
         self.now = T0
 
     def runs(self, *found: leftovers.Proc) -> None:
@@ -107,6 +110,11 @@ def machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
         "_keys_carried",
         lambda asked: {each.pid: here.keys[each.pid] for each in asked if each.pid in here.keys},
     )
+    monkeypatch.setattr(
+        process_table,
+        "working_dirs",
+        lambda pids: {pid: here.folders[pid] for pid in pids if pid in here.folders},
+    )
     monkeypatch.setattr(agent_tmp, "_owner_runs", lambda owner: owner.pid in here.procs)
     with store_session() as store:
         for board in (PROJECT, OTHER):
@@ -122,6 +130,7 @@ def agent(
     project: str = PROJECT,
     pid: int = ROOT,
     created: datetime = T0,
+    tree: Path | None = None,
 ) -> FleetAgent:
     """A live fleet agent whose own process is ``pid``, and the owner record its launch wrote."""
     row = FleetAgent(
@@ -130,7 +139,8 @@ def agent(
         label=label,
         role="coder",
         pane_id=f"%{pid}",
-        cwd=Path("/work"),
+        cwd=tree or Path("/work"),
+        worktree=tree is not None,
         launch_spec=LaunchSpec(binary="claude", tmp_key=key),
         created_at=created,
     )
@@ -262,6 +272,57 @@ def test_a_process_whose_tmpdir_is_the_agents_is_found_though_no_tick_saw_it(
     assert machine.left() == [700]
 
 
+def test_a_process_that_works_in_the_agents_own_worktree_is_found(
+    machine: Machine, tmp_path: Path
+) -> None:
+    """One of macOS's own programs, which shows no environment, started and left between two
+    ticks: where it works says whose it is. Not one beside the tree, nor in the folder of an
+    agent that has no tree of its own, where the person works too."""
+    tree, root = tmp_path / "trees" / "coder-1", tmp_path / "shop"
+    (tree / "src").mkdir(parents=True)
+    root.mkdir()
+    row, plain = agent(tree=tree), agent("manager", KEY2, pid=600)
+    with store_session() as store:
+        store.upsert_fleet_agent(plain.model_copy(update={"cwd": root, "ended_at": T0}))
+    machine.runs(proc(ROOT, 490, "claude"))
+    machine.tick()
+    machine.exits(ROOT)
+    ends(row, machine.now)
+    machine.runs(*[proc(pid, 1, "/usr/bin/tail -f run.log") for pid in (700, 701, 702, 703)])
+    real = os.path.realpath(tree)
+    machine.folders.update({700: f"{real}/src", 701: real, 702: f"{real}-2", 703: str(root)})
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == [700, 701]
+
+
+@posix_only
+def test_a_worktree_recorded_through_a_link_is_the_same_folder(
+    machine: Machine, tmp_path: Path
+) -> None:
+    """The system names a working folder by its real path, as ``/private/tmp`` for ``/tmp``."""
+    (tmp_path / "real" / "coder-1").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    ends(agent(tree=tmp_path / "link" / "coder-1"), T0)
+    machine.runs(proc(700, 1, "/usr/bin/tail -f run.log"))
+    machine.folders[700] = os.path.realpath(tmp_path / "real" / "coder-1")
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == [700]
+
+
+def test_in_a_worktree_a_live_agent_has_now_it_is_the_live_ones(
+    machine: Machine, tmp_path: Path
+) -> None:
+    tree = tmp_path / "coder-1"
+    tree.mkdir()
+    gone = agent(tree=tree)
+    ends(gone, T0)
+    agent("coder-2", KEY2, pid=600, tree=tree)
+    machine.runs(proc(600, 490, "claude"), proc(700, 1, "tail -f run.log"))
+    machine.folders[700] = os.path.realpath(tree)
+    for _ in range(2):
+        assert machine.tick(agent_tmp.GRACE) == [] and machine.left() == []
+
+
 def test_what_a_noted_shell_started_and_left_between_ticks_is_its_groups(machine: Machine) -> None:
     row = agent()
     machine.runs(proc(ROOT, 490, "claude"), proc(510, ROOT, "/bin/zsh -c x"))
@@ -300,6 +361,25 @@ def test_a_group_number_used_again_is_another_group(machine: Machine) -> None:
     ends(row, machine.now)
     machine.tick(agent_tmp.GRACE)
     assert machine.left() == []
+
+
+def test_a_live_agents_tool_shell_that_gets_the_number_is_the_live_ones(machine: Machine) -> None:
+    """Every tool shell leads a group of its own: an ended agent's number may be one's next."""
+    gone, _live = agent(), agent("coder-2", KEY2, pid=600)
+    machine.runs(
+        proc(ROOT, 490, "claude"), proc(510, ROOT, "/bin/zsh -c x"), proc(600, 490, "claude")
+    )
+    machine.tick()
+    machine.exits(ROOT, 510)
+    ends(gone, machine.now)
+    machine.runs(replace(proc(510, 600, "/bin/zsh -c make"), started=LATER))
+    machine.tick()
+    machine.runs(replace(proc(511, 510, "/bin/bash serve.sh", pgid=510), started=LATER))
+    machine.exits(510)
+    for _ in range(2):
+        assert machine.tick() == []
+    machine.tick(agent_tmp.GRACE)
+    assert machine.left() == [], "started by the live one's shell: its own"
 
 
 # --- what is never said ------------------------------------------------------------------------
@@ -675,27 +755,27 @@ def test_a_home_with_a_space_in_its_path_is_read_whole(
 ORPHAN = """
 import subprocess, sys
 child = subprocess.Popen(
-    [sys.executable, "-c", sys.argv[1]], start_new_session=True,
-    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    sys.argv[1:], start_new_session=True,
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-child.stdout.readline()
 print(child.pid, flush=True)
 """
-"""Starts a process in a session of its own, waits until it is ready, says its pid and exits."""
+"""Starts a process in a session of its own, says its pid once it runs, and exits."""
 
-SLEEPS = "import time; print('up', flush=True); time.sleep(120)"
+SLEEPS = (sys.executable, "-c", "import time; time.sleep(120)")
 
 
 @pytest.fixture
-def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[dict[str, str]], int]]:
+def strays(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., int]]:
     """Start real orphans, each in a session of its own: ``strays(env)`` is its pid. The listing
     the module reads holds them alone; every one is gone when the test ends."""
     started: list[int] = []
 
-    def start(env: dict[str, str]) -> int:
+    def start(env: dict[str, str], *argv: str, cwd: Path | None = None) -> int:
         done = subprocess.run(
-            [sys.executable, "-c", ORPHAN, SLEEPS],
+            [sys.executable, "-c", ORPHAN, *(argv or SLEEPS)],
             env=env,
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=30,
@@ -730,7 +810,7 @@ def test_a_job_a_really_launched_agent_left_is_found_by_what_it_inherited(
     runner: CliRunner,
     work_dir: Path,
     spy: dict[str, Any],
-    strays: Callable[[dict[str, str]], int],
+    strays: Callable[..., int],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -762,6 +842,33 @@ def test_a_job_a_really_launched_agent_left_is_found_by_what_it_inherited(
     [said] = leftovers.after_tick(T0 + agent_tmp.GRACE)
     assert said.label == "coder-1" and [each.pid for each in said.procs] == [left]
     assert len(notes()) == 1 and procs.alive(left), "said, and still running"
+
+
+@posix_only
+def test_a_system_program_left_in_the_agents_worktree_is_found_by_where_it_works(
+    strays: Callable[..., int], tmp_path: Path
+) -> None:
+    """``sleep`` is the system's own: macOS shows its environment to no one, and here it
+    names no agent; nor did a tick see it. Its working folder is read all the same."""
+    board, tree = tmp_path / "board", tmp_path / "coder-1"
+    board.mkdir()
+    tree.mkdir()
+    with store_session() as store:
+        store.onboard_project(ProjectInfo(id=PROJECT, root=board))
+    gone = agent(pid=99_999_990, tree=tree)
+    ends(gone, T0)
+    sleep = shutil.which("sleep", path="/bin:/usr/bin")
+    assert sleep is not None
+    env = {"PATH": "/usr/bin:/bin"}
+    left, beside = (strays(env, sleep, "120", cwd=at) for at in (tree, board))
+
+    assert process_table.working_dirs([left, beside]) == {
+        left: os.path.realpath(tree),
+        beside: os.path.realpath(board),
+    }
+    [said] = leftovers.after_tick(T0 + agent_tmp.GRACE)
+    assert [each.pid for each in said.procs] == [left]
+    assert procs.alive(left) and procs.alive(beside)
 
 
 # --- from the watcher's tick -------------------------------------------------------------------

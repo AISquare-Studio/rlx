@@ -50,7 +50,7 @@ REAL_ASK = file_events_service._ask_macos
 """The real reader and the real restart, kept before the suite's fixture turns them off; run
 here only against stand-in programs."""
 T0 = datetime(2026, 12, 1, 5, 0, tzinfo=UTC)
-GB = 10**9
+GB = 1024**3
 MIB = 1024**2
 BOARD_A = "prj_fseventsaaaa01"
 BOARD_B = "prj_fseventsbbbb01"
@@ -108,7 +108,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> Callable[[int | None], list[int]]:
 def test_parse_reads_the_footprint_top_prints_compressed_memory_counted() -> None:
     """The incident's own figures: ``top`` said 63G where ``ps``'s resident size was 10.3 GB."""
     assert file_events.parse(sample("63G")) == 63 * 1024**3
-    assert file_events.size_said(63 * 1024**3) == "67.6 GB"
+    assert file_events.size_said(63 * 1024**3) == "63 GB", "as Activity Monitor shows it"
     assert file_events.parse(sample("3632K")) == 3632 * 1024
     assert file_events.parse(sample("2861M+")) == 2861 * MIB, "grew since the last sample"
     assert file_events.parse(sample("2861M-")) == 2861 * MIB
@@ -123,16 +123,18 @@ def test_parse_reads_no_other_row_and_no_size_it_does_not_know() -> None:
     assert file_events.parse("7172 fseventsd 10562412\n") is None, "a bare number has no unit"
 
 
-def test_the_service_is_found_by_its_whole_name() -> None:
-    listing = (
-        "    1 /sbin/launchd\n"
-        "  812 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n"
-        "  900 /usr/libexec/fseventsd-helper\n"
-        "  901 /opt/bin/notfseventsd\n"
-        f" 7172 {FSEVENTSD}\n"
+def test_only_the_systems_own_service_is_taken() -> None:
+    """Root's, started by launchd, by its whole name: never a user's process called that."""
+    others = (
+        "    1     0     0 /sbin/launchd\n"
+        "  700     1   501 /Users/me/bin/fseventsd\n"
+        "  701   700     0 /opt/x/fseventsd\n"
+        "  812     1   501 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n"
+        "  900     1     0 /usr/libexec/fseventsd-helper\n"
+        "  901     1     0 /opt/bin/notfseventsd\n"
     )
-    assert file_events.service_pid(listing) == 7172
-    assert file_events.service_pid(listing.replace(FSEVENTSD, "/bin/x")) is None
+    assert file_events.service_pid(others) is None
+    assert file_events.service_pid(others + f" 7172     1     0 {FSEVENTSD}\n") == 7172
     assert file_events.service_pid(None) is None
 
 
@@ -176,10 +178,11 @@ def test_heavy_is_from_1_gb_and_sizes_are_said_as_rlx_says_them() -> None:
     assert file_events.WARN_BYTES == GB
     assert not file_events.heavy(GB - 1) and file_events.heavy(GB)
     assert not file_events.heavy(None)
-    assert file_events.size_said(GB) == "1.0 GB"
-    assert file_events.size_said(11_618_222_080) == "11.6 GB"
-    assert file_events.size_said(18_200_000) == "18.2 MB"
-    assert file_events.size_said(4_000) == "4 KB" and file_events.size_said(999) == "999 B"
+    assert file_events.size_said(GB) == "1 GB"
+    assert file_events.size_said(GB * 23 // 2) == "11.5 GB"
+    assert file_events.size_said(1010 * MIB) == "1010 MB", "under 1 GB, as top writes it"
+    assert file_events.size_said(3632 * 1024) == "3.5 MB"
+    assert file_events.size_said(4096) == "4 KB" and file_events.size_said(999) == "999 B"
 
 
 def _stand_in(path: Path, body: str) -> str:
@@ -197,7 +200,9 @@ def test_the_real_reader_asks_ps_then_top_for_that_pid_without_our_identity(
     seen = tmp_path / "seen"
     identity = spawn.IDENTITY_ENV_VARS[0]
     note = f'printf "%s\\n" "$(basename "$0") $*" "LC_ALL=$LC_ALL" "ID=${identity}" >> "{seen}"\n'
-    ps = _stand_in(tmp_path / "ps", note + f'printf "    1 /sbin/launchd\\n 7172 {FSEVENTSD}\\n"\n')
+    ps = _stand_in(
+        tmp_path / "ps", note + f'printf " 900 1 501 /x/fseventsd\\n 7172 1 0 {FSEVENTSD}\\n"\n'
+    )
     top = _stand_in(tmp_path / "top", note + 'printf "PID COMMAND MEM\\n7172 fseventsd 63G\\n"\n')
     monkeypatch.setattr(file_events, "_sample", REAL_SAMPLE)
     monkeypatch.setattr(file_events, "_PS", ps)
@@ -207,7 +212,7 @@ def test_the_real_reader_asks_ps_then_top_for_that_pid_without_our_identity(
 
     assert file_events.footprint_bytes() == 63 * 1024**3
     assert seen.read_text().splitlines() == [
-        "ps -A -o pid=,comm=",
+        "ps -A -o pid=,ppid=,uid=,comm=",
         "LC_ALL=C",
         "ID=",
         "top -l 1 -pid 7172 -stats pid,command,mem",
@@ -230,12 +235,12 @@ def test_the_row_is_ok_with_the_size_under_1_gb(mac: Callable[[int | None], list
     mac(18 * MIB)
     row = diagnostics._check_file_events()
     assert row is not None and row.name == file_events.CHECK and row.status is CheckStatus.ok
-    assert "fseventsd" in row.detail and "18.9 MB" in row.detail and "1.0 GB" in row.detail
+    assert "fseventsd" in row.detail and "18 MB" in row.detail and "1 GB" in row.detail
     assert row.fix is None and row.ui_fix is None
     assert onboarding.fix_commands([row]) == [], "nothing to free"
 
 
-@pytest.mark.parametrize("held", [GB, 67_645_734_912])
+@pytest.mark.parametrize("held", [GB, 63 * GB])
 def test_from_1_gb_it_warns_the_shell_gets_the_restart_and_asq_a_button(
     held: int, mac: Callable[[int | None], list[int]]
 ) -> None:
@@ -286,10 +291,10 @@ def _warn_head() -> memory.Headroom:
 
 def test_the_memory_signal_names_it_from_1_gb_and_only_then() -> None:
     calm, heat, at = load.CpuLoad(0.5, 14, None), load.Thermal(0, "test"), load.Thresholds()
-    named = load.evaluate(calm, _warn_head(), heat, at, file_events=11_618_222_080).busy
+    named = load.evaluate(calm, _warn_head(), heat, at, file_events=GB * 23 // 2).busy
     assert named is not None and named.name == "memory pressure"
     assert named.said() == (
-        "memory pressure warn (fseventsd, macOS's file-event service, holds 11.6 GB), "
+        "memory pressure warn (fseventsd, macOS's file-event service, holds 11.5 GB), "
         "busy at >= warn"
     )
     under = load.evaluate(calm, _warn_head(), heat, at, file_events=GB - 1).busy
@@ -319,7 +324,7 @@ def test_fleet_capacity_names_it_beside_memory_pressure(
     monkeypatch.setattr(memory, "headroom", _warn_head)
     report = fleet_service.capacity()
     [signal] = [s for s in report.signals if s.name == "memory pressure"]
-    assert signal.verdict == "busy" and "holds 11.0 GB" in signal.value
+    assert signal.verdict == "busy" and "holds 11 GB" in signal.value
     row = diagnostics._check_fleet_capacity()
     assert row.status is CheckStatus.warn and "fseventsd" in row.detail
 
@@ -475,8 +480,8 @@ def test_the_doctor_asks_macos_only_when_its_button_is_pressed(
 
 
 def test_power_saver_names_it_beside_the_pressure_it_causes() -> None:
-    usage = power_saver.Usage(20.0, 12.0, "warn", file_events=67_645_734_912)
-    named = "memory pressure warn (fseventsd, macOS's file-event service, holds 67.6 GB)"
+    usage = power_saver.Usage(20.0, 12.0, "warn", file_events=63 * GB)
+    named = "memory pressure warn (fseventsd, macOS's file-event service, holds 63 GB)"
     settings = PowerSaverSettings(enabled=True)
     assert usage.said() == f"20% CPU · 12% memory · {named}"
     verdict = power_saver.judge(usage, settings, "darwin")
@@ -527,10 +532,10 @@ def _notes(board: str) -> list[Any]:
 def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
-    mac(11_618_222_080)
+    mac(GB * 23 // 2)
     said = file_events_service.after_tick(T0)
     assert said == (
-        "macOS's file-event service holds 11.6 GB: press Free it in rlx's Doctor to get it "
+        "macOS's file-event service holds 11.5 GB: press Free it in rlx's Doctor to get it "
         "back. It is a known macOS problem: after days of activity the service (fseventsd) keeps "
         "memory it no longer needs until it restarts. This line comes at most once a day."
     )
@@ -548,7 +553,7 @@ def test_from_1_gb_one_quiet_line_on_the_busiest_board_in_rlxs_words(
     )
     assert team_service.wake_class(note, manager) == "info", "it wakes no one"
     stamp = json.loads(file_events_service.stamp_path().read_text())
-    assert stamp == {"said_at": T0.isoformat(), "bytes": mib_for(11_618_222_080) * MIB}
+    assert stamp == {"said_at": T0.isoformat(), "bytes": mib_for(GB * 23 // 2) * MIB}
 
 
 def test_under_1_gb_or_with_no_live_agent_it_says_nothing(

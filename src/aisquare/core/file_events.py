@@ -32,7 +32,7 @@ SERVICE = "fseventsd"
 CHECK = "file events"
 """The Doctor's row for it, which *Free it* belongs to (``onboarding.fix_commands``)."""
 
-WARN_BYTES = 1_000_000_000
+WARN_BYTES = 1024**3
 """Footprint from which rlx says it (1 GB, as :func:`size_said` writes it). A healthy
 fseventsd holds 3 to 30 MB however busy the fleet is, and one that has stopped freeing can
 grow by gigabytes in minutes, so this is far above the one and early in the other."""
@@ -71,11 +71,14 @@ def parse(text: str | None) -> int | None:
 
 
 def service_pid(listing: str | None) -> int | None:
-    """fseventsd's pid in ``ps -A -o pid=,comm=``'s output; ``None`` when it is not there."""
+    """The pid of the system's own fseventsd in ``ps -A -o pid=,ppid=,uid=,comm=``'s output:
+    root's, started by ``launchd``, never a process of a user's by that name. ``None`` when it
+    is not there."""
     for line in (listing or "").splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if pid.isdigit() and command.strip().rpartition("/")[2] == SERVICE:
-            return int(pid)
+        words = line.split(None, 3)
+        its_own = len(words) == 4 and words[0].isdigit() and words[1:3] == ["1", "0"]
+        if its_own and words[3].strip().rpartition("/")[2] == SERVICE:
+            return int(words[0])
     return None
 
 
@@ -85,17 +88,18 @@ def heavy(found: int | None) -> bool:
 
 
 def size_said(count: int) -> str:
-    """``count`` bytes as rlx writes a size: decimal units, one decimal place from MB."""
+    """``count`` bytes as Activity Monitor and ``top`` count them, so the person finds the same
+    number there: units of 1024, one decimal place where it says something (``63 GB``)."""
     value = float(count)
     for unit in ("B", "KB", "MB"):
-        if value < 1000:
-            return f"{value:.0f} {unit}" if unit != "MB" else f"{value:.1f} {unit}"
-        value /= 1000
-    return f"{value:.1f} GB"
+        if value < 1024:
+            return f"{value:.1f}".removesuffix(".0") + f" {unit}"
+        value /= 1024
+    return f"{value:.1f}".removesuffix(".0") + " GB"
 
 
 def holds_said(count: int) -> str:
-    """``fseventsd, macOS's file-event service, holds 67.6 GB``: the cause, as a hold, the
+    """``fseventsd, macOS's file-event service, holds 63 GB``: the cause, as a hold, the
     fleet's capacity and power saver name it."""
     return f"{SERVICE}, macOS's file-event service, holds {size_said(count)}"
 
@@ -103,7 +107,7 @@ def holds_said(count: int) -> str:
 def _sample() -> str | None:
     """``top``'s one sample of fseventsd alone, found by name in a ``ps`` listing first (``top``
     picks a process by pid only). ``None`` when either cannot run, or it is not running."""
-    pid = service_pid(_run([_PS, "-A", "-o", "pid=,comm="]))
+    pid = service_pid(_run([_PS, "-A", "-o", "pid=,ppid=,uid=,comm="]))
     if pid is None:
         return None
     return _run([_TOP, "-l", "1", "-pid", str(pid), "-stats", "pid,command,mem"])

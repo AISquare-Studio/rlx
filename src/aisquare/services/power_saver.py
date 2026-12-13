@@ -252,7 +252,7 @@ class Usage:
 
     def pressure_said(self) -> str:
         """``memory pressure warn``, with the file-event service and its size when it is the
-        cause: ``memory pressure warn (fseventsd, macOS's file-event service, holds 67.6 GB)``."""
+        cause: ``memory pressure warn (fseventsd, macOS's file-event service, holds 63 GB)``."""
         line = f"memory pressure {self.pressure}"
         if self.file_events is not None and self.file_events_heavy:
             line += f" ({file_events.holds_said(self.file_events)})"

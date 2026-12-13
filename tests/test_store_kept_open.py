@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -25,10 +26,7 @@ from aisquare.core.store import KeptOpen, store_session
 from aisquare.models import ProjectInfo
 from aisquare.services import watch as watch_service
 
-held_here = pytest.mark.skipif(
-    sys.platform == "win32" or not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"),
-    reason="none is held on Windows, nor before Python 3.12",
-)
+held_here = pytest.mark.skipif(sys.platform == "win32", reason="none is held on Windows")
 
 
 def wal() -> Path:
@@ -44,6 +42,12 @@ def add(project: str, root: Path) -> None:
 def projects() -> set[str]:
     with store_session() as store:
         return {each.id for each in store.list_projects()}
+
+
+def rows_of(database: Path) -> set[str]:
+    """The projects in a copy of the store, read as any SQLite reader would."""
+    with contextlib.closing(sqlite3.connect(database)) as copy:
+        return {name for (name,) in copy.execute("SELECT id FROM project")}
 
 
 def in_a_child(sql: str) -> str:
@@ -99,17 +103,42 @@ def test_writes_and_checkpoints_go_on_as_if_it_were_not_there(
 
 
 @held_here
-def test_what_was_written_under_it_is_there_after_it_lets_go(
+def test_closed_last_it_leaves_every_write_in_the_stores_own_file(
+    kept: KeptOpen, tmp_path: Path
+) -> None:
+    """A copy of ``rlx.db`` alone has them all then, and no log is left for an older copy put
+    back in its place to be read with."""
+    add("prj_one", tmp_path)
+    assert kept.keep()
+    for n in range(20):
+        add(f"prj_{n:03}", tmp_path)
+    alone = tmp_path / "held.db"
+    shutil.copyfile(paths.db_path(), alone)
+    assert len(rows_of(alone)) < 21, "held, the newest are in the log: the files are one set"
+    for suffix in ("-wal", "-shm"):
+        shutil.copyfile(f"{paths.db_path()}{suffix}", f"{alone}{suffix}")
+    assert len(rows_of(alone)) == 21, "and copied as one, they are whole"
+
+    kept.close()
+
+    assert not wal().exists() and not Path(f"{paths.db_path()}-shm").exists()
+    copy = tmp_path / "copy.db"
+    shutil.copyfile(paths.db_path(), copy)
+    assert rows_of(copy) == projects() and len(projects()) == 21
+
+
+@held_here
+def test_closed_while_another_has_the_store_it_leaves_the_log_to_it(
     kept: KeptOpen, tmp_path: Path
 ) -> None:
     add("prj_one", tmp_path)
     assert kept.keep()
-    add("prj_two", tmp_path)
-    assert wal().stat().st_size > 0, "in the log, not yet in the store's own file"
-    kept.close()
-    assert wal().stat().st_size > 0, "its close folds nothing in and deletes nothing"
-    assert projects() == {"prj_one", "prj_two"}
-    assert not wal().exists(), "and the next look tidies up as it always did"
+    with store_session() as other:
+        other.list_projects()
+        before = wal().stat().st_ino
+        kept.close()
+        assert wal().stat().st_ino == before
+    assert not wal().exists()
 
 
 @held_here
@@ -160,11 +189,11 @@ def test_a_damaged_store_is_not_held_and_raises_nothing(kept: KeptOpen) -> None:
     assert not kept.keep()
 
 
-def test_where_its_close_cannot_be_made_harmless_none_is_held(
+def test_on_windows_none_is_held(
     kept: KeptOpen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add("prj_one", tmp_path)
-    monkeypatch.delattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
     assert not kept.keep() and not wal().exists()
 
 

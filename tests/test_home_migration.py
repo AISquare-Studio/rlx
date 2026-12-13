@@ -334,11 +334,51 @@ def _store_rows(root: Path, name: str) -> dict[str, list[tuple[Any, ...]]]:
         return {t: sorted(map(tuple, connection.execute(f'SELECT * FROM "{t}"'))) for t in tables}
 
 
+def _a_write_left_in_the_log(store: Path) -> None:
+    """The store's newest write, in its log alone, as a process that died with it open leaves
+    it: the three files are one set."""
+    code = (
+        "import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); "
+        "c.execute('PRAGMA journal_mode = WAL'); "
+        "c.execute(\"INSERT INTO ui_state VALUES ('last-word', 'kept', '2026-12-12')\"); "
+        "c.commit(); os._exit(0)"
+    )
+    subprocess.run([sys.executable, "-c", code, str(store)], check=True, timeout=30)
+    assert Path(f"{store}-wal").stat().st_size > 0
+
+
+def _last_word(store: Path) -> list[tuple[Any, ...]]:
+    with contextlib.closing(sqlite3.connect(str(store))) as connection:
+        return list(connection.execute("SELECT value FROM ui_state WHERE key = 'last-word'"))
+
+
 def _accepted() -> set[str]:
     return set(home_migration._replayable_rows())
 
 
 # --- acceptance 1: the move ----------------------------------------------------------------------
+
+
+def test_a_write_only_in_the_stores_log_is_moved_with_it(
+    old_home: Path, user_home: Path, keychain: FakeSecurity
+) -> None:
+    _a_write_left_in_the_log(old_home / paths.OLD_STORE)
+    home_migration.move_home()
+    new = user_home / ".rlx"
+    assert _last_word(new / "rlx.db") == [("kept",)]
+    assert not [f for f in os.listdir(new) if f.startswith(paths.OLD_STORE)]
+
+
+def test_a_write_only_in_the_stores_log_is_there_after_a_move_rolled_back(
+    old_home: Path, user_home: Path, keychain: FakeSecurity
+) -> None:
+    _a_write_left_in_the_log(old_home / paths.OLD_STORE)
+    with pytest.MonkeyPatch.context() as crash:
+        _crash_in(crash, "rewrite", "after")
+        with pytest.raises(Crash):
+            home_migration.move_home()
+    assert home_migration.roll_back_move() is True
+    assert _last_word(old_home / paths.OLD_STORE) == [("kept",)]
 
 
 def test_an_old_home_moves_to_rlx_in_the_new_layout_signed_in_sealed_and_linked(

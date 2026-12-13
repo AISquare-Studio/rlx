@@ -35,9 +35,9 @@ from aisquare.core.store import store_session
 from tests.keychain_guard.rlx_machine_readings import LISTING_VAR
 from tests.test_install_script_functions import _the_cli, base_path, sh
 
-HEAVY = "PID    COMMAND   MEM\n4242   fseventsd 2861M\n"
-"""A stand-in ``top -stats pid,command,mem`` sample: fseventsd at 2,861 MiB, which the doctor
-says as 3.0 GB (it warns from 1 GB). No Mac's figure: this Mac's was 6.6 GB."""
+HEAVY = "PID    COMMAND   MEM\n4242   fseventsd 3072M\n"
+"""A stand-in ``top -stats pid,command,mem`` sample: fseventsd at 3,072 MiB, which the doctor
+says as 3 GB (it warns from 1 GB). No Mac's figure: this Mac's was 6.6 GB."""
 
 READ = (
     "import sys\n"
@@ -102,7 +102,7 @@ def test_a_child_reads_the_listing_a_test_gives_it(tmp_path: Path) -> None:
 
     seen = _in_a_child(READ, **{LISTING_VAR: str(listing)})
 
-    assert seen == ["False", repr(HEAVY), str(2861 * 1024 * 1024)]
+    assert seen == ["False", repr(HEAVY), str(3072 * 1024 * 1024)]
 
 
 def test_a_child_reads_the_memory_and_load_the_run_reads() -> None:
@@ -119,7 +119,7 @@ def test_the_installer_s_doctor_says_file_events_from_the_listing_and_from_nothi
 ) -> None:
     """The planted check, through the path that failed: the installer's doctor, in a child of
     a child, lists "file events" only when the test gives it a heavy listing, and its row says
-    the listing's 3.0 GB, so the size is the stand-in's and never this Mac's. Its fleet
+    the listing's 3 GB, so the size is the stand-in's and never this Mac's. Its fleet
     capacity row says the suite's memory, never this Mac's."""
     monkeypatch.delenv(LISTING_VAR, raising=False)
     paths.ensure_home()  # a home, so the fleet capacity row reads memory and load
@@ -155,7 +155,7 @@ def test_the_installer_s_doctor_says_file_events_from_the_listing_and_from_nothi
     assert len(said) == 2 and "  file events\n" in said[1], heavy.stdout + heavy.stderr
     rows = {row["name"]: row for row in json.loads(doctor.stdout)}
     assert rows["file events"]["status"] == "warn", rows["file events"]
-    assert "is using 3.0 GB of memory" in rows["file events"]["detail"], rows["file events"]
+    assert "is using 3 GB of memory" in rows["file events"]["detail"], rows["file events"]
     capacity = rows["fleet capacity"]
     assert capacity["status"] == "ok", capacity
     assert capacity["detail"].startswith("65536 MB available, pressure normal"), capacity

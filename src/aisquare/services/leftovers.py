@@ -11,17 +11,20 @@ The Doctor's row (:func:`found_now`) lists them while they run.
 leftover from something the person, or another agent, uses by now cannot be certain (manager's
 ruling on #936).
 
-**Whose a process is.** One of two marks says it, never what it looks like:
+**Whose a process is.** One of three marks says it, never what it looks like:
 
 - **It was seen under the agent.** Every tick notes the processes below each live agent's own
   (``agent_tmp``'s owner record has its pid), each by its pid and start, and the process groups
   they lead, each by its leader's start, for what a noted shell started and left between two
-  ticks. Kept in ``~/.rlx/watch/agent-processes.json``.
+  ticks. Kept in ``~/.rlx/watch/agent-processes.json``. This finds any program.
 - **Its temporary directory is the agent's.** ``TMPDIR`` is ``<home>/tmp/<key>`` in everything an
   agent starts (``agent_tmp.prepare``), so it names the agent and this home. Read from the
   environment alone, never from a command line that merely names one. macOS shows no
-  environment of its own programs (``/bin/bash``, ``/usr/bin/tail``), so this mark is not
-  enough alone.
+  environment of its own programs (``/bin/bash``, ``/usr/bin/tail``, ``/bin/sleep``): there this
+  finds a ``python``, a ``node``, a ``java`` or a Homebrew tool, and nothing of macOS's own.
+- **It works in the agent's own worktree**, the one rlx made for it: where an agent's commands
+  run unless they go elsewhere. Readable of any program. An agent that runs in the project's
+  own folder has no such mark: the person works there too.
 
 **What is never said**, marked or not (:func:`spared`): a process whose parent still runs;
 anything in a terminal; the person's apps and the system's own services; tmux and what else
@@ -32,11 +35,15 @@ those, or a live agent, below it.
 watcher ran then. A restart, a switch or a hand-over keeps the agent's key, so its processes are
 its own still, and so are a paused agent's.
 
-**What is missed.** A process of macOS's own that was started and detached between two ticks by
-a command that ended between them too. And everything of an agent whose ``TMPDIR`` is not rlx's:
-its binding or ``--env`` sets one, or the home's path is too long for it
-(``agent_tmp.MAX_BYTES``). Such a launch leaves no owner record, so rlx has no pid to look
-below. Windows runs no fleet, and nothing is read there.
+**What is missed.** A program of macOS's own (``bash``, ``tail``) that was started and detached
+between two ticks by a command that ended between them too, unless it works in the agent's own
+worktree. Everything of an agent whose ``TMPDIR`` is not rlx's (its binding or ``--env`` sets one,
+or the home's path is too long for it, ``agent_tmp.MAX_BYTES``), but what works in its worktree:
+such a launch leaves no owner record, so rlx has no pid to look below. Windows runs no fleet,
+and nothing is read there.
+
+**What can be said wrongly.** An app or a shared server this module does not know; and what the
+person started in an agent's worktree, and detached. Each costs a line, and nothing else.
 """
 
 from __future__ import annotations
@@ -53,8 +60,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from aisquare.core import atomic, paths, procs
-from aisquare.core.process_table import parse_etime
+from aisquare.core import atomic, paths, process_table, procs
 from aisquare.models import FleetAgent
 from aisquare.services import agent_tmp
 
@@ -103,9 +109,11 @@ _RLX = re.compile(
 """rlx in a process's command line: its CLI by any name, run by a Python whose path may hold a
 space (pipx's does on macOS), or one of its helpers (``python -m aisquare.services.…``)."""
 
-GROUPS_KEPT = timedelta(minutes=5)
+GROUPS_KEPT = timedelta(minutes=2)
 """A noted process group is trusted only while ticks keep seeing someone in it, so after a
-longer gap between two ticks none is: its number may be another group's by then."""
+longer gap between two ticks none is: its number may be another group's by then, a live agent's
+tool shell's among them (each leads a group of its own). Two ticks of the watcher's; a busy Mac
+was measured to come round to a number again after three and a half minutes."""
 
 SAY_EVERY = timedelta(days=1)
 """The least time between two lines about one agent."""
@@ -290,7 +298,8 @@ def _note_live(
 def _note_marked(
     ledger: dict[str, Noted], newest: Mapping[str, FleetAgent], table: Mapping[int, Proc]
 ) -> None:
-    """Note each orphan whose ``TMPDIR`` is a fleet agent's, or that is in a noted group."""
+    """Note each orphan in a noted group, or whose ``TMPDIR`` or working folder is a fleet
+    agent's own."""
     known = {pid for noted in ledger.values() for pid in noted.procs}
     by_group = {group: noted for noted in ledger.values() for group in noted.groups}
     asked = []
@@ -301,13 +310,32 @@ def _note_marked(
             by_group[proc.pgid].procs[proc.pid] = proc.started
         elif not spared(proc):
             asked.append(proc)
-    for pid, key in _keys_carried(asked).items():
+    marked = _keys_carried(asked)
+    marked.update(_keys_by_folder([proc for proc in asked if proc.pid not in marked], newest))
+    for pid, key in marked.items():
         row = newest.get(key)
         if key not in ledger:
             if row is None:
                 continue  # a launch by hand, or an agent too long gone to know: not said
             ledger[key] = Noted(row.id)
         ledger[key].procs[pid] = table[pid].started
+
+
+def _keys_by_folder(asked: Iterable[Proc], newest: Mapping[str, FleetAgent]) -> dict[int, str]:
+    """pid → the key of the agent in whose own worktree each of ``asked`` works; a live agent's
+    before an ended one's, where two had the same."""
+    pids = [proc.pid for proc in asked]
+    rows = sorted(newest.items(), key=lambda item: item[1].ended_at is None)
+    trees = {os.path.realpath(row.cwd): key for key, row in rows if row.worktree} if pids else {}
+    if not trees:
+        return {}
+    found: dict[int, str] = {}
+    for pid, folder in process_table.working_dirs(pids).items():
+        for each in (folder, *map(str, Path(folder).parents)):
+            if each in trees:
+                found[pid] = trees[each]
+                break
+    return found
 
 
 def spared(proc: Proc) -> bool:
@@ -473,7 +501,7 @@ def parse(text: str) -> list[Proc]:
                     " ".join(words[5:10]),
                     words[10].strip(),
                     tty=words[3].strip("?-") != "",
-                    elapsed=parse_etime(words[4]),
+                    elapsed=process_table.parse_etime(words[4]),
                 )
             )
     return found
