@@ -56,10 +56,7 @@ class Bridge:
     def settings_for(self, slot: Any, running: Any) -> dict[str, Any]:
         return {
             "apiKeyHelper": "rlx-bridge-token-helper",
-            "env": {
-                "ANTHROPIC_BASE_URL": running.base_url,
-                "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "60000",
-            },
+            "env": {"ANTHROPIC_BASE_URL": running.base_url},  # EG1 sets no TTL (seq 11485)
         }
 
     def status(self, config_dir: Path) -> SimpleNamespace:

@@ -251,6 +251,11 @@ BRIDGE_TTL_VAR: Final = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
 """How often Claude Code runs a slot's key helper again: a bridged slot's settings set it (the
 bridge's token helper also wakes a bridge that exited), so a session's children carry it."""
 
+BRIDGE_TTL_MS: Final = 60_000
+"""A bridged slot's :data:`BRIDGE_TTL_VAR`, in ms: the bridge's own ``HELPER_TTL_MS``. A bridge
+that exited comes back within a minute, not at Claude Code's default of five. Set here, not by
+the bridge: only this package spells a Claude Code variable."""
+
 ERGO_DENIED: tuple[str, ...] = ("WebSearch",)
 """Tools an Ergo slot's settings deny: Claude Code's web search is a server tool Anthropic's API
 runs, which no other provider serves."""
@@ -836,7 +841,8 @@ def apply_settings(
     A bridged provider's (Ergo's) base URL and key helper are the bridge's: ``bridge`` is what
     the running bridge says the slot's settings hold (``services.bedrock_bridge.settings_for``:
     ``apiKeyHelper``, and an ``env`` with its loopback ``ANTHROPIC_BASE_URL``), merged over
-    the provider's own env. ``ValueError`` for a bridged provider given none: its settings
+    the provider's own env and :data:`BRIDGE_TTL_VAR`. ``ValueError`` for a bridged provider
+    given none: its settings
     never name the provider's own host, where Claude Code cannot talk."""
     merged = dict(settings)
     env = merged.get("env")
@@ -852,6 +858,7 @@ def apply_settings(
         merged["env"] = {
             **(env if isinstance(env, dict) else {}),
             **settings_env(provider.model, base_url, provider=spec.name),
+            BRIDGE_TTL_VAR: str(BRIDGE_TTL_MS),
             **{str(name): str(value) for name, value in bridge_env.items()},
         }
         merged[KEY_HELPER] = helper
