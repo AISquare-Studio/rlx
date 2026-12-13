@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "autostart": {
-      "description": "Start at login (handoff addendum 7.2, #19 SP2), as rlx last said it: read as the\nservice starts, every ten minutes while it runs, and on `rlxd autostart` or\n`autostart.refresh`. Absent until one of those has read it.",
+      "description": "Start at login (handoff addendum 7.2, #19 SP2), as rlx last said it: read as the\nservice starts, every ten minutes while it runs, and on `rlxd autostart` or\n`autostart.refresh`. Absent until one of those has read it, so on an rlxd that does\nnot run the service, absent until `rlxd autostart` or `autostart.refresh` asks.",
       "$ref": "#/$defs/Autostart"
     },
     "brain": {
