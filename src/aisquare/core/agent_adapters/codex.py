@@ -675,19 +675,36 @@ _SHORTCUT = re.compile(r"\s*\((?:[a-z]|esc)\)$", re.IGNORECASE)
 _ONE_CALL_YES = re.compile(r"yes(?:, proceed)?", re.IGNORECASE)
 
 
-def _approval_options(region: Sequence[str]) -> list[tuple[str, str]]:
-    """The options of an approval view's ``region`` (its rows, stripped, from :func:`_dialog`):
-    each one's digit and its whole label, the rows a narrow pane wraps it onto joined (a 60x8
+def _approval_options(region: Sequence[str]) -> tuple[list[tuple[str, str]], bool]:
+    """The options of an approval view's ``region`` (its rows, stripped, from :func:`_dialog`),
+    and whether they are a whole chooser.
+
+    Options are read only from option 1 down: the ``1.`` row nearest above the chosen one
+    (:data:`_FIRST_OPTION`, where :func:`_dialog` finds it), never the dialog's words above it.
+    Each is its digit and its whole label, the rows a narrow pane wraps it onto joined (a 60x8
     pane: ``2. Yes, and don't ask again for commands that start with`` over the command and
-    its ``(p)``), up to the next option or the key hint on the last row."""
+    its ``(p)``), up to the next option or the key hint on the last row. They are whole when
+    their digits run 1..n with exactly one chosen, as Claude Code's chooser must
+    (``claude_screen.prompt_showing``); anything else has no yes (CC2's review)."""
+    rows = region[:-1]
+    chosen = [at for at, row in enumerate(rows) if _CHOSEN.match(row)]
+    if not chosen:
+        return [], False
+    first = next((at for at in range(chosen[-1], -1, -1) if _FIRST_OPTION.match(rows[at])), None)
+    if first is None:
+        return [], False
     options: list[tuple[str, list[str]]] = []
-    for row in region[:-1]:
+    for row in rows[first:]:
         match = _OPTION.match(row)
         if match is not None:
             options.append((match.group(1), [match.group(2).strip()]))
-        elif options:
+        else:
             options[-1][1].append(row.strip())
-    return [(digit, " ".join(label)) for digit, label in options]
+    digits = [digit for digit, _ in options]
+    whole = digits == [str(n) for n in range(1, len(digits) + 1)] and (
+        sum(1 for row in rows[first:] if _CHOSEN.match(row)) == 1
+    )
+    return [(digit, " ".join(label)) for digit, label in options], whole
 
 
 def _one_call_yes(label: str) -> bool:
@@ -704,11 +721,13 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
     ``trust``, the owner's to answer. Its approval view (``Would you like to run the following
     command?`` and the rest that end on ``Press enter to confirm or esc to cancel``) is a
     ``chooser``: ``1. Yes, proceed (y)`` takes its digit (its first plain one-time Yes,
-    :data:`_ONE_CALL_YES`, never ``Yes, and don't ask again …``: with none there is no yes)
-    and Esc answers No (``3. No, and tell Codex what to do differently (esc)``), as Remote's
-    quick answers send them. Every other (the hook review, ``Switch to gpt-6-luna for lower
-    credit usage?``, ``Implement this plan?``, a question's view) is a ``dialog`` whose keys
-    are the owner's. ``whole`` is the dialog from its words down, the highlight dropped."""
+    :data:`_ONE_CALL_YES`, never ``Yes, and don't ask again …``: with none there is no yes;
+    options are read only from option 1 down, and only a whole 1..n run has a yes,
+    :func:`_approval_options`) and Esc answers No (``3. No, and tell Codex what to do
+    differently (esc)``), as Remote's quick answers send them. Every other (the hook review,
+    ``Switch to gpt-6-luna for lower credit usage?``, ``Implement this plan?``, a question's
+    view) is a ``dialog`` whose keys are the owner's. ``whole`` is the dialog from its words
+    down, the highlight dropped."""
     found = _dialog(rows)
     if found is None:
         return None
@@ -719,8 +738,9 @@ def screen_prompt(rows: Sequence[str]) -> ScreenPrompt | None:
         yes = next((m.group(2).strip() for m in options if m.group(2).startswith("Yes")), None)
         return ScreenPrompt("trust", words, None, None, whole, yes)
     if _APPROVAL_KEYS.search(region[-1]):
-        labels = _approval_options(region)
-        yes = next((digit for digit, label in labels if _one_call_yes(label)), None)
+        labels, whole_run = _approval_options(region)
+        plain = (digit for digit, label in labels if _one_call_yes(label))
+        yes = next(plain, None) if whole_run else None
         # Its first option that says Yes, as drawn, a plain one or not: a question asked of
         # the person all the same (fleet's ``_asked_of_the_person``), as Claude Code's is.
         said = next((label for _, label in labels if label.startswith("Yes")), None)

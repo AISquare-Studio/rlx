@@ -121,6 +121,58 @@ def test_codexs_yes_is_its_first_plain_one_time_yes_never_a_grant_that_lasts(
         assert prompt.yes_option.endswith("(p)"), "its wrapped row joined"
 
 
+def _under_the_command(rows: list[str], row: str) -> list[str]:
+    """``rows`` with ``row`` drawn under its ``$ …`` row, as the next line of the command (Codex
+    draws a command one row per line, in the dialog's own indent), every other row as
+    recorded."""
+    at = next(at for at, shown in enumerate(rows) if shown.lstrip().startswith("$ "))
+    return [*rows[: at + 1], row, *rows[at + 1 :]]
+
+
+@pytest.mark.parametrize(
+    "row",
+    ["  2. Yes", "  2. Yes, proceed (y)", "    2. Yes"],
+    ids=["yes", "yes-proceed", "yes-under-the-command-text"],
+)
+@pytest.mark.parametrize(
+    "rows", [APPROVAL, SPACED], ids=["0.162.1-as-recorded", "0.167.0-as-recorded"]
+)
+def test_codexs_options_are_read_from_option_1_down_never_from_the_rows_above_it(
+    rows: list[str], row: str
+) -> None:
+    """CC2's review: the rows above option 1 are the dialog's words (its command among them),
+    never options. Codex's reader reads options only from option 1 down, so each recorded
+    view, with a command line shaped like an option above its options, keeps yes on ``1``, its
+    plain Yes, and its first Yes as drawn is still ``Yes, proceed (y)``."""
+    prompt = _read(_under_the_command(rows, row))
+    assert (prompt.yes_key, prompt.yes_option) == ("1", PROCEED)
+
+
+def _drawn(*options: str) -> list[str]:
+    """APPROVAL with its option rows replaced by ``options``, as given (digit and highlight
+    included), every other row as recorded."""
+    first = next(at for at, row in enumerate(APPROVAL) if row.startswith(f"{CHOSEN}1. "))
+    return [*APPROVAL[:first], *options, APPROVAL[-1]]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        [f"{CHOSEN}1. {PROCEED}", f"  3. {NO}"],
+        [f"{CHOSEN}1. {PROCEED}", f"  2. {GRANT}", f"  2. {NO}"],
+        [f"{CHOSEN}1. {PROCEED}", f"  2. {GRANT}", f"  4. {NO}"],
+        [f"{CHOSEN}1. {PROCEED}", f"{CHOSEN}2. {GRANT}", f"  3. {NO}"],
+    ],
+    ids=["a-digit-missing", "a-digit-twice", "a-digit-skipped-at-the-end", "two-chosen"],
+)
+def test_only_a_whole_run_of_options_with_one_chosen_has_a_yes(options: list[str]) -> None:
+    """CC2's review: as Claude Code's chooser must (``claude_screen.prompt_showing``), Codex's
+    options are a chooser to answer only when their digits run 1..n with exactly one chosen.
+    Anything else is not read as one: no yes, ``press yes`` refuses and the person answers."""
+    prompt = _read(_drawn(*options))
+    assert (prompt.yes_key, prompt.no_key) == (None, "Escape")
+
+
 @pytest.fixture
 def codex_pane(alpha: ProjectInfo, fleet_rec: Fleet) -> Pane:
     """coder-1 on Codex, asking (``attention``), at its empty prompt until a test draws a view."""
