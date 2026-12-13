@@ -31,6 +31,7 @@ from aisquare.cli import envelope
 from aisquare.cli.app import app
 from tests import cli_envelope_fixtures as fx
 from tests.cli_tree import all_nodes
+from tests.rendered import plain
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "rlxd" / "schemas" / "v1"
 
@@ -317,7 +318,9 @@ def test_the_flag_without_json_is_a_usage_error_and_runs_nothing(
 
     assert result.exit_code == 2, result.output
     assert result.stdout == ""
-    assert "--schema-version goes with --json" in " ".join(result.stderr.split())
+    # Drawn with styles where a terminal is forced (CI): plain() takes the escape codes out of
+    # `--schema-version` and undoes the panel's wrapping.
+    assert "--schema-version goes with --json" in plain(result.stderr)
 
 
 def test_a_command_with_no_v1_form_is_refused_before_it_runs(
