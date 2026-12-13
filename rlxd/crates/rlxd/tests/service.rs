@@ -15,6 +15,8 @@ mod posix {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use rlxd_client::proto::{HelloParams, Role};
+    use rlxd_client::{Connection, Home};
     use serde_json::{Value, json};
 
     use super::common::{TestHome, alive, eventually, eventually_or, kill_hard, workspace};
@@ -255,6 +257,36 @@ mod posix {
         let now = service(&home);
         assert_eq!(now["restarts"], starts, "started again: {now}");
         assert!(now["pid"].is_null() && now["wanted"] == false, "{now}");
+    }
+
+    /// Wherever a stop finds the supervisor, about to start a child or just after, none is
+    /// left: the stop comes right behind the start, a little later each round.
+    #[test]
+    fn a_stop_right_behind_a_start_leaves_no_child() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start();
+        let mut starter = connect(&home);
+        let mut stopper = connect(&home);
+        for round in 0..20u64 {
+            let nothing = serde_json::Map::new;
+            assert!(starter.request("service.start", nothing()).unwrap().is_ok());
+            std::thread::sleep(Duration::from_micros(round * 150));
+            assert!(stopper.request("service.stop", nothing()).unwrap().is_ok());
+            eventually("no child", || service(&home)["pid"].is_null());
+            std::thread::sleep(Duration::from_millis(30));
+            let now = service(&home);
+            assert!(
+                now["pid"].is_null() && now["wanted"] == false,
+                "{round}: {now}"
+            );
+        }
+    }
+
+    fn connect(home: &TestHome) -> Connection {
+        let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+        let hello = HelloParams::new(home.token(), "service-test", "0", Role::Cli).unwrap();
+        assert!(connection.hello(&hello).unwrap().is_ok());
+        connection
     }
 
     /// Nothing of the service is left to hold rlxd: an idle one stops, a busy one does not.

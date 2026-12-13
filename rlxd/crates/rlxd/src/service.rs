@@ -105,7 +105,8 @@ struct Shared {
     home: Home,
     state: Mutex<rlxd_proto::Service>,
     wanted: watch::Sender<bool>,
-    /// Counted up to end the child that runs, or the wait before the next one.
+    /// Counted up to start another child now: the one that runs ended, or the wait before
+    /// the next one cut short.
     turns: watch::Sender<u64>,
     /// How many children have ended.
     ended: watch::Sender<u64>,
@@ -212,10 +213,12 @@ impl Service {
             state.wanted = false;
             state.error = None;
         }
-        // Not wanted first: a supervisor between two children then starts no other, and one
-        // that has just started it hears the turn (see `supervise`).
-        self.shared.wanted.send_replace(false);
-        self.turn().await;
+        // Read by the supervisor wherever it is: it starts no child, ends the one that runs,
+        // or the one it was just about to start.
+        self.until_one_ended(|| {
+            self.shared.wanted.send_replace(false);
+        })
+        .await;
         self.status()
     }
 
@@ -225,16 +228,18 @@ impl Service {
         if !self.shared.state().wanted {
             return self.ask();
         }
-        self.turn().await;
+        // One asked for between two children is for the one about to start.
+        self.until_one_ended(|| self.shared.turns.send_modify(|turn| *turn += 1))
+            .await;
         self.status()
     }
 
-    /// Ends the child that runs, if one does, and waits until it is gone.
-    async fn turn(&self) {
+    /// Does `ask`, and waits until the child that ran then, if one did, is gone.
+    async fn until_one_ended(&self, ask: impl FnOnce()) {
         let mut ended = self.shared.ended.subscribe();
         let before = *ended.borrow_and_update();
         let runs = self.shared.state().pid.is_some();
-        self.shared.turns.send_modify(|turn| *turn += 1);
+        ask();
         if runs {
             let gone = ended.wait_for(|ended| *ended > before);
             if timeout(GONE_WAIT, gone).await.is_err() {
@@ -313,20 +318,13 @@ async fn supervise(
         if !asked {
             break;
         }
-        // Every turn until now is past. A `service.stop` since unwanted it before its turn:
-        // it is seen here, or its turn is heard by the child about to start.
-        turns.borrow_and_update();
-        if !*wanted.borrow() {
-            continue;
-        }
-        let (ended, ready) = run(
-            &shared,
-            &mut stopping,
-            &mut turns,
-            &mut env,
-            &mut started_once,
-        )
-        .await;
+        turns.borrow_and_update(); // every turn until now is this child's start
+        let mut asks = Asks {
+            stopping: &mut stopping,
+            wanted: &mut wanted,
+            turns: &mut turns,
+        };
+        let (ended, ready) = run(&shared, &mut asks, &mut env, &mut started_once).await;
         shared.ended.send_modify(|ended| *ended += 1);
         let error = match ended {
             Ended::Stopping => break,
@@ -363,6 +361,10 @@ async fn supervise(
                 failures.clear();
                 true
             }
+            () = unwanted(&mut wanted) => {
+                failures.clear();
+                true
+            }
             () = stopped(&mut stopping) => false,
         };
         shared.state().backoff_ms = None;
@@ -378,8 +380,7 @@ async fn supervise(
 /// One child, from its start to its end: how it ended, and when it said its hello.
 async fn run(
     shared: &Shared,
-    stopping: &mut watch::Receiver<bool>,
-    turns: &mut watch::Receiver<u64>,
+    asks: &mut Asks<'_>,
     env: &mut watch::Receiver<EnvValues>,
     started_once: &mut bool,
 ) -> (Ended, Option<Instant>) {
@@ -453,7 +454,7 @@ async fn run(
         exit: Exit(spawned.exit),
         tree: spawned.tree,
     };
-    let outcome = serve(shared, &mut child, spawned.stdout, stopping, turns).await;
+    let outcome = serve(shared, &mut child, spawned.stdout, asks).await;
     record.leave();
     shared.state().pid = None;
     outcome
@@ -493,8 +494,7 @@ async fn serve(
     shared: &Shared,
     child: &mut Running,
     stdout: Option<ChildStdout>,
-    stopping: &mut watch::Receiver<bool>,
-    turns: &mut watch::Receiver<u64>,
+    asks: &mut Asks<'_>,
 ) -> (Ended, Option<Instant>) {
     let mut lines = stdout.map(BufReader::new);
     let mut tray: Option<Running> = None;
@@ -503,8 +503,9 @@ async fn serve(
     loop {
         let next = tokio::select! {
             biased;
-            () = stopped(stopping) => Next::Stop(Ended::Stopping),
-            () = turned(turns) => Next::Stop(Ended::Turned),
+            () = stopped(asks.stopping) => Next::Stop(Ended::Stopping),
+            () = unwanted(asks.wanted) => Next::Stop(Ended::Turned),
+            () = turned(asks.turns) => Next::Stop(Ended::Turned),
             said = child.exit.wait() => Next::Ended(said),
             said = tray_ended(&mut tray) => Next::TrayEnded(said),
             line = read_line(&mut lines) => Next::Line(line),
@@ -706,7 +707,22 @@ fn exit_code(said: &str) -> Option<i32> {
         .and_then(|code| code.trim().parse().ok())
 }
 
-/// Resolves once the child that runs is to end; never when nothing can ask it any more.
+/// What ends a child that runs: rlxd stopping, the service no longer wanted
+/// (`service.stop`), or a turn (`service.restart`).
+struct Asks<'a> {
+    stopping: &'a mut watch::Receiver<bool>,
+    wanted: &'a mut watch::Receiver<bool>,
+    turns: &'a mut watch::Receiver<u64>,
+}
+
+/// Resolves while the service is not wanted, so a stop is heard whenever it came.
+async fn unwanted(wanted: &mut watch::Receiver<bool>) {
+    if wanted.wait_for(|wanted| !*wanted).await.is_err() {
+        std::future::pending().await
+    }
+}
+
+/// Resolves once another child is asked for; never when nothing can ask any more.
 async fn turned(turns: &mut watch::Receiver<u64>) {
     if turns.changed().await.is_err() {
         std::future::pending().await
