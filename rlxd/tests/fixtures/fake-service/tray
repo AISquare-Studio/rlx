@@ -1,0 +1,8 @@
+#!/bin/sh
+# fake-service/tray: the tray process rlxd starts for the child: its pid noted, then it waits
+# for its stdin, rlxd's lifeline, to close, or for a SIGTERM to its group; its end noted
+# either way.
+trap 'echo "tray $$" >> "$RLX_HOME/fake-service.order"' EXIT
+trap 'exit 0' TERM
+echo "$$" > "$RLX_HOME/fake-tray.pid"
+cat > /dev/null

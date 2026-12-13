@@ -78,8 +78,9 @@ STEPS = ("check", "stop_daemons", "install", "rlxd", "refresh_hooks", "start_dae
 
 STOP_TIMEOUT_SECONDS = 30.0
 """How long a daemon asked to stop has to be gone, its lock let go and its process ended,
-before the upgrade gives up on it. Longer than ``rlxd stop``'s own 10 s: an rlxd that took
-the request finishes it after its command line has given up."""
+before the upgrade gives up on it, counted once ``rlxd stop`` has returned (it waits 30 s
+itself, past rlxd's own stop with the rlx service's, about 23 s at most, #19): an rlxd that
+took the request finishes it after its command line has given up."""
 
 START_TIMEOUT_SECONDS = 30.0
 """How long a daemon started again has to come up: registered again (rlxd: answering)."""
@@ -287,6 +288,11 @@ class Rlxd:
         data = envelope.get("data")
         return data if isinstance(data, dict) else {}
 
+    def command_data(self, *args: str) -> dict[str, Any]:
+        """``rlxd <args>``'s data, such as ``serve --detach --service``'s status (#19).
+        :class:`RlxdError` when it is refused."""
+        return self._envelope(*args)
+
     def daemon_status(self) -> dict[str, Any] | None:
         """``rlxd status --json``'s data; ``None`` when no rlxd answers."""
         try:
@@ -302,7 +308,7 @@ class Rlxd:
         return self._envelope(*args)
 
     def stop(self) -> None:
-        """``rlxd stop``, which returns once rlxd has stopped, or gives up after 10 s while
+        """``rlxd stop``, which returns once rlxd has stopped, or gives up after 30 s while
         rlxd goes on stopping (``stop_timed_out``)."""
         try:
             done = self._run("stop")
@@ -1395,11 +1401,12 @@ class Around:
         ended = self._end_ptys(fresh)
         # What refusal() let through: rlx's own records, or ones the upgrade does not stop.
         targets = [daemon for daemon in fresh.here if restart_refusal(daemon) is None]
-        # rlxd's brain is its child: it stops with rlxd, and rlxd starts it again.
+        # rlxd's brain and its rlx service are its children: they stop with rlxd, and rlxd
+        # starts them again.
         self.left = [
             f"{d.kind} (not restartable)"
             for d in fresh.here
-            if not d.restartable and d.kind != "brain"
+            if not d.restartable and not rlxds_child(d, fresh.here)
         ]
         targets.sort(key=lambda daemon: daemon.kind == "rlxd")
         for daemon in targets:
@@ -1602,6 +1609,10 @@ class Around:
                     continue
                 self.later.append(f"{daemon.kind} (log: {log})")
                 continue
+            if rlxd_up_already(daemon, self.rlxd, self._expected(daemon)):
+                self._handled.add(daemon.id)
+                self.restarted.append(daemon.kind)
+                continue
             before = _live_ids()
             try:
                 spawn_daemon(daemon)
@@ -1635,6 +1646,29 @@ class Around:
         self.events.step("start_daemons", "done", "; ".join(said) or None)
 
 
+def rlxds_child(daemon: daemons_core.Daemon, live: Sequence[daemons_core.Daemon]) -> bool:
+    """Whether ``daemon`` is one rlxd runs, which stops and starts with it: its brain, the rlx
+    service's child (#19, SP1), and that child's Remote (a ``remote`` of the same pid)."""
+    if daemon.kind in ("brain", "service"):
+        return True
+    return daemon.kind == "remote" and any(
+        other.kind == "service" and other.pid == daemon.pid for other in live
+    )
+
+
+def rlxd_up_already(daemon: daemons_core.Daemon, rlxd: Rlxd | None, expected: str | None) -> bool:
+    """Whether ``daemon``, an rlxd stopped by the upgrade or the home's move, runs again from a
+    new pid already, at ``expected`` when that is known: the service's start brings rlxd up
+    (#19, SP1), which is the rlxd this would start, and another start would only be refused."""
+    if daemon.kind != "rlxd" or rlxd is None:
+        return False
+    status = rlxd.daemon_status() or {}
+    pid = status.get("pid")
+    if not isinstance(pid, int) or pid == daemon.pid:
+        return False
+    return expected is None or status.get("version") == expected
+
+
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
     """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
     spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
@@ -1643,7 +1677,10 @@ def spawn_daemon(daemon: daemons_core.Daemon) -> None:
 def start_again(daemon: daemons_core.Daemon, rlxd: Rlxd | None) -> str | None:
     """Starts ``daemon`` again (:func:`spawn_daemon`) and waits for it to come up
     (:func:`_wait_started`, rlxd answering ``status`` from its new pid): why it did not, or
-    ``None`` once it has. What the home's move does with the rlxd it stopped (#75)."""
+    ``None`` once it has. What the home's move does with the rlxd it stopped (#75). One the
+    service's start brought up already is the one it would start (:func:`rlxd_up_already`)."""
+    if rlxd_up_already(daemon, rlxd, None):
+        return None
     before = _live_ids()
     try:
         spawn_daemon(daemon)

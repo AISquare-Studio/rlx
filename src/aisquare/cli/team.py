@@ -17,7 +17,7 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 
-from aisquare.cli import board_names
+from aisquare.cli import board_names, envelope
 from aisquare.cli.common import expected_config_write_errors, fail, local_time, parse_since
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import harness, orchestrator, selfcli
@@ -30,7 +30,7 @@ from aisquare.core.config import (
     RoleLaunchProfile,
     load_config,
 )
-from aisquare.core.console import stdout_console
+from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.store import (
     AmbiguousIdError,
@@ -1740,6 +1740,23 @@ def note(
         stdout_console().print(
             f"✓ shared ({event.kind}): {event.text}{receipt_suffix(delivery)}", markup=False
         )
+    if to is not None:
+        wake_the_addressed(event.session_id)
+
+
+def wake_the_addressed(session_id: str | None) -> None:
+    """Wake each finished agent auto-stop parked that a line on the board now addresses (AS1,
+    ``autostop.wake_waiting``): a note to its label or role, its task reopened. Said on stderr,
+    a line each, so ``--json``'s answer is what it was; a wake that fails costs the command
+    nothing, and the watcher's next tick tries again."""
+    try:
+        from aisquare.services import autostop
+
+        woken = autostop.wake_waiting(spawned_by=session_id or "user")
+    except Exception:
+        return
+    for each in woken:
+        stderr_console().print(autostop.woken_said(each), markup=False)
 
 
 def board_json(
@@ -1757,6 +1774,7 @@ def board_json(
     }
 
 
+@envelope.versioned_command()
 def board(
     watch: Annotated[
         bool, typer.Option("--watch", "-w", help="Full-screen live board; Ctrl-C exits.")
@@ -1794,7 +1812,7 @@ def board(
     if named is None:
         warn_board_scope(None)
     if get_state().json_output:
-        typer.echo(json.dumps(board_json(project, sessions, tasks, events)))
+        envelope.emit(board_json(project, sessions, tasks, events))
         return
     if not sessions and not tasks:
         stdout_console().print(

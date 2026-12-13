@@ -27,6 +27,7 @@ from aisquare.cli import (
     connectors,
     context,
     enforce,
+    envelope,
     explainability,
     fleet,
     home,
@@ -48,10 +49,11 @@ from aisquare.cli import daemon as daemon_cli
 from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
+from aisquare.cli import power_saver as power_saver_cli
 from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
-from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
+from aisquare.cli.global_flags import DISPATCHED_WORDS, SCHEMA_VERSION_HELP, GlobalFlagsGroup
 from aisquare.core import feature_use, sharing
 from aisquare.core.state import RuntimeState, get_state, set_state
 from aisquare.core.version import release_name
@@ -102,6 +104,10 @@ def main_callback(
         str, typer.Option("--profile", help="Configuration profile to use.", metavar="NAME")
     ] = "default",
     no_color: Annotated[bool, typer.Option("--no-color", help="Disable coloured output.")] = False,
+    schema_version: Annotated[
+        str | None,
+        typer.Option("--schema-version", metavar="N", help=SCHEMA_VERSION_HELP),
+    ] = None,
 ) -> None:
     """rlx is a manager for your AI coding agents. Tell it the goal: it runs Claude Code
     and Codex on accounts with room. Then relax.
@@ -115,6 +121,7 @@ def main_callback(
         json_output=json_output,
         profile=profile,
         no_color=no_color,
+        schema_version=schema_version,
     )
     set_state(state)
     ctx.obj = state
@@ -344,7 +351,10 @@ def _no_arguments(ctx: typer.Context) -> None:
     command or option — same key, same exit code, one line.
     """
     if get_state().json_output:
-        typer.echo(json.dumps({"error": "usage", "message": "Missing command."}))
+        if envelope.given():
+            envelope.echo(envelope.refused("usage", "Missing command."))
+        else:
+            typer.echo(json.dumps({"error": "usage", "message": "Missing command."}))
         raise typer.Exit(2)
     if not fleet.interactive_terminal():
         typer.echo(ctx.get_help())
@@ -391,6 +401,7 @@ app.add_typer(fleet.app, name="fleet")
 app.add_typer(watcher.app, name="watch")
 app.add_typer(code.app, name="code")
 app.add_typer(persona.app, name="persona")
+app.add_typer(power_saver_cli.app, name="power-saver")
 # Experimental, and off until turned on: not in the top-level --help (owner, 2026-11-17).
 # `rlx captain …` runs, and `rlx captain --help` prints, as before.
 app.add_typer(captain.app, name="captain", hidden=True)

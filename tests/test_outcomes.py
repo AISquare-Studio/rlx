@@ -2065,6 +2065,7 @@ def test_a_wake_with_no_marker_is_still_an_agents(as_human: None) -> None:
     assert prompt_origin.origin_of_prompt(fleet_service.NUDGE_TEXT) == "agent:wake"
     assert prompt_origin.origin_of_prompt(f"  {fleet_service.NUDGE_TEXT}\n") == "agent:wake"
     assert prompt_origin.origin_of_prompt("aisquare: board update") == "human:typed"
+    assert prompt_origin.origin_of_prompt("rlx: board update") == "human:typed"
 
 
 def test_two_identical_tells_keep_an_origin_each_and_a_withdrawn_one_only_its_own(
@@ -2107,3 +2108,90 @@ def test_two_markers_on_one_tick_of_the_clock_are_taken_oldest_first(
 
 def test_the_nudge_text_is_said_once_for_the_hook_and_the_scan() -> None:
     assert prompt_origin.WAKE_TEXT == fleet_service.NUDGE_TEXT == transcript_facts.NUDGE_TEXT
+    assert prompt_origin.WAKE_TEXTS == transcript_facts.NUDGE_TEXTS
+    assert prompt_origin.WAKE_TEXTS[0] == fleet_service.NUDGE_TEXT, "today's line first"
+
+
+# --- the wake says rlx (WK1): today's line, and the one an older rlx typed ---------------------
+
+RECORDED_CLAUDE = Path(__file__).parent / "fixtures" / "agent_transcripts" / "claude-code.json"
+"""Claude Code's recorded sessions, written while the nudge still said ``aisquare:``."""
+
+EITHER_WAKE = pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("rlx: board update — read the delta above.", id="rlx"),
+        pytest.param("aisquare: board update — read the delta above.", id="before-0.10.4"),
+    ],
+)
+"""Today's nudge and the one before it, spelled out: a transcript written before the change,
+and a watcher still running an older rlx until it restarts, carry the old one."""
+
+
+def test_the_nudge_names_the_product_in_plain_letters() -> None:
+    """The fleet's wake says ``rlx:``, as the product is named, and not the ``r\\x`` logo: a
+    backslash typed into a prompt can continue the line. The old line is kept, to be read."""
+    assert prompt_origin.WAKE_TEXT == "rlx: board update — read the delta above."
+    assert prompt_origin.LEGACY_WAKE_TEXT == "aisquare: board update — read the delta above."
+    assert prompt_origin.WAKE_TEXTS == (prompt_origin.WAKE_TEXT, prompt_origin.LEGACY_WAKE_TEXT)
+    assert "\\" not in prompt_origin.WAKE_TEXT
+
+
+@EITHER_WAKE
+def test_either_wake_with_no_marker_is_an_agents(line: str, as_human: None) -> None:
+    """With no marker (taken by another wake, or gone stale), either line is no person's."""
+    assert prompt_origin.is_wake(line) and prompt_origin.is_wake(f"  {line}\n")
+    assert prompt_origin.origin_of_prompt(line) == "agent:wake"
+    assert prompt_origin.origin_of_prompt(f"  {line}\n") == "agent:wake"
+    assert prompt_origin.origin_of_prompt(f"{line} and fix the docs") == "human:typed"
+
+
+@EITHER_WAKE
+def test_a_claude_turn_either_wake_started_is_a_wake(line: str, tmp_path: Path) -> None:
+    """Claude Code's reader classes either line a ``wake``, and the words after it a person's."""
+    path = write(
+        tmp_path / "s.jsonl",
+        prompt(_at(26, 10), cwd=tmp_path, text=line),
+        prompt(_at(26, 11), cwd=tmp_path, text="go"),
+    )
+    facts = transcript_facts.read_facts([path], since=_at(19, 0))[path]
+    assert _kinds(facts) == [("p", "wake"), ("p", "text")]
+
+
+@EITHER_WAKE
+def test_a_codex_turn_either_wake_started_is_an_agents_wake(
+    line: str, machine: Machine, codex_home: Path
+) -> None:
+    """Codex's reader too: a turn from before origins were recorded, opened by either line, is
+    inferred an agent's wake in the week's report, never a person's words."""
+    repo = machine.repo("alpha")
+    _codex_rollout(codex_home, repo, turns=1, said={"PATCH it": line})
+    usage_stats.sweep(now=NOW, tz=IST)
+    d = _report(use_gh=False).direction
+    assert d.by_origin == {"agent:wake": 1}
+    assert d.inferred_turns == 1 and d.human_turns == 0
+
+
+def test_the_recorded_claude_session_keeps_its_old_wake_and_reads_it_as_one(
+    tmp_path: Path,
+) -> None:
+    """The recorded transcript is not rewritten to today's line: it holds the old wake as Claude
+    Code wrote it, and the reader still finds a ``wake`` there, not a person's prompt."""
+    recorded = json.loads(RECORDED_CLAUDE.read_text(encoding="utf-8"))
+    (moment,) = [
+        moment
+        for moment in recorded["facts"]
+        if any(
+            record.get("message", {}).get("content") == prompt_origin.LEGACY_WAKE_TEXT
+            for record in moment["records"]
+        )
+    ]
+    said = json.dumps(moment["records"], ensure_ascii=False)
+    assert prompt_origin.WAKE_TEXT not in said, "the recording keeps the line it was made with"
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        "".join(json.dumps(record) + "\n" for record in moment["records"]), encoding="utf-8"
+    )
+    facts = transcript_facts.read_facts([path], since=_at(19, 0))[path]
+    assert _kinds(facts)[-1] == ("p", "wake")
+    assert moment["expect"][-1] == ["p", "wake"], "the contract test expects it too"

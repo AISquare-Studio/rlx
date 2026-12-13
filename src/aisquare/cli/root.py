@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from aisquare.cli import auth as auth_cli
+from aisquare.cli import envelope
 from aisquare.cli import install as install_cli
 from aisquare.cli.common import (
     emit_block,
@@ -51,6 +52,23 @@ def init(
     no_onboard: Annotated[
         bool, typer.Option("--no-onboard", help="Skip project onboarding after setup.")
     ] = False,
+    no_project: Annotated[
+        bool,
+        typer.Option(
+            "--no-project",
+            help="Register no project (and onboard none): set up the machine only. Without "
+            "it and without a directory, the current directory is registered.",
+        ),
+    ] = False,
+    first_run_if_new: Annotated[
+        bool,
+        typer.Option(
+            "--first-run-if-new",
+            help="When this home holds no project and no agent yet, rlx's first start asks "
+            "for the first repo to work on, even with a project registered here. The "
+            "installer passes it; a home holding anything is left as it is.",
+        ),
+    ] = False,
     reinit: Annotated[
         bool,
         typer.Option(
@@ -81,6 +99,13 @@ def init(
     """Set up rlx on this machine and connect your agents."""
     from aisquare.services import service_login
 
+    if no_project and path is not None:
+        fail(
+            f"--no-project registers nothing, so it takes no directory ({path})",
+            error="no_project_with_a_directory",
+            ref=str(path),
+            exit_code=2,
+        )
     # What --reinit --yes replaces with the defaults: a file it could not read held a choice
     # about the login item nobody can tell now, so that item is left as it is (#33, round 2).
     unreadable_before = service_login.config_unreadable() if reinit else None
@@ -95,6 +120,8 @@ def init(
                 reinit=reinit,
                 assume_yes=yes,
                 explainability=_explainability_decision(explainability),
+                register=not no_project,
+                first_run_if_new=first_run_if_new,
             )
     except project_service.NotAFolder as exc:
         fail(str(exc), error="not_a_directory", ref=str(path or Path.cwd()))
@@ -179,6 +206,7 @@ def status() -> None:
     emit_status(diagnostics_service.status())
 
 
+@envelope.versioned_command()
 def doctor(
     live: Annotated[
         bool,
@@ -202,12 +230,20 @@ def doctor(
     # again. It asks nothing, so --yes changes nothing; it stays because the fleet UI's
     # one-click fix (services.onboarding.KNOWN_FIXES), scripts and the runbooks pass it.
     del yes
+    # Under --schema-version 1 the fixes are data.fixes, so stdout is the one envelope (#7);
+    # bare --json keeps its `fix:` lines before the rows, as every reader of it has them.
+    fixes: list[str] = []
     if fix:
         for action in diagnostics_service.apply_fixes():
-            typer.echo(f"fix: {action}")
+            if envelope.on():
+                fixes.append(action)
+            else:
+                typer.echo(f"fix: {action}")
     checks = diagnostics_service.doctor(live=live)
-    emit_doctor(checks)
-    if any(check.status is CheckStatus.fail for check in checks):
+    emit_doctor(checks, fixes=fixes)
+    # Under --schema-version 1 the exit follows ok (#7): the diagnosis ran, and its failing
+    # checks are data. Bare --json and the human form keep exit 1 for one, as always.
+    if not envelope.on() and any(check.status is CheckStatus.fail for check in checks):
         raise typer.Exit(1)
 
 

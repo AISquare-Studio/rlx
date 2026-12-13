@@ -50,7 +50,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from aisquare.core import selfcli
 from aisquare.core.version import PRODUCT_NAME
@@ -398,6 +398,22 @@ def _running_agents() -> list[str]:
     return list(live)
 
 
+class TrayChild(Protocol):
+    """The tray process as the part holds it: a ``Popen`` it started, or under rlxd (#19), the
+    one rlxd started for it (``service_rlxd.RlxdTray``)."""
+
+    pid: int
+    returncode: int | Any
+
+    def poll(self) -> int | None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
+
+
 class TrayPart:
     """The tray, in its child (``rlx service tray``), kept running while it is wanted."""
 
@@ -409,7 +425,7 @@ class TrayPart:
         self,
         *,
         why_not: Callable[[Callable[[], Mapping[str, str]]], str | None] = _why_not_in,
-        spawn: Callable[[Sequence[str], Mapping[str, str]], subprocess.Popen[bytes]] | None = None,
+        spawn: Callable[[Sequence[str], Mapping[str, str]], TrayChild] | None = None,
         agents: Callable[[], list[str]] = _running_agents,
         settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
         session: Callable[[], dict[str, str]] = session_env,
@@ -417,6 +433,8 @@ class TrayPart:
         shown: Callable[[int], bool] = _tray_shown,
         platform: str = sys.platform,
         clock: Callable[[], float] = time.monotonic,
+        service_pid: int | None = None,
+        lifeline: bool = False,
     ) -> None:
         self._why_not = why_not
         """Why no tray, handed the session (read at most once a try, :meth:`_try`)."""
@@ -433,12 +451,17 @@ class TrayPart:
         self._shown = shown
         self._linux = platform.startswith("linux")
         self._clock = clock
+        self._service_pid = service_pid
+        """The pid the tray ends with: this service's, or under rlxd (#19), rlxd's, its
+        parent."""
+        self._lifeline = lifeline
+        """Under rlxd: the tray also ends as its stdin, rlxd's pipe, does (``--lifeline``)."""
         self.every = TRAY_SECONDS
         """How long until the next tick, as the host reads it after each (``ServiceHost``):
         :data:`LOOK_SECONDS` while Linux has no desktop, the wait for the next try while it
         has no tray host, :data:`SHOWN_LOOK_SECONDS` while a new Linux tray has not said its
         icon shows, else :data:`TRAY_SECONDS`."""
-        self._child: subprocess.Popen[bytes] | None = None
+        self._child: TrayChild | None = None
         self._child_env: Mapping[str, str] = {}
         self._started_at = 0.0
         self._crashes = 0
@@ -503,7 +526,7 @@ class TrayPart:
             "ok", detail if shown else f"{detail}, {WAITING_FOR_A_PLACE}", extra=extra
         )
 
-    def _try(self, now: float) -> PartHealth | subprocess.Popen[bytes]:
+    def _try(self, now: float) -> PartHealth | TrayChild:
         """No tray running: why not, or the tray started. While Linux waits to try again, the
         wait is said until the try, at no cost but App settings' switch, an in-process read
         (MAJOR 1 of #874's review: a GNOME desktop with no tray host read systemd's manager
@@ -557,7 +580,7 @@ class TrayPart:
         self.every = min(wait, TRAY_SECONDS)
         return self._waiting
 
-    def _start(self, session: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    def _start(self, session: Mapping[str, str]) -> TrayChild:
         from aisquare.core import paths
         from aisquare.core.spawn import place_env_vars
         from aisquare.services import service_host
@@ -567,7 +590,10 @@ class TrayPart:
         args += ["--status", str(service_host.status_path())]
         args += ["--folder", str(service_host.service_dir())]
         args += ["--config", str(paths.config_path())]  # which it follows, at once (#93)
-        args += ["--service-pid", str(os.getpid())]  # the parent it ends with, passed (m2)
+        # The parent it ends with, passed (m2): this service, or rlxd, which starts it (#19).
+        args += ["--service-pid", str(self._service_pid or os.getpid())]
+        if self._lifeline:
+            args.append("--lifeline")
         # What Open rlx's .command carries of this service's environment: the tray loads no
         # adapter to read their names off (RB1 of 0.10.2).
         args += ["--carry", ",".join(place_env_vars())]

@@ -60,6 +60,7 @@ def test_every_command_builds_on_the_typer_installed(runner: CliRunner, work_dir
         "--json",
         "--profile",
         "--no-color",
+        "--schema-version",
     ]
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0, result.output

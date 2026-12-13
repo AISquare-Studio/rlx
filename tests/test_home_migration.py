@@ -54,6 +54,11 @@ from tests.old_home import OLD_FILES, make_old_home
 from tests.test_claude_accounts import _sign_in
 from tests.test_claude_keychain import _item
 from tests.test_lifecycle_upgrade import Machine, Tool, machine, tool  # noqa: F401
+from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
+    JUNCTION_TAG,
+    ON_WINDOWS,
+    _told_as_windows_tells_a_junction,
+)
 from tests.test_ui_doctor_handoff import Terminal, terminal  # noqa: F401
 
 POSIX_ONLY = pytest.mark.skipif(
@@ -538,6 +543,62 @@ def test_a_crash_before_the_old_logins_go_rolls_back_to_the_home_as_it_was(
     assert _store_rows(old_home, paths.OLD_STORE) == rows
     assert keychain.items() == items
     assert home_migration.planned_move() is not None  # and it can be run again
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        "a symbolic link told as Windows tells a junction",
+    ],
+)
+def test_a_crash_after_the_link_is_made_rolls_back_a_junction_too(
+    old_home: Path,
+    user_home: Path,
+    keychain: FakeSecurity,
+    monkeypatch: pytest.MonkeyPatch,
+    made: str,
+) -> None:
+    """JF1's sweep, reviewer-l's NIT: a crash after the move made the link at ``~/.aisquare``
+    and before the journal said so. The roll-back then tells that link by looking at it, and
+    asked ``is_symlink``, which says a junction is none: on Windows without Developer Mode the
+    move makes a junction there (``_make_junction``), and the roll-back left it, so the root
+    was never renamed back (``_undo_root`` found ``~/.aisquare`` there) and ``~/.rlx`` stayed.
+    A real junction on Windows, the move's own (``os.symlink`` refused there, as without
+    Developer Mode); on every OS a symbolic link told as Windows tells a junction."""
+    aisquare = user_home / ".aisquare"
+    before, items = _tree(old_home), keychain.items()
+    rows = _store_rows(old_home, paths.OLD_STORE)
+    real_symlink = os.symlink
+
+    def no_symlink_at_the_old_home(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if made == "a junction" and Path(dst).name == paths.OLD_HOME_NAME:
+            raise OSError(errno.EPERM, "A required privilege is not held by the client")
+        real_symlink(src, dst, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as crash:
+        crash.setattr(os, "symlink", no_symlink_at_the_old_home)
+        _crash_in(crash, "link", "after")
+        with pytest.raises(Crash):
+            home_migration.move_home()
+    unfinished = home_migration.planned_move()
+    assert unfinished is not None and unfinished.journal is not None, "the premise: a journal"
+    assert unfinished.journal.flipped and not unfinished.journal.linked, "the premise: unsaid"
+    if made == "a junction":
+        assert getattr(os.lstat(aisquare), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
+    else:
+        assert aisquare.is_symlink(), "the premise: the move's link"
+    told = (aisquare,) if made.endswith("tells a junction") else ()
+
+    with _told_as_windows_tells_a_junction(monkeypatch, *told):
+        assert home_migration.roll_back_move() is True
+
+    assert not os.path.lexists(user_home / ".rlx")
+    assert not aisquare.is_symlink() and getattr(os.lstat(aisquare), "st_reparse_tag", 0) == 0
+    assert _same_but_store(_tree(old_home), before)
+    assert _store_rows(old_home, paths.OLD_STORE) == rows
+    assert keychain.items() == items
+    assert paths.home_of() == (old_home, paths.OLD)
 
 
 def _same_but_store(after: dict[str, bytes], before: dict[str, bytes]) -> bool:
@@ -1484,6 +1545,50 @@ def test_the_move_stops_the_service_first_and_starts_it_again_after(
     assert "rename" in a_service[1:-1], "every rename between the stop and the start"
     assert "the rlx service runs again (pid 4321)" in moved.notes
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+@pytest.fixture
+def rlxd_runs_the_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """rlxd installed and running the service (#19, SP1; a fake from
+    ``tests/test_service_under_rlxd``), the service's record its child writes kept here."""
+    from aisquare.core import instances
+    from aisquare.services import service_rlxd
+    from tests.test_service_under_rlxd import FakeRlxd
+
+    held: list[Any] = []
+
+    def child_registers() -> None:
+        with instances.gate():
+            held.append(instances.register(instances.describe_this_process(kind="service")))
+
+    fake = FakeRlxd(up=True, runs=True, on_serve=child_registers)
+    monkeypatch.setattr(service_rlxd, "find", lambda timeout=0.0: fake)
+    yield fake
+    for registration in held:
+        registration.deregister()
+
+
+def test_under_rlxd_the_move_stops_rlxd_and_asks_it_to_run_the_service_after(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any
+) -> None:
+    moved = home_migration.move_home()
+
+    assert moved is not None
+    assert rlxd_runs_the_service.calls == ["stop", "serve --detach --service"]
+    assert any(note.startswith("the rlx service runs again (pid ") for note in moved.notes)
+
+
+def test_under_rlxd_a_move_left_part_way_keeps_the_service_stopped(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def part_way(found: Any, *, drop_cache: bool, say: Any) -> Any:
+        raise home_migration.MigrationFailed("a rename failed", rolled_back=False)
+
+    monkeypatch.setattr(home_migration, "_move_locked", part_way)
+    with pytest.raises(home_migration.MigrationFailed):
+        home_migration.move_home()
+
+    assert rlxd_runs_the_service.calls == ["stop"], "nothing starts on a home half moved"
 
 
 def test_a_refused_move_starts_the_service_again_and_says_so(
@@ -2464,6 +2569,8 @@ EXECS_OF_NO_AGENT = {
     "`upgrade --reopen`), which the move's guard and lock hold to as any rlx command",
     "services/install_route.py::exec_replace": "the package manager removing rlx, "
     "uninstall's last step: no agent and no rlx left running",
+    "services/service_rlxd.py::_exec_rlxd": "`rlx service run` becoming `rlxd serve --service` "
+    "(#19): rlxd, which registers and holds its own lock, as the move's guard reads it",
 }
 
 

@@ -22,6 +22,7 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 
+from aisquare.cli import envelope
 from aisquare.cli import home as home_cli
 from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
@@ -169,8 +170,9 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     )
     behind = upgrade_daemons.rlxd_behind(found, plan.current)
     if get_state().json_output:
-        _echo_json(
-            {**_plan_json(plan), **found.as_json(), "rlxd_version_mismatch": behind is not None}
+        envelope.emit(
+            {**_plan_json(plan), **found.as_json(), "rlxd_version_mismatch": behind is not None},
+            separators=(",", ":"),
         )
         return
     _say(f"{release_name(plan.current)} — {plan.route.describe()}")
@@ -788,6 +790,7 @@ def _fallback(plan: lifecycle_service.UpgradePlan) -> str:
     )
 
 
+@envelope.versioned_command(when=lambda params: bool(params.get("check")))
 def upgrade(
     check: Annotated[
         bool,

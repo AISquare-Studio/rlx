@@ -9,6 +9,7 @@ fleet's pause it was: tests/test_fleet_pause_resume.py holds it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from tests.test_fleet_pause_resume import (  # noqa: F401 - the fixtures, by nam
     fleet,
     tmux,
 )
-from tests.test_fleet_service import _with_transcript
+from tests.test_fleet_service import FakeTmux, _with_transcript
 
 
 def _coder(of: Fleet, name: str) -> Any:
@@ -166,3 +167,44 @@ def test_its_row_and_claims_are_what_the_fleet_views_pause_leaves(
 
     assert kept(by_cli, "alpha") == kept(by_view, "beta")
     assert kept(by_cli, "alpha")[1], "paused"
+
+
+def test_a_label_pause_leaves_no_auto_park_mark_so_a_tell_never_wakes_it(
+    fleet: Fleet,  # noqa: F811
+    tmux: FakeTmux,  # noqa: F811
+) -> None:
+    """AS1 (0.10.4): only auto-stop's park wakes when told. A person's pause of one agent is
+    no park: no mark is left, and a tell starts nothing, the row staying paused."""
+    from aisquare.core.store import store_session
+
+    coder = _coder(fleet, "alpha")
+    assert _rlx("--json", "fleet", "pause", coder.label, "-P", fleet.alpha.id).exit_code == 0
+    with store_session() as store:
+        assert fleet_service.auto_parked(store, _row(coder.id)) is None
+        assert store.get_meta(fleet_service.auto_parked_key(coder.id)) is None
+    windows = len(tmux.spawned)
+
+    with contextlib.suppress(fleet_service.FleetError):
+        fleet_service.tell(fleet.alpha, coder.label, "wake up")
+
+    assert len(tmux.spawned) == windows, "nothing was started"
+    assert _states(fleet.alpha)[coder.label] == "paused"
+    assert _row(coder.id).paused_at is not None
+
+
+def test_the_versioned_form_of_a_label_pause_is_refused_before_it_runs(
+    fleet: Fleet,  # noqa: F811
+) -> None:
+    """``fleet pause`` has no v1 form: under ``--schema-version 1`` it is refused before it
+    runs, ``no_versioned_form``, exit 70, the agent left running."""
+    coder = _coder(fleet, "alpha")
+
+    refused = _rlx(
+        "--json", "--schema-version", "1", "fleet", "pause", coder.label, "-P", fleet.alpha.id
+    )
+
+    assert refused.exit_code == 70, refused.output
+    document = json.loads(refused.stdout)
+    assert document["schema_version"] == 1 and document["ok"] is False
+    assert document["error"]["code"] == "no_versioned_form"
+    assert _states(fleet.alpha)[coder.label] == "working", "it never ran"

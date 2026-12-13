@@ -28,6 +28,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
+from aisquare.cli import envelope
 from aisquare.cli.common import USAGE_ERROR, fail, format_reset, refuse_conflicting_scope
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
 from aisquare.core import harness
@@ -37,6 +38,7 @@ from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.claude_accounts import agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
+from aisquare.core.store import ContextStore
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
@@ -89,6 +91,9 @@ _STATE_CHIP = {
     "paused": "⏸ paused",
     "unknown": "· unknown",
 }
+DONE_CHIP = "✓ done"
+"""A row auto-stop parked once its agent finished (AS1, ``FleetAgentStatus.done``): its state is
+``paused`` underneath, but no pause of the owner's, and something addressed to it wakes it."""
 QUIET_ATTENTION_CHIP = "NEEDS YOU"
 """``attention``'s chip in silence mode (OA2): its words, with no needs-you dot, as the Stream
 and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a row held at a
@@ -182,6 +187,10 @@ def _agent_line(
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
     extra = f"  {status.detail}" if status.detail else ""
+    if status.done:
+        chip = DONE_CHIP
+        rest = (status.detail or "").removeprefix(fleet_service.DONE_CLOSED_DETAIL)
+        extra = f"  {rest.strip(' ·')}" if rest.strip(" ·") else ""
     where = "  (worktree)" if agent.worktree else ""
     # The slot the spawn resolved to (#145), so a row says which limit pool it
     # draws on — under the label the launch line, the feed and the Accounts
@@ -230,7 +239,7 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     bell`` off) with no needs-you dot, a row that needs the person still saying so in words
     (:func:`_agent_line`). ``--json`` is the data, and says each row's derived state as it is."""
     if get_state().json_output:
-        typer.echo(json.dumps(agents_json(project, agents)))
+        envelope.emit(agents_json(project, agents))
         return
     quiet = settings_service.ui_settings().silenced
     console = stdout_console()
@@ -508,20 +517,85 @@ def manager_policy(
         )
 
 
+FOLLOW_HELP = (
+    "With --json, for an app: stay running and print the fleet as NDJSON, a snapshot at once, "
+    "then a new one whenever an agent starts, ends or changes state, detail, host or handle "
+    "(at most one per project per 0.5 s). Each line is what the command prints without "
+    "--follow, but that it writes nothing: a dead agent reads exited from its pane, and its "
+    "ended_at and exit_status fill in on the line after fleet ls, reap or ui records them. "
+    "The one change it does not print: a limited agent's countdown in its detail ('limit "
+    "resets in 2h 10m'); show the time from its session's limit_resets_at. It ends when its "
+    "parent or its reader goes, or on SIGTERM; on Windows an app ends it itself."
+)
+EVERY_PROJECT_HELP = (
+    "With --json: one line per project ui's sidebar lists, each what `fleet ls -P <id>` "
+    "prints. With --follow, then {synced: true, projects: N} once, a line per project whose "
+    "agents change, and {project: {id}, codename, removed: true} for one that goes."
+)
+
+
 @app.command("ls")
+@envelope.versioned_command()
 def ls(
     project: ProjectRef = None,
     show_all: Annotated[
         bool, typer.Option("--all", "-a", help="Include agents that have ended.")
     ] = False,
+    follow: Annotated[bool, typer.Option("--follow", help=FOLLOW_HELP)] = False,
+    every_project: Annotated[
+        bool, typer.Option("--every-project", help=EVERY_PROJECT_HELP)
+    ] = False,
 ) -> None:
     """List the project's agents with their live state."""
+    if follow and not get_state().json_output:
+        raise typer.BadParameter("--follow is an app's: it takes --json", param_hint="--follow")
+    if every_project and project is not None:
+        raise typer.BadParameter(
+            "--every-project lists every project: it takes no project",
+            param_hint="--every-project",
+        )
+    if every_project and not get_state().json_output:
+        raise typer.BadParameter(
+            "--every-project is an app's: it takes --json", param_hint="--every-project"
+        )
+    if follow or every_project:
+        _follow(project, live_only=not show_all, every=every_project, keep_following=follow)
+        return
     target = _project(project)
     try:
         agents = fleet_service.list_agents(target, live_only=not show_all)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     _emit_agents(target, agents)
+
+
+def _follow(project: str | None, *, live_only: bool, every: bool, keep_following: bool) -> None:
+    """``fleet ls --follow`` and ``--every-project`` (``services.fleet_follow``, #91): a start
+    failure is ``fleet ls``'s own error, and then the stream, which ends with exit 0."""
+    from aisquare.services import fleet_follow
+
+    if every:
+        choose = fleet_service.sidebar_projects
+    else:
+        target = _project(project)
+
+        def choose(store: ContextStore) -> list[ProjectInfo]:
+            return [store.get_project(target.id) or target]
+
+    follower = fleet_follow.Follower(
+        choose=choose,
+        render=agents_json,
+        write=envelope.emit,
+        live_only=live_only,
+        every=every,
+    )
+    if keep_following:
+        follower.store, follower.reader, follower.parent = fleet_follow.watches()
+    try:
+        fleet_follow.follow(follower, keep_following=keep_following)
+    except fleet_service.FleetError as exc:
+        _fail_fleet(exc)
+    raise typer.Exit(0)
 
 
 @app.command("status")
@@ -684,7 +758,8 @@ def switch(
         typer.Option(
             "--force",
             help="Move an agent the usage-limit hand-over moved minutes ago (refused "
-            "without it: one switch per limit).",
+            "without it: one switch per limit), or onto a --to account that is spent or at "
+            "a limit (refused without it; the receipt says when it resets).",
         ),
     ] = False,
     project: ProjectRef = None,
@@ -698,7 +773,8 @@ def switch(
     it starts new with a hand-off prompt from the board. The manager runs this
     with `--as <its session>` when the usage-limit hand-over could not
     (`handover_failed`). An agent that hand-over moved minutes ago is refused
-    without --force: one switch per limit.
+    without --force: one switch per limit. So is a --to account that is spent
+    (a window 100% used, or a limit it hit, not reset since).
 
     Onto another agent (`--agent`, or `--to` one of its accounts) the conversation does
     not move, the work does: the replacement starts fresh there with a hand-off brief of
@@ -1534,10 +1610,11 @@ def attach(project: ProjectRef = None) -> None:
 
 def _reap_finished(target: ProjectInfo | None, *, dry_run: bool) -> None:
     """``fleet reap --finished``: every auto-stoppable worker, stopped when it has finished
-    (P2-W1b, #283)."""
+    (P2-W1b, #283). A person asked, so it stops them with ``[fleet] auto_stop_finished``
+    off too, which only turns off the stops nobody asked for (AS1b)."""
     projects = [target] if target is not None else autostop.every_project()
     try:
-        looked = autostop.reap_finished(projects, dry_run=dry_run)
+        looked = autostop.reap_finished(projects, dry_run=dry_run, asked=True)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -1623,7 +1700,8 @@ def reap(
         _reap_finished(target, dry_run=dry_run)
         return
     try:
-        report = fleet_service.reap(target, server_down=server_down)
+        # The person's own reap: it ends auto-stop's parks too (AS1), as nothing automatic does.
+        report = fleet_service.reap(target, server_down=server_down, end_parks=True)
     except fleet_service.FleetError as exc:
         _fail_fleet(exc)
     if get_state().json_output:
@@ -2043,7 +2121,8 @@ def gate(
     Reads the machine every 5 s, and says once what it waits for. With enough memory and
     the CPU under spawn admission's load threshold, it runs the command after `--` and
     exits with its code (with no command, exits 0). It starts at most one gated run every
-    5 s on this home. At the deadline, memory still short: it runs nothing and exits 75;
+    5 s on this home. While power saver is on and rlx is over a limit, it starts one only when
+    no other gated run is going. At the deadline, memory still short: it runs nothing and exits 75;
     only the CPU still busy: it runs the command anyway and says so. A pytest run gets at
     most \\[fleet] test_gate_workers xdist workers (default 3): an -n in the command or in
     PYTEST_ADDOPTS is lowered to it, and -n auto from a config file is held to it. A number
@@ -2086,25 +2165,35 @@ def gate(
         raise typer.Exit(fleet_service.GATE_EXIT)
     if result.cpu_busy_at_the_bound and result.cpu is not None:
         _gate_says(f"running anyway after {bound}: the CPU is still busy ({result.cpu.said()})")
+    if result.another_run_at_the_bound is not None:
+        _gate_says(
+            f"running anyway after {bound}, beside the gated run already going: "
+            f"{result.another_run_at_the_bound.said()}"
+        )
     capped = fleet_service.cap_test_workers(command, config.test_gate_workers, cpus=os.cpu_count())
     for line in capped.said:
         _gate_says(line)
     command = capped.command
     code = 0
-    if command:
-        import subprocess  # lazy: only a gated run needs it
+    try:
+        if command:
+            import subprocess  # lazy: only a gated run needs it
 
-        try:
-            # Under --json the one object is stdout's: the command's own output goes to
-            # stderr, where a human still sees it (review of #323).
-            code = subprocess.run(
-                command,
-                check=False,
-                stdout=2 if as_json else None,  # fd 2: stderr
-                env={**os.environ, **capped.env} if capped.env else None,
-            ).returncode
-        except OSError as exc:
-            fail(f"could not run {command[0]}: {exc}", error="not_run")
+            try:
+                # Under --json the one object is stdout's: the command's own output goes to
+                # stderr, where a human still sees it (review of #323).
+                code = subprocess.run(
+                    command,
+                    check=False,
+                    stdout=2 if as_json else None,  # fd 2: stderr
+                    env={**os.environ, **capped.env} if capped.env else None,
+                ).returncode
+            except OSError as exc:
+                fail(f"could not run {command[0]}: {exc}", error="not_run")
+    finally:
+        # The run's mark among the gated runs, there while it ran (PS1: power saver's one at a
+        # time), taken away however it ended.
+        fleet_service.end_gate_run(result.run)
     if as_json:
         typer.echo(
             json.dumps(

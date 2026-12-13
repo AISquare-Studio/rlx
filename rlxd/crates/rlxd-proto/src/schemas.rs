@@ -8,6 +8,7 @@ use schemars::transform::RecursiveTransform;
 use schemars::{JsonSchema, Schema};
 use serde_json::Value;
 
+use crate::cli;
 use crate::{
     AmbiguousAccount, BrainInput, BrainOutput, ConnectorAccountLimited, ConnectorChanged,
     ConnectorId, ConnectorLoginDone, ConnectorLoginError, ConnectorLoginOpenUrl,
@@ -39,6 +40,45 @@ pub fn all() -> Vec<SchemaFile> {
         file::<AmbiguousAccount>("ambiguous-account.json"),
         file::<BrainInput>("brain-input.json"),
         file::<BrainOutput>("brain-output.json"),
+        cli_file::<cli::AccountsListData>(
+            "cli-accounts-list.json",
+            "CliAccountsList",
+            "`rlx --json --schema-version 1 accounts list [--usage]`: one envelope, its data \
+             the agents installed and every account slot, each with its `keychain` (7.4, 4.3).",
+        ),
+        cli_file::<cli::BoardData>(
+            "cli-board.json",
+            "CliBoard",
+            "`rlx --json --schema-version 1 board [--project P]`: one envelope, its data one \
+             project's sessions, tasks and recent updates.",
+        ),
+        cli_file::<cli::DoctorData>(
+            "cli-doctor.json",
+            "CliDoctor",
+            "`rlx --json --schema-version 1 doctor [--fix] [--live]`: one envelope, its data \
+             the checks and what --fix repaired. A doctor that ran exits 0, ok: true, a \
+             failing check in data.checks.",
+        ),
+        cli_file::<cli::FleetLsData>(
+            "cli-fleet-ls.json",
+            "CliFleetLs",
+            "`rlx --json --schema-version 1 fleet ls [--all] [--project P]`: one envelope, \
+             its data one project's fleet agents and their live state.",
+        ),
+        cli_file::<cli::FleetLsEveryProjectLine>(
+            "cli-fleet-ls-every-project.json",
+            "CliFleetLsEveryProject",
+            "One line of `rlx --json --schema-version 1 fleet ls --all --every-project \
+             [--follow]`: one envelope, its data a project's snapshot (as fleet ls prints it), \
+             a removed project {project{id}, codename, removed: true}, or the synced line \
+             {synced: true, projects}.",
+        ),
+        cli_file::<cli::UpgradeCheckData>(
+            "cli-upgrade-check.json",
+            "CliUpgradeCheck",
+            "`rlx --json --schema-version 1 upgrade --check`: one envelope, its data 7.8's \
+             keys and the daemons, runs in flight and live PTYs an upgrade reckons with (4.2).",
+        ),
         file::<ConnectorAccountLimited>("connector-account-limited.json"),
         file::<ConnectorChanged>("connector-changed.json"),
         file::<ConnectorId>("connector-id.json"),
@@ -156,6 +196,15 @@ fn integer_maxima(schema: &mut Schema) {
 
 fn file<T: JsonSchema>(name: &'static str) -> SchemaFile {
     render(name, &schema_for::<T>())
+}
+
+/// The schema of an rlx command's `--json --schema-version 1` document, whose data is `T`
+/// ([`cli::CliEnvelope`]), under its own title.
+fn cli_file<T: JsonSchema>(name: &'static str, title: &str, description: &str) -> SchemaFile {
+    let mut schema = schema_for::<cli::CliEnvelope<T>>();
+    schema.insert("title".to_owned(), title.into());
+    schema.insert("description".to_owned(), description.into());
+    render(name, &schema)
 }
 
 /// The schema of a JSON array of `T`, under its own title.

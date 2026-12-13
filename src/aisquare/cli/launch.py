@@ -825,6 +825,12 @@ def launch(
         stderr_console().print(f"accounts: {note}", style="dim")
     if choice.account is not None:
         claude_accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
+        # A session run on one of the agent's accounts may have begun on another: a fleet
+        # window after `fleet switch` or the usage-limit hand-over, or a `--resume` typed here.
+        # The agent's own switch lets it go on in that session rather than stop to ask whose
+        # it is (`account_move_env`, AW1); a value the shell or the binding set is kept.
+        for name, value in selected.adapter.account_move_env().items():
+            env.setdefault(name, value)
     # The folder's trust from whichever account has it, so the agent does not stop at
     # Claude Code's "trust this folder?" — whose highlighted answer is "No, exit" — for
     # a folder the human already said yes to on another login (`[accounts] share_trust`).

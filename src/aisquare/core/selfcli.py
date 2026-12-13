@@ -156,7 +156,8 @@ def global_flags() -> list[str]:
     environment, so a command :func:`exec_self` hands the terminal to lost them: after
     ``aisquare --no-color ui``, Update printed its plan and its y/N in colour, and the
     asq it reopened had lost ``--profile`` too, back on ``default`` (round 21 of #257).
-    ``--json`` is not one: neither asq nor ``--reopen`` hands over under it.
+    ``--json`` is not one: neither asq nor ``--reopen`` hands over under it. Nor is
+    ``--schema-version``, which goes only with ``--json`` (``cli.envelope``).
 
     Every other field of the state, read through ``state.FLAGS``, the one table of the
     flags: kept here by hand, a third list of them would drop the next flag silently
@@ -167,7 +168,7 @@ def global_flags() -> list[str]:
     flags: list[str] = []
     for field, flag in FLAGS.items():
         value = getattr(state, field)
-        if field == "json_output" or value == getattr(unset, field):
+        if field in ("json_output", "schema_version") or value == getattr(unset, field):
             continue
         flags.append(flag if value is True else f"{flag}={value}")
     return flags

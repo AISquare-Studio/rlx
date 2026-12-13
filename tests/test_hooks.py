@@ -80,8 +80,9 @@ def test_with_capture_on_a_prompt_captures_the_directory_unlisted(
 def test_capture_is_a_setting_off_by_default_and_on_captures_as_0_8_0_did(
     runner: CliRunner, work_dir: Path, isolated_home: Path
 ) -> None:
-    """Through config.toml, not the tests' patch: the default is in the system layer,
-    so only a change is written, and setting it back writes nothing."""
+    """Through config.toml, not the tests' patch: the default is in the system layer, so a
+    file that never set it holds nothing; set back to the default, it stays the person's
+    (CF1), and only ``config unset`` takes it out."""
     got = runner.invoke(app, ["--json", "config", "get", "projects.capture"])
     assert _json(got.stdout) == {"projects.capture": "false"}
     assert runner.invoke(app, ["config", "set", "projects.capture", "true"]).exit_code == 0
@@ -89,6 +90,8 @@ def test_capture_is_a_setting_off_by_default_and_on_captures_as_0_8_0_did(
     _prompt(runner, work_dir)
     assert "add a test for X" in _logged(runner)
     assert runner.invoke(app, ["config", "set", "projects.capture", "false"]).exit_code == 0
+    assert "[projects]\ncapture = false" in (isolated_home / "config.toml").read_text()
+    assert runner.invoke(app, ["config", "unset", "projects.capture"]).exit_code == 0
     assert "[projects]" not in (isolated_home / "config.toml").read_text()
 
 

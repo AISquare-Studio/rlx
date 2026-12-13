@@ -508,7 +508,9 @@ def planned_move() -> Plan | None:
         )
     if layout == paths.NEW:
         old = Path.home() / paths.OLD_HOME_NAME
-        if not named and root.is_dir() and old.is_dir() and not old.is_symlink():
+        # ~/.aisquare the move's link to ~/.rlx is no second home: a junction on Windows
+        # without Developer Mode, which is_symlink says is none (JF1).
+        if not named and root.is_dir() and old.is_dir() and not _a_link(old):
             raise MigrationRefused(
                 f"both {paths.shown(old)} and {paths.shown(root)} are here: rlx uses "
                 f"{paths.shown(root)}, and {paths.shown(old)} is left as it is"
@@ -2504,7 +2506,7 @@ def _home_now(found: Plan) -> Path:
     was renamed (the old name gone, or a link to the new one once step ``link`` made it),
     else the old."""
     old = found.old_root
-    renamed = not os.path.lexists(old) or os.path.islink(old) or _a_junction(old)
+    renamed = not os.path.lexists(old) or _a_link(old)
     if not found.named and os.path.isdir(found.new_root) and renamed:
         return found.new_root
     return old
@@ -2604,7 +2606,16 @@ def _move_home(*, drop_cache: bool, say: Callable[[str], None]) -> Moved | None:
     try:
         moved = _move_quiet_home(found, drop_cache=drop_cache, say=say)
     except (MigrationRefused, MigrationFailed) as exc:
-        if stopped:
+        # Never started on a home half moved, as the pausing move holds it (#19, SP1): rlxd,
+        # which runs it now, reads no move's journal, and would serve the home as it stands.
+        held = (isinstance(exc, MigrationFailed) and not exc.rolled_back) or _part_way(found)
+        if stopped and held:
+            exc.reason = (
+                f"{exc.reason}; rlx's service stays stopped until the move is run again, "
+                "which finishes it"
+            )
+            exc.args = (exc.reason,)
+        elif stopped:
             exc.reason = f"{exc.reason}; {_start_the_service_again()}"
             exc.args = (exc.reason,)
         raise
@@ -3233,7 +3244,7 @@ def _link_old_home(journal: Journal) -> None:
     if journal.named:
         return
     old, new = Path(journal.old_root), Path(journal.new_root)
-    if os.path.lexists(old) and (old.is_symlink() or _a_junction(old)):
+    if os.path.lexists(old) and _a_link(old):
         journal.linked = True
         return
     if os.path.lexists(old):
@@ -3257,9 +3268,16 @@ def _link_old_home(journal: Journal) -> None:
     journal.linked = True
 
 
-def _a_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return bool(is_junction(path)) if is_junction is not None else False
+def _a_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (:func:`paths.is_link_or_junction`): what :func:`_link_old_home` leaves at ``~/.aisquare``,
+    a junction where Windows makes no symbolic link (no Developer Mode). A junction is told by
+    its reparse tag, which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is
+    3.12's (JF1). ``False`` where it cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _make_junction(target: Path, link: Path) -> bool:
@@ -3385,9 +3403,12 @@ def _roll_back_move(journal: Journal | None = None) -> bool:
 
 
 def _undo_link(journal: Journal) -> None:
-    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it."""
+    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it: one the journal
+    says it made, or, after a crash between making it and writing that down, the link or
+    junction (:func:`_a_link`) at ``~/.aisquare`` once the root was renamed. ``os.unlink``
+    removes a junction as it does a link (JF1)."""
     old_root = Path(journal.old_root)
-    if journal.linked or (not journal.named and journal.flipped and old_root.is_symlink()):
+    if journal.linked or (not journal.named and journal.flipped and _a_link(old_root)):
         with contextlib.suppress(FileNotFoundError):
             old_root.unlink()
         journal.linked = False

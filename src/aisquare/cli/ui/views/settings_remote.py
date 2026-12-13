@@ -43,6 +43,7 @@ from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.remote_workers import CHECK_WORKER as CHECK_WORKER
 from aisquare.cli.ui.remote_workers import TOKEN_WORKER as TOKEN_WORKER
 from aisquare.cli.ui.save_model import CommitInput
+from aisquare.cli.ui.settings_kit import ButtonRow, Note, Section, SettingRow
 from aisquare.cli.ui.ticks import while_running
 from aisquare.services import ngrok_sdk
 from aisquare.services.ngrok_sdk import BAD_TOKEN
@@ -54,7 +55,7 @@ CHIP_TICK_S = 2.0
 and how many devices are in."""
 
 TITLE = ("Remote control", "the fleet on your phone")
-"""The tab's heading: its name, and what it is, dim (``app_settings.section_title``)."""
+"""The tab's heading: its name, and what it is, dim (``settings_kit.Section``)."""
 LINK_ABOUT = "a link, its QR code and a password, on one page: R opens it from anywhere"
 OPEN_LABEL = "Open Remote control"
 TOKEN_TITLE = "Paste your ngrok token"
@@ -131,8 +132,7 @@ class RemoteLink(Vertical):
 
     DEFAULT_CSS = """
     RemoteLink { height: auto; }
-    RemoteLink #settings-remote-state { height: auto; margin-bottom: 1; }
-    RemoteLink Horizontal { height: auto; }
+    RemoteLink #settings-remote-state { height: auto; margin: 1 0; }
     """
 
     def __init__(self, controller: RemoteController | None = None, *, id: str | None = None):
@@ -147,14 +147,15 @@ class RemoteLink(Vertical):
         return self._controller
 
     def compose(self) -> ComposeResult:
-        # Here, not at the top: App settings, which holds the form's format, mounts this.
-        from aisquare.cli.ui.views.app_settings import section_title
-
-        yield Static(section_title(*TITLE), id="settings-remote-title", classes="section")
-        yield Static(Text(LINK_ABOUT), id="settings-remote-about", classes="about")
+        yield Section(*TITLE, id="settings-remote-title")
         yield Static("", id="settings-remote-state")
-        with Horizontal():
-            yield Button(OPEN_LABEL, id="settings-remote-open", variant="primary", compact=True)
+        # What the page holds, the panel's words (SU2) for its button.
+        yield SettingRow(
+            None,
+            ButtonRow(Button(OPEN_LABEL, id="settings-remote-open", variant="primary")),
+            help=LINK_ABOUT,
+            id="settings-remote-open-row",
+        )
 
     def on_mount(self) -> None:
         self.remote_link_paint()
@@ -204,9 +205,7 @@ class TokenSlot(Vertical):
     """
 
     DEFAULT_CSS = """
-    TokenSlot { height: auto; margin: 1 0 0 0; }
-    TokenSlot #settings-remote-token-title { height: 1; text-style: bold; }
-    TokenSlot .remote-token-about { height: auto; color: $text-muted; }
+    TokenSlot { height: auto; }
     TokenSlot #settings-remote-token-row { height: auto; margin: 1 0 0 0; }
     TokenSlot #settings-remote-token-field { width: 1fr; max-width: 60; }
     TokenSlot #settings-remote-token-row Button { margin: 0 0 0 2; }
@@ -215,10 +214,10 @@ class TokenSlot(Vertical):
     """
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(TOKEN_TITLE), id="settings-remote-token-title")
-        yield Static(Text(TOKEN_ABOUT), classes="remote-token-about")
+        yield Section(TOKEN_TITLE, id="settings-remote-token-title")
+        yield Note(TOKEN_ABOUT, classes="remote-token-about")
         yield Static(Text(ENV_TOKEN), id="settings-remote-token-env")
-        yield Static(
+        yield Note(
             Text.assemble("A free one: ", (AUTHTOKEN_FROM, f"link {AUTHTOKEN_FROM}")),
             id="settings-remote-token-link",
             classes="remote-token-about",
@@ -243,9 +242,9 @@ class TokenSlot(Vertical):
         """*Replace your ngrok token* where there is one, else *Paste…*; the line saying that
         ``NGROK_AUTHTOKEN`` wins over what is saved here, while it is set."""
         title = REPLACE_TITLE if replacing else TOKEN_TITLE
-        shown = self.query_one("#settings-remote-token-title", Static)
+        shown = self.query_one("#settings-remote-token-title", Section)
         if str(shown.content) != title:
-            shown.update(Text(title))
+            shown.update(Text(title, style="bold"))
         self.query_one("#settings-remote-token-env").display = env_token
 
     @on(Button.Pressed, "#settings-remote-token-open")
@@ -343,13 +342,12 @@ class NgrokMissing(Vertical):
     DEFAULT_CSS = """
     NgrokMissing { height: auto; margin: 1 0 0 0; }
     NgrokMissing #settings-remote-ngrok-line { height: auto; color: $warning; }
-    NgrokMissing Horizontal { height: auto; margin: 1 0 0 0; }
+    NgrokMissing ButtonRow { margin: 1 0 0 0; }
     """
 
     def compose(self) -> ComposeResult:
         yield Static(Text(f"✗ {NGROK_MISSING}"), id="settings-remote-ngrok-line")
-        with Horizontal():
-            yield Button("Check again", id="settings-remote-ngrok-fix", compact=True)
+        yield ButtonRow(Button("Check again", id="settings-remote-ngrok-fix"))
 
     @on(Button.Pressed, "#settings-remote-ngrok-fix")
     def _fix_pressed(self, event: Button.Pressed) -> None:
