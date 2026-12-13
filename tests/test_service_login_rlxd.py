@@ -215,3 +215,19 @@ def test_the_service_under_rlxd_tells_rlxd_start_at_login_as_it_reads_it() -> No
     assert health.state == "ok" and "taken away outside rlx" in (health.detail or "")
     assert part.every == service_rlxd.AUTOSTART_SECONDS == 600.0
     assert [p.name for p in service_rlxd.parts(pipe, 4242)][-2:] == ["autostart", "tray"]
+
+
+@pytest.mark.usefixtures("linux")
+def test_an_rlxd_unit_is_ours_to_refresh_where_rlxd_moved(
+    login_os: LoginOs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first, moved = tmp_path / "a" / "rlxd", tmp_path / "b" / "rlxd"
+    for program in (first, moved):
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(service_login, "installed_rlxd", lambda: first)
+    assert _rlx("service", "install").exit_code == 0
+    monkeypatch.setattr(service_login, "installed_rlxd", lambda: moved)
+
+    assert service_login.refresh_the_item() is True, "an rlxd unit is rlx's own"
+    assert f"ExecStart={moved} serve --at-login" in _unit_lines()
