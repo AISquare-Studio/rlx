@@ -2506,7 +2506,7 @@ def _home_now(found: Plan) -> Path:
     was renamed (the old name gone, or a link to the new one once step ``link`` made it),
     else the old."""
     old = found.old_root
-    renamed = not os.path.lexists(old) or os.path.islink(old) or _a_junction(old)
+    renamed = not os.path.lexists(old) or _a_link(old)
     if not found.named and os.path.isdir(found.new_root) and renamed:
         return found.new_root
     return old
