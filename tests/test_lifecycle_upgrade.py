@@ -4586,6 +4586,131 @@ def test_no_service_running_the_upgrade_neither_stops_nor_starts_one(
     assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
 
 
+# --- under rlxd (#19, SP1): one rlxd stop and one start replace the quit request ----------------
+
+
+NO_SERVICE_ON_WINDOWS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="native Windows runs no rlx service in this release: service_rlxd.find finds no "
+    "rlxd there, and start_service says NOT_HERE before it would ask one (#19 SP1, point 8); "
+    "test_on_native_windows_the_upgrade_asks_no_rlxd_for_a_service is Windows' own",
+)
+
+
+@pytest.fixture
+def rlxd_service(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """rlxd installed beside rlx, running the service (a fake: ``tests/test_service_under_rlxd``);
+    what it is asked kept in ``order`` with how many installs had run, and the service's record
+    its child writes kept and taken away here."""
+    from aisquare.core import instances
+    from aisquare.services import service_rlxd
+    from tests.test_service_under_rlxd import FakeRlxd
+
+    held: list[Any] = []
+    order: list[tuple[str, int]] = []
+
+    def serve() -> None:
+        order.append(("serve", len(machine.installs)))
+        with instances.gate():
+            held.append(instances.register(instances.describe_this_process(kind="service")))
+
+    fake = FakeRlxd(
+        up=True,
+        runs=True,
+        on_serve=serve,
+        on_stop=lambda: order.append(("stop", len(machine.installs))),
+    )
+    fake.order = order  # type: ignore[attr-defined]
+    monkeypatch.setattr(service_rlxd, "find", lambda timeout=0.0: fake)
+    yield fake
+    for registration in held:
+        registration.deregister()
+
+
+@NO_SERVICE_ON_WINDOWS
+def test_under_rlxd_the_upgrade_stops_rlxd_before_uv_and_asks_it_to_run_the_service_after(
+    runner: CliRunner, tool: Tool, machine: Machine, rlxd_service: Any
+) -> None:
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert rlxd_service.order == [("stop", 0), ("serve", 1)], "rlxd stop before uv, a start after"
+    notes = _one_object(result.stdout)["notes"]
+    assert any(note.startswith("the rlx service runs again (pid ") for note in notes), notes
+
+
+@NO_SERVICE_ON_WINDOWS
+def test_under_rlxd_a_service_stopped_with_rlxd_before_the_service_step_still_runs_again(
+    runner: CliRunner, tool: Tool, machine: Machine, rlxd_service: Any
+) -> None:
+    """``--restart-daemons`` stops rlxd, and its service child with it, before the service's own
+    step: the service ran all the same, read before, and runs again after."""
+    status = rlxd_service.daemon_status
+
+    def read_then_stopped() -> Any:
+        found = status()
+        rlxd_service.up = rlxd_service.runs = False  # the daemons' step stops rlxd next
+        rlxd_service.daemon_status = status
+        return found
+
+    rlxd_service.daemon_status = read_then_stopped
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert rlxd_service.order == [("serve", 1)], rlxd_service.order
+    notes = _one_object(result.stdout)["notes"]
+    assert any(note.startswith("the rlx service runs again (pid ") for note in notes), notes
+
+
+@NO_SERVICE_ON_WINDOWS
+def test_an_old_python_service_still_running_is_stopped_before_rlxd_starts_the_service(
+    runner: CliRunner,
+    tool: Tool,
+    machine: Machine,
+    rlxd_service: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0.10.2's service, started without rlxd, runs at the upgrade: its quit request stops it
+    before uv runs, and rlxd runs the service after, never beside it."""
+    from aisquare.core import instances
+
+    rlxd_service.up = rlxd_service.runs = False  # installed, not running
+    with instances.gate():  # 0.10.2's way: its own process, no rlxd above it
+        old = instances.register(instances.describe_this_process(kind="service"))
+
+    def quit_asked(instance: Any, *, by: Any) -> None:
+        rlxd_service.order.append(("quit", len(machine.installs)))
+        old.deregister()
+
+    monkeypatch.setattr(instances, "request_quit", quit_asked)
+    monkeypatch.setattr(instances, "wait_gone", lambda instance, timeout, **_: True)
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert rlxd_service.order == [("quit", 0), ("serve", 1)], rlxd_service.order
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own sequence")
+def test_on_native_windows_the_upgrade_asks_no_rlxd_for_a_service(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Windows runs no rlx service in this release (#19 SP1, point 8): with rlxd installed
+    beside rlx, the upgrade asks it nothing of the service, neither a stop nor a start, and
+    says nothing of one."""
+    from aisquare.services import service_rlxd, upgrade_daemons
+
+    asked: list[Any] = []
+    monkeypatch.setattr(upgrade_daemons, "installed_rlxd", lambda: Path("C:/rlx/rlxd.exe"))
+    monkeypatch.setattr(service_rlxd, "Rlxd", lambda *args, **kwargs: asked.append(args))
+    assert service_rlxd.find() is None
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert asked == [], "no rlxd asked of the service"
+    assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
+
+
 def test_a_service_that_did_not_run_but_starts_at_login_runs_after_the_upgrade(
     runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

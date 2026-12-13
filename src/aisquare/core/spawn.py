@@ -465,6 +465,13 @@ SEAMS: dict[str, Seam] = {
         "session, and it outlives the command (or the upgrade) that started it (#32)",
         strips_identity=True,
     ),
+    "aisquare/services/service_rlxd.py::_exec_rlxd": Seam(
+        EXCLUDED,
+        "`rlx service run` (and the login item's `--at-login`) replaced by `rlxd serve "
+        "--service`, where rlxd is installed: the OS that started the service keeps rlxd, which "
+        "runs it (#19); rlx's own daemon, not an agent session",
+        strips_identity=True,
+    ),
     "aisquare/services/service_host.py::_detached": Seam(
         EXCLUDED,
         "the rlx service's own workers, one at a time: the usage sweep, the anonymous usage "

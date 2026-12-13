@@ -45,6 +45,7 @@ pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES
 mod attach;
 mod brain;
 pub mod bus;
+mod child;
 pub mod child_env;
 mod claude;
 mod cli;
@@ -79,9 +80,11 @@ pub(crate) mod scheduler;
 mod secrets;
 mod serve;
 mod server;
+mod service;
 mod settings;
 mod spaces;
 mod spawn;
+mod supervise;
 #[cfg(feature = "debug-methods")]
 mod test_hook;
 mod token;
@@ -134,6 +137,14 @@ enum Action {
         #[cfg_attr(feature = "gate-dev-mode", arg(long))]
         #[cfg_attr(not(feature = "gate-dev-mode"), arg(skip))]
         gate_dev_mode: bool,
+        /// Run the rlx service too: its child, `rlx service run --under-rlxd`, and its
+        /// tray. If rlxd already runs for the home, ask it to run the service, and exit 0.
+        #[arg(long)]
+        service: bool,
+        /// Started by the OS at login, as the rlx service: --service, and an rlxd that
+        /// already runs is no failure (exit 0), so the OS does not start it again.
+        #[arg(long)]
+        at_login: bool,
     },
     /// Print rlxd's status.
     Status {
@@ -403,13 +414,17 @@ pub fn main() -> ExitCode {
         Action::Serve {
             detach: true,
             gate_dev_mode,
+            service,
+            at_login,
             ..
-        } => serve::detach(gate_dev_mode),
+        } => serve::detach(gate_dev_mode, service || at_login),
         Action::Serve {
             background,
             gate_dev_mode,
+            service,
+            at_login,
             ..
-        } => serve::serve(background, gate_dev_mode),
+        } => serve::serve(background, gate_dev_mode, service || at_login),
         Action::Status { json } => cli::status(json),
         Action::Stop => cli::stop(),
         Action::ProbeDeny => runner::probe_deny(),

@@ -85,9 +85,12 @@ pub mod kinds {
     pub const REMOTE: &str = "remote";
     /// `rlx board -w`.
     pub const BOARD_WATCH: &str = "board_watch";
+    /// The rlx service's child, `rlx service run --under-rlxd`, which rlxd runs when asked
+    /// (#19, SP1).
+    pub const SERVICE: &str = "service";
 
     /// Every kind above.
-    pub const ALL: &[&str] = &[RLXD, BRAIN, WATCH, SERVE, REMOTE, BOARD_WATCH];
+    pub const ALL: &[&str] = &[RLXD, BRAIN, WATCH, SERVE, REMOTE, BOARD_WATCH, SERVICE];
 }
 
 impl DaemonRecord {

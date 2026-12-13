@@ -132,6 +132,8 @@ pub struct Daemon {
     brain: Arc<Brain>,
     /// Claude Code's secrets the app set (#52): their names, and the brain that keeps them.
     secrets: Arc<Secrets>,
+    /// The rlx service, which rlxd runs when asked (#19, SP1).
+    service: Arc<crate::service::Service>,
 }
 
 /// What a connection was let in as.
@@ -276,6 +278,7 @@ impl Daemon {
         env: Arc<Env>,
         brain: Arc<Brain>,
         secrets: Arc<Secrets>,
+        service: Arc<crate::service::Service>,
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
         let settings = Arc::new(settings);
@@ -340,12 +343,18 @@ impl Daemon {
             gate,
             brain,
             secrets,
+            service,
         })
     }
 
     /// The resident Python brain.
     pub fn brain(&self) -> &Brain {
         &self.brain
+    }
+
+    /// The rlx service (#19, SP1).
+    pub fn service(&self) -> &crate::service::Service {
+        &self.service
     }
 
     /// The home's event bus.
@@ -740,6 +749,13 @@ impl Daemon {
                 let data = object(&json!({"pid": self.pid}));
                 return Answer::Stop(Envelope::ok(data).with_id(id));
             }
+            methods::SERVICE_START => match serde_json::to_value(self.service.ask()) {
+                Ok(Value::Object(data)) => Ok(data),
+                _ => Err(error(
+                    codes::INTERNAL,
+                    "status.service did not print as an object",
+                )),
+            },
             methods::HOOK_PING => match cli_only(session, methods::HOOK_PING) {
                 Ok(()) => crate::brain::ping(&self.brain).await,
                 Err(refused) => Err(refused),
@@ -1212,6 +1228,7 @@ impl Daemon {
         status.dev_features = crate::dev_features();
         status.claude = self.claude().await;
         status.brain = self.brain.status();
+        status.service = self.service.status();
         (status.runs.live, status.runs.queued) = self.runner.counts();
         status.jobs = match &self.scheduler {
             Ok(scheduler) => scheduler.status(),
@@ -3281,6 +3298,7 @@ fn served() -> Vec<&'static str> {
     let mut served = vec![
         methods::STATUS,
         methods::STOP,
+        methods::SERVICE_START,
         methods::HOOK_PING,
         methods::HOOK,
         methods::EVENTS_SUBSCRIBE,

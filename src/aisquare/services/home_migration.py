@@ -2604,7 +2604,16 @@ def _move_home(*, drop_cache: bool, say: Callable[[str], None]) -> Moved | None:
     try:
         moved = _move_quiet_home(found, drop_cache=drop_cache, say=say)
     except (MigrationRefused, MigrationFailed) as exc:
-        if stopped:
+        # Never started on a home half moved, as the pausing move holds it (#19, SP1): rlxd,
+        # which runs it now, reads no move's journal, and would serve the home as it stands.
+        held = (isinstance(exc, MigrationFailed) and not exc.rolled_back) or _part_way(found)
+        if stopped and held:
+            exc.reason = (
+                f"{exc.reason}; rlx's service stays stopped until the move is run again, "
+                "which finishes it"
+            )
+            exc.args = (exc.reason,)
+        elif stopped:
             exc.reason = f"{exc.reason}; {_start_the_service_again()}"
             exc.args = (exc.reason,)
         raise

@@ -1,0 +1,13 @@
+#!/bin/sh
+# fake-service/ends: a child that ends on purpose, saying why, as one asked to quit or
+# refused beside another release does: rlxd must not start it again until asked.
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$$ $RLXD_SERVICE_PARENT" >> "$home/fake-service.starts"
+printf '%s\n' "{\"hello\":{\"pid\":$$,\"rlx_version\":\"0.0.0\"}}"
+printf '%s\n' '{"ended":"asked to quit"}'
+exit 0

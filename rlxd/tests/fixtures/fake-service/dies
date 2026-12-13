@@ -1,0 +1,12 @@
+#!/bin/sh
+# fake-service/dies: a child that dies as it starts, as an rlx that cannot import would:
+# rlxd must start it again with backoff and say so in status.service.
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$$ $RLXD_SERVICE_PARENT" >> "$home/fake-service.starts"
+echo "fake-service/dies: dying at start" >&2
+exit 1

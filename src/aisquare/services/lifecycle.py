@@ -1738,14 +1738,17 @@ def upgrade(
         raise UpgradeRefused(plan.reason, plan.command)
     unkept = _keep_the_numbers(plan)
     # Before the installer: nothing is imported after.
-    from aisquare.services import app_entry, service_host, service_login
+    from aisquare.services import app_entry, service_host, service_login, service_rlxd
 
+    # Whether the service runs, read before the daemons stop: one rlxd runs (#19, SP1) stops
+    # with rlxd, and would then read as never having run, and not be started again.
+    ran_under_rlxd = _service_runs_under_rlxd(service_rlxd)
     if around is not None:
         # The daemons stop first (4.2), so its last check refuses with nothing stopped. A rlx
         # service that then will not stop raises through the caller's guard_daemons, which
         # starts them again.
         around.before_install()
-    service_ran = _stop_the_service(plan.command)
+    service_ran = _stop_the_service(plan.command) or ran_under_rlxd
     # One that did not run is started after too when it starts at login, as the next login
     # would start it, so the tray shows now and not only from that login (SV1). Read before the
     # installer, as everything this process reads of the service is.
@@ -1971,6 +1974,16 @@ def _refresh_the_login_item(plan: UpgradePlan) -> None:
     an item left as it was still starts the service."""
     command = [str(plan.route.facts.executable), "-P", "-m", "aisquare", "service", "refresh"]
     install_route.run_captured(command, timeout=VERSION_CHECK_TIMEOUT_SECONDS)
+
+
+def _service_runs_under_rlxd(service_rlxd: ModuleType) -> bool:
+    """Whether rlxd runs the service now (#19, SP1): asked to run it, and not told since that it
+    ended. Never raises: one that cannot be told is none."""
+    try:
+        found = service_rlxd.find(service_rlxd.STATUS_TIMEOUT_SECONDS)
+        return bool(service_rlxd.runs_it(found))
+    except Exception:
+        return False
 
 
 def _stop_the_service(command: str) -> bool:

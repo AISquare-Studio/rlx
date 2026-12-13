@@ -2812,6 +2812,27 @@ fn the_brain_builders_print_what_the_schema_accepts() {
 }
 
 #[test]
+fn a_status_says_the_service_rlxd_runs_and_one_from_before_it_reads_as_none() {
+    let mut status = example("status-reply.json");
+    status["service"] = json!({"wanted": true, "pid": 4242, "restarts": 1, "tray_pid": 4243});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["service"] = json!({"wanted": true, "restarts": 3, "backoff_ms": 1000,
+        "error": {"code": "service_exited", "message": "it ended (exit status: 1)"}});
+    assert_eq!(agrees::<StatusData>("status-reply.json", &status), status);
+    status["service"] = json!({"wanted": true, "restarts": 0, "pid": 0});
+    both_refuse::<StatusData>("status-reply.json", status.clone());
+    let mut before = example("status-reply.json");
+    before.as_object_mut().unwrap().remove("service");
+    assert_valid("status-reply.json", &before);
+    let read: StatusData = serde_json::from_value(before).unwrap();
+    assert_eq!(
+        read.service,
+        rlxd_proto::Service::default(),
+        "not wanted, none running"
+    );
+}
+
+#[test]
 fn a_status_says_why_no_brain_runs_and_how_long_until_the_next_start() {
     let mut status = example("status-reply.json");
     status["brain"] = json!({"restarts": 3, "handled": 41, "queued": 2, "backoff_ms": 2000,
