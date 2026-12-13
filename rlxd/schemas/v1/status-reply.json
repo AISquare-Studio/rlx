@@ -4,6 +4,10 @@
   "description": "`status`'s reply data.\n\n```json\n{\"version\": \"0.11.0\", \"pid\": 4242, \"platform\": \"macos\", \"protocol_version\": 1,\n \"capabilities\": [], \"seq\": 0, \"clients\": {\"app\": 0, \"tui\": 0, \"remote\": 0, \"cli\": 1},\n \"gate\": \"unsigned app at its install path\", \"gate_trust\": \"unsigned\",\n \"gate_holder_trust\": \"unsigned_user\",\n \"brain\": {\"pid\": 4243, \"restarts\": 0, \"handled\": 12, \"queued\": 0},\n \"claude\": {\"installed\": true, \"version\": \"2.1.314\", \"signed_in\": true,\n            \"auth_method\": \"claude.ai\", \"account\": \"…\", \"plan\": \"pro\"},\n \"runs\": {\"live\": 0, \"queued\": 0}, \"jobs\": {\"count\": 0},\n \"paths\": {\"home\": \"…\", \"socket\": \"…\", \"lock\": \"…\", \"token\": \"…\", \"logs\": \"…\"}}\n```\n\n`runs` and `jobs` hold zeros until the runner and the scheduler fill them, and `seq` is\n0 until the event bus does.",
   "type": "object",
   "properties": {
+    "autostart": {
+      "description": "Start at login (handoff addendum 7.2, #19 SP2), as rlx last said it: read as the\nservice starts, every ten minutes while it runs, and on `rlxd autostart` or\n`autostart.refresh`. Absent until one of those has read it.",
+      "$ref": "#/$defs/Autostart"
+    },
     "brain": {
       "description": "The resident Python brain (1.6).",
       "$ref": "#/$defs/Brain"
@@ -118,6 +122,26 @@
     "paths"
   ],
   "$defs": {
+    "Autostart": {
+      "description": "`status.autostart` (handoff addendum 7.2, #19 SP2): start at login, as rlx says it.\n`choice` is `config.toml`'s `[service] start_at_login`, the one store, `null` while none\nwas made (which means on); `registered`, whether this home's login item is in place and\nthe OS starts it. rlxd's settings hold no such key.",
+      "type": "object",
+      "properties": {
+        "choice": {
+          "description": "The person's choice: `true`, `false`, or `null` while none was made.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "registered": {
+          "description": "Whether this home's login item is registered, the OS starting it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "registered"
+      ]
+    },
     "Brain": {
       "description": "The resident Python brain, `rlx brain --stdio`, which rlxd starts and keeps running\n(1.6).",
       "type": "object",
@@ -498,6 +522,10 @@
       "description": "`status.service`: the rlx service rlxd runs, when asked.",
       "type": "object",
       "properties": {
+        "at_login": {
+          "description": "Whether the OS started this rlxd at login, as the rlx service (`rlxd serve\n--at-login`, #19 SP2). Absent when it did not.",
+          "type": "boolean"
+        },
         "backoff_ms": {
           "description": "While rlxd waits to start it again: how long that wait is, in milliseconds, which\ndoubles with each start that fails, up to 30 s.",
           "type": "integer",

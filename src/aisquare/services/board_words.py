@@ -239,7 +239,7 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "project switch", "project unpin", "remote allow-write", "remote install-page", "remote needs",
     "remote regenerate-password", "remote revoke", "remote serve", "remote status", "reports list",
     "reports prune", "reports seal", "reports show", "reports stats", "service install",
-    "service refresh", "service restart", "service run", "service start", "service status",
+    "service reconcile", "service refresh", "service restart", "service run", "service start", "service status",
     "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
     "share preview", "share reset-id", "share status", "star reset", "star status", "task add",
     "task block", "task claim",

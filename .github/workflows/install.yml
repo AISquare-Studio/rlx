@@ -32,6 +32,11 @@ on:
       # The acceptance criterion is a green `doctor`, so a change to the checks
       # can break this workflow without touching a single line of the script.
       - src/aisquare/services/diagnostics.py
+      # The login item and what it runs (#19): the service jobs register a real one.
+      - src/aisquare/services/service_login.py
+      - src/aisquare/services/service_rlxd.py
+      - rlxd/crates/rlxd/src/service.rs
+      - rlxd/crates/rlxd/src/autostart.rs
   push:
     branches: [main, "rc/**"]
   schedule:
@@ -40,9 +45,11 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "Every job, or only linux-service-tray (SV3's end-to-end run)"
+        description: "Every job, only linux-service-tray (SV3's end-to-end run), or only the
+          service jobs, linux-service-tray and macos-service-rlxd (#19: the login item runs
+          rlxd)"
         type: choice
-        options: [all, linux-service-tray]
+        options: [all, linux-service-tray, service-rlxd]
         default: all
 
 # Grouped by event as well as ref, as in ci.yml: by ref alone the daily run
@@ -59,7 +66,7 @@ jobs:
     name: static (shellcheck, shfmt, dash, ash)
     # Every job but powershell and linux-service-tray needs this one, so a dispatch that asks
     # for linux-service-tray alone skips them all here.
-    if: inputs.job != 'linux-service-tray'
+    if: inputs.job != 'linux-service-tray' && inputs.job != 'service-rlxd'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -162,7 +169,7 @@ jobs:
 
   powershell:
     name: install.ps1 (parse + analyse)
-    if: inputs.job != 'linux-service-tray'
+    if: inputs.job != 'linux-service-tray' && inputs.job != 'service-rlxd'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -632,13 +639,16 @@ jobs:
     #    manager as KDE Plasma puts its own at login) gets the tray icon: the tray registers
     #    with a StatusNotifierWatcher stand-in started after the service and after the tray
     #    (tests/install/sni_watcher.py), within half a minute of the desktop;
-    # 3. the panel restarting gets the icon back, and so does the service restarting.
+    # 3. the panel restarting gets the icon back, and so does the service restarting;
+    # 4. #19 SP2: with rlxd from THIS tree installed beside rlx, a NAMED home's user unit
+    #    (`rlx-<tag>.service`, a tag no person's home has) runs rlxd: its MainPID's exe is
+    #    that rlxd, which says it started at login; the uninstall leaves nothing.
     # The matrix's fedora:41 cell runs install.sh as root in a container: no systemd user
     # manager runs there, and SELinux does not enforce in a container, so neither is checked
     # there. Dispatched alone with job=linux-service-tray.
     name: the service from its user unit, and its tray on a desktop that comes after it
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -800,11 +810,102 @@ jobs:
           test "$took" -le 60
           doctor_says "; its tray icon shows" 15
 
+      - name: "#19 SP2: a named home's user unit runs rlxd"
+        run: |
+          # rlxd from THIS tree, where rlx finds it installed: beside rlx, in uv's tool bin.
+          cargo build --manifest-path rlxd/Cargo.toml -p rlxd --locked
+          install -m 0755 rlxd/target/debug/rlxd "$HOME/.local/bin/rlxd"
+          rlxd="$(readlink -f "$HOME/.local/bin/rlxd")"
+          home="$RUNNER_TEMP/named-home"
+          mkdir -p "$home"
+          printf 'api_url = "http://127.0.0.1:9"\n\n[sharing]\nactive_ping = false\n' > "$home/config.toml"
+          tag=$(printf '%s' "$home" | sha256sum | cut -c1-8)
+          unit="rlx-$tag.service"
+          echo "NAMED_UNIT=$unit" >> "$GITHUB_ENV"
+          echo "NAMED_HOME=$home" >> "$GITHUB_ENV"
+          RLX_HOME="$home" rlx service install --no-linger
+          systemctl --user is-enabled "$unit"
+          for _ in $(seq 1 60); do systemctl --user is-active --quiet "$unit" && break; sleep 1; done
+          systemctl --user is-active "$unit"
+          grep -qxF "ExecStart=$rlxd serve --at-login" "$HOME/.config/systemd/user/$unit"
+          pid=$(systemctl --user show -p MainPID --value "$unit")
+          exe=$(readlink -f "/proc/$pid/exe")
+          echo "$unit: MainPID $pid runs $exe"
+          test "$exe" = "$rlxd"
+          test "$(systemctl --user list-unit-files | grep -cE '^rlxd(-[0-9a-f]+)?\.service')" -eq 0
+          for _ in $(seq 1 60); do RLX_HOME="$home" rlxd status --json >/dev/null 2>&1 && break; sleep 1; done
+          RLX_HOME="$home" rlxd status --json | python -c 'import json,sys; s=json.load(sys.stdin)["data"]["service"]; print(s); assert s.get("at_login") is True and s.get("wanted") is True'
+          RLX_HOME="$home" rlx service uninstall
+          if systemctl --user is-enabled --quiet "$unit"; then echo "::error::$unit still enabled"; exit 1; fi
+          test ! -e "$HOME/.config/systemd/user/$unit"
+
       - name: What the service, systemd and the installer said
         if: always()
         run: |
+          systemctl --user status "${NAMED_UNIT:-rlx-none.service}" --no-pager || true
+          tail -n 40 "${NAMED_HOME:-/nonexistent}/rlxd/logs/rlxd.log" || true
           systemctl --user status rlx.service --no-pager || true
           journalctl --user -u rlx.service --no-pager | tail -n 60 || true
           systemctl --user show-environment || true
           tail -n 80 "$HOME/.rlx/logs/service.log" || true
           tail -n 40 "$RUNNER_TEMP/install.log" || true
+
+  macos-service-rlxd:
+    # #19 SP2, on a real launchd: with rlxd from THIS tree installed beside rlx, a NAMED home's
+    # LaunchAgent (`studio.aisquare.rlx.service.<tag>`, a tag no person's home has) runs rlxd:
+    # `launchctl print` names it, one plist is in ~/Library/LaunchAgents, and rlxd, launchd's
+    # child, says it is its own responsible process with nothing disclaimed. The uninstall
+    # leaves nothing loaded and no plist. Dispatched alone with job=service-rlxd.
+    name: macOS, a named home's LaunchAgent runs rlxd
+    if: inputs.job != 'linux-service-tray'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: rlx from a wheel of THIS tree, a uv tool; rlxd from THIS tree beside it
+        run: |
+          python -m pip install --upgrade pip build uv >/dev/null
+          python -m build --wheel --outdir dist .
+          set -- dist/*.whl
+          uv tool install --python 3.13 "$1"
+          bin="$(uv tool dir --bin)"
+          echo "$bin" >> "$GITHUB_PATH"
+          cargo build --manifest-path rlxd/Cargo.toml -p rlxd --locked
+          install -m 0755 rlxd/target/debug/rlxd "$bin/rlxd"
+
+      - name: The named home's LaunchAgent runs rlxd, launchd's own child
+        run: |
+          rlxd="$(command -v rlxd)"
+          home="$RUNNER_TEMP/named-home"
+          mkdir -p "$home"
+          printf 'api_url = "http://127.0.0.1:9"\n\n[sharing]\nactive_ping = false\n' > "$home/config.toml"
+          tag=$(printf '%s' "$home" | shasum -a 256 | cut -c1-8)
+          label="studio.aisquare.rlx.service.$tag"
+          echo "NAMED_HOME=$home" >> "$GITHUB_ENV"
+          echo "NAMED_LABEL=$label" >> "$GITHUB_ENV"
+          RLX_HOME="$home" rlx service install
+          launchctl print "gui/$(id -u)/$label" | tee "$RUNNER_TEMP/print.txt"
+          grep -qF "$rlxd" "$RUNNER_TEMP/print.txt"
+          test "$(ls ~/Library/LaunchAgents | grep -cxF "$label.plist")" -eq 1
+          for _ in $(seq 1 60); do RLX_HOME="$home" rlxd status --json >/dev/null 2>&1 && break; sleep 1; done
+          RLX_HOME="$home" rlxd status --json | python -c 'import json,sys; s=json.load(sys.stdin)["data"]["service"]; print(s); assert s.get("at_login") is True and s.get("wanted") is True'
+          grep -E "responsibility: rlxd is its own responsible process$" "$home/rlxd/logs/rlxd.log"
+          RLX_HOME="$home" rlx service uninstall
+          if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "::error::$label still loaded"; exit 1; fi
+          test ! -e "$HOME/Library/LaunchAgents/$label.plist"
+
+      - name: What launchd, rlxd and the service said
+        if: always()
+        run: |
+          launchctl print "gui/$(id -u)/${NAMED_LABEL:-none}" 2>&1 | head -n 40 || true
+          tail -n 40 "${NAMED_HOME:-/nonexistent}/rlxd/logs/rlxd.log" || true
+          tail -n 40 "${NAMED_HOME:-/nonexistent}/rlxd/logs/service.log" || true
+          tail -n 40 "$HOME/Library/Logs/rlx/${NAMED_LABEL:-none}.log" || true

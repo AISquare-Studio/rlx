@@ -749,6 +749,11 @@ impl Daemon {
                 let data = object(&json!({"pid": self.pid}));
                 return Answer::Stop(Envelope::ok(data).with_id(id));
             }
+            methods::AUTOSTART_REFRESH => self
+                .service
+                .refresh_autostart()
+                .await
+                .map(crate::autostart::data_of),
             methods::SERVICE_START => match serde_json::to_value(self.service.ask()) {
                 Ok(Value::Object(data)) => Ok(data),
                 _ => Err(error(
@@ -1229,6 +1234,7 @@ impl Daemon {
         status.claude = self.claude().await;
         status.brain = self.brain.status();
         status.service = self.service.status();
+        status.autostart = self.service.autostart();
         (status.runs.live, status.runs.queued) = self.runner.counts();
         status.jobs = match &self.scheduler {
             Ok(scheduler) => scheduler.status(),
@@ -3299,6 +3305,7 @@ fn served() -> Vec<&'static str> {
         methods::STATUS,
         methods::STOP,
         methods::SERVICE_START,
+        methods::AUTOSTART_REFRESH,
         methods::HOOK_PING,
         methods::HOOK,
         methods::EVENTS_SUBSCRIBE,

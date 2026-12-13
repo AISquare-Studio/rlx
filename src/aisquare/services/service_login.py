@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -64,6 +64,10 @@ RUN_ARGS: tuple[str, ...] = ("service", "run", "--at-login")
 """What the OS runs: ``rlx service run`` in the foreground, as launchd and systemd expect, told
 it was started at login, where a refusal (one runs already) is no crash to restart
 (``cli.service``)."""
+RLXD_ARGS: tuple[str, ...] = ("serve", "--at-login")
+"""What the OS runs where rlxd is installed (#19, SP2): ``<rlxd> serve --at-login``, which runs
+the service as its child (``services.service_rlxd``), and where an rlxd that runs already is no
+crash to restart. Without rlxd, :data:`RUN_ARGS` still."""
 RESTART_SECONDS = 5
 """systemd's RestartSec: the wait before a failed service is started again."""
 STDERR_FOLDER = ("Library", "Logs", "rlx")
@@ -354,7 +358,25 @@ def not_an_install() -> str | None:
 
 
 def service_argv() -> list[str]:
-    return [str(entry_point()), *RUN_ARGS]
+    """What this home's item runs: ``<installed rlxd> serve --at-login`` where rlxd is installed
+    beside rlx (#19, SP2), else ``<rlx> service run --at-login``. Either way only from an install
+    (:func:`entry_point`): a checkout's code never becomes the home's service, and rlxd runs the
+    ``rlx`` installed beside it."""
+    entry = entry_point()
+    rlxd = installed_rlxd()
+    if rlxd is not None:
+        return [str(rlxd), *RLXD_ARGS]
+    return [str(entry), *RUN_ARGS]
+
+
+def installed_rlxd() -> Path | None:
+    """The rlxd installed beside rlx (``upgrade_daemons.installed_rlxd``), which the item runs;
+    ``None`` where there is none, and on native Windows, which runs no rlx service yet."""
+    if sys.platform == "win32":
+        return None
+    from aisquare.services import upgrade_daemons
+
+    return upgrade_daemons.installed_rlxd()
 
 
 def service_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -546,14 +568,15 @@ def _body_env(how: How, body: bytes) -> dict[str, str]:
 
 
 def _ours(how: How, body: bytes) -> bool:
-    """Whether a file at this home's item path is rlx's: its label, or its ``service run``."""
+    """Whether a file at this home's item path is rlx's: its label, or its ``service run``, or
+    rlxd's ``serve --at-login`` (#19, SP2), which runs the service."""
     if how == "launchd":
         try:
             return bool(plistlib.loads(body).get("Label") == label())
         except Exception:  # not a plist at all: not ours to rewrite
             return False
     return any(
-        line.startswith("ExecStart=") and " service run" in line
+        line.startswith("ExecStart=") and (" service run" in line or " serve --at-login" in line)
         for line in body.decode(errors="replace").splitlines()
     )
 
@@ -645,6 +668,38 @@ def at_login_state() -> AtLogin:
     if off is not None and choice is False:
         off = OFF_IN_RLX
     return AtLogin(how, off is None, item, choice, off)
+
+
+@dataclass(frozen=True)
+class Autostart:
+    """``status.autostart`` (handoff addendum 7.2): the choice (``None`` while none was made,
+    which means on) and whether this home's item is registered, the OS starting it."""
+
+    choice: bool | None
+    registered: bool
+
+    def to_json(self) -> dict[str, Any]:
+        return {"choice": self.choice, "registered": self.registered}
+
+
+TAKEN_AWAY_BY_THE_OS = (REMOVED, OFF_IN_LOGIN_ITEMS, UNIT_DISABLED)
+"""How the OS takes the item away (7.2): its file removed, its label off in Login Items, its
+unit disabled or masked."""
+
+
+def reconcile_the_choice() -> tuple[Autostart, bool]:
+    """``rlx service reconcile`` (#19, SP2; handoff addendum 7.2): the choice says on, and the
+    OS took the item away (:data:`TAKEN_AWAY_BY_THE_OS`), so the choice is written off
+    (``start_at_login = false``), as the person's removal was a choice too. Never re-adds the
+    item, never touches the OS. How it stands then, and whether it wrote. What the service runs
+    under rlxd at its start and every ten minutes (``service_rlxd.AutostartPart``)."""
+    state = at_login_state()
+    wrote = False
+    if state.choice is True and not state.on and state.why_off in TAKEN_AWAY_BY_THE_OS:
+        _keep_the_choice(False)
+        wrote = True
+        state = replace(state, choice=False)
+    return Autostart(state.choice, state.on), wrote
 
 
 def _turned_off_by_the_os(how: How) -> str | None:
@@ -1450,9 +1505,12 @@ def bus_name_owned(address: str, name: str) -> bool | None:
 
 __all__ = [
     "LABEL",
+    "RLXD_ARGS",
     "RUN_ARGS",
+    "TAKEN_AWAY_BY_THE_OS",
     "UNIT",
     "AtLogin",
+    "Autostart",
     "ConfigUnreadable",
     "LoginError",
     "NotHere",
@@ -1467,6 +1525,7 @@ __all__ = [
     "forget_at_login",
     "home_tag",
     "homes_named_by_items",
+    "installed_rlxd",
     "item_path",
     "items_in_place",
     "label",
@@ -1481,6 +1540,7 @@ __all__ = [
     "plist_bytes",
     "put_back",
     "read_choice",
+    "reconcile_the_choice",
     "record_from_the_item",
     "refresh_the_item",
     "register_at_login",

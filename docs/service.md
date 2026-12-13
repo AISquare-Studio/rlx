@@ -112,7 +112,8 @@ Claude Code logins answers only inside your login session, and the usage reads n
   recorded.
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
-`rlx service run --at-login`, with the PATH of the shell that installed it, and the variable that
+`rlx service run --at-login`, or, where rlxd is installed beside it, `rlxd serve --at-login`,
+which runs the service as its child (0.11.0), with the PATH of the shell that installed it, and the variable that
 names the home when one does. A named home's item also keeps where that home's rlx runs: its
 tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
 `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a

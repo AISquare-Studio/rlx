@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The login item runs rlxd (#19, the second step).** Where rlxd is installed, this home's
+  LaunchAgent or user unit runs `rlxd serve --at-login`: the same item 0.10.2 made, the same
+  names, every other word of it unchanged, so an upgrade's refresh moves it to rlxd in place
+  and adds no second one. `rlxd autostart on|off` turns start at login on or off through
+  rlx's own `service install` and `uninstall`, and `rlxd status` says it, `autostart:
+  {choice, registered}`. When the OS took the item away (its file removed, off in Login Items,
+  its unit disabled or masked), the next read writes `start_at_login = false` and never adds
+  it back. rlxd's settings refuse any start-at-login key: `config.toml` holds the one choice.
 - **rlxd runs the rlx service, where rlxd is installed (#19, the first step).** `rlx service
   start` asks rlxd to run it (`rlxd serve --detach --service`), `rlx service stop` is `rlxd
   stop`, and the login item's `rlx service run --at-login` becomes `rlxd serve --at-login`,

@@ -70,6 +70,12 @@ pub struct StatusData {
     /// an rlxd before it, which reads as not wanted.
     #[serde(default)]
     pub service: crate::Service,
+    /// Start at login (handoff addendum 7.2, #19 SP2), as rlx last said it: read as the
+    /// service starts, every ten minutes while it runs, and on `rlxd autostart` or
+    /// `autostart.refresh`. Absent until one of those has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub autostart: Option<crate::Autostart>,
     /// The Claude Code rlxd runs: `RLXD_CLAUDE_BIN`, or `claude` on `PATH`.
     pub claude: Claude,
     /// Headless runs (7.5).
@@ -117,6 +123,12 @@ struct UncheckedStatus {
     brain: Brain,
     #[serde(default)]
     service: crate::Service,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    autostart: Option<crate::Autostart>,
     claude: Claude,
     runs: Runs,
     jobs: Jobs,
@@ -383,6 +395,7 @@ impl StatusData {
             gate_holder_trust: None,
             brain: Brain::default(),
             service: crate::Service::default(),
+            autostart: None,
             claude: Claude::default(),
             runs: Runs::default(),
             jobs: Jobs::default(),

@@ -311,6 +311,25 @@ def _ask_to_linger() -> bool:
     )
 
 
+@app.command("reconcile", hidden=True)
+def service_reconcile() -> None:
+    """Start at login as it stands, the choice written off when the OS took the item away while
+    it said on (#19, SP2; handoff addendum 7.2): never added back. What rlxd's ``autostart``
+    and ``status.autostart`` read, ``{"autostart": {"choice", "registered"}, "reconciled"}``."""
+    from aisquare.services import service_login
+
+    try:
+        with expected_config_write_errors():
+            autostart, wrote = service_login.reconcile_the_choice()
+    except service_login.LoginError as exc:
+        fail(str(exc), error="service_not_reconciled", detail=str(exc))
+    chosen = {True: "on", False: "off", None: "not chosen (on by default)"}[autostart.choice]
+    line = f"start at login: {chosen}; {'registered' if autostart.registered else 'not registered'}"
+    if wrote:
+        line += "; turned off, as its login item was taken away outside rlx"
+    _say({"autostart": autostart.to_json(), "reconciled": wrote}, line)
+
+
 @app.command("refresh", hidden=True)
 def service_refresh() -> None:
     """The upgrade's step, run by the install it put in place: this home's login item rewritten

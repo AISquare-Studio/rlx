@@ -39,7 +39,8 @@ use std::time::Duration;
 
 use rlxd_client::{Home, install};
 use rlxd_proto::{
-    EnvValues, ErrorBody, ServiceInput, ServiceOutput, codes, daemon_kinds, service_codes,
+    Autostart, EnvValues, ErrorBody, ServiceInput, ServiceOutput, codes, daemon_kinds,
+    service_codes,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
@@ -99,11 +100,21 @@ struct Shared {
     wanted: watch::Sender<bool>,
     log: Arc<Mutex<LogFile>>,
     tray_log: Arc<Mutex<LogFile>>,
+    /// `status.autostart`, as rlx last said it (#19, SP2).
+    autostart: Mutex<Option<Autostart>>,
+    /// The app's environment, for an `rlx` this runs.
+    env: watch::Receiver<EnvValues>,
 }
 
 impl Shared {
     fn state(&self) -> MutexGuard<'_, rlxd_proto::Service> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn autostart_now(&self) -> MutexGuard<'_, Option<Autostart>> {
+        self.autostart
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -125,6 +136,7 @@ impl Service {
         home: &Home,
         env: watch::Receiver<EnvValues>,
         wanted: bool,
+        at_login: bool,
     ) -> Result<Arc<Self>, String> {
         let open = |name: &str| {
             let path = home.logs().join(name);
@@ -132,12 +144,16 @@ impl Service {
                 .map(|log| Arc::new(Mutex::new(log)))
                 .map_err(|e| format!("cannot open {}: {e}", path.display()))
         };
+        let mut state = rlxd_proto::Service::default();
+        state.at_login = at_login;
         let shared = Arc::new(Shared {
             home: home.clone(),
-            state: Mutex::new(rlxd_proto::Service::default()),
+            state: Mutex::new(state),
             wanted: watch::Sender::new(false),
             log: open(LOG_NAME)?,
             tray_log: open(TRAY_LOG_NAME)?,
+            autostart: Mutex::new(None),
+            env: env.clone(),
         });
         let (stop, stopping) = watch::channel(false);
         let wants = shared.wanted.subscribe();
@@ -176,6 +192,37 @@ impl Service {
     /// `status.service`.
     pub fn status(&self) -> rlxd_proto::Service {
         self.shared.state().clone()
+    }
+
+    /// `status.autostart`, as rlx last said it; `None` before it has.
+    pub fn autostart(&self) -> Option<Autostart> {
+        *self.shared.autostart_now()
+    }
+
+    /// `autostart.refresh`: `rlx --json service reconcile` run now, and what it says kept as
+    /// `status.autostart`. `autostart_failed` with rlx's message when it cannot be read.
+    pub async fn refresh_autostart(&self) -> Result<Autostart, ErrorBody> {
+        let Some(rlx) = crate::autostart::rlx() else {
+            return Err(failure(
+                service_codes::AUTOSTART_FAILED,
+                "no rlx was found beside rlxd, in the install folders or on PATH: reinstall rlx",
+            ));
+        };
+        let home = self.shared.home.clone();
+        let values = self.shared.env.borrow().clone();
+        let env = crate::child_env::vars(crate::runner::run_env(&values), &[]);
+        let told = crate::autostart::Told::Exactly(env);
+        let read =
+            tokio::task::spawn_blocking(move || crate::autostart::reconcile(&rlx, &home, told))
+                .await
+                .unwrap_or_else(|e| Err(format!("the read stopped: {e}")));
+        match read {
+            Ok(autostart) => {
+                *self.shared.autostart_now() = Some(autostart);
+                Ok(autostart)
+            }
+            Err(message) => Err(failure(service_codes::AUTOSTART_FAILED, &message)),
+        }
     }
 
     /// Stops the tray and the child, the tray first, and waits until they are gone.
@@ -435,6 +482,9 @@ async fn serve(
                     }
                 }
                 Ok(ServiceOutput::Ended(why)) => on_purpose = Some(why),
+                Ok(ServiceOutput::Autostart(autostart)) => {
+                    *shared.autostart_now() = Some(autostart);
+                }
                 Err(_) => warning!(
                     "service: it wrote a line of {} bytes rlxd cannot read: passed over",
                     line.len()
