@@ -6,6 +6,98 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-13
+
+**After upgrading:** on a Mac, the Doctor's *file events* row now shows what macOS's
+file-event service truly holds, and *Free it* gives the memory back (macOS asks for an
+administrator). Usage of agents that moved between accounts, past moves included, is split
+by the account each turn ran on; with usage sharing on, the days this changes are sent once
+more. The captain's yes now answers a Codex approval only with a plain one-time Yes.
+
+### Added
+
+- **The Doctor frees the memory macOS's file-event service holds.** After days of file
+  activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
+  it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
+  shows it, and speaks up from 1 GB (it was 2 GB of a figure that left compressed memory
+  out). *Free it*, on the Doctor's *file events* row, restarts the service: macOS asks for
+  an administrator in its own dialog, and rlx never sees the password. Only your click runs
+  it: no command does, and it refuses in an agent's session. The board's line about it, at
+  most once a day, says to press it, and power saver names the service when it is heavy and
+  no longer pauses agents for memory pressure it causes. rlx cannot stop it growing again:
+  that is macOS's to fix.
+- **rlx says which background processes an ended agent left running.** From ten minutes
+  after an agent ends, one quiet line on its project's board, at most once a day for each
+  agent, names the programs it left and how long the oldest has run, never their arguments.
+  The Doctor's *left behind by agents* row says how many still run and names the first five,
+  each with its number and age: a notice, not a problem. rlx ends none of them, as one may
+  be in use by now. Not on native Windows, where rlx runs no agents.
+- **Codex's new default model, gpt-6.3-astra, is priced** at OpenAI's list rates, so its
+  tokens count in the cost figures. A model rlx has no price for still counts every token,
+  and its cost reads *unpriced*.
+
+### Changed
+
+- **The captain's yes answers a Codex approval only with a plain one-time Yes,** as it does
+  Claude Code's: on an approval to run a command, send input or make an edit, it presses
+  Codex's own approve key. Any other Codex approval is left to you, as a need. The refusal
+  the captain reads now says what such a Yes may do, for Claude Code and Codex alike, and a
+  one-time Yes to read a folder is no longer refused for the folder's name.
+- **App settings' number fields take only numbers in their range,** and say the range when
+  they refuse one: *max agents per project* is `auto` or 1 to 100, *wait if reset within
+  (min)* 0 to 44640 (31 days), and a size typed for rlx's folders at most 100000 GB. A value
+  already in your settings past the range still loads and works, holds no other field's save
+  back, and ctrl+z puts it back.
+- **The watcher keeps rlx's database open,** so each look at `rlx.db` no longer makes and
+  deletes its `rlx.db-wal` and `rlx.db-shm` files, which macOS's file-event service had to
+  follow. While rlx runs, the newest writes may be in `rlx.db-wal` alone, so copy the three
+  files together. Not on native Windows.
+
+### Fixed
+
+- **After an agent moves to another account, its usage counts under the account each turn
+  ran on:** `rlx fleet switch`, the usage-limit hand-over, and a restart onto another
+  account. Every turn after the move used to count under the account it had left. Settings ▸
+  Usage & stats, `rlx metrics stats` and the daily figures follow, for moves made before the
+  upgrade too. A session you resumed by hand on another account, outside the fleet, is not
+  split. The usage percentages on the Accounts page were right already.
+- **A note wakes only the finished agents of its own project.** `rlx note --to` and
+  `rlx task reopen` used to wake any finished agent, in any project, that had something
+  waiting. Notes and reopens an agent sends through rlx's MCP server, and notes from your
+  phone, now wake the agent at once instead of at the watcher's next look. A finished agent
+  is no longer stopped with a note to it unread, however many lines the board has taken
+  since, and *Resume agents…* is greyed while only finished agents are paused.
+- **The *Power saver* switch in App settings follows the sidebar's ↯ at once,** not up to
+  two seconds later. In an rlx opened from an agent's session, the refusal to turn power
+  saver on or off says where in rlx to do it instead of naming a command, and
+  `rlx power-saver status` no longer counts ended processes as kept low.
+- **An upgrade run in the minutes after a release waits for PyPI** instead of failing with
+  "please report it". The installer tries again for up to about a minute. If PyPI's index is
+  still behind, it says so, keeps the version you have, and asks you to run it again in a
+  minute.
+- **Windows: rlx treats a junction as a link wherever it makes, copies or removes folders.**
+  It no longer makes an agent's temp folder through one, copies what one leads to into a
+  persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
+  account's `projects/` folder shared by a junction, as it does of a symlink.
+
+### For contributors
+
+- **Timing flakes in CI are fixed at their cause:** UI tests wait on what they read, not on
+  the runner's speed, with the confirm button's window held open for the suite and tested on
+  its own, and six Windows and thread flakes no longer race the clock. On Windows, the
+  bulk-write storm may lose up to 50 of its 200 writes to a busy lock, each refused loudly;
+  elsewhere, none. Remote's three timers now have names (`asq-remote-flush`,
+  `asq-remote-auto-off`, `asq-remote-rescan`), and Codex's turn-end wait reads its two
+  clocks in an order that no longer counts a stall twice.
+- **Every Codex setting rlx passes with `-c` is checked against the keys Codex 0.177.4
+  still takes,** since Codex now refuses any other, and a real Codex is asked the same on
+  each native leg. Another check fails if Codex starts compressing or moving its session
+  files by default.
+- **The installer's cells accept a release published while they run.**
+- **CI and `uv.lock` take Dependabot's bumps (#927, #885, through #928):**
+  `astral-sh/setup-uv` 10.4.1 → 10.4.2 in `ci.yml`, still pinned to a commit, and filelock
+  4.2.4 → 4.3.0 in `uv.lock`. `tests/test_changelog.py` pins 0.10.4's section by its digest.
+
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle
@@ -8042,7 +8134,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...HEAD
+[0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
 [0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1
