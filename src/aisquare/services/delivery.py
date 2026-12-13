@@ -295,6 +295,7 @@ def deliver_typed(
     last_wait: float = LAST_WAIT,
     gap: float = ENTER_GAP,
     origin: str | None = None,
+    ours: tuple[str, ...] = (),
 ) -> Delivered:
     """Paste ``text`` into a ready pane, check it is in the input box, press Enter, and see a
     turn start; press Enter again only while it provably did not.
@@ -302,7 +303,10 @@ def deliver_typed(
     ``guard``, when given, is ``[fleet] draft_quiet_seconds``, and :func:`draft_guard` is
     asked first: a human's draft in the box, or a human typing, and nothing is typed
     (``Delivered.refused``). A box that already holds exactly this text — a nudge whose
-    Enter was dropped last time — is not pasted into again: it is sent. ``re_press`` and
+    Enter was dropped last time — is not pasted into again: it is sent. So is one holding
+    any of ``ours``, the other words this same delivery has been typed as (the nudge an older
+    rlx typed, ``core.prompt_origin.WAKE_TEXTS``, left there before an upgrade): what the box
+    holds is then the text pressed, read and marked. ``re_press`` and
     ``last_wait`` are the schedule; a caller that must not wait a minute (a nudge, inside
     another agent's board write) passes a shorter one.
 
@@ -335,15 +339,23 @@ def deliver_typed(
     Enter after the box submitted every stranded prompt). Without ``reads_box`` nothing
     proves that, so one Enter is all there is, as before.
     """
+    owned = (text, *(one for one in ours if one != text))
     if guard is not None:
-        why = draft_guard(server, pane_id, ours=text, quiet=guard)
+        why = draft_guard(server, pane_id, ours=owned, quiet=guard)
         if why is not None:
             return Delivered(TellResult("no", why), None, 0, refused=why)
     # No box drawn is a screen this reader does not know (a layout it does not parse, a pane
     # past its wait): nothing can prove the text still waits there, so one Enter, as before.
     box = _composer(server, pane_id) if reads_box else None
     reads_box = reads_box and box is not None
-    waiting = guard is not None and reads_box and holds(box, text)
+    left = (
+        next((one for one in owned if holds(box, one)), None)
+        if guard is not None and reads_box
+        else None
+    )
+    waiting = left is not None
+    if left is not None:
+        text = left  # the words in the box are what the Enter sends: read and marked as such
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
         PaneWrite("yes", what) if waiting else pane_write(what, lambda: server.paste(pane_id, text))
@@ -460,12 +472,13 @@ def human_typing(
 
 
 def draft_guard(
-    server: TmuxServer, pane_id: str, *, ours: str | None = None, quiet: float
+    server: TmuxServer, pane_id: str, *, ours: str | tuple[str, ...] | None = None, quiet: float
 ) -> str | None:
     """Why typing into ``pane_id`` now would land in a human's draft, or ``None`` to go ahead.
 
     Two signals, either one enough. Claude Code's input box holds text that is not ``ours``
-    (:func:`screen.composer_text`: the dim placeholder and suggestion are not a draft); and
+    (one text, or each of several: :func:`deliver_typed`'s; :func:`screen.composer_text`: the
+    dim placeholder and suggestion are not a draft); and
     someone typed into the pane in ``asq`` within ``quiet`` seconds (:func:`human_typing`),
     which also covers a draft the box reader cannot see — a long one wrapped past the box,
     a binary that is not Claude Code. A human at ``tmux attach`` leaves no lease; the box
@@ -474,7 +487,8 @@ def draft_guard(
     if human_typing(server, pane_id, quiet=quiet):
         return "someone is typing in its pane"
     composer = _composer(server, pane_id)
-    if composer and not (ours is not None and holds(composer, ours)):
+    owned = (ours,) if isinstance(ours, str) else (ours or ())
+    if composer and not any(holds(composer, one) for one in owned):
         return "a draft is in its input box"
     return None
 

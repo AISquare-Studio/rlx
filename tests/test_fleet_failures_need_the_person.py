@@ -45,6 +45,7 @@ from aisquare.cli.ui.sidebar import (
     bells_of,
     group_header_text,
 )
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, Silence
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import autostop, needs
@@ -1481,3 +1482,36 @@ def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
     (row,) = rows
     assert action in row, rows
     assert "the manager" not in row and "…" in row[: row.find(action)], rows
+
+
+# --- silence's critical-only choice (SM1) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["lost", "manager down", "tmux silent"])
+@pytest.mark.parametrize("silence", [SILENCE_CRITICAL, SILENCE_ALL], ids=["critical-only", "all"])
+def test_a_fleet_failure_rings_and_dots_through_critical_only_silence(
+    case: str, silence: Silence
+) -> None:
+    """SM1: an agent lost, a manager down with none to replace it, and tmux answering for none
+    of a project's rows are rlx failing, so critical (``needs.CRITICAL``): silence's
+    critical-only choice still hears each, one bell for the flip and the project's dot
+    (``sidebar.bells_of``). Silence hears none of them."""
+    heard = needs.heard_kinds(silence)
+    manager = _scripted("prj_alpha", "manager", "manager", "working")
+    coder = _scripted("prj_alpha", "coder-1", "coder", "working", minute=1)
+    if case == "lost":
+        failed = [manager, coder.model_copy(update={"state": "lost", "detail": "pane gone"})]
+    elif case == "manager down":
+        failed = [manager.model_copy(update={"state": "lost", "detail": "pane gone"}), coder]
+    else:
+        failed = [
+            row.model_copy(update={"unheard": True, "state": "unknown"}) for row in (manager, coder)
+        ]
+    start = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    bell = needs.Bell()
+    bell.ring(needs.frame([manager, coder], now=start), start, heard=heard)
+    later = start + timedelta(seconds=1)
+    rang = bell.ring(needs.frame(failed, now=later), later, heard=heard)
+    critical = silence == SILENCE_CRITICAL
+    assert rang is critical, (case, silence)
+    assert (bells_of(failed, heard) == 1) is critical, (case, silence)

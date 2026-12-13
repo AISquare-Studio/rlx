@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from aisquare.core import claude_screen
+from aisquare.core import claude_screen, prompt_origin
 from aisquare.core.store import store_session
 from aisquare.core.tmux import Completed, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
@@ -272,13 +272,27 @@ def test_a_nudge_a_picker_held_back_goes_out_once_it_is_closed(
     assert fleet_service.retry_deferred_nudges() == 0, "sent once"
 
 
+@pytest.mark.parametrize(
+    "left",
+    [
+        pytest.param(NUDGE_TEXT, id="rlx"),
+        pytest.param("aisquare: board update — read the delta above.", id="before-0.10.4"),
+    ],
+)
 def test_a_nudge_left_in_the_box_is_sent_not_typed_twice(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+    left: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A nudge whose Enter was dropped sits in the box as the nudge itself, not a human's
-    draft: the next nudge sends it with an Enter, and never pastes a second copy beside it."""
+    draft: the next nudge sends it with an Enter, and never pastes a second copy beside it.
+    So does the line an older rlx typed, left there before the upgrade (WK1): read as a draft,
+    the nudge was held back for good and the manager never woke. The marker the turn records
+    its origin by is the sent line's."""
     manager = _waiting(tmux, project)
-    tmux.screens[manager.pane_id] = _box(NUDGE_TEXT)
+    tmux.screens[manager.pane_id] = _box(left)
     real_keys = tmux.send_keys
 
     def submit(pane_id: str, *keys: str) -> None:  # this time Claude Code takes it
@@ -293,6 +307,8 @@ def test_a_nudge_left_in_the_box_is_sent_not_typed_twice(
     assert fleet_service.nudge_manager(project.id, reason="task_done") is True
     assert tmux.typed[0] == (manager.pane_id, "key", "Enter")
     assert all(kind != "paste" for _pane, kind, _text in tmux.typed)
+    assert _deferred(manager) is None, "sent, not held back as a draft"
+    assert prompt_origin.take_origin(left) == "agent:wake", "the sent line's marker"
 
 
 # --- the typing lease ---------------------------------------------------------------------------

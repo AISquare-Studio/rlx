@@ -15,6 +15,10 @@ And every row ends inside its tab (#44, m4): a label of 24 columns and a field o
 to column 82 of a tab that ends at 79, so each select's arrow was cut off, and a role's
 four fields on one line ran to 146. The label column gives way now, and a role takes one
 line per field.
+
+And with no help under any row or section (SU2: one two-line panel over Reset all says it), more
+settings show whole as each tab opens: Agent settings 4 (3 before), User preferences 3 (2
+before), Display all 10, as before.
 """
 
 from __future__ import annotations
@@ -27,18 +31,22 @@ from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Static, TabbedContent
 
 from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.settings_kit import SettingRow
 from aisquare.cli.ui.sidebar import AppSettingsSelected
+from aisquare.cli.ui.views import settings_tray
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
     DISPLAY_CHOICES,
     DISPLAY_TAB,
     EXPERIMENTAL,
+    HELP_PANEL,
     PREFERENCES_ADVANCED,
     PREFERENCES_TAB,
     REMOTE_TAB,
     AppSettingsView,
 )
+from aisquare.core import experimental
 from aisquare.core.config import load_config
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -52,6 +60,10 @@ script = _script
 MAIN_WHOLE_ROWS = 4
 """Field rows main (09f48563) showed whole at 80x24 in the same app: manager, coder,
 tester, reviewer — measured as below, against its single scroll."""
+ABOVE_THE_FOLD = {AGENT_TAB: 4, PREFERENCES_TAB: 3, DISPLAY_TAB: 1 + len(DISPLAY_CHOICES)}
+"""Settings whole as each tab opens at 80x24 (SU2), each a row's control: rc/0.10.4 (b59d03f8),
+with each row's help and each section's line drawn, showed 3, 2 and 10 (the help panel's two
+lines are paid for)."""
 
 
 def _whole(widget: Widget, port: Region) -> bool:
@@ -96,7 +108,7 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         seen["captain tab"] = tabs.active
         seen["captain"] = [
             _whole(app.query_one(wid), agent.region)
-            for wid in ("#captain-toggle", "#captain-toggle-about")
+            for wid in ("#captain-toggle", "#captain-agent")
         ]
         # Display (R17): every switch one line, all of them whole as the tab opens, and its
         # project-directory switch saved by the click that ticks it.
@@ -106,7 +118,7 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         seen["display"] = [
             _whole(app.query_one(f"#{wid}"), display.region) for wid in DISPLAY_CHOICES
         ]
-        seen["hint"] = _whole(app.query_one("#ui-always-show-path-about", Static), display.region)
+        seen["panel"] = _whole(app.query_one(f"#{HELP_PANEL}", Static), view.region)
         await pilot.click("#ui-always-show-path")  # a click lands only on what is on screen
         await settle(app)
         # As a person goes there, by the tab's own label: the focus leaves the ticked switch,
@@ -116,10 +128,7 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         prefs = app.query_one("#user-preferences")
         # The release check's switch, shown as the tab opens (the owner's choice of three,
         # for PR #301).
-        seen["updates"] = [
-            _whole(app.query_one(wid), prefs.region)
-            for wid in ("#updates-check", "#updates-check-about")
-        ]
+        seen["updates"] = [_whole(app.query_one("#updates-check"), prefs.region)]
         # And the tab's Advanced below it still on screen, as on main: its line of three
         # rows pushed it one scroll down (validator's gate on 19724a72, M2).
         fold = app.query_one(f"#{PREFERENCES_ADVANCED}", Collapsible)
@@ -134,20 +143,58 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
     assert seen["in view"] == [True, True], "launches pick and on a usage limit, whole"
     assert seen["advanced"] is True, "Agent settings' Advanced, on screen as the tab opens"
     assert seen["captain tab"] == AGENT_TAB
-    assert seen["captain"] == [True, True], "the Captain box and its line, whole once shown"
+    assert seen["captain"] == [True, True], "the Captain box and its agent, whole once shown"
     assert isinstance(seen["agent rows"], int)
     assert seen["agent rows"] >= MAIN_WHOLE_ROWS, seen
     assert seen["buttons"] == [True], "Reset all, whole (no Save, no Reload: M5)"
     assert seen["note lines"] == 1
     assert seen["display"] == [True] * len(DISPLAY_CHOICES), seen
-    assert seen["hint"] is True, seen
-    assert seen["updates"] == [True, True], "the release check's switch and its line, whole"
+    assert seen["panel"] is True, "the panel that says what a setting does, whole (SU2)"
+    assert seen["updates"] == [True], "the release check's switch, whole"
     assert seen["advanced"] is True, "User preferences' Advanced, on screen as the tab opens"
     assert seen["scrolled"] == 0
     assert load_config().ui.always_show_project_path is True, "the tick was reached and saved"
     assert load_config().updates.check is False, "the release check's switch saved off"
     saved = seen["saved"]
     assert isinstance(saved, list) and "Saved the daily release check: off · Undo: ctrl+z" in saved
+
+
+def test_at_80x24_more_settings_show_whole_as_each_tab_opens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SU2: no help line under a row or a section, so as each tab opens at 80x24, beside the
+    sidebar and over the two-line panel, more settings are whole than when each said its help:
+    a setting counts when its control is whole in the tab's body. :data:`ABOVE_THE_FOLD` is the
+    suite's captain-on run, where the captain's variable decides and its line, what is so, is
+    drawn under the box (``settings_captain.FORCED_LINE``). With no variable, as the captain
+    ships and the captain-off run has it, that line's room shows one more setting (Remote).
+    No terminal app is found, as on a machine that names none: User preferences asks no OS
+    (``tests/conftest.py::no_real_tray``), and no *Detected:* line moves its rows by runner."""
+    monkeypatch.setattr(settings_tray, "detected_terminal", lambda: None)
+    expected = dict(ABOVE_THE_FOLD)
+    if experimental.captain_forced() is None:
+        expected[AGENT_TAB] += 1
+
+    async def go(pilot: Pilot[None]) -> dict[str, list[str]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        seen: dict[str, list[str]] = {}
+        for tab in ABOVE_THE_FOLD:
+            tabs.active = tab
+            await settle(app)
+            body = app.query_one(TABS[tab])
+            port = body.scrollable_content_region
+            seen[tab] = [
+                row.label_text
+                for row in body.query(SettingRow)
+                if row.is_setting and _whole(row.control, port)
+            ]
+        return seen
+
+    seen = drive(go, size=(80, 24))
+    assert {tab: len(rows) for tab, rows in seen.items()} == expected, seen
 
 
 def _shown(widget: Widget, body: Widget) -> bool:
@@ -180,7 +227,7 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
     Every part is read at one settle per tab and fold: a part's ``region`` is where layout
     put it, on screen or scrolled out of view (Textual 8.2.8's ``Compositor.find_widget``
     falls back to the full map), and how far left and right it reaches is the same scrolled
-    or not. That premise is asserted below, on the Captain box's line at the end of the
+    or not. That premise is asserted below, on Remote's box at the end of the
     unfolded Agent tab, so a Textual whose off-screen widgets have no region fails here, not
     vacuously. The test scrolled to each of its 540 parts and settled after each: 550
     settles of a screen of up to 742 nodes, each asking every node twice, 830,000 callbacks,
@@ -245,10 +292,10 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
 
 
 async def _off_screen_then_scrolled_to(app: FleetApp, body: Widget) -> dict[str, object]:
-    """The premise of the test above, on the Captain box's line, the last part of the
-    unfolded Agent tab: at the top of the tab it is below the screen and still has its
+    """The premise of the test above, on Remote's box, the last part of the unfolded Agent
+    tab: at the top of the tab it is below the screen and still has its
     region, and scrolled to, it is on screen at the same columns."""
-    line = app.query_one("#captain-toggle-about")
+    line = app.query_one("#remote-toggle")
     body.scroll_to(x=0, y=0, animate=False)
     await settle(app)
     port = body.scrollable_content_region

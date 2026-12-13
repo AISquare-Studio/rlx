@@ -263,8 +263,8 @@ def _marks_project_root(directory: Path, homes: _OwnHomes, *, resolved: bool) ->
                 if _gone(exc):
                     continue  # and os.stat would say so too
             else:
-                if stat.S_ISLNK(found.st_mode) and homes.lead_to(candidate):
-                    continue  # a link to rlx's own home, told by its text (SH5b)
+                if paths.is_link_or_junction(found) and homes.lead_to(candidate):
+                    continue  # a link (or a junction) to rlx's own home, told by its text (SH5b)
         try:
             os.stat(candidate)
         except OSError as exc:

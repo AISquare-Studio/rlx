@@ -328,7 +328,7 @@ def test_welcome_step_three_asks_for_what_step_two_offers_in_a_named_home(
 
     step_two = agents_service.add_own_account(CLAUDE, app=True)
     assert other_homes == (
-        f"The fleet can start once you pick a project (step 1) and {step_two} (step 2)."
+        f"Your manager starts once you pick a repo (step 1) and {step_two} (step 2)."
     )
     assert "connect Claude Code" not in other_homes
     assert not names_a_command(other_homes)

@@ -5275,7 +5275,7 @@ def hook_session_end(session_id: str, cwd: Path | None, *, reason: str | None = 
                 # work as held with nothing anywhere saying why (round 8 of
                 # #203). Said where the hook can say it.
                 print(
-                    f"aisquare: session {session.id} released {len(released.tasks)} task(s) back "
+                    f"rlx: session {session.id} released {len(released.tasks)} task(s) back "
                     f"to the board but could not announce {', '.join(released.unannounced)} "
                     f"({released.reason}) — the manager will not see them come free until it "
                     "lists the pool",
@@ -7187,7 +7187,7 @@ def persona_attached_preface(name: str, replaced: str | None) -> str:
     into a waiting agent (``fleet.attach_persona``), or handed to a busy one by its own
     next prompt (:func:`_owed_persona_briefing`)."""
     tail = f"; it replaces {replaced}" if replaced else ""
-    return f"aisquare: the operator attached persona {name} to you — it applies from now on{tail}"
+    return f"rlx: the operator attached persona {name} to you — it applies from now on{tail}"
 
 
 def _persona_owed_key(agent_id: str) -> str:

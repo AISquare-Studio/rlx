@@ -1,15 +1,23 @@
-"""The Welcome view: the guided first run — a project, the coding agent, then a manager and
-two coders.
+"""The Welcome view: the guided first run, from an empty home to a running manager (ON1).
 
-Roadmap 9.2 (docs/plans/fleet-tui.md §4.2 for where the page sits). Three step
-cards under the content id ``welcome``, which stays the shell's first view and
-the one it goes back to:
+Roadmap 9.2 (docs/plans/fleet-tui.md §4.2 for where the page sits), reshaped by ON1 (0.10.4):
+a one-line install ends in the running app, which asks for the first git repo to work on;
+pick it, and its manager starts, in the interface the user is used to. Three step cards
+under the content id ``welcome``, which stays the shell's first view and the one it goes
+back to, and the first view of a home's first run even with a project listed
+(``services.first_run_mark``):
 
-1. **Project** — the directory ``asq`` started in and the registered projects
-   (``services.first_run.candidates``), plus a path input judged the way the
-   Onboard view judges it. A folder that is not listed yet is onboarded first
+1. **Pick a repo** — "Pick the first git repo to work on": the directory ``asq`` started in
+   (the installer's repo) and the registered projects (``services.first_run.candidates``),
+   plus a path input judged the way the Onboard view judges it. Only git repositories are
+   rows: the first is the primary button, the one Tab reaches from the sidebar, which the
+   card says. A folder that is no repository (the Windows folder WSL starts in, a download
+   folder) is no row, even the one asq started in: the path box takes it, with its note.
+   With no repository to offer, step 1 is the path box alone. Nothing is picked for the
+   user: the pick starts a manager. A folder that is not listed yet is onboarded first
    (``services.onboarding.onboard``: ``init``, then ``doctor``), as ``+`` does.
-2. **The coding agent** — the one the fleet launches (``first_run.probe_fleet``):
+2. **The coding agent** — what the manager needs, said before the pick so nothing comes
+   after it as a surprise: the one the fleet launches (``first_run.probe_fleet``),
    Claude Code, or Codex where that is what is chosen or all that is installed.
    When it is missing the card names this platform's install commands (both
    agents', when neither is here), and the page looks again on every refresh tick
@@ -19,38 +27,36 @@ the one it goes back to:
    sign-in already open on the account the manager will use (Claude Code's login in its
    pane, Codex's ``codex login --device-auth``: Q7), and the
    shell comes back here once a sign-in started there lands (#286): the page looks
-   again and the keyboard goes to the next step, which is step 3's button when the
-   sign-in was all it waited on (:meth:`WelcomeView.back_from_sign_in`).
+   again and the keyboard goes to the next step (:meth:`WelcomeView.back_from_sign_in`).
    *Connect* is the doctor's own one-click fix, and "connected" is the one shared
    answer (``services.agents.claude_code_connected`` for Claude Code, aisquare's
    hooks in ``CODEX_HOME`` for Codex), asked where the manager starts and where the
    coders do. Codex runs its hooks only once they are trusted: Connect records that
    trust where Codex keeps a review's yes, and where it cannot, the user trusts them in
    ``/hooks``, which no button can do: the card says so, and step 3 says where.
-3. **Fleet** — *Start fleet* starts the manager through
-   ``services.first_run.start_on_agent`` (``start_fleet`` on step 2's agent), which never
-   types into an agent it starts, and opens its pane in place as soon as the shell lists it
-   (M4/L3): Claude Code and Codex first ask whether to trust the folder, and the user
-   answers that there. The coders (coder-1 and coder-2) start on their own once it is
-   answered (``first_run.wait_for_trust``: the manager's first hook), never before, as
-   each would ask the same question in a pane nobody watches; when no answer comes,
-   *Start the coders* starts them. The card waits for step 2's hooks, because
-   they are how the manager receives its instructions. Each agent reads as the
-   shell's frame sees it: one whose window is gone, or that tmux cannot answer for
-   (as after a reboot), is never called running, and a coder whose window is gone
-   is restarted under its own label, as its own page's Restart does it.
+3. **Manager** — the pick starts the manager, with no button of its own, as soon as
+   step 2 has what it needs and tmux is usable (a pick made before then is kept, and
+   starts it then), through ``services.first_run.start_on_agent`` (``start_fleet`` on step
+   2's agent, no coders), which never types into an agent it starts. Its pane opens in
+   place as soon as the shell lists it (M4/L3): Claude Code and Codex first ask whether to
+   trust the folder, which the page says before the pick, and the user answers that there.
+   The manager starts coders, testers and reviewers itself when there is work. A refused
+   start says why, and *Try again* starts it again: a machine short of memory is said in
+   plain words, with no setting to edit. Each agent reads as the shell's frame sees it: one
+   whose window is gone, or that tmux cannot answer for (as after a reboot), is never
+   called running.
 
 **A finished step folds to one line** (Q16), which never wraps (cut short with an ellipsis
 on a narrow screen): step 1's number, a ✓, the project and its folder, and *Change*; step
 2's number and agent, a ✓, its version and whether it is signed in. Step 2 stays open while
-it still offers a sign-in; step 3, once the fleet is up, is the page's point, and keeps its
-*Open the manager*.
+it still offers a sign-in; step 3, once the manager is up, is the page's point, and keeps
+its *Open the manager*.
 
-**The sharing question waits for the fleet** (Q6): the shell asks it only once a listed
-project's fleet is up (``first_run.fleet_is_up``), whichever page rlx opens on, and not
-while this page sets another fleet up or waits on its manager's trust answer
-(:meth:`WelcomeView.holds_the_sharing_ask`), nor while the sign-in it started is open; it
-asks at the next page change after that.
+**The sharing question waits for the manager** (Q6): the shell asks it only once a listed
+project's manager is up (``first_run.fleet_is_up``), whichever page rlx opens on, and not
+while this page starts a manager or waits on its trust answer, so it never covers the
+manager's pane while that question is open (:meth:`WelcomeView.holds_the_sharing_ask`),
+nor while the sign-in it started is open; it asks at the next page change after that.
 
 **The page never takes the keyboard on its own.** The sidebar has it at mount,
 and the app's keys depend on that; the one exception is the return from a sign-in
@@ -65,6 +71,7 @@ never markup: a folder called ``[archive]`` reaches the screen as ``[archive]``.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import sys
 import time
@@ -88,13 +95,14 @@ from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.views.onboard import render_verdict
 from aisquare.core import claude_accounts as accounts_core
+from aisquare.core import login_session
 from aisquare.core.agent_adapters import adapters, get_adapter, stage_mark_of
 from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
-from aisquare.services import diagnostics, first_run, onboarding
+from aisquare.services import diagnostics, first_run, first_run_mark, onboarding
 from aisquare.services import fleet as fleet_service
 from aisquare.services.first_run import (
     Candidate,
@@ -131,7 +139,7 @@ FRAME_WAITS = 50
 FRAME_WAIT_SECONDS = 0.1
 """How long step 1 waits for the shell's first frame (5 s) before reading the store itself."""
 
-FLEET_WORK = frozenset({"manager", "coders"})
+FLEET_WORK = frozenset({"manager"})
 """Step 3's workers: one start at a time."""
 
 HOLDS_STEP_ONE = FLEET_WORK | {"onboard"}
@@ -139,8 +147,18 @@ HOLDS_STEP_ONE = FLEET_WORK | {"onboard"}
 start in flight is that folder's. A start that landed after *Choose another* was written
 onto the next folder's card (review of #257)."""
 
-FLEET_UP = "Your fleet is up."
+MANAGER_UP = "Your manager is up."
 """The sentence step 3 ends on — stable, so a recording can wait for it."""
+
+SHORT_OF_MEMORY = (
+    "There isn't enough free memory to start your manager right now. Close an app or two, "
+    "then press Try again."
+)
+"""Step 3's words for a start the memory floor refused (``capacity_memory``): plain, with no
+setting to edit and no command, and the pick kept (SL-11)."""
+
+MEMORY_REFUSAL = "capacity_memory"
+"""``fleet.CapacityRefused.code`` for the memory floor, or memory pressure at critical."""
 
 _NO_START = object()
 """``WelcomeView._frame_at_start`` before step 3 has started anything."""
@@ -210,11 +228,21 @@ def _choose(agent: str) -> None:
 
 
 def _start(project: ProjectInfo, manager: bool, coders: int) -> FleetStart:
-    return first_run.start_on_agent(project, manager=manager, coders=coders)
+    started = first_run.start_on_agent(project, manager=manager, coders=coders)
+    if started.manager is not None:
+        # The home's first run is over once its first manager runs (ON1): the next start goes
+        # home. Best effort: the app's own start ends it too, on the agent row this left.
+        with contextlib.suppress(Exception), store_session() as store:
+            first_run_mark.end_first_run(store)
+    return started
 
 
 def _trust(manager: FleetAgent, cancelled: Callable[[], bool]) -> bool:
     return first_run.wait_for_trust(manager, cancelled=cancelled)
+
+
+def _over_ssh() -> bool:
+    return bool(login_session.remote_session())
 
 
 @dataclass(frozen=True)
@@ -243,8 +271,11 @@ class Seams:
     trust: Callable[[FleetAgent, Callable[[], bool]], bool] = _trust
     """Whether the manager answered its folder-trust question before the wait ended
     (``first_run.wait_for_trust``). Called off the UI thread with the started manager and
-    whether the page's worker was cancelled; it writes nothing, and the coders then start
-    through *Start the coders*' own work."""
+    whether the page's worker was cancelled; it writes nothing and starts nothing: the wait
+    only keeps the shell's sharing question off the manager's pane meanwhile."""
+    over_ssh: Callable[[], bool] = _over_ssh
+    """Whether this process runs in a macOS SSH login (``core.login_session``): an agent whose
+    login is in the Keychain starts from there only once rlx has started one at the Mac."""
     platform: str = sys.platform
 
 
@@ -501,6 +532,11 @@ def step_two_summary(claude: ClaudeState) -> str:
 def step_line(step: FleetStep) -> Text:
     """One agent of step 3: ✓ started or running, ✗ refused with the reason."""
     text = Text()
+    if step.outcome == "refused" and step.code == MEMORY_REFUSAL:
+        # Plain words, no setting and no command (SL-11): the pick stays, Try again is here.
+        text.append("✗ ", style="red")
+        text.append(SHORT_OF_MEMORY)
+        return text
     if step.outcome == "refused":
         text.append("✗ ", style="red")
         text.append(f"{step.label}: {step.detail}")
@@ -546,11 +582,42 @@ class _Live:
         return self.state is None or self.state in first_run.RUNNING
 
 
+class CandidateRow(Button):
+    """Step 1's row button, the pick of one repository. Each listing replaces the rows, and a new
+    row takes the keyboard only once it is mounted, so it says when it is in (:class:`Arrived`):
+    a hand-off owed to it meanwhile is given then (:meth:`WelcomeView._hand_off`, WR1)."""
+
+    class Arrived(Message):
+        """The row is mounted and can take the keyboard."""
+
+        def __init__(self, row: CandidateRow) -> None:
+            self.row = row
+            super().__init__()
+
+    arrived = False
+    """Whether the page has heard :class:`Arrived` from this row."""
+
+    def on_mount(self) -> None:
+        self.post_message(self.Arrived(self))
+
+
+@dataclass(frozen=True)
+class _Owed:
+    """A hand-off waiting for step 1's row to mount: Tab's first stop would be the path box."""
+
+    since: Widget | None
+    """What had the keyboard when it was owed. A move since then is the person's, or a pick's,
+    and the hand-off is dropped rather than take the keyboard back."""
+    row: str | None
+    """The row it goes to (its index), else the first."""
+
+
 # --------------------------------------------------------------------------- the page
 
 
 class WelcomeView(VerticalScroll):
-    """Three step cards from an empty home to a manager and two coders."""
+    """Three step cards from an empty home to a running manager: the agent, the pick, the
+    manager the pick starts."""
 
     can_focus = False
     """The page scrolls to whichever button has focus; it never holds the keyboard itself."""
@@ -601,7 +668,6 @@ class WelcomeView(VerticalScroll):
             "claude-connect",
             "fleet-manager",
             "fleet-open",
-            "fleet-coders",
         }
     )
 
@@ -633,10 +699,15 @@ class WelcomeView(VerticalScroll):
         self.project: ProjectInfo | None = None
         """The project step 1 settled on; step 3's agents start in it."""
         self._picked = False
-        """The user acted in step 1 (*Choose another*, or a folder), so the folder asq
-        started in is never picked for them again."""
+        """The user acted in step 1 (*Change*, or a folder)."""
+        self._start_owed = False
+        """The user picked a repo, and its manager starts as soon as step 2 has what it
+        needs and tmux is usable (:meth:`_start_if_owed`). A refused start ends it: *Try
+        again* is the user's."""
+        self.over_ssh = False
+        """This asq runs in a macOS SSH login (the last full look's answer)."""
         self.busy: set[str] = set()
-        """The workers in flight, by step: ``onboard``, ``connect``, ``manager``, ``coders``.
+        """The workers in flight, by step: ``onboard``, ``connect``, ``manager``, ``trust``.
         Steps 1 and 2 work side by side; a press waits only on its own step's work."""
         self.project_note: Text | None = None
         """Step 1's progress or refusal line."""
@@ -645,12 +716,6 @@ class WelcomeView(VerticalScroll):
         """Why a *Use …* pick or a *Sign in* could not be done."""
         self.steps: dict[str, FleetStep] = {}
         """Per label, what the last start said about the chosen project's agents."""
-        self._standing: set[str] = set()
-        """The rows the last start's refusals were about that a frame read after it still
-        held (:meth:`note_frame`, on every frame the shell reads). A refusal whose row has
-        left the frame since was reaped or replaced, and is over. One whose row no such
-        frame held was ended by the restart itself (a vanished pane's row ends before its
-        replacement starts), and its block still stands."""
         self._frame_at_start: object = _NO_START
         """The shell's frame when ``steps`` was last written. The shell reads its store and
         sets a new frame object on the UI thread, so any other frame was read after the
@@ -659,19 +724,16 @@ class WelcomeView(VerticalScroll):
         coder stopped elsewhere read as running (review of #257)."""
         self.fleet_error: str | None = None
         self.opened: str | None = None
-        """The manager whose pane *Open the manager* last opened: the trust question's turn
-        is over, and the coders are next."""
+        """The manager whose pane the page last opened."""
         self._open_owed: FleetAgent | None = None
-        """The manager *Start fleet* just started, whose pane opens in place once the shell's
+        """The manager the pick just started, whose pane opens in place once the shell's
         frame lists it (M4/L3): asked before then, the shell says it is no longer listed."""
         self._trust_for: str | None = None
-        """The project whose manager the coders wait on (``trust`` in :attr:`busy`)."""
+        """The project whose manager's trust answer the page waits on (``trust`` in
+        :attr:`busy`): meanwhile the sharing question is held back."""
         self._trust_worker: Worker[Any] | None = None
         """That wait's worker: the one whose end counts. One it superseded is cancelled, and
         its end ignored (:meth:`_wait_for_trust`)."""
-        self.trust_given_up = False
-        """The wait for the manager's trust answer ended without one: *Start the coders* is
-        the user's."""
         self._shown = False
         self._full_owed = False
         """A full look was asked for while another look ran: it starts when that one lands."""
@@ -683,6 +745,10 @@ class WelcomeView(VerticalScroll):
         """A sign-in started from step 2 landed: the next full look hands the keyboard on."""
         self._hand_to_next = False
         """That look landed: the next paint gives the keyboard to the next step."""
+        self._rows: tuple[CandidateRow, ...] = ()
+        """Step 1's current rows, the last listing's, in order (mounted or still mounting)."""
+        self._owed: _Owed | None = None
+        """A hand-off waiting for one of :attr:`_rows` to mount (:meth:`_hand_off`)."""
 
     # ------------------------------------------------------------------ layout
 
@@ -718,9 +784,8 @@ class WelcomeView(VerticalScroll):
             yield Static(id="fleet-title", classes="card-title")
             yield Static(id="fleet-status")
             with Horizontal(id="fleet-actions", classes="row"):
-                yield Button("Start fleet", id="fleet-manager", variant="primary")
+                yield Button("Try again", id="fleet-manager", variant="primary")
                 yield Button("Open the manager", id="fleet-open", variant="primary")
-                yield Button("Start the coders", id="fleet-coders", variant="primary")
         yield Static(self._keys(), id="welcome-keys")
 
     def _intro(self, dim: str | None = None) -> Content:
@@ -730,7 +795,7 @@ class WelcomeView(VerticalScroll):
             ("rlx\n", f"bold {MARK_STYLE}"),
             (
                 "Every project, its manager and the agents it spawns — each a real session, "
-                "surfaced here. Three steps to your first fleet:",
+                "surfaced here. Pick a git repo, and its manager starts:",
                 dim or "",
             ),
         )
@@ -805,12 +870,15 @@ class WelcomeView(VerticalScroll):
         tmux_due = full or self.tmux is None or not self.tmux.ok
         gh_due = full or not self.gh
 
-        def probe() -> tuple[TmuxState | None, ClaudeState | None, bool | None, Path | None]:
+        def probe() -> tuple[
+            TmuxState | None, ClaudeState | None, bool | None, Path | None, bool | None
+        ]:
             return (
                 seams.tmux() if tmux_due else None,
                 seams.claude(full, root) if claude_due else None,
                 seams.gh() if gh_due else None,
                 root,
+                seams.over_ssh() if full else None,
             )
 
         self._run("look", probe)
@@ -836,6 +904,7 @@ class WelcomeView(VerticalScroll):
         stale = self.project is None and self._frame_ids() != self._found_ids
         if stale and not self._in_flight("candidates"):
             self.find_candidates()
+        self._start_if_owed()
         self.paint()
 
     def _frame_ids(self) -> frozenset[str] | None:
@@ -871,16 +940,19 @@ class WelcomeView(VerticalScroll):
             self._chose(error)
         elif name == "sign-in":
             self._sign_in_ready(result, error)
-        elif name in ("manager", "coders"):
-            self._started(result, error, opens=name == "manager")
+        elif name == "manager":
+            self._started(result, error)
         elif name == "trust":
             self._trusted(result, error)
+        self._start_if_owed()
         self.paint()
 
     def _looked(self, result: Any) -> None:
         # Not a tuple: a probe crashed (they never raise), and the card keeps what it had.
         if isinstance(result, tuple):
-            tmux, claude, gh, root = result
+            tmux, claude, gh, root, ssh = result
+            if isinstance(ssh, bool):
+                self.over_ssh = ssh
             if isinstance(tmux, TmuxState):
                 self.tmux = tmux
             if isinstance(claude, ClaudeState):
@@ -974,42 +1046,113 @@ class WelcomeView(VerticalScroll):
         else:
             self._found_ids = self._frame_ids()
         if isinstance(result, Candidates):
-            self.candidates = result
+            # Only git repositories are rows (ON1): a row is what Tab reaches and Enter
+            # starts a manager in, so a folder that is no repository, the one asq started in
+            # too, is left to the path box, which takes it with its note.
+            repos = tuple(candidate for candidate in result.items if candidate.is_git)
+            self.candidates = dataclasses.replace(result, items=repos)
         else:
             failure = result if isinstance(result, BaseException) else error
             self.candidates = Candidates(items=(), store_error=_reason(failure))
-        first = self.candidates.items[0] if self.candidates.items else None
-        unpicked = self.project is None and not self._picked and "onboard" not in self.busy
-        if unpicked and first is not None and first.here and first.project:
-            # Started inside a project that is listed already: there is nothing to add,
-            # so nothing to click — the installer's case (it lists the folder first).
-            # Only until the user acts: step 1 is listed again on every return to the
-            # page and when the frame changes, and picking the old folder then undid
-            # *Choose another*, or aimed step 3 at it mid-onboarding (review of #257).
-            self.project = first.project
-            self._follow_project()
-            self.tell_chosen()
+        # Nothing is picked for the user (ON1): the pick starts a manager, so the folder asq
+        # started in, the installer's repo, is offered first when it is one, and a press
+        # picks it.
         self._show_candidates()
 
     # ------------------------------------------------------------------ step 1
 
     def _show_candidates(self) -> None:
         holder = self.query_one("#project-candidates", Vertical)
-        holder.remove_children()
+        # The screen's focus, not the row's ``has_focus``: that is set only once the row has
+        # handled its Focus event, and a listing that lands between the two read it False. Its
+        # row then went with the old ones and Textual handed the keyboard to the sidebar.
+        focused = self.screen.focused
+        keyed = next((b.name for b in self._rows if b is focused), None)
+        holder.remove_children()  # Textual's prune moves a keyboard on a row elsewhere, at once
         items = self.candidates.items if self.candidates is not None else ()
-        rows: list[Widget] = []
-        for index, candidate in enumerate(items):
-            button = Button(
+        # Every row is a git repository (`_found`), and the first is the one to press.
+        buttons = tuple(
+            CandidateRow(
                 Content(f"Use {candidate.name}"),
                 name=str(index),
                 classes="use-candidate",
                 variant="primary" if index == 0 else "default",
             )
-            rows.append(
+            for index, candidate in enumerate(items)
+        )
+        self._rows = buttons
+        if buttons:
+            holder.mount_all(
                 Horizontal(button, Static(candidate_detail(candidate)), classes="candidate")
+                for button, candidate in zip(buttons, items, strict=True)
             )
-        if rows:
-            holder.mount_all(rows)
+        if keyed is not None:
+            # The row the keyboard was on went with the old ones: since ON1 a row is the next
+            # thing to do (back from a sign-in, the return's own listing replaced the row just
+            # handed it). Its new row takes it back once mounted, from where the prune put it.
+            self._owed = None
+            self._hand_off(keyed)
+        elif self._owed is not None and not buttons:
+            # Owed to a row this listing no longer has: the next thing to do takes it now.
+            self._settle_owed()
+
+    def _row_for(self, name: str | None) -> CandidateRow | None:
+        """Step 1's row ``name`` (its index), else its first; ``None`` once step 1 has chosen,
+        when the rows are hidden, or when it lists none."""
+        if self.project is not None or not self._rows:
+            return None
+        return next((b for b in self._rows if b.name == name), self._rows[0])
+
+    def _hand_off(self, row: str | None = None) -> bool:
+        """Give the keyboard to step 1's row ``row`` (its index) or, without one, to the next
+        thing to do (:meth:`next_button`). Returns whether it was given now.
+
+        While step 1's rows are being replaced the row is not mounted yet, and Tab's first stop
+        on the page is the path box: a hand-off then would leave the keyboard there (the look
+        back from a sign-in landing right after the return's own listing, WR1). It is owed to
+        the row instead, and :meth:`on_candidate_row_arrived` gives it once the row is in.
+        While step 1 is choosing, its first row is the next thing to do: *Change*, the one stop
+        above the rows, shows only once it has chosen.
+        """
+        target = self._row_for(row)
+        if target is not None and not target.arrived:
+            if self._owed is None:
+                self._owed = _Owed(since=self.screen.focused, row=row)
+            return False
+        named = target if row is not None and target in self.screen.focus_chain else None
+        given = named or self.next_button()
+        if given is None:
+            return False
+        self._give_keyboard(given)
+        return True
+
+    def on_candidate_row_arrived(self, event: CandidateRow.Arrived) -> None:
+        event.stop()
+        event.row.arrived = True
+        owed = self._owed
+        if owed is None:
+            return
+        target = self._row_for(owed.row)
+        if target is not None and not target.arrived:
+            return  # the row it is owed to is still mounting: its own arrival settles it
+        self._settle_owed()
+
+    def _settle_owed(self) -> None:
+        """Give the owed hand-off, once, unless the keyboard has moved since it was owed: the
+        person's move, or a pick's, is never taken back.
+
+        "Moved" is by identity. A move that leaves the keyboard where the prune had already put
+        it, a click on the sidebar or Escape to it while the row mounts, is not seen, and the
+        row takes the keyboard. The window is one mount."""
+        owed, self._owed = self._owed, None
+        if owed is not None and self.screen.focused is owed.since:
+            self._hand_off(owed.row)
+
+    def _give_keyboard(self, target: Widget) -> None:
+        """Focus ``target`` now. ``Widget.focus`` only queues the focus on the app, and step 1's
+        listing can land before it is applied: the rows are replaced, and the queued focus then
+        lands on a row that is gone, where no key reaches anything."""
+        self.screen.set_focus(target)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "welcome-path":
@@ -1074,6 +1217,7 @@ class WelcomeView(VerticalScroll):
         if self.busy & HOLDS_STEP_ONE:
             return
         self._picked = True
+        self._start_owed = True  # the pick is the start (ON1): no button of its own
         self.project_note = None
         if listed is not None:
             self._settle(listed)
@@ -1127,7 +1271,20 @@ class WelcomeView(VerticalScroll):
         self.project_note = None
         self._follow_project()
         self.tell_chosen()
+        self._start_if_owed()
         self.paint()
+
+    def _start_if_owed(self) -> None:
+        """Start the manager the user's pick asked for, once nothing it waits for is missing:
+        step 2's agent ready for the picked folder, tmux usable, no folder being set up."""
+        if (
+            self._start_owed
+            and self.project is not None
+            and not self.busy & FLEET_WORK
+            and self._ready()
+        ):
+            self._start_owed = False
+            self._start_fleet()
 
     # ------------------------------------------------------------------ buttons
 
@@ -1157,6 +1314,7 @@ class WelcomeView(VerticalScroll):
         elif button.id == "welcome-change":
             if not self.busy & HOLDS_STEP_ONE:  # not while a folder is set up or started in
                 self._picked = True
+                self._start_owed = False
                 self.project = None
                 self.steps = {}
                 self.fleet_error = None
@@ -1180,9 +1338,7 @@ class WelcomeView(VerticalScroll):
             state, connect = self.claude, self.seams.connect
             self._start_work("connect", lambda: connect(state))
         elif button.id == "fleet-manager":
-            self._start_fleet("manager")
-        elif button.id == "fleet-coders":
-            self._start_fleet("coders")
+            self._start_fleet()  # Try again, after a refusal
         elif button.id == "fleet-open":
             manager = self._live().get("manager")
             if manager is not None:
@@ -1224,7 +1380,8 @@ class WelcomeView(VerticalScroll):
         """Where the shell comes back to once a sign-in started here lands (#286)."""
         return ReturnTo("welcome", self.project.id if self.project is not None else None)
 
-    def _start_fleet(self, which: str) -> None:
+    def _start_fleet(self) -> None:
+        """Start the picked project's manager (no coders: it starts them when there is work)."""
         project = self.project
         if project is None or self.busy & FLEET_WORK or not self._ready():
             return
@@ -1232,18 +1389,14 @@ class WelcomeView(VerticalScroll):
         # A refusal answers the start that met it; a new start clears it.
         self.steps = {label: s for label, s in self.steps.items() if s.outcome != "refused"}
         start = self.seams.start
-        if which == "manager":
-            self._start_work("manager", lambda: start(project, True, 0))
-        else:
-            self._start_work("coders", lambda: start(project, False, first_run.CODERS))
+        self._start_work("manager", lambda: start(project, True, 0))
 
-    def _started(self, result: Any, error: BaseException | None, *, opens: bool = False) -> None:
+    def _started(self, result: Any, error: BaseException | None) -> None:
         if not isinstance(result, FleetStart):
-            self.fleet_error = f"could not start the fleet: {_reason(error)}"
+            self.fleet_error = f"could not start the manager: {_reason(error)}"
             return
         for step in result.steps:
             self.steps[step.label] = step
-        self._standing = set()
         self._frame_at_start = getattr(self.app, "snapshot", None)
         if self.project is not None:
             self.post_message(self.Progress(self.project.id))
@@ -1257,20 +1410,20 @@ class WelcomeView(VerticalScroll):
             ),
             None,
         )
-        if opens and manager is not None:
-            # Start fleet: the manager's pane, where its trust question is answered, and the
-            # coders once it is (M4/L3).
+        if manager is not None:
+            # The manager's pane, where its trust question is answered (M4/L3); the wait on
+            # the answer keeps the sharing question off it meanwhile.
             self._open_owed = manager
             self._wait_for_trust(manager)
             self._open_if_listed()
 
     def _wait_for_trust(self, manager: FleetAgent) -> None:
-        """Wait, off the UI thread, for ``manager``'s trust answer; the coders start on it.
+        """Wait, off the UI thread, for ``manager``'s trust answer, holding the sharing
+        question back meanwhile; nothing starts on the answer.
 
-        One wait at a time, on the manager started last: a *Start fleet* on another project
-        after *Change* cancels the wait on the first one's manager, whose card is gone, and
-        waits on its own, as its card says the coders follow it (the reviewer of #570: only
-        the first manager was waited on, and its answer started nothing)."""
+        One wait at a time, on the manager started last: a pick of another project after
+        *Change* cancels the wait on the first one's manager, whose card is gone, and waits
+        on its own (the reviewer of #570)."""
         project, trust = self.project, self.seams.trust
         if project is None:
             return
@@ -1280,7 +1433,6 @@ class WelcomeView(VerticalScroll):
                 return  # this project's manager is waited on already
             waiting.cancel()
         self._trust_for = project.id
-        self.trust_given_up = False
 
         def work() -> bool:
             worker = get_current_worker()
@@ -1291,29 +1443,20 @@ class WelcomeView(VerticalScroll):
         self.paint()
 
     def _waiting_here(self) -> bool:
-        """Whether the coders wait on THIS card's manager: the page's one wait on a trust
-        answer (``trust`` in :attr:`busy`) is for the chosen project. *Start fleet* on alpha,
-        *Change*, *Start fleet* on beta, then *Change* back: the wait is beta's, and alpha's
-        card promised a start that nothing would make (the round-3 tester of #570). It then
-        says that *Start the coders* is the user's, as after a wait that ended."""
+        """Whether the page waits on THIS card's manager's trust answer (``trust`` in
+        :attr:`busy`, for the chosen project): a pick of alpha, *Change*, a pick of beta, then
+        *Change* back: the wait is beta's (the round-3 tester of #570)."""
         project = self.project
         return "trust" in self.busy and project is not None and self._trust_for == project.id
 
     def _trusted(self, result: Any, error: BaseException | None) -> None:
-        """The wait for the manager's trust answer ended: the coders start on an answer, as
-        *Start the coders* starts them; with none, that button is the user's."""
-        waited_for, self._trust_for = self._trust_for, None
-        if self.project is None or self.project.id != waited_for:
-            return  # the page has moved on to another project: its own start is its own
-        if result is True:
-            self._start_fleet("coders")
-        elif error is not None:
-            self.fleet_error = f"could not wait for the manager: {_reason(error)}"
-        else:
-            self.trust_given_up = True
+        """The wait for the manager's trust answer ended: the sharing question may come at
+        the next page change. Nothing starts on it: the manager starts the others itself."""
+        # A wait that failed only stops holding the question: nothing waits on its answer.
+        self._trust_for = None
 
     def _open_if_listed(self) -> None:
-        """Open the manager *Start fleet* started, once the shell's frame lists it."""
+        """Open the manager the pick started, once the shell's frame lists it."""
         owed = self._open_owed
         snapshot = getattr(self.app, "snapshot", None)
         listed = getattr(snapshot, "agent", None)
@@ -1370,26 +1513,25 @@ class WelcomeView(VerticalScroll):
 
     @property
     def fleet_up(self) -> bool:
-        """Whether the chosen project's fleet is up, as step 3 says "Your fleet is up": its
-        manager and :data:`first_run.CODERS` coders running in the shell's frame, or just
-        started by this page (``first_run.is_a_fleet``)."""
+        """Whether the chosen project's manager is up, as step 3 says "Your manager is up":
+        running in the shell's frame, or just started by this page (``first_run.is_a_fleet``)."""
         live = self._live().values()
         return first_run.is_a_fleet(row.agent.role for row in live if row.counts_as_running)
 
     @property
     def setting_up(self) -> bool:
         """Whether this page is setting a first fleet up: a start of its own made or in flight
-        (the manager, the coders, the wait on the trust answer), and the fleet not up yet."""
+        (the manager, the wait on its trust answer), and the manager not up yet."""
         started = any(step.outcome != "refused" for step in self.steps.values())
         working = bool(self.busy & (FLEET_WORK | {"trust"}))
         return (started or working) and not self.fleet_up
 
     def holds_the_sharing_ask(self) -> bool:
         """Whether this page holds the shell's usage-sharing question back (Q6: never
-        mid-setup): while it sets a fleet up (:attr:`setting_up`), and while its fleet's work or
-        the wait on the manager's trust answer is in flight, the fleet up or not (the coders
-        started by hand before that answer, it is still the manager's pane's question). The
-        shell asks nothing anyway until a listed project's fleet is up
+        mid-setup): while it sets a fleet up (:attr:`setting_up`), and while its start or the
+        wait on the manager's trust answer is in flight, the manager up or not: the question
+        must never cover the manager's pane while its trust question is open (ON1). The
+        shell asks nothing anyway until a listed project's manager is up
         (``first_run.fleet_is_up``)."""
         return self.setting_up or bool(self.busy & (FLEET_WORK | {"trust"}))
 
@@ -1451,9 +1593,7 @@ class WelcomeView(VerticalScroll):
         self._paint_fleet(waiting=not (project_done and claude_done))
         if self._hand_to_next:
             self._hand_to_next = False
-            target = self.next_button()
-            if target is not None:
-                target.focus()
+            if self._hand_off():  # or owed to step 1's row still mounting
                 self._keyboard = True
         elif self._keyboard:
             self._hand_on()
@@ -1468,9 +1608,7 @@ class WelcomeView(VerticalScroll):
         chain = self.screen.focus_chain
         if focused is not None and focused in chain:
             return
-        target = self.next_button()
-        if target is not None:
-            target.focus()
+        self._hand_off()
 
     def next_button(self) -> Widget | None:
         """The first widget Tab reaches on this page: the next thing to do.
@@ -1479,12 +1617,18 @@ class WelcomeView(VerticalScroll):
         while step 3 waits (its look at the chosen folder in flight), it was the only
         widget left and took the keyboard, and Enter opened Accounts (#349's walk). With
         nothing else, there is no next button yet, and the next paint hands on.
+
+        Nor is step 1's row that a listing replaced. Textual's focus chain still holds it while it
+        is pruned, and a keyboard given to it is left on a widget that is gone (review of #910).
         """
         claude = self.claude
         aside = claude is not None and claude.ready
         for widget in self.screen.focus_chain:
-            if self in widget.ancestors and not (aside and widget.id == "claude-sign-in"):
-                return widget
+            if self not in widget.ancestors or (aside and widget.id == "claude-sign-in"):
+                continue
+            if isinstance(widget, CandidateRow) and widget not in self._rows:
+                continue  # being removed
+            return widget
         return None
 
     def _card(self, card_id: str, *, done: bool, waiting: bool, keep_keys: bool = False) -> None:
@@ -1498,7 +1642,7 @@ class WelcomeView(VerticalScroll):
     def _paint_project(self) -> bool:
         project = self.project
         done = project is not None and "onboard" not in self.busy
-        title = Text("1  Project", style="bold")
+        title = Text("1  Pick a repo", style="bold")
         status = Text()
         if project is not None:
             # Folded (Q16): the title line says what step 1 settled on, the project first, so
@@ -1508,9 +1652,13 @@ class WelcomeView(VerticalScroll):
             title.append(project.root.name or str(project.root), style="bold")
             title.append(f" — {short_path(project.root)}", style="dim")
         else:
-            status.append("Pick the folder your agents will work in.")
-            if self.candidates is not None and not self.candidates.items:
-                status.append("\nNothing to suggest here — type a folder below.", style="dim")
+            status.append("Pick the first git repo to work on.")
+            if self.candidates is not None and self.candidates.items:
+                status.append("\nTab reaches the first repository, Enter picks it.", style="dim")
+            elif self.candidates is not None:
+                status.append(
+                    "\nNo git repository to suggest here — type a folder below.", style="dim"
+                )
             store_error = self.candidates.store_error if self.candidates is not None else None
             if store_error:
                 status.append(
@@ -1596,75 +1744,31 @@ class WelcomeView(VerticalScroll):
     def _paint_fleet(self, *, waiting: bool) -> None:
         live = self._live()
         manager = live.get("manager")
-        manager_running = manager is not None and manager.counts_as_running
-        coders = [
-            row for row in live.values() if row.agent.role == "coder" and row.counts_as_running
-        ]
-        up = manager_running and len(coders) >= first_run.CODERS
-        ready = self._ready()
-        title = Text("3  Fleet", style="bold")
+        up = manager is not None and manager.counts_as_running
+        title = Text("3  Manager", style="bold")
         if up:
             title.append("  ✓", style="green")
         status = Text()
-        if not ready and manager is None:
-            status.append(self._waiting_for(), style="dim")
-        elif "manager" in self.busy:
-            status.append("Starting the manager…", style="dim")
-        elif manager is None:
-            name = self.project.root.name if self.project is not None else "the project"
-            status.append(f"Starts the manager in {name} and opens its pane. ")
-            status.append(
-                f"{self._trust_question()}: answer it there, and the coders start on their own.",
-                style="dim",
-            )
+        refused = any(step.outcome == "refused" for step in self.steps.values())
+        if "manager" in self.busy:
+            status.append(f"Starting {self._repo_name()}'s manager…", style="dim")
+        elif manager is None and not refused:
+            status.append_text(self._before_the_start())
         for line in self._fleet_lines(live):
             if status.plain:
                 status.append("\n")
             status.append_text(line)
-        # A coder whose window is gone and whose restart was refused: pressing again meets
-        # the same refusal, and the agent view's Restart is the same restart. That row's
-        # own refusal only: a later row under the label was never asked (delta review).
-        # And only once a frame read after the start still holds the row: in the one the
-        # start landed on, a row the restart has ended itself still reads lost.
-        stuck = next(
-            (
-                label
-                for label, row in live.items()
-                if row.state == "lost"
-                and row.agent.id in self._standing
-                and self._refusal_of(row) is not None
-            ),
-            None,
-        )
-        if manager is not None and not manager_running:
+        if manager is not None and not up:
             status.append("\nOpen the manager to restart it.", style="dim")
-        elif manager is not None and not up:
-            if "coders" in self.busy:
-                status.append("\nStarting the coders…", style="dim")
-            elif stuck is not None and self._listed_project() is not None:
-                # No reap in asq: the manager, which knows the command line, clears the rows
-                # (R13); then Start the coders starts new ones.
+        elif up:
+            status.append(f"\n{MANAGER_UP}", style="bold green")
+            if self._waiting_here():
                 status.append(
-                    f"\n{stuck} could not be restarted: its window is gone. Ask the manager to "
-                    "reap its row; Start the coders then starts a new one in its place.",
-                    style="dim",
-                )
-            elif self._waiting_here():
-                status.append(
-                    f"\nOpen the manager and {self._folder_question()}{self._hooks_review()}: "
-                    "the coders start on their own once it is answered.",
-                    style="dim",
+                    f" Open the manager and {self._folder_question()}{self._hooks_review()}, "
+                    "then tell it what to build."
                 )
             else:
-                status.append(
-                    f"\nOpen the manager and {self._folder_question()}{self._hooks_review()}; "
-                    f"then {self.escape_key.upper()} and w bring you back here to start the "
-                    "coders.",
-                    style="dim",
-                )
-        if up:
-            status.append(f"\n{FLEET_UP}", style="bold green")
-            status.append(" Open the manager and tell it what to build.")
+                status.append(" Open the manager and tell it what to build.")
         if self.fleet_error:
             status.append(f"\n✗ {self.fleet_error}", style="red")
         if not self.gh:
@@ -1675,36 +1779,75 @@ class WelcomeView(VerticalScroll):
             )
         self.query_one("#fleet-title", Static).update(title)
         self.query_one("#fleet-status", Static).update(status)
+        # No start button before a pick: the pick is the start. After a refusal it is *Try
+        # again*; a manager whose row went since (reaped) is started again from it too.
         start = self.query_one("#fleet-manager", Button)
-        start.display = manager is None
-        start.disabled = not ready
-        # Before the coders, the next step is the manager's pane (the trust question),
-        # so Open is the primary and takes the keyboard; once it has been opened the
-        # coders are, and Open leaves the Tab order until the fleet is up. A manager
-        # that is not running is restarted from its pane, so Open stays the next step.
-        opened = manager is not None and self.opened == manager.agent.id
-        coders_next = manager_running and opened and not up
-        open_button = self.query_one("#fleet-open", Button)
-        open_button.display = manager is not None
-        open_button.variant = "default" if coders_next else "primary"
-        open_button.can_focus = not coders_next
-        coders_button = self.query_one("#fleet-coders", Button)
-        # Offered while the coders wait on the manager's trust answer too: a start tops them
-        # up, so the wait's own start meets them running.
-        coders_button.display = manager_running and not up
-        coders_button.disabled = not ready
-        coders_button.variant = "primary" if opened else "default"
+        start.display = (
+            manager is None
+            and self.project is not None
+            and not self._start_owed
+            and "manager" not in self.busy  # its start is in flight: "Starting …" says so
+        )
+        start.disabled = not self._ready()
+        start.label = "Try again" if refused or self.fleet_error else "Start the manager"
+        # A manager that is not running is restarted from its pane, so Open is the next step.
+        self.query_one("#fleet-open", Button).display = manager is not None
         self._card("step-fleet", done=up, waiting=waiting, keep_keys=True)
+
+    def _before_the_start(self) -> Text:
+        """What step 3 says before its manager starts, the pick made or not: what the start
+        waits for, then what comes: the manager's pane opens here, and its first question."""
+        text = Text()
+        missing = self._waiting_for()
+        if missing:
+            text.append(missing, style="dim")
+        if self._ssh_holds_the_start():
+            text.append("\n" if text.plain else "")
+            text.append(
+                f"You're connected to this Mac over SSH, and {self._agent_name()} keeps its "
+                "login in the Keychain, which an SSH login can't read: your manager starts "
+                "from here once an agent has started in rlx at the Mac. Start one there, "
+                "then press Try again here.",
+                style="dim",
+            )
+        if self.project is None:
+            lead = "Pick a repo and its manager starts, in a pane that opens here."
+        elif self._start_owed:
+            lead = f"{self._repo_name()}'s manager starts then, in a pane that opens here."
+        else:
+            lead = f"Starts {self._repo_name()}'s manager and opens its pane here."
+        text.append("\n" if text.plain else "")
+        text.append(f"{lead} ")
+        text.append(f"{self._trust_question()}: answer it there.", style="dim")
+        return text
+
+    def _repo_name(self) -> str:
+        project = self.project
+        if project is None:
+            return "your repo"
+        return project.root.name or str(project.root)
+
+    def _ssh_holds_the_start(self) -> bool:
+        """Whether this is a macOS SSH login and step 2's agent keeps its login in the
+        Keychain: the fleet then starts its manager from here only in a tmux server the Mac
+        started (``fleet._refuse_a_server_from_ssh``), so the page says so before the pick."""
+        claude = self.claude
+        if not self.over_ssh or claude is None or not claude.found:
+            return False
+        try:
+            accounts = get_adapter(claude.agent).accounts
+        except ValueError:
+            return True
+        return accounts is None or accounts.keychain_login
 
     def _fleet_lines(self, live: dict[str, _Live]) -> list[Text]:
         """One line per agent of the chosen project's fleet, then any refusal or exit.
 
         An agent the frame does not see running says what the frame says instead,
-        never "started" or "running" from what this page last heard; the last start's
-        refusal about that very row (a lost coder's restart) goes beneath it. A refusal
-        about a row that stood after the start and has left the frame since is over, and
-        goes (:attr:`_standing`). An agent a start of this page reported that the frame
-        shows ended since (◌) says so.
+        never "started" or "running" from what this page last heard: a manager whose window
+        is gone is restarted from its own pane, which step 3 says. A refusal of the page's
+        start goes beneath, and an agent a start of this page reported that the frame shows
+        ended since (◌) says so.
         """
         lines: list[Text] = []
         shown: set[str] = set()
@@ -1716,10 +1859,6 @@ class WelcomeView(VerticalScroll):
             shown.add(label)
             if not row.counts_as_running:
                 lines.append(state_line(label, row.state or "unknown", row.detail))
-                # Left out, every press met the same refusal unseen (review of F7).
-                refused = self._refusal_of(row)
-                if refused is not None:
-                    lines.append(step_line(refused))
                 continue
             agent = row.agent
             step = self.steps.get(label)
@@ -1736,12 +1875,7 @@ class WelcomeView(VerticalScroll):
             if label in shown:
                 continue
             if step.outcome == "refused":
-                # A spawn refused under a label no row holds, or a restart whose row it ended
-                # itself before the replacement failed (tmux, the worktree): the block stands.
-                # A restart's row that stood after the start and left since was reaped or
-                # replaced: that block is over (delta reviews).
-                if step.agent is None or step.agent.id not in self._standing:
-                    lines.append(step_line(step))
+                lines.append(step_line(step))  # a start refused under a label no row holds
             elif step.agent is not None and step.agent.id in ended:
                 # Exited since this page started it. Left out, the card read as if nothing
                 # had been pressed, and each press started one more that exited unseen.
@@ -1751,32 +1885,9 @@ class WelcomeView(VerticalScroll):
         return lines
 
     def note_frame(self) -> None:
-        """The shell read a new frame (``FleetApp.refresh_data``): note the rows the last
-        start's refusals were about that it still holds (:attr:`_standing`).
-
-        On every frame, shown or not. Noted only when the page painted, a row that stood
-        while the user was on another page and was reaped before they came back never
-        counted as standing, and its refusal stayed as if the restart had ended the row
-        itself (third delta review).
-        """
+        """The shell read a new frame (``FleetApp.refresh_data``): open the manager the pick
+        started once the frame lists it. On every frame, shown or not."""
         self._open_if_listed()
-        if not self._read_after_start():
-            return
-        for row in self._live().values():
-            if self._refusal_of(row) is not None:
-                self._standing.add(row.agent.id)
-
-    def _refusal_of(self, row: _Live) -> FleetStep | None:
-        """The last start's refusal about this very row (a lost coder's restart), if any.
-
-        Matched by the row's id, not its label: a refusal stayed until the next press, and
-        under a later row with the same label (restarted elsewhere, then lost) it called a
-        restart that one press performs impossible, and advised a reap (delta review).
-        """
-        step = self.steps.get(row.agent.label)
-        if step is None or step.outcome != "refused" or step.agent is None:
-            return None
-        return step if step.agent.id == row.agent.id else None
 
     def _ended_rows(self) -> dict[str, tuple[str, str | None]]:
         """The chosen project's ended rows the shell's frame still lists (◌: the window is
@@ -1840,14 +1951,14 @@ class WelcomeView(VerticalScroll):
             missing.append(f"{agents_service.add_own_account(claude.agent, app=True)} (step 2)")
         elif not claude.connected:
             missing.append(f"connect {name} (step 2)")
-        if self.project is None:
-            missing.insert(0, "pick a project (step 1)")
-        line = ("The fleet can start once you " + " and ".join(missing) + ".") if missing else ""
+        if missing and self.project is None:
+            missing.insert(0, "pick a repo (step 1)")
+        line = ("Your manager starts once you " + " and ".join(missing) + ".") if missing else ""
         tmux = self.tmux
         if tmux is not None and not tmux.ok:
-            fix = f" — install it as {TMUX_INSTALL_PAGE} says"
+            fix = f" — install it as {TMUX_INSTALL_PAGE} says, and your manager starts then"
             line = (line + "\n" if line else "") + f"✗ {tmux.problem}{fix}"
-        return line or "Checking this machine…"
+        return line
 
 
 def _nap(seconds: float) -> None:

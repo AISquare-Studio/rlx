@@ -212,6 +212,11 @@ def _agents() -> list[FleetAgentStatus]:
     ]
 
 
+def stub_agents() -> list[FleetAgentStatus]:
+    """``fleet ls``'s rows on these inputs: a running manager and a coder that has ended."""
+    return _agents()
+
+
 def stub_fleet_ls(monkeypatch: pytest.MonkeyPatch) -> None:
     """``fleet ls``: a running manager, and a coder that has ended (``--all``'s)."""
     from aisquare.cli import fleet as fleet_cli

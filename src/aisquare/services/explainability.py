@@ -1684,7 +1684,8 @@ def disable_shipping() -> ShippingState:
     """Stop capturing for the gateway. The spool is left alone, not deleted."""
     config = load_config()
     config.explainability.ship = False
-    save_config(config)
+    # Named: off is the default, and an explicit off is the person's, kept (CF1).
+    save_config(config, chosen=[("explainability", "ship")])
     insights.reset_cache()
     return shipping_state()
 

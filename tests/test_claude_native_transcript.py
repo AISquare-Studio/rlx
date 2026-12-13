@@ -258,7 +258,8 @@ def test_real_claude_code_permission_chooser_in_a_fleet_window_is_answered_by_th
 
 #: Claude Code's pickers a human opens at its idle prompt, and the words each one shows: on
 #: 2.1.318, or on 2.1.327, which reworded /config's footer to "Esc to go back" (R25). /hooks
-#: (R25): "Esc to close" on both, a footer no rule read; its edge is what reads it.
+#: (R25): "Esc to close" on both, a footer no rule read; its edge is what reads it. Looked for
+#: in any case: 2.1.341 writes its key hints lower case, "esc to go back", "enter to view" (CC1).
 PICKERS = {
     "/resume": ("Resume session",),
     "/model": ("Select model",),
@@ -276,7 +277,10 @@ def _at_a_picker(on: Native, picker: str) -> tuple[str, str, list[str]]:
     on.ready(pane)
     on.type(pane, picker)
     on.until(
-        lambda: any(words in on.screen(pane) for words in PICKERS[picker]), 20, "the picker", pane
+        lambda: any(words.casefold() in on.screen(pane).casefold() for words in PICKERS[picker]),
+        20,
+        "the picker",
+        pane,
     )
     time.sleep(0.5)
     return receipt.agent.label, pane, on.rows(pane)

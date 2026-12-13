@@ -502,8 +502,9 @@ def test_every_job_has_a_timeout() -> None:
     for name, job in workflow()["jobs"].items():
         assert "timeout-minutes" in job, f"{name} has no timeout"
     test = str(workflow()["jobs"]["test"]["timeout-minutes"])
-    # About twice a shard's time: Linux and Windows 25, the coverage leg (py3.12) 35 (#47).
-    assert test == "${{ matrix.leg == 'py3.12' && 35 || 25 }}", test
+    # About twice a shard's time: Linux and Windows 25 (#47), the coverage leg (py3.12) 50
+    # since 0.10.4, whose green shards take 22-32 minutes there and 35 cut one twice.
+    assert test == "${{ matrix.leg == 'py3.12' && 50 || 25 }}", test
 
 
 def test_ci_ok_needs_every_job_and_fails_unless_all_passed() -> None:
