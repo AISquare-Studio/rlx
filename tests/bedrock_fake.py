@@ -1,20 +1,21 @@
 """A fake Amazon Bedrock on loopback: Converse and ConverseStream, replaying recorded replies.
 
-The bridge's tests point a slot's endpoint at it (``lifecycle.endpoint_for``, the one seam);
-no test reaches AWS. It answers ``POST /model/<profile>/converse`` with JSON and
-``/converse-stream`` in AWS's binary event-stream framing (``eventstream.encode``), the same
-frames Bedrock sends, so the bridge's decoder is what is tested.
+The bridge's tests point the bridge at it with ``upstream.TEST_ENDPOINT_ENV``, honoured only
+inside a pytest run; no test reaches AWS. It answers ``POST /model/<profile>/converse`` with
+JSON and ``/converse-stream`` in AWS's binary event-stream framing (``eventstream.encode``),
+the same frames Bedrock sends, so the bridge's decoder is what is tested.
 
 A reply is a :class:`Reply`: a status, and either a whole Converse answer or a list of
 stream events (``(event type, payload)``), optionally ended by an exception inside the
-stream, or held until the test releases it (to see the bridge's pings). Its body can go in
-chunked transfer as Bedrock's does (``chunked``), be cut off mid-way (``cut``: the connection
-closes inside a chunk), come late (``delay``), or stall after some events until the bridge hangs
-up (``stall_after``; :attr:`FakeBedrock.hung_up` says when). Every answer has its own
-``x-amzn-requestid``, as Bedrock's do, unless a test names one. The replies come
-from :data:`FIXTURES` (``tests/fixtures/bedrock_converse/*.json``, in Bedrock's documented
-wire shapes) or from a function of the request (:attr:`FakeBedrock.answer`), as the native
-test scripts a tool-using turn.
+stream, or held until the test releases it (to see the bridge's pings). A stream goes in
+chunked transfer as Bedrock's does, unless ``chunked=False`` (then it ends with the
+connection); a whole answer goes chunked with ``chunked=True``. A body can be cut off mid-way
+(``cut``: the connection closes inside a chunk), come late (``delay``), or stall after some
+events until the bridge hangs up (``stall_after``; :attr:`FakeBedrock.hung_up` says when).
+Every answer has its own ``x-amzn-requestid``, as Bedrock's do, unless a test names one. The
+replies come from :data:`FIXTURES` (``tests/fixtures/bedrock_converse/*.json``, in Bedrock's
+documented wire shapes) or from a function of the request (:attr:`FakeBedrock.answer`), as
+the native test scripts a tool-using turn.
 
 Every request is kept (:attr:`FakeBedrock.received`) with its path, its ``Authorization``
 header and its JSON body, so a test asserts what the bridge sent.
@@ -53,7 +54,9 @@ class Reply:
     request_id: str | None = None
     """Bedrock's ``x-amzn-requestid``, sent with every answer as Bedrock does; a new one for
     each answer when ``None``, so Claude Code never takes two turns for one message."""
-    chunked: bool = False
+    chunked: bool | None = None
+    """Chunked transfer: a stream's default, as Bedrock sends one; a whole answer's only when
+    ``True``."""
     cut: bool = False
     delay: float = 0.0
     stall_after: int | None = None
@@ -250,7 +253,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "application/vnd.amazon.eventstream")
         self.send_header("x-amzn-requestid", request_id)
-        if reply.chunked:
+        chunked = reply.chunked is not False
+        if chunked:
             self.send_header("transfer-encoding", "chunked")
         else:
             self.send_header("connection", "close")
@@ -267,11 +271,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if reply.stall_after is not None and at == reply.stall_after:
                     self._stall()
                     return
-                self._send(data, chunked=reply.chunked)
+                self._send(data, chunked=chunked)
             if reply.cut:
                 self._cut(frames[-1] if frames else b"partial frame")
                 return
-            if reply.chunked:
+            if chunked:
                 self.wfile.write(b"0\r\n\r\n")
         except OSError:
             pass  # the bridge hung up
@@ -282,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("x-amzn-requestid", request_id)
         for name, value in reply.headers.items():
             self.send_header(name, value)
-        if not (reply.chunked or reply.cut):
+        if not (reply.chunked is True or reply.cut):
             self.send_header("content-length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

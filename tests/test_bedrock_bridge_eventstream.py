@@ -42,7 +42,10 @@ def test_the_header_types_the_encoder_does_not_write_are_read_too() -> None:
     for name, kind, value in (
         (b"b", 2, struct.pack(">b", -2)),
         (b"s", 3, struct.pack(">h", 300)),
+        (b"n", 3, struct.pack(">h", -300)),
+        (b"i", 4, struct.pack(">i", -70000)),
         (b"l", 5, struct.pack(">q", 2**40)),
+        (b"m", 5, struct.pack(">q", -(2**40))),
         (b"t", 8, struct.pack(">q", 1_700_000_000_000)),
         (b"u", 9, uuid_.UUID(int=1).bytes),
     ):
@@ -58,7 +61,10 @@ def test_the_header_types_the_encoder_does_not_write_are_read_too() -> None:
     assert found == {
         "b": -2,
         "s": 300,
+        "n": -300,
+        "i": -70000,
         "l": 2**40,
+        "m": -(2**40),
         "t": 1_700_000_000_000,
         "u": str(uuid_.UUID(int=1)),
     }

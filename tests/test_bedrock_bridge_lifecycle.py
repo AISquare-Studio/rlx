@@ -209,6 +209,9 @@ def test_forget_stops_the_bridge_and_deletes_its_files_but_not_the_key(
     [
         ("not a region", "global.amazon.ergo-1.0", "not an AWS region"),
         ("us-east-1\n", "global.amazon.ergo-1.0", "not an AWS region"),
+        (" us-east-1", "global.amazon.ergo-1.0", "not an AWS region"),
+        ("us.east-1", "global.amazon.ergo-1.0", "not an AWS region"),
+        ("us-east-1.evil", "global.amazon.ergo-1.0", "not an AWS region"),
         ("us-east-1", "amazon.ergo-1.0", "not an Amazon Ergo inference profile"),
     ],
 )
@@ -430,7 +433,9 @@ def test_status_the_doctor_stop_and_a_start_send_no_token_to_a_listener_that_can
                 slot_files.State(pid=stand_in.pid, port=squatter.port, started_at=0.0, version="t"),
             )
             assert bedrock_bridge.status(config_dir).state == "unresponsive"
-            doctor.row(config_dir, 9)
+            row = doctor.row(config_dir, 9)
+            assert row is not None and not row.ok
+            assert row.fix == doctor.UNRESPONSIVE_FIX
             running = bedrock_bridge.ensure_running(slot)  # ends the stand-in, starts a bridge
             assert running.port != squatter.port
             assert not lifecycle.alive(stand_in.pid)
@@ -452,13 +457,15 @@ def test_a_bridge_that_stopped_answering_is_ended_and_replaced_on_the_same_port(
 
     monkeypatch.setattr(lifecycle, "STOP_WAIT_S", 1.0)
     monkeypatch.setattr(lifecycle, "HEALTH_TIMEOUT_S", 0.5)
+    # SIGSTOP and SIGCONT by name, which mypy's win32 stubs lack: the test is POSIX-only.
+    hold, go_on = getattr(signal, "SIGSTOP"), getattr(signal, "SIGCONT")  # noqa: B009
     first = bedrock_bridge.ensure_running(slot)
-    os.kill(first.pid, signal.SIGSTOP)  # alive, holding its port, answering nothing
+    os.kill(first.pid, hold)  # alive, holding its port, answering nothing
     try:
         second = bedrock_bridge.ensure_running(slot)
     finally:
         with contextlib.suppress(ProcessLookupError):
-            os.kill(first.pid, signal.SIGCONT)
+            os.kill(first.pid, go_on)
     assert second.pid != first.pid
     assert second.port == first.port
     assert not lifecycle.alive(first.pid)
@@ -532,3 +539,138 @@ def test_stop_ends_a_bridge_that_ignores_sigterm_and_says_true_only_once_it_is_g
         assert stubborn.poll() is not None
     finally:
         _ended(stubborn)
+
+
+# --- tester-eg1's surviving mutants and repros (seq 11509): each test below failed on them ---
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not tell rlx a process's argv")
+def test_a_pid_that_is_another_programs_now_is_never_signalled_or_taken_for_the_bridge(
+    slot: bedrock_bridge.BridgeSlot,
+) -> None:
+    config_dir = lifecycle.real(slot.config_dir)
+    lifecycle._ensure(config_dir, lifecycle._config(slot), wait_s=lifecycle.START_WAIT_S)
+    bedrock_bridge.stop(config_dir)
+    other = _sleeper()  # the bridge's old pid, taken by another program since
+    try:
+        slot_files.write_state(
+            config_dir,
+            slot_files.State(pid=other.pid, port=_free_port(), started_at=0.0, version="t"),
+        )
+        assert bedrock_bridge.status(config_dir).state == "stopped"
+        assert bedrock_bridge.stop(config_dir) is True
+        running = bedrock_bridge.ensure_running(slot)
+        assert running.pid != other.pid
+        assert other.poll() is None, "another program's process was signalled"
+    finally:
+        _ended(other)
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Iterator[tuple[Path, int, str]]:
+    """A bridge of slot A served in this process: its config dir, port and token."""
+    from aisquare.services.bedrock_bridge import server
+
+    directory = lifecycle.real(tmp_path) / "slot-a"
+    directory.mkdir()
+    key = directory / "ergo.key"
+    key.write_text(FAKE_KEY + "\n", encoding="utf-8")
+    slot_files.write_config(
+        directory, slot_files.Config("us-east-1", "global.amazon.ergo-1.0", key, 600.0)
+    )
+    token = slot_files.ensure_token(directory)
+    srv = server.bind_slot(directory)
+    thread = threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True)
+    thread.start()
+    try:
+        yield directory, srv.port, token
+    finally:
+        srv.shutdown()
+        thread.join(timeout=5)
+        srv.server_close()
+
+
+def test_health_is_taken_only_from_the_slots_own_bridge_with_the_pid_its_state_names(
+    served: tuple[Path, int, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory, port, token = served
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: True)  # the command line aside
+    found = lifecycle._health(directory, port, os.getpid(), token)
+    assert found is not None and found["slot"] == str(directory)
+    assert lifecycle._health(directory, port, os.getpid() + 1, token) is None
+    other = lifecycle.real(tmp_path) / "slot-b"  # another slot that holds the same token
+    other.mkdir()
+    slot_files.made_folder(other)
+    slot_files.token_file(other).write_text(token, encoding="ascii")
+    assert lifecycle._health(other, port, os.getpid(), token) is None
+
+
+def test_a_start_waits_for_the_slots_lock_and_starts_nothing_while_another_holds_it(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import locking
+
+    monkeypatch.setattr(lifecycle, "LOCK_WAIT_S", 0.3)
+    config_dir = lifecycle.real(slot.config_dir)
+    place = slot_files.made_folder(config_dir)
+    with locking.holding(place / slot_files.LOCK, wait_s=1.0, mode=0o600):
+        with pytest.raises(bedrock_bridge.BridgeError, match="did not finish in time"):
+            bedrock_bridge.ensure_running(slot)
+        assert slot_files.read_state(config_dir) is None
+    assert lifecycle.alive(bedrock_bridge.ensure_running(slot).pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
+def test_every_file_of_the_slots_bridge_is_the_owners_alone(
+    slot: bedrock_bridge.BridgeSlot,
+) -> None:
+    running = bedrock_bridge.ensure_running(slot)
+    folder = slot_files.folder(slot.config_dir)
+    _until(lambda: (folder / slot_files.LOG).exists(), "the bridge's log")
+    for name in (slot_files.CONFIG, slot_files.STATE, slot_files.LOG, slot_files.LOCK):
+        assert (folder / name).stat().st_mode & 0o777 == 0o600, name
+    assert running.token_path.stat().st_mode & 0o777 == 0o600
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+def test_rlxs_doctor_shows_the_slots_bridge_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.cli.ui.views.doctor import names_a_command
+    from aisquare.core import claude_accounts
+    from aisquare.core.agent_adapters import claude_kimi
+    from aisquare.models import ClaudeAccount
+    from aisquare.services import diagnostics
+
+    directory = tmp_path / "slot-7"
+    directory.mkdir()
+    slot_files.write_config(
+        directory, slot_files.Config("us-east-1", "us.amazon.ergo-1.0", directory / "k", 60.0)
+    )
+    slot_files.write_state(
+        directory,
+        slot_files.State(
+            pid=0,
+            port=24000,
+            started_at=0.0,
+            version="t",
+            last_error="401: UnrecognizedClientException: rejected",
+            last_error_at=100.0,
+        ),
+    )
+    account = ClaudeAccount(slot=7, config_dir=directory, managed=True)
+    monkeypatch.setattr(claude_accounts, "all_managed_accounts", lambda: [account])
+    monkeypatch.setattr(claude_kimi, "doctor_row", lambda *args, **kwargs: None)
+    [row] = [each for each in diagnostics._provider_slot_checks(live=False)]
+    assert row.name == "ergo-bridge-slot-7"
+    assert row.status != "ok"
+    assert row.fix is not None and "re-key the Amazon Ergo slot" in row.fix
+    assert row.ui_fix is not None and not names_a_command(row.ui_fix)

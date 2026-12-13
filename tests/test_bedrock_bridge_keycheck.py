@@ -111,6 +111,8 @@ def test_bedrocks_words_never_carry_the_key_back(fake: FakeBedrock) -> None:
     [
         (FAKE_KEY, "not a region", PROFILE),
         (FAKE_KEY, "us-east-1\n", PROFILE),
+        (FAKE_KEY, "us.east-1", PROFILE),
+        (FAKE_KEY, "us-east-1.evil.example", PROFILE),
         (FAKE_KEY, "us-east-1", "amazon.ergo-1.0"),
         ("two words", "us-east-1", PROFILE),
         ("", "us-east-1", PROFILE),
@@ -132,6 +134,9 @@ def test_a_region_profile_or_key_that_is_no_such_thing_is_refused_and_nothing_is
         ("http://10.0.0.7:8080", True),
         ("http://127.0.0.1:8080/steal", True),
         ("http://127.0.0.1:8080", False),
+        ("http://127.0.0.1:99999", True),
+        ("http://127.0.0.1.nip.io:8080", True),
+        ("http://user@127.0.0.1:8080", True),
     ],
 )
 def test_the_test_endpoint_switch_is_loopback_alone_and_inside_pytest_alone_and_else_refuses(

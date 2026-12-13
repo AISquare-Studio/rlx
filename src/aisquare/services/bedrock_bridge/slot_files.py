@@ -12,7 +12,7 @@ Claude Code files and never in rlx's home, so the bridge of a slot goes where it
 - ``token``: the random local token Claude Code sends (0600). Made once per slot and kept
   across the bridge's restarts on the slot's port, so a running Claude Code keeps working when
   its bridge comes back; a bridge that had to take a new port gets a new one
-  (:func:`new_token`); :func:`forget` deletes it with the slot.
+  (:func:`renewed_token`); :func:`forget` deletes it with the slot.
 - ``state.json``: what the running bridge says about itself (pid, port, when it started, the
   last error Bedrock answered with, redacted). The port is the one the next bridge of the
   slot binds again, so the base URL written into the slot's settings stays right.
@@ -151,10 +151,10 @@ def ensure_token(config_dir: Path) -> str:
     found = read_token(config_dir)
     if found is not None:
         return found
-    return new_token(config_dir)
+    return renewed_token(config_dir)
 
 
-def new_token(config_dir: Path) -> str:
+def renewed_token(config_dir: Path) -> str:
     """A new local token for the slot (random, 0600), in place of any it had: when its bridge
     had to take a new port, so no token a listener on the old one may have seen still works."""
     import secrets  # here, not at import: the ratchet keeps it off rlx's start

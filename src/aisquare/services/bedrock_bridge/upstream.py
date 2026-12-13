@@ -28,7 +28,7 @@ import socket
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from aisquare.core import tls
 
@@ -69,6 +69,25 @@ def _loopback(host: str | None) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def _test_endpoint(parts: SplitResult) -> bool:
+    """Whether ``parts`` is a fake Bedrock a test may name: plain http to loopback, on a port
+    that is one, with no user, path, query or fragment."""
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "http"
+        and _loopback(parts.hostname)
+        and port is not None
+        and parts.username is None
+        and parts.password is None
+        and parts.path in ("", "/")
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 def endpoint_in_use(region: str) -> str:
     """Where a request for ``region`` goes: Bedrock's own endpoint, or inside a pytest run the
     fake Bedrock its test names (:data:`TEST_ENDPOINT_ENV`). :class:`EndpointRefused` for a
@@ -76,13 +95,7 @@ def endpoint_in_use(region: str) -> str:
     named = os.environ.get(TEST_ENDPOINT_ENV)
     if not named:
         return endpoint_for(region)
-    parts = urlsplit(named)
-    if (
-        os.environ.get("PYTEST_CURRENT_TEST")
-        and parts.scheme == "http"
-        and _loopback(parts.hostname)
-        and parts.path in ("", "/")
-    ):
+    if os.environ.get("PYTEST_CURRENT_TEST") and _test_endpoint(urlsplit(named)):
         return named.rstrip("/")
     raise EndpointRefused(
         f"{TEST_ENDPOINT_ENV} is for rlx's own tests: the bridge sends the slot's key only to "
@@ -91,21 +104,22 @@ def endpoint_in_use(region: str) -> str:
 
 
 class Cancel:
-    """One request's cancel switch. :meth:`watch` registers the request's socket as it
-    connects; :meth:`set` (the handler, when Claude Code hung up) shuts every socket so
-    registered down at once, and a socket registered after it is refused."""
+    """One request's cancel switch. :meth:`keep_socket` registers the request's socket as it
+    connects; :meth:`cut` (the handler, when Claude Code hung up) shuts every socket so
+    registered down at once, and a socket registered after it is refused. The names are its
+    own: rlx's name-graph guards join every function of one name."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
         self._set = False
 
-    def is_set(self) -> bool:
+    def is_cut(self) -> bool:
         with self._lock:
             return self._set
 
-    def watch(self, sock: socket.socket | None) -> bool:
-        """Whether the request may go on: ``False`` once the switch is set."""
+    def keep_socket(self, sock: socket.socket | None) -> bool:
+        """Whether the request may go on: ``False`` once it was cut."""
         with self._lock:
             if self._set:
                 return False
@@ -113,7 +127,7 @@ class Cancel:
                 self._sockets.append(sock)
             return True
 
-    def set(self) -> None:
+    def cut(self) -> None:
         with self._lock:
             self._set = True
             sockets, self._sockets = self._sockets, []
@@ -223,7 +237,7 @@ def post(
         connection = _connection(endpoint)
         connection.connect()
         sock = connection.sock
-        if cancel is not None and not cancel.watch(sock):
+        if cancel is not None and not cancel.keep_socket(sock):
             raise UpstreamUnreachable("Claude Code hung up before Amazon Bedrock answered")
         if sock is not None:
             sock.settimeout(read_timeout)

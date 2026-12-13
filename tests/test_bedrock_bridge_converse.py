@@ -314,6 +314,50 @@ def test_a_tool_name_converse_refuses_gets_a_short_form_mapped_back_in_the_reply
     assert converse.message(reply, "m", translated.names)["content"][0]["name"] == long_name
 
 
+def test_two_long_tool_names_that_share_their_start_get_two_wire_names() -> None:
+    shared = "mcp__a_server_with_a_long_name__" + "y" * 40
+    first, second = shared + "_read", shared + "_write"
+    wire = {converse.wire_name(first), converse.wire_name(second)}
+    assert len(wire) == 2
+    assert all(converse.TOOL_NAME.match(name) for name in wire)
+    translated = converse.request(
+        {
+            "messages": [{"role": "user", "content": "go"}],
+            "tools": [{"name": first, "input_schema": {}}, {"name": second, "input_schema": {}}],
+        }
+    )
+    assert sorted(translated.names.values()) == [first, second]
+
+
+def test_a_tool_call_in_the_history_goes_under_the_name_its_spec_was_given() -> None:
+    dotted = "mcp__srv__do.thing"
+    history = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": dotted, "input": {}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}],
+        },
+    ]
+    for tools in ([{"name": dotted, "input_schema": {}}], None):
+        asked: dict[str, Any] = {"messages": history}
+        if tools is not None:
+            asked["tools"] = tools
+        body = converse.request(asked).body
+        [use] = [
+            block["toolUse"]
+            for turn in body["messages"]
+            for block in turn["content"]
+            if "toolUse" in block
+        ]
+        specs = [tool["toolSpec"]["name"] for tool in body["toolConfig"]["tools"]]
+        assert use["name"] == converse.wire_name(dotted) != dotted
+        assert use["name"] in specs
+
+
 @pytest.mark.parametrize(
     ("choice", "expected"),
     [
@@ -543,8 +587,21 @@ def test_redacted_reasoning_in_a_whole_reply_becomes_redacted_thinking() -> None
     ]
 
 
-@pytest.mark.parametrize(("bedrock", "anthropic"), sorted(converse.STOP_REASONS.items()))
-def test_each_converse_stop_reason_maps(bedrock: str, anthropic: str) -> None:
+ER2_STOP_REASONS = {
+    # ER2 2.4, written out: the oracle is the spec's table, never converse.STOP_REASONS itself
+    "end_turn": "end_turn",
+    "tool_use": "tool_use",
+    "max_tokens": "max_tokens",
+    "stop_sequence": "stop_sequence",
+    "model_context_window_exceeded": "model_context_window_exceeded",
+    "guardrail_intervened": "refusal",
+    "content_filtered": "refusal",
+    "malformed_tool_use": "tool_use",
+}
+
+
+@pytest.mark.parametrize(("bedrock", "anthropic"), sorted(ER2_STOP_REASONS.items()))
+def test_each_converse_stop_reason_maps_as_er2_says(bedrock: str, anthropic: str) -> None:
     assert converse.stop_reason(bedrock) == anthropic
 
 

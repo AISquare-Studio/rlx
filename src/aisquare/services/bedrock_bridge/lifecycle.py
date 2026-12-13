@@ -72,8 +72,6 @@ HEALTH_RETRY_S: Final = 0.5
 STOP_WAIT_S: Final = 10.0
 HEALTH_PATH: Final = "/_bridge/health"
 STOP_PATH: Final = "/_bridge/stop"
-SETTINGS: Final = "settings.json"
-"""Claude Code's settings file in the slot, where the provider writes the bridge's base URL."""
 
 OTHER_DROPPED_ENV: Final = ("AWS_BEARER_TOKEN_BEDROCK", "AISQUARE_FLEET_AGENT")
 """Besides every login Claude Code would prefer to its key helper and the base URL (the Claude
@@ -202,7 +200,7 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                 _end(config_dir, state.pid, asked=asked)
             running = _started(config_dir, token, wait_s)
             if state is not None and state.port and running.port != state.port:
-                slot_files.new_token(config_dir)
+                slot_files.renewed_token(config_dir)
             return running
     except TimeoutError:
         raise BridgeError("another start of this slot's bridge did not finish in time") from None
@@ -516,12 +514,14 @@ def settings_port(config_dir: Path, environ: Mapping[str, str] | None = None) ->
     ``settings.json`` says. ``None`` when neither names a loopback port."""
     from urllib.parse import urlsplit
 
-    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.core import claude_accounts
+    from aisquare.core.agent_adapters import claude_provider, get_adapter
 
     url = (os.environ if environ is None else environ).get(claude_provider.BASE_URL_VAR)
     if not url:
+        settings = config_dir / get_adapter(claude_accounts.AGENT).settings_name
         try:
-            found: Any = json.loads((config_dir / SETTINGS).read_text(encoding="utf-8"))
+            found: Any = json.loads(settings.read_text(encoding="utf-8"))
             env = found.get("env") if isinstance(found, dict) else None
             url = env.get(claude_provider.BASE_URL_VAR) if isinstance(env, dict) else None
         except (OSError, ValueError):

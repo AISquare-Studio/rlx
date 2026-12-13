@@ -627,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                 wait = max(0.0, PING_EVERY_S - (time.monotonic() - last_out))
                 kind, item = _next(inbox, worker, wait)
         finally:
-            cancel.set()  # Bedrock's request ends at once: Claude Code hung up, or it is done
+            cancel.cut()  # Bedrock's request ends at once: Claude Code hung up, or it is done
             if translator is not None:
                 self._said = (
                     f" pings={stats.pings} gap={stats.longest_gap:.1f}s {translator.described()}"
@@ -746,7 +746,7 @@ def _pump_upstream(
         except upstream.UpstreamUnreachable as exc:
             last = ("unreachable", str(exc))
             return
-        if cancel.is_set():
+        if cancel.is_cut():
             return  # Claude Code hung up while Bedrock's head came
         if response.status >= 400:
             try:

@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from aisquare.services.bedrock_bridge import server, slot_files, upstream
+from aisquare.services.bedrock_bridge import eventstream, server, slot_files, upstream
 from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Reply
 
@@ -343,6 +343,7 @@ def test_an_overloaded_bedrock_is_a_529(bridge: Bridge) -> None:
     )
     response = bridge.call("POST", "/v1/messages", _ask(stream=False))
     assert response.status == 529
+    assert response.getheader("x-should-retry") == "true"
     assert json.loads(response.read())["error"]["type"] == "overloaded_error"
 
 
@@ -647,9 +648,12 @@ def test_a_chunked_stream_bedrock_cuts_off_ends_in_an_error_event_and_never_hang
     assert "502 broken stream" in bridge.log("502 broken stream")
 
 
-def test_a_chunked_stream_that_ends_well_is_read_whole(bridge: Bridge) -> None:
-    reply = bedrock_fake.stream_reply(text="all of it, in chunks")
-    reply.chunked = True
+@pytest.mark.parametrize("chunked", [True, False])
+def test_a_stream_that_ends_well_is_read_whole_chunked_or_ended_by_its_connection(
+    bridge: Bridge, chunked: bool
+) -> None:
+    reply = bedrock_fake.stream_reply(text="all of it")
+    reply.chunked = chunked
     bridge.fake.queue.append(reply)
     events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
     assert [name for name, _ in events][-2:] == ["message_delta", "message_stop"]
@@ -707,7 +711,7 @@ def test_a_failure_inside_the_upstream_worker_still_ends_the_stream(
         raise RuntimeError("a decoder bug")
         yield  # a generator, as the real one is
 
-    monkeypatch.setattr(server.eventstream, "messages", broken)
+    monkeypatch.setattr(eventstream, "messages", broken)
     bridge.fake.queue.append(bedrock_fake.stream_reply(text="never decoded"))
     events = _events_within(bridge.call("POST", "/v1/messages", _ask()))
     assert events[-1][0] == "error"
@@ -897,7 +901,7 @@ def test_esc_ends_the_request_to_bedrock_at_once(
 
 def test_a_request_claude_code_already_left_is_never_sent_to_bedrock(fake: FakeBedrock) -> None:
     cancel = upstream.Cancel()
-    cancel.set()
+    cancel.cut()
     inbox: queue.Queue[tuple[str, Any]] = queue.Queue()
     call = server._Call(fake.url, "/model/x/converse-stream", FAKE_KEY)
     server._pump_upstream(call, {"messages": []}, inbox, cancel)
@@ -986,6 +990,9 @@ def test_a_failure_of_the_bridges_own_is_still_answered(
     assert response.status == 500
     assert "RuntimeError" in said["error"]["message"]
     assert "a bug" not in said["error"]["message"]
+    logged = bridge.log("failed in the bridge: RuntimeError")
+    assert "failed in the bridge: RuntimeError" in logged
+    assert "a bug" not in logged  # a crash is logged by its kind, never its text
 
 
 def test_a_failure_of_the_bridges_own_inside_a_stream_ends_it_with_an_error_event(
@@ -1088,3 +1095,95 @@ def test_each_answer_from_bedrock_is_its_own_message_to_claude_code(bridge: Brid
     first = _events(bridge.call("POST", "/v1/messages", _ask()))
     second = _events(bridge.call("POST", "/v1/messages", _ask()))
     assert first[0][1]["message"]["id"] != second[0][1]["message"]["id"]
+
+
+# --- tester-eg1's surviving mutants and repros (seq 11509): each test below failed on them ---
+
+
+def test_a_token_one_character_off_is_refused_however_it_differs(bridge: Bridge) -> None:
+    last = bridge.token[-1]
+    other = "A" if last != "A" else "B"
+    for near in (
+        bridge.token[:-1],
+        bridge.token[:-1] + other,
+        bridge.token + "x",
+        other + bridge.token[1:],
+        bridge.token[:8],
+    ):
+        for bearer in (False, True):
+            response = bridge.call("POST", "/v1/messages", _ask(), token=near, bearer=bearer)
+            assert response.status == 401, (near, bearer)
+            response.read()
+    assert bridge.fake.received == []
+
+
+def test_a_stop_without_the_token_is_refused_and_the_bridge_serves_on(bridge: Bridge) -> None:
+    for token in (None, "not-the-token"):
+        response = bridge.call("POST", server.STOP, {}, token=token)
+        assert response.status == 401
+        response.read()
+    bridge.fake.queue.append(bedrock_fake.stream_reply(text="still here"))
+    response = bridge.call("POST", "/v1/messages", _ask())
+    assert response.status == 200
+    assert _events(response)[-1][0] == "message_stop"
+
+
+def test_a_body_larger_than_the_bridge_takes_is_a_413_before_it_is_read(bridge: Bridge) -> None:
+    import socket
+
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall(
+            b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + f"x-api-key: {bridge.token}\r\n".encode()
+            + f"content-length: {server.MAX_BODY_BYTES + 1}\r\n\r\n".encode()
+        )
+        said = sock.recv(4096)
+    assert said.startswith(b"HTTP/1.0 413") or said.startswith(b"HTTP/1.1 413")
+
+
+def test_a_session_id_that_quotes_the_token_reaches_the_log_redacted(bridge: Bridge) -> None:
+    bridge.fake.queue.append(bedrock_fake.stream_reply(text="hello"))
+    response = bridge.call(
+        "POST", "/v1/messages", _ask(), headers={"x-claude-code-session-id": bridge.token}
+    )
+    response.read()
+    logged = bridge.log("session=")
+    assert "session=[redacted]" in logged
+    assert bridge.token not in logged
+
+
+def test_message_start_carries_an_estimate_of_the_input_that_grows_with_it(
+    bridge: Bridge,
+) -> None:
+    def first_estimate(prompt: str) -> int:
+        bridge.fake.queue.append(bedrock_fake.stream_reply(text="ok"))
+        asked = _ask(messages=[{"role": "user", "content": prompt}])
+        events = _events(bridge.call("POST", "/v1/messages", asked))
+        assert events[0][0] == "message_start"
+        return int(events[0][1]["message"]["usage"]["input_tokens"])
+
+    short, long = first_estimate("hi"), first_estimate("read the whole file " * 2000)
+    assert 0 < short < long
+    assert long > 8000  # about 40000 characters of prompt
+
+
+def test_a_half_sent_body_does_not_hold_the_bridge_busy(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    monkeypatch.setattr(server, "CLIENT_TIMEOUT_S", 0.3, raising=False)
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall(
+            b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            + f"x-api-key: {bridge.token}\r\n".encode()
+            + b'content-length: 100\r\n\r\n{"m'
+        )
+        began = time.monotonic()
+        assert sock.recv(1024) == b""
+        assert time.monotonic() - began < 5
+    deadline = time.monotonic() + 5
+    while bridge.srv.inflight and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert bridge.srv.inflight == 0
+    assert bridge.srv.idle_for() > 0
