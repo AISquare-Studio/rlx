@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import stat
 import sys
 import time
 from collections.abc import Iterator
@@ -30,7 +31,8 @@ from typing import Any
 import pytest
 
 from aisquare.core import cachedir, paths
-from aisquare.services import home_migration, tidy
+from aisquare.core import claude_sharing as sharing
+from aisquare.services import home_migration, personas, remote_server, tidy
 from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
     JUNCTION_TAG,
     ON_WINDOWS,
@@ -65,15 +67,32 @@ def _a_junction(
 ) -> Iterator[None]:
     """A junction at ``link`` to the folder ``target`` for the ``with`` block: a real one on
     Windows, else a symbolic link told as Windows tells a junction."""
+    with _junctions(kind, monkeypatch, (link, target)):
+        yield
+
+
+@contextlib.contextmanager
+def _junctions(
+    kind: str, monkeypatch: pytest.MonkeyPatch, *made: tuple[Path, Path]
+) -> Iterator[None]:
+    """A junction at each ``(link, target)`` of ``made``, as :func:`_a_junction` makes one."""
+    links = [link for link, _target in made]
     if kind == "a junction":
-        _junction(link, target)
-        assert getattr(os.lstat(link), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
+        for link, target in made:
+            _junction(link, target)
+            assert getattr(os.lstat(link), "st_reparse_tag", None) == JUNCTION_TAG, "a junction"
         yield
         return
-    link.symlink_to(target, target_is_directory=True)
-    with _told_as_windows_tells_a_junction(monkeypatch, link):
-        assert os.path.isdir(link) and not os.path.islink(link), "the premise: a junction"
+    for link, target in made:
+        link.symlink_to(target, target_is_directory=True)
+    with _told_as_windows_tells_a_junction(monkeypatch, *links):
+        for link in links:
+            assert os.path.isdir(link) and not os.path.islink(link), "the premise: a junction"
         yield
+
+
+def _modes(*paths_: Path) -> dict[Path, int]:
+    return {path: stat.S_IMODE(os.stat(path).st_mode) for path in paths_}
 
 
 def test_a_tree_holds_no_repository_a_junction_in_it_leads_to(
@@ -262,3 +281,154 @@ def test_the_roll_back_removes_the_junction_the_move_left_before_it_said_so(
 
     assert not os.path.lexists(old), "the move's junction is gone"
     assert (new / "kept").read_text(encoding="utf-8") == "mine", "and what it led to stays"
+
+
+# --- the persona copy, its staging folder's removal, and the other copies and removals ------
+
+
+def test_a_persona_copy_never_goes_through_a_junction_nor_counts_one(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_copy_without_links`` leaves every link out and says so (review of #240, finding 15),
+    but asked ``is_symlink``, which says a junction is none, and ``copytree`` goes into one on
+    purpose: a junction in a persona's folder had what it leads to copied in, a folder that is
+    not the persona's. Its budget (``_Budget.of``) counted the same. Each is a link now: left
+    out, named, and not counted."""
+    origin, outside, staged = tmp_path / "origin", tmp_path / "outside", tmp_path / "staged"
+    origin.mkdir()
+    (origin / "SKILL.md").write_text("mine", encoding="utf-8")
+    outside.mkdir()
+    for name in ("secret.txt", "b.txt", "c.txt"):
+        (outside / name).write_text("not the persona's", encoding="utf-8")
+    monkeypatch.setattr(personas, "COPY_MAX_FILES", 2)
+
+    with _a_junction(kind, origin / "linked", outside, monkeypatch):
+        personas._Budget.of(origin)  # SKILL.md alone is counted: under the cap
+        skipped = personas._copy_without_links(origin, staged)
+
+    assert skipped == ["linked"]
+    assert sorted(entry.name for entry in staged.iterdir()) == ["SKILL.md"]
+
+
+def test_the_staging_folders_removal_takes_a_junction_and_leaves_where_it_leads(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal of a persona's staging folder on Windows (``_clear_by_path``, run here on
+    every OS) walked it with ``os.walk``, which goes into a junction (``islink`` says it is
+    none): it made the files where the junction leads writable and deleted them. The junction
+    is removed itself now, never gone into, and nothing where it leads is changed; a link to a
+    file is removed without its target made writable (off Windows, where one is made here)."""
+    top, outside = tmp_path / "staged", tmp_path / "outside"
+    (top / "sub").mkdir(parents=True)
+    (top / "sub" / "own.txt").write_text("the copy's", encoding="utf-8")
+    (outside / "inner").mkdir(parents=True)
+    keep = outside / "keep.txt"
+    keep.write_text("mine", encoding="utf-8")
+    keep.chmod(stat.S_IREAD)
+    if sys.platform != "win32":
+        (top / "note").symlink_to(keep)
+    before = _modes(outside, outside / "inner", keep)
+    monkeypatch.setattr(personas, "_BY_DESCRIPTOR", False)  # Windows' way, on every OS
+    try:
+        with _a_junction(kind, top / "linked", outside, monkeypatch):
+            left = personas._clear_away(top)
+
+        assert left == [] and not os.path.lexists(top), "the staging folder is gone"
+        assert keep.read_text(encoding="utf-8") == "mine" and (outside / "inner").is_dir()
+        assert _modes(outside, outside / "inner", keep) == before, "nothing it led to changed"
+    finally:
+        keep.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_what_is_left_of_a_staging_folder_names_a_junction_never_what_it_leads_to(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the staging folder could not be removed, ``_clear_away`` names what is left. Its
+    walk went into a junction left there and named the files where it leads as the copy's.
+    The junction is named itself now."""
+    top, outside = tmp_path / "staged", tmp_path / "outside"
+    top.mkdir()
+    outside.mkdir()
+    (outside / "theirs.txt").write_text("not the copy's", encoding="utf-8")
+    monkeypatch.setattr(personas, "_BY_DESCRIPTOR", False)
+    monkeypatch.setattr(personas, "_clear_by_path", lambda _top: None)  # removes nothing
+
+    with _a_junction(kind, top / "linked", outside, monkeypatch):
+        left = personas._clear_away(top)
+
+    assert left == [top / "linked"]
+
+
+def test_a_replaced_persona_that_is_a_junction_goes_as_a_link(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_discard`` removes the persona a publish replaced: ``unlink`` for a link, ``rmtree``
+    else. It asked ``is_symlink``, so a junction went to ``rmtree``, which refuses one: the
+    publish failed after its rename and left the junction. It is unlinked now, and what it led
+    to stays."""
+    retired, outside = tmp_path / ".persona.old-x", tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("theirs", encoding="utf-8")
+
+    with _a_junction(kind, retired, outside, monkeypatch):
+        personas._discard(retired)
+
+    assert not os.path.lexists(retired)
+    assert (outside / "SKILL.md").read_text(encoding="utf-8") == "theirs"
+
+
+@pytest.mark.parametrize("where", ["in place of the copy", "inside the copy"])
+def test_the_remote_pages_old_copy_goes_never_through_a_junction(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """``_page_copy_removed`` gives the copy's read-only folders write, then ``rmtree``-s it,
+    and removes a link as a link (review of #243, round 9, 4/6). It asked ``is_symlink`` and
+    walked with ``os.walk``, which see no junction: a junction in place of the copy, or in
+    it, had the build it leads to given write, and one in its place was left. Removed as a
+    link now, with nothing where it leads changed."""
+    outside = tmp_path / "build"
+    (outside / "assets").mkdir(parents=True)
+    (outside / "index.html").write_text("<html>", encoding="utf-8")
+    for folder in (outside / "assets", outside):
+        folder.chmod(0o555)
+    before = _modes(outside, outside / "assets")
+    root = tmp_path / "remote-dist.previous"
+    if where == "inside the copy":
+        root.mkdir()
+        (root / "page.js").write_text("x", encoding="utf-8")
+    link = root if where == "in place of the copy" else root / "linked"
+    try:
+        with _a_junction(kind, link, outside, monkeypatch):
+            remote_server._page_copy_removed(root)
+
+        assert not os.path.lexists(root), "the copy, or the link in its place, is gone"
+        assert _modes(outside, outside / "assets") == before, "the build is not given write"
+        assert (outside / "index.html").read_text(encoding="utf-8") == "<html>"
+    finally:
+        for folder in (outside, outside / "assets"):
+            folder.chmod(0o755)
+
+
+def test_seeding_the_plain_home_links_a_junction_again_and_copies_none(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A share seeds the plain home with what a slot's own part held (``_seed``), a link as a
+    link (``copytree``'s ``symlinks``). ``is_symlink`` says a junction is none and ``copytree``
+    goes into one on purpose, so a junction, there or in a folder there, gave the plain home a
+    copy of what it leads to. Each is linked again to where it leads now."""
+    own, shared = tmp_path / "slot" / "skills", tmp_path / "plain" / "skills"
+    (own / "pkg").mkdir(parents=True)
+    (own / "pkg" / "SKILL.md").write_text("the slot's", encoding="utf-8")
+    shared.mkdir(parents=True)
+    first, second = tmp_path / "elsewhere-a", tmp_path / "elsewhere-b"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "SKILL.md").write_text("elsewhere", encoding="utf-8")
+
+    with _junctions(kind, monkeypatch, (own / "linked", first), (own / "pkg" / "inner", second)):
+        sharing._seed(own, shared)
+
+    for made, leads_to in ((shared / "linked", first), (shared / "pkg" / "inner", second)):
+        assert paths.is_link_or_junction(os.lstat(made)), f"{made.name} is a link again"
+        assert os.path.samefile(made, leads_to)
+    assert (shared / "pkg" / "SKILL.md").read_text(encoding="utf-8") == "the slot's"

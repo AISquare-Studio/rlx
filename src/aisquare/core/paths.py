@@ -540,12 +540,23 @@ def lists_a_folder_of_its_own(entry: os.DirEntry[str]) -> bool:
     (JF2). ``DirEntry.is_junction`` (3.12 on) answers from the listing; on 3.11 Windows lists
     each entry's reparse tag with its name (:func:`is_link_or_junction`), so nothing is read
     for either. Off Windows this is ``is_dir(follow_symlinks=False)`` alone."""
-    if not entry.is_dir(follow_symlinks=False):
-        return False
+    return entry.is_dir(follow_symlinks=False) and not _lists_a_junction(entry)
+
+
+def lists_a_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether ``entry`` is a symbolic link or a Windows junction as the folder it is in lists
+    it: ``DirEntry.is_symlink`` says a junction is none, so a walk that left out what it says
+    went into one (JF2). Read as :func:`lists_a_folder_of_its_own` reads it."""
+    return entry.is_symlink() or _lists_a_junction(entry)
+
+
+def _lists_a_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether the listing says ``entry`` is a Windows junction: ``DirEntry.is_junction`` (3.12
+    on), else on Windows the reparse tag its listed ``lstat`` carries; never one elsewhere."""
     is_junction: Callable[[], bool] | None = getattr(entry, "is_junction", None)
     if is_junction is not None:
-        return not is_junction()
-    return sys.platform != "win32" or not is_link_or_junction(entry.stat(follow_symlinks=False))
+        return is_junction()
+    return sys.platform == "win32" and is_link_or_junction(entry.stat(follow_symlinks=False))
 
 
 def _segments(rest: str) -> list[str]:

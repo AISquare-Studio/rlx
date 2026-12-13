@@ -97,6 +97,7 @@ from aisquare.core.locking import acquire, open_lock_file, unlock
 from aisquare.core.paths import (
     despite_windows_contention,
     ensure_home,
+    is_link_or_junction,
     remote_audit_path,
     remote_dist_dir,
     remote_state_path,
@@ -8142,6 +8143,15 @@ def _page_copy_narrowed(root: Path) -> None:
                 os.chmod(path, narrowed)
 
 
+def _page_link(path: Path | str) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (:func:`is_link_or_junction`, JF2); ``False`` where it cannot be looked at."""
+    try:
+        return is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
+
+
 def _page_copy_removed(root: Path) -> None:
     """Remove ``root``, a copy of a build or what is left of one, whatever modes it took.
 
@@ -8154,15 +8164,20 @@ def _page_copy_removed(root: Path) -> None:
     A link is removed as a link: a ``remote-dist`` that was a link to a build of the
     human's own was moved aside as one, and the walk went through it, gave that build's
     read-only directories their owner's write, and ``rmtree``, which refuses a link, left
-    the link behind for each install (review of #243, round 9, 4/6).
+    the link behind for each install (review of #243, round 9, 4/6). A Windows junction is
+    such a link, at ``root`` or in it: ``is_symlink`` and ``os.walk`` say it is none, so the
+    walk went through it the same way (JF2). It is removed as a link, never gone into.
     """
     import stat
 
-    if root.is_symlink():
+    if _page_link(root):
         with contextlib.suppress(OSError):
             root.unlink()
         return
-    for directory, _subdirectories, _files in os.walk(root):
+    for directory, subdirectories, _files in os.walk(root):
+        subdirectories[:] = [
+            name for name in subdirectories if not _page_link(os.path.join(directory, name))
+        ]  # rmtree unlinks each, never going into it
         with contextlib.suppress(OSError):
             mode = stat.S_IMODE(os.lstat(directory).st_mode)
             if not mode & stat.S_IWUSR:
