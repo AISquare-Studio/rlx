@@ -65,6 +65,7 @@ mod identity;
 mod listener;
 mod lock;
 mod log;
+pub mod marks;
 mod out;
 pub mod peer;
 mod pending;

@@ -10005,7 +10005,8 @@ _PYTEST_VALUE_OPTIONS = frozenset(
         "--log-file-format", "--log-file-level", "--log-file-mode", "--log-format",
         "--log-level", "--max-warnings", "--max-worker-restart", "--maxfail",
         "--maxprocesses", "--maxschedchunk", "--override-ini", "--pastebin", "--pdbcls", "--px",
-        "--pythonwarnings", "--report-chars", "--rootdir", "--rsyncdir", "--rsyncignore",
+        "--pythonwarnings", "--ramp", "--report-chars", "--rootdir", "--rsyncdir",
+        "--rsyncignore",
         "--shard-manifest", "--show-capture", "--splits", "--splitting-algorithm", "--tb",
         "--testrunuid", "--tx", "--verbosity",
     }
@@ -10014,7 +10015,9 @@ _PYTEST_VALUE_OPTIONS = frozenset(
 ``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
 parser with this repository's plugins (cacheprovider, xdist, pytest-cov, pytest-split,
 anyio) and its own ``--shard-manifest`` (tests/shards.py): every action with a required
-value, ``-n`` / ``--numprocesses`` aside.
+value, ``-n`` / ``--numprocesses`` aside. ``--ramp`` is pytest-xdist 3.9.0's (its #1219, which
+staggers when the workers begin running tests), met first by CI's run on the highest
+dependencies the bounds allow.
 ``tests/test_fleet_gate_cpu.py`` pins it to the parser the suite runs under, so a pytest or
 plugin that adds one fails there (review of #765, NIT 3). ``--cov``, ``--debug`` and
 ``--cache-show`` take an optional one, which argparse never fills with an option such as
