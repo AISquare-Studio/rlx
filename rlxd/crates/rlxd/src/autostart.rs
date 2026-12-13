@@ -126,6 +126,13 @@ fn run_rlx(rlx: &Path, args: &[&str], home: &Home, told: Told) -> Result<Vec<u8>
             command.env_clear().envs(env);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: rlxd has no console, and rlx, a console program, would open one,
+        // its window with it, each time start at login is read.
+        command.creation_flags(0x0800_0000);
+    }
     let done = run_within(&mut command, RLX_WAIT)
         .map_err(|e| format!("{} could not run: {e}", rlx.display()))?;
     if done.status.success() {

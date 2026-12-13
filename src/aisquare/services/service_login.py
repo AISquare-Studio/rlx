@@ -10,14 +10,21 @@ decisions #1877 and #1879.
   ``~/.config/systemd/user/rlx.service``, enabled for ``default.target`` and started again when
   it fails. Running it with nobody logged in (lingering) is a system-level choice, made only
   when the person asks (:func:`turn_lingering_on`). A WSL distro does not start at Windows
-  logon, so there it starts with WSL; a Windows logon task is 0.10.3's (rlxd).
-- **Native Windows:** nothing. The service runs inside WSL (``service_host.NOT_HERE``), so a
-  logon entry would start a process that stops at once. Nothing is recorded either, so 0.10.3's
-  rlxd still finds the home undecided, and on by default.
+  logon, so there it starts with WSL.
+- **Native Windows**, where rlxd is installed (#19, SP3): this user's own Task Scheduler task
+  ``rlx``, which starts rlxd as they sign in (``services.logon_task`` is its text). The Python
+  service does not run there (``service_host.NOT_HERE``); rlxd does. Whether the task is there,
+  and on, is always asked of ``schtasks``. ``%LOCALAPPDATA%\\rlx-login\\rlx.xml`` keeps the text
+  it was made from, as ``schtasks`` prints in the console's code page, which loses a letter it
+  has not. Without rlxd, nothing: :class:`NotHere`, and nothing is recorded.
 
-One item per home: the default home's is the label and unit above; a home a variable names
-(``RLX_HOME``, ``AISQUARE_HOME``) gets ``.<8 hex of its path>`` and ``rlx-<hex>.service``, so two
-homes never fight over one item, as S1's lock keeps one service per home.
+One item per home: the default home's is the label, unit and task above; a home a variable names
+(``RLX_HOME``, ``AISQUARE_HOME``) gets ``.<8 hex of its path>``, ``rlx-<hex>.service`` and
+``rlx-<hex>``, so two homes never fight over one item, as S1's lock keeps one service per home.
+
+Taking an item away never ends an agent (#19, SP3): an rlxd the OS started from it may run the
+fleet's agents, so rlxd itself is asked to stop if it holds nothing but the service
+(:func:`_rlxd_goes_on`), and one that holds anything runs on, nothing starting at the next login.
 
 The choice is ``config.toml``'s ``[service] start_at_login``, absent until one is made:
 
@@ -29,9 +36,10 @@ The choice is ``config.toml``'s ``[service] start_at_login``, absent until one i
 - Every other path only refreshes an item that is there and ours (:func:`refresh_the_item`): a
   new path to rlx, a new PATH. It never makes one. So a removal in the OS's own settings stays.
 
-The OS's tools (``launchctl``, ``systemctl``, ``loginctl``, ``busctl``) are run in one place,
-:func:`_service_manager`, which the suite replaces (``tests/conftest.py::no_real_login_item``),
-as it points :func:`launch_agents_dir` and :func:`systemd_user_dir` at each test's own folder.
+The OS's tools (``launchctl``, ``systemctl``, ``loginctl``, ``busctl``, ``schtasks``) are run in
+one place, :func:`_service_manager`, which the suite replaces
+(``tests/conftest.py::no_real_login_item``), as it points :func:`launch_agents_dir`,
+:func:`systemd_user_dir` and :func:`login_tasks_dir` at each test's own folder.
 """
 
 from __future__ import annotations
@@ -44,8 +52,10 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -53,6 +63,7 @@ from aisquare.core import atomic, paths, spawn
 from aisquare.core import program as prog
 from aisquare.core.config import config_problem, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
+from aisquare.services import logon_task
 
 LABEL = "studio.aisquare.rlx.service"
 """The default home's LaunchAgent label, and its file's name (``<label>.plist``)."""
@@ -85,14 +96,18 @@ UNLOAD_SECONDS = 30.0
 """How long taking the LaunchAgent away waits for launchd to finish the bootout it asked for:
 ``launchctl print`` finds the label until the job has stopped (:data:`STOP_SECONDS`)."""
 UNLOAD_POLL = 0.25
-"""Seconds between two ``launchctl print`` while a bootout finishes."""
+"""Seconds between two ``launchctl print`` while a bootout finishes, or two ``rlxd status``
+while an rlxd a deleted task started stops."""
+TASK_ENV = "--env"
+"""What ``rlxd serve --at-login`` takes each variable of a named home by, where its item gives
+it no environment: a Windows task's."""
 
-How = Literal["launchd", "systemd"]
+How = Literal["launchd", "systemd", "task"]
 T = TypeVar("T")
 
 NOT_HERE = (
-    f"{PRODUCT_NAME} starts at login on macOS and Linux, and on Windows inside WSL, where the "
-    "fleet runs; there is nothing to set up on Windows itself"
+    f"{PRODUCT_NAME} starts at login on macOS and Linux, inside WSL, and on Windows itself where "
+    "rlxd is installed; it is not installed here, so there is nothing to set up"
 )
 NO_SYSTEMD = (
     f"{PRODUCT_NAME} starts at login as a systemd user service, and systemd does not run here"
@@ -106,6 +121,7 @@ NEVER_ON = "not set up yet"
 REMOVED = f"turned off outside {PRODUCT_NAME}: its login item was removed"
 OFF_IN_LOGIN_ITEMS = "turned off in System Settings ▸ General ▸ Login Items"
 UNIT_DISABLED = f"turned off outside {PRODUCT_NAME}: its systemd user unit was disabled"
+TASK_DISABLED = "turned off in Windows' Task Scheduler"
 TURN_IT_ON_THERE = "macOS keeps it off: turn it on in System Settings ▸ General ▸ Login Items"
 """Why it will not start at login, as the switch and ``rlx service status`` say it: words, never a
 command (asq names none, 0.10.1's R13)."""
@@ -116,7 +132,7 @@ class LoginError(Exception):
 
 
 class NotHere(LoginError):
-    """Native Windows: nothing to do, and nothing recorded (#1879)."""
+    """Native Windows with no rlxd to start: nothing to do, and nothing recorded (#1879)."""
 
 
 @dataclass(frozen=True)
@@ -132,14 +148,18 @@ class OsReply:
 
 
 def _service_manager(argv: Sequence[str]) -> OsReply:
-    """The one place rlx runs ``launchctl``, ``systemctl``, ``loginctl`` or ``busctl``
-    (``core.spawn.SEAMS``). Never raises: a tool that is missing or hangs is an answer too."""
+    """The one place rlx runs ``launchctl``, ``systemctl``, ``loginctl``, ``busctl`` or
+    ``schtasks`` (``core.spawn.SEAMS``). Never raises: a tool that is missing or hangs is an
+    answer too, and so is a letter it printed that cannot be read."""
     try:
         done = subprocess.run(
             list(argv),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            # schtasks prints in the console's code page, which is not Python's on Windows.
+            encoding="oem" if sys.platform == "win32" else None,
+            errors="replace",
             timeout=OS_SECONDS,
             check=False,
             env=spawn.untraced_env(),
@@ -181,8 +201,8 @@ def _under_ci() -> bool:
 
 
 def login_how() -> How:
-    """How the service starts at login here; :class:`NotHere` on native Windows, and
-    :class:`LoginError` where systemd does not run."""
+    """How the service starts at login here; :class:`NotHere` on native Windows with no rlxd
+    beside rlx, and :class:`LoginError` where systemd does not run."""
     platform = _platform()
     if platform == "darwin":
         return "launchd"
@@ -190,6 +210,8 @@ def login_how() -> How:
         if _systemd_runs():
             return "systemd"
         raise LoginError(NO_SYSTEMD_IN_WSL if _in_wsl() else NO_SYSTEMD)
+    if platform == "win32" and installed_rlxd() is not None:
+        return "task"
     raise NotHere(NOT_HERE)
 
 
@@ -231,16 +253,56 @@ def _named_home() -> Path | None:
 def _account_home() -> Path:
     """This account's own home folder, as the OS's user database has it, never ``$HOME``, which
     a sandbox, a probe or a harness points at a scratch folder (:func:`_named_home`).
-    ``Path.home()`` where the database has no entry for this user (a container's uid), and on
-    native Windows, where no login item is written."""
+    ``Path.home()`` where the database has no entry for this user (a container's uid), and where
+    Windows will not say."""
     if sys.platform == "win32":
-        return Path.home()
+        return _windows_profile() or Path.home()
     import pwd
 
     try:
         return Path(pwd.getpwuid(os.getuid()).pw_dir)
     except KeyError:
         return Path.home()
+
+
+def _windows_profile() -> Path | None:
+    """This account's profile folder as Windows has it (``FOLDERID_Profile``), whatever
+    ``USERPROFILE`` says; ``None`` where it cannot be told, and off Windows."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    folder = (ctypes.c_byte * 16).from_buffer_copy(
+        uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173").bytes_le
+    )
+    found = ctypes.c_wchar_p()
+    ask = ctypes.windll.shell32.SHGetKnownFolderPath
+    ask.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)
+    ]  # fmt: skip
+    try:
+        failed = ask(ctypes.byref(folder), 0, None, ctypes.byref(found))
+        return Path(found.value) if not failed and found.value else None
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(found)
+
+
+def _windows_user() -> str:
+    """This account as a task names it, ``DOMAIN\\name`` (``GetUserNameExW``), else as this
+    shell's variables have it."""
+    if sys.platform == "win32":
+        import ctypes
+
+        name = ctypes.create_unicode_buffer(512)
+        size = ctypes.c_ulong(len(name))
+        sam_compatible = 2
+        if ctypes.windll.secur32.GetUserNameExW(sam_compatible, name, ctypes.byref(size)):
+            return name.value
+    import getpass
+
+    domain = os.environ.get("USERDOMAIN")
+    return f"{domain}\\{getpass.getuser()}" if domain else getpass.getuser()
 
 
 def _same_path(one: Path, other: Path) -> bool:
@@ -282,6 +344,17 @@ def unit_name() -> str:
     return UNIT if tag is None else f"{PRODUCT_NAME}-{tag}.service"
 
 
+def task_name() -> str:
+    """This home's Task Scheduler task."""
+    tag = home_tag()
+    return PRODUCT_NAME if tag is None else f"{PRODUCT_NAME}-{tag}"
+
+
+def _item_name(how: How) -> str:
+    """What the OS knows this home's item by: its label, its unit or its task."""
+    return {"launchd": label, "systemd": unit_name, "task": task_name}[how]()
+
+
 def launch_agents_dir() -> Path:
     return Path.home() / "Library" / "LaunchAgents"
 
@@ -291,10 +364,20 @@ def systemd_user_dir() -> Path:
     return Path(config) / "systemd" / "user"
 
 
+def login_tasks_dir() -> Path:
+    """Where the text each home's task was made from is kept: beside no home, as an uninstall
+    takes every home's item away."""
+    local = os.environ.get("LOCALAPPDATA") or str(_account_home() / "AppData" / "Local")
+    return Path(local) / f"{PRODUCT_NAME}-login"
+
+
 def item_path(how: How) -> Path:
-    """This home's LaunchAgent plist, or its user unit's file."""
+    """This home's LaunchAgent plist, its user unit's file, or the text its task was made
+    from."""
     if how == "launchd":
         return launch_agents_dir() / f"{label()}.plist"
+    if how == "task":
+        return login_tasks_dir() / f"{task_name()}.xml"
     return systemd_user_dir() / unit_name()
 
 
@@ -382,9 +465,7 @@ def service_argv() -> list[str]:
 
 def installed_rlxd() -> Path | None:
     """The rlxd installed beside rlx (``upgrade_daemons.installed_rlxd``), which the item runs;
-    ``None`` where there is none, and on native Windows, which runs no rlx service yet."""
-    if sys.platform == "win32":
-        return None
+    ``None`` where there is none."""
     from aisquare.services import upgrade_daemons
 
     return upgrade_daemons.installed_rlxd()
@@ -525,6 +606,12 @@ def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
     stop = STOP_SECONDS if tuple(argv[1:]) == RLXD_ARGS else None
     if how == "launchd":
         return plist_bytes(argv, env, stderr=_stderr_path(), stop=stop)
+    if how == "task":
+        # A task gives its program no environment: rlxd takes a named home's from its command
+        # line, and the PATH a sign-in gives is this account's own.
+        given = [(name, value) for name, value in env.items() if name != "PATH"]
+        named_by = [word for name, value in given for word in (TASK_ENV, f"{name}={value}")]
+        return logon_task.task_xml([*argv, *named_by], user=_windows_user())
     return unit_text(argv, env, stop=stop).encode()
 
 
@@ -575,6 +662,11 @@ def _body_env(how: How, body: bytes) -> dict[str, str]:
         except Exception:  # not a plist: it gives nothing
             return {}
         return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    if how == "task":
+        task = logon_task.read_task(body)
+        told = logon_task.words(task.arguments) if task is not None else []
+        pairs = [word for flag, word in pairwise(told) if flag == TASK_ENV]
+        return {name: value for name, _, value in (pair.partition("=") for pair in pairs)}
     found: dict[str, str] = {}
     for line in body.decode(errors="replace").splitlines():
         if not line.startswith("Environment="):
@@ -587,9 +679,17 @@ def _body_env(how: How, body: bytes) -> dict[str, str]:
     return found
 
 
+def _runs_rlxd(task: logon_task.LogonTask) -> bool:
+    """Whether a task is rlx's: it runs rlxd's ``serve --at-login``."""
+    return tuple(logon_task.words(task.arguments)[: len(RLXD_ARGS)]) == RLXD_ARGS
+
+
 def _ours(how: How, body: bytes) -> bool:
     """Whether a file at this home's item path is rlx's: its label, or its ``service run``, or
     rlxd's ``serve --at-login`` (#19, SP2), which runs the service."""
+    if how == "task":
+        task = logon_task.read_task(body)
+        return task is not None and _runs_rlxd(task)
     if how == "launchd":
         try:
             return bool(plistlib.loads(body).get("Label") == label())
@@ -657,6 +757,15 @@ class AtLogin:
         """Whether it can start at login here at all."""
         return self.how is not None
 
+    @property
+    def where(self) -> str | None:
+        """Where a person finds the item: its file, or its task in Task Scheduler."""
+        if self.item is None:
+            return None
+        if self.how == "task":
+            return f"{self.item.stem} in Task Scheduler"
+        return paths.shown(self.item)
+
     def to_json(self) -> dict[str, Any]:
         return {
             "on": self.on,
@@ -675,7 +784,7 @@ def at_login_state() -> AtLogin:
     except LoginError as exc:
         return AtLogin(None, False, None, choice, str(exc))
     item = item_path(how)
-    if not item.is_file():
+    if not _in_place(how, item, _item_name(how)):
         unreadable = config_unreadable() if choice is None else None
         why = unreadable or (NEVER_ON if choice is None else REMOVED if choice else OFF_IN_RLX)
         return AtLogin(how, False, item, choice, why)
@@ -697,9 +806,9 @@ class Autostart:
         return {"choice": self.choice, "registered": self.registered}
 
 
-TAKEN_AWAY_BY_THE_OS = (REMOVED, OFF_IN_LOGIN_ITEMS, UNIT_DISABLED)
-"""How the OS takes the item away (7.2): its file removed, its label off in Login Items, its
-unit disabled or masked."""
+TAKEN_AWAY_BY_THE_OS = (REMOVED, OFF_IN_LOGIN_ITEMS, UNIT_DISABLED, TASK_DISABLED)
+"""How the OS takes the item away (7.2): its file or its task removed, its label off in Login
+Items, its unit disabled or masked, its task turned off."""
 
 
 def reconcile_the_choice() -> tuple[Autostart, bool]:
@@ -723,11 +832,49 @@ def _turned_off_by_the_os(how: How) -> str | None:
     if how == "launchd":
         reply = _service_manager(["launchctl", "print-disabled", _domain()])
         return OFF_IN_LOGIN_ITEMS if reply.ok and _disabled_in(reply.said, label()) else None
+    if how == "task":
+        task = _task_now(task_name()).task
+        return TASK_DISABLED if task is not None and not task.enabled else None
     reply = _service_manager(["systemctl", "--user", "is-enabled", unit_name()])
     state = reply.said.strip().splitlines()[-1].strip() if reply.said.strip() else ""
     if state in ("disabled", "masked", "masked-runtime"):
         return UNIT_DISABLED
     return None
+
+
+@dataclass(frozen=True)
+class TaskNow:
+    """What Task Scheduler says of a task: whether it holds it (``None``: it could not be
+    asked, or said neither), and the task, where it would show it."""
+
+    there: bool | None
+    task: logon_task.LogonTask | None = None
+
+
+def _task_now(name: str) -> TaskNow:
+    """The task ``name`` as Task Scheduler has it. ``schtasks`` answers 1 for a task that is not
+    there and for anything else that went wrong alike, in the person's language, so a task is
+    read as gone only when the list of them all can be read and does not name it."""
+    reply = _service_manager(["schtasks", "/Query", "/TN", name, "/XML"])
+    if reply.ok:
+        return TaskNow(True, logon_task.read_task(reply.said))
+    listed = _tasks_listed()
+    return TaskNow(None if listed is None else name in listed)
+
+
+def _tasks_listed() -> list[str] | None:
+    """Every task in Task Scheduler's top folder; ``None`` when it could not be asked."""
+    listed = _service_manager(["schtasks", "/Query", "/FO", "CSV", "/NH"])
+    return logon_task.task_names(listed.said) if listed.ok else None
+
+
+def _in_place(how: How, item: Path, name: str) -> bool:
+    """Whether the item is there: its file, or its task. A Task Scheduler that could not be
+    asked is no word that the person removed it, so the text rlx kept stands for it then."""
+    if how != "task":
+        return item.is_file()
+    there = _task_now(name).there
+    return item.is_file() if there is None else there
 
 
 def _off_in_login_items() -> bool:
@@ -777,7 +924,12 @@ def register_at_login(*, linger: bool = False) -> Registered:
     _readable_or_refused()
     body = item_body(how)
     dropped = _places_dropped(how, body)
-    notes, loaded = _add_launch_agent(body) if how == "launchd" else (_add_user_unit(body), True)
+    if how == "launchd":
+        notes, loaded = _add_launch_agent(body)
+    elif how == "task":
+        notes, loaded = _add_logon_task(body)
+    else:
+        notes, loaded = _add_user_unit(body), True
     if dropped:
         # An install records the places this rlx runs with (a refresh keeps them): said, as
         # one it runs without is gone from the item (RB1b). At a shell by their variables; in
@@ -900,6 +1052,41 @@ def _add_user_unit(body: bytes) -> list[str]:
     return []
 
 
+def _add_logon_task(body: bytes) -> tuple[list[str], bool]:
+    """The task made, or made again, and started, which starts rlxd now: what to say of it, and
+    whether Windows started it. A task of that name that is not rlx's is left, and refused; one
+    Task Scheduler will not take leaves the text as it was."""
+    item, name = item_path("task"), task_name()
+    now = _task_now(name)
+    if now.task is not None and not _runs_rlxd(now.task):
+        raise LoginError(
+            f"Task Scheduler has a task named {name} that is not {PRODUCT_NAME}'s: rename or "
+            "remove it there first"
+        )
+    before = _bytes_or_none(item)
+    _write_item(item, body)
+    made = _make_task(name, item)
+    if not made.ok:
+        with contextlib.suppress(OSError):
+            if before is None:
+                item.unlink(missing_ok=True)
+            else:
+                atomic.write_replacing(item, before, keep_mode=False)
+        raise LoginError(f"Task Scheduler did not take the task {name}: {made.said or made.code}")
+    started = _service_manager(["schtasks", "/Run", "/TN", name])
+    if started.ok:
+        return [], True
+    return [
+        "it starts at your next sign-in: Task Scheduler could not start it now "
+        f"({started.said or started.code})"
+    ], False
+
+
+def _make_task(name: str, item: Path) -> OsReply:
+    """The task ``name`` made from the text in ``item``, over one there already."""
+    return _service_manager(["schtasks", "/Create", "/XML", str(item), "/TN", name, "/F"])
+
+
 def _back_out(item: Path, existed: bool) -> None:
     """A unit this install wrote, removed after systemd refused it: one that was there before
     (refreshed, then refused) is left for the person, as it was theirs to remove."""
@@ -910,12 +1097,13 @@ def _back_out(item: Path, existed: bool) -> None:
 
 def unregister_at_login() -> tuple[AtLogin, str | None]:
     """Take this home's login item away, stopping the service the OS runs from it, and record
-    the choice as off: the state then, and a note when launchd had not finished stopping it
-    (:func:`_take_the_item_away`). :class:`NotHere` on native Windows (nothing recorded),
-    :class:`LoginError` when its file stays; what ``save_config`` raises for the choice."""
+    the choice as off: the state then, and a note when rlxd runs on, as it holds an agent or
+    anything else, or had not finished stopping (:func:`_take_the_item_away`). :class:`NotHere`
+    on native Windows with no rlxd (nothing recorded), :class:`LoginError` when the item stays;
+    what ``save_config`` raises for the choice."""
     how = login_how()
     _readable_or_refused()
-    still = _take_the_item_away(how)
+    still = _take_the_item_away(how, keep_off=True)
     _keep_the_choice(False)
     return at_login_state(), still
 
@@ -1007,7 +1195,7 @@ def put_back(taken: Taken) -> str | None:
     taken away."""
     if not taken.items and not taken.forgot:
         return None
-    back = [item for item in taken.items if _written_back(item)]
+    back = [item for item in taken.items if _written_back(taken.how, item)]
     missed = [item for item in taken.items if item not in back]
     if taken.how == "systemd" and back:
         _service_manager(["systemctl", "--user", "daemon-reload"])
@@ -1032,19 +1220,34 @@ def put_back(taken: Taken) -> str | None:
     )
 
 
-def _written_back(item: TakenItem) -> bool:
+def _written_back(how: How | None, item: TakenItem) -> bool:
     """``item``'s file as it was: rewritten, or still there as it was (its folder would not let
-    it go); ``False`` when neither, or its bytes were never read."""
+    it go); ``False`` when neither, or its bytes were never read. A task is made again from it,
+    off where it was off."""
     if item.body is None:
         return False
     with contextlib.suppress(OSError):
-        if item.path.read_bytes() == item.body:
+        if how != "task" and item.path.read_bytes() == item.body:
             return True
+    body = item.body
+    if how == "task" and not item.live:
+        body = _turned_off(body)
     try:
-        _write_item(item.path, item.body)
+        _write_item(item.path, body)
     except LoginError:
         return False
-    return True
+    return how != "task" or _make_task(item.name, item.path).ok
+
+
+def _turned_off(body: bytes) -> bytes:
+    """A task's text with the task off, as the person had it in Task Scheduler; text that is
+    no task's as it is."""
+    text = body.decode("utf-16", errors="replace")
+    settings = text.find("<Settings>")
+    if settings < 0:
+        return body
+    off = text[settings:].replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>", 1)
+    return (text[:settings] + off).encode("utf-16")
 
 
 def items_in_place(*, every: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -1057,7 +1260,7 @@ def items_in_place(*, every: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     except LoginError:
         return (), ()
     mine = item_path(how)
-    own = (mine,) if mine.is_file() else ()
+    own = (mine,) if _in_place(how, mine, _item_name(how)) else ()
     others = tuple(path for path, _name in _every_item(how) if path != mine)
     return (own + others, ()) if every else (own, others)
 
@@ -1081,40 +1284,31 @@ def homes_named_by_items() -> tuple[Path, ...]:
 
 
 def _item_env(how: How, item: Path) -> dict[str, str]:
-    """The variables ``item`` gives the service: a plist's ``EnvironmentVariables``, a unit's
-    ``Environment=`` lines read back as :func:`_systemd_word` wrote them; ``{}`` for one that
-    cannot be read."""
-    try:
-        body = item.read_bytes()
-    except OSError:
-        return {}
-    if how == "launchd":
-        try:
-            env = plistlib.loads(body).get("EnvironmentVariables")
-        except Exception:  # not a plist: it names nothing
-            return {}
-        return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
-    found: dict[str, str] = {}
-    for line in body.decode(errors="replace").splitlines():
-        if not line.startswith("Environment="):
-            continue
-        word = line.removeprefix("Environment=")
-        if len(word) > 1 and word[0] == word[-1] == '"':
-            word = re.sub(r"\\(.)", r"\1", word[1:-1])  # one pass: as written, back
-        name, _, value = word.replace("%%", "%").partition("=")
-        found[name] = value
-    return found
+    """The variables ``item`` gives the service (:func:`_body_env`); ``{}`` for one that cannot
+    be read."""
+    body = _bytes_or_none(item)
+    return {} if body is None else _body_env(how, body)
 
 
 def _every_item(how: How) -> list[tuple[Path, str]]:
-    """Every home's rlx login item in place, with the label (unit) it is loaded by: the
-    default home's and each named one's (``.<8 hex>``, ``rlx-<8 hex>.service``)."""
+    """Every home's rlx login item in place, with the label (unit, task) it is loaded by: the
+    default home's and each named one's (``.<8 hex>``, ``rlx-<8 hex>.service``,
+    ``rlx-<8 hex>``)."""
     found: list[tuple[Path, str]] = []
     if how == "launchd":
         for item in sorted(launch_agents_dir().glob(f"{LABEL}*.plist")):
             name = item.name.removesuffix(".plist")
             if name == LABEL or _NAMED_SUFFIX.fullmatch(name.removeprefix(f"{LABEL}.")):
                 found.append((item, name))
+        return found
+    if how == "task":
+        for name in sorted(_tasks_listed() or []):
+            named = _NAMED_SUFFIX.fullmatch(name.removeprefix(f"{PRODUCT_NAME}-"))
+            if name != PRODUCT_NAME and not named:
+                continue
+            task = _task_now(name).task
+            if task is None or _runs_rlxd(task):  # a name this exact, unread, is rlx's
+                found.append((login_tasks_dir() / f"{name}.xml", name))
         return found
     for item in sorted(systemd_user_dir().glob(f"{PRODUCT_NAME}*.service")):
         stem = item.name.removesuffix(".service")
@@ -1134,9 +1328,12 @@ def _ours_or_unreadable(how: How, item: Path) -> bool:
 
 
 def _live(how: How, name: str) -> bool:
-    """Whether the OS has the item loaded (launchd) or enabled (systemd) now."""
+    """Whether the OS has the item loaded (launchd) or enabled (systemd, a task) now."""
     if how == "launchd":
         return _service_manager(["launchctl", "print", f"{_domain()}/{name}"]).ok
+    if how == "task":
+        task = _task_now(name).task
+        return task is None or task.enabled
     reply = _service_manager(["systemctl", "--user", "is-enabled", name])
     return reply.ok and reply.said.strip().splitlines()[-1:] == ["enabled"]
 
@@ -1147,13 +1344,13 @@ def _take_every_item_away(how: How, *, every: bool) -> tuple[list[TakenItem], li
     stayed did. One that stays stops none of the rest from going (tester of #33, round 4,
     NIT)."""
     mine = item_path(how)
-    candidates = [(mine, label() if how == "launchd" else unit_name())]
+    candidates = [(mine, _item_name(how))]
     if every:
         candidates += [(path, name) for path, name in _every_item(how) if path != mine]
     taken = [
         TakenItem(path, _bytes_or_none(path), name, _live(how, name))
         for path, name in candidates
-        if path.is_file()
+        if _in_place(how, path, name)
     ]
     stayed: list[str] = []
     try:
@@ -1162,7 +1359,15 @@ def _take_every_item_away(how: How, *, every: bool) -> tuple[list[TakenItem], li
         stayed.append(str(exc))
     others = [gone for gone in taken if gone.path != mine]
     for gone in others:
-        if how == "launchd":
+        if how == "task":
+            if (refused := _delete_task(gone.name)) is not None:
+                stayed.append(refused)
+                continue
+            _rlxd_goes_on(_home_of(how, gone.path))
+        elif _rlxd_goes_on(_home_of(how, gone.path)) is not None:
+            if how == "systemd":  # that home's agents run on in its rlxd
+                _service_manager(["systemctl", "--user", "disable", gone.name])
+        elif how == "launchd":
             _service_manager(["launchctl", "bootout", f"{_domain()}/{gone.name}"])
         else:
             _service_manager(["systemctl", "--user", "disable", "--now", gone.name])
@@ -1188,20 +1393,39 @@ _NAMED_SUFFIX = re.compile(r"[0-9a-f]{8}")
 """A named home's tag (:func:`home_tag`)."""
 
 
-def _take_the_item_away(how: How) -> str | None:
-    """Booted out (disabled and stopped) whether its file is there or not: a job loaded from a
-    file deleted since stays loaded until logout (tester of #33). "Not loaded" is no failure.
+def _take_the_item_away(how: How, *, keep_off: bool = False) -> str | None:
+    """This home's item taken away, so nothing starts at the next login, and the rlxd the OS
+    started from it stopped, unless it holds anything (:func:`_rlxd_goes_on`): it then runs on,
+    as an agent of the fleet may be what it holds. Returned: what to say of one that runs on, or
+    that had not finished stopping; else ``None``.
 
-    On macOS, waited for: ``launchctl bootout`` returns while launchd is still stopping the job,
-    and rlxd's stop takes up to :data:`STOP_SECONDS`. Returned: a note when launchd still had it
-    loaded :data:`UNLOAD_SECONDS` later (:func:`_unloaded`), else ``None``."""
+    Where it runs on, launchd's job is left loaded, as a bootout ends what it runs, and the
+    unit is disabled without ``--now``. ``keep_off`` (the person's own choice, not an
+    uninstall's, after which an install is on by default again) then puts the label on launchd's
+    disabled list too, so nothing loads it again before :func:`register_at_login` does.
+
+    Otherwise booted out (disabled and stopped) whether its file is there or not: a job loaded
+    from a file deleted since stays loaded until logout (tester of #33). "Not loaded" is no
+    failure. On macOS, waited for: ``launchctl bootout`` returns while launchd is still stopping
+    the job, and rlxd's stop takes up to :data:`STOP_SECONDS` (:func:`_unloaded`)."""
     item = item_path(how)
+    if how == "task" and (refused := _delete_task(task_name())) is not None:
+        raise LoginError(refused)  # before rlxd is asked anything: it would start again
+    goes_on = _rlxd_goes_on(None)
     still: str | None = None
-    if how == "launchd":
+    if goes_on is not None:
+        still = f"{goes_on}, so it runs on; it does not start at your next login"
+        if how == "launchd" and keep_off:
+            _service_manager(["launchctl", "disable", _target()])
+        elif how == "systemd":
+            _service_manager(["systemctl", "--user", "disable", unit_name()])
+    elif how == "launchd":
         _service_manager(["launchctl", "bootout", _target()])
         still = _unloaded()
-    else:
+    elif how == "systemd":
         _service_manager(["systemctl", "--user", "disable", "--now", unit_name()])
+    else:
+        still = _stopped(None)
     try:
         item.unlink(missing_ok=True)
     except OSError as exc:
@@ -1209,6 +1433,85 @@ def _take_the_item_away(how: How) -> str | None:
     if how == "systemd":
         _service_manager(["systemctl", "--user", "daemon-reload"])
     return still
+
+
+def _delete_task(name: str) -> str | None:
+    """The task ``name`` deleted, which never stops what it started: ``None``, or why it is
+    still there."""
+    gone = _service_manager(["schtasks", "/Delete", "/TN", name, "/F"])
+    if gone.ok or _task_now(name).there is False:
+        return None
+    return f"Task Scheduler did not remove the task {name}: {gone.said or gone.code}"
+
+
+def _rlxd_of(home: Path | None) -> Any | None:
+    """The command line of the rlxd that serves ``home`` (``None``: this process's); ``None``
+    where none is installed."""
+    from aisquare.services import upgrade_daemons
+
+    installed = installed_rlxd()
+    if installed is None:
+        return None
+    return upgrade_daemons.Rlxd((str(installed),), OS_SECONDS, home=home)
+
+
+def _rlxd_goes_on(home: Path | None) -> str | None:
+    """Why the rlxd the OS started from a home's item runs on as that item goes, in one line:
+    what it holds, an agent of the fleet or anything else but the service, or that it could not
+    say. ``None`` when nothing keeps it: none runs, the OS did not start the one that does, or
+    it has agreed to stop. rlxd decides (``stop_if_idle``), its look and its stop one step, so
+    an agent that starts meanwhile is not ended."""
+    from aisquare.services import service_rlxd
+    from aisquare.services.upgrade_daemons import RlxdError
+
+    rlxd = _rlxd_of(home)
+    if rlxd is None:
+        return None
+    try:
+        found = rlxd.command_data("status", "--json")
+        if service_rlxd.service_of(found).get("at_login") is not True:
+            return None
+        rlxd.call("stop_if_idle", {"with_service": True})
+    except RlxdError as exc:
+        if exc.code == "not_running":
+            return None
+        if exc.code == "not_idle":
+            return str(exc)
+        if exc.code in ("unknown_method", "invalid_params"):
+            return "an older rlxd runs, which can't say what it holds"
+        return f"rlxd did not say what it holds ({exc})"
+    return None
+
+
+def _stopped(home: Path | None) -> str | None:
+    """``None`` once no rlxd of ``home`` runs, asked every :data:`UNLOAD_POLL` seconds for
+    :data:`UNLOAD_SECONDS`; else why, in one sentence. For Windows, whose Task Scheduler stops
+    nothing that a deleted task started."""
+    from aisquare.services import service_rlxd
+
+    rlxd = _rlxd_of(home)
+    deadline = time.monotonic() + UNLOAD_SECONDS
+    while rlxd is not None and (found := rlxd.daemon_status()) is not None:
+        if service_rlxd.service_of(found).get("at_login") is not True:
+            return None  # one the person started, which no item here ever ran
+        if time.monotonic() >= deadline:
+            return f"rlxd was still stopping {UNLOAD_SECONDS:.0f} s after it was told to"
+        time.sleep(UNLOAD_POLL)
+    return None
+
+
+def _home_of(how: How, item: Path) -> Path:
+    """The home an item in place runs for: the one it names, else this account's default."""
+    env = _item_env(how, item)
+    named = env.get(paths.RLX_HOME_ENV) or env.get(paths.HOME_ENV_VAR)
+    if named:
+        return paths.expand_user(Path(named))
+    unnamed = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
+    }
+    return paths.home_of(unnamed, user_home=_account_home())[0]
 
 
 def _unloaded() -> str | None:
@@ -1239,6 +1542,8 @@ def refresh_the_item() -> bool:
     try:
         how = login_how()
         item = item_path(how)
+        if how == "task":
+            return _refresh_the_task(item)
         if not item.is_file() or config_unreadable() is not None:
             return False
         old = item.read_bytes()
@@ -1254,6 +1559,25 @@ def refresh_the_item() -> bool:
     if how == "systemd":
         _service_manager(["systemctl", "--user", "daemon-reload"])
     return True
+
+
+def _refresh_the_task(item: Path) -> bool:
+    """:func:`refresh_the_item` for a logon task: made again from today's text where that is not
+    the text it was made from, and kept off where the person turned it off in Task Scheduler,
+    as making a task again turns it on."""
+    if config_unreadable() is not None:
+        return False
+    now = _task_now(task_name())
+    if now.task is None or not _runs_rlxd(now.task):
+        return False  # not there, not rlx's, or not to be read: left as it is
+    old = _bytes_or_none(item)
+    new = item_body("task", kept=None if old is None else _places_in("task", old))
+    if old is not None and _turned_off(old) == _turned_off(new):
+        return False  # the same but for its switch, which is the person's
+    if not now.task.enabled:
+        new = _turned_off(new)
+    _write_item(item, new)
+    return _make_task(task_name(), item).ok
 
 
 def register_by_default(*, by_installer: bool = False) -> str:
@@ -1338,7 +1662,7 @@ def record_from_the_item() -> str:
     # The default home's alone: a named one never gets an item by itself, so nothing about it
     # needs protecting, and its reset stays the defaults it asked for.
     if _named_home() is None and read_choice() is None and config_unreadable() is None:
-        _keep_the_choice(item_path(how).is_file())
+        _keep_the_choice(_in_place(how, item_path(how), _item_name(how)))
     return state_line(at_login_state())
 
 
@@ -1383,8 +1707,8 @@ def on_by_default() -> bool:
 
 def state_line(state: AtLogin) -> str:
     """How it stands, in one line for a person."""
-    if state.on and state.item is not None:
-        return f"the {PRODUCT_NAME} service starts at login ({paths.shown(state.item)})"
+    if state.on and state.where is not None:
+        return f"the {PRODUCT_NAME} service starts at login ({state.where})"
     return f"the {PRODUCT_NAME} service does not start at login: {state.why_off}"
 
 
@@ -1402,6 +1726,11 @@ def start_through_the_os() -> bool:
     caller starts the service itself."""
     try:
         how = login_how()
+        if how == "task":
+            task = _task_now(task_name()).task
+            if task is None or not task.enabled or not _runs_rlxd(task):
+                return False
+            return _service_manager(["schtasks", "/Run", "/TN", task_name()]).ok
         item = item_path(how)
         if not item.is_file() or not _ours(how, item.read_bytes()):
             return False
@@ -1414,6 +1743,19 @@ def start_through_the_os() -> bool:
             return _service_manager(["launchctl", "bootstrap", _domain(), str(item)]).ok
         return _service_manager(["launchctl", "kickstart", _target()]).ok
     return _service_manager(["systemctl", "--user", "start", unit_name()]).ok
+
+
+def start_by_the_task() -> bool:
+    """:func:`start_through_the_os` on native Windows, where what its logon task starts is rlxd
+    itself; ``False`` elsewhere, where the OS is asked by whoever starts the service."""
+    return not the_service_runs_here() and start_through_the_os()
+
+
+def the_service_runs_here() -> bool:
+    """Whether the rlx service, rlx's Python one, runs on this OS: not on native Windows, whose
+    logon task starts rlxd alone (``service_host.NOT_HERE``). There "it starts at login" is said
+    of rlxd, and no service is started for it."""
+    return _platform() != "win32"
 
 
 def wait_for(found: Callable[[], T | None], timeout: float) -> T | None:

@@ -11,7 +11,9 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import hashlib
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -1567,17 +1569,115 @@ def real_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
     assert not left, f"the test left rlx services running: pids {[c.pid for c in left]}"
 
 
+class LoginRlxd:
+    """The rlxd the OS started from a home's login item, as its command line answers
+    (``upgrade_daemons.Rlxd``): what it holds is what ``stop_if_idle`` refuses with. An OS told
+    to stop what its item runs ends it whatever it holds, which :attr:`ended_holding` keeps:
+    the agents a test must find alive."""
+
+    def __init__(self, *, holds: str | None = None, at_login: bool = True) -> None:
+        self.running = True
+        self.holds = holds
+        self.at_login = at_login
+        self.unanswering: str | None = None
+        """The code every command fails with: a wedged rlxd, or an older one."""
+        self.asked: list[tuple[str, dict[str, Any] | None]] = []
+        self.ended_holding: str | None = None
+        self.stopping = 0
+        """How many more times it answers once it has agreed to stop."""
+        self._agreed = False
+
+    def _answer(self) -> None:
+        from aisquare.services.upgrade_daemons import RlxdError
+
+        if self.unanswering is not None:
+            raise RlxdError(self.unanswering, "no answer")
+        if not self.running:
+            raise RlxdError("not_running", "rlxd is not running for this home")
+
+    def command_data(self, *args: str) -> dict[str, Any]:
+        assert args == ("status", "--json"), args
+        self._answer()
+        return {"pid": 4242, "service": {"wanted": True, "at_login": self.at_login}}
+
+    def daemon_status(self) -> dict[str, Any] | None:
+        from aisquare.services.upgrade_daemons import RlxdError
+
+        if self._agreed:
+            self.stopping -= 1
+            self.running = self.stopping >= 0
+        try:
+            return self.command_data("status", "--json")
+        except RlxdError:
+            return None
+
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        from aisquare.services.upgrade_daemons import RlxdError
+
+        self.asked.append((method, params))
+        self._answer()
+        assert method == "stop_if_idle", method
+        if self.holds is not None:
+            raise RlxdError("not_idle", self.holds)
+        self._agreed, self.running = True, self.stopping > 0
+        return {"pid": 4242}
+
+    def ended_by_the_os(self) -> None:
+        if self.running and self.at_login:
+            self.running, self.ended_holding = False, self.holds
+
+
 class LoginOs:
     """The OS's login tools as a test sees them (``service_login._service_manager``): every call
     kept in :attr:`calls`, each answered by the last :meth:`reply` its words start with, else
     exit 0 with nothing said, but for ``launchctl print`` of a label booted out since, which is
     launchd's "not found" (113) until a ``launchctl bootstrap``: a bootout taken away waits for
-    exactly that (``service_login._unloaded``)."""
+    exactly that (``service_login._unloaded``); and ``schtasks``, which answers from the tasks
+    it holds (:attr:`tasks`, #19 SP3), as Windows' does.
+
+    :attr:`rlxds` is each home's rlxd (``None``: this one's), where a test gives it one: a
+    bootout or a ``disable --now`` ends the one its item started, as the OS does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self._replies: list[tuple[tuple[str, ...], int, str]] = []
         self.booted_out: set[str] = set()
+        self.tasks: dict[str, str] = {}
+        """Each task's XML by its name, as ``schtasks`` took it."""
+        self.ran: list[str] = []
+        """Every task ``schtasks /Run`` started."""
+        self.rlxds: dict[Path | None, LoginRlxd] = {}
+
+    def rlxd_of(self, home: Path | None) -> LoginRlxd | None:
+        """``service_login._rlxd_of``'s stand-in."""
+        return self.rlxds.get(home)
+
+    def _schtasks(self, call: tuple[str, ...]) -> Any:
+        """``schtasks`` as Windows answers it: 1 for a task it has not, and a letter its code
+        page (437) lacks printed as ``?``."""
+        from aisquare.services.service_login import OsReply
+
+        named = call[call.index("/TN") + 1] if "/TN" in call else None
+        if call[1] == "/Create":
+            assert named is not None and "/F" in call, call
+            body = Path(call[call.index("/XML") + 1]).read_bytes()
+            self.tasks[named] = body.decode("utf-16")
+            return OsReply(
+                0, f'SUCCESS: The scheduled task "{named}" has successfully been created.'
+            )
+        if named is None:
+            rows = [f'"\\{name}","N/A","Ready"' for name in self.tasks]
+            return OsReply(0, "\n".join(['"\\Microsoft\\Windows\\Defrag","N/A","Ready"', *rows]))
+        if named not in self.tasks:
+            return OsReply(1, "ERROR: The system cannot find the file specified.")
+        if call[1] == "/Query":
+            return OsReply(0, self.tasks[named].encode("cp437", "replace").decode("cp437"))
+        if call[1] == "/Delete":
+            del self.tasks[named]
+        else:
+            assert call[1] == "/Run", call
+            self.ran.append(named)
+        return OsReply(0, "SUCCESS")
 
     def reply(self, *words: str, code: int = 0, said: str = "") -> None:
         self._replies.insert(0, (words, code, said))
@@ -1591,18 +1691,38 @@ class LoginOs:
         self.calls.append(call)
         if call[:2] == ("launchctl", "bootout") and len(call) > 2:
             self.booted_out.add(call[2])
+            self._end_the_rlxd_of(call[2])
         elif call[:2] == ("launchctl", "bootstrap"):
             self.booted_out.clear()
+        elif call[:2] == ("systemctl", "--user") and "--now" in call and "disable" in call:
+            self._end_the_rlxd_of(call[-1])
         for words, code, said in self._replies:
             if call[: len(words)] == words:
                 return OsReply(code, said)
+        if call[:1] == ("schtasks",):
+            return self._schtasks(call)
         if call[:2] == ("launchctl", "print") and len(call) > 2 and call[2] in self.booted_out:
             return OsReply(113, f'Could not find service "{call[2]}" in domain')
         return OsReply(0, "")
 
+    def _end_the_rlxd_of(self, item: str) -> None:
+        """The rlxd the item named ``item`` runs, ended as the OS ends it: the default home's
+        for a name with no tag, else the home's whose tag it is."""
+        for home, rlxd in self.rlxds.items():
+            tag = hashlib.sha256(str(home).encode()).hexdigest()[:8] if home else None
+            mine = (
+                not re.search(r"[.-][0-9a-f]{8}(\.service)?$", item) if tag is None else tag in item
+            )
+            if mine:
+                rlxd.ended_by_the_os()
+
     def changes(self) -> list[tuple[str, ...]]:
         """The calls that change something: every one but the reads."""
-        reads = {("launchctl", "print"), ("launchctl", "print-disabled")}
+        reads = {
+            ("launchctl", "print"),
+            ("launchctl", "print-disabled"),
+            ("schtasks", "/Query"),
+        }
         return [
             call
             for call in self.calls
@@ -1612,8 +1732,9 @@ class LoginOs:
 
 @pytest.fixture(autouse=True)
 def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
-    """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
-    ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
+    """No test runs the real ``launchctl``, ``systemctl``, ``loginctl`` or ``schtasks``, writes
+    the real ``~/Library/LaunchAgents``, ``~/.config/systemd/user`` or
+    ``%LOCALAPPDATA%\\rlx-login``, or asks a real rlxd to stop (#33's boundary): the suite does not
     scope HOME. Each test has its own folders for them, an installed ``rlx`` to name and to run
     as (the suite runs from a checkout, which a login item refuses, and which asq's start and
     the Doctor take for no install, ``service_login.not_an_install``), and macOS's way (launchd,
@@ -1626,6 +1747,9 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     monkeypatch.setattr(service_login, "_service_manager", login_os.run)
     monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
     monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
+    monkeypatch.setattr(service_login, "login_tasks_dir", lambda: folder / "rlx-login")
+    monkeypatch.setattr(service_login, "_windows_user", lambda: "DESK\\ana")
+    monkeypatch.setattr(service_login, "_rlxd_of", login_os.rlxd_of)
     monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
     monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(service_login, "_platform", lambda: "darwin")

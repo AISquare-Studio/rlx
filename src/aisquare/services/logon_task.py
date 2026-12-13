@@ -17,6 +17,7 @@ hidden in Task Scheduler's list. What it says that ``schtasks``'s options cannot
 
 from __future__ import annotations
 
+import csv
 import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
@@ -41,9 +42,10 @@ class LogonTask:
     """``False`` once it, or its one trigger, is turned off in Task Scheduler."""
 
 
-def task_xml(argv: Sequence[str], *, user: str) -> bytes:
+def task_xml(argv: Sequence[str], *, user: str, enabled: bool = True) -> bytes:
     """The task that runs ``argv`` as ``user`` (``DOMAIN\\name``) signs in, as the file
     ``schtasks /Create /XML`` reads: UTF-16 with its mark, which it takes for any path.
+    ``enabled`` off for one the person turned off in Task Scheduler, which a rewrite keeps off.
 
     The trigger names the user too: one for whoever signs in is an administrator's to make."""
     program, *words = argv
@@ -72,7 +74,7 @@ def task_xml(argv: Sequence[str], *, user: str) -> bytes:
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
+    <Enabled>{"true" if enabled else "false"}</Enabled>
     <Hidden>true</Hidden>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>{NORMAL_PRIORITY}</Priority>
@@ -116,4 +118,40 @@ def read_task(said: str | bytes) -> LogonTask | None:
     return LogonTask(command, found("Actions/Exec/Arguments") or "", enabled)
 
 
-__all__ = ["LogonTask", "read_task", "task_xml"]
+def words(arguments: str) -> list[str]:
+    """The arguments a Windows program reads from the line ``arguments``, as the C runtime
+    splits them: what :func:`subprocess.list2cmdline` wrote, read back. A quote opens or closes
+    a quoted part; ``2n`` backslashes before one are ``n``, and one more makes it a letter."""
+    found: list[str] = []
+    word, started, quoted, slashes = "", False, False, 0
+    for letter in arguments:
+        if letter == "\\":
+            slashes, started = slashes + 1, True
+            continue
+        if letter == '"':
+            word += "\\" * (slashes // 2)
+            if slashes % 2:
+                word += '"'
+            else:
+                quoted = not quoted
+            slashes, started = 0, True
+            continue
+        word, slashes = word + "\\" * slashes, 0
+        if letter in " \t" and not quoted:
+            if started:
+                found.append(word)
+            word, started = "", False
+            continue
+        word, started = word + letter, True
+    word += "\\" * slashes
+    return [*found, word] if started else found
+
+
+def task_names(listing: str) -> list[str]:
+    """The tasks in the top folder that ``schtasks /Query /FO CSV /NH`` lists, by name."""
+    rows = csv.reader(line for line in listing.splitlines() if line.startswith('"'))
+    named = (row[0] for row in rows if row)
+    return [name[1:] for name in named if name.startswith("\\") and "\\" not in name[1:]]
+
+
+__all__ = ["LogonTask", "read_task", "task_names", "task_xml", "words"]

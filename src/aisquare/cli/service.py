@@ -392,7 +392,7 @@ def service_uninstall() -> None:
 def at_login_line(state: AtLogin) -> str:
     """Whether it starts at login, for a person."""
     if state.on:
-        where = f" ({paths.shown(state.item)})" if state.item is not None else ""
+        where = f" ({state.where})" if state.where is not None else ""
         return f"starts at login: yes{where}"
     return f"starts at login: no — {state.why_off}"
 

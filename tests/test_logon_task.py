@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import subprocess
 import xml.etree.ElementTree as ET
 
 import pytest
 
-from aisquare.services.logon_task import NAMESPACE, LogonTask, read_task, task_xml
+from aisquare.services.logon_task import (
+    NAMESPACE,
+    LogonTask,
+    read_task,
+    task_names,
+    task_xml,
+    words,
+)
 
 RLXD = r"C:\Users\Ana & Zoë\.local\bin\rlxd.exe"
 USER = r"DESK\Ana & Zoë"
@@ -86,3 +94,30 @@ def test_a_task_that_names_no_enabled_is_on() -> None:
 )
 def test_anything_else_is_no_task(said: str | bytes) -> None:
     assert read_task(said) is None
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["serve", "--at-login"],
+        ["serve", "--env", r"RLX_HOME=C:\Users\Ana B\.rlx", "--env", "CODEX_HOME=D:\\c\\"],
+        ["a b", "", 'say "hi"', "back\\", 'x\\"y', "tab\tbed", "end\\\\ "],
+    ],
+)
+def test_the_arguments_read_back_as_they_were_written(argv: list[str]) -> None:
+    assert words(subprocess.list2cmdline(argv)) == argv
+
+
+def test_the_tasks_of_the_top_folder_are_listed_by_name() -> None:
+    listing = (
+        '"\\rlx","N/A","Ready"\n'
+        '"\\Microsoft\\Windows\\Defrag\\ScheduledDefrag","N/A","Ready"\n'
+        '"\\rlx-0a1b2c3d","13/12/2026 09:00:00","Disabled"\n'
+        "INFO: something else\n"
+    )
+    assert task_names(listing) == ["rlx", "rlx-0a1b2c3d"]
+
+
+def test_a_task_can_be_written_turned_off() -> None:
+    task = read_task(task_xml([RLXD, "serve"], user=USER, enabled=False))
+    assert task is not None and task.enabled is False
