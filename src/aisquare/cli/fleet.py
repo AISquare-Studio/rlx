@@ -1056,13 +1056,14 @@ def _emit_bulk(report: fleet_service.BulkReport, console: Console, *, as_json: b
     whole report under ``--json``, else what the agents' own lines have not said."""
     if as_json:
         refused = _only_host_refusals(report)
-        if refused is not None:  # #88's pin (e): the resume did nothing else
+        refusal = refused.refused if refused is not None else None
+        if refused is not None and refusal is not None:  # #88's pin (e): the resume did no more
             fail(
-                str(refused.refused),
+                str(refusal),
                 error="host_unavailable",
                 ref=refused.agent.label,
-                hint=refused.refused.hint,
-                detail=refused.refused.cause,
+                hint=refusal.hint,
+                detail=refusal.cause,
             )
         typer.echo(json.dumps(_bulk_json(report)))
         return

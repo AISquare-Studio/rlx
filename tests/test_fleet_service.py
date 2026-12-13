@@ -18436,6 +18436,7 @@ def test_spawn_and_stop_on_a_real_tmux_server(
     monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
     try:
         receipt = fleet_service.spawn(project, "coder", worktree=False)
+        assert receipt.tmux_session is not None  # on tmux: its session
         pane = receipt.agent.pane_id
         assert pane.startswith("%")
         deadline = time.monotonic() + 60
