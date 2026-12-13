@@ -136,6 +136,8 @@ def reap_within(pid: int, seconds: float) -> tuple[int, float]:
     ``seconds``: a process that does not end fails the test, after a SIGKILL."""
     import signal
 
+    if sys.platform == "win32":  # the live checks skip there (LIVE); this says so to mypy
+        raise NotImplementedError("os.wait4 is POSIX's")
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         done, status, usage = os.wait4(pid, os.WNOHANG)
