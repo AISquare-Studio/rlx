@@ -1209,6 +1209,42 @@ def test_a_stop_hook_of_a_few_seconds_is_waited_out_within_the_bound(
     assert kind == "paste" and 3.0 + 1.0 - 0.1 <= typed_at < 5.0, typed_at
 
 
+def test_a_stall_between_the_two_clocks_is_owed_to_the_quiet_once(
+    codex_agent: tuple[Codex, TeamTask],
+    tmux: FakeTmux,  # noqa: F811
+    clock: FakeClock,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait reads the wall clock once, for the time since the Stop's stamp, and the
+    monotonic clock for everything after. Read the other way round, a stall between the two
+    reads counted on both: the tell, descheduled 0.5 s there, owed only 0.5 s more of the
+    quiet and typed at 0.5 s after the Stop, inside the 1 s gap the quiet is for (review of
+    FL2b). Read wall clock first, the stall is counted once."""
+    codex, _ = codex_agent
+    pane = codex.agent.pane_id
+    tmux.set_command(pane, "codex")
+    _stopped_as_told(codex, clock, monkeypatch)
+    as_told = fleet_service._now
+    stalled: list[float] = []
+
+    def a_stall_then_the_wall_clock() -> datetime:
+        if sys._getframe(1).f_code.co_name == "_let_its_turn_end" and not stalled:
+            stalled.append(clock.now)
+            clock.sleep(0.5)
+        return as_told()
+
+    monkeypatch.setattr(fleet_service, "_now", a_stall_then_the_wall_clock)
+    _drawn(tmux, clock, pane, lambda now: False)
+    typed = _timed_input(tmux, clock, monkeypatch)
+
+    told = fleet_service.tell(codex.project, codex.agent.label, "/clear")
+
+    assert told.delivered is True, told
+    assert stalled == [0.0], "the premise: the wait read the wall clock once, at the Stop"
+    [(kind, _text, typed_at), *_] = typed
+    assert kind == "paste" and typed_at >= fleet_service.TURN_END_QUIET - 0.1, typed_at
+
+
 @pytest.mark.parametrize(
     ("screen", "printing"),
     [(TRUST_DIALOG, False), (HOOK_REVIEW, False), (DRAFT, False), (IDLE_PROMPT, True)],

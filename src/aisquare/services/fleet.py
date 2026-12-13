@@ -12677,13 +12677,14 @@ def _let_its_turn_end(
     working = screen_of(adapter).working_on_screen if adapter is not None else None
     if working is None:
         return True
+    # The quiet is owed from the Stop's stamp, not from this read: no tell long after a turn
+    # waits at all, as long as the turn shows on no screen read. The wall clock is read before
+    # the monotonic one: read after it, a stall between the two counted on both clocks, and
+    # the quiet was served that much early.
+    ago = 0.0 if stopped is None else max(0.0, (_now() - stopped).total_seconds())
     since = _monotonic()
     deadline = since + TURN_END_WAIT
-    if stopped is not None:
-        # The quiet is owed from the Stop's stamp, not from this read: no tell long after a
-        # turn waits at all, as long as the turn shows on no screen read.
-        ago = max(0.0, (_now() - stopped).total_seconds())
-        since -= ago
+    since -= ago
     while True:
         try:
             rows = pane.screen()
