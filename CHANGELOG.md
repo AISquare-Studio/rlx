@@ -14,11 +14,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   prints, or `{"schema_version": 1, "ok": false, "error": {"code", "message", "hint",
   "detail"}}`. Each has a schema in `rlxd/schemas/v1/cli-<command>.json`. Errors now carry
   their `message`. `doctor --fix` puts its fixes in `data.fixes`, so stdout holds just the
-  one document; `doctor`'s checks are `data.checks`. A usage error is one such document
+  one document; `doctor`'s checks are `data.checks`. The exit follows `ok`: a `doctor`
+  that ran exits 0, its failing checks in its data. A usage error is one such document
   with exit 2, a version other than 1 is `unsupported_schema_version`, and any other
-  command under the flag is refused before it runs, `no_versioned_form`. The flag needs
-  `--json` and works anywhere on the line. Without it, `--json` prints exactly what it
-  printed before.
+  command under the flag is refused before it runs, `no_versioned_form`, with exit 70. The
+  flag needs `--json` and works anywhere on the line. Without it, `--json` prints exactly
+  what it printed before, with the same exit codes.
 - **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
   `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
   capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer

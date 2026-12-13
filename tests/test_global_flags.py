@@ -226,7 +226,7 @@ def test_each_flag_sets_the_field_the_table_names_wherever_it_is(
     value = _given(field)
     flag = _argv(FLAGS[field.name], value)
     # --schema-version goes with --json (#7), and `config list` has no v1 form: it is refused,
-    # one envelope and exit 1, once the flag has set its field.
+    # one envelope and exit 70, once the flag has set its field.
     versioned = field.name == "schema_version"
     if versioned:
         flag = ["--json", *flag]
@@ -234,7 +234,7 @@ def test_each_flag_sets_the_field_the_table_names_wherever_it_is(
 
     result = runner.invoke(app, argv)
 
-    assert result.exit_code == (1 if versioned else 0), result.output
+    assert result.exit_code == (70 if versioned else 0), result.output
     if versioned:
         assert json.loads(result.stdout)["error"]["code"] == "no_versioned_form"
     assert getattr(get_state(), field.name) == value

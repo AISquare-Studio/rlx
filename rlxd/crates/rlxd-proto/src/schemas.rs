@@ -56,7 +56,8 @@ pub fn all() -> Vec<SchemaFile> {
             "cli-doctor.json",
             "CliDoctor",
             "`rlx --json --schema-version 1 doctor [--fix] [--live]`: one envelope, its data \
-             the checks and what --fix repaired. A failing check exits 1 with ok: true.",
+             the checks and what --fix repaired. A doctor that ran exits 0, ok: true, a \
+             failing check in data.checks.",
         ),
         cli_file::<cli::FleetLsData>(
             "cli-fleet-ls.json",

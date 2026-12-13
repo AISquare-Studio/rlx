@@ -12,7 +12,7 @@
   },
   "anyOf": [
     {
-      "description": "It worked. The process exits 0, but `doctor`, which exits 1 when a check fails, as\nits bare `--json` does: its diagnosis is the `data`.",
+      "description": "It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0\nwith its failing checks in its data (its bare `--json` exits 1 for one, as before), and\nso does `upgrade --check`.",
       "type": "object",
       "properties": {
         "data": {
@@ -35,7 +35,7 @@
       ]
     },
     {
-      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nis refused before it runs, `no_versioned_form`. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label).",
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nyet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form\nat all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label, a setting).",
       "type": "object",
       "properties": {
         "error": {

@@ -12,7 +12,7 @@
   },
   "anyOf": [
     {
-      "description": "It worked. The process exits 0, but `doctor`, which exits 1 when a check fails, as\nits bare `--json` does: its diagnosis is the `data`.",
+      "description": "It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0\nwith its failing checks in its data (its bare `--json` exits 1 for one, as before), and\nso does `upgrade --check`.",
       "type": "object",
       "properties": {
         "data": {
@@ -35,7 +35,7 @@
       ]
     },
     {
-      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nis refused before it runs, `no_versioned_form`. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label).",
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nyet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form\nat all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label, a setting).",
       "type": "object",
       "properties": {
         "error": {
@@ -257,7 +257,7 @@
           "format": "int64"
         },
         "id": {
-          "description": "Its id: a new one for each start under its label, and its processes'\n`AISQUARE_FLEET_AGENT`.",
+          "description": "Its id: its `fleet_agent` row's, which each of its processes carries as\n`AISQUARE_FLEET_AGENT`, its stdio MCP servers too. A restart, resume or switch makes a\nnew row under the same label, with a new id.",
           "type": "string",
           "minLength": 1
         },
@@ -267,7 +267,7 @@
           "minLength": 1
         },
         "pane_id": {
-          "description": "Its tmux pane.",
+          "description": "Its tmux pane: its handle on the tmux host.",
           "type": "string"
         },
         "paused_at": {
@@ -286,7 +286,7 @@
           ]
         },
         "pty_id": {
-          "description": "Its rlxd PTY, on the rlxd host (#88).",
+          "description": "Its rlxd PTY: its handle on the rlxd host; `null` for a tmux agent (#88).",
           "type": [
             "string",
             "null"
@@ -358,7 +358,7 @@
           "$ref": "#/$defs/CliProject"
         },
         "spawn_host": {
-          "description": "The host it spawns agents on (`tmux`, `rlxd`), once rlx says (#88).",
+          "description": "The host newly spawned agents run on, `fleet.host` now: `tmux` or `rlxd` (#88).",
           "type": [
             "string",
             "null"
@@ -406,7 +406,7 @@
           "type": "boolean"
         },
         "host": {
-          "description": "The host it runs on (`tmux`, `rlxd`); absent or `null` is tmux (#88).",
+          "description": "The host it runs on, `tmux` or `rlxd`; absent or `null` is tmux, to a reader from\nbefore 0.11.0 (#88).",
           "type": [
             "string",
             "null"

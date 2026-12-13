@@ -46,8 +46,9 @@ pub struct CliEnvelope<T> {
 #[serde(untagged)]
 #[schemars(transform = crate::envelope::one_or_the_other)]
 pub enum CliOutcome<T> {
-    /// It worked. The process exits 0, but `doctor`, which exits 1 when a check fails, as
-    /// its bare `--json` does: its diagnosis is the `data`.
+    /// It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0
+    /// with its failing checks in its data (its bare `--json` exits 1 for one, as before), and
+    /// so does `upgrade --check`.
     Ok {
         /// `true`.
         ok: True,
@@ -56,8 +57,9 @@ pub enum CliOutcome<T> {
     },
     /// It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,
     /// `unsupported_schema_version`), or 70 when not implemented. A command with no v1 form
-    /// is refused before it runs, `no_versioned_form`. `rlx` may put a `ref` beside the
-    /// error's fields, naming what it refers to (an agent's label).
+    /// yet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form
+    /// at all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the
+    /// error's fields, naming what it refers to (an agent's label, a setting).
     Err {
         /// `false`.
         ok: False,
@@ -293,7 +295,8 @@ pub enum CheckStatus {
     Ok,
     /// Works, but wants attention.
     Warn,
-    /// Broken: `doctor` exits 1.
+    /// Broken. Bare `doctor` exits 1 for one; under `--schema-version 1` it exits 0, the
+    /// check saying so.
     Fail,
 }
 
@@ -312,7 +315,7 @@ pub struct FleetLsData {
     pub codename: Option<String>,
     /// Its tmux session (`asq-<codename>`), once it has a codename.
     pub tmux_session: Option<String>,
-    /// The host it spawns agents on (`tmux`, `rlxd`), once rlx says (#88).
+    /// The host newly spawned agents run on, `fleet.host` now: `tmux` or `rlxd` (#88).
     #[serde(default)]
     pub spawn_host: Option<String>,
     /// Its agents.
@@ -340,7 +343,8 @@ pub struct FleetRow {
     pub remote_control: bool,
     /// What a stop types into it.
     pub exit_command: Option<String>,
-    /// The host it runs on (`tmux`, `rlxd`); absent or `null` is tmux (#88).
+    /// The host it runs on, `tmux` or `rlxd`; absent or `null` is tmux, to a reader from
+    /// before 0.11.0 (#88).
     #[serde(default)]
     pub host: Option<String>,
 }
@@ -348,8 +352,9 @@ pub struct FleetRow {
 /// A fleet agent's row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FleetAgent {
-    /// Its id: a new one for each start under its label, and its processes'
-    /// `AISQUARE_FLEET_AGENT`.
+    /// Its id: its `fleet_agent` row's, which each of its processes carries as
+    /// `AISQUARE_FLEET_AGENT`, its stdio MCP servers too. A restart, resume or switch makes a
+    /// new row under the same label, with a new id.
     #[schemars(length(min = 1))]
     pub id: String,
     /// Its label (`manager`, `coder-auth`).
@@ -357,9 +362,9 @@ pub struct FleetAgent {
     pub label: String,
     /// Its role.
     pub role: String,
-    /// Its tmux pane.
+    /// Its tmux pane: its handle on the tmux host.
     pub pane_id: String,
-    /// Its rlxd PTY, on the rlxd host (#88).
+    /// Its rlxd PTY: its handle on the rlxd host; `null` for a tmux agent (#88).
     #[serde(default)]
     pub pty_id: Option<String>,
     /// The tmux socket's name it runs on.

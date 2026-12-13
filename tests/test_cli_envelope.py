@@ -37,7 +37,8 @@ SCHEMAS = Path(__file__).resolve().parents[1] / "rlxd" / "schemas" / "v1"
 V1 = ("--json", "--schema-version", "1")
 
 EXIT = {"accounts-list": 0, "board": 0, "upgrade-check": 0, "doctor": 1, "fleet-ls": 0}
-"""Each command's exit on the fixtures: ``doctor``'s has a failing check."""
+"""Each command's bare exit on the fixtures: ``doctor``'s has a failing check. Under
+``--schema-version 1`` the exit follows ``ok``: 0 for each."""
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +117,7 @@ def test_each_versioned_command_prints_one_valid_envelope_of_its_bare_payload(
     document = _one_document(result.stdout)
     _valid(document, f"cli-{name}.json")
     assert document == {"schema_version": 1, "ok": True, "data": _bare_data(name)}
-    assert result.exit_code == EXIT[name], result.output
+    assert result.exit_code == 0, result.output  # doctor's failing check is data, not exit 1
 
 
 def _set(path: tuple[Any, ...], value: Any) -> Callable[[dict[str, Any]], None]:
@@ -185,7 +186,7 @@ def test_doctor_fix_prints_exactly_one_document_with_the_fixes_in_its_data(
     assert document["ok"] is not None
     assert document["data"]["fixes"] == fx.FIXES
     assert document["data"]["checks"] == json.loads(fx.golden("doctor"))
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 0, result.output
 
 
 def test_the_flag_after_the_command_is_the_same_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,7 +338,7 @@ def test_a_command_with_no_v1_form_is_refused_before_it_runs(
     ]:
         result = _rlx(*V1, *words)
 
-        assert result.exit_code == 1, (words, result.output)
+        assert result.exit_code == 70, (words, result.output)  # not implemented: not refused
         document = _one_document(result.stdout)
         _valid(document, "envelope.json")
         assert document["error"]["code"] == "no_versioned_form", document
@@ -371,6 +372,7 @@ def test_accounts_list_and_doctor_on_the_tests_own_home_are_valid_envelopes() ->
         document = _one_document(result.stdout)
         _valid(document, f"cli-{name}.json")
         assert document["ok"] is True, document
+        assert result.exit_code == 0, result.output
         bare = json.loads(_rlx("--json", *words).stdout)
         expected = {"checks": bare, "fixes": []} if name == "doctor" else bare
         assert document["data"] == expected

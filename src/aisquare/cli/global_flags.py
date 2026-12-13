@@ -68,6 +68,7 @@ from aisquare.core.store import (
     is_corrupt_error,
     store_recovery,
 )
+from aisquare.core.stubs import EXIT_NOT_IMPLEMENTED
 
 DISPATCHED_WORDS = "aisquare.dispatched_words"
 """``ctx.meta`` key under which the root group leaves the words after its own options."""
@@ -106,8 +107,9 @@ _JSON_HELP = (
 
 SCHEMA_VERSION_HELP = (
     "With --json: print schema version N's envelope, {schema_version, ok, data | error}, "
-    "one document whatever happens (N: 1). Only accounts list, board, doctor, fleet ls and "
-    "upgrade --check have one."
+    "one document whatever happens (N: 1), and exit 0 when ok (doctor too, its failing "
+    "checks in data). accounts list, board, doctor, fleet ls and upgrade --check have one; "
+    "any other command exits 70."
 )
 """``--schema-version``'s help, the root callback's and every command's."""
 
@@ -330,7 +332,8 @@ def require_versioned_form(ctx: Any) -> None:
     - without ``--json`` it is a usage error, as it versions ``--json``'s document;
     - a version this rlx doesn't print is :class:`UnsupportedSchemaVersion`;
     - a command with no v1 form is refused before it runs, ``no_versioned_form``, as one
-      envelope, but for one that refuses ``--json`` itself (``envelope.refuses_json``).
+      envelope with exit 70 (not implemented yet), but for one that refuses ``--json``
+      itself (``envelope.refuses_json``).
     """
     state = get_state()
     if state.schema_version is None:
@@ -355,6 +358,7 @@ def require_versioned_form(ctx: Any) -> None:
         error=envelope.NO_VERSIONED_FORM,
         hint=f"leave out {envelope.FLAG} for its bare --json",
         detail={"command": command, "versioned": list(envelope.VERSIONED)},
+        exit_code=EXIT_NOT_IMPLEMENTED,
     )
 
 

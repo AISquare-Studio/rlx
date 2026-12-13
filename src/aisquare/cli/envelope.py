@@ -9,16 +9,18 @@ socket answers with (``rlxd/schemas/v1/envelope.json``)::
 
 ``ok: true`` carries ``data`` and no ``error``; ``ok: false`` carries ``error`` and no
 ``data``. ``message`` is never empty, ``hint`` and ``detail`` are left out rather than
-``null``, and ``detail`` is a string or an object. Exit codes: 0 when ok, 1 when refused or
-failed, 2 on a usage error, 70 when not implemented. ``doctor`` alone exits 1 with ``ok:
-true`` when a check fails, as its bare ``--json`` does: the diagnosis worked, and is ``data``.
+``null``, and ``detail`` is a string or an object. The exit follows ``ok``: 0 when ok, 1 when
+refused or failed, 2 on a usage error, 70 when not implemented, a command with no v1 form
+among them. So ``doctor`` that ran exits 0 with its failing checks in ``data.checks``, where
+its bare ``--json`` and its human form exit 1, as they always did; ``upgrade --check`` too.
 
 Five commands have a v1 form, each with a schema generated from rlxd-proto
 (``rlxd/schemas/v1/cli-<command>.json``): :data:`VERSIONED`. Their ``data`` is the payload
 their bare ``--json`` prints, an object (``doctor``'s rows go in ``data.checks``, its fixes in
 ``data.fixes``). Every other command under ``--schema-version 1`` is refused before it runs,
-``no_versioned_form`` (``cli.global_flags.require_versioned_form``), but one with no
-``--json`` form at all (:func:`refuses_json`), which refuses itself. Without
+``no_versioned_form`` with exit 70 (``cli.global_flags.require_versioned_form``), so an app
+tells "no v1 form yet" from a refusal; but one with no ``--json`` form at all
+(:func:`refuses_json`), which refuses itself, ``no_json_form`` with exit 1. Without
 ``--schema-version``, ``--json`` prints each command's bare payload, byte for byte as before.
 
 This module holds the shapes and the marks only: it imports nothing of the CLI's, so
@@ -49,7 +51,8 @@ UNSUPPORTED = "unsupported_schema_version"
 says ``detail.supported``."""
 
 NO_VERSIONED_FORM = "no_versioned_form"
-"""The refusal of a command with no ``--schema-version 1`` form (exit 1)."""
+"""The refusal of a command with no ``--schema-version 1`` form yet: exit 70, not implemented,
+as the envelope's exit codes have it, so an app tells it from a refusal (exit 1)."""
 
 VERSIONED: tuple[str, ...] = ("accounts list", "board", "doctor", "fleet ls", "upgrade --check")
 """The commands with a v1 form, as a person types them: each one's function carries

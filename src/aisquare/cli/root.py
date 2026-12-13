@@ -215,7 +215,9 @@ def doctor(
                 typer.echo(f"fix: {action}")
     checks = diagnostics_service.doctor(live=live)
     emit_doctor(checks, fixes=fixes)
-    if any(check.status is CheckStatus.fail for check in checks):
+    # Under --schema-version 1 the exit follows ok (#7): the diagnosis ran, and its failing
+    # checks are data. Bare --json and the human form keep exit 1 for one, as always.
+    if not envelope.on() and any(check.status is CheckStatus.fail for check in checks):
         raise typer.Exit(1)
 
 
