@@ -79,6 +79,14 @@ from tests.test_app_contract import (  # noqa: E402, F401 - the rows and their f
     test_p10_rlxd_stop_stops_it_and_status_then_says_not_running,
 )
 
+# tests/test_fleet_on_real_rlxd.py's real-rlxd rows (#88: an agent on rlxd, and the home the
+# rlxd a spawn starts serves), imported for the same reason, with their fixture.
+from tests.test_fleet_on_real_rlxd import (  # noqa: E402, F401 - the rows and fixture, by name
+    test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed,
+    test_the_rlxd_a_spawn_starts_serves_rlxs_own_home,
+    three_homes,
+)
+
 # tests/test_home_move_stops_rlxd.py's real-rlxd rows (#75: the home's move stops rlxd first
 # and starts it again on the new home), imported for the same reason, with their fixtures.
 from tests.test_home_migration import installed  # noqa: E402, F401 - the fixture, by name

@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import os
 import re
 import shutil
@@ -91,7 +92,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from aisquare.core import paths
+from aisquare.core import paths, responsible
 from aisquare.core.memory import _sysctl
 from aisquare.core.spawn import spawn_close_fds, tmux_client_env
 
@@ -446,6 +447,8 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
 
 
 #: Where Linux names this boot: a random UUID the kernel draws as it boots.
+_log = logging.getLogger(__name__)
+
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 #: Where Linux says when it booted (``btime``, seconds since the epoch).
 _PROC_STAT = Path("/proc/stat")
@@ -1646,12 +1649,23 @@ class TmuxServer:
                 "-c", _data_arg(str(cwd)), *env_flags, "--", *args,
             )  # fmt: skip
         else:
-            out = self.run(
-                "new-session", "-d", "-P", "-F", fmt, "-s", _data_arg(session), "-n",
-                _data_arg(name), "-c", _data_arg(str(cwd)),
-                "-x", str(width), "-y", str(height), *env_flags,
-                "--", *args,
-            )  # fmt: skip
+            # macOS (#88): a server this window would start, started first, its own responsible
+            # process; the window then opens on it as on any server.
+            started = self.start_disclaimed()
+            try:
+                out = self.run(
+                    "new-session", "-d", "-P", "-F", fmt, "-s", _data_arg(session), "-n",
+                    _data_arg(name), "-c", _data_arg(str(cwd)),
+                    "-x", str(width), "-y", str(height), *env_flags,
+                    "--", *args,
+                )  # fmt: skip
+            except TmuxError:
+                if started:  # no session of its own came: it would linger (exit-empty off)
+                    self._end_if_empty()
+                raise
+            if started:  # `-D` turned exit-empty off; on again, as every other server has it
+                with contextlib.suppress(TmuxError):
+                    self.run("set-option", "-s", "exit-empty", "on")
             self._forget_session_environment(session, env)
         window_id, pane_id, session_id, session_name = [*out.strip().split(_SEP, 3), "", "", ""][:4]
         refused: str | None = None
@@ -1680,6 +1694,72 @@ class TmuxServer:
             resize_refused=refused,
             session_id=session_id if _SESSION_ID.fullmatch(session_id) else None,
         )
+
+    def start_disclaimed(self) -> bool:
+        """macOS (#88, the host start rlx-app's point 1 binds): when no server listens here,
+        start one in the foreground (``tmux -D``) with its responsibility disclaimed
+        (``core.responsible.spawn_disclaimed``), so it is its own responsible process, never
+        this process's starter's (rlx.app, a terminal), and a force-quit of that cannot take it
+        and its agents down. ``True`` once it answers; ``-D`` turns ``exit-empty`` off, which the
+        caller turns on again once a session is there.
+
+        ``False`` and nothing started anywhere else, for a fake runner, a server already
+        listening, a tmux before 3.2 (no ``-D``), or a macOS without the two functions (one log
+        line, as rlxd's #869 says it): the caller's ``new-session`` then starts the server as
+        before, its starter's. A start that fails or does not answer in 3 s is said the same
+        way, and what it started ended."""
+        if sys.platform != "darwin" or self._runner is not _tmux or self.path is not None:
+            return False
+        if not self.server_absent():
+            return False
+        version = self.version()
+        what = f"the tmux server {self.socket}"
+        if version is not None and version < (3, 2):
+            _log.warning(
+                "responsibility: tmux %s.%s has no -D, so %s starts as before", *version, what
+            )
+            return False
+        try:
+            pid = responsible.spawn_disclaimed(self.argv("-D"), tmux_client_env())
+        except LookupError as exc:
+            _log.warning(responsible.missing_line(what, str(exc)))
+            return False
+        except OSError as exc:
+            _log.warning(
+                "responsibility: %s could not be started disclaimed (%s), so it starts as before",
+                what,
+                exc,
+            )
+            return False
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if self.answers():
+                _log.info("responsibility: %s is its own responsible process (pid %s)", what, pid)
+                return True
+            time.sleep(0.05)
+        with contextlib.suppress(OSError):
+            os.kill(pid, 15)
+        _log.warning(
+            "responsibility: %s started disclaimed did not answer in 3 s, so it starts as before",
+            what,
+        )
+        return False
+
+    def server_pid(self) -> int | None:
+        """The running server's pid (``#{pid}``), as the doctor asks who is responsible for it
+        (#88); ``None`` when no server answers."""
+        try:
+            said = self.run("display-message", "-p", "#{pid}").strip()
+        except TmuxError:
+            return None
+        return int(said) if said.isdigit() else None
+
+    def _end_if_empty(self) -> None:
+        """The server :meth:`start_disclaimed` started, ended while it holds no session: a
+        ``new-session`` that failed left it with ``exit-empty`` off, where it would stay."""
+        with contextlib.suppress(TmuxError):
+            if not self.sessions_or_raise():
+                self.kill_server()
 
     def _forget_session_environment(self, session: str, env: Mapping[str, str] | None) -> None:
         """Take the first window's ``-e`` pairs back out of the SESSION environment.

@@ -72,11 +72,20 @@ from jsonschema.protocols import Validator
 
 from aisquare.cli import app as cli_app
 from aisquare.core.version import __version__
+from aisquare.models import ProjectInfo
 from aisquare.services import install_route, rlxd_install
 from aisquare.services.upgrade_daemons import as_rlxd_version
 from tests.fakebin import executable_fake
 from tests.installer_seams import no_real_installer  # noqa: F401 - autouse, applied by import
 from tests.real_rlxd import Rlxd, rlx_program, rlxd  # noqa: F401 - the fixture, by name
+from tests.test_fleet_host_choice import FakeRlxd, fake_rlxd  # noqa: F401 - fixtures, by name
+from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
+    FakeTmux,
+    _settings,
+    project,
+    repo,
+    tmux,
+)
 from tests.test_rlxd_install import Stub, stub  # noqa: F401 - the fixture, by name
 from tests.test_upgrade_daemons import Daemons, fake, tool  # noqa: F401 - fixtures, by name
 
@@ -123,6 +132,12 @@ STOP = "rlxd stop"
 AUTOSTART = "rlxd autostart on|off"
 FOLLOW_EVERY = "rlx --json --schema-version 1 fleet ls --all --every-project --follow"
 FOLLOW_ONE = "rlx --json --schema-version 1 fleet ls --all --project <id> --follow"
+HOST_GET = "rlx --json config get fleet.host"
+HOST_SET = "rlx --json config set fleet.host rlxd"
+HOST_LS = "rlx --json fleet ls --all"
+HOST_SPAWN = "rlx --json fleet spawn …"
+HOST_RESTART = "rlx --json fleet restart <label>"
+HOST_RESUME = "rlx --json fleet resume"
 
 ROWS: tuple[Row, ...] = (
     Row("P1", (INSTALL_SH, INSTALL_PS1), "process", "needs 0.10.2: #568"),
@@ -133,9 +148,10 @@ ROWS: tuple[Row, ...] = (
     Row("P6", (DOCTOR,), "process", "needs 0.10.2: #578 (A1); its rlxd row: #566"),
     Row(
         "P7",
-        (FLEET_LS, BOARD),
+        (FLEET_LS, BOARD, HOST_GET, HOST_SET, HOST_LS, HOST_SPAWN, HOST_RESTART, HOST_RESUME),
         "process",
-        "fleet ls: needs 0.10.2: #562, #563; board: needs 0.10.2: #578 (A1)",
+        "fleet ls: needs 0.10.2: #562, #563; board: needs 0.10.2: #578 (A1); "
+        "fleet.host: independent (board task 88)",
     ),
     Row("P8", (DAEMON_INSTALL,), "process", "independent"),
     Row("P9", (UI,), "process, in the user's terminal", "independent"),
@@ -726,6 +742,136 @@ def test_p7_board_envelope() -> None:
     reason = _hold_reason(BOARD)
     assert "#578" in reason
     pytest.skip(reason)
+
+
+# --- P7, board task 88: the fleet's host, tmux or rlxd ----------------------------------------
+#
+# rlx-app's pins (a)-(e), confirmed 2026-12-07 and 2026-12-13 (contracts/t-fleet-host-choice.md):
+# none changes without the rlx-app manager. Bare ``--json`` errors carry no message
+# (``cli.common.fail``), so ``hint`` is the fix the app shows as it is.
+
+
+def _document_of(stdout: str) -> Any:
+    return json.loads(stdout.strip().splitlines()[-1])
+
+
+@covers(HOST_GET)
+@covers(HOST_SET)
+def test_p7_config_get_and_set_fleet_host(rlx: Rlx) -> None:
+    """(a) ``config get fleet.host`` gives the stored value alone, ``tmux`` by default (``rlxd``
+    on native Windows); (b) ``config set fleet.host rlxd`` gives the value stored, as get
+    prints it; a bad value is ``invalid_value``, naming the key."""
+    default = "rlxd" if sys.platform == "win32" else "tmux"
+    got = rlx("--json", "config", "get", "fleet.host")
+    assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": default}), got
+    put = rlx("--json", "config", "set", "fleet.host", "rlxd")
+    assert (put.code, _document_of(put.stdout)) == (0, {"fleet.host": "rlxd"}), put
+    got = rlx("--json", "config", "get", "fleet.host")
+    assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": "rlxd"}), got
+    bad = rlx("--json", "config", "set", "fleet.host", "screen")
+    assert bad.code == 1, bad
+    assert _document_of(bad.stdout) == {"error": "invalid_value", "ref": "fleet.host"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows' own default and refusal")
+def test_p7_native_windows_runs_the_fleet_on_rlxd_and_refuses_tmux(rlx: Rlx) -> None:
+    got = rlx("--json", "config", "get", "fleet.host")
+    assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": "rlxd"}), got
+    bad = rlx("--json", "config", "set", "fleet.host", "tmux")
+    assert bad.code == 1, bad
+    assert _document_of(bad.stdout) == {"error": "invalid_value", "ref": "fleet.host"}
+
+
+@covers(HOST_LS)
+def test_p7_fleet_ls_gives_every_agent_every_key_the_other_hosts_null(
+    tmux: FakeTmux,  # noqa: F811
+    fake_rlxd: FakeRlxd,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    rlx: Rlx,
+) -> None:
+    """(d) A mixed fleet: an agent on rlxd has ``agent.pane_id``, ``agent.socket_path``,
+    ``agent.tmux_socket`` and ``tmux_session`` null, its ``agent.pty_id`` set; one on tmux has
+    ``agent.pty_id`` null. Each row says its ``host``, the listing ``spawn_host``; and each
+    agent's process carries ``AISQUARE_FLEET_AGENT``, its row's ``agent.id``."""
+    from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+    from aisquare.services import fleet as fleet_service
+
+    _settings(monkeypatch, host="tmux")
+    on_tmux = fleet_service.spawn(project, "coder", worktree=False).agent
+    _settings(monkeypatch, host="rlxd")
+    on_rlxd = fleet_service.spawn(project, "coder", worktree=False).agent
+
+    listed = rlx("--json", "fleet", "ls", "--all", "--project", project.id)
+    assert listed.code == 0, listed
+    data = _document_of(listed.stdout)
+    _valid({"schema_version": 1, "ok": True, "data": data}, FLEET_LS_SCHEMA, "fleet ls --json")
+    assert data["spawn_host"] == "rlxd"
+    rows = {row["agent"]["id"]: row for row in data["agents"]}
+    tmux_row, rlxd_row = rows[on_tmux.id], rows[on_rlxd.id]
+    assert tmux_row["host"] == "tmux" and tmux_row["agent"]["pty_id"] is None
+    assert tmux_row["agent"]["pane_id"] == on_tmux.pane_id and tmux_row["tmux_session"]
+    assert rlxd_row["host"] == "rlxd" and rlxd_row["agent"]["pty_id"] == on_rlxd.pty_id
+    for key in ("pane_id", "socket_path", "tmux_socket"):
+        assert key in rlxd_row["agent"] and rlxd_row["agent"][key] is None, key
+    assert "tmux_session" in rlxd_row and rlxd_row["tmux_session"] is None
+    [window] = tmux.spawned
+    [pty] = fake_rlxd.spawned
+    assert window["env"][FLEET_AGENT_ENV_VAR] == tmux_row["agent"]["id"]  # type: ignore[index]
+    assert pty["env"][FLEET_AGENT_ENV_VAR] == rlxd_row["agent"]["id"]
+
+
+@covers(HOST_SPAWN)
+def test_p7_spawn_on_an_unusable_host_is_host_unavailable_naming_the_setting(
+    project: ProjectInfo,  # noqa: F811
+    rlx: Rlx,
+) -> None:
+    """(c) With ``fleet.host`` rlxd and no rlxd installed: ``host_unavailable``, ``ref``
+    ``fleet.host``, the fix as ``hint``, the cause as ``detail``; nothing starts anywhere."""
+    assert rlx("--json", "config", "set", "fleet.host", "rlxd").code == 0
+    spawned = rlx("--json", "fleet", "spawn", "agent", "--project", project.id)
+    assert spawned.code == 1, spawned
+    said = _document_of(spawned.stdout)
+    assert set(said) == {"error", "ref", "hint", "detail"}, said
+    assert (said["error"], said["ref"]) == ("host_unavailable", "fleet.host")
+    assert said["hint"].startswith("Install rlxd with ")
+    assert said["hint"].endswith(" config set fleet.host tmux")
+    assert said["detail"] == "rlxd is not installed beside rlx"
+
+
+@covers(HOST_RESTART)
+@covers(HOST_RESUME)
+def test_p7_restart_and_resume_on_the_agents_own_unusable_host_name_the_agent(
+    tmux: FakeTmux,  # noqa: F811
+    fake_rlxd: FakeRlxd,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    rlx: Rlx,
+) -> None:
+    """(e) An agent on rlxd, stopped (restart) or paused (resume), with rlxd unusable and the
+    setting tmux: ``host_unavailable``, ``ref`` the agent's label, its own host's fix; never a
+    start on tmux."""
+    from aisquare.services import fleet as fleet_service
+
+    _settings(monkeypatch, host="rlxd")
+    stopped = fleet_service.spawn(project, "coder", worktree=False).agent
+    fleet_service.stop(project, stopped.label, force=True)
+    paused = fleet_service.spawn(project, "coder", worktree=False).agent
+    assert rlx("--json", "fleet", "pause", "--project", project.id).code == 0
+    _settings(monkeypatch, host="tmux")
+    fake_rlxd.running = fake_rlxd.installed = False
+
+    for argv, label in (
+        (("fleet", "restart", stopped.label, "--project", project.id), stopped.label),
+        (("fleet", "resume", "--project", project.id), paused.label),
+    ):
+        refused = rlx("--json", *argv)
+        assert refused.code == 1, refused
+        said = _document_of(refused.stdout)
+        assert set(said) == {"error", "ref", "hint", "detail"}, said
+        assert (said["error"], said["ref"]) == ("host_unavailable", label)
+        assert said["hint"].endswith("then restart the agent")
+    assert tmux.spawned == [], "nothing on the other host"
 
 
 # --- P8: rlx daemon install --------------------------------------------------------------

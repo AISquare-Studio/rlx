@@ -126,6 +126,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -174,8 +175,19 @@ class WindowPlace(BaseModel):
     fleet types into the row's pane, and every kill of its window, is aimed at."""
 
     tmux_socket: str
-    """The socket's name (``tmux -L``), as the fleet's config named it."""
+    """The socket's name (``tmux -L``), as the fleet's config named it; for an agent on rlxd,
+    ``services.fleet.RLXD_SOCKET``, which no tmux server answers at (#88)."""
     pane_id: str
+    """Its tmux pane; ``""`` for an agent on rlxd, whose handle is :attr:`pty_id`."""
+    host: Literal["tmux", "rlxd"] = "tmux"
+    """Where the agent runs (#88); a record from before it is tmux's."""
+    pty_id: str | None = None
+    """Its PTY, as rlxd answered the spawner (``pty.spawn``), for an agent on rlxd."""
+
+    @property
+    def handle(self) -> str:
+        """What every act on its window names on its host: its PTY on rlxd, its pane on tmux."""
+        return self.pty_id if self.host == "rlxd" and self.pty_id else self.pane_id
     socket_path: str | None = None
     """Where the server said it listened (``tmux -S``), when it said."""
     boot_id: str | None = None

@@ -54,7 +54,6 @@ from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, shown_pane, tell_p
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
@@ -399,7 +398,7 @@ class ManagerTab(Vertical):
             if wanted is not None:
                 # The row's own server, where its spawn said it listened: `-L` by the name
                 # alone, from another TMUX_TMPDIR, shows and types into another's %N.
-                pane.server = TmuxServer(status.agent.tmux_socket).at(status.socket_at)
+                pane.server = fleet_service.view_server(status.agent, status.socket_at)
             pane.attach(wanted)
         tell_pane(pane, status)
 

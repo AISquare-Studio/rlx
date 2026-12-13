@@ -8,6 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Choose where new agents run: tmux or rlxd (`fleet.host`, #88).** `rlx config set
+  fleet.host rlxd` starts each new agent in a PTY of rlxd's instead of a tmux window; `tmux`
+  stays the default, and native Windows runs the fleet on rlxd alone. Only a spawn reads the
+  setting: every agent keeps its own host, so restart, resume, pause, tell, stop and attach act
+  on it where it runs, a lost or paused one comes back there, and a flip moves nobody. A host
+  that cannot be used is `host_unavailable` with the fix as its `hint`, never a start on the
+  other. `fleet ls --json` adds `spawn_host` and each row's `host`, with the agent's handle in
+  `agent.pty_id` on rlxd or `agent.pane_id` on tmux, the other host's keys null.
+  `rlx fleet attach --label <label>` attaches to one agent on its own host, and the TUI shows
+  an agent on rlxd read-only. A host the setting no longer names stops once it holds nothing
+  live; `fleet ls` and `rlx doctor` say what keeps it. On macOS, the tmux server rlx starts is
+  its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
+  end it, and the doctor names who each running host belongs to.
 - **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
   It prints the fleet at once, then a new line only when an agent starts, ends or changes
   state, detail, host or handle, at most one per project every 0.5 s. With

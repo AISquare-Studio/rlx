@@ -204,6 +204,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             _check_browser_tools(cwd),
             *_check_role_tools(),
             _check_fleet_terminal(),
+            # Each fleet host that runs (#88): who macOS holds responsible for it, a warning when
+            # that is an app's; and why the one the setting does not name stays up.
+            *_check_fleet_hosts(),
             # Beside the fleet terminal row, which reads the same running server (fix 4 of
             # the fleet-board card): it can warn, so it waits with the other late rows.
             _check_fleet_server_env(cwd=cwd),
@@ -4790,6 +4793,52 @@ def _fleet_conf() -> Path:
     server, and nothing here starts one, so a missing file costs nothing.
     """
     return paths.tmux_conf_path()
+
+
+def _check_fleet_hosts() -> list[DoctorCheck]:
+    """A row per fleet host that runs (#88): tmux's asq server, rlxd. Who macOS holds
+    responsible for it (``core.responsible.owner``: ``own``, or the owner, which warns when it is
+    an app's, whose force-quit can take the host and its agents down); and, for the host
+    ``[fleet] host`` does not name, why it stays up (``services.fleet.other_host_kept``). None
+    for a host that does not run."""
+    from aisquare.services import rlxd_host
+
+    config = fleet_service.settings()
+    kept = fleet_service.other_host_kept(config)
+    rows: list[DoctorCheck] = []
+    try:
+        server = _fleet_server(config.tmux_socket)
+        pid = server.server_pid() if server.available() and not server.server_absent() else None
+    except tmux_core.TmuxError:
+        pid = None
+    if pid is not None:
+        what = f"the tmux server {config.tmux_socket}"
+        rows.append(_host_row("tmux", what, pid, kept if config.host != "tmux" else None))
+    status = rlxd_host.status_or_none()
+    rlxd_pid = status.get("pid") if status is not None else None
+    if isinstance(rlxd_pid, int):
+        rows.append(_host_row("rlxd", "rlxd", rlxd_pid, kept if config.host != "rlxd" else None))
+    return rows
+
+
+def _host_row(host: str, what: str, pid: int, kept: str | None) -> DoctorCheck:
+    """One fleet host's row (:func:`_check_fleet_hosts`)."""
+    from aisquare.core import responsible
+
+    name = f"fleet host {host}"
+    owner = responsible.owner(pid)
+    detail = f"{what} runs (pid {pid})"
+    if owner is not None:
+        detail += f"; responsible: {owner.word()}"
+    if kept is not None:
+        detail += f"; {kept}"
+    if owner is not None and owner.app:
+        return _warn(
+            name,
+            f"{detail} — an app's, so quitting that app can end {what} and every agent on it",
+            "Stop the agents on it and start them again: a host rlx starts now is its own",
+        )
+    return _ok(name, detail)
 
 
 def _fleet_server(socket: str) -> tmux_core.TmuxServer:

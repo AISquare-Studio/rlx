@@ -59,6 +59,19 @@ MADE: dict[str, dict[str, str]] = {
         "_address": "the recorded socket's name, to compare its path with this shell's",
         "_require_usable_tmux": "today's socket (the version is asked, nothing named)",
         "spawn": "today's socket, where this spawn starts its window",
+        "view_server": "a listed status's socket and path: placed by the resolver (#88)",
+        "_wind_down_tmux": (
+            "today's socket (the config's), the asq server #88's cleanup ends when it holds no "
+            "live pane; nothing named"
+        ),
+        "other_host_kept": (
+            "today's socket (the config's), asked how many live panes keep it up for "
+            "`fleet ls` and the doctor (#88); nothing named"
+        ),
+        "host_server": (
+            "today's socket (the config's), asked `require` alone before a window starts on "
+            "tmux, a new agent's or a replay's (#88); nothing named"
+        ),
         "attach_argv": "today's socket, for `require` before a record's session is asked",
         "_cannot_run": "today's socket, for a socket probe only (ACTS)",
         "_refuse_a_replay_that_cannot_start": (
@@ -123,6 +136,10 @@ ACTS: dict[str, dict[str, str]] = {
             "makes a NEW session (`spawn_window(create=True)` never joins one); a name is "
             "only probed for being free, so no name read from the store chooses a session a "
             "window lands in (review r7 of #113, finding 2)"
+        ),
+        "_wind_down_tmux": (
+            "kills the sessions tmux itself listed on today's asq server, then the server, "
+            "only while it holds no live pane, asked again before each kill (#88's cleanup)"
         ),
         "_kill_unrecorded": (
             "kills the window this spawn's own `spawn_window` just made, by the pane tmux "
@@ -246,7 +263,8 @@ ACTS: dict[str, dict[str, str]] = {
 #: ``(site, class made)`` → the source of the pane id or the session target each mint
 #: takes, as written there (``None``: ``_address``, whose callers CALLERS restricts).
 MINTS: dict[tuple[str, str], str | None] = {
-    ("resolve_place", "PlacedPane"): "place.pane_id",
+    # The record's pane on tmux, its PTY on rlxd (#88, ``WindowPlace.handle``): the record's.
+    ("resolve_place", "PlacedPane"): "place.handle",
     ("resolve_place", "PlacedSession"): "place.session_id",
     ("_indexed_sessions", "PlacedSession"): "place.session_id",
     ("_legacy_panes", "PlacedPane"): "place.pane_id",
@@ -498,7 +516,7 @@ def test_the_check_sees_every_shape_of_the_breach() -> None:
         ),
         (
             FLEET,
-            "def resolve_place(row, place, config):\n    PlacedPane(a, place.pane_id, t, config)",
+            "def resolve_place(row, place, config):\n    PlacedPane(a, place.handle, t, config)",
         ),
         (
             FLEET,

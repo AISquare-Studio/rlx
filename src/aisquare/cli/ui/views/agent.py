@@ -763,7 +763,9 @@ def shown_pane(status: FleetAgentStatus) -> str | None:
     word alone, the tabs showed and typed into another agent's pane under it (review of
     #259, round 1).
     """
-    return None if status.state in ("lost", "paused") or status.held else status.agent.pane_id
+    if status.state in ("lost", "paused") or status.held:
+        return None
+    return fleet_service.handle_of(status.agent)  # its PTY on rlxd (#88)
 
 
 RESTART_WORKER = "agent-restart"
@@ -970,7 +972,7 @@ class AgentView(Vertical):
         # Both are defaults the caller may override (§3.10): the agent's own
         # socket names its server, asked where its spawn said it listened
         # (`FleetAgentStatus.socket_at`); the escape key comes from ``[fleet]``.
-        self.server = server or TmuxServer(status.agent.tmux_socket).at(status.socket_at)
+        self.server = server or fleet_service.view_server(status.agent, status.socket_at)
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self.labels = SlotLabels()
         self.usage: Mapping[AccountKey, float] = usage or {}
