@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core.agent_adapters import codex_usage
 from aisquare.core.agent_adapters.codex import (
     PRICE_TABLE,
@@ -18,6 +20,13 @@ from aisquare.core.agent_adapters.codex import (
     canonical_model,
 )
 from aisquare.core.agent_adapters.usage_tally import RECENT, Tally
+from tests import test_codex_usage_sweep as sweep_suite
+from tests.test_codex_usage_sweep import THREAD as SWEPT_THREAD
+from tests.test_codex_usage_sweep import _rollout as _sweep_rollout
+from tests.test_codex_usage_sweep import _tokens as _sweep_tokens
+from tests.usage_stats_support import Machine
+
+codex_home = sweep_suite.codex_home
 
 STAMP = "2026-10-24T10:00:{:02d}.000Z"
 
@@ -334,7 +343,7 @@ def test_the_default_model_reaches_its_own_row_with_no_alias_rule() -> None:
 
 
 def test_the_table_is_dated_the_day_its_rows_were_read() -> None:
-    assert PRICES_AS_OF == "2026-12-01"
+    assert PRICES_AS_OF == "2026-12-12"
     assert "https://developers.openai.com/api/docs/pricing" in PRICES_SOURCE
     assert PRICES_SOURCE.endswith(f"(read {PRICES_AS_OF})")
 
@@ -354,3 +363,72 @@ def test_a_rollout_on_codex_0_169_1s_default_model_is_priced(tmp_path: Path) -> 
     short = 300 * 2 + 100 * 2.5 + 600 * 0.1 + 10 * 10
     long = 100_000 * 4 + 200_000 * 0.2 + 10 * 15
     assert sol.cost_usd == pytest.approx((short + long) / 1e6)
+
+
+# --- CX2: Codex 0.177.3's default model, gpt-6.3-astra -----------------------------------------
+
+#: The row Codex 0.177.3's catalog brought past the table: its new default, gpt-6.3-astra, the
+#: one model OpenAI released with it (2026-12-11), at gpt-6.2-astra's prices. As OpenAI's
+#: pricing page printed its Standard tier on 2026-12-12, in the columns above.
+PAGE_ROWS_2026_12_12 = {
+    "gpt-6.3-astra": ((8.00, 40.00, 0.40, 10.00), (16.00, 60.00, 0.80, 20.00)),
+}
+
+
+@pytest.mark.parametrize("model", sorted(PAGE_ROWS_2026_12_12))
+def test_codex_0_177_3s_default_model_is_priced_as_the_page_prints_it(model: str) -> None:
+    short, long = PAGE_ROWS_2026_12_12[model]
+    table_short, table_long = _rows_as_the_page_prints_them(model)
+    assert table_short == pytest.approx(short)
+    assert table_long == pytest.approx(long)
+
+
+def test_a_rollout_on_codex_0_177_3s_default_model_is_priced(tmp_path: Path) -> None:
+    """The nightly leg's failure on 0.177.4, as a person's usage reads it: gpt-6.3-astra's
+    requests were counted and reported apart, unpriced. Priced now, at the short rates up to
+    272K input tokens and the long ones over."""
+    found = _scan(
+        tmp_path / "r.jsonl",
+        _turn(0, "t1", "gpt-6.3-astra"),
+        _record(1, "t1", "resp_a", input=1000, cached=600, written=100, output=10),
+        _record(2, "t1", "resp_b", input=300_000, cached=200_000, output=10),
+    ).delta
+    astra = found.models["gpt-6.3-astra"]
+    assert astra.priced
+    short = 300 * 8 + 100 * 10 + 600 * 0.4 + 10 * 40
+    long = 100_000 * 16 + 200_000 * 0.8 + 10 * 60
+    assert astra.cost_usd == pytest.approx((short + long) / 1e6)
+
+
+#: A model Codex's table does not list, as gpt-6.3-astra was before its row.
+UNLISTED = "gpt-nonesuch-9"
+
+
+def test_a_model_the_table_lacks_counts_every_token_and_its_cost_reads_unpriced(
+    machine: Machine, codex_home: Path
+) -> None:
+    """How a Codex session on a model the table lacks reads in ``metrics stats``: every token
+    of it in the totals, its cost unpriced, never $0.00 as if free and never a neighbour's
+    price, and a note that its tokens are in the totals and not in the cost. Codex 0.164.0's
+    recorded session (``tests/test_codex_usage_sweep.py``), its model made one the table lacks."""
+    rollout = _sweep_rollout(codex_home, machine.repo("alpha"), SWEPT_THREAD)
+    recorded = rollout.read_text(encoding="utf-8")
+    assert '"gpt-6.1-sol"' in recorded, "the fixture's model"
+    rollout.write_text(recorded.replace('"gpt-6.1-sol"', json.dumps(UNLISTED)), encoding="utf-8")
+    assert PRICE_TABLE.price_for(UNLISTED) is None
+
+    runner = CliRunner()
+    as_json = runner.invoke(app, ["--json", "metrics", "stats", "--range", "lifetime"])
+    assert as_json.exit_code == 0, as_json.output
+    payload = json.loads(as_json.output)
+    as_text = runner.invoke(app, ["metrics", "stats", "--range", "lifetime", "--no-sweep"])
+    assert as_text.exit_code == 0, as_text.output
+
+    (row,) = payload["models"]
+    assert (row["model"], row["priced"], row["cost_usd"]) == (UNLISTED, False, 0)
+    assert row["tokens"]["total"] == _sweep_tokens(rollout) > 0
+    assert payload["unpriced_models"] == [UNLISTED] and payload["cost_usd"] == 0
+    (cell,) = [line for line in as_text.output.splitlines() if line.startswith(UNLISTED)]
+    assert cell.split()[-1] == "unpriced", cell
+    assert "$" not in cell, cell
+    assert f"no list price for {UNLISTED}: in the token totals, not in the cost" in as_text.output
