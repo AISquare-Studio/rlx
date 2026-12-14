@@ -104,6 +104,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A terminal rlxd holds tells every view of it when its size changes, and one client owns the
+  size (#89).** Two programs showing one agent no longer disagree on its width: each gets the
+  screen again at the new size, at most ten times a second while someone drags a window.
+  `pty.claim_size` takes the size for as long as its connection lasts, `pty.resize` with
+  `unless_owned` leaves another's alone, and `pty.list` names the owner. `rlxd attach` takes it
+  when it opens a terminal and when yours is resized.
 - **The TUI looks at agents on rlxd without starting a process for each look (#89).** It keeps
   one connection to rlxd open while such an agent runs or is on screen. Drawing one took two
   processes and about 11 ms, and now takes 0.1 ms. With no agent on rlxd it opens none; with no

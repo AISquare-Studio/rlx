@@ -729,7 +729,8 @@ rlxd holds processes on pseudo-terminals (handoff 1.4), as tmux held the fleet's
 ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the screen.
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
-  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?,
+  {pty_id, text | keys | paste}`, `pty.resize {pty_id, cols, rows, unless_owned?}`,
+  `pty.claim_size {pty_id, cols, rows}`, `pty.screen {pty_id, scrollback?,
   keep_trailing_spaces?, include_modes?}`, `pty.subscribe {pty_id, read_only,
   keep_trailing_spaces?, include_modes?}`, `pty.kill` and `pty.list`, each through
   `rlxd call` but the stream. Their shapes are in `schemas/v1/README.md`.
@@ -738,6 +739,20 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
   the bus to itself (20,000 events, 32 MiB), so it never pushes another topic's events
   out.
+- **A new size is told** (#89). A resize that changes the size sends every `pty.subscribe`
+  stream of the PTY a fresh `pty.snapshot`, after the output printed before it. The first
+  comes at once. While a person drags, at most one comes every 100 ms, and the last is the
+  final size. Such a snapshot can be the first to say the process ended, as one after missed
+  output can. A resize to the size the PTY has changes nothing and sends nothing. On the
+  `pty` topic it is `pty.resized {pty_id, cols, rows}`.
+- **The size has an owner** (#89), as a tmux window's has among rlx's TUIs.
+  `pty.claim_size` resizes the PTY and owns its size until that connection ends, however it
+  ends, or another claims it. `pty.resize` with `unless_owned: true`, for a view that only
+  shows the PTY, gets `size_owned` while another connection owns it, `detail.client` naming
+  it. A plain `pty.resize` always works and leaves the claim standing. `pty.list` names the
+  owner in `size_owner`. Claim only for something a person did, never in answer to a size
+  seen to change: that takes it straight back from whoever changed it. `rlxd attach` claims
+  when it starts and when its terminal is resized.
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
   prints for the same screen, byte for byte. `crate::vt` is tmux 3.8's own grid, screen
   writes and input parser, ported. Each ported file keeps tmux's ISC notice.
