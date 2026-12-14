@@ -6,15 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.10.5] - 2026-12-13
+## [0.10.5] - 2026-12-14
 
-**After upgrading:** on a Mac, the Doctor offers *Free it* once macOS's file-event service
-holds 1 GB (macOS asks for an administrator). Usage is split by the account each turn ran
-on, past moves included; with usage sharing on, changed days of about the last 60 are sent
-again. The captain's yes answers a Codex approval only with a plain one-time Yes.
+**After upgrading:** Claude Code can run on Amazon Ergo, paid per token to your AWS account:
+add one from the Accounts page's ▾ or with `rlx accounts add --ergo`. On a Mac, the Doctor
+offers *Free it* once macOS's file-event service holds 1 GB. Usage counts under the account
+each turn ran on, past moves too; with usage sharing on, changed days are sent again.
 
 ### Added
 
+- **A new kind of account, Amazon Ergo, runs Claude Code on Amazon's open-weight model
+  through Amazon Bedrock,** paid per token to your AWS account. Choose *Amazon Ergo* from
+  the ▾ beside the Accounts page's add button, or run `rlx accounts add --ergo`. You need an
+  AWS account with Bedrock access to Ergo in an AWS Region, and an Amazon Bedrock API key
+  made in that Region, a long-term one from the Bedrock console, whose IAM user may call
+  `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The add asks
+  for the key, the Region (`us-west-2` unless you name another) and the inference profile:
+  *global*, or *us* to keep requests in US Regions at 10% more. rlx checks the key with
+  Bedrock before it adds anything: a key Bedrock refuses adds no account, and rlx shows
+  AWS's own words and what to do about them. Claude Code reaches Bedrock through a small
+  bridge rlx runs for the account on your own machine, with no third-party proxy, and is
+  never given the key itself. Bedrock bills each token to your AWS account: the Accounts
+  page and `rlx accounts usage` show what the account spent today and this month, an
+  estimate from its own transcripts at Bedrock's list price, not your AWS bill. Adding again
+  replaces the key in place. As on a Kimi Code account, Remote Control, tracing and auto
+  mode stand aside, Claude Code's web search is off, and a conversation never moves between
+  Ergo and another provider. [Amazon Ergo](docs/amazon-ergo.md) has the rest.
 - **The Doctor frees the memory macOS's file-event service holds.** After days of file
   activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
   it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
@@ -37,6 +54,15 @@ again. The captain's yes answers a Codex approval only with a plain one-time Yes
 
 ### Changed
 
+- **The Accounts page's add button says which kind of account it adds**
+  (*+ Add Claude Code account*). Choosing Codex, Kimi Code or Amazon Ergo from the ▾ beside
+  it starts that add, as before, and makes that kind the button's own, kept the next time
+  you open rlx. The ▾ marks it as the default. A kind that cannot be added now, such as an
+  agent no longer installed, leaves the button on Claude Code until it can.
+- **The Manager tab shows one header line over the manager's screen instead of three,** so
+  the screen gets the two rows back. The line of agents counted by role and state is gone,
+  as the sidebar lists the same agents with the same marks, and so is the hint under it: F12
+  still returns to the sidebar, and the `?` help still says so.
 - **The captain's yes answers a Codex approval only with a plain one-time Yes,** as it does
   Claude Code's: on an approval to run a command, send input or make an edit, it presses
   Codex's own approve key. Any other Codex approval is left to you, as a need. Where no
@@ -48,6 +74,14 @@ again. The captain's yes answers a Codex approval only with a plain one-time Yes
   (min)* 0 to 44640 (31 days), and a size typed for rlx's folders at most 100000 GB. A value
   already in your settings past the range still loads and works, holds no other field's save
   back, and ctrl+z puts it back.
+- **A Kimi Code session stays on the Kimi Code service it started on,** global (kimi.ai) or
+  China (kimi.com), as it stays with its provider: each is its own service.
+  `rlx fleet switch` to an account on the other is refused, naming both, the usage-limit
+  hand-over picks only an account on the same one, and a restart onto the other starts a
+  fresh conversation.
+- **An idle fleet costs less CPU.** When an agent marked working has printed nothing for 30
+  seconds, rlx reads its screen once to see whether it sits at its prompt, and again only
+  when it prints or its window changes size, instead of on every refresh.
 - **The watcher keeps rlx's database open,** so each look at `rlx.db` no longer makes and
   deletes its `rlx.db-wal` and `rlx.db-shm` files, which macOS's file-event service had to
   follow. While rlx runs, the newest writes may be in `rlx.db-wal` alone, so copy the three
@@ -112,6 +146,10 @@ again. The captain's yes answers a Codex approval only with a plain one-time Yes
 
 ### For contributors
 
+- **The Bedrock bridge is tested against a fake Bedrock on loopback**
+  (`tests/bedrock_fake.py`) and, on CI's native legs, with the real Claude Code; no test
+  calls AWS. Each bridge test fails at once past 200 threads, and the connection flood test
+  counts clients, not seconds, so a slow runner passes it too.
 - **Timing flakes in CI are fixed at their cause:** UI tests wait on what they read, not on
   the runner's speed, with the confirm button's window held open for the suite and tested on
   its own, and six Windows and thread flakes no longer race the clock. On Windows, the
