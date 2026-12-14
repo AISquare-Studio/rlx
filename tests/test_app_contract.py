@@ -762,7 +762,7 @@ def _document_of(stdout: str) -> Any:
 def test_p7_config_get_and_set_fleet_host(real_fleet_default: None, rlx: Rlx) -> None:
     """(a) ``config get fleet.host`` gives the stored value alone, ``tmux`` by default (``rlxd``
     on native Windows); (b) ``config set fleet.host rlxd`` gives the value stored, as get
-    prints it; a bad value is ``invalid_value``, naming the key."""
+    prints it; a bad value is ``invalid_value``, naming the key, its ``detail`` what it may be."""
     default = "rlxd" if sys.platform == "win32" else "tmux"
     got = rlx("--json", "config", "get", "fleet.host")
     assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": default}), got
@@ -772,7 +772,13 @@ def test_p7_config_get_and_set_fleet_host(real_fleet_default: None, rlx: Rlx) ->
     assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": "rlxd"}), got
     bad = rlx("--json", "config", "set", "fleet.host", "screen")
     assert bad.code == 1, bad
-    assert _document_of(bad.stdout) == {"error": "invalid_value", "ref": "fleet.host"}
+    on_windows = "native Windows has no tmux, so it is 'rlxd'"
+    why = on_windows if sys.platform == "win32" else "it is 'tmux' or 'rlxd'"
+    assert _document_of(bad.stdout) == {
+        "error": "invalid_value",
+        "ref": "fleet.host",
+        "detail": f"invalid value for 'fleet.host': 'screen' ({why})",  # shown as it is (#102)
+    }
 
 
 @covers(HOST_GET)
@@ -782,9 +788,15 @@ def test_p7_native_windows_runs_the_fleet_on_rlxd_and_refuses_tmux(
 ) -> None:
     got = rlx("--json", "config", "get", "fleet.host")
     assert (got.code, _document_of(got.stdout)) == (0, {"fleet.host": "rlxd"}), got
-    bad = rlx("--json", "config", "set", "fleet.host", "tmux")
-    assert bad.code == 1, bad
-    assert _document_of(bad.stdout) == {"error": "invalid_value", "ref": "fleet.host"}
+    for value in ("tmux", "screen"):  # neither is told that tmux would do
+        bad = rlx("--json", "config", "set", "fleet.host", value)
+        assert bad.code == 1, bad
+        assert _document_of(bad.stdout) == {
+            "error": "invalid_value",
+            "ref": "fleet.host",
+            "detail": f"invalid value for 'fleet.host': '{value}' "
+            "(native Windows has no tmux, so it is 'rlxd')",
+        }
 
 
 @covers(HOST_LS)
