@@ -10,7 +10,9 @@ process start token it wrote in its state (``core.procs``) still matches, or its
 says so. A pid another program has now (a reboot, a crash) is the old bridge gone, and so is
 one rlx cannot tell with nothing on the bridge's port: nothing is ended, and no one is told to
 end a program. A bridge of an older rlx is replaced the same way once it has no request in
-flight; it refuses that stop itself if one came in meanwhile.
+flight; it refuses that stop itself if one came in meanwhile (or answers it as a full bridge),
+and is kept. A call of rlx's that fails on rlx's own side (no free port or file) says nothing
+about the bridge: it reads as a full bridge's answer, busy and never gone (:data:`OWN_SIDE`).
 
 **Who starts it.** :func:`ensure_running`, which the provider calls at every launch onto an
 Ergo slot (the fleet's spawn, restart and switch, and a plain session rlx starts), before
@@ -46,6 +48,7 @@ the slot's removal).
 from __future__ import annotations
 
 import contextlib
+import errno
 import hmac
 import json
 import os
@@ -217,7 +220,7 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                 asked = False
                 if found is not None:  # an older rlx's bridge, idle: asked to stop if still so
                     said = _post(state.port, token, STOP_PATH + "?if_idle=1")
-                    if said == BUSY:  # a request came in since: kept until it is idle
+                    if said in (BUSY, FULL):  # a request came in since, or it is full: kept
                         return _running(config_dir, state.port, state.pid)
                     asked = said == 200
                 _end(config_dir, state, asked=asked)
@@ -249,12 +252,34 @@ places kept for rlx's own calls): busy, never gone. A listener that answers it i
 for a bridge that does not answer."""
 FULL_ANSWER: Final[dict[str, Any]] = {"full": True}
 """What :func:`_health` gives for a listener that answered :data:`FULL`."""
+OWN_SIDE: Final[frozenset[int]] = frozenset(
+    code
+    for code in (
+        getattr(errno, name, None)
+        for name in (
+            "EADDRNOTAVAIL",
+            "EMFILE",
+            "ENFILE",
+            "ENOBUFS",
+            "ENOMEM",
+            "WSAEADDRNOTAVAIL",
+            "WSAEMFILE",
+            "WSAENOBUFS",
+        )
+    )
+    if isinstance(code, int)
+)
+"""The errors of a call of rlx's own that failed on rlx's side: no free local port, no free
+file, no buffer or memory (the ``WSA`` ones as Windows says them). They say nothing about the
+bridge, so the call reads as a :data:`FULL` answer: busy, never gone. A refused connection or a
+timeout is the bridge's, and stays what it is."""
 
 
 def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | None:
     """A bridge's JSON answer to ``GET path``, or ``None``: within one deadline for the whole
     answer (a listener that drips bytes is cut off at it, not held per read), and at most
-    :data:`ANSWER_CAP` bytes of it; :data:`FULL_ANSWER` for a :data:`FULL`."""
+    :data:`ANSWER_CAP` bytes of it; :data:`FULL_ANSWER` for a :data:`FULL`, and for a call that
+    failed on rlx's own side (:data:`OWN_SIDE`, or no thread for the deadline)."""
     import http.client
     import socket
     import threading
@@ -265,9 +290,13 @@ def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | Non
         connection.connect()
         sock = connection.sock
         if isinstance(sock, socket.socket):
-            deadline = threading.Timer(HEALTH_TIMEOUT_S, _cut_off, args=(sock,))
-            deadline.daemon = True
-            deadline.start()
+            timer = threading.Timer(HEALTH_TIMEOUT_S, _cut_off, args=(sock,))
+            timer.daemon = True
+            try:
+                timer.start()
+            except RuntimeError:  # no thread to be had: rlx's own want, not the bridge's
+                return dict(FULL_ANSWER)
+            deadline = timer
         headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
@@ -278,7 +307,9 @@ def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | Non
             return None
         found: Any = json.loads(body)
         return found if isinstance(found, dict) else None
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+    except OSError as exc:
+        return dict(FULL_ANSWER) if exc.errno in OWN_SIDE else None
+    except (http.client.HTTPException, ValueError, RecursionError):
         return None
     finally:
         if deadline is not None:
@@ -295,7 +326,8 @@ def _cut_off(sock: Any) -> None:
 
 
 def _post(port: int, token: str, path: str) -> int | None:
-    """The status the bridge on ``port`` answers ``path`` with; ``None`` when it does not."""
+    """The status the bridge on ``port`` answers ``path`` with; ``None`` when it does not, and
+    :data:`FULL` when the call failed on rlx's own side (:data:`OWN_SIDE`)."""
     import http.client
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=HEALTH_TIMEOUT_S)
@@ -303,7 +335,9 @@ def _post(port: int, token: str, path: str) -> int | None:
         headers = {"Authorization": f"Bearer {token}", "content-type": "application/json"}
         connection.request("POST", path, body=b"{}", headers=headers)
         return connection.getresponse().status
-    except (OSError, http.client.HTTPException):
+    except OSError as exc:
+        return FULL if exc.errno in OWN_SIDE else None
+    except http.client.HTTPException:
         return None
     finally:
         connection.close()
@@ -644,7 +678,7 @@ def settings_port(config_dir: Path, environ: Mapping[str, str] | None = None) ->
             found: Any = json.loads(settings.read_text(encoding="utf-8"))
             env = found.get("env") if isinstance(found, dict) else None
             url = env.get(claude_provider.BASE_URL_VAR) if isinstance(env, dict) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # nested past Python's depth: unreadable
             url = None
     if not isinstance(url, str):
         return None

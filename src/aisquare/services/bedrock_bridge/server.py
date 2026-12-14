@@ -307,6 +307,20 @@ def _closed(sock: Any) -> None:
         sock.close()
 
 
+def _readable(sock: socket.socket) -> bool:
+    """Whether ``sock`` has something to read now, bytes or its end. Asked with ``poll``,
+    which takes any file number (``select`` refuses one of 1024 or more, read as a
+    hang-up); Windows has no ``poll``, and its ``select`` takes any socket."""
+    import select
+
+    if sys.platform == "win32":
+        readable, _, _ = select.select([sock], [], [], 0)
+        return bool(readable)
+    watch = select.poll()
+    watch.register(sock, select.POLLIN)
+    return bool(watch.poll(0))
+
+
 class _ReadsBy(io.RawIOBase):
     """A kept place's reads from ``sock``, all of them done by ``until`` (``time.monotonic``):
     each waits only what is left, and past it the next one raises ``TimeoutError``, which ends
@@ -1237,10 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
         request) are not a hang-up and are left where they are."""
         sock: socket.socket = self.connection
         try:
-            import select
-
-            readable, _, _ = select.select([sock], [], [], 0)
-            if not readable:
+            if not _readable(sock):
                 return False
             waiting: bytes = sock.recv(1, socket.MSG_PEEK)
         except (OSError, ValueError):
