@@ -12,6 +12,8 @@ import hashlib
 import io
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1051,12 +1053,28 @@ def test_a_picture_is_saved_beside_one_already_there_never_over_it(tmp_path: Pat
     assert (first.read_bytes(), second.read_bytes()) == (b"one", b"two")
 
 
-def test_two_saves_at_once_are_two_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each looks before the other has written: neither may take the other's name."""
-    monkeypatch.setattr(Path, "exists", lambda _self, **_kw: False)
-    saved = [places.save_picture(words_, "a.png", tmp_path) for words_ in (b"one", b"two", b"3")]
-    assert [file.name for file in saved] == ["a.png", "a-2.png", "a-3.png"]
-    assert [file.read_bytes() for file in saved] == [b"one", b"two", b"3"]
+def test_saves_at_once_are_as_many_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every one of them finds the first name free, and only then may any of them write."""
+    many = 6
+    barrier = threading.Barrier(many, timeout=20)
+    real, met = Path.open, threading.local()
+
+    def together(self: Path, mode: str = "r") -> Any:
+        if not getattr(met, "yes", False):
+            met.yes = True
+            barrier.wait()
+        return real(self, mode)
+
+    monkeypatch.setattr(Path, "open", together)
+    with ThreadPoolExecutor(many) as pool:
+        jobs = [
+            pool.submit(places.save_picture, b"picture %d" % at, "a.png", tmp_path)
+            for at in range(many)
+        ]
+        saved = [job.result() for job in jobs]
+    monkeypatch.undo()  # reading them back opens them too
+    assert {file.name for file in saved} == {"a.png", *(f"a-{at}.png" for at in range(2, many + 1))}
+    assert [file.read_bytes() for file in saved] == [b"picture %d" % at for at in range(many)]
 
 
 def test_a_save_that_fails_leaves_no_half_of_a_picture(
