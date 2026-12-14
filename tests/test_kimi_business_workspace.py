@@ -16,12 +16,14 @@ no real ``kimi``, no network, no live account.
 
 from __future__ import annotations
 
+import inspect
 import json
+import ntpath
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PureWindowsPath
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
@@ -36,6 +38,7 @@ from aisquare.models import ClaudeAccount, ProjectInfo, UsageCause
 from aisquare.services import agent_events, diagnostics, needs
 from aisquare.services import claude_accounts as service
 from tests import fakebin
+from tests.conftest import USER_HOME_VARS
 from tests.test_kimi_accounts_usage import _usages
 from tests.test_kimi_cli_accounts import (  # noqa: F401 - board is a fixture, by name
     _running,
@@ -456,6 +459,14 @@ def test_another_failed_turn_marks_nothing_and_reads_as_before(
 # --- the switch: Kimi Code CLI's own /workspace ----------------------------------------------
 
 
+def _kimi_code_home(environ: Mapping[str, str], path: Any) -> str:
+    """Where Kimi Code CLI finds its home: ``KIMI_CODE_HOME``, else ``.kimi-code`` joined to the
+    user's home by the platform's own rules (Node's ``path.join(os.homedir(), ".kimi-code")``:
+    ``%USERPROFILE%`` and a backslash on Windows). The stand-in ``kimi`` (:func:`switching_kimi`)
+    runs this very source with ``os.path``; the Windows test runs it with ``ntpath``."""
+    return environ.get("KIMI_CODE_HOME") or path.join(path.expanduser("~"), ".kimi-code")
+
+
 @pytest.fixture
 def switching_kimi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A ``kimi`` on PATH standing in for a person's session: started bare in
@@ -464,8 +475,10 @@ def switching_kimi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home in ``kimi-ran.json``."""
     helper = tmp_path / "switching-kimi.py"
     helper.write_text(
+        "from __future__ import annotations\n"
         "import json, os, sys\n"
-        "home = os.environ.get('KIMI_CODE_HOME') or os.path.expanduser('~/.kimi-code')\n"
+        + inspect.getsource(_kimi_code_home)
+        + "home = _kimi_code_home(os.environ, os.path)\n"
         f"with open({str(tmp_path / 'kimi-ran.json')!r}, 'w') as f:\n"
         "    json.dump({'argv': sys.argv[1:], 'home': home}, f)\n"
         "login = {'access_token': 'kimi-test-access-business',\n"
@@ -651,7 +664,8 @@ def test_the_plain_kimi_home_is_put_on_a_workspace_too(
     home = fake_home / kimi.HOME_DIR
     _sign_in(home, "dev", expires_at=datetime.now(UTC) + timedelta(days=3))
     plain = next(a for a in core.list_accounts() if a.agent == "kimi" and not a.managed)
-    monkeypatch.setenv("HOME", str(fake_home))  # the home Kimi Code reads with no variable set
+    for name in USER_HOME_VARS:  # the home Kimi Code reads with no variable set (USERPROFILE too)
+        monkeypatch.setenv(name, str(fake_home))
     monkeypatch.setattr(service, "http_get", _workspace_api())
     monkeypatch.setattr(accounts_cli, "not_interactive_reason", lambda: None)
 
@@ -660,3 +674,21 @@ def test_the_plain_kimi_home_is_put_on_a_workspace_too(
     assert result.exit_code == 0, result.output
     assert json.loads(switching_kimi.read_text("utf-8"))["home"] == str(home)
     assert "is on Acme Studio · plan Ultra" in " ".join(result.stderr.split())
+
+
+def test_the_plain_kimi_home_is_joined_with_windows_separators_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r"""On Windows the plain home is ``%USERPROFILE%\.kimi-code``, joined with a backslash by rlx
+    (``plain_home``, handed a ``PureWindowsPath`` here) and by Kimi Code alike (the stand-in's
+    own lookup, run with Windows' ``ntpath``). Joined by hand with a ``/``, as the stand-in once
+    did (``expanduser('~/.kimi-code')``), the two differ on Windows, and the switch lands in a
+    home rlx never reads: Windows CI's ``FileNotFoundError`` on ``…/.kimi-code\credentials``."""
+    accounts = KIMI.accounts
+    assert accounts is not None
+    profile = r"C:\Users\dev"
+    monkeypatch.setenv("USERPROFILE", profile)  # ntpath's home, as it is Node's os.homedir()
+    whole = profile + "\\.kimi-code"
+
+    assert str(accounts.plain_home(cast(Path, PureWindowsPath(profile)), {})) == whole
+    assert _kimi_code_home({}, ntpath) == whole
