@@ -664,15 +664,14 @@ def test_without_a_connection_the_pane_shows_the_agent_and_says_it_is_read_only(
         app = _pane_on(pty_id)
         async with app.run_test(size=(90, 12)) as pilot:
             pane = app.pane
-            pane.attach_command = attach = "rlx fleet attach --project prj_1 --label coder-1"
             pane.focus()
             await _shown(pilot, pane, "ready")
             await _until_so(pilot, lambda: pane._marker is not None)
             assert pane._marker is not None
-            assert attach in pane._marker.text, pane._marker
+            assert pane._marker.text == "[read-only]", pane._marker
             await pilot.press(*"typed")
             [said] = app.notices
-            assert "nothing was typed" in said and f"`{attach}`" in said
+            assert "nothing was typed" in said and "tries again by itself" in said
             assert 50 < _client(pane)._again_at - time.monotonic() <= 60
             # The agent prints on, and the pane follows it.
             await asyncio.to_thread(ptys.host.send_literal, pty_id, "from elsewhere\r")
@@ -950,6 +949,6 @@ def test_the_agents_view_shows_it_live_and_types_into_it(ptys: Ptys) -> None:
             pane.focus()
             await pilot.press(*"hi", "enter")
             await _shown(pilot, pane, "got:hi")
-            assert pane.attach_command.endswith("fleet attach --project prj_v --label coder-1")
+            assert "got:hi" in ptys.text(pty_id)
 
     run(drive())

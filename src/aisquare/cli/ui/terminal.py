@@ -299,10 +299,9 @@ RLXD_SIZED_BY = "[sized by {owner}]"
 RLXD_RESIZED = "[resized elsewhere: type to fit it here]"
 """Row 0's corner of a PTY on rlxd that nobody else owns and another client gave its size, such
 as rlx.app's *Fit*: it stands until something is typed here."""
-RLXD_READ_ONLY = "[read-only: {attach}]"
-RLXD_READ_ONLY_SHORT = "[read-only]"
+RLXD_READ_ONLY = "[read-only]"
 """Row 0's corner of a PTY on rlxd this pane has no connection for: it shows it, and types
-nothing. The short one where the command does not fit."""
+nothing."""
 RLXD_SILENT = "(rlxd is not answering)"
 RLXD_UNAVAILABLE = "(rlxd is not installed)"
 
@@ -1531,10 +1530,6 @@ class TerminalPane(Widget, can_focus=True):
         self.label = label
         """What the pane shows, as a person names it — the agent's label — for what it says
         about it (:meth:`_give_up_recovery`); the pane id when ``None``."""
-        self.attach_command = ""
-        """The command that opens the shown agent in a terminal of its own, for a pane that
-        cannot type into it (:meth:`_say_read_only`). Set by the view as :attr:`key_spellings`
-        is."""
         self.server = server
         self.escape_key = escape_key
         self.key_spellings: Mapping[str, str] = key_spellings or {}
@@ -4458,9 +4453,7 @@ class TerminalPane(Widget, can_focus=True):
         if link is None or link.rlxd is None or facts.dead:
             return None
         if link.rlxd.read_only:
-            text = RLXD_READ_ONLY.format(attach=self.attach_command)
-            wide = self.attach_command and cell_len(text) < self.content_size.width
-            return Corner(text if wide else RLXD_READ_ONLY_SHORT, NOTICE)
+            return Corner(RLXD_READ_ONLY, NOTICE)
         since = self._misfit_since
         if since is None or time.monotonic() - since < self.MISFIT_SAID:
             return None  # its size, or on its way there
@@ -4474,12 +4467,12 @@ class TerminalPane(Widget, can_focus=True):
 
     def _say_read_only(self) -> None:
         """A key, with nowhere to go: said once for this attach, as the corner goes on saying
-        it."""
-        instead = self.attach_command
+        it. The way to attach from a shell is not named: a person in here types no command
+        (R13)."""
         self._warn_once(
             f"read-only:{self._generation}",
-            "rlxd is not taking input from this pane just now, so nothing was typed"
-            + (f". `{instead}` types into it from a terminal" if instead else ""),
+            "rlxd is not taking input from this pane just now, so nothing was typed. The pane "
+            "tries again by itself",
         )
 
     def _rlxd_frame_failed(self, error: TmuxError) -> None:
