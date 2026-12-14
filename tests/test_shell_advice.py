@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -285,15 +286,6 @@ ALLOWED: dict[str, str] = {
     ),
     "services/fleet.py::_paused_by_the_owner": (
         "agent: the refusal to one who is not the owner, who asks the owner"
-    ),
-    "services/settings.py::_owners_switch": (
-        "agent: power saver's refusal to one who is not the owner, who asks the owner (PS1)"
-    ),
-    "services/settings.py::_owners_limits": (
-        "agent: power saver's refusal to one who is not the owner, who asks the owner (PS1)"
-    ),
-    "services/settings.py::_owners_key": (
-        "agent: power saver's refusal of config set or unset to one who is not the owner (PS1)"
     ),
     "services/fleet.py::_refuse_an_agents_opening_command": (
         "agent: the refusal of a spawn an agent makes"
@@ -652,9 +644,35 @@ def _fresh_replacement() -> FleetAgent:
     )
 
 
+def _an_agents_power_saver(change: Callable[[], object]) -> str:
+    """Power saver changed from a fleet agent's environment (PS1): the refusal's words. In asq,
+    an asq started from an agent's shell, whose toast and refusal line name no command (R13,
+    QT1's tester); at a shell, the agent's, which asks the owner to run it."""
+    from unittest import mock
+
+    from aisquare.core.orchestrator import FLEET_AGENT_ENV_VAR
+    from aisquare.services import settings
+
+    with mock.patch.dict(os.environ, {FLEET_AGENT_ENV_VAR: "agt_an_agent"}):
+        try:
+            change()
+        except settings.NotTheOwners as exc:
+            return str(exc)
+    return ""
+
+
 def _builders() -> dict[str, Callable[[], str]]:
     from aisquare.models import UsageCause
-    from aisquare.services import agents, destinations, fleet, hooks, lifecycle, remote_server, team
+    from aisquare.services import (
+        agents,
+        destinations,
+        fleet,
+        hooks,
+        lifecycle,
+        remote_server,
+        settings,
+        team,
+    )
     from aisquare.services import claude_accounts as accounts
     from aisquare.services.captain import gate
 
@@ -676,6 +694,15 @@ def _builders() -> dict[str, Callable[[], str]]:
         ),
         # asq's Personas tab attaches through a board note, whose read-back can fail (#69).
         "an unconfirmed board write": lambda: str(team.DeliveryUnconfirmedError("evt_1", "api")),
+        "power saver turned from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_power_saver(True)
+        ),
+        "power saver's limit moved from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_power_saver_limit("cpu_percent", 30)
+        ),
+        "power saver set from an agent's shell": lambda: _an_agents_power_saver(
+            lambda: settings.set_value("power_saver.enabled", "true")
+        ),
     }
 
 
@@ -695,6 +722,9 @@ SHELL = {
     "success; check `aisquare log` before retrying",
     "a fresh replacement's move": "'coder-1' was moved 3 min ago by the usage-limit "
     "hand-over; `--force` moves it again",
+    "power saver turned from an agent's shell": "power saver is the owner's switch, and only "
+    "the owner turns it on — ask the owner: their `rlx power-saver on` (or Power saver in "
+    "rlx's settings, or the tray's menu) turns it on; nothing was changed",
 }
 """The shell's text, byte for byte as before R13b, for those whose words are fixed."""
 

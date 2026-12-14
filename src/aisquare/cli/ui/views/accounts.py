@@ -20,7 +20,7 @@ docs/plans/claude-accounts.md. Two halves, one page:
   only while a Kimi account is listed (``services.claude_accounts.month_column``). Narrower
   than the whole line (:data:`NARROW_LAYOUT`), the table leaves out the slot and the action,
   which the name's tooltip and the row's ⋯ hold, and fits a 120-column terminal.
-  *+ Add account* (#106) makes a fresh Claude Code slot and opens Claude Code's own login in a
+  *+ Add Claude Code account* (#106) makes a fresh slot and opens Claude Code's own login in a
   tmux window rendered right here (a ``TerminalPane``); the view polls the slot's
   directory and, the moment Claude Code has written a login into it, records
   the account, installs aisquare's hooks and closes the window. *Log in* on a row does the same for
@@ -29,10 +29,12 @@ docs/plans/claude-accounts.md. Two halves, one page:
   one on disk. Nothing is typed for the user and nothing is written into
   Claude Code's files. Its ▾ lists every kind of account, installed or not
   (:func:`account_kinds`): Claude Code, Codex, and Kimi Code, a Claude Code account on a Kimi
-  Code Console key (``ui.kimi_dialog``: a key, no sign-in window). A kind whose agent is not
-  installed says how to install it, calmly, and makes nothing.
+  Code Console key (``ui.kimi_dialog``: a key, no sign-in window). A kind chosen there starts
+  its add at once and is the button's own from then on (*+ Add Codex account*), in the next
+  start of the app too (:data:`ADD_KIND_KEY`). A kind whose agent is not installed says how to
+  install it, calmly, and makes nothing.
 - **Codex** — rows in the same table for every Codex slot (slot 0 is the plain
-  ``codex``; managed slots share the one ladder), added from *+ Add account*'s ▾. The usage
+  ``codex``; managed slots share the one ladder), added from the add button's ▾. The usage
   is what the account's own sessions recorded — read offline from its rollouts, never
   over the network — so a row says how old that reading is. Its *Add* (and *Log
   in*) opens ``codex login --device-auth`` in the slot's ``CODEX_HOME`` (``accounts run
@@ -548,6 +550,9 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.read_failed: "usage read failed",
     UsageCause.not_reported: "Kimi: no usage figures",
     UsageCause.key_refused: "Kimi refused the key",
+    # 25 cells: with "! " it fits the 27 the cell has where no row has a month window.
+    UsageCause.plan_refused: "Kimi plan lacks Kimi Code",
+    UsageCause.turned_away: "Kimi: could not be read",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -1126,15 +1131,50 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
-def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> list[AccountKind]:
-    """Every kind of account *+ Add account*'s ▾ adds (#106), in its order: Claude Code (the
-    default, the button's own), each other agent with account slots (Codex), and Kimi — Claude
-    Code on a Kimi Code Console key, so installed when Claude Code is. Each by its agent's mark
-    and its name with its release stage (``types.stage_mark``), and what is installed or how to
-    install it. Every kind is listed, installed or not: Codex's *Add* hid until Codex was
-    installed, and the owner asked where Codex was. Before the page's first frame (``overview``
-    ``None``) what is installed is not known yet: every kind reads as installed, with nothing
-    said of it, as *+ Add* was enabled until a frame said otherwise."""
+ADD_KIND_KEY = "accounts.add_kind"
+"""``ui_state`` key for the kind of account the page's add button adds: the one last chosen from
+its ▾ (an agent's id, or ``account_menus.KIMI``), no row until one is."""
+
+
+def _remembered_add_kind() -> str | None:
+    """The kind last chosen from the add button's ▾; ``None`` when there is none, or the store
+    cannot say."""
+    try:
+        with store_session() as store:
+            return store.ui_state(ADD_KIND_KEY)
+    except Exception:
+        return None
+
+
+def _remember_add_kind(kind: str) -> None:
+    """Keep ``kind`` for the next start; a store that will not take it costs the memory, never
+    the choice."""
+    try:
+        with store_session() as store:
+            store.set_ui_state(ADD_KIND_KEY, kind)
+    except Exception:
+        return
+
+
+def add_label(name: str) -> str:
+    """``+ Add Claude Code account``: the add button's words, by the name of the kind it adds."""
+    return f"+ Add {name} account"
+
+
+def account_kinds(
+    overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
+) -> list[AccountKind]:
+    """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
+    other agent with account slots (Codex), and Kimi — Claude Code on a Kimi Code Console key,
+    so installed when Claude Code is. Each by its agent's mark and its name with its release
+    stage (``types.stage_mark``), and what is installed or how to install it. Every kind is
+    listed, installed or not: Codex's *Add* hid until Codex was installed, and the owner asked
+    where Codex was. Before the page's first frame (``overview`` ``None``) what is installed is
+    not known yet: every kind reads as installed, with nothing said of it, as *+ Add* was
+    enabled until a frame said otherwise.
+
+    One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
+    chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
     from aisquare.cli.ui.account_menus import KIMI, AccountKind
     from aisquare.core.agent_adapters import claude_provider
 
@@ -1145,8 +1185,7 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
     kinds: list[AccountKind] = []
     ready, said = install_words(core.AGENT, claude)
     claude_mark = marks.get(core.AGENT, Text())
-    default = f"{said} · the default" if ready and said else ("the default" if ready else said)
-    kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), default, ready))
+    kinds.append(AccountKind(core.AGENT, claude_mark, core.agent_label(core.AGENT), said, ready))
     for agent in other_agents():
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
@@ -1159,6 +1198,10 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
         else f"needs Claude Code · {install_hint(core.AGENT)}"
     )
     kinds.append(AccountKind(KIMI, claude_mark, claude_provider.LABEL, kimi, ready))
+    at = next((i for i, each in enumerate(kinds) if each.kind == chosen and each.installed), 0)
+    own = kinds[at]
+    words = " · ".join(filter(None, (own.detail, "the default"))) if own.installed else own.detail
+    kinds[at] = own._replace(default=True, detail=words)
     return kinds
 
 
@@ -1831,6 +1874,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     AccountsView #accounts-order { height: auto; color: $text-muted; }
     AccountsView #usage-bar Button { margin: 0 2 0 0; }
     AccountsView #usage-bar #claude-add { margin: 0 1 0 0; }
+    AccountsView #usage-bar #accounts-add-kinds { min-width: 3; }
     AccountsView #usage-age { width: auto; height: 1; color: $text-muted; }
     AccountsView #accounts-notice { height: auto; margin-top: 1; }
     AccountsView #accounts-next-row { height: auto; }
@@ -1892,6 +1936,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._usage_forced = False
         """The read in flight is *↻ Refresh usage*'s, which asks every slot: "refreshing…"."""
         self._cancel_sign_in: threading.Event | None = None
+        self._add_kind: str | None = None
+        """The kind last chosen from the add button's ▾ (:data:`ADD_KIND_KEY`): what the button
+        adds, while it can (:meth:`_own_kind`)."""
         self._arranging = threading.Lock()  # one registry write at a time (arrange_accounts)
         self._renames: dict[Worker[Any], _RenameWrite] = {}
         """*Rename* writes sent and not yet reported, by worker (``rename_account``)."""
@@ -1905,6 +1952,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     # --- layout ------------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
+        self._add_kind = _remembered_add_kind()  # before the button is drawn: its words say it
         with VerticalScroll(id="accounts-body"):
             yield Static(Text("AISquare", style="bold"), classes="section-title")
             yield Static(aisquare_status_text(None), id="aisquare-status")
@@ -1922,13 +1970,11 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
             yield Static(Text(ORDER_NOTE), id="accounts-order")
             with Horizontal(classes="actions", id="usage-bar"):
-                # One *+ Add account* (#106): a Claude Code account, the default; its ▾ lists
-                # every kind there is, an agent not installed with how to install it.
-                add = Button("+ Add account", id="claude-add", variant="primary", compact=True)
-                add.tooltip = "add a Claude Code account · ▾ for Codex or a Kimi Code key"
-                yield add
+                # One add button (#106): the kind it names (``_paint_add``); its ▾ lists every
+                # kind there is, an agent not installed with how to install it.
+                yield Button("", id="claude-add", variant="primary", compact=True)
                 kinds = Button("▾", id="accounts-add-kinds", variant="primary", compact=True)
-                kinds.tooltip = "add an account of any kind: Claude Code, Codex, Kimi"
+                kinds.tooltip = "add another kind of account, and keep it on the button"
                 yield kinds
                 refresh = Button("↻ Refresh usage", id="usage-refresh", compact=True)
                 refresh.tooltip = "ask every account now — otherwise at most once every 5 minutes"
@@ -1957,6 +2003,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.query_one("#login-box", Vertical).display = False
         self.query_one("#accounts-next-row", Horizontal).display = False
         self._paint_aisquare()
+        self._paint_add()
         if self.overview is not None:
             self._paint_claude(self.overview)
         self._usage_timer = self.set_interval(TICK_SECONDS, self.refresh_readings)
@@ -2104,7 +2151,23 @@ class AccountsView(SavesAsYouGo, Vertical):
         account = status.account.model_copy(update={"alias": saved.alias})
         return status.model_copy(update={"account": account, "label": core.label(account)})
 
+    def _own_kind(self) -> AccountKind:
+        """The kind the add button adds, as the ▾ marks it: the one last chosen there, or Claude
+        Code where that one cannot be added now (:func:`account_kinds`)."""
+        kinds = account_kinds(self.overview, chosen=self._add_kind)
+        return next(entry for entry in kinds if entry.default)
+
+    def _paint_add(self) -> None:
+        """The add button's words: the kind it adds, and on hover that ▾ changes it."""
+        name = self._own_kind().name
+        add = self.query_one("#claude-add", Button)
+        if str(add.label) != (words := add_label(name)):
+            add.label = words
+            add.refresh(layout=True)  # Textual repaints a new label in the old one's width
+        add.tooltip = f"add a new {name} account · ▾ changes which kind this button adds"
+
     def _paint_claude(self, overview: AccountsOverview) -> None:
+        self._paint_add()
         table = self.query_one("#accounts-table", AccountsTable)
         table.show_months(accounts_service.month_column(overview.accounts))
         self._paint_rows(self.query_one("#account-rows", Vertical), list(overview.accounts))
@@ -2554,24 +2617,33 @@ class AccountsView(SavesAsYouGo, Vertical):
     # --- Claude Code: a sign-in window, watched --------------------------------------------------
 
     @on(Button.Pressed, "#claude-add")
-    def _add_claude_account(self, event: Button.Pressed) -> None:
-        """*+ Add account*: a Claude Code account, the default (#106)."""
+    def _add_own_kind(self, event: Button.Pressed) -> None:
+        """*+ Add … account*: an account of the kind the button names (:meth:`_own_kind`)."""
         event.stop()
-        self.add_account(core.AGENT)
+        self.add_account(self._own_kind().kind)
 
     @on(Button.Pressed, "#accounts-add-kinds")
     def _add_account_kinds(self, event: Button.Pressed) -> None:
-        """*+ Add account*'s ▾: every kind of account, under the button (#106)."""
+        """The add button's ▾: every kind of account, under the button (#106). The one chosen is
+        added at once, and is the button's own from then on: unless nothing was started."""
         event.stop()
         from aisquare.cli.ui.account_menus import AddAccountMenu
 
-        menu = AddAccountMenu(event.button.region, account_kinds(self.overview))
-        self.app.push_screen(menu, lambda kind: self.add_account(kind) if kind else None)
+        # A name no other function has, as ``row_menu_closed`` below.
+        def add_menu_closed(kind: str | None) -> None:
+            if kind is None or not self.add_account(kind):
+                return
+            self._add_kind = kind
+            _remember_add_kind(kind)
+            self._paint_add()
 
-    def add_account(self, kind: str) -> None:
+        kinds = account_kinds(self.overview, chosen=self._add_kind)
+        self.app.push_screen(AddAccountMenu(event.button.region, kinds), add_menu_closed)
+
+    def add_account(self, kind: str) -> bool:
         """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``): its sign-in
-        below, or the Kimi box. One whose agent is not installed says how to install it, and
-        makes nothing."""
+        below, or the Kimi box; whether either opened. One whose agent is not installed says how
+        to install it, and makes nothing, as a sign-in refused while another is open does."""
         from aisquare.cli.ui.account_menus import KIMI
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
@@ -2583,11 +2655,13 @@ class AccountsView(SavesAsYouGo, Vertical):
                 f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
                 "the account again"
             )
-            return
+            return False
         if kind == KIMI:
             self.open_kimi()
-        else:
-            self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
+            return True
+        before = self.login
+        self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
+        return self.login is not None and self.login is not before
 
     def open_kimi(self, replacing: int | None = None) -> None:
         """The Kimi box (``ui.kimi_dialog``): a Claude Code account on a Kimi Code subscription,

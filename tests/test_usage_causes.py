@@ -97,6 +97,19 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
         "re-add its key: rlx accounts add --kimi --slot 2 (until then no automatic choice "
         "takes it)",
     ),
+    # A Kimi-backed slot whose key Kimi takes and whose plan has no Kimi Code: never a re-key.
+    UsageCause.plan_refused: (
+        "Kimi says the account's plan has no Kimi Code access (HTTP 403): Kimi said \"Your "
+        'current subscription does not have access to Kimi Code right now."',
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it",
+    ),
+    # A Kimi-backed slot whose key Kimi took, and whose read it would not answer: its words why.
+    UsageCause.turned_away: (
+        "Kimi took the key and would not answer (HTTP 403): Kimi said \"We're unable to verify "
+        'your membership benefits at this time."',
+        None,
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -154,6 +167,16 @@ def _reading(
     if cause is UsageCause.key_refused:  # a Kimi-backed slot whose key Kimi refuses
         _kimi_backed(account)
         return read((401, b'{"error":{"type":"invalid_authentication_error"}}'))
+    if cause is UsageCause.plan_refused:  # a Kimi-backed slot on a plan without Kimi Code
+        _kimi_backed(account)
+        said = "Your current subscription does not have access to Kimi Code right now."
+        body = {"error": {"type": "permission_error", "message": said}, "type": "error"}
+        return read((403, json.dumps(body).encode()))
+    if cause is UsageCause.turned_away:  # a Kimi-backed slot whose read Kimi would not answer
+        _kimi_backed(account)
+        said = "We're unable to verify your membership benefits at this time."
+        body = {"error": {"type": "permission_denied_error", "message": said}}
+        return read((403, json.dumps(body).encode()))
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         monkeypatch.setattr(service, "_token_refresh_command", lambda _agent: ["claude"])

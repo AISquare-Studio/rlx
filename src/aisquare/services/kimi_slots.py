@@ -3,7 +3,9 @@
 A Kimi slot is a managed Claude Code slot (``core.claude_accounts``) whose provider is Kimi
 Code (``core.agent_adapters.claude_provider``, the seam every other module asks). Adding one
 takes no sign-in session: the key is checked against Kimi first, and only a key Kimi takes
-makes a slot. Then, in the new slot alone:
+makes a slot. A refusal says Kimi's own words and the fix that fits them: a key Kimi refuses
+(:class:`KeyRejected`), or a key it takes on a plan it says has no Kimi Code
+(:class:`NoKimiCode`). Then, in the new slot alone:
 
 - the marker records the provider (region, base URL, model, the key's file);
 - the key goes into a 0600 file beside it, and nowhere else;
@@ -20,8 +22,9 @@ makes a slot. Then, in the new slot alone:
   them again;
 - rlx's hooks are installed, as in any slot (``complete_sign_in``).
 
-Anything that fails after the slot was made takes the slot away again: a refused key, or a
-write that failed, leaves no slot behind.
+Anything that fails after the slot was made takes the slot away again: a refused key, a plan
+without Kimi Code, or a write that failed, leaves no slot behind, and a refreshed slot as it
+was.
 
 Re-adding (``accounts add --kimi`` while a Kimi slot exists) or naming a slot refreshes that
 slot's key, and its region or model when given, in place: the same number, the same hooks,
@@ -32,9 +35,10 @@ asked first, and its model is kept.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from aisquare.core import atomic
 from aisquare.core import claude_accounts as core
@@ -61,6 +65,11 @@ class KimiError(accounts_service.AccountsError):
 
 class KeyRejected(KimiError):
     """Kimi answered that the key is not a Kimi Code key it takes."""
+
+
+class NoKimiCode(KimiError):
+    """Kimi took the key and will not serve Kimi Code to its account: the plan, or the account's
+    seat in a Kimi Business workspace, has none. A new key on the same plan fails alike."""
 
 
 class KimiUnreachable(KimiError):
@@ -98,6 +107,44 @@ def clean_key(raw: str) -> str:
     return key
 
 
+CONSOLE = "the Kimi Code Console (kimi.com/code/console or kimi.ai/code/console)"
+"""Where a Kimi Code key is made."""
+
+_OPEN_PLATFORM = re.compile(r"\binvalid authentication\b", re.IGNORECASE)
+"""Kimi's 401 for a key or base URL of the Kimi Open Platform used on Kimi Code (its error
+reference, https://www.kimi.com/code/docs/en/kimi-code/error-reference.html, 2026-12-13)."""
+
+_INACTIVE = re.compile(r"\bnot found or is no longer active\b", re.IGNORECASE)
+"""Kimi's 401 for an account that is gone or disabled (the same reference)."""
+
+
+KIMI_SIDE: Final = "if a brand-new key is refused too, it is on Kimi's side: ask Kimi support"
+"""The last word on a refused key: Kimi Business Console keys got Kimi's 401 "invalid or may
+have expired" from every client, Claude Code itself included (board seq 16733, 2026-12-14), so
+past a new key nothing here, nor the plan, mends it."""
+
+
+def refusal_fix(words: str | None) -> str:
+    """What to do about a key Kimi refused, by Kimi's ``words``: an Open Platform key's fix only
+    where Kimi says "Invalid Authentication", the case its reference gives it for; an account
+    to check where Kimi says it is gone; else (the key "invalid or may have expired", words rlx
+    does not know, or none) a new Console key, then Kimi's support (:data:`KIMI_SIDE`). Never
+    the plan: a plan without Kimi Code is Kimi's 403 (:class:`NoKimiCode`), not a refused key."""
+    if words and _OPEN_PLATFORM.search(words):
+        return (
+            f"use a key from {CONSOLE}; a Kimi Open Platform key or base URL (platform.kimi.ai, "
+            "api.moonshot.ai) does not work here"
+        )
+    if words and _INACTIVE.search(words):
+        return (
+            "check that the Kimi account is still active (sign in at kimi.com), then make a new "
+            f"key in {CONSOLE}"
+        )
+    if words:
+        return f"make a new key in {CONSOLE}; {KIMI_SIDE}"
+    return f"use a key from {CONSOLE} (a Kimi Open Platform key does not work here); {KIMI_SIDE}"
+
+
 def check_key(
     key: str,
     region: str | None = None,
@@ -110,16 +157,21 @@ def check_key(
     before China's (``claude_provider.REGIONS``). One authenticated ``GET {base}/v1/models``
     each, the request every read of Kimi makes (``claude_kimi.ask``), read as each of them
     reads it (``KimiAnswer.reading``). :class:`KeyRejected` when every region asked refuses
-    the key itself (a 401, or a 403 that is Kimi's own authentication error),
-    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx. The key is
-    sent and never said: no message here quotes it."""
+    the key itself (a 401, or a 403 that is Kimi's own authentication error), in Kimi's words
+    with the fix they call for (:func:`refusal_fix`); :class:`NoKimiCode` as soon as one takes
+    the key and says the plan has no Kimi Code (``claude_kimi.plan_refused``);
+    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx, or Kimi's
+    other 403s, which take the key and answer nothing (``claude_kimi.turned_away``: membership
+    it could not verify just then, which Kimi asks to retry). The key is
+    sent and never said: no message here quotes it, Kimi's words redacted of it
+    (``claude_kimi.kimi_words``)."""
     get = fetch or accounts_service.http_get
     regions = (
         [region]
         if region is not None
         else sorted(provider_core.REGIONS, key=lambda name: name != first)
     )
-    refused: list[str] = []
+    refused: list[tuple[str, str | None]] = []
     failed: list[str] = []
     for name in regions:
         answer = claude_kimi.ask(
@@ -128,21 +180,34 @@ def check_key(
         reading = answer.reading
         if reading == "answered":
             return name
+        words = claude_kimi.kimi_words(answer.body, key)
+        if reading == "plan_refused":
+            raise NoKimiCode(
+                f"{claude_kimi.PLAN_REFUSED} ({answer.host}){claude_kimi.quoted(words)} — "
+                f"{claude_kimi.PLAN_FIX}"
+            )
         if reading == "refused":
-            refused.append(answer.host)
+            refused.append((answer.host, words))
         elif answer.error is not None:  # the network, a timeout, TLS: Kimi was not asked
             failed.append(f"{answer.host}: {_reason(answer.error)}")
         else:
-            failed.append(f"{answer.host}: HTTP {answer.status}")
+            failed.append(f"{answer.host}: HTTP {answer.status}{claude_kimi.quoted(words)}")
     if refused and not failed:
-        where = " and ".join(refused)
-        raise KeyRejected(
-            f"Kimi refused the key ({where}) — use a key from the Kimi Code Console "
-            "(kimi.com/code/console or kimi.ai/code/console); a Kimi Open Platform key "
-            "(platform.moonshot) does not work here"
-        )
-    said = "; ".join([*(f"{host}: refused the key" for host in refused), *failed])
+        where = " and ".join(host for host, _ in refused)
+        fix = refusal_fix(next((words for _, words in refused if words), None))
+        raise KeyRejected(f"Kimi refused the key ({where}){_said(refused)} — {fix}")
+    refusals = [f"{host}: refused the key{claude_kimi.quoted(words)}" for host, words in refused]
+    said = "; ".join([*refusals, *failed])
     raise KimiUnreachable(f"the key could not be checked with Kimi ({said}) — nothing was added")
+
+
+def _said(refused: list[tuple[str, str | None]]) -> str:
+    """Kimi's words for a refusal in every region asked: once when they agree, by host when
+    they do not, nothing when Kimi gave none."""
+    distinct = list(dict.fromkeys(words for _, words in refused if words))
+    if len(distinct) <= 1:
+        return claude_kimi.quoted(distinct[0] if distinct else None)
+    return ": " + "; ".join(f'{host} said "{words}"' for host, words in refused if words)
 
 
 def _reason(exc: BaseException) -> str:

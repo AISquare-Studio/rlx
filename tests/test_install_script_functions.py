@@ -735,7 +735,8 @@ def test_a_fresh_machine_and_a_working_install_resolve_as_before(
     [
         (None, "was reinstalled, but `aisquare --version` still fails"),
         # A repair that runs but lands on another version is refused as an upgrade's is
-        # (the tester's survivor on #498: dropping the version check for a repair).
+        # (the tester's survivor on #498: dropping the version check for a repair). Of a
+        # pin, so at once: only the latest release is waited for (below).
         ("0.9.2", "still says\n0.9.2, not 0.10.0"),
         ("0.10.0", None),
     ],
@@ -749,7 +750,7 @@ def test_a_repair_is_verified_like_an_upgrade(
     home = tmp_path / "home"
     home.mkdir()
     result = sh(
-        "INSTALL_TARGET=$PYPI_PACKAGE; CLI_ACTION=repair; CLI_BROKEN=1; PIN_VERSION=; "
+        "INSTALL_TARGET=$PYPI_PACKAGE; CLI_ACTION=repair; CLI_BROKEN=1; PIN_VERSION=0.10.0; "
         'LATEST_VERSION=0.10.0; install_cli; printf "NOW=%s\\n" "$CLI_VERSION"',
         env={"HOME": str(home)},
         path=f"{_machine(tmp_path, now)}:{base_path(tmp_path)}",
@@ -763,6 +764,225 @@ def test_a_repair_is_verified_like_an_upgrade(
     else:
         assert result.returncode == 0, said
         assert "NOW=0.10.0" in result.stdout, said
+
+
+# ---------------------------------------------------------------------------
+# the minutes after a release: PyPI's JSON names it before its index serves it
+# ---------------------------------------------------------------------------
+
+_OLD, _NEW = "0.10.3", "0.10.4"
+
+
+def _after_a_publish(
+    tmp_path: Path,
+    *,
+    serves_after: int,
+    installed: str | None = _OLD,
+    json_says: str = _NEW,
+    uv_is_stuck: bool = False,
+    uv_fails_again: bool = False,
+    index_answers: bool = True,
+) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
+    """The installer's own steps on a machine at ``installed`` (``None``: a broken one), with
+    PyPI's JSON at ``json_says`` and a stand-in index that serves 0.10.3 until the installer
+    has slept ``serves_after`` times, then 0.10.4. Returns the run, each ``uv`` install's
+    arguments, with "index asked" where the installer read the index itself, and each
+    ``sleep``'s.
+
+    Nothing waits: ``sleep`` is the index's clock. ``uv_is_stuck`` is a uv that answers
+    success and never moves the install; ``uv_fails_again``, one whose every try after the
+    first fails; ``index_answers=False``, an index page that cannot be fetched."""
+    state = tmp_path / "state"
+    home = tmp_path / "home"
+    for directory in (state, home):
+        directory.mkdir()
+    if installed is not None:
+        (state / "installed").write_text(installed, encoding="utf-8")
+    serves = (
+        f'ticks=0; [ ! -f "{state}/slept" ] || ticks=$(wc -l <"{state}/slept")\n'
+        f'if [ "$ticks" -ge {serves_after} ]; then serves={_NEW}; else serves={_OLD}; fi'
+    )
+    cli = stub_dir(tmp_path, "cli", "sleep", body=f'printf "%s\\n" "$*" >>"{state}/slept"')
+    stub_dir(
+        tmp_path,
+        "cli",
+        "curl",
+        body=(
+            f"{serves}\n"
+            'for url in "$@"; do :; done\n'
+            'case "$url" in\n'
+            "    https://pypi.org/pypi/aisquare-cli/json)\n"
+            f'        echo \'{{"info":{{"name":"aisquare-cli","version":"{json_says}"}}}}\' ;;\n'
+            "    https://pypi.org/simple/aisquare-cli/)\n"
+            f'        echo "index asked" >>"{state}/uv"\n'
+            f"        {'' if index_answers else 'exit 22'}\n"
+            f'        echo "aisquare_cli-{_OLD}-py3-none-any.whl"\n'
+            '        echo "aisquare_cli-$serves-py3-none-any.whl" ;;\n'
+            "    *) exit 7 ;;\n"
+            "esac"
+        ),
+    )
+    stub_dir(
+        tmp_path,
+        "cli",
+        "uv",
+        body=(
+            'case "$*" in "tool install"*) ;; *) echo "uv 0.13.0"; exit 0 ;; esac\n'
+            f'printf "%s\\n" "$*" >>"{state}/uv"\n'
+            f'[ {int(uv_fails_again)} = 0 ] || [ "$(wc -l <"{state}/uv")" -eq 1 ] || exit 2\n'
+            f'{serves}\n[ {int(uv_is_stuck)} = 1 ] || printf %s "$serves" >"{state}/installed"'
+        ),
+    )
+    stub_dir(
+        tmp_path,
+        "cli",
+        "aisquare",
+        body=f'[ -f "{state}/installed" ] || exit 1\necho "aisquare $(cat "{state}/installed")"',
+    )
+    result = sh(
+        "HAVE_CURL=1; detect_os; survey >/dev/null 2>&1; resolve >/dev/null; install_cli; "
+        'printf "NOW=%s\\n" "$CLI_VERSION"; summary',
+        env={
+            "AISQUARE_INSTALL_VERSION": "",
+            "AISQUARE_INSTALL_PACKAGE": "",
+            "AISQUARE_INSTALL_PYPI_LATEST": "",
+            "HOME": str(home),
+        },
+        path=f"{cli}:{base_path(tmp_path)}",
+    )
+
+    def lines(name: str) -> list[str]:
+        log = state / name
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    return result, lines("uv"), lines("slept")
+
+
+@pytest.mark.parametrize("installed", ["0.5.0", _OLD, None], ids=["older", "previous", "broken"])
+def test_an_upgrade_waits_for_an_index_that_trails_the_json(
+    tmp_path: Path, installed: str | None
+) -> None:
+    """v0.10.4's publish: 34 seconds after the upload the JSON said 0.10.4 and the index uv
+    installs from still served 0.10.3, so the upgrade died as a silent no-op to report."""
+    result, installs, slept = _after_a_publish(tmp_path, serves_after=2, installed=installed)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_NEW}\n" in result.stdout, said
+    assert "upgraded: aisquare-cli\n" in result.stdout, said
+    assert "report it" not in said and "catching up with" not in said, said
+    first = f"tool install --force --python 3.13 --with tiktoken {_PKG}@latest"
+    again = first.replace("--force", "--force --refresh-package aisquare-cli")
+    assert installs == [first, again, again], "it went on after the release was there"
+    assert len(slept) == 2, slept
+
+
+def test_an_index_still_behind_after_the_wait_is_said_calmly_and_fails_nothing(
+    tmp_path: Path,
+) -> None:
+    """Nothing is wrong on this machine, so nothing is an error, nothing is to report, and
+    the summary does not call an install that did not move upgraded."""
+    result, installs, slept = _after_a_publish(tmp_path, serves_after=999)
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_OLD}\n" in result.stdout, said
+    calm = (
+        f"PyPI is still catching up with {_NEW}, which came out moments ago. You have {_OLD}; "
+        "run the same install again in a minute."
+    )
+    assert calm in result.stdout.split("Done.")[0], said
+    assert calm in result.stdout.split("Done.")[1], "the summary does not say it"
+    assert "report it" not in said and "error" not in said, said
+    assert "upgraded:" not in said, said
+    # Asked before the last try: an index that had the release then did offer it to uv.
+    assert installs[-2] == "index asked" and installs.count("index asked") == 1, installs
+    assert len(installs) == 1 + len(slept) + 1, installs
+    assert 30 <= sum(int(seconds) for seconds in slept) <= 60, slept
+
+
+def test_a_release_older_than_the_latest_is_still_an_upgrade_in_the_summary(
+    tmp_path: Path,
+) -> None:
+    """0.5.0 to 0.10.3 while 0.10.4 is on its way: it did move, and the calm words name what
+    the machine has now."""
+    result, _installs, _slept = _after_a_publish(tmp_path, serves_after=999, installed="0.5.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "upgraded: aisquare-cli\n" in result.stdout, result.stdout
+    assert f"You have {_OLD};" in result.stdout, result.stdout
+
+
+def test_a_version_that_does_not_move_off_an_index_that_has_it_is_still_to_report(
+    tmp_path: Path,
+) -> None:
+    """The real no-op: the index serves 0.10.4, uv answers success, and nothing moved."""
+    result, _installs, _slept = _after_a_publish(tmp_path, serves_after=0, uv_is_stuck=True)
+    said = result.stdout + result.stderr
+    assert result.returncode == 1, said
+    assert f"still says\n{_OLD}, not {_NEW}. That is a silent no-op" in said, said
+    assert "please report it" in said and "catching up with" not in said, said
+    assert "NOW=" not in result.stdout, said
+
+
+@pytest.mark.parametrize(
+    ("uv_fails_again", "index_answers"),
+    [(True, True), (False, False)],
+    ids=["uv-fails", "index-unreadable"],
+)
+def test_what_cannot_be_told_from_a_lag_is_not_called_a_no_op(
+    tmp_path: Path, uv_fails_again: bool, index_answers: bool
+) -> None:
+    """It takes an index that has the release, and a uv that said success, to be one."""
+    result, _installs, _slept = _after_a_publish(
+        tmp_path,
+        serves_after=1 if uv_fails_again else 999,
+        uv_fails_again=uv_fails_again,
+        index_answers=index_answers,
+    )
+    said = result.stdout + result.stderr
+    assert result.returncode == 0, said
+    assert f"NOW={_OLD}\n" in result.stdout and "report it" not in said, said
+
+
+def test_an_index_ahead_of_the_json_is_an_upgrade_like_any_other(tmp_path: Path) -> None:
+    """The other order: the JSON still names 0.10.3 and the index already serves 0.10.4. That
+    died as "still says 0.10.4, not 0.10.3 … please report it"."""
+    result, installs, slept = _after_a_publish(
+        tmp_path, serves_after=0, installed="0.5.0", json_says=_OLD
+    )
+    said = result.stdout + result.stderr
+    assert result.returncode == 0 and f"NOW={_NEW}\n" in result.stdout, said
+    assert len(installs) == 1 and slept == [], "it waited for an older release"
+
+
+def test_the_index_is_asked_as_uv_asks_it(tmp_path: Path) -> None:
+    """PyPI's CDN keeps a copy of the index page per Accept header, so the check asks with
+    uv's: another copy can have a release that uv is not served yet."""
+    log = tmp_path / "asked"
+    page = "aisquare_cli-0.10.4.1-py3-none-any.whl aisquare_cli-0.10.40-py3-none-any.whl"
+    body = f'printf "%s\\n" "$@" >"{log}"\necho "{page}"'
+    tools = stub_dir(tmp_path, "bin", "curl", "wget", body=body)
+    for have_curl, flag in ((1, "-H"), (0, "--header")):
+        result = sh(
+            f"HAVE_CURL={have_curl}; for v in 0.10.4 0.10.4.1; do "
+            'if index_serves "$v"; then echo "$v yes"; else echo "$v no"; fi; done',
+            path=f"{tools}:{base_path(tmp_path)}",
+        )
+        assert result.stdout.split("\n")[:2] == ["0.10.4 no", "0.10.4.1 yes"], result.stdout
+        asked = log.read_text(encoding="utf-8").splitlines()
+        accept = asked[asked.index(flag) + 1]
+        assert accept.startswith("Accept: application/vnd.pypi.simple.v1+json, "), asked
+        assert asked[-1] == "https://pypi.org/simple/aisquare-cli/", asked
+
+
+def test_install_ps1_takes_the_wait_from_install_sh() -> None:
+    """install.ps1 installs nothing itself: it pipes install.sh to sh inside WSL, so the wait
+    above is Windows' too. A uv or PyPI call of its own would need a wait of its own."""
+    code = "\n".join(
+        line
+        for line in (REPO / "install.ps1").read_text(encoding="ascii").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    assert "curl -fsSL '$InstallUrl' | sh -s -- $Pin$Forward" in code
+    assert "uv tool install" not in code and "pypi" not in code.lower()
 
 
 # ---------------------------------------------------------------------------

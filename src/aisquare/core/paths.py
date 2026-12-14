@@ -526,6 +526,39 @@ def is_link_or_junction(info: os.stat_result) -> bool:
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
 
 
+def is_folder_of_its_own(info: os.stat_result) -> bool:
+    """Whether ``info``, an entry's own ``lstat``, is a folder of its own: a directory, and no
+    Windows junction (:func:`is_link_or_junction`). A junction's ``lstat`` is a directory's
+    (``S_ISDIR``), so a check of that alone took one for a folder and made, walked or removed
+    where it leads (JF2). Off Windows this is ``S_ISDIR`` alone."""
+    return stat.S_ISDIR(info.st_mode) and not is_link_or_junction(info)
+
+
+def lists_a_folder_of_its_own(entry: os.DirEntry[str]) -> bool:
+    """Whether ``entry`` is a folder of its own as the folder it is in lists it: a directory
+    by ``is_dir(follow_symlinks=False)``, which says a Windows junction is one, and no junction
+    (JF2). ``DirEntry.is_junction`` (3.12 on) answers from the listing; on 3.11 Windows lists
+    each entry's reparse tag with its name (:func:`is_link_or_junction`), so nothing is read
+    for either. Off Windows this is ``is_dir(follow_symlinks=False)`` alone."""
+    return entry.is_dir(follow_symlinks=False) and not _lists_a_junction(entry)
+
+
+def lists_a_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether ``entry`` is a symbolic link or a Windows junction as the folder it is in lists
+    it: ``DirEntry.is_symlink`` says a junction is none, so a walk that left out what it says
+    went into one (JF2). Read as :func:`lists_a_folder_of_its_own` reads it."""
+    return entry.is_symlink() or _lists_a_junction(entry)
+
+
+def _lists_a_junction(entry: os.DirEntry[str]) -> bool:
+    """Whether the listing says ``entry`` is a Windows junction: ``DirEntry.is_junction`` (3.12
+    on), else on Windows the reparse tag its listed ``lstat`` carries; never one elsewhere."""
+    is_junction: Callable[[], bool] | None = getattr(entry, "is_junction", None)
+    if is_junction is not None:
+        return is_junction()
+    return sys.platform == "win32" and is_link_or_junction(entry.stat(follow_symlinks=False))
+
+
 def _segments(rest: str) -> list[str]:
     r"""``rest``'s segments, a ``\\?\`` path's after its prefix. A trailing ``\`` is no
     segment: Win32 and ``\\?\`` both read a folder so."""

@@ -451,7 +451,7 @@ def test_drawn_the_mark_sits_where_the_bell_was_and_cuts_nothing_more(
 def test_the_board_and_the_manager_tab_draw_the_mark_in_the_themes_ink_and_follow_a_change(
     script: Script,
 ) -> None:
-    """The lane's row, the team block's ``● NEEDS YOU`` and the Manager tab's team strip: the
+    """The lane's row, the team block's ``● NEEDS YOU`` and the Manager tab's header: the
     dot in the theme's ink, not bold, and in the new theme's once the theme changes. The team
     block's mark is the needs model's (#752's fold): ``coder-1``'s fleet row is its session's."""
     waiting = script["prj_alpha"][1]
@@ -474,12 +474,16 @@ def test_the_board_and_the_manager_tab_draw_the_mark_in_the_themes_ink_and_follo
             }
         app.query_one("#project-prj_alpha", TabbedContent).active = "tab-manager"
         await settle(app)
-        strip = app.query_one("#project-prj_alpha").query_one("#team-strip", Static)
-        seen["strip text"] = shown(strip)
-        seen["strip"] = _inks(app, strip)
+        manager = script["prj_alpha"][0]
+        script["prj_alpha"][0] = manager.model_copy(update={"state": "attention"})
+        app.refresh_data()
+        await settle(app)
+        header = app.query_one("#project-prj_alpha").query_one("#manager-header", Static)
+        seen["header text"] = shown(header)
+        seen["header"] = _inks(app, header)
         app.theme = "textual-dark"
         await settle(app)
-        seen["strip again"] = _inks(app, strip)
+        seen["header again"] = _inks(app, header)
         return seen
 
     seen = drive(go)
@@ -492,9 +496,9 @@ def test_the_board_and_the_manager_tab_draw_the_mark_in_the_themes_ink_and_follo
                 where,
                 inks,
             )
-    assert f"1{MARK}" in seen["strip text"], seen["strip text"]
-    assert {ink for ink, _r, _b in seen["strip"]} == {needs_you_colour(_theme("catppuccin-latte"))}
-    assert {ink for ink, _r, _b in seen["strip again"]} == {
+    assert f"{MARK} attention" in seen["header text"], seen["header text"]
+    assert {ink for ink, _r, _b in seen["header"]} == {needs_you_colour(_theme("catppuccin-latte"))}
+    assert {ink for ink, _r, _b in seen["header again"]} == {
         needs_you_colour(_theme("textual-dark"))
     }
 

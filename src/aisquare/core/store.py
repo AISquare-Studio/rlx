@@ -40,6 +40,7 @@ from typing import Any, Concatenate, Literal, NamedTuple, ParamSpec, Protocol, T
 from aisquare.core import paths
 from aisquare.core import program as prog
 from aisquare.core.ids import new_prompt_id
+from aisquare.core.session_runs import SessionRun, SessionRuns
 from aisquare.models import (
     CLAIM_KEEPING_STATUSES,
     CLOSED_STATUSES,
@@ -1959,6 +1960,7 @@ class ContextStore(Protocol):
     def usage_turn_rows(
         self, since: datetime | None, until: datetime | None
     ) -> list[UsageTurnRow]: ...
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]: ...
     def usage_transcripts(self) -> dict[str, str]: ...
     def fleet_activity(
         self, since: datetime, until: datetime
@@ -4739,7 +4741,11 @@ class SqliteStore:
 
     def usage_turn_rows(self, since: datetime | None, until: datetime | None) -> list[UsageTurnRow]:
         """The turn rows recorded in ``[since, until)`` (either end open), oldest first, each
-        with the account and repository its session ran under: the dashboard's raw material."""
+        with the account it ran on and the repository its session ran in: the dashboard's raw
+        material. The account is the one the session's fleet row of that moment names
+        (:meth:`session_runs`), so a session moved to another account is split where it moved;
+        without one, the session's own. A turn on another account than the session's carries no
+        subscription type: the one recorded is the session's account's."""
         clauses: list[str] = []
         params: list[Any] = []
         if since is not None:
@@ -4756,18 +4762,62 @@ class SqliteStore:
             f"{where}ORDER BY t.recorded_at, t.id",
             tuple(params),
         ).fetchall()
-        return [
-            UsageTurnRow(
-                session_id=row["session_id"],
-                repo_id=row["repo_id"],
-                recorded_at=datetime.fromisoformat(row["recorded_at"]),
-                usage=_json_object(row["usage"]),
-                account_slot=row["account_slot"],
-                account_type=row["account_type"],
-                agent=row["agent"],
+        runs = self.session_runs() if rows else {}
+        never = SessionRuns()
+        turns: list[UsageTurnRow] = []
+        for row in rows:
+            recorded_at = datetime.fromisoformat(row["recorded_at"])
+            own = row["account_slot"]
+            slot = runs.get(row["session_id"], never).slot_at(recorded_at, own)
+            turns.append(
+                UsageTurnRow(
+                    session_id=row["session_id"],
+                    repo_id=row["repo_id"],
+                    recorded_at=recorded_at,
+                    usage=_json_object(row["usage"]),
+                    account_slot=slot,
+                    account_type=row["account_type"] if slot == own else None,
+                    agent=row["agent"],
+                )
             )
-            for row in rows
-        ]
+        return turns
+
+    def session_runs(self, session_id: str | None = None) -> dict[str, SessionRuns]:
+        """Each session the fleet ran → the accounts it ran on and from when
+        (``core.session_runs``), or ``session_id``'s alone; a session no row names is left out.
+
+        A row's session is its own column, else the one its launch bound (``fleet-session:``),
+        as :meth:`fleet_agent_for_session` reads it; and the one it has left since for another
+        (a ``/clear`` after the move), which :data:`FLEET_HELD` keeps."""
+        owned = (
+            "COALESCE(session_id, (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id))"
+        )
+        if session_id is None:
+            which, held = f"{owned} IS NOT NULL", "held.key >= ? AND held.key < ?"
+            params: tuple[Any, ...] = (
+                len(FLEET_HELD) + 1,
+                FLEET_HELD,
+                _just_past(FLEET_HELD),
+            )
+        else:
+            which, held = f"{owned} = ?", "held.key = ?"
+            params = (session_id, len(FLEET_HELD) + 1, f"{FLEET_HELD}{session_id}")
+        found: dict[str, list[SessionRun]] = {}
+        for row in self._conn.execute(
+            f"SELECT {owned} AS owned, account_slot, created_at, agent FROM fleet_agent "
+            f"WHERE {which} UNION ALL "
+            "SELECT substr(held.key, ?), ran.account_slot, ran.created_at, ran.agent "
+            "FROM team_meta AS held JOIN fleet_agent AS ran ON ran.id = held.value "
+            f"WHERE {held}",
+            params,
+        ).fetchall():
+            found.setdefault(str(row["owned"]), []).append(
+                SessionRun(
+                    datetime.fromisoformat(row["created_at"]), row["account_slot"], row["agent"]
+                )
+            )
+        return {owner: SessionRuns(runs) for owner, runs in found.items()}
 
     def fleet_activity(
         self, since: datetime, until: datetime
@@ -7642,8 +7692,9 @@ FLEET_HELD = "fleet-held:"
 """The ``team_meta`` key ``fleet-held:<session id>``: the id of the fleet row that session was
 before the row moved to another (a ``/clear``, a hand-over:
 :meth:`SqliteStore.adopt_fleet_agent_session`). The board names such a session as that row
-is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140); nothing else reads it. It
-goes with the session (:data:`_SESSION_META_KINDS`)."""
+is labelled (:meth:`SqliteStore.fleet_labels_for_sessions`, #140), and the usage figures count
+its turns under the account that row ran on (:meth:`SqliteStore.session_runs`). It goes with
+the session (:data:`_SESSION_META_KINDS`)."""
 
 
 def _just_past(prefix: str) -> str:
@@ -8341,3 +8392,68 @@ def store_session() -> Iterator[ContextStore]:
         yield store
     finally:
         store.close()
+
+
+class KeptOpen:
+    """One idle connection to the store, held by a process that lasts (the watcher), so that
+    every other process's look at the store leaves its ``-wal`` and ``-shm`` files alone.
+
+    SQLite folds the log back in and deletes both files when the LAST connection closes, and
+    the next open makes them again. rlx's processes open the store for one look at a time,
+    about four times a second with a fleet at work, and each look, even one that only reads,
+    cost macOS's file-event service a batch of changes: 320,000 a day, of the some 8 million
+    it can take before it stops freeing memory (``core.file_events``, FS1). With one connection
+    held, 50 reads made 2 batches instead of 50.
+
+    **It changes nothing.** It never writes a row (``query_only``) and holds no read open, so a
+    checkpoint never waits for it. It closes as any connection does: while others are open that
+    does nothing, and as the last one SQLite folds the log into the store and deletes it, so a
+    store no one has open is whole in its own file. While it is held the newest writes may be in
+    ``-wal`` alone, as they are whenever the store is open: the three files are one set, to
+    copy or put back together. A store put in the old one's place is held in its stead at the
+    next :meth:`keep`, and the old one's close leaves the new one's files alone. None is held on
+    Windows, where an open file cannot be replaced.
+
+    The process that holds one must never open the store's file itself (``open``, a copy):
+    closing it would drop the connection's locks (sqlite.org/howtocorrupt.html, 2.2)."""
+
+    def __init__(self) -> None:
+        self._connection: sqlite3.Connection | None = None
+        self._file: tuple[int, int] | None = None
+
+    def keep(self) -> bool:
+        """Hold the store that is at its path now, if it is not held already: whether one is.
+        Never makes a store, and never raises: holding none only costs the batches."""
+        if sys.platform == "win32":
+            return False
+        database = paths.db_path()
+        try:
+            found = database.stat()
+        except OSError:
+            self.close()
+            return False
+        file = (found.st_dev, found.st_ino)
+        if self._connection is not None and self._file == file:
+            return True
+        self.close()
+        if found.st_size == 0:
+            return False  # truncated: the next open says so and rebuilds it (open_store)
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                f"{database.as_uri()}?mode=rw", uri=True, timeout=1.0, check_same_thread=False
+            )
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()  # opens the log
+        except (sqlite3.Error, ValueError):
+            if connection is not None:
+                connection.close()
+            return False
+        self._connection, self._file = connection, file
+        return True
+
+    def close(self) -> None:
+        """Let go of it. The last to close the store leaves it whole in its own file."""
+        held, self._connection, self._file = self._connection, None, None
+        if held is not None:
+            held.close()

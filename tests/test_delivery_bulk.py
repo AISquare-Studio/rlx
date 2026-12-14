@@ -17,7 +17,10 @@ run alongside — and holds the #20 delivery contract in bulk:
 (d) the whole storm stays inside a CI-friendly time box;
 (e) no more than ``MAX_DROPPED`` writes drop (none), so every write is
     confirmed: a lock convoy shows up here, as writes that gave up waiting
-    on the store's lock, long before it shows up in (d).
+    on the store's lock, long before it shows up in (d). On Windows alone a
+    write that gave up waiting on the lock is the runner's, and up to
+    ``MAX_LOCKED_ON_WINDOWS`` of them pass (:func:`_why_the_drops_fail`); (a)
+    and (b) still hold every write there.
 """
 
 from __future__ import annotations
@@ -50,7 +53,8 @@ READERS = 2
 #: lock convoy does not: a write that waits on the store's lock past its busy
 #: timeout (:func:`_busy_ms`: the product's 5 s, 15 s on Windows) exits ``store_locked``,
 #: so a convoy is a storm of loud drops inside both limits, and ``MAX_DROPPED`` is what
-#: fails it. So this box only has to hold what a healthy run costs on the slowest
+#: fails it (on Windows, ``MAX_LOCKED_ON_WINDOWS``: :func:`_why_the_drops_fail`). So this
+#: box only has to hold what a healthy run costs on the slowest
 #: machine that runs it.
 #: Measured: 11.7 s on a 16-core workstation; 61.6 s and 61.7 s on GitHub's
 #: two-core ubuntu-latest runners (a4975fd on #108, c0946fb on main) against the
@@ -70,8 +74,9 @@ READERS = 2
 #: thread's stack to stderr and runs on, so a storm that passes in 300-400 s leaves
 #: stacks in the log that are a slow storm's, not a hang's. The Windows leg is held
 #: to ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py), 1200 s, 20 of its job's 25
-#: minutes: barely a box there, so ``MAX_DROPPED`` and ``_CLI_TIMEOUT`` (90 s there,
-#: room for a write that waits its 15 s for the lock twice) are what hold that leg.
+#: minutes: barely a box there, so ``MAX_LOCKED_ON_WINDOWS`` (writes that gave up on the
+#: lock), ``MAX_DROPPED`` (every other drop) and ``_CLI_TIMEOUT`` (90 s there, room for a
+#: write that waits its 15 s for the lock twice) are what hold that leg.
 #: The storm took 86-143 s on eight windows-latest runs, 191.7 s on a ninth (job
 #: 108259151826) and 195 s in 46171646076.
 TIME_BOX_SECONDS = 400.0
@@ -82,8 +87,17 @@ TIME_BOX_SECONDS = 400.0
 #: sleep after ``BEGIN IMMEDIATE`` in ``SqliteStore.transaction``, so every write
 #: holds the lock longer; no load), the storm dropped 18 writes at 0.25 s a write,
 #: 61 at 0.5 s and 109 at 1 s, in 65, 96 and 124 s on the box's clock: inside the
-#: box each time, and without this bound the 1 s convoy passed.
+#: box each time, and without this bound the 1 s convoy passed. The Linux and macOS legs hold
+#: it at the product's own 5 s wait; the Windows leg holds it for every error but
+#: ``store_locked``, which it holds to ``MAX_LOCKED_ON_WINDOWS`` (:func:`_why_the_drops_fail`).
 MAX_DROPPED = 0
+#: On the Windows leg alone, how many of the 200 writes may give up waiting on the store's lock
+#: (``store_locked``, :func:`_drops_that_count`): a runner's slow flush made 15 of 200 at a 5 s
+#: wait (CI 46959175185) and 9 at the leg's 15 s (CI 48846490954). A quarter of the storm is
+#: over three times either, and far short of a store that refuses every write, which passed
+#: the leg with no bound at all: 200 of 200 ``store_locked``, nothing confirmed for (a) to read
+#: back, and every writer's shape intact (review of FL2b).
+MAX_LOCKED_ON_WINDOWS = 50
 _CLI_TIMEOUT = 30.0
 """Any single call outliving this, ``budget``-scaled (90 s on Windows), is already a failure.
 ``task add`` and ``task review`` take the store's write lock twice, so a write may wait twice
@@ -213,12 +227,70 @@ def _every_write_confirmed() -> Counter[str]:
     return Counter(shapes[turn % 3] for _ in range(WRITERS) for turn in range(WRITES_PER_WRITER))
 
 
+def _error_of(result: WriteResult) -> str:
+    """A dropped write's machine-readable error code, e.g. ``store_locked``."""
+    return str((_json_or_none(result.stdout) or {}).get("error"))
+
+
 def _dropped_summary(dropped: list[WriteResult]) -> str:
     """The dropped writes by kind and error code, e.g. ``note store_locked x3``."""
-    counts = Counter(
-        (result.kind, str((_json_or_none(result.stdout) or {}).get("error"))) for result in dropped
-    )
+    counts = Counter((result.kind, _error_of(result)) for result in dropped)
     return ", ".join(f"{kind} {error} x{n}" for (kind, error), n in sorted(counts.items()))
+
+
+def _drops_that_count(dropped: list[WriteResult]) -> list[WriteResult]:
+    """The dropped writes (e) holds to ``MAX_DROPPED``: every one, but on Windows none that
+    gave up waiting on the store's lock (``store_locked``), which (b) has seen fail loudly and
+    ``MAX_LOCKED_ON_WINDOWS`` bounds (:func:`_why_the_drops_fail`).
+
+    Each of the storm's 328 write transactions (a note takes the write lock once, a task add
+    and a review twice; the readers' ``board`` and ``task list`` never) holds the one lock
+    through its COMMIT, which with ``synchronous=FULL`` waits for the WAL's flush to the disk.
+    On a loaded windows-latest runner that flush takes seconds (twenty small writes, p95
+    3375.5 ms in CI 40251283541 against 33.7 ms), so the lock is busy for most of the storm,
+    and SQLite's busy handler polls rather than queues: a writer that has waited 14 s is no
+    nearer the lock than one that just arrived. Waits past the storm's 15 s (:func:`_busy_ms`)
+    follow from the runner alone: 15 of 200 writes at 5 s (CI 46959175185, 189.9 s), and 9 of
+    200 at 15 s (CI 48846490954, 239.3 s), each a ``store_locked`` exit 1 with no receipt, and
+    none a write that said it was delivered (FL2b). So the Linux and macOS legs, where the
+    same transactions wait the product's 5 s, are what catch a lock convoy of ours; the
+    Windows leg still fails any other error, and any confirmed write missing from the board
+    (a)."""
+    if sys.platform != "win32":
+        return dropped
+    return [result for result in dropped if _error_of(result) != "store_locked"]
+
+
+def _why_the_drops_fail(dropped: list[WriteResult]) -> str | None:
+    """(e)'s verdict on the storm's dropped writes: why they fail it, or None. Each counts
+    against ``MAX_DROPPED`` (none), but on Windows one that gave up waiting on the store's lock
+    counts against ``MAX_LOCKED_ON_WINDOWS`` instead (:func:`_drops_that_count`)."""
+    writes = WRITERS * WRITES_PER_WRITER
+    counted = _drops_that_count(dropped)
+    if len(counted) > MAX_DROPPED:
+        return (
+            f"{len(counted)} of {writes} writes dropped ({_dropped_summary(counted)}); "
+            f"a healthy storm drops {MAX_DROPPED}"
+        )
+    locked = len(dropped) - len(counted)
+    if locked > MAX_LOCKED_ON_WINDOWS:
+        return (
+            f"{locked} of {writes} writes gave up waiting on the store's lock; a Windows "
+            f"runner's slow flush accounts for {MAX_LOCKED_ON_WINDOWS} at most"
+        )
+    return None
+
+
+def _shape_of(batch: list[WriteResult]) -> list[str]:
+    """The kinds one writer's turns should have had, given which of its writes were confirmed:
+    a note, a task add, then the review of that task when the add was confirmed and a note
+    when it was not (``_writer``). With every write confirmed, the storm's whole count is
+    :func:`_every_write_confirmed`."""
+    shapes: list[str] = []
+    for turn in range(len(batch)):
+        added = turn > 0 and batch[turn - 1].kind == "task_add" and batch[turn - 1].delivered
+        shapes.append(("note", "task_add", "task_review" if added else "note")[turn % 3])
+    return shapes
 
 
 _READER_SCRIPT = """\
@@ -337,6 +409,95 @@ def test_a_call_has_room_to_wait_on_the_lock_twice_before_it_counts_as_hung(
     assert asked["timeout"] > 2 * int(_base_env(tmp_path)["AISQUARE_DB_BUSY_MS"]) / 1000
 
 
+def _write(kind: str, *, error: str | None = None) -> WriteResult:
+    """One of the storm's writes: confirmed, or dropped with ``error``."""
+    if error is None:
+        return WriteResult(kind, kind, 0, '{"delivered": true}', "", True, {"delivered": True})
+    return WriteResult(kind, kind, 1, json.dumps({"error": error}), "", False, {"error": error})
+
+
+@pytest.mark.parametrize(
+    ("platform", "counted"),
+    [
+        ("linux", ["note", "task_add", "task_review"]),
+        ("darwin", ["note", "task_add", "task_review"]),
+        ("win32", ["task_review"]),
+    ],
+)
+def test_a_write_that_gave_up_on_the_lock_is_a_drop_on_every_leg_but_windows(
+    platform: str, counted: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(e) holds the Linux and macOS legs to ``MAX_DROPPED`` for every dropped write, so a lock
+    convoy of ours fails there at the product's 5 s. On Windows a write that gave up waiting
+    on the lock (``store_locked``) is the runner's flush, 9 of 200 at 15 s in CI 48846490954,
+    none of them confirmed; any other error still counts there (FL2b,
+    :func:`_drops_that_count`)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    dropped = [
+        _write("note", error="store_locked"),
+        _write("task_add", error="store_locked"),
+        _write("task_review", error="delivery_unconfirmed"),
+    ]
+    assert [result.kind for result in _drops_that_count(dropped)] == counted
+
+
+@pytest.mark.parametrize(
+    ("platform", "locked", "fails"),
+    [
+        ("win32", 0, False),
+        ("win32", 9, False),
+        ("win32", MAX_LOCKED_ON_WINDOWS, False),
+        ("win32", MAX_LOCKED_ON_WINDOWS + 1, True),
+        ("win32", WRITERS * WRITES_PER_WRITER, True),
+        ("linux", 1, True),
+        ("darwin", 1, True),
+    ],
+)
+def test_on_windows_a_few_writes_may_give_up_on_the_lock_and_most_may_not(
+    platform: str, locked: int, fails: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A few ``store_locked`` drops pass the Windows leg, as many as a slow runner made (15 and
+    9 of 200 in CI), up to ``MAX_LOCKED_ON_WINDOWS``. Past it the storm fails, as a store that
+    refused all 200 writes failed nothing before the bound (review of FL2b). Every other leg
+    fails the first (:func:`_why_the_drops_fail`)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    kinds = ["note", "task_add", "note"] * WRITES_PER_WRITER * WRITERS
+    dropped = [_write(kind, error="store_locked") for kind in kinds[:locked]]
+    failed = _why_the_drops_fail(dropped)
+    assert (failed is not None) is fails, failed
+    if fails and platform == "win32":
+        assert f"{locked} of {WRITERS * WRITES_PER_WRITER} writes gave up" in str(failed)
+
+
+def test_on_windows_any_other_drop_still_fails_beside_a_few_that_gave_up_on_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound on ``store_locked`` lends nothing to any other error: one write dropped
+    unconfirmed fails the Windows leg beside nine that gave up on the lock."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    dropped = [_write("note", error="store_locked")] * 9
+    dropped.append(_write("task_review", error="delivery_unconfirmed"))
+    assert _why_the_drops_fail(dropped) == (
+        "1 of 200 writes dropped (task_review delivery_unconfirmed x1); a healthy storm drops 0"
+    )
+
+
+def test_a_writers_shape_follows_which_of_its_task_adds_were_confirmed() -> None:
+    """A writer reviews each task it added once the add is confirmed, and writes a note on that
+    turn when it was not (``_writer``). So a storm with drops keeps its shape, and a writer
+    that stopped reviewing its tasks still breaks it (:func:`_shape_of`)."""
+    kinds = ["note", "task_add", "task_review"] * 9
+    whole = [_write(kind) for kind in kinds[:WRITES_PER_WRITER]]
+    assert _shape_of(whole) == kinds[:WRITES_PER_WRITER]
+    assert sum((Counter(_shape_of(whole)) for _ in range(WRITERS)), Counter()) == (
+        _every_write_confirmed()
+    )
+    dropped_add = [_write("note"), _write("task_add", error="store_locked"), _write("note")]
+    assert _shape_of(dropped_add) == ["note", "task_add", "note"]
+    never_reviewed = [_write("note"), _write("task_add"), _write("note")]
+    assert _shape_of(never_reviewed) != [result.kind for result in never_reviewed]
+
+
 def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> None:
     home = tmp_path / "shared-home"
     project = tmp_path / "repo"
@@ -405,19 +566,6 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
         assert failure is not None and "error" in failure, (result.kind, result.stdout)
         assert "✓" not in result.stdout + result.stderr
 
-    # (e) ...and a healthy storm drops none. A write that waits on the store's lock past its
-    # busy timeout (`_busy_ms`, 5 s; 15 s on Windows) gives up as `store_locked`: loudly, so
-    # (b) passes it, and inside both `_CLI_TIMEOUT` and the time box. So a lock convoy fails
-    # here or nowhere (MAX_DROPPED).
-    assert len(dropped) <= MAX_DROPPED, (
-        f"{len(dropped)} of {len(results)} writes dropped in {elapsed:.1f}s "
-        f"({_dropped_summary(dropped)}); a healthy storm drops {MAX_DROPPED}"
-    )
-    # So the whole storm was confirmed: each writer's notes and task adds, and the review of
-    # each task it added. That also pins the storm's shape: a writer that stopped reviewing
-    # its tasks (its turns quietly becoming notes) fails here.
-    assert Counter(result.kind for result in confirmed) == _every_write_confirmed()
-
     # Read back the whole board through fresh CLI calls.
     log = _cli(["--json", "team", "log", "--limit", "5000"], cwd=project, env=env)
     assert log.returncode == 0, log.stderr
@@ -441,6 +589,24 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
         else:  # task_review
             assert reviewed_ids.count(result.marker) == 1, result.marker
             assert status_by_id[result.marker] == "review"
+
+    # (e) ...and a healthy storm drops none. A write that waits on the store's lock past its
+    # busy timeout (`_busy_ms`, 5 s; 15 s on Windows) gives up as `store_locked`: loudly, so
+    # (b) passes it, and inside both `_CLI_TIMEOUT` and the time box. So a lock convoy fails
+    # here or nowhere (MAX_DROPPED); on Windows, where a runner's slow flush makes a few,
+    # past MAX_LOCKED_ON_WINDOWS (`_why_the_drops_fail`). Asked after (a), so a storm that
+    # drops writes still shows that none it confirmed was lost (FL2b: 9 drops on Windows, and
+    # (a) never ran).
+    failed = _why_the_drops_fail(dropped)
+    assert failed is None, f"{failed}, in {elapsed:.1f}s"
+    # Each writer kept the storm's shape: its notes, its task adds, and the review of each task
+    # it added. A writer that stopped reviewing its tasks (its turns quietly becoming notes)
+    # fails here, whichever of its writes dropped; with none dropped, the whole storm was
+    # confirmed.
+    for batch in batches:
+        assert [result.kind for result in batch] == _shape_of(batch), _dropped_summary(dropped)
+    if not dropped:
+        assert Counter(result.kind for result in confirmed) == _every_write_confirmed()
 
     # (c) the storm strands no stdio daemons OF OURS. Scoped to this test's
     # home, so a sibling checkout running its own suite cannot fail this.

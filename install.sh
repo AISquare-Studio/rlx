@@ -45,6 +45,13 @@ AISQUARE_INSTALL_VERSION_SELF="1.0.0"
 
 PYPI_PACKAGE="aisquare-cli"
 PYPI_JSON_URL="https://pypi.org/pypi/aisquare-cli/json"
+#: The index uv installs from, and the Accept header uv asks it with (`index_serves`).
+PYPI_SIMPLE_URL="https://pypi.org/simple/aisquare-cli/"
+PYPI_SIMPLE_ACCEPT="application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01"
+#: How often, and how many seconds apart, an upgrade is run again while PyPI catches up
+#: with a release that is minutes old (`wait_for_pypi`): under a minute with uv's own time.
+PYPI_LAG_TRIES=5
+PYPI_LAG_SECONDS=8
 
 #: What `uv tool install` is actually pointed at. Overridable so CI can test
 #: THIS TREE rather than the last release: the container matrix (§8.3) asserts a
@@ -217,6 +224,8 @@ DEVTOOLS_MCP_CODEX_ADDED=0
 INSTALLED_LIST=""
 UPGRADED_LIST=""
 SKIPPED_LIST=""
+PYPI_LAGS=0      # 1 when PyPI's index did not have the latest release yet (wait_for_pypi)
+PYPI_LAG_NOTE="" # what to tell a person about it, for the summary too
 WARNINGS=0
 UNEXPECTED=0
 
@@ -735,12 +744,13 @@ fetch() {
 # each read, not the whole download. It has no HTTPS-only switch to match
 # curl's `--proto`: GNU's --https-only covers recursive downloads alone, and
 # BusyBox has none. And no -q, so the HTTP status it reports stays on stderr
-# for `release_checked` to read.
+# for `release_checked` to read. $2, if given, is the Accept header to ask with.
 fetch_quick() {
     if [ "$HAVE_CURL" = 1 ]; then
-        curl -fsSL --proto =https --proto-redir =https --connect-timeout 5 --max-time 30 "$1"
+        curl -fsSL --proto =https --proto-redir =https --connect-timeout 5 --max-time 30 \
+            ${2:+-H "Accept: $2"} "$1"
     else
-        wget -t 1 -T 30 -O- "$1"
+        wget -t 1 -T 30 -O- ${2:+--header "Accept: $2"} "$1"
     fi
 }
 
@@ -1869,6 +1879,45 @@ cli_package() {
     fi
 }
 
+# True when PyPI's index, the one uv installs from, has a wheel of version $1. Asked with
+# uv's own Accept header: PyPI's CDN keeps a copy of the page for each, so another header
+# could be answered from a newer copy than the one uv reads.
+index_serves() {
+    fetch_quick "$PYPI_SIMPLE_URL" "$PYPI_SIMPLE_ACCEPT" 2>/dev/null |
+        grep -qF "aisquare_cli-$1-"
+}
+
+# Run the upgrade again until it lands LATEST_VERSION, for up to about a minute.
+#
+# In the minutes after a release, PyPI's JSON names the new version while the index uv
+# installs from can still serve only the one before it. uv then succeeds at the older
+# version. Measured on v0.10.4's publish: 34 seconds after the upload, JSON 0.10.4, index
+# 0.10.3.
+#
+# $1 is the version uv installed. Sets PYPI_LAGS=1 when PyPI has not caught up in the end.
+# The index is asked BEFORE the last try: one that had the release by then offered it to
+# uv, so a version that still did not move is a real no-op, and PYPI_LAGS stays 0.
+wait_for_pypi() {
+    note "uv installed $1, not $LATEST_VERSION. PyPI may still be catching up: trying again for up to a minute."
+    _wp_try=1
+    while [ "$_wp_try" -le "$PYPI_LAG_TRIES" ]; do
+        sleep "$PYPI_LAG_SECONDS"
+        PYPI_LAGS=0
+        if [ "$_wp_try" = "$PYPI_LAG_TRIES" ]; then
+            index_serves "$LATEST_VERSION" || PYPI_LAGS=1
+        fi
+        # A try that fails leaves the install as it was, and is no success to doubt.
+        run uv tool install --force --refresh-package "$PYPI_PACKAGE" \
+            --python "$PYTHON_VERSION" --with tiktoken "$(cli_package)@latest" || PYPI_LAGS=1
+        _wp_now=$(version_of_aisquare || true)
+        if ! version_lt "$_wp_now" "$LATEST_VERSION"; then
+            PYPI_LAGS=0
+            return 0
+        fi
+        _wp_try=$((_wp_try + 1))
+    done
+}
+
 install_cli() {
     _target=$INSTALL_TARGET
     [ "$INSTALL_TARGET" = "$PYPI_PACKAGE" ] && _target=$(cli_package)
@@ -1949,9 +1998,26 @@ Run it to see why, and please report it."
     fi
     if { [ "$CLI_ACTION" = upgrade ] || [ "$CLI_ACTION" = repair ]; } &&
         [ -n "$LATEST_VERSION" ] && [ "$_now" != "$LATEST_VERSION" ]; then
-        die "the upgrade reported success but \`aisquare --version\` still says
+        # A pin is never waited for: uv refuses a version its index does not have.
+        if [ -z "$PIN_VERSION" ] && [ -n "$_now" ] && version_lt "$_now" "$LATEST_VERSION"; then
+            wait_for_pypi "$_now"
+            _now=$(version_of_aisquare || true)
+        fi
+        if [ "$PYPI_LAGS" = 1 ] && [ -n "$_now" ]; then
+            # Nothing failed: rlx works, at the release before. The run goes on.
+            PYPI_LAG_NOTE="PyPI is still catching up with $LATEST_VERSION, which came out moments ago. You have $_now; run the same install again in a minute."
+            note "$PYPI_LAG_NOTE"
+            [ "$_now" != "$CLI_VERSION" ] || UPGRADED_LIST=${UPGRADED_LIST% "$PYPI_PACKAGE"}
+        elif [ "$_now" = "$LATEST_VERSION" ]; then
+            :
+        elif [ -z "$PIN_VERSION" ] && version_lt "$LATEST_VERSION" "$_now"; then
+            # The other way round: the index had a release the JSON did not name yet.
+            debug "uv installed $_now, newer than the $LATEST_VERSION PyPI's JSON named"
+        else
+            die "the upgrade reported success but \`aisquare --version\` still says
 $_now, not $LATEST_VERSION. That is a silent no-op (a success code over an
 unchanged version) — please report it."
+        fi
     fi
     CLI_VERSION=$_now
     good "rlx $CLI_VERSION"
@@ -3460,6 +3526,7 @@ summary() {
     [ -n "$INSTALLED_LIST" ] && note "installed:$INSTALLED_LIST"
     [ -n "$UPGRADED_LIST" ] && note "upgraded:$UPGRADED_LIST"
     [ -n "$SKIPPED_LIST" ] && note "already current:$SKIPPED_LIST"
+    [ -n "$PYPI_LAG_NOTE" ] && note "$PYPI_LAG_NOTE"
     [ "$DEVTOOLS_MCP_ADDED" = 1 ] &&
         note "registered: the $DEVTOOLS_MCP_NAME MCP with Claude Code — to undo: claude mcp remove -s user $DEVTOOLS_MCP_NAME"
     [ "$DEVTOOLS_MCP_CODEX_ADDED" = 1 ] &&

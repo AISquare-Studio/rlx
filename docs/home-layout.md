@@ -82,8 +82,8 @@ a **named home**. It has its own store, its own settings and its own added accou
   sign Claude Code or Codex in for the whole computer. The login is shared with your other rlx
   homes, and with every plain `claude` or `codex` you start. Both buttons say so there.
 - To give a named home logins of its own, set `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to folders of
-  its own before you start rlx. Or add accounts to it (`rlx accounts add`, or + Add Claude
-  account on the Accounts page) and use those.
+  its own before you start rlx. Or add accounts to it (`rlx accounts add`, or the ▾
+  beside + Add on the Accounts page) and use those.
 
 A named home never connects another home's folder. Since 0.10.2, the Doctor, Welcome and the
 Accounts page leave a Claude Code or Codex folder alone when it belongs to another home: the

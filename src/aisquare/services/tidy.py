@@ -320,10 +320,11 @@ class Roots:
 
 def _remove(path: Path, roots: Roots) -> None:
     """THE one delete: ``path`` (a directory and all it holds, or a file), when ``roots``
-    allows it; :class:`Refused` for a link or a path they do not. Links inside a directory are
+    allows it; :class:`Refused` for a link, a Windows junction among them
+    (``paths.is_link_or_junction``, JF2), or a path they do not. Links inside a directory are
     unlinked, never followed (``cachedir.remove_dir``)."""
     info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode):
+    if paths.is_link_or_junction(info):
         raise Refused(f"{path} is a link: tidy deletes no link's target, nor the link")
     if not roots.allows(path):
         raise Refused(f"{path} is outside rlx's own folders")
@@ -741,7 +742,7 @@ def _subdirs(path: Path) -> list[Path]:
     try:
         with os.scandir(path) as listing:
             return sorted(
-                Path(entry.path) for entry in listing if entry.is_dir(follow_symlinks=False)
+                Path(entry.path) for entry in listing if paths.lists_a_folder_of_its_own(entry)
             )
     except OSError:
         return []
@@ -866,8 +867,9 @@ def _repositories(directory: Path) -> list[Path]:
     """Every git repository in ``directory``, ``directory`` itself among them when it is one:
     each folder holding a ``.git`` (a clone's, a worktree's or a submodule's) and each bare
     repository, and each bundle (``cachedir.is_bundle``: a repository in one file, manager
-    #3697), the outermost only, links not followed and no mount walked (M3: one holds what no
-    rule judges, :func:`_one_session`). A tag hides none (review of #58, C2)."""
+    #3697), the outermost only, links not followed (nor a Windows junction, JF2) and no mount
+    walked (M3: one holds what no rule judges, :func:`_one_session`). A tag hides none (review
+    of #58, C2)."""
     found: list[Path] = []
     pending = [directory]
     device = cachedir._device(directory)
@@ -884,7 +886,7 @@ def _repositories(directory: Path) -> list[Path]:
             continue
         for entry in entries:
             inner = Path(entry.path)
-            if entry.is_dir(follow_symlinks=False):
+            if paths.lists_a_folder_of_its_own(entry):
                 if cachedir._device(inner) == device:
                     pending.append(inner)
             elif entry.is_file(follow_symlinks=False) and cachedir.is_bundle(inner):
@@ -2360,8 +2362,9 @@ def _session_folders(slots: list[Path]) -> tuple[list[Path], int]:
 
     A slot is no project's, and a session's folder is its session's: sized whole, a slot was
     one held folder that no manager could be asked about (review of OA6 PR 2, MINOR 1). Links
-    are never followed. As ``cachedir.allocated_bytes`` does, a folder on another volume than
-    its slot (a mount) counts for its own entry alone and is not gone into."""
+    are never followed, nor a Windows junction (JF2). As ``cachedir.allocated_bytes`` does, a
+    folder on another volume than its slot (a mount) counts for its own entry alone and is not
+    gone into."""
     found: list[Path] = []
     through = 0
 
@@ -2375,7 +2378,7 @@ def _session_folders(slots: list[Path]) -> tuple[list[Path], int]:
         if volume is not None and info.st_dev != volume:
             through += _own_bytes(info)
             return
-        opens = stat.S_ISDIR(info.st_mode) and level < SESSION_LEVELS
+        opens = paths.is_folder_of_its_own(info) and level < SESSION_LEVELS
         if not opens or (level == 1 and not path.name.startswith("claude-")):
             found.append(path)
             return

@@ -146,7 +146,8 @@ class ProjectInfo(BaseModel):
     """Manual order inside its scope (its group, or the top level); ``None`` = never
     arranged, which sorts after every arranged project, by name."""
     pinned_at: datetime | None = None
-    """Set when the project is pinned: it renders in the Pinned section, in pin order."""
+    """Set when the project is pinned: it is listed at the top, with the other pinned rows, in
+    pin order, a ★ after its name (PN1)."""
     nickname: str | None = None
     """What a person calls the project, free text like a browser tab's name; ``None``
     shows the directory's name. Unlike the codename it names nothing else, so it can
@@ -244,6 +245,10 @@ class DoctorCheck(BaseModel):
     """An ok row's optional improvement, as the shell would run it (``rlx accounts statusline
     --install``, ``gh auth login``): asq's Doctor makes it a quiet button in the folded passing
     section, which opens it in a pane. Never a problem, never counted (0.10.2, #15)."""
+    notice: bool = False
+    """An ok row worth seeing though nothing failed: both Doctors show it with its ``fix``,
+    plain words here, and asq's keeps it above the fold of the passing ones. Never counted: the
+    mark beside Doctor is for what failed and needs a person (FS1)."""
 
 
 class PromptRecord(BaseModel):
@@ -451,6 +456,15 @@ class UsageCause(StrEnum):
     # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
     # automatic choice until the key is re-added
     key_refused = "key_refused"
+    # the provider took the key and refused the account's plan (a Kimi-backed slot's 403 in
+    # which Kimi says it "does not have access to Kimi Code":
+    # ``agent_adapters.claude_kimi.plan_refused``, a plan or seat without Kimi Code): out of
+    # every automatic choice until Kimi answers it again
+    plan_refused = "plan_refused"
+    # the provider took the key and would not answer (a Kimi-backed slot's other 403: membership
+    # it could not verify just then, a model the plan lacks:
+    # ``agent_adapters.claude_kimi.turned_away``): a reading not taken, held against nothing
+    turned_away = "turned_away"
 
 
 class ClaudeUsage(BaseModel):
@@ -1101,8 +1115,10 @@ class SessionUsage(BaseModel):
     updated_at: datetime
     ended_at: datetime | None = None
     account_slot: int | None = None
-    """The Claude Code account the session ran under (``claude_account`` slot; 1 is the
-    machine's plain ``claude``); ``None`` for a directory no slot names, or before it was read."""
+    """The account whose folder holds the session's transcript (``claude_account`` slot; 1 is the
+    machine's plain ``claude``): the one it began on. One moved to another since keeps it, and
+    its turns are counted under the account each ran on (``store.session_runs``). ``None`` for a
+    directory no slot names, or before it was read."""
     account_type: str | None = None
     """That account's subscription type (``pro``, ``max``, ``team``, ``api`` …) when the
     session was recorded or first attributed; ``None`` until it could be read."""
@@ -1193,8 +1209,8 @@ USAGE_RANGES: tuple[UsageRange, ...] = ("today", "7d", "30d", "lifetime")
 
 
 class UsageTurnRow(BaseModel):
-    """A recorded turn with the account and repository its session ran under: what the
-    dashboard sums (``store.usage_turn_rows``)."""
+    """A recorded turn with the account it ran on and the repository its session ran in: what
+    the dashboard sums (``store.usage_turn_rows``)."""
 
     session_id: str
     repo_id: str

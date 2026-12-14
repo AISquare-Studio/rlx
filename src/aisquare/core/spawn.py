@@ -56,6 +56,10 @@ otherwise inherit a live identity:
     our own. A background worker of ours is not an agent session and has no
     business wearing one's identity; it also outlives the pane whose hook
     started it, which is the whole point of detaching it.
+  * ``services/bedrock_bridge/lifecycle.py::_spawn`` — an Amazon Ergo slot's
+    local bridge to Bedrock, detached. It talks to a model on Claude Code's
+    behalf but is no session: one bridge serves every agent on the slot and
+    outlives each, so it wears no agent's identity.
   * ``services/claude_accounts.py::_run_token_refresh`` — ``claude mcp get``
     of a server no one has, on an account whose token went stale: Claude
     Code's own startup refreshes the token. No model request; a chore on the
@@ -107,9 +111,15 @@ narrowing their environment would be change without a reason:
     every process at once, for ``fleet top``, asq's Agent resources page, a stopped agent's tree
     (``services.suspended``) and auto-stop's look for an agent's own running work (AS1). A
     listing, no model.
-  * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
-    the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
-    (#92). A listing, no model.
+  * ``core/file_events.py::_run`` — ``ps -A -o pid=,ppid=,uid=,comm=`` then ``top -l 1 -pid
+    <pid>`` on macOS: the footprint of the file-event service, fseventsd, for the Doctor, a
+    busy hold's reason, power saver and the watcher (#92, FS1). A listing and a size, no model.
+  * ``services/file_events.py::_ask_macos`` — ``osascript`` on macOS: the Doctor's *Free it*,
+    fseventsd restarted behind macOS's own administrator dialog (FS1). One fixed line, only
+    ever from a person's click. No model.
+  * ``services/leftovers.py::_ps`` — ``ps -U <uid>``: this user's processes, for the
+    background processes an ended agent left running, which rlx says and never ends (FS1). A
+    listing, no model.
   * ``services/power_saver.py::_run_quietly`` — ``ionice -c3`` (and ``-c0`` back) on the
     agents' processes, power saver's idle I/O class on Linux (PS1). The OS's tool, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
@@ -373,6 +383,12 @@ SEAMS: dict[str, Seam] = {
         "a detached `aisquare hook hand-over` of ours (#146; review of #205, finding 1) — the "
         "worker that moves a limited agent is not an agent session, and it outlives the pane "
         "whose hook started it",
+        strips_identity=True,
+    ),
+    "aisquare/services/bedrock_bridge/lifecycle.py::_spawn": Seam(
+        EXCLUDED,
+        "an Amazon Ergo slot's detached bridge to Bedrock (EG1): it serves every agent on the "
+        "slot and outlives each, so it is no session and wears no agent's identity",
         strips_identity=True,
     ),
     "aisquare/services/explainability.py::_start_root_worker": Seam(
@@ -708,11 +724,23 @@ SEAMS: dict[str, Seam] = {
         "(#283); no model",
         strips_identity=True,
     ),
-    "aisquare/core/file_events.py::_ps": Seam(
+    "aisquare/core/file_events.py::_run": Seam(
         EXCLUDED,
-        "`ps -A -o rss=,comm=` (macOS): the resident size of macOS's file-event service, "
-        "fseventsd, for the Doctor, a busy hold's reason and the watcher (#92); numbers and "
-        "names, no model",
+        "`ps -A -o pid=,ppid=,uid=,comm=` and `top -l 1 -pid <pid>` (macOS): the footprint of "
+        "macOS's file-event service, fseventsd, for the Doctor, a busy hold's reason, power "
+        "saver and the watcher (#92, FS1); numbers and names, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/file_events.py::_ask_macos": Seam(
+        EXCLUDED,
+        "`osascript` (macOS): the Doctor's Free it, fseventsd restarted behind macOS's own "
+        "administrator dialog (FS1); one fixed line, from a person's click, no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/leftovers.py::_ps": Seam(
+        EXCLUDED,
+        "`ps -U <uid>`: this user's processes, for the background processes an ended agent "
+        "left running, which rlx says and never ends (FS1); a listing, no model",
         strips_identity=True,
     ),
     "aisquare/core/load.py::_notifyutil": Seam(

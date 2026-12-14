@@ -6,6 +6,128 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-13
+
+**After upgrading:** on a Mac, the Doctor offers *Free it* once macOS's file-event service
+holds 1 GB (macOS asks for an administrator). Usage is split by the account each turn ran
+on, past moves included; with usage sharing on, changed days of about the last 60 are sent
+again. The captain's yes answers a Codex approval only with a plain one-time Yes.
+
+### Added
+
+- **The Doctor frees the memory macOS's file-event service holds.** After days of file
+  activity, macOS's `fseventsd` can keep memory it no longer needs, tens of GB of it, until
+  it restarts. rlx now reads its true size, compressed memory included, as Activity Monitor
+  shows it, and speaks up from 1 GB (it was 2 GB of a figure that left compressed memory
+  out). From 1 GB up, *Free it* on the Doctor's *file events* row restarts the service:
+  macOS asks for an administrator in its own dialog, and rlx never sees the password. Only
+  your click runs it: no command does, and it refuses in an agent's session. The board's
+  line about it, at most once a day, says to press it, and power saver names the service
+  when it is heavy and no longer pauses agents for memory pressure it causes. rlx cannot
+  stop it growing again: that is macOS's to fix.
+- **rlx says which background processes an ended agent left running.** From ten minutes
+  after an agent ends, one quiet line on its project's board, at most once a day for each
+  agent, names the programs it left and how long the oldest has run, never their arguments.
+  The Doctor's *left behind by agents* row says how many still run and names the first five,
+  each with its number and age: a notice, not a problem. rlx ends none of them, as one may
+  be in use by now. Not on native Windows, where rlx runs no agents.
+- **Codex's new default model, gpt-6.3-astra, is priced** at OpenAI's list rates, so its
+  tokens count in the cost figures. A model rlx has no price for still counts every token,
+  and its cost reads *unpriced*.
+
+### Changed
+
+- **The captain's yes answers a Codex approval only with a plain one-time Yes,** as it does
+  Claude Code's: on an approval to run a command, send input or make an edit, it presses
+  Codex's own approve key. Any other Codex approval is left to you, as a need. Where no
+  plain one-time Yes is offered, the refusal the captain reads now says what the Yes options
+  there may do, for Claude Code and Codex alike, and a one-time Yes to read a folder is no
+  longer refused for the folder's name.
+- **App settings' number fields take only numbers in their range,** and say the range when
+  they refuse one: *max agents per project* is `auto` or 1 to 100, *wait if reset within
+  (min)* 0 to 44640 (31 days), and a size typed for rlx's folders at most 100000 GB. A value
+  already in your settings past the range still loads and works, holds no other field's save
+  back, and ctrl+z puts it back.
+- **The watcher keeps rlx's database open,** so each look at `rlx.db` no longer makes and
+  deletes its `rlx.db-wal` and `rlx.db-shm` files, which macOS's file-event service had to
+  follow. While rlx runs, the newest writes may be in `rlx.db-wal` alone, so copy the three
+  files together. Not on native Windows.
+
+### Fixed
+
+- **rlx looks for an open dialog or menu before it types a message to an agent,** where its
+  Enter would answer it for you. It used to hold back only at the dialogs it knew, and at
+  Claude Code's "This session belongs to another account" prompt that Enter exited Claude
+  Code. It looks right before it types and again right before the Enter, for
+  `rlx fleet tell`, the line that wakes a manager, an agent's typed first message, its own
+  compaction and what you send from your phone. While one is open, a tell, from the command
+  line or your phone's *Tell…*, is left on the board as a note, and its answer says why; a
+  manager's line waits until it is answered; and *Interrupt & tell…* on your phone is
+  refused, saying why. When the dialog came up as the text went in, rlx says the text may
+  sit unsent in the input box. Keys you press yourself still go through.
+- **`rlx fleet tell` reaches an agent on an account without rlx's hooks.** It used to say
+  the session had not started, all its life. rlx now goes by the agent's input box on its
+  screen, and no longer says such an agent did not take its first message. While such an
+  agent is working, the tell becomes a board note it may not be shown, and its answer says
+  to tell it again once it is at its prompt.
+- **After an agent moves to another account, its usage counts under the account each turn
+  ran on:** `rlx fleet switch`, the usage-limit hand-over, and a restart onto another
+  account. Every turn after the move used to count under the account it had left. Settings ▸
+  Usage & stats, `rlx metrics stats` and the daily figures follow, for moves made before the
+  upgrade too. A session you resumed by hand on another account, outside the fleet, is not
+  split. The usage percentages on the Accounts page were right already.
+- **A note wakes only the finished agents of its own project.** `rlx note --to` and
+  `rlx task reopen` used to wake any finished agent, in any project, that had something
+  waiting. Notes and reopens an agent sends through rlx's MCP server, and notes from your
+  phone, now wake the agent at once instead of at the watcher's next look. A finished agent
+  is no longer stopped with a note to it unread, however many lines the board has taken
+  since, and *Resume agents…* is greyed while only finished agents are paused.
+- **App settings' *Limit rlx's CPU and memory* switch, under *Power saver*, follows the
+  sidebar's ↯ at once,** not up to two seconds later. In an rlx opened from an agent's
+  session, the refusal to turn power saver on or off says where in rlx to do it instead of
+  naming a command, and `rlx power-saver status` no longer counts ended processes as kept
+  low.
+- **The install script, run in the minutes after a release, waits for PyPI** instead of
+  failing with "please report it". It tries again for up to about a minute. If PyPI's index
+  is still behind, it says so, leaves you on the newest version it could get, and asks you
+  to run it again in a minute.
+- **Windows: rlx treats a junction as a link wherever it makes, copies or removes folders.**
+  It no longer makes an agent's temp folder through one, copies what one leads to into a
+  persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
+  account's `projects/` folder shared by a junction, as it does of a symlink.
+- **When Kimi turns down a Kimi Code account, rlx says what Kimi said, and the fix that fits.**
+  A key Kimi calls "invalid or may have expired" now gets the fix for that: make a new key in
+  the Kimi Code Console, and if a brand-new key is refused too, ask Kimi support. rlx no longer
+  calls it an Open Platform key; that hint is now kept for Kimi's "Invalid Authentication". When
+  Kimi answers one of rlx's checks with "does not have access to Kimi Code", rlx now says the
+  plan has no Kimi Code, at the add, in `rlx accounts usage` and in `rlx doctor --live`. It used
+  to call that a refused key and send you to re-add it. Kimi may only send that answer to
+  prompts, so a session can show it first. Kimi's other 403s, such as membership it couldn't
+  verify just then, no longer count as a refused key either. rlx says Kimi took the key and
+  wouldn't answer, in Kimi's words: the Accounts page reads "Kimi: could not be read", and
+  `rlx doctor --live` shows the key ✓. Automatic choice still takes the account. Kimi's words
+  are shortened to 200 characters and can't change your terminal. They never include your key:
+  if 12 characters of it in a row are still there after redaction, rlx shows none of Kimi's
+  words.
+
+### For contributors
+
+- **Timing flakes in CI are fixed at their cause:** UI tests wait on what they read, not on
+  the runner's speed, with the confirm button's window held open for the suite and tested on
+  its own, and six Windows and thread flakes no longer race the clock. On Windows, the
+  bulk-write storm may lose up to 50 of its 200 writes to a busy lock, each refused loudly;
+  elsewhere, none. Remote's three timers now have names (`asq-remote-flush`,
+  `asq-remote-auto-off`, `asq-remote-rescan`), and Codex's turn-end wait reads its two
+  clocks in an order that no longer counts a stall twice.
+- **Every Codex setting rlx passes with `-c` is checked against the keys Codex 0.177.4
+  still takes,** since Codex now refuses any other, and a real Codex is asked the same on
+  each native leg. Another check fails if Codex starts compressing or moving its session
+  files by default.
+- **The installer's cells accept a release published while they run.**
+- **CI and `uv.lock` take Dependabot's bumps (#927, #885, through #928):**
+  `astral-sh/setup-uv` 10.4.1 → 10.4.2 in `ci.yml`, still pinned to a commit, and filelock
+  4.2.4 → 4.3.0 in `uv.lock`. `tests/test_changelog.py` pins 0.10.4's section by its digest.
+
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle
@@ -8042,7 +8164,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.5...HEAD
+[0.10.5]: https://github.com/AISquare-Studio/rlx/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
 [0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1

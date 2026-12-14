@@ -1,4 +1,4 @@
-"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: *+ Add account*'s ▾, Kimi
+"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: the add button's ▾, Kimi
 Code, and a Kimi row's *Replace key* (#106; *+ Add Kimi account* before).
 
 A Claude Code account that runs on a Kimi Code subscription (``services.kimi_slots``): the
@@ -271,8 +271,9 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
 
 def failure_words(error: BaseException | None) -> str:
     """What the box says of a failed add: the service's own words for what it knows (a key
-    Kimi refused, Kimi out of reach, no Claude Code), the error's for anything else."""
-    if isinstance(error, kimi_slots.KeyRejected):
+    Kimi refused, a plan without Kimi Code, Kimi out of reach, no Claude Code), the error's for
+    anything else."""
+    if isinstance(error, kimi_slots.KeyRejected | kimi_slots.NoKimiCode):
         return f"{error}. Nothing was added."
     if isinstance(error, accounts_service.AccountsError):
         return str(error)

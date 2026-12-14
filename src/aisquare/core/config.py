@@ -1032,10 +1032,13 @@ class WatchSettings(BaseModel):
 
     ``interval_seconds`` is one tick. ``github`` (off by default: it leaves the machine)
     asks GitHub for each project's open pull requests every ``github_every_seconds``,
-    with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs P2-W1b's
-    ``reap --finished`` each tick, then wakes each agent it parked that something is now
-    addressed to (AS1); off, the tick does neither, and a parked agent wakes only when told
-    (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command line.
+    with ETags, so an unchanged answer costs no rate limit. ``auto_stop`` runs auto-stop's
+    pass each tick (``autostop.reap_finished``, P2-W1b), then wakes each agent it parked that
+    something is now addressed to (AS1); off, the tick does neither, and a parked agent wakes
+    only when told (``fleet tell``) or at a ``note`` or ``task reopen`` run from the command
+    line. On, the tick's pass still stops nothing while ``[fleet] auto_stop_finished`` is off
+    (AS1b), where a person's own ``fleet reap --finished`` stops what has finished all the
+    same: they asked for it.
     ``sources`` are the operator's own commands.
     """
 

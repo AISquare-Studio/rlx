@@ -122,7 +122,7 @@ def test_moves_are_positional_dense_and_undoable(store: ContextStore) -> None:
 def test_pins_outrank_groups_and_keep_their_own_order(store: ContextStore) -> None:
     group, _ = groups.create_group(store, "g", ["prj_web", "prj_cli"])
     first = groups.pin(store, "prj_docs")
-    groups.pin(store, "prj_web")  # pinned AND grouped: shown under Pinned, counted by its group
+    groups.pin(store, "prj_web")  # pinned AND grouped: with the pinned rows, counted by its group
     groups.pin_group(store, group.id)
     shape = _shape(store)
     assert shape["pinned"] == ["prj_docs", "prj_web", "g"]  # pin order, not name order
