@@ -44,7 +44,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any
 
 from aisquare.core import atomic, paths, prompt_origin
 from aisquare.core import program as prog
@@ -679,6 +679,7 @@ _INSTRUCTION = re.compile(
     r"(?: (?:there|now|please|again|for me|then|thanks))*"
 )
 """A clause that tells it to open a place, in words that can mean nothing else."""
+CLAUSE_ENDS = r"[,.;:!\n\u2014]+"
 _WHICH = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3}
 
 
@@ -704,7 +705,7 @@ def go_ahead_in(text: str) -> GoAhead | None:
     named: list[Network] = []
     version: int | None = None
     told = False
-    for clause in filter(None, (one.strip() for one in re.split(r"[,.;:!\n\u2014]+", said))):
+    for clause in filter(None, (" ".join(one.split()) for one in re.split(CLAUSE_ENDS, said))):
         if found := _INSTRUCTION.fullmatch(clause):
             here = [_PLACE_WORDS[word] for word in re.findall(_A_PLACE, found["places"])]
             if found["verb"] == "tweet":
@@ -785,7 +786,8 @@ def _spend(key: str) -> None:
 
 
 def place_named(value: str) -> Network | None:
-    return next((place for place in get_args(Network) if place == value.strip().lower()), None)
+    """The place ``value`` names, of those that can be opened."""
+    return next((place for place in places.NETWORKS if place == value.strip().lower()), None)
 
 
 def open_for_person(

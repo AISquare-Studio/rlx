@@ -609,6 +609,7 @@ def test_one_go_ahead_opens_a_place_once(ready: list[str]) -> None:
         ("share it on twitter for me", "x", None),
         ("post it as my story", "instagram", None),
         ("open my instagram story", "instagram", None),
+        (" ok ,  post it  on   x ", "x", None),
     ],
 )
 def test_an_instruction_on_its_own_is_a_go_ahead(
@@ -913,7 +914,9 @@ def test_the_command_opens_nothing_for_a_person_at_a_shell(
     refused = runner.invoke(cli_app, ["share", "open", "linkedin"])
     assert refused.exit_code == 1
     assert "only the agent started from Your week can open it" in refused.output
-    assert runner.invoke(cli_app, ["share", "open", "myspace"]).exit_code == 1
+    for nowhere in ("myspace", "tiktok"):  # no page of either is opened, a voice of one or not
+        said = runner.invoke(cli_app, ["share", "open", nowhere], env=ENV)
+        assert said.exit_code == 1 and "the place is linkedin, x or instagram" in said.output
     assert ready == []
 
 
