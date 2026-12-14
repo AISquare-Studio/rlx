@@ -6093,6 +6093,7 @@ def _writing_workers() -> dict[str, str]:
     from aisquare.cli.ui import (
         kimi_dialog,
         persona_dialogs,
+        provider_dialog,
         remote_workers,
         spawn,
         stop,
@@ -6157,6 +6158,7 @@ def _writing_workers() -> dict[str, str]:
         accounts.RENAME_WORKER: "an account's rename",
         accounts.ADOPT_WORKER: "a conversation's adoption",
         kimi_dialog.ADD_WORKER: "a Kimi account's add",
+        provider_dialog.ERGO_ADD_WORKER: "an Amazon Ergo account's add",
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",

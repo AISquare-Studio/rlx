@@ -1894,7 +1894,9 @@ def parse_limit_notice(
     Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
     :func:`kimi_limit_notice` when Claude Code's own wording is not there and ``account`` is
     such a slot (:func:`provider_fingerprint`): ``reading`` is the slot's Kimi reading on
-    record, whose window says the reset the message does not. Any other account's message, or
+    record, whose window says the reset the message does not. An Amazon Ergo slot's is read by
+    :func:`ergo_limit_notice` alone, and a Kimi slot's never by it, so a Kimi 429 never reads as
+    Bedrock's one-minute throttle. Any other account's message, or
     one no account is named for, is read as Claude Code's alone (#824's review, NIT 12). No
     caller in rlx names one today (``services.hooks``, ``services.team``): the StopFailure
     hook's Kimi path is ``services.claude_accounts.provider_limit_notice``, asked first, whose
@@ -1906,6 +1908,10 @@ def parse_limit_notice(
     if match is None:
         if account is None or provider_fingerprint(account) is None:
             return None
+        from aisquare.core.agent_adapters import claude_provider
+
+        if claude_provider.is_ergo(account):  # Bedrock's throttle is Ergo's, never Kimi's
+            return ergo_limit_notice(text, now=now)
         return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
@@ -1931,6 +1937,19 @@ def kimi_limit_notice(
     if window is None:
         return None
     return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
+
+
+def ergo_limit_notice(text: str | None, *, now: datetime | None = None) -> LimitNotice | None:
+    """An Amazon Ergo slot's throttle (Bedrock's 429 ``ThrottlingException``, a per-minute
+    quota per profile and Region) as a :class:`LimitNotice`: window ``per-minute``, lifting a
+    minute on (``agent_adapters.claude_ergo``), so a pick passes the slot over for that minute
+    and no longer. ``None`` for any other text: a refused key or a wrong Region is no limit."""
+    from aisquare.core.agent_adapters import claude_ergo
+
+    window = claude_ergo.limit_window(text)
+    if window is None:
+        return None
+    return LimitNotice(window, claude_ergo.limit_reset(window, now=now or _now()))
 
 
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
@@ -2549,9 +2568,10 @@ class ClaudeFolderTrust:
 
 # --- a slot whose model provider is not Anthropic (agent_adapters.claude_provider) ----------
 #
-# A Kimi Code-backed slot is a Claude Code slot signed in by a key file of its own, not an
-# OAuth login: no `.claude.json` identity, no credentials file, no Keychain item. Its
-# provider says who it is and whether it is signed in; every other answer is as for any slot.
+# A provider-backed slot (Kimi Code's, Amazon Ergo's) is a Claude Code slot signed in by a key
+# file of its own, not an OAuth login: no `.claude.json` identity, no credentials file, no
+# Keychain item. Its provider says who it is and whether it is signed in; every other answer is
+# as for any slot.
 
 
 def _provider(account: ClaudeAccount) -> SlotProvider | None:
@@ -2561,14 +2581,14 @@ def _provider(account: ClaudeAccount) -> SlotProvider | None:
 
 
 def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
-    """What a provider-backed slot reads as where an email would be: ``Kimi Code key``, its
-    region as the organisation, and a digest of its key as the account id (two slots with
-    one key are one login), never the key."""
-    from aisquare.core.agent_adapters import claude_provider
-
+    """What a provider-backed slot reads as where an email would be: ``Kimi Code key`` or
+    ``Amazon Bedrock key`` (its provider's row), where it runs as the organisation (``Kimi
+    Code · global (kimi.ai)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``), and a
+    digest of its key as the account id (two slots with one key are one login), never the
+    key."""
     return ClaudeIdentity(
-        email=claude_provider.IDENTITY,
-        organization=claude_provider.region_label(provider.region),
+        email=provider.spec.identity,
+        organization=provider.place_label,
         account_uuid=_provider_key_digest(provider),
     )
 
@@ -2692,10 +2712,11 @@ class ClaudeCodeAccounts:
     def subscription(self, account: ClaudeAccount) -> str | None:
         if _provider(account) is not None:
             # No Anthropic plan: the Kimi membership's tier, as its last /usages read found it
-            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), with no request.
-            from aisquare.core.agent_adapters import claude_kimi
+            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), or an Ergo
+            # slot's ``pay per token``, with no request (``claude_provided.plan_label``).
+            from aisquare.core.agent_adapters import claude_provided
 
-            return claude_kimi.plan_label(account)
+            return claude_provided.plan_label(account)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:
@@ -2713,13 +2734,14 @@ class ClaudeCodeAccounts:
         fetch: UsageFetch,
         fresh: bool = False,
     ) -> ClaudeUsage:
-        # A Kimi-backed slot reads Kimi's windows, never Anthropic's endpoint, which it has no
-        # login for (``agent_adapters.claude_kimi``).
-        from aisquare.core.agent_adapters import claude_kimi
+        # A provider-backed slot reads its provider's own figures (Kimi's windows, an Ergo
+        # slot's spend priced from its transcripts), never Anthropic's endpoint, which it has
+        # no login for (``agent_adapters.claude_provided``).
+        from aisquare.core.agent_adapters import claude_provided
 
-        kimi = claude_kimi.account_usage(account, now=now, fetch=fetch)
-        if kimi is not None:
-            return kimi
+        provided = claude_provided.usage(account, now=now, fetch=fetch)
+        if provided is not None:
+            return provided
         return endpoint_usage(account, now=now, fetch=fetch, fresh=fresh)
 
     def limit_from_transcript(

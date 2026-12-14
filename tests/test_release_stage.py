@@ -365,25 +365,34 @@ BROWSER_OPTION_ROWS = [
 ]
 
 
-#: ``accounts add --kimi`` (rc/kimi A1): a Claude Code account on a Kimi Code subscription. Its
-#: two lines of the page's text, after the head's, and its options' rows, after ``--browser``:
-#: the rows a Claude Code user finds there besides Codex's. Compared word for word (its
-#: metavars widen the page's metavar column, so no head row keeps its exact spacing).
+#: ``accounts add --kimi`` (rc/kimi A1): a Claude Code account on a Kimi Code subscription, and
+#: ``--ergo`` (EG2): one on Amazon Ergo through Amazon Bedrock. Their lines of the page's text,
+#: after the head's, and their options' rows, after ``--browser``: the rows a Claude Code user
+#: finds there besides Codex's. Compared word for word (their metavars widen the page's metavar
+#: column, so no head row keeps its exact spacing).
 KIMI_DOC_LINES = [
     " ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,",
-    " from its Console key: no session is opened, and ``--json`` is honoured.",
+    " from its Console key; ``--ergo`` one that runs on Amazon Ergo on Bedrock, from a Bedrock",
+    " API key: no session is opened, and ``--json`` is honoured.",
 ]
 KIMI_OPTION_ROWS = [
     "│ --kimi     A Claude Code account backed by your Kimi Code subscription: asks for the Kimi",
     "│ Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code runs on",
     "│ Kimi. Again later: replaces that slot's key in place.",
-    "│ --key-file PATH --kimi: read the key from this file (`-`: from stdin) instead of asking.",
-    "│ --region REGION --kimi: global (kimi.ai) or china (kimi.com). Found by trying both when",
-    "│ not given.",
+    "│ --ergo A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an",
+    "│ Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with",
+    "│ Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local Bedrock",
+    "│ bridge. Again later: replaces that slot's key in place.",
+    "│ --key-file PATH --kimi, --ergo: read the key from this file (`-`: from stdin) instead of",
+    "│ asking.",
+    "│ --region REGION --kimi: global (kimi.ai) or china (kimi.com), found by trying both when",
+    "│ not given. --ergo: the AWS Region the Bedrock key was made in (default us-west-2).",
     "│ --model MODEL --kimi: the model the slot pins: k3.1-pro (the default, 256K context) or",
-    "│ k3.1-pro[1m] (1M context, Pro plans and up).",
-    "│ --slot SLOT --kimi: the Kimi account whose key (and region or model) to replace in place.",
-    "│ --new --kimi: add another Kimi account beside the one there is.",
+    "│ k3.1-pro[1m] (1M context, Pro plans and up). --ergo: its inference profile, global (any",
+    "│ commercial Region, the default) or us (US Regions only, 10% more).",
+    "│ --slot SLOT --kimi, --ergo: the account whose key (and region or model) to replace in",
+    "│ place.",
+    "│ --new --kimi, --ergo: add another such account beside the one there is.",
 ]
 
 
@@ -407,7 +416,7 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     head = [line.rstrip() for line in HEAD_ACCOUNTS_ADD_HELP.rstrip("\n").splitlines()]
     now = [line.rstrip() for line in result.output.rstrip("\n").splitlines()]
     # Kimi's options widen the metavar column, so the page is compared word for word under
-    # either typer: the head's, Kimi's two lines after its text, Codex's --browser after
+    # either typer: the head's, Kimi's and Ergo's lines after its text, Codex's --browser after
     # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
     text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
     agent = next(i for i, line in enumerate(head) if "--agent  " in line)

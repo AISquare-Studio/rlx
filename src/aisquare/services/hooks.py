@@ -545,7 +545,7 @@ def turn_failed(
         return
     if notice is None and (error or "").strip() == "rate_limit":
         # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
-        # plan and the board alike.
+        # plan and the board alike. An Ergo slot's throttle lifts a minute on.
         notice = _provider_notice(session_id, message)
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
@@ -589,11 +589,12 @@ def _provider_notice(
     session_id: str, message: str | None
 ) -> claude_accounts_core.LimitNotice | None:
     """``claude_accounts.provider_limit_notice`` for the slot the session runs on, read as
-    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota, without a
+    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota or Ergo
+    throttle, without a
     store read. Best effort: a store that cannot be read leaves the plain parse to decide."""
-    from aisquare.core.agent_adapters import claude_kimi
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi
 
-    if claude_kimi.limit_window(message) is None:
+    if claude_kimi.limit_window(message) is None and claude_ergo.limit_window(message) is None:
         return None
     slot: int | None = None
     with contextlib.suppress(sqlite3.Error), store_session() as store:

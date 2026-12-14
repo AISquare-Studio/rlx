@@ -16,8 +16,9 @@ docs/plans/claude-accounts.md. Two halves, one page:
   ``no 5h limit`` for a plan with a week alone, and on the cell's second line when it resets,
   the clock time on hover; or ``!`` and why in words across them when there is no reading,
   :data:`PROBLEM_COLUMN`, whose tooltip says the whole of it and what to do), then the plan
-  and the row's action (*Log in*; a Kimi account's *Replace key*). The month column is there
-  only while a Kimi account is listed (``services.claude_accounts.month_column``). Narrower
+  and the row's action (*Log in*; a Kimi or Ergo account's *Replace key*). The month column is
+  there only while such an account is listed (``services.claude_accounts.month_column``); an
+  Ergo account, paid per token, reads its estimated dollars there and in its session cell. Narrower
   than the whole line (:data:`NARROW_LAYOUT`), the table leaves out the slot and the action,
   which the name's tooltip and the row's ⋯ hold, and fits a 120-column terminal.
   *+ Add Claude Code account* (#106) makes a fresh slot and opens Claude Code's own login in a
@@ -28,8 +29,9 @@ docs/plans/claude-accounts.md. Two halves, one page:
   (:func:`needs_login`) — then the window waits for a NEW login, not the stale
   one on disk. Nothing is typed for the user and nothing is written into
   Claude Code's files. Its ▾ lists every kind of account, installed or not
-  (:func:`account_kinds`): Claude Code, Codex, and Kimi Code, a Claude Code account on a Kimi
-  Code Console key (``ui.kimi_dialog``: a key, no sign-in window). A kind chosen there starts
+  (:func:`account_kinds`): Claude Code, Codex, Kimi Code (a Claude Code account on a Kimi Code
+  Console key, ``ui.kimi_dialog``) and Amazon Ergo (one on an Amazon Bedrock API key,
+  ``ui.provider_dialog``): a key each, no sign-in window. A kind chosen there starts
   its add at once and is the button's own from then on (*+ Add Codex account*), in the next
   start of the app too (:data:`ADD_KIND_KEY`). A kind whose agent is not installed says how to
   install it, calmly, and makes nothing.
@@ -98,6 +100,7 @@ from aisquare.cli.ui.ticks import while_running
 from aisquare.core import browser, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import get_adapter, mark_of, stage_mark_of
+from aisquare.core.agent_adapters.claude_provider import ERGO as ERGO_NAME
 from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
@@ -527,8 +530,14 @@ PROBLEM_MARK = "!"
 (:func:`problem_words`); the whole reason and the fix are its tooltip."""
 
 NO_KEY_WORDS = "no key found"
-"""A key slot's (a Kimi account's) words for a missing or broken key file, where an account
-that signs in says "no login found"."""
+"""A key slot's (a Kimi or Ergo account's) words for a missing or broken key file, where an
+account that signs in says "no login found"."""
+
+PROVIDER_PROBLEM_WORDS: dict[tuple[str, UsageCause], str] = {
+    ("ergo", UsageCause.key_refused): "Bedrock refused the key",
+}
+"""A provider's own words for a cause :data:`PROBLEM_WORDS` words as Kimi's, by its name
+(``claude_provider.PROVIDERS``) and the cause."""
 
 PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.not_signed_in: "not signed in",
@@ -702,15 +711,17 @@ def offers_login_again(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -
 
 
 REPLACE_KEY = "Replace key"
-"""A Kimi-backed slot's action (#106): the Kimi box, opened on that account
-(``ui.kimi_dialog.KimiAddScreen``'s ``replacing``). It has a key, never a sign-in: *Log in*
-opened Claude Code's own login in a slot that has no Anthropic account."""
+"""A provider-backed slot's action (#106): its provider's box, opened on that account
+(``ui.kimi_dialog.KimiAddScreen``'s, ``ui.provider_dialog.ErgoAddScreen``'s ``replacing``). It
+has a key, never a sign-in: *Log in* opened Claude Code's own login in a slot that has no
+Anthropic account."""
 
 
 def row_action(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> str | None:
-    """The row's action, as its button (or its ⋯) says it: :data:`REPLACE_KEY` on a Kimi-backed
-    slot, *Log in* where the login needs it (:func:`needs_login`), *Log in again* on any other
-    signed-in row (:func:`offers_login_again`); ``None`` where none applies."""
+    """The row's action, as its button (or its ⋯) says it: :data:`REPLACE_KEY` on a
+    provider-backed slot, *Log in* where the login needs it (:func:`needs_login`), *Log in
+    again* on any other signed-in row (:func:`offers_login_again`); ``None`` where none
+    applies."""
     if status.provider is not None:
         return REPLACE_KEY
     if needs_login(status, usage):
@@ -719,14 +730,15 @@ def row_action(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> str | 
 
 
 KEY_FIXES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.token_missing})
-"""Why a Kimi-backed slot has no reading that a new key cures: Kimi refused its key, or the
-slot has none (or a key file that is no key)."""
+"""Why a provider-backed slot has no reading that a new key cures: its provider refused its
+key, or the slot has none (or a key file that is no key)."""
 
 
 def fix_needed(status: ClaudeAccountStatus, usage: ClaudeUsage | None) -> bool:
     """Whether the row's action is the fix for what keeps it from a reading: *Log in* where the
-    login needs it, *Replace key* where Kimi refused the slot's key or it has none. Such a row
-    keeps its action in view on a narrow table (:data:`PROBLEM_COLUMN`), and it is primary."""
+    login needs it, *Replace key* where its provider refused the slot's key or it has none.
+    Such a row keeps its action in view on a narrow table (:data:`PROBLEM_COLUMN`), and it is
+    primary."""
     if status.provider is None:
         return needs_login(status, usage)
     problem = accounts_service.usage_problem(status, usage)
@@ -915,7 +927,8 @@ def problem_words(
     elif cause is UsageCause.token_missing and not core.kind(status.account.agent).network_usage:
         words = "login incomplete"
     elif cause is not None:
-        words = PROBLEM_WORDS[cause]
+        provider = status.provider.name if status.provider is not None else ""
+        words = PROVIDER_PROBLEM_WORDS.get((provider, cause), PROBLEM_WORDS[cause])
     else:
         words = problem.reason or "usage unavailable"
     text = Text(f"{PROBLEM_MARK} ", style="bold yellow")
@@ -961,7 +974,13 @@ def account_cells(
     if status.identity is not None and status.subscription:
         cells["plan"] = plan_cell(status.subscription)
     problem = accounts_service.usage_problem(status, usage) is not None
-    if status.identity is not None and not problem:
+    spend = usage.spend if usage is not None and usage.available else None
+    if status.identity is not None and not problem and spend is not None:
+        # Paid per token (an Ergo slot): its dollars, an estimate, where a plan's windows go.
+        cells[SESSION_WINDOW] = spend_cell(spend.today_said, f"{SPEND_MARK} estimate")
+        cells["week"] = Text("—", style="dim")
+        cells[MONTH_WINDOW] = spend_cell(spend.month_said, "this month")
+    elif status.identity is not None and not problem:
         age = (
             reading_age(usage, now=now).removeprefix(" · as of ").removesuffix(" ago")
             if not tokened and usage is not None and usage.available
@@ -993,8 +1012,13 @@ def plan_cell(plan: str) -> Text:
     """The plan cell: ``max 5x``, and a plan wider than its column on two lines, as many of its
     words on the first as fit and the rest under them (``Kimi`` / ``Allegretto``): the row is
     two lines tall, so a Kimi tier past ``Ultra`` reads whole rather than cut (the tester on
-    #106). A word wider than the column is still cut, its whole in the tooltip."""
+    #106). A word wider than the column is still cut, its whole in the tooltip. A plan in two
+    parts (``Amazon Ergo · pay per token``, ``claude_ergo.PLAN``) that two lines cannot hold
+    shows its first, the provider (``Amazon`` / ``Ergo``), and the tooltip the whole."""
     width = next(column.width for column in COLUMNS if column.key == "plan")
+    head, dot, _ = plan.partition(PLAN_PARTS)
+    if dot and cell_len(plan) > 2 * width:
+        plan = head
     words = plan.split()
     if cell_len(plan) <= width or len(words) < 2:
         return Text(plan, style="dim")
@@ -1003,6 +1027,36 @@ def plan_cell(plan: str) -> Text:
     while rest and cell_len(f"{first} {rest[0]}") <= width:
         first = f"{first} {rest.pop(0)}"
     return Text(f"{first}\n{' '.join(rest)}", style="dim") if rest else Text(plan, style="dim")
+
+
+PLAN_PARTS = " · "
+"""What parts a plan in two (``Amazon Ergo · pay per token``): :func:`plan_cell` keeps the first."""
+
+
+SPEND_MARK = "≈"
+"""What a pay-per-token row's session cell says under its dollars: ``≈ estimate``, its
+transcripts priced at the list price, never the provider's bill (the cell's tooltip says how,
+:func:`spend_tooltip`)."""
+
+
+def spend_cell(figure: str, under: str) -> Text:
+    """A pay-per-token row's cell (an Ergo slot's): ``$0.42 today`` over ``≈ estimate``, or
+    ``$3.10`` over ``this month``."""
+    cell = Text(figure)
+    cell.append(f"\n{under}", style="dim")
+    return cell
+
+
+def spend_tooltip(usage: ClaudeUsage | None) -> str | None:
+    """``$0.42 today · $3.10 this month — an estimate: …``: a pay-per-token row's dollars and
+    how they were reckoned; ``None`` for any other reading."""
+    spend = usage.spend if usage is not None else None
+    if spend is None:
+        return None
+    said = f"{spend.said} — {spend.basis}"
+    if spend.unpriced:
+        said += f" ({spend.unpriced} request(s) of a model with no price left out)"
+    return said
 
 
 def _two_lines(bar: Text, reset: Text) -> Text:
@@ -1133,7 +1187,7 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
 
 ADD_KIND_KEY = "accounts.add_kind"
 """``ui_state`` key for the kind of account the page's add button adds: the one last chosen from
-its ▾ (an agent's id, or ``account_menus.KIMI``), no row until one is."""
+its ▾ (an agent's id, or one of ``account_menus.KEY_KINDS``), no row until one is."""
 
 
 def _remembered_add_kind() -> str | None:
@@ -1165,8 +1219,9 @@ def account_kinds(
     overview: AccountsOverview | None, *, dark: bool = True, chosen: str | None = None
 ) -> list[AccountKind]:
     """Every kind of account the add button's ▾ adds (#106), in its order: Claude Code, each
-    other agent with account slots (Codex), and Kimi — Claude Code on a Kimi Code Console key,
-    so installed when Claude Code is. Each by its agent's mark and its name with its release
+    other agent with account slots (Codex), Kimi — Claude Code on a Kimi Code Console key — and
+    Amazon Ergo — Claude Code on an Amazon Bedrock API key —, each installed when Claude Code
+    is. Each by its agent's mark and its name with its release
     stage (``types.stage_mark``), and what is installed or how to install it. Every kind is
     listed, installed or not: Codex's *Add* hid until Codex was installed, and the owner asked
     where Codex was. Before the page's first frame (``overview`` ``None``) what is installed is
@@ -1175,7 +1230,7 @@ def account_kinds(
 
     One is the default, the button's own (``AccountKind.default``): ``chosen``, the kind last
     chosen from the ▾, or Claude Code where that is none, not installed, or no longer listed."""
-    from aisquare.cli.ui.account_menus import KIMI, AccountKind
+    from aisquare.cli.ui.account_menus import ERGO, KIMI, AccountKind
     from aisquare.core.agent_adapters import claude_provider
 
     unread = ClaudeInstall(installed=True)  # no frame yet: nothing known, nothing refused
@@ -1198,6 +1253,12 @@ def account_kinds(
         else f"needs Claude Code · {install_hint(core.AGENT)}"
     )
     kinds.append(AccountKind(KIMI, claude_mark, claude_provider.LABEL, kimi, ready))
+    ergo = (
+        "Claude Code on an Amazon Bedrock API key"
+        if ready
+        else f"needs Claude Code · {install_hint(core.AGENT)}"
+    )
+    kinds.append(AccountKind(ERGO, claude_mark, claude_provider.ERGO_LABEL, ergo, ready))
     at = next((i for i, each in enumerate(kinds) if each.kind == chosen and each.installed), 0)
     own = kinds[at]
     words = " · ".join(filter(None, (own.detail, "the default"))) if own.installed else own.detail
@@ -1786,6 +1847,13 @@ class AccountRow(Vertical, can_focus=True):
         self._offer(self.query_one(f"#account-remove-{self.key}", Button), account.managed)
 
     @property
+    def _provider_short(self) -> str:
+        """``Kimi``, ``Ergo``: the row's provider in a word (Kimi's for a slot with none, as
+        the words were before there were two)."""
+        provider = self.status.provider
+        return provider.short if provider is not None else "Kimi"
+
+    @property
     def toggle_label(self) -> str:
         """*Enable* for a slot no automatic pick takes (disabled, or a Kimi slot not opted in),
         else *Disable*: the arranging button's label, and its ⋯ entry's."""
@@ -1808,7 +1876,8 @@ class AccountRow(Vertical, can_focus=True):
     def _action_tooltip(self, action: str | None, fix: bool) -> str:
         account = self.status.account
         if action == REPLACE_KEY:
-            said = "replace this Kimi account's key: the Kimi box opens on it"
+            short = self.status.provider.short if self.status.provider else "Kimi"
+            said = f"replace this {short} account's key: the {short} box opens on it"
             return said if fix else f"{said} (a rotated key, or another membership's)"
         said = f"log in again: {_sign_in_opens(account.agent)}"
         if not fix and core.kind(account.agent).network_usage:
@@ -1824,8 +1893,8 @@ class AccountRow(Vertical, can_focus=True):
             disabled = (
                 " (disabled: never picked automatically)"
                 if account.disabled
-                else " (Kimi: picked only where a spawn, a preset or a default names it, until "
-                "you press Enable)"
+                else f" ({self._provider_short}: picked only where a spawn, a preset or a "
+                "default names it, until you press Enable)"
                 if not core.auto_selectable(account)
                 else ""
             )
@@ -1835,6 +1904,10 @@ class AccountRow(Vertical, can_focus=True):
             provider = self.status.provider
             model = f" · {provider.model}" if provider is not None else ""
             return f"{said}\nslot {self.ref}{plan}{model}"
+        if key in (SESSION_WINDOW, MONTH_WINDOW) and (spent := spend_tooltip(self.usage)):
+            return spent  # pay per token: its dollars and how they were reckoned
+        if key == "plan" and PLAN_PARTS in (self.status.subscription or ""):
+            return self.status.subscription  # the cell shows its first part (plan_cell)
         lines = [text.plain.split("\n", 1)[0]] if text.plain else []
         reset = reset_tooltip(self.usage, key) if key in WINDOWS else None
         if reset is not None:
@@ -2641,23 +2714,24 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.app.push_screen(AddAccountMenu(event.button.region, kinds), add_menu_closed)
 
     def add_account(self, kind: str) -> bool:
-        """Add an account of ``kind`` (an agent's id, or ``account_menus.KIMI``): its sign-in
-        below, or the Kimi box; whether either opened. One whose agent is not installed says how
-        to install it, and makes nothing, as a sign-in refused while another is open does."""
-        from aisquare.cli.ui.account_menus import KIMI
+        """Add an account of ``kind`` (an agent's id, or one of ``account_menus.KEY_KINDS``):
+        its sign-in below, or its provider's box; whether either opened. One whose agent is not
+        installed says how to install it, and makes nothing, as a sign-in refused while another
+        is open does."""
+        from aisquare.cli.ui.account_menus import KEY_KINDS
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
         if entry is not None and not entry.installed:
             # A fact to read, not an alarm: the page's own dim ink (AC5 of #6762; K1R of #824,
             # MINOR 4), never a warning's yellow.
-            needs = core.AGENT if kind == KIMI else kind
+            needs = core.AGENT if kind in KEY_KINDS else kind
             self._notice(
                 f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
                 "the account again"
             )
             return False
-        if kind == KIMI:
-            self.open_kimi()
+        if kind in KEY_KINDS:
+            self.open_key_box(kind)
             return True
         before = self.login
         self.begin_claude_sign_in(None, agent=kind)  # a fresh slot of that agent's
@@ -2677,6 +2751,30 @@ class AccountsView(SavesAsYouGo, Vertical):
 
         existing = None if self.overview is None else kimi_slots_listed(self.overview.accounts)
         self.app.push_screen(KimiAddScreen(existing, replacing=replacing), answered)
+
+    def open_ergo(self, replacing: int | None = None) -> None:
+        """The Amazon Ergo box (``ui.provider_dialog.ErgoAddScreen``): a Claude Code account on
+        an Amazon Bedrock API key, its AWS Region and inference profile, and no sign-in window;
+        ``replacing`` opens it on that Ergo account's re-key, a row's *Replace key*."""
+        from aisquare.cli.ui.provider_dialog import ErgoAddScreen, added_words, slots_listed
+
+        def answered(added: object) -> None:
+            if added is None:
+                return
+            self._notice(added_words(added), "ok")  # type: ignore[arg-type]
+            self.post_message(AccountsChanged())
+
+        existing = (
+            None if self.overview is None else slots_listed(self.overview.accounts, ERGO_NAME)
+        )
+        self.app.push_screen(ErgoAddScreen(existing, replacing=replacing), answered)
+
+    def open_key_box(self, provider: str, replacing: int | None = None) -> None:
+        """The box of ``provider`` (a ``claude_provider.PROVIDERS`` name): Kimi's or Ergo's."""
+        if provider == ERGO_NAME:
+            self.open_ergo(replacing)
+        else:
+            self.open_kimi(replacing)
 
     _ROW_BUTTONS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("account-login-", "login"),
@@ -2721,8 +2819,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         again*, or a Kimi slot's *Replace key*), ``remove``, ``up``/``down``, ``toggle``."""
         ref = row.ref  # the number, or `codex:5` where two agents' accounts hold 5 (#100)
         if what == "login":
-            if row.status.provider is not None:
-                self.open_kimi(replacing=row.slot)
+            if (provided := row.status.provider) is not None:
+                self.open_key_box(provided.name, replacing=row.slot)
             else:
                 self.begin_claude_sign_in(ref)
         elif what == "remove":
@@ -2738,10 +2836,10 @@ class AccountsView(SavesAsYouGo, Vertical):
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             if not disabling:
-                from aisquare.core.agent_adapters import claude_kimi, claude_provider
+                from aisquare.core.agent_adapters import claude_provided
 
-                if claude_provider.is_kimi(row.status.account):
-                    outcome += f" — {claude_kimi.ENABLED_NOTE}"  # as `accounts enable` says
+                if (note := claude_provided.enabled_note(row.status.account)) is not None:
+                    outcome += f" — {note}"  # as `accounts enable` says
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
                 done=f"✓ slot {ref} {outcome}",

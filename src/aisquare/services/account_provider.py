@@ -1,10 +1,13 @@
 """Where a launch's model traffic goes when its account is another provider's: a Kimi Code-backed
-Claude Code slot in the fleet (task #94).
+or an Amazon Ergo Claude Code slot in the fleet (task #94; Ergo, EG2).
 
-A Kimi slot is an ordinary Claude Code slot (``core.agent_adapters.claude_provider`` is the one
-place that says a slot is Kimi-backed): the agent is still Claude Code, so spawn, tell, stop,
-restart and resume, the hooks, the board and the captain hold on it unchanged. Four things do
-not come with it, and this module answers each, for every launching seam alike:
+Such a slot is an ordinary Claude Code slot (``core.agent_adapters.claude_provider`` is the one
+place that says a slot is another provider's, and whose): the agent is still Claude Code, so
+spawn, tell, stop, restart and resume, the hooks, the board and the captain hold on it
+unchanged. An Ergo slot's Claude Code talks to rlx's own local bridge, which a launch makes sure
+runs first (``services.provider_bridge``). Four things do not come with either provider, and
+this module answers each, for every launching seam alike (measured on Kimi, which the Ergo
+slot's loopback base URL shares):
 
 - **Explainability tracing.** The proxy forwards to the Anthropic API. Measured on Claude Code
   2.1.335 against two local capture servers: the slot's ``settings.json`` ``env`` wins over
@@ -38,7 +41,7 @@ from pathlib import Path
 
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import spawn
-from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provided, claude_provider
 from aisquare.models import OWN_PROVIDER, ClaudeAccount, LaunchSpec
 
 AGENT_OWN_PROVIDER = "Anthropic"
@@ -57,12 +60,13 @@ class Routed:
 
     @property
     def label(self) -> str:
-        """``Kimi Code`` (the seam's ``SlotProvider.label``)."""
+        """``Kimi Code``, ``Amazon Ergo`` (the seam's ``SlotProvider.label``)."""
         return self.provider.label
 
     @property
     def host(self) -> str:
-        """``api.kimi.ai`` (the seam's ``SlotProvider.host``)."""
+        """``api.kimi.ai``, ``bedrock-runtime.us-west-2.amazonaws.com`` (the seam's
+        ``SlotProvider.host``): where its requests go, an Ergo slot's through rlx's bridge."""
         return self.provider.host
 
     @property
@@ -71,7 +75,8 @@ class Routed:
         return accounts_core.label(self.account)
 
     def where(self) -> str:
-        """``account 8 runs on Kimi Code (api.kimi.ai)``."""
+        """``account 8 runs on Kimi Code (api.kimi.ai)``, ``account 9 runs on Amazon Ergo
+        (bedrock-runtime.us-west-2.amazonaws.com)``."""
         return f"{self.name} runs on {self.label} ({self.host})"
 
 
@@ -127,7 +132,8 @@ def of_slot(agent: str, slot: int | None) -> Routed | None:
 
 
 def provider_name(routed: Routed | None) -> str:
-    """``Kimi Code`` for a routed account, ``Anthropic`` for the agent's own provider's."""
+    """``Kimi Code`` / ``Amazon Ergo`` for a routed account, ``Anthropic`` for the agent's own
+    provider's."""
     return AGENT_OWN_PROVIDER if routed is None else routed.label
 
 
@@ -153,10 +159,11 @@ def anthropic_api_refusal(env: Mapping[str, str]) -> str | None:
     carried = [name for name in inherited_routing(env) if name in env]
     if not carried:
         return None
+    label = routing_label(env)
     return (
-        f"this environment carries a {claude_provider.LABEL} session's routing "
+        f"this environment carries {_article(label)} session's routing "
         f"({', '.join(carried)}) — not calling the {AGENT_OWN_PROVIDER} API from it, which would "
-        f"send its {AGENT_OWN_PROVIDER} credentials to {claude_provider.LABEL}"
+        f"send its {AGENT_OWN_PROVIDER} credentials to {label}"
     )
 
 
@@ -223,9 +230,10 @@ def on_provider(
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
     notes: list[str] = []
+    label = routing_label(env, inherited=inherited) if routed is None else None
     dropped = scrub(env, routed, inherited=inherited)
     if dropped:
-        notes.append(scrub_note(routed, dropped))
+        notes.append(scrub_note(routed, dropped, label=label))
     if routed is not None:
         notes.extend(allow_board(routed))
     if routed is None or not argv:
@@ -233,7 +241,9 @@ def on_provider(
     out, off_auto = off_server_checks(argv, routed)
     if off_auto:
         notes.append(auto_mode_note(routed))
-    tail, mapped = claude_kimi.launch_argv(routed.provider, out[1:], env, slot=routed.account.slot)
+    tail, mapped = claude_provided.launch_argv(
+        routed.provider, out[1:], env, slot=routed.account.slot
+    )
     notes.extend(mapped)
     return OnProvider([out[0], *tail], tuple(notes))
 
@@ -250,7 +260,7 @@ def allow_board(routed: Routed) -> list[str]:
     reads the key where it is now (:func:`keep_key_helper`), and a line when it did not."""
     from aisquare.core import claude_sharing
 
-    notes = keep_key_helper(routed)
+    notes = keep_bridge(routed) if routed.provider.spec.bridged else keep_key_helper(routed)
     rules = claude_provider.board_rules()
     retired = claude_provider.retired_board_rules()
     taken_out = claude_sharing.allowing(routed.account, retired)
@@ -281,6 +291,33 @@ def allow_board(routed: Routed) -> list[str]:
             f"that covers of rlx's board commands ({stopped})"
         )
     return notes
+
+
+def keep_bridge(routed: Routed) -> list[str]:
+    """Make sure the bridged slot a launch runs on (an Ergo slot) has its bridge running and its
+    settings.json naming it (``services.provider_bridge.ensure``: the bridge's loopback base URL
+    and its key helper, which hands Claude Code the bridge's local token): before Claude Code
+    starts, at every launch, so a bridge that exited idle or moved port is back. A line when
+    the settings changed. ``provider_bridge.BridgeDown`` (a ``claude_provider.ModelRefused``,
+    which every launch site stops on) when the bridge would not start: its sessions would
+    reach nothing. So too when its settings.json cannot be written (or is a link,
+    ``provider_bridge.ensure``): the bridge's key helper fails closed, handing out its token
+    only to settings that name the bridge's own port, so a session on stale settings could
+    never authenticate (EG2 review, finding 6). Kimi's key helper, by contrast, is a line."""
+    from aisquare.services import provider_bridge
+
+    try:
+        changed = provider_bridge.ensure(routed.account, routed.provider)
+    except OSError as exc:
+        raise provider_bridge.BridgeDown(
+            f"{routed.name}'s settings.json does not name its Bedrock bridge ({exc}): its "
+            "sessions could not sign in to it"
+        ) from None
+    return (
+        [f"{routed.name} now reaches {routed.label} through rlx's Bedrock bridge"]
+        if changed
+        else []
+    )
 
 
 def keep_key_helper(routed: Routed) -> list[str]:
@@ -403,16 +440,8 @@ def inherited_routing(
     (``claude_kimi.is_kimi_model``) marks it: a tmux server first started from a Kimi pane holds
     the pane's pins and key with its base URL stripped (``core.spawn.tmux_client_env``), and
     hands them to every window it opens (#824's re-review, A)."""
-    base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    if not base_url and inherited is not None:
-        base_url = inherited.get(claude_provider.BASE_URL_VAR, "").strip()
-    if base_url:
-        kimi = claude_provider.kimi_region(base_url) is not None
-    else:
-        kimi = any(
-            claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
-        )
-    if not kimi:
+    found = routing_provider(env, inherited=inherited)
+    if found is None:
         return ()
     return (
         claude_provider.BASE_URL_VAR,
@@ -420,27 +449,76 @@ def inherited_routing(
         claude_provider.EFFORT_VAR,
         *claude_provider.WINDOW_VARS,
         *claude_provider.LOGIN_OVERRIDES,
+        *found.extra_env,
+        *((claude_provider.BRIDGE_TTL_VAR,) if found.bridged else ()),
     )
 
 
-def scrub_note(routed: Routed | None, dropped: list[str]) -> str:
-    """The one line a launch says for what :func:`scrub` dropped."""
+def routing_provider(
+    env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None
+) -> claude_provider.Provider | None:
+    """The provider whose session's routing ``env`` carries (:func:`inherited_routing`), else
+    ``None``. The base URL decides when there is one (``env``'s, else ``inherited``'s): a Kimi
+    host's names Kimi; a loopback one beside a model variable naming an Ergo id names Ergo (an
+    Ergo slot's base URL is its bridge's, on loopback); any other is an operator's own gateway.
+    With no base URL at all, a model variable naming a Kimi or an Ergo id marks its provider (a
+    tmux server first started from such a pane holds its pins with its base URL stripped)."""
+    base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
+    if not base_url and inherited is not None:
+        base_url = inherited.get(claude_provider.BASE_URL_VAR, "").strip()
+    pins = [env.get(name, "") for name in claude_provider.MODEL_VARS]
+    ergo_pinned = any(claude_provider.is_ergo_model(pin) for pin in pins)
+    if base_url:
+        if claude_provider.kimi_region(base_url) is not None:
+            return claude_provider.KIMI_ROW
+        if ergo_pinned and _loopback(base_url):
+            return claude_provider.ERGO_ROW
+        return None
+    if any(claude_kimi.is_kimi_model(pin) for pin in pins):
+        return claude_provider.KIMI_ROW
+    return claude_provider.ERGO_ROW if ergo_pinned else None
+
+
+def _loopback(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    found = (urlparse(url).hostname or "").lower()
+    return found in ("127.0.0.1", "localhost", "::1")
+
+
+def routing_label(env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None) -> str:
+    """``Kimi Code``, ``Amazon Ergo``: the provider whose routing ``env`` carries
+    (:func:`routing_provider`), Kimi's when none is told, for a line about it."""
+    found = routing_provider(env, inherited=inherited)
+    return found.label if found is not None else claude_provider.LABEL
+
+
+def scrub_note(routed: Routed | None, dropped: list[str], *, label: str | None = None) -> str:
+    """The one line a launch says for what :func:`scrub` dropped. ``label`` is the provider
+    whose session's routing was dropped (:func:`routing_label`, asked before the drop), Kimi
+    Code's when not told."""
     names = ", ".join(dropped)
     if routed is not None:
         return f"{routed.where()} — not passing {names} from this environment to it"
     return (
-        f"this environment carries a {claude_provider.LABEL} session's routing "
-        f"— not passing {names} to an {AGENT_OWN_PROVIDER} account"
+        f"this environment carries {_article(label or claude_provider.LABEL)} session's "
+        f"routing — not passing {names} to an {AGENT_OWN_PROVIDER} account"
     )
 
 
 def recorded(agent: str, routed: Routed | None) -> str | None:
     """What a launch of ``agent`` on ``routed`` records as its session's provider
-    (``LaunchSpec.provider``): another provider's name (``kimi``), :data:`OWN_KEY` on its
-    agent's own, ``None`` for an agent no provider backs."""
+    (``LaunchSpec.provider``): another provider's name (``kimi``), with its route where its row
+    keeps one (``ergo@us-west-2/global``: ``Provider.records_place``, so a re-key that moves
+    the slot never moves its sessions' route with it), :data:`OWN_KEY` on its agent's own,
+    ``None`` for an agent no provider backs. ``claude_provider.provider_named`` reads the name
+    back."""
     if not claude_provider.hosts(agent):
         return None
-    return _provider_key(routed)
+    if routed is None:
+        return OWN_KEY
+    found = routed.provider
+    return found.key if found.spec.records_place else found.name
 
 
 def ran_on(spec: LaunchSpec | None) -> str | None:
@@ -467,26 +545,37 @@ def crosses(
     on ``target`` (``None``: the plain home). ``ran_on``, the provider its spawn recorded
     (:func:`ran_on`), answers for the session over its slot: a Kimi slot removed since, or
     its number taken by another account, leaves a Kimi-written session Kimi's."""
-    return _source_key(agent, leaving, ran_on) != _provider_key(of_account(target))
+    return not _same_route(_source_key(agent, leaving, ran_on), _provider_key(of_account(target)))
 
 
 def crossing(
     agent: str, leaving: int | None, target: ClaudeAccount, *, ran_on: str | None = None
 ) -> str | None:
     """Why a session of ``agent`` on slot ``leaving`` cannot be switched to ``target``: another
-    model provider's account. ``None`` when both are one provider's (``ran_on`` as for
-    :func:`crosses`)."""
+    model provider's account, or one provider's on another route (a Kimi region, an Ergo
+    Region or profile), which it names with both routes. ``None`` when both are one route's
+    (``ran_on`` as for :func:`crosses`)."""
     if not crosses(agent, leaving, target, ran_on=ran_on):
         return None
     source_key = _source_key(agent, leaving, ran_on)
+    target_key = _provider_key(of_account(target))
     label = _label(source_key)
+    source = of_slot(agent, leaving)
+    target_name = accounts_core.label(target)
+    if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
+        # One provider, two routes (the tester's N1 on #146): never "between providers".
+        route = _route(source_key)
+        return (
+            f"{_runs_on(route, source, source_key, leaving)} and {target_name} runs on "
+            f"{_route(target_key)}: a session stays on the route it started on — its thinking "
+            f"is signed by the deployment that wrote it, and each of {label}'s routes is its "
+            f"own. Switch it to another account on {route}, or stop it and spawn a new agent on "
+            f"{target_name} for its task"
+        )
     if source_key == OWN_KEY:
         on = f"it runs on an {AGENT_OWN_PROVIDER} account"
     else:
-        source = of_slot(agent, leaving)
-        still = source is not None and _provider_key(source) == source_key
-        on = f"it runs on {label} ({source.name if still and source else _gone(leaving)})"
-    target_name = accounts_core.label(target)
+        on = _runs_on(label, source, source_key, leaving)
     return (
         f"{on} and {target_name} is {_article(provider_name(of_account(target)))} account: a "
         "session cannot move between model providers — its thinking is signed by the provider "
@@ -503,9 +592,21 @@ def crossing_note(
     who: str = "the replacement",
     ran_on: str | None = None,
 ) -> str:
-    """What a restart or a fork onto another provider's account says: ``who`` starts fresh
-    (``ran_on`` as for :func:`crosses`)."""
-    source = _label(_source_key(agent, leaving, ran_on))
+    """What a restart or a fork onto another provider's account, or onto another route of
+    its own (:func:`crossing`), says: ``who`` starts fresh (``ran_on`` as for
+    :func:`crosses`)."""
+    source_key = _source_key(agent, leaving, ran_on)
+    target_key = _provider_key(of_account(target))
+    if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
+        # Its own slot, re-keyed to another route since (the tester's T2 on #146), moves nowhere.
+        rekeyed = target is not None and target.agent == agent and target.slot == leaving
+        onto = "its account was re-keyed since to" if rekeyed else "the account it moves to runs on"
+        return (
+            f"the session ran on {_route(source_key)} and {onto} {_route(target_key)}: a "
+            f"session stays on the route it started on — {who} starts fresh with a hand-off "
+            "prompt"
+        )
+    source = _label(source_key)
     destination = provider_name(of_account(target))
     return (
         f"the session ran on {source} and the account it moves to is {destination}'s: a "
@@ -515,21 +616,80 @@ def crossing_note(
 
 
 def _source_key(agent: str, leaving: int | None, ran_on: str | None) -> str:
-    """The provider a session ran on: the one its spawn recorded, else its slot's."""
-    return ran_on if ran_on is not None else _provider_key(of_slot(agent, leaving))
+    """The provider a session ran on, with its place: the one its spawn recorded (a name), at
+    its slot's place while that slot is still that provider's, else the name alone; with
+    nothing recorded, its slot's."""
+    slot_key = _provider_key(of_slot(agent, leaving))
+    if ran_on is None:
+        return slot_key
+    return slot_key if _name(slot_key) == _name(ran_on) and "@" not in ran_on else ran_on
 
 
 def _provider_key(routed: Routed | None) -> str:
-    return OWN_KEY if routed is None else routed.provider.name
+    """THE crossing key of ``routed``: its provider and place (``kimi@global``,
+    ``ergo@us-west-2/global``: ``SlotProvider.key``), :data:`OWN_KEY` for the agent's own.
+    Thinking written on one provider's route is that route's: a Kimi region's is not the
+    other's, nor one Bedrock Region's or profile's another's."""
+    return OWN_KEY if routed is None else routed.provider.key
+
+
+def _name(key: str) -> str:
+    return key.partition("@")[0]
+
+
+def _same_route(a: str, b: str) -> bool:
+    """Whether a session keyed ``a`` may move to an account keyed ``b``: one provider, and one
+    place where both say theirs (a name recorded before places were kept matches any of its
+    provider's)."""
+    if _name(a) != _name(b):
+        return False
+    place_a, place_b = a.partition("@")[2], b.partition("@")[2]
+    return not place_a or not place_b or place_a == place_b
 
 
 def _label(key: str) -> str:
-    """``Kimi Code`` for Kimi's key, else the agent's own provider as prose names it."""
-    return claude_provider.LABEL if key == claude_provider.KIMI else AGENT_OWN_PROVIDER
+    """``Kimi Code``, ``Amazon Ergo`` for a provider's key, else the agent's own provider as
+    prose names it."""
+    found = claude_provider.provider_row(_name(key))
+    return found.label if found is not None else AGENT_OWN_PROVIDER
+
+
+def _route(key: str) -> str:
+    """``Kimi Code · China (kimi.com)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``:
+    a crossing key's provider and place as a person reads them (``Provider.place_label``);
+    the provider's label for a key with no place."""
+    name, _, place = key.partition("@")
+    found = claude_provider.provider_row(name)
+    if found is None:
+        return AGENT_OWN_PROVIDER
+    if not place:
+        return found.label
+    region, _, profile = place.partition("/")
+    return found.place_label(region, profile)
 
 
 def _gone(slot: int | None) -> str:
     return f"slot {slot}, since removed" if slot is not None else "a slot since removed"
+
+
+def _runs_on(on: str, source: Routed | None, source_key: str, leaving: int | None) -> str:
+    """``it runs on Kimi Code (account 2)``: what a session keyed ``source_key`` runs on, and
+    its account (``source``, slot ``leaving`` now): that account, or its slot since removed, or
+    since re-keyed to another route of the same provider (the tester's T2 on #146: an Ergo
+    session keeps the route it started on after a re-key moves its slot, so the slot is there
+    but no longer the session's). Never a parenthesis inside or beside another (T5): when
+    ``on`` or the account's words hold one (a route's ``(Bedrock)``), the account follows
+    after a comma."""
+    now = None if source is None else _provider_key(source)
+    if source is not None and now is not None and _same_route(now, source_key):
+        where = source.name
+    elif source is not None and now is not None and _name(now) == _name(source_key):
+        where = f"{source.name}, re-keyed since to {_route(now)}"
+    else:
+        where = _gone(leaving)
+    if "(" in on or "(" in where:
+        return f"it runs on {on}, through {where},"
+    return f"it runs on {on} ({where})"
 
 
 def _article(word: str) -> str:
