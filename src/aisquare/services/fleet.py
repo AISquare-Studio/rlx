@@ -4119,6 +4119,8 @@ class _PaneView:
     pid: int | None = None
     """The pid tmux started in the pane (``WindowInfo.pid``), where the window listing said
     it; ``None`` from a pane's own facts, which do not ask (:func:`_with_suspended`)."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, which lay its screen out (:func:`_look_once`)."""
 
 
 class _Held:
@@ -4435,6 +4437,7 @@ def _observe(
                     window.current_command,
                     output_at.get(pane_id),
                     window.pid,
+                    window.size,
                 )
                 continue
             if placement.row.ended_at is not None and placement.row.id not in also:
@@ -4450,6 +4453,7 @@ def _observe(
                     facts.dead_status,
                     facts.current_command,
                     output_at.get(pane_id),
+                    size=(facts.width, facts.height),
                 )
                 if facts.server_started is not None:
                     said.append(facts.server_started)
@@ -4726,9 +4730,10 @@ def unread_dialog_detail(asking: str) -> str:
 
 
 _Said = TypeVar("_Said")
-_Looks = dict[tuple[str, str, str], tuple[datetime, _Said]]
+_Looks = dict[tuple[str, str, str], tuple[tuple[datetime, tuple[int, int] | None], _Said]]
 """What was last read off each agent's screen, by (its server's address, its pane id, the
-agent's id): the pane's ``last_output`` then, and what it said (:func:`_look_once`)."""
+agent's id): the pane's ``last_output`` and its size then, and what it said
+(:func:`_look_once`)."""
 
 _DIALOG_READS: _Looks[str | None] = {}
 """:func:`_held_at_dialog`'s last look at each agent's pane."""
@@ -4742,16 +4747,20 @@ def _look_once(
     looks: _Looks[_Said],
     placement: Placed,
     last_output: datetime,
+    size: tuple[int, int] | None,
     rows: Callable[[], list[str] | None],
     read: Callable[[list[str]], _Said],
 ) -> _Said | None:
     """What ``read`` says of ``placement``'s screen, from one capture (``rows``) per change of
-    it: a pane that has printed nothing since ``last_output`` shows what it showed, so what was
-    said then is said again and nothing is captured. ``None`` when no capture could be made,
-    which is not remembered: the next read tries again."""
+    it: a pane that has printed nothing since ``last_output``, at the same ``size``, shows what
+    it showed, so what was said then is said again and nothing is captured. Both, as a resize
+    lays a screen out anew with no output of the program's, and one laid out too narrow to read
+    would be said of it at any width. ``None`` when no capture could be made, which is not
+    remembered: the next read tries again."""
     key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    shown = (last_output, size)
     seen = looks.get(key)
-    if seen is not None and seen[0] == last_output:
+    if seen is not None and seen[0] == shown:
         return seen[1]
     lines = rows()
     if lines is None:
@@ -4759,7 +4768,7 @@ def _look_once(
     said = read(lines)
     if len(looks) >= _LOOKS_KEPT:
         looks.clear()
-    looks[key] = (last_output, said)
+    looks[key] = (shown, said)
     return said
 
 
@@ -4813,6 +4822,7 @@ def _held_at_dialog(
         _DIALOG_READS,
         placement,
         pane.last_output,
+        pane.size,
         rows,
         lambda lines: pane_screen.unhooked_dialog(placement.agent, lines),
     )
@@ -4834,6 +4844,7 @@ def _idle_at_its_box(
         _IDLE_READS,
         placement,
         pane.last_output,
+        pane.size,
         rows,
         lambda lines: pane_idle.box_idle_in(placement.agent, lines),
     )
