@@ -23,8 +23,9 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from tests.live_fleet import (
     child_env,
     follower_argv,
     hook,
+    quiet,
     read_line,
     rlx,
     spawn,
@@ -334,36 +336,75 @@ def test_its_chips_are_asqs_agent_for_agent(fleet: Fleet) -> None:
 # --- one read for every project ----------------------------------------------------------------
 
 
+@dataclass
+class Asked:
+    """What a read asked: its store sessions, and each tmux command with the thread it ran on."""
+
+    store: int = 0
+    tmux: list[tuple[str, str]] = field(default_factory=list)
+
+    def taken(self) -> tuple[int, list[tuple[str, str]]]:
+        """What was asked since the last look."""
+        said = (self.store, self.tmux[:])
+        self.store = 0
+        self.tmux.clear()
+        return said
+
+
 @pytest.fixture
-def counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
-    """How many store sessions and tmux processes a read starts."""
-    counts = {"store": 0, "tmux": 0}
+def asked(monkeypatch: pytest.MonkeyPatch) -> Asked:
+    """Every store session and tmux process a read starts, each tmux one named."""
+    said = Asked()
     from aisquare.core.store import store_session as real_session
 
     real_tmux = tmux_core._tmux
 
     def session() -> Any:
-        counts["store"] += 1
+        said.store += 1
         return real_session()
 
     def tmux(argv: Any, stdin: Any, *, timeout: Any = None) -> Any:
-        counts["tmux"] += 1
+        said.tmux.append((_subcommand(list(argv)[1:]), threading.current_thread().name))
         return real_tmux(argv, stdin, timeout=timeout)
 
     monkeypatch.setattr(fleet_service, "store_session", session)
     monkeypatch.setattr(tmux_core, "_tmux", tmux)
-    yield counts
+    return said
 
 
 def test_one_read_is_one_store_session_and_one_listing_however_many_projects(
-    fleet: Fleet, counted: dict[str, int]
+    fleet: Fleet, asked: Asked
 ) -> None:
+    listing = [("list-panes", threading.current_thread().name)]
     read = fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False)
-    assert len(read.projects) == 2 and counted == {"store": 1, "tmux": 1}, counted
-    counted.update(store=0, tmux=0)
+    first = asked.taken()
+    assert first == (1, listing), first
+    assert len(read.projects) == 2
     fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False, reuse=read)
-    assert counted == {"store": 0, "tmux": 1}, counted  # the store's half taken again
+    again = asked.taken()  # the store's half taken again
+    assert again == (0, listing), again
     assert rlx("--json", "fleet", "ls", "--all", "-P", read.projects[0].id)
+
+
+def test_a_waiting_pane_that_drew_after_its_last_hook_is_looked_at_once(
+    fleet: Fleet, asked: Asked
+) -> None:
+    """For a dialog no hook tells of: one ``capture-pane`` once the pane has gone quiet, and
+    none again until it prints, however many reads follow. A waiting agent costs a follower one
+    look per change of its screen, never one per read."""
+    here = threading.current_thread().name
+    pane = fleet[0][2][0].pane_id
+    fleet_service.server().run("send-keys", "-t", pane, "-l", "x")  # echoed: it drew
+    time.sleep(1)
+    _until("the pane is quiet again", quiet, 20)
+    asked.taken()
+    read = fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False)
+    looked = asked.taken()
+    assert looked == (1, [("list-panes", here), ("capture-pane", here)]), looked
+    for reuse in (None, read):  # the store read again, and not
+        fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False, reuse=reuse)
+        _, again = asked.taken()
+        assert again == [("list-panes", here)], again
 
 
 def test_ended_rows_are_derived_once_and_read_as_a_fresh_derivation_reads_them(
