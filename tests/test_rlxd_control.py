@@ -329,7 +329,9 @@ def test_a_pane_hidden_as_it_sizes_the_pty_still_says_it_was_resized_later(
         app = Host(rlxd_host.RlxdView("rlxd/pty"), PTY)
         async with app.run_test(size=(80, 20)) as pilot:
             pane = app.pane
-            assert "pty.resize" in [method for method, _, _ in _last().asked]
+            await wait_until(
+                pilot, lambda: "pty.resize" in [method for method, _, _ in _last().asked]
+            )
             pane.display = False
             await wait_until(pilot, lambda: pane._link is None)
             pane.display = True
