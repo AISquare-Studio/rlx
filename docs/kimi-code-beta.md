@@ -43,8 +43,8 @@ npm install -g @moonshot-ai/kimi-code@2.9.0
 kimi --version
 ```
 
-2.9.0 is the release rlx's native tests run on, and the oldest rlx drives. It is also the
-first release with `/workspace`, the command that moves a login to a Business workspace.
+2.9.0 is the release rlx's native tests run on, and the oldest rlx drives. It has
+`/workspace`, the command that moves a login to a Business workspace.
 rlx hasn't measured 2.9.1 or 2.10.0 yet. 2.10.0 fixes "valid `config.toml` configurations
 causing errors during sign-in, sign-out, or workspace switching". rlx writes its hooks into
 that file, which is why step 3 comes before step 5.
@@ -52,8 +52,8 @@ that file, which is why step 3 comes before step 5.
 ## 3. Sign in, then move to your Business workspace
 
 Kimi Code keeps its login in its home folder: `KIMI_CODE_HOME` if your shell sets it,
-`~/.kimi-code` otherwise. In this beta, rlx runs its Kimi agents on that same home, so you
-sign in once, here.
+`~/.kimi-code` otherwise. rlx runs its Kimi agents on that home until you add Kimi Code
+accounts of rlx's own (step 5), so this page signs in once, there.
 
 ```sh
 kimi login --region global          # a kimi.ai account; --region mainland-cn for kimi.com
@@ -142,9 +142,13 @@ rlx fleet ls
 
 What to expect from a Kimi agent in this beta:
 
-- **Every Kimi agent runs on your one home:** the same login, workspace and plan quota. When
-  a quota runs out, the agent stops as limited. There's no other Kimi account for it to move
-  to yet.
+- **With no Kimi Code accounts of rlx's own, every Kimi agent runs on your one home,** on
+  its login, workspace and plan quota, and stops as limited when that quota runs out. Add and
+  enable accounts (`rlx accounts add --agent kimi`, `rlx accounts enable <slot>`), and when an
+  agent's account reaches its monthly quota, rlx moves the agent to another enabled one with
+  room, where it starts fresh with a hand-off brief. On a Business seat, each such account must
+  be on the Business workspace: `rlx accounts list` shows the workspace each login is on, and
+  `rlx accounts workspace <slot>` opens Kimi Code in its home for `/workspace`.
 - **Approvals show the agent as needing you,** in `rlx fleet ls` and the TUI. Answer in its
   pane.
 - **rlx never types a line that starts with `/` or `!` into a Kimi agent.** Kimi Code takes
@@ -155,22 +159,13 @@ What to expect from a Kimi agent in this beta:
 
 ## What's left before rc/kimi-cli ships in a release
 
-- **Workspace and plan in rlx:** [#968](https://github.com/AISquare-Studio/rlx/pull/968)
-  (task #5):
-  - rlx shows which workspace and plan each Kimi Code login is on, in `rlx accounts list`,
-    the Accounts page and `rlx doctor`;
-  - a login whose workspace has no Kimi Code is reported as that, with the fix, never as an
-    agent that failed to start, and automatic choice skips it;
-  - `rlx accounts workspace <slot>` opens Kimi Code in a slot's home for its `/workspace`, so
-    a slot `rlx accounts add --agent kimi` made can move to a Business workspace too.
-
-  Until it lands, step 3 is done by hand, in your own home.
 - **Native agents ask first:** [#972](https://github.com/AISquare-Studio/rlx/pull/972)
   (task #7): a native Kimi agent asks a person before a force push, a remote branch or tag
-  delete, a pull request merge or a repository delete, and is refused them where nobody can
-  answer. No Kimi credential reaches the commands it runs.
-- **KB4, a limit-driven move between two Kimi Code slots:** its draft branch,
-  `fleet/solar-sparrow/01m933cf-kimi-kb4-carry`, isn't in a PR yet.
+  delete, a merge (a pull request's, or a branch's through GitHub's API) or a repository
+  delete, and is refused them where nobody can answer. No Kimi credential reaches the
+  commands it runs.
+- **KB4, the hand-over resumes the same Kimi Code session** instead of starting fresh with
+  a brief. Its draft branch, `fleet/solar-sparrow/01m933cf-kimi-kb4-carry`, isn't in a PR yet.
 - **The older Kimi PRs:** [#864](https://github.com/AISquare-Studio/rlx/pull/864),
   [#866](https://github.com/AISquare-Studio/rlx/pull/866) (Kimi behind `[experimental]`)
   and [#772](https://github.com/AISquare-Studio/rlx/pull/772). Task #6 posted a decision on
