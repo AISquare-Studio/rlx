@@ -589,10 +589,10 @@ class StreamTranslator:
     scanned: str = ""
     text_tool_calls: int = 0
     shape: dict[str, int] = field(default_factory=dict)
-    secrets: tuple[str | None, ...] = ()
-    """What Bedrock's words lose before they are cut or kept (the request's key)."""
     """What the stream held, for the bridge's log line: blocks by kind (``reasoning``,
     ``signed``, ``redacted``, ``text``, ``tools``)."""
+    secrets: tuple[str | None, ...] = ()
+    """What Bedrock's words lose before they are cut or kept (the request's key)."""
     bedrock_stop: str | None = None
     """Converse's own ``stopReason`` (``malformed_tool_use`` among them), for the log."""
 

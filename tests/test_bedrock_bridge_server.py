@@ -106,6 +106,40 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBedrock]:
 
 @pytest.fixture
 def bridge(tmp_path: Path, fake: FakeBedrock) -> Iterator[Bridge]:
+    yield from _serving_bridge(tmp_path, fake)
+
+
+SMALL = 4
+
+
+@pytest.fixture
+def small_bridge(
+    tmp_path: Path, fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Bridge]:
+    """A bridge with :data:`SMALL` places, so a test fills it with a few sockets."""
+    monkeypatch.setattr(server, "MAX_CONNECTIONS", SMALL)  # how round 4 sized its places
+    monkeypatch.setattr(server.BridgeServer, "places", SMALL, raising=False)
+    yield from _serving_bridge(tmp_path, fake)
+
+
+def _tell_the_peer_only(sock: Any) -> None:
+    import socket
+
+    with contextlib.suppress(OSError, ValueError):
+        socket.socket.shutdown(sock, socket.SHUT_WR)
+
+
+@pytest.fixture(params=["shut", "as_on_windows"])
+def cut(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """How a cut request's socket behaves: shut down both ways, which wakes the worker's read
+    on macOS and Linux; or as on Windows, where it tells Bedrock but the read waiting on it
+    sleeps on (CI's windows-py3.12 shards at 881930278)."""
+    if request.param == "as_on_windows":
+        monkeypatch.setattr(upstream, "_shut", _tell_the_peer_only)
+    return str(request.param)
+
+
+def _serving_bridge(tmp_path: Path, fake: FakeBedrock) -> Iterator[Bridge]:
     slot, token = _slot(tmp_path)
     srv = server.bind_slot(slot)
     slot_files.write_state(
@@ -1314,7 +1348,7 @@ def test_health_says_how_many_requests_are_in_flight(bridge: Bridge) -> None:
 # 9: Esc in Bedrock's silence is seen without a ping (the Esc test above, at the real ping)
 
 
-def test_a_hang_up_before_bedrocks_head_comes_is_seen_at_once(bridge: Bridge) -> None:
+def test_a_hang_up_before_bedrocks_head_comes_is_seen_at_once(bridge: Bridge, cut: str) -> None:
     import socket
 
     assert server.HEADERS_GRACE_S >= 5  # the real wait for Bedrock's head, not a short one
@@ -1749,8 +1783,9 @@ def _drained(sock: Any) -> bytes:
 
 
 def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_threads_bounded(
-    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
+    bridge = small_bridge
     import socket
 
     pump = server._pump_upstream
@@ -1766,7 +1801,8 @@ def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_thre
     before, peak = threading.active_count(), threading.active_count()
     slow: list[socket.socket] = []
     try:
-        for _ in range(server.MAX_CONNECTIONS + 20):  # each sends half a request, then nothing
+        places = SMALL + server.KEPT_FOR_RLX  # rlx's kept places take the first ones past
+        for _ in range(places + 20):  # each sends half a request, then nothing
             sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
             sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n")
             slow.append(sock)
@@ -1783,26 +1819,29 @@ def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_thre
         assert turned.status == 503 and turned.getheader("x-should-retry") == "true"
         turned.read()
         peak = max(peak, threading.active_count())
-        assert peak <= before + server.MAX_CONNECTIONS + 5, (before, peak)
+        assert peak <= before + places + 5, (before, peak)
         assert server.BridgeServer.request_queue_size >= server.MAX_CONNECTIONS
         assert bridge.fake.received == []
     finally:
         for sock in slow:
             sock.close()
     deadline = time.monotonic() + 15
-    while threading.active_count() > before + 5 and time.monotonic() < deadline:
+    while (
+        bridge.srv.connections or threading.active_count() > before + 1
+    ) and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert threading.active_count() <= before + 5  # every handler thread given back
+    assert bridge.srv.connections == 0  # every place given back
+    assert threading.active_count() <= before + 1  # every handler's thread; the closer stays
 
     held = threading.Event()  # hang-ups while Bedrock holds its answer: workers joined
     try:
-        for _ in range(10):
+        for _ in range(SMALL):
             reply = bedrock_fake.stream_reply(text="held")
             reply.hold = held
             bridge.fake.queue.append(reply)
         hung: list[socket.socket] = []
         body = json.dumps(_ask()).encode()
-        for _ in range(10):
+        for _ in range(SMALL):
             sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
             sock.sendall(
                 b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
@@ -1811,11 +1850,11 @@ def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_thre
             )
             hung.append(sock)
         deadline = time.monotonic() + 10
-        while len(bridge.fake.received) < 10 and time.monotonic() < deadline:
+        while len(bridge.fake.received) < SMALL and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert len(bridge.fake.received) == 10
+        assert len(bridge.fake.received) == SMALL
         for sock in hung:
-            sock.close()  # Esc, ten times
+            sock.close()  # Esc, on every place
 
         def workers() -> list[threading.Thread]:
             return [
@@ -1831,3 +1870,341 @@ def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_thre
         held.set()
     bridge.fake.queue.append(bedrock_fake.stream_reply(text="still answering"))
     assert _events(bridge.call("POST", "/v1/messages", _ask()))[-1][0] == "message_stop"
+
+
+# round 5: a full bridge keeps answering rlx; a cut ends its read on every system
+
+
+def _held_open(port: int, count: int, *, half: bool = True) -> list[Any]:
+    """``count`` connections to ``port``, each sending half a request (or nothing), held."""
+    import socket
+
+    held = []
+    for _ in range(count):
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        if half:
+            sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        held.append(sock)
+    return held
+
+
+def _until_turned_away(srv: server.BridgeServer, count: int) -> None:
+    deadline = time.monotonic() + 10
+    while srv.turned_away < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert srv.turned_away >= count, srv.turned_away
+
+
+def test_a_full_bridge_still_answers_rlxs_own_calls_on_the_places_it_keeps(
+    small_bridge: Bridge,
+) -> None:
+    bridge = small_bridge
+    before = threading.active_count()
+    held = _held_open(bridge.srv.port, SMALL)  # every place a turn can have, taken
+    try:
+        deadline = time.monotonic() + 10
+        while threading.active_count() < before + SMALL and time.monotonic() < deadline:
+            time.sleep(0.01)
+        turn = bridge.call("POST", "/v1/messages", _ask())  # a turn now waits for a place
+        assert turn.status == 503 and turn.getheader("x-should-retry") == "true"
+        turn.read()
+        nonce = "ab" * 16
+        proof = bridge.call("GET", f"{server.PROOF}?nonce={nonce}", token=None)
+        assert proof.status == 200
+        said = json.loads(proof.read())["proof"]
+        assert said == server.proof(bridge.token, nonce, bridge.srv.port, os.getpid())
+        health = bridge.call("GET", server.HEALTH)
+        assert health.status == 200 and json.loads(health.read())["connections"] >= SMALL
+        assert bridge.fake.received == []
+    finally:
+        for sock in held:
+            sock.close()
+
+
+def test_turning_connections_away_never_holds_the_places_kept_for_rlx(
+    small_bridge: Bridge,
+) -> None:
+    bridge = small_bridge
+    held = _held_open(bridge.srv.port, SMALL)
+    kept = _held_open(bridge.srv.port, server.KEPT_FOR_RLX)  # rlx's places, silent
+    past = _held_open(bridge.srv.port, 20, half=False)  # turned away: they never send
+    try:
+        _until_turned_away(bridge.srv, 20)
+        for sock in kept:
+            sock.close()  # the kept places come free
+        began = time.monotonic()
+        while True:  # the next look of rlx's is answered at once, not behind the 20
+            health = bridge.call("GET", server.HEALTH)
+            if health.status == 200:
+                break
+            health.read()
+            assert time.monotonic() - began < 2, "rlx's call waited behind the turned away"
+            time.sleep(0.02)
+        assert time.monotonic() - began < 2
+    finally:
+        for sock in held + past:
+            sock.close()
+
+
+def test_a_full_bridge_says_so_once_in_its_log_and_state_for_the_doctor(
+    small_bridge: Bridge,
+) -> None:
+    bridge = small_bridge
+    held = _held_open(bridge.srv.port, SMALL + server.KEPT_FOR_RLX)
+    past = _held_open(bridge.srv.port, 10, half=False)
+    try:
+        _until_turned_away(bridge.srv, 10)
+        path = slot_files.folder(bridge.slot) / slot_files.LOG
+        deadline = time.monotonic() + 5
+        while "full:" not in path.read_text(encoding="utf-8") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        log = path.read_text(encoding="utf-8")
+        assert log.count("full:") == 1  # once a minute at most, not once a connection
+        assert f"full: {SMALL} connections answered at once" in log
+        state = slot_files.read_state(bridge.slot)
+        assert state is not None and state.full_at is not None
+        assert time.time() - state.full_at < 30
+    finally:
+        for sock in held + past:
+            sock.close()
+
+
+def test_a_cut_ends_a_read_on_bedrock_that_the_system_does_not_wake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import socket
+
+    monkeypatch.setattr(upstream, "_shut", lambda sock: None)  # the shutdown wakes nothing
+    ours, theirs = socket.socketpair()
+    try:
+        ours.settimeout(upstream.READ_SLICE_S)
+        cancel = upstream.Cancel()
+        assert cancel.keep_socket(ours)
+        reads = upstream._SlicedReads(io.BytesIO(), ours, cancel, 3.0)  # a cut, well before
+        timer = threading.Timer(0.3, cancel.cut)
+        began = time.monotonic()
+        timer.start()
+        with pytest.raises(ConnectionAbortedError):
+            reads.readinto(bytearray(16))
+        assert time.monotonic() - began < 0.3 + 3 * upstream.READ_SLICE_S
+        timer.join(5)
+        waited = upstream._SlicedReads(
+            io.BytesIO(), ours, None, 0.6
+        )  # nothing comes: the whole wait, then
+        began = time.monotonic()
+        with pytest.raises(TimeoutError):
+            waited.readinto(bytearray(16))
+        assert 0.5 <= time.monotonic() - began < 0.6 + 3 * upstream.READ_SLICE_S
+        theirs.sendall(b"frame")
+        assert (
+            upstream._SlicedReads(io.BytesIO(), ours, upstream.Cancel(), 5.0).readinto(
+                bytearray(16)
+            )
+            == 5
+        )
+        reads.close()
+        waited.close()
+    finally:
+        ours.close()
+        theirs.close()
+
+
+def test_a_proc_start_naming_the_very_process_counts_its_session_through_a_clock_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import procs
+
+    monkeypatch.setattr(procs, "alive", lambda pid: True)
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    written = sessions / "4242.json"
+    token = ""
+    monkeypatch.setattr(procs, "inspect", lambda pid: procs.ProcInfo(1, token, "claude"))
+    began = {"startedAt": _STARTED * 1000}
+    # Linux, the clock stepped an hour on: btime moved with it, startedAt did not
+    monkeypatch.setattr(server, "PLATFORM", "linux")
+    monkeypatch.setattr(server, "_boot_epoch", lambda: _STARTED - 383.55 + 3600)
+    monkeypatch.setattr(server, "_ticks_per_second", lambda: 100)
+    token = "bb9d1dac.38355"
+    for proc_start, counted in (("38355", True), ("38356", False), ("", False)):
+        written.write_text(json.dumps({**began, "procStart": proc_start}), encoding="utf-8")
+        assert server.sessions_running(tmp_path) == ([4242] if counted else []), proc_start
+    # macOS: ps's start time, the same words (its own spacing), an hour after startedAt
+    monkeypatch.setattr(server, "PLATFORM", "darwin")
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: 0.0)
+    token = _lstart(_STARTED + 3600)
+    for proc_start, counted in (
+        (token, True),
+        (token.replace(" ", "  ", 1), True),
+        (_lstart(_STARTED + 3601), False),
+    ):
+        written.write_text(json.dumps({**began, "procStart": proc_start}), encoding="utf-8")
+        assert server.sessions_running(tmp_path) == ([4242] if counted else []), proc_start
+    # Windows: its form has not been seen, so procStart is never taken for the process
+    monkeypatch.setattr(server, "PLATFORM", "win32")
+    token = str(int((_STARTED + 3600 + 11_644_473_600) * 10_000_000))
+    written.write_text(json.dumps({**began, "procStart": token}), encoding="utf-8")
+    assert server.sessions_running(tmp_path) == []
+    assert not server.same_start({"procStart": token}, token, "win32")
+    assert not server.same_start({"procStart": "x" * 65}, "a." + "x" * 65, "linux")
+
+
+def test_nothing_in_a_session_file_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    pid = os.getppid()  # alive, and not this process
+    written = sessions / f"{pid}.json"
+    written.write_text("[" * 200_000, encoding="utf-8")  # nested past Python's depth
+    assert server.sessions_running(tmp_path) == [pid]
+    monkeypatch.setattr(server, "PLATFORM", "darwin")
+    long_year = {"procStart": "Thu Jan  1 00:00:00 " + "9" * 5000}
+    assert server.session_began(long_year, "darwin") is None
+    written.write_text(json.dumps(long_year), encoding="utf-8")
+    assert server.sessions_running(tmp_path) == [pid]
+    assert server.started_epoch("1" * 5000, "win32") is None
+    assert server.started_epoch("ab." + "1" * 5000, "linux") is None
+
+
+def test_a_stop_whose_asker_hung_up_before_the_answer_still_ends_the_bridge(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = server.Handler._send_json
+
+    def hung_up(self: server.Handler, status: int, data: dict[str, Any], **kwargs: Any) -> None:
+        if data == {"ok": True}:
+            raise ConnectionResetError("the asker reset the connection")
+        sent(self, status, data, **kwargs)
+
+    monkeypatch.setattr(server.Handler, "_send_json", hung_up)
+    with contextlib.suppress(OSError, http.client.HTTPException):
+        bridge.call("POST", server.STOP, {}).read()
+    deadline = time.monotonic() + 5
+    while not bridge.srv.ended.is_set() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert bridge.srv.ended.is_set()  # never left refusing every turn while it says ok
+
+
+def test_each_constant_and_field_has_its_own_docstring() -> None:
+    import ast
+    import inspect
+
+    from aisquare.services.bedrock_bridge import converse
+
+    def said_after(body: list[ast.stmt], name: str) -> str:
+        for at, node in enumerate(body):
+            target = node.target if isinstance(node, ast.AnnAssign) else None
+            if isinstance(target, ast.Name) and target.id == name:
+                after = body[at + 1] if at + 1 < len(body) else None
+                if isinstance(after, ast.Expr) and isinstance(after.value, ast.Constant):
+                    return str(after.value.value)
+                return ""
+        raise AssertionError(f"no {name}")
+
+    module = ast.parse(inspect.getsource(server)).body
+    assert "<pid>.json" in said_after(module, "SESSIONS")
+    assert "start tokens" in said_after(module, "PLATFORM")
+    assert "<pid>.json" not in said_after(module, "PLATFORM")
+    translator = next(
+        node
+        for node in ast.parse(inspect.getsource(converse)).body
+        if isinstance(node, ast.ClassDef) and node.name == "StreamTranslator"
+    )
+    assert "blocks by kind" in said_after(translator.body, "shape")
+    assert "key" in said_after(translator.body, "secrets")
+
+
+def test_a_silent_connection_holds_a_kept_place_only_a_moment(
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = small_bridge
+    monkeypatch.setattr(server, "KEPT_READ_S", 0.5)
+    held = _held_open(bridge.srv.port, SMALL)
+    silent = _held_open(bridge.srv.port, server.KEPT_FOR_RLX, half=False)
+    try:
+        time.sleep(0.5 + 1.0)  # each kept place let go of its silent connection
+        health = bridge.call("GET", server.HEALTH)
+        assert health.status == 200
+        health.read()
+    finally:
+        for sock in held + silent:
+            sock.close()
+
+
+def test_a_kept_place_answers_one_request_then_closes(small_bridge: Bridge) -> None:
+    import socket
+
+    bridge = small_bridge
+    held = _held_open(bridge.srv.port, SMALL)
+    try:
+        deadline = time.monotonic() + 10
+        while bridge.srv.connections < SMALL and time.monotonic() < deadline:
+            time.sleep(0.01)
+        asked = f"GET {server.PROOF}?nonce={'cd' * 16} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+        try:
+            sock.sendall(asked.encode() * 2)  # two on one connection
+            said = _drained(sock)
+        finally:
+            sock.close()
+        assert said.count(b"HTTP/1.1 200 ") == 1, said[:200]
+    finally:
+        for each in held:
+            each.close()
+
+
+def test_the_bridge_fits_its_places_to_the_files_it_may_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("Windows has no open-file limit on sockets")
+    import resource
+
+    raised: list[tuple[int, int]] = []
+    limits = {"now": (256, 256)}
+    monkeypatch.setattr(resource, "getrlimit", lambda which: limits["now"])
+
+    def setrlimit(which: int, wanted: tuple[int, int]) -> None:
+        if wanted[0] > limits["now"][1] != resource.RLIM_INFINITY:
+            raise ValueError("over the hard limit")
+        raised.append(wanted)
+        limits["now"] = wanted
+
+    monkeypatch.setattr(resource, "setrlimit", setrlimit)
+    spare = 256 - server.KEPT_FOR_RLX - server.TURN_AWAY_QUEUE - server.FILES_OF_ITS_OWN
+    assert server.fitted_places() == min(server.MAX_CONNECTIONS, spare // 2)  # stuck at 256
+    assert raised == []
+    limits["now"] = (256, resource.RLIM_INFINITY)  # macOS from a shell: raised, then all
+    assert server.fitted_places() == server.MAX_CONNECTIONS
+    assert raised == [(server.FILES_WANTED, resource.RLIM_INFINITY)]
+    limits["now"] = (1024, 2048)
+    assert server.fitted_places() == min(server.MAX_CONNECTIONS, (2048 - 132) // 2)
+    assert server.fitted_places(8) == 8
+
+
+def test_an_idle_kept_alive_connection_lets_its_place_go(
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    bridge = small_bridge
+    monkeypatch.setattr(server, "KEEP_ALIVE_S", 1.0, raising=False)
+    sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10)
+    try:
+        sock.sendall(
+            f"GET {server.HEALTH} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"x-api-key: {bridge.token}\r\n\r\n".encode()
+        )
+        began = time.monotonic()
+        said = _drained(sock)  # the answer, then the bridge's close once the connection idles
+        assert said.startswith(b"HTTP/1.1 200 ")
+        assert b"keep-alive: timeout=1\r\n" in said.lower()
+        assert time.monotonic() - began < 1.0 + 2.0  # closed, not held for the client timeout
+    finally:
+        sock.close()
+    deadline = time.monotonic() + 5
+    while bridge.srv.connections and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert bridge.srv.connections == 0

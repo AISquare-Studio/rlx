@@ -83,11 +83,41 @@ PORT_RANGE: Final = (20_000, 32_000)
 32768, macOS and Windows from 49152), so an outgoing connection is never handed it while the
 bridge is down and the slot's base URL keeps working when it comes back."""
 PORT_TRIES: Final = 20
-MAX_CONNECTIONS: Final = 64
-"""How many connections the bridge answers at once, each on its own thread: Claude Code keeps
-a handful (a turn, its side requests, a few subagents). One more is answered at once with a
-503 that Claude Code retries, on the accepting thread, so no client (one that opens connection
-after connection, or never sends its request) can make the bridge start threads without end."""
+MAX_CONNECTIONS: Final = 256
+"""How many connections the bridge answers at once, each on its own thread. Measured: a Claude
+Code session sends its requests one after another on one kept-alive connection (a ``claude
+-p`` turn that reads, edits and answers held 1), and each subagent running at the same time
+adds one (10 subagents held 10). An idle connection holds its place no longer than
+:data:`KEEP_ALIVE_S`, so what fills the bridge is requests in flight: twenty sessions each
+with ten subagents asking at once stay under it. Safe at that size: a place costs at most two
+threads (its connection's, and while a turn streams the one reading Bedrock) and two files,
+so a full bridge runs some 520 threads and 650 files, within the open-file limit it raises
+itself to (:func:`fitted_places`). One more connection is answered with a 503 that Claude
+Code retries, so no client can make the bridge start threads without end."""
+KEEP_ALIVE_S: Final = 5.0
+"""How long a kept-alive connection may sit between two requests before the bridge closes it
+(as Apache does by default), said in each answer's ``Keep-Alive`` header so the client lets go
+first: between a session's turns, or its subagents' tool calls, no place is held."""
+KEPT_FOR_RLX: Final = 4
+"""Places kept past :data:`MAX_CONNECTIONS` for rlx's own calls (``/_bridge/``: the proof,
+health and stop that the key helper, every start and the doctor make), so a full bridge still
+answers them and is never taken for one that does not. A connection on a kept place has
+:data:`KEPT_READ_S` to send its request's head and is answered once; any other request there
+gets the 503."""
+KEPT_READ_S: Final = 3.0
+BRIDGE_PATHS: Final = "/_bridge/"
+TURN_AWAY_QUEUE: Final = 64
+"""Turned-away connections the bridge lingers on at once (:data:`TURN_AWAY_S`); past that one
+is closed as soon as its 503 is written."""
+FILES_WANTED: Final = 4096
+"""The open-file limit the bridge raises its own soft limit to, where the hard limit allows:
+a bridge started from a shell gets macOS's 256, which its places would outgrow."""
+FILES_OF_ITS_OWN: Final = 64
+"""Files the bridge's process keeps besides its connections (the interpreter's, the listening
+socket, the slot's log and state as they are written)."""
+FULL_NOTE_EVERY_S: Final = 60.0
+"""How often, at most, a bridge that is turning connections away says so in its log and
+state (the doctor's row)."""
 WORKER_JOIN_S: Final = 5.0
 """How long a request waits for its upstream worker once Bedrock's request was cut: the cut
 ends the worker's read at once, so it is gone well within this."""
@@ -111,6 +141,7 @@ HEALTH: Final = "/_bridge/health"
 STOP: Final = "/_bridge/stop"
 PROOF: Final = "/_bridge/proof"
 SESSIONS: Final = "sessions"
+"""Where Claude Code keeps one ``<pid>.json`` per session running in a config dir."""
 SESSION_SLACK_S: Final = 120.0
 """How much later than its session says it began the process holding a session file's pid may
 have started and still count as that session: two minutes, for the clock stepping between the
@@ -118,7 +149,6 @@ two readings. A pid recycled since started later than that. Counting a stranger'
 keeps an idle bridge alive a while; missing a live session would lose the slot's port."""
 PLATFORM: Final = sys.platform
 """The system ``core.procs``' start tokens are read for (a test names another)."""
-"""Where Claude Code keeps one ``<pid>.json`` per session running in a config dir."""
 
 
 def proof(token: str, nonce: str, port: int, pid: int) -> str:
@@ -134,15 +164,13 @@ def nonce_ok(nonce: str) -> bool:
 
 
 TURN_AWAY_S: Final = 0.25
-"""How long the accepting thread lingers on a connection it turned away, reading what the
-client sends, so the close that follows is a clean one and never a reset that would throw away
-the 503 before the client read it. A flood past the cap is accepted no faster than this."""
+"""How long the bridge lingers on a connection it turned away, reading what the client sends,
+so the close that follows is a clean one and never a reset that would throw away the 503
+before the client read it."""
 
 
-def _turn_away(sock: Any) -> None:
-    """Answer a connection past :data:`MAX_CONNECTIONS` with a 503 Claude Code retries, without
-    handling its request: a short write, the bridge's side closed, and what the client sends for
-    :data:`TURN_AWAY_S` read and dropped."""
+def _full_answer() -> bytes:
+    """The 503 Claude Code retries, as a full bridge writes it, whole."""
     body = json.dumps(
         error_body(503, "the bridge is answering as many connections as it takes; retry")
     ).encode()
@@ -151,23 +179,121 @@ def _turn_away(sock: Any) -> None:
         f"content-length: {len(body)}\r\nx-should-retry: true\r\nretry-after: 1\r\n"
         "connection: close\r\n\r\n"
     ).encode()
+    return head + body
+
+
+class _Closer:
+    """One thread that lingers on the connections a full bridge turned away (their 503
+    written, the bridge's side shut), all at once: what each client sends is read and dropped
+    until it closes or :data:`TURN_AWAY_S` passes, then the socket is closed. The accepting
+    thread hands a socket over and goes back to accepting at once. It also says, once a
+    :data:`FULL_NOTE_EVERY_S`, that the bridge is turning connections away."""
+
+    def __init__(self, server: BridgeServer) -> None:
+        self._server = server
+        self._inbox: queue.Queue[Any] = queue.Queue(maxsize=TURN_AWAY_QUEUE)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._ended = False
+        self._noted_at: float | None = None
+
+    def linger_on(self, sock: Any) -> bool:
+        """Whether ``sock`` was taken; ``False`` when the closer holds as many as it takes."""
+        with self._lock:
+            if self._ended:
+                return False
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, daemon=True, name="bedrock-bridge-closer"
+                )
+                self._thread.start()
+        try:
+            self._inbox.put_nowait(sock)
+        except queue.Full:
+            return False
+        return True
+
+    def close_lingering(self) -> None:
+        with self._lock:
+            self._ended, thread = True, self._thread
+        if thread is not None:
+            with contextlib.suppress(queue.Full):
+                self._inbox.put_nowait(None)
+            thread.join(2 * TURN_AWAY_S + 1)
+        while True:
+            try:
+                left = self._inbox.get_nowait()
+            except queue.Empty:
+                return
+            if left is not None:
+                _closed(left)
+
+    def _run(self) -> None:
+        import selectors
+
+        lingering: dict[Any, float] = {}
+        with selectors.DefaultSelector() as watch:
+            while True:
+                try:
+                    sock = self._inbox.get(timeout=0.05 if lingering else 1.0)
+                except queue.Empty:
+                    sock = False
+                if sock is None:
+                    break
+                if sock is not False:
+                    try:
+                        watch.register(sock, selectors.EVENT_READ)
+                        lingering[sock] = time.monotonic() + TURN_AWAY_S
+                    except (OSError, ValueError):
+                        _closed(sock)
+                    self._note()
+                    continue  # take every waiting socket before reading any
+                for key, _ in watch.select(0) if lingering else ():
+                    if not _drained(key.fileobj):
+                        _forget(watch, lingering, key.fileobj)
+                now = time.monotonic()
+                for each in [each for each, until in lingering.items() if until <= now]:
+                    _forget(watch, lingering, each)
+            for each in list(lingering):
+                _forget(watch, lingering, each)
+
+    def _note(self) -> None:
+        now = time.monotonic()
+        if self._noted_at is not None and now - self._noted_at < FULL_NOTE_EVERY_S:
+            return
+        self._noted_at = now
+        with contextlib.suppress(Exception):  # a note never stops the closing
+            self._server.note_full()
+
+
+def _drained(sock: Any) -> bool:
+    """Read what ``sock`` has and drop it; ``False`` once the client closed or failed."""
+    try:
+        return bool(sock.recv(65536))
+    except BlockingIOError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _forget(watch: Any, lingering: dict[Any, float], sock: Any) -> None:
+    with contextlib.suppress(KeyError, OSError, ValueError):
+        watch.unregister(sock)
+    lingering.pop(sock, None)
+    _closed(sock)
+
+
+def _closed(sock: Any) -> None:
     with contextlib.suppress(OSError, ValueError):
-        sock.settimeout(TURN_AWAY_S)
-        sock.sendall(head + body)
-        sock.shutdown(socket.SHUT_WR)
-        until = time.monotonic() + TURN_AWAY_S
-        while (left := until - time.monotonic()) > 0:
-            sock.settimeout(left)
-            if not sock.recv(65536):
-                break
+        sock.close()
 
 
 def sessions_running(config_dir: Path) -> list[int]:
     """The pids of the Claude Code sessions running on the slot now. Each keeps
     ``sessions/<pid>.json`` in its config dir while it runs (2.1.318 and later). One whose
     process is gone (killed, so its file stayed) is not counted, nor one whose pid another
-    process has now (:func:`_same_session`). A name that is no pid is skipped; nothing in a
-    file can raise."""
+    process has now (:func:`_same_session`). A name that is no pid is skipped, and a file that
+    is no session's (unreadable, nested past Python's depth, numbers too long) counts."""
     try:
         entries = list((config_dir / SESSIONS).iterdir())
     except OSError:
@@ -194,16 +320,38 @@ def _same_session(entry: Path, pid: int) -> bool:
     under a running session the dear one."""
     try:
         said: Any = json.loads(entry.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # nested past Python's depth: unreadable
         return True
+    now = procs.inspect(pid)
+    token = now.started if now is not None else ""
+    if token and same_start(said, token, PLATFORM):
+        return True  # the very process: no clock in it
     began = session_began(said)
     if began is None:
         return True
-    now = procs.inspect(pid)
-    started = started_epoch(now.started, PLATFORM) if now is not None and now.started else None
+    started = started_epoch(token, PLATFORM) if token else None
     if started is None:
         return True
     return started <= began + SESSION_SLACK_S
+
+
+def same_start(said: object, token: str, platform: str | None = None) -> bool:
+    """Whether a session file's ``procStart`` names the start ``core.procs`` gives the process
+    holding its pid now (``token``), as Claude Code writes it where the form has been seen:
+    on Linux the bare ``starttime`` ticks (``38355`` beside rlx's ``bb9d1dac.38355``, CI's
+    2.1.318 and 2.1.346), on macOS ``ps``'s start time as rlx reads it. Ticks and ``ps``'s
+    words do not move when the clock steps; ``startedAt`` and the boot time do. ``False``
+    elsewhere, and where they differ (then ``startedAt`` decides)."""
+    start = said.get("procStart") if isinstance(said, dict) else None
+    if not isinstance(start, str) or not start or len(start) > 64:
+        return False
+    platform = platform or PLATFORM
+    if platform.startswith("linux"):
+        _, dot, ticks = token.rpartition(".")
+        return bool(dot) and ticks.isascii() and ticks.isdigit() and start == ticks
+    if platform == "darwin":
+        return start.split() == token.split()
+    return False
 
 
 def session_began(said: object, platform: str | None = None) -> float | None:
@@ -255,9 +403,13 @@ def lstart_epoch(text: str) -> float | None:
     if len(words) != 5 or words[1] not in _MONTHS:
         return None
     day, clock, year = words[2], words[3].split(":"), words[4]
-    if not (day.isascii() and day.isdigit() and year.isascii() and year.isdigit()):
+    if not (day.isascii() and day.isdigit() and len(day) <= 2):
         return None
-    if len(clock) != 3 or not all(part.isascii() and part.isdigit() for part in clock):
+    if not (year.isascii() and year.isdigit() and len(year) == 4):
+        return None
+    if len(clock) != 3 or not all(
+        part.isascii() and part.isdigit() and len(part) <= 2 for part in clock
+    ):
         return None
     hour, minute, second = (int(part) for part in clock)
     if not (1 <= int(day) <= 31 and hour < 24 and minute < 60 and second < 61):
@@ -279,12 +431,12 @@ def started_epoch(token: str, platform: str | None = None) -> float | None:
     - macOS and the BSDs: ``ps``'s ``lstart`` in UTC (:func:`lstart_epoch`)."""
     platform = platform or PLATFORM
     if platform == "win32":
-        if not (token.isascii() and token.isdigit()):
+        if not (token.isascii() and token.isdigit() and len(token) <= 20):
             return None
         return int(token) / 10_000_000 - _FILETIME_EPOCH_S
     if platform.startswith("linux"):
         _, dot, ticks = token.rpartition(".")
-        if not dot or not (ticks.isascii() and ticks.isdigit()):
+        if not dot or not (ticks.isascii() and ticks.isdigit() and len(ticks) <= 20):
             return None
         boot, per_second = _boot_epoch(), _ticks_per_second()
         if boot is None or not per_second:
@@ -329,6 +481,8 @@ class BridgeServer(ThreadingHTTPServer):
     """One slot's bridge: its config, its token, and what it last did."""
 
     daemon_threads = True
+    places = MAX_CONNECTIONS
+    """:data:`MAX_CONNECTIONS`, for this bridge (a test sets fewer)."""
     request_queue_size = MAX_CONNECTIONS
     """Connections the system holds while the bridge has yet to take them (``socketserver``'s
     own is 5): a burst of Claude Code's (subagents starting together, or a turn while the bridge
@@ -338,7 +492,9 @@ class BridgeServer(ThreadingHTTPServer):
     SO_REUSEADDR would let another socket bind the same port, so it gets
     SO_EXCLUSIVEADDRUSE instead (:meth:`server_bind`)."""
 
-    def __init__(self, config_dir: Path, port: int) -> None:
+    def __init__(self, config_dir: Path, port: int, places: int | None = None) -> None:
+        if places is not None:
+            self.places = places
         self.config_dir = config_dir
         self.lock = threading.Lock()
         self.last_activity = time.monotonic()
@@ -347,29 +503,75 @@ class BridgeServer(ThreadingHTTPServer):
         self.ended = threading.Event()
         self._config_signature: tuple[int, int] | None = None
         self._config: slot_files.Config | None = None
-        self._handlers = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._open = threading.BoundedSemaphore(self.places)
+        self._kept = threading.BoundedSemaphore(KEPT_FOR_RLX)
+        self._on_kept = threading.local()
+        self._closer = _Closer(self)
+        self.connections = 0
+        self.most_connections = 0
         self.turned_away = 0
         super().__init__((HOST, port), Handler)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        """A thread for the connection while fewer than :data:`MAX_CONNECTIONS` have one;
-        past that a 503 to retry, written here, and the connection closed."""
-        if not self._handlers.acquire(blocking=False):
+        """A thread for the connection while fewer than :attr:`places` have one; past that one
+        of the places kept for rlx's own calls (:data:`KEPT_FOR_RLX`); past those a 503 to
+        retry, written without waiting, and the socket handed to the closer. Nothing here
+        waits on the client."""
+        if self._open.acquire(blocking=False):
+            self._threaded(request, client_address, self._open, kept=False)
+        elif self._kept.acquire(blocking=False):
+            self._threaded(request, client_address, self._kept, kept=True)
+        else:
             self.turned_away += 1
-            _turn_away(request)
-            self.shutdown_request(request)
-            return
+            with contextlib.suppress(OSError, ValueError):
+                request.setblocking(False)
+                request.send(_full_answer())  # a new socket's buffer takes it whole
+                request.shutdown(socket.SHUT_WR)
+            if not self._closer.linger_on(request):
+                _closed(request)
+
+    def _threaded(self, request: Any, client_address: Any, place: Any, *, kept: bool) -> None:
+        worker = threading.Thread(
+            target=self._answered_on,
+            args=(request, client_address, place, kept),
+            daemon=True,
+        )
         try:
-            super().process_request(request, client_address)
+            worker.start()
         except BaseException:
-            self._handlers.release()  # no thread was started to give it back
+            place.release()  # no thread was started to give it back
             raise
 
-    def process_request_thread(self, request: Any, client_address: Any) -> None:
+    def _answered_on(self, request: Any, client_address: Any, place: Any, kept: bool) -> None:
+        self._on_kept.kept = kept
+        with self.lock:
+            self.connections += 1
+            self.most_connections = max(self.most_connections, self.connections)
         try:
-            super().process_request_thread(request, client_address)
+            self.process_request_thread(request, client_address)
         finally:
-            self._handlers.release()
+            with self.lock:
+                self.connections -= 1
+            place.release()
+
+    def on_kept_place(self) -> bool:
+        """Whether this thread answers a connection on a place kept for rlx's own calls."""
+        return bool(getattr(self._on_kept, "kept", False))
+
+    def note_full(self) -> None:
+        """Say that the bridge is turning connections away: a log line, and the state file's
+        note for the doctor's row."""
+        self.bridge_log(
+            f"full: {self.places} connections answered at once; turning more away with a 503 "
+            "Claude Code retries"
+        )
+        state = slot_files.read_state(self.config_dir)
+        if state is not None and state.pid == os.getpid():
+            slot_files.write_state(self.config_dir, replace(state, full_at=time.time()))
+
+    def server_close(self) -> None:
+        self._closer.close_lingering()
+        super().server_close()
 
     def server_bind(self) -> None:
         """Bind as ``socketserver`` does, and no more: ``HTTPServer.server_bind`` then asks the
@@ -512,7 +714,46 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        self.connection.settimeout(CLIENT_TIMEOUT_S)  # half a request holds no thread for long
+        self._wait_for_reads()
+
+    def _wait_for_reads(self) -> None:
+        # half a request holds no thread for long, and a kept place only a moment
+        kept = self.server.on_kept_place()
+        self.connection.settimeout(KEPT_READ_S if kept else CLIENT_TIMEOUT_S)
+
+    def handle(self) -> None:
+        """``BaseHTTPRequestHandler``'s loop, with a shorter wait between two requests on a
+        kept-alive connection (:data:`KEEP_ALIVE_S`): an idle connection is closed then."""
+        self.close_connection = True
+        self.handle_one_request()
+        while not self.close_connection:
+            self.connection.settimeout(KEEP_ALIVE_S)
+            self.handle_one_request()
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        super().send_response(code, message)
+        self.send_header("keep-alive", f"timeout={int(KEEP_ALIVE_S)}")
+
+    def parse_request(self) -> bool:
+        """The request's head, read; on a place kept for rlx's own calls, only a ``/_bridge/``
+        one is answered (once), any other gets the 503 a full bridge gives."""
+        self._wait_for_reads()  # the request came: its headers and body get the full wait
+        if not super().parse_request():
+            return False
+        if not self.server.on_kept_place():
+            return True
+        self.close_connection = True
+        if self.path.startswith(BRIDGE_PATHS):
+            return True
+        with contextlib.suppress(OSError, ValueError):
+            self.connection.sendall(_full_answer())
+            self.connection.shutdown(socket.SHUT_WR)
+            until = time.monotonic() + TURN_AWAY_S
+            while (left := until - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(65536):
+                    break
+        return False
 
     def log_message(self, format: str, *args: object) -> None:
         pass  # the bridge logs its own lines (BridgeServer.log), never a header
@@ -683,6 +924,8 @@ class Handler(BaseHTTPRequestHandler):
                     "slot": str(self.server.config_dir),
                     "version": __version__,
                     "inflight": inflight,
+                    "connections": self.server.connections,
+                    "most_connections": self.server.most_connections,
                 },
             )
             return
@@ -711,9 +954,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(409, "the bridge is answering a request; ask again once it is idle")
                 self._log("stop refused: a request is in flight")
                 return
-            self._send_json(200, {"ok": True})
-            self._log("stop asked")
-            self.server.end_bridge()
+            try:  # taken: the bridge ends even when the asker hung up before the answer
+                self._send_json(200, {"ok": True})
+            finally:
+                self._log("stop asked")
+                self.server.end_bridge()
             return
         if not self.server.request_began():
             self.close_connection = True
@@ -1075,13 +1320,40 @@ def _ports(preferred: int | None) -> list[int]:
     return [*picks, 0]
 
 
-def bind_slot(config_dir: Path) -> BridgeServer:
+def fitted_places(wanted: int = MAX_CONNECTIONS) -> int:
+    """How many connections the bridge can answer at once with the files it may open, its soft
+    limit raised to :data:`FILES_WANTED` first where the hard limit allows (POSIX). Each place
+    holds a client socket and, while a turn streams, one to Bedrock; past them come the kept
+    places, the turned-away sockets lingering and :data:`FILES_OF_ITS_OWN`. A bridge that ran
+    out of files could not take a connection, and would spin trying."""
+    if sys.platform == "win32":
+        return wanted  # sockets are no files there
+    import resource
+
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        return wanted
+    target = FILES_WANTED if hard == resource.RLIM_INFINITY else min(hard, FILES_WANTED)
+    if soft != resource.RLIM_INFINITY and soft < target:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+            soft = target
+        except (OSError, ValueError):
+            pass  # what the bridge was started with, then
+    if soft == resource.RLIM_INFINITY:
+        return wanted
+    spare = int(soft) - KEPT_FOR_RLX - TURN_AWAY_QUEUE - FILES_OF_ITS_OWN
+    return max(1, min(wanted, spare // 2))
+
+
+def bind_slot(config_dir: Path, places: int | None = None) -> BridgeServer:
     """A server for the slot on the port its last bridge had, if free; else a new one."""
     state = slot_files.read_state(config_dir)
     last: OSError | None = None
     for port in _ports(state.port if state is not None else None):
         try:
-            return BridgeServer(config_dir, port)
+            return BridgeServer(config_dir, port, places)
         except OSError as exc:
             last = exc
     raise last or OSError("no port to listen on")
@@ -1127,7 +1399,7 @@ def serve_slot(config_dir: Path) -> int:
     if config is None or slot_files.read_token(config_dir) is None:
         slot_files.log_line(config_dir, "start refused: no config or no token in the slot")
         return 2
-    server = bind_slot(config_dir)
+    server = bind_slot(config_dir, fitted_places())
     me = procs.inspect(os.getpid())
     slot_files.write_state(
         config_dir,
@@ -1139,7 +1411,10 @@ def serve_slot(config_dir: Path) -> int:
             proc_start=me.started if me is not None else "",
         ),
     )
-    server.bridge_log(f"listening on {HOST}:{server.port} for {config.profile} in {config.region}")
+    server.bridge_log(
+        f"listening on {HOST}:{server.port} for {config.profile} in {config.region}, "
+        f"{server.places} connections at once"
+    )
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: server.end_bridge())
     watcher = threading.Thread(target=_watch_slot, args=(server, config.idle_seconds), daemon=True)

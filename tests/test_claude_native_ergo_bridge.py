@@ -332,11 +332,14 @@ def test_the_running_claude_codes_session_file_holds_the_slots_port(
 
     result = _result(ergo_slot.run_claude(PROMPT))
 
+    token = slot_files.read_token(ergo_slot.config_dir) or ""
+    health = lifecycle._get(ergo_slot.running.port, server.HEALTH, token) or {}
     with capsys.disabled():
         print(
             f"\nclaude-native session file on {sys.platform}: version={seen.get('version')!r} "
             f"procStart={seen.get('procStart')!r} startedAt={seen.get('startedAt')!r}; "
-            f"core.procs start token={seen.get('token')!r}; counted={seen.get('counted')!r}"
+            f"core.procs start token={seen.get('token')!r}; counted={seen.get('counted')!r}; "
+            f"most connections at once={health.get('most_connections')!r}"
         )
     assert result.get("result") == ANSWER
     assert seen, "Claude Code wrote no session file while its turn ran"

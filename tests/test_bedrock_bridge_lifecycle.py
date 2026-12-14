@@ -1215,3 +1215,216 @@ def test_the_helper_takes_a_port_from_a_loopback_http_base_url_alone(
     tmp_path: Path, url: str, port: int | None
 ) -> None:
     assert lifecycle.settings_port(tmp_path, {BASE_URL_VAR: url}) == port
+
+
+# round 5: a full bridge is busy, never gone
+
+
+def test_a_full_bridge_with_a_turn_on_it_is_kept_by_the_helper_a_start_and_status(
+    slot: bedrock_bridge.BridgeSlot, fake: FakeBedrock
+) -> None:
+    import http.client
+    import socket
+
+    from aisquare.services.bedrock_bridge import server
+    from tests.bedrock_fake import stream_reply
+
+    first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
+    token = first.token_path.read_text(encoding="ascii").strip()
+    held = threading.Event()
+    reply = stream_reply(text="the turn's answer")
+    reply.hold = held
+    fake.queue.append(reply)
+    answers: list[bytes] = []
+
+    def turn() -> None:
+        connection = http.client.HTTPConnection("127.0.0.1", first.port, timeout=60)
+        asked = {
+            "model": "m",
+            "max_tokens": 64,
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        connection.request(
+            "POST",
+            "/v1/messages",
+            body=json.dumps(asked),
+            headers={"x-api-key": token, "content-type": "application/json"},
+        )
+        answers.append(connection.getresponse().read())
+
+    _room_for(server.MAX_CONNECTIONS + 64)
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    others: list[socket.socket] = []
+    try:
+        _until(lambda: bool(fake.received), "the turn to reach Bedrock")
+        for _ in range(server.MAX_CONNECTIONS - 1):  # every other place a turn can have
+            others.append(socket.create_connection(("127.0.0.1", first.port), timeout=5))
+        probe = http.client.HTTPConnection("127.0.0.1", first.port, timeout=10)
+        probe.request("POST", "/v1/messages", body=b"{}", headers={"x-api-key": token})
+        full = probe.getresponse()
+        assert full.status == 503  # the bridge is full: a turn now is told to retry
+        full.read()
+        probe.close()
+
+        status, out, err = lifecycle.helper_token(slot.config_dir)  # Claude Code's, each minute
+        assert (status, err) == (0, "") and out.strip() == token
+        assert bedrock_bridge.ensure_running(slot).pid == first.pid  # a new agent on the slot
+        found = bedrock_bridge.status(slot.config_dir)  # the doctor
+        assert (found.state, found.pid) == ("running", first.pid)
+        assert lifecycle.alive(first.pid)
+    finally:
+        for sock in others:
+            sock.close()
+        held.set()
+        worker.join(timeout=30)
+    assert answers and b"message_stop" in answers[0]  # the turn finished
+    log = (slot_files.folder(slot.config_dir) / slot_files.LOG).read_text(encoding="utf-8")
+    assert "ended" not in log
+
+
+def test_a_listener_that_answers_full_is_never_taken_for_a_bridge_that_is_gone(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
+    monkeypatch.setattr(lifecycle, "_get", lambda *args, **kwargs: {"full": True})
+    assert bedrock_bridge.ensure_running(slot).pid == first.pid
+    status, out, _ = lifecycle.helper_token(slot.config_dir)
+    assert status == 0 and out.strip() == first.token_path.read_text(encoding="ascii").strip()
+    found = bedrock_bridge.status(slot.config_dir)
+    assert (found.state, found.pid) == ("running", first.pid)
+    assert lifecycle.alive(first.pid)
+
+
+def test_a_full_answer_from_a_process_rlx_cannot_tell_ends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended: list[int] = []
+    monkeypatch.setattr(lifecycle, "_get", lambda *args, **kwargs: {"full": True})
+    monkeypatch.setattr(lifecycle, "_bridge_of", lambda state, where: None)
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: None)
+    monkeypatch.setattr(lifecycle, "alive", lambda pid: True)
+    monkeypatch.setattr(lifecycle, "_listening", lambda port: True)
+
+    def terminated(pid: int, where: Path) -> bool:
+        ended.append(pid)
+        return True
+
+    monkeypatch.setattr(lifecycle, "_terminated", terminated)
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.01, raising=False)
+    state = slot_files.State(pid=4242, port=24000, started_at=0.0, version="t")
+    assert lifecycle._answering(tmp_path, state, "t" * 43) == {"full": True}
+    with pytest.raises(lifecycle.BridgeError):
+        lifecycle._end(tmp_path, state)
+    assert ended == []
+
+
+def test_the_doctor_row_says_when_the_bridge_was_full(tmp_path: Path) -> None:
+    directory = tmp_path / "slot-5"
+    directory.mkdir()
+    slot_files.write_config(
+        directory,
+        slot_files.Config("us-east-1", "us.amazon.ergo-1.0", directory / "ergo.key", 60.0),
+    )
+    slot_files.write_state(
+        directory,
+        slot_files.State(pid=0, port=24000, started_at=0.0, version="t", full_at=100.0),
+    )
+    assert slot_files.read_state(directory) == slot_files.State(
+        pid=0, port=24000, started_at=0.0, version="t", full_at=100.0
+    )
+    row = doctor.row(directory, 5)
+    assert row is not None and row.ok
+    assert "full 1970-01-01 00:01 UTC" in row.detail and "503" in row.detail
+
+
+def test_a_listeners_answer_nested_past_pythons_depth_is_no_answer() -> None:
+    nested = b"[" * 10_000  # under the answer's size cap, past Python's depth
+    assert len(nested) <= lifecycle.ANSWER_CAP
+    with _Answers(_http(nested)) as listener:
+        assert lifecycle._get(listener.port, "/_bridge/health") is None
+
+
+def test_a_503_is_read_as_a_full_bridge_not_as_no_answer() -> None:
+    full = (
+        b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\n"
+        b"content-length: 2\r\nconnection: close\r\n\r\n{}"
+    )
+    with _Answers(full) as listener:
+        assert lifecycle._get(listener.port, "/_bridge/health") == {"full": True}
+        assert lifecycle._proven(listener.port, 4242, "t" * 43) is None
+
+
+def _room_for(files: int) -> None:
+    """This test process's own open-file limit raised to ``files`` where it is lower (POSIX),
+    or the test skipped when the system will not."""
+    if sys.platform == "win32":
+        return
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= files:
+        return
+    if hard != resource.RLIM_INFINITY and hard < files:
+        pytest.skip(f"this process may open {hard} files, and the test needs {files}")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (files, hard))
+
+
+STARTER = """
+import sys, time
+from pathlib import Path
+from aisquare.services import bedrock_bridge
+slot = bedrock_bridge.BridgeSlot(Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4]))
+running = bedrock_bridge.ensure_running(slot)
+print(running.pid, running.port, flush=True)
+time.sleep(120)  # runs on, never collecting the bridge it started (as the rlx app would)
+"""
+
+
+def test_a_frozen_bridge_another_process_started_is_replaced_by_the_helper(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("freezes the bridge with SIGSTOP")
+    import signal
+
+    monkeypatch.setattr(lifecycle, "STOP_WAIT_S", 1.0)  # a frozen process sits SIGTERM out
+    monkeypatch.setattr(lifecycle, "HEALTH_TIMEOUT_S", 1.0)
+
+    starter = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            STARTER,
+            str(slot.config_dir),
+            slot.region,
+            slot.profile,
+            str(slot.key_path),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    frozen = 0
+    try:
+        assert starter.stdout is not None
+        pid, port = (int(word) for word in starter.stdout.readline().split())
+        frozen = pid
+        _settings_written(slot, lifecycle._running(lifecycle.real(slot.config_dir), port, pid))
+        os.kill(pid, signal.SIGSTOP)  # it answers nothing now, and its starter runs on
+
+        status, out, err = lifecycle.helper_token(slot.config_dir)  # Claude Code's, its own
+
+        assert (status, err) == (0, ""), err
+        found = bedrock_bridge.status(slot.config_dir)
+        assert found.state == "running" and found.pid not in (None, pid)
+        assert found.port == port
+        assert out.strip() == slot_files.read_token(slot.config_dir)
+    finally:
+        if frozen:
+            with contextlib.suppress(OSError):
+                os.kill(frozen, signal.SIGKILL)
+        starter.kill()
+        starter.wait(timeout=10)  # and with it the zombie it never collected

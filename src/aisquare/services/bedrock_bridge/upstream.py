@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
+import io
 import json
 import os
 import re
 import socket
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import SplitResult, urlsplit
@@ -42,6 +45,10 @@ CONNECT_TIMEOUT_S: Final = 30.0
 READ_TIMEOUT_S: Final = 600.0
 """How long a read from Bedrock may wait: a reasoning model can think a long while before its
 first token, and Claude Code's own request timeout is ten minutes."""
+READ_SLICE_S: Final = 0.25
+"""How long one wait on Bedrock's socket lasts before the request's cancel switch is looked at
+again. A cut shuts the socket down, which wakes a waiting read on macOS and Linux but not on
+Windows; there the read ends at its next slice instead, within this."""
 
 TEST_ENDPOINT_ENV: Final = "AISQUARE_TEST_BEDROCK_ENDPOINT"
 """rlx's tests' switch: the loopback ``http://127.0.0.1:<port>`` of their fake Bedrock. Taken
@@ -140,6 +147,54 @@ class Cancel:
             sockets, self._sockets = self._sockets, []
         for sock in sockets:
             _shut(sock)
+
+
+class _SlicedReads(io.RawIOBase):
+    """A socket's reads for ``http.client``, each wait at most :data:`READ_SLICE_S` long: a
+    wait that ends with nothing read looks at the request's cancel switch and goes on until
+    ``wait_s`` has passed in all, so a cut request's read ends by itself on every system.
+    ``held`` is ``http.client``'s own reader of the socket: it keeps the socket open while
+    this reads (as ``socket.makefile`` counts its readers), and closing this closes it."""
+
+    def __init__(self, held: Any, sock: socket.socket, cancel: Cancel | None, wait_s: float):
+        super().__init__()
+        self._held, self._sock, self._cancel, self._wait_s = held, sock, cancel, wait_s
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def readinto(self, b: Any) -> int:
+        deadline = time.monotonic() + self._wait_s
+        while True:
+            if self._cancel is not None and self._cancel.is_cut():
+                raise ConnectionAbortedError("the request to Amazon Bedrock was cut")
+            try:
+                return self._sock.recv_into(b)
+            except TimeoutError:  # one slice ended, not the wait
+                if time.monotonic() >= deadline:
+                    raise
+
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                self._held.close()
+            finally:
+                super().close()
+
+
+def _sliced_response(
+    sock: socket.socket, *args: Any, cancel: Cancel | None, wait_s: float, **kwargs: Any
+) -> http.client.HTTPResponse:
+    """``http.client``'s response on ``sock``, reading through :class:`_SlicedReads`; made
+    by the connection in place of its ``response_class`` (:func:`post`)."""
+    import http.client
+
+    response = http.client.HTTPResponse(sock, *args, **kwargs)
+    response.fp = io.BufferedReader(_SlicedReads(response.fp, sock, cancel, wait_s))
+    return response
 
 
 def _shut(sock: socket.socket | None) -> None:
@@ -251,6 +306,10 @@ def post(
         if sock is not None:
             sock.settimeout(read_timeout)
         connection.request("POST", path, body=payload, headers=headers)
+        if sock is not None:  # sent: from here every wait on Bedrock is sliced
+            sock.settimeout(READ_SLICE_S)
+            sliced = functools.partial(_sliced_response, cancel=cancel, wait_s=read_timeout)
+            connection.response_class = sliced  # type: ignore[assignment]  # called, not subclassed
         raw = connection.getresponse()
     except UpstreamUnreachable:
         if connection is not None:

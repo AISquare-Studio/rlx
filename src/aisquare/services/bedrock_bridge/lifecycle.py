@@ -152,6 +152,9 @@ class BridgeStatus:
     last_error: str | None = None
     last_error_at: float | None = None
     last_ok_at: float | None = None
+    full_at: float | None = None
+    """When the bridge last turned connections away, being full (:data:`server.KEPT_FOR_RLX`
+    keeps rlx's own calls answered then)."""
 
     @property
     def base_url(self) -> str | None:
@@ -205,6 +208,10 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
             state = slot_files.read_state(config_dir)
             if state is not None and state.pid > 0 and alive(state.pid):
                 found = _answering(config_dir, state, token)
+                if found == FULL_ANSWER:  # busy: kept when its start token says it is ours
+                    if _bridge_of(state, config_dir) is True:
+                        return _running(config_dir, state.port, state.pid)
+                    found = None
                 if found is not None and (found.get("version") == __version__ or _busy(found)):
                     return _running(config_dir, state.port, state.pid)
                 asked = False
@@ -236,10 +243,18 @@ def _running(config_dir: Path, port: int, pid: int) -> Running:
     return Running(_base_url(port), slot_files.token_file(config_dir), port, pid)
 
 
+FULL: Final = 503
+"""What a full bridge answers past every place it has (``server.MAX_CONNECTIONS`` and the
+places kept for rlx's own calls): busy, never gone. A listener that answers it is never taken
+for a bridge that does not answer."""
+FULL_ANSWER: Final[dict[str, Any]] = {"full": True}
+"""What :func:`_health` gives for a listener that answered :data:`FULL`."""
+
+
 def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | None:
     """A bridge's JSON answer to ``GET path``, or ``None``: within one deadline for the whole
     answer (a listener that drips bytes is cut off at it, not held per read), and at most
-    :data:`ANSWER_CAP` bytes of it."""
+    :data:`ANSWER_CAP` bytes of it; :data:`FULL_ANSWER` for a :data:`FULL`."""
     import http.client
     import socket
     import threading
@@ -256,12 +271,14 @@ def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | Non
         headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
+        if response.status == FULL:
+            return dict(FULL_ANSWER)
         body = response.read(ANSWER_CAP + 1)
         if response.status != 200 or len(body) > ANSWER_CAP:
             return None
         found: Any = json.loads(body)
         return found if isinstance(found, dict) else None
-    except (OSError, http.client.HTTPException, ValueError):
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
         return None
     finally:
         if deadline is not None:
@@ -292,16 +309,19 @@ def _post(port: int, token: str, path: str) -> int | None:
         connection.close()
 
 
-def _proven(port: int, pid: int, token: str) -> bool:
+def _proven(port: int, pid: int, token: str) -> bool | None:
     """Whether the listener on ``port`` is the slot's bridge, process ``pid``: it answers a
     fresh nonce with the HMAC only a holder of the token makes (``server.proof``), asked
-    without the token. Before it, no request carries the token to that port."""
+    without the token. Before it, no request carries the token to that port. ``None`` when it
+    answered :data:`FULL`: busy, so not proven now, and not taken for gone."""
     import secrets  # here, not at import: the ratchet keeps it off rlx's start
 
     from aisquare.services.bedrock_bridge import server
 
     nonce = secrets.token_hex(16)
     found = _get(port, f"{server.PROOF}?nonce={nonce}")
+    if found == FULL_ANSWER:
+        return None
     said = found.get("proof") if found is not None else None
     expected = server.proof(token, nonce, port, pid).encode("ascii")
     return isinstance(said, str) and hmac.compare_digest(said.encode("utf-8", "replace"), expected)
@@ -310,10 +330,18 @@ def _proven(port: int, pid: int, token: str) -> bool:
 def _health(config_dir: Path, port: int, pid: int, token: str) -> dict[str, Any] | None:
     """The bridge's health answer, when process ``pid`` on ``port`` is this slot's bridge: its
     command line says so where the system tells (:func:`_ours`), it proves it holds the token
-    (:func:`_proven`), and only then is it asked with the token."""
-    if _ours(pid, config_dir) is False or not _proven(port, pid, token):
+    (:func:`_proven`), and only then is it asked with the token. :data:`FULL_ANSWER` when it
+    answered :data:`FULL` to either."""
+    if _ours(pid, config_dir) is False:
+        return None
+    proven = _proven(port, pid, token)
+    if proven is None:
+        return dict(FULL_ANSWER)
+    if not proven:
         return None
     found = _get(port, HEALTH_PATH, token)
+    if found == FULL_ANSWER:
+        return found
     if found is None or found.get("slot") != str(config_dir) or found.get("pid") != pid:
         return None
     return found
@@ -325,7 +353,7 @@ def _answering(config_dir: Path, state: slot_files.State, token: str) -> dict[st
     if _bridge_of(state, config_dir) is False:
         return None
     found = _health(config_dir, state.port, state.pid, token)
-    if found is None and alive(state.pid):
+    if (found is None or found == FULL_ANSWER) and alive(state.pid):
         _pause(HEALTH_RETRY_S)
         found = _health(config_dir, state.port, state.pid, token)
     return found
@@ -341,9 +369,9 @@ def _end(config_dir: Path, state: slot_files.State, *, asked: bool = False) -> N
     pid = state.pid
     if asked:
         deadline = time.monotonic() + STOP_WAIT_S
-        while alive(pid) and time.monotonic() < deadline:
+        while not _gone(pid, config_dir) and time.monotonic() < deadline:
             _pause(0.05)
-    if not alive(pid):
+    if _gone(pid, config_dir):
         return
     ours = _bridge_of(state, config_dir)
     if ours is False or (ours is None and not _listening(state.port)):
@@ -354,7 +382,7 @@ def _end(config_dir: Path, state: slot_files.State, *, asked: bool = False) -> N
             "as its bridge, and rlx cannot tell whether it is one, so it ends nothing: start "
             "the slot's agent again once that port is free"
         )
-    if not _terminated(pid):
+    if not _terminated(pid, config_dir):
         raise BridgeError(f"the slot's bridge (process {pid}) does not answer and did not end")
 
 
@@ -387,8 +415,9 @@ def _listening(port: int) -> bool:
         return True  # something is there, or cannot be told: never taken for gone
 
 
-def _terminated(pid: int) -> bool:
-    """SIGTERM, a wait, then SIGKILL and a wait: whether ``pid`` is gone."""
+def _terminated(pid: int, config_dir: Path) -> bool:
+    """SIGTERM, a wait, then SIGKILL and a wait: whether the slot's bridge ``pid`` is gone
+    (:func:`_gone`)."""
     import signal
 
     for how, wait in ((signal.SIGTERM, STOP_WAIT_S), (getattr(signal, "SIGKILL", None), 5.0)):
@@ -397,11 +426,25 @@ def _terminated(pid: int) -> bool:
         with contextlib.suppress(OSError):
             os.kill(pid, how)
         deadline = time.monotonic() + wait
-        while alive(pid) and time.monotonic() < deadline:
+        while not _gone(pid, config_dir) and time.monotonic() < deadline:
             _pause(0.05)
-        if not alive(pid):
+        if _gone(pid, config_dir):
             return True
-    return not alive(pid)
+    return _gone(pid, config_dir)
+
+
+def _gone(pid: int, config_dir: Path) -> bool:
+    """Whether the slot's bridge ``pid`` has ended: no process holds the pid, or the one that
+    does is no longer the bridge by its command line. An ended bridge stays a zombie until the
+    process that started it collects it (the rlx app, say, while another process asks), and
+    the system still counts a zombie as running; its command line is gone (macOS cannot read
+    it, Linux gives it empty), so :func:`_ours` says False for it. One this process started is
+    gone once reaped (:func:`alive`), not while it is still ending."""
+    if not alive(pid):
+        return True
+    if pid in _CHILDREN:
+        return False
+    return _ours(pid, config_dir) is False
 
 
 def _base_url(port: int) -> str:
@@ -501,11 +544,11 @@ def stop(config_dir: Path) -> bool:
     proven = token is not None and _proven(state.port, state.pid, token)
     if proven and token is not None and _post(state.port, token, STOP_PATH) == 200:
         deadline = time.monotonic() + STOP_WAIT_S
-        while alive(state.pid) and time.monotonic() < deadline:
+        while not _gone(state.pid, config_dir) and time.monotonic() < deadline:
             _pause(0.05)
-    if alive(state.pid) and ours:
-        _terminated(state.pid)
-    return not alive(state.pid)
+    if not _gone(state.pid, config_dir) and ours:
+        _terminated(state.pid, config_dir)
+    return _gone(state.pid, config_dir)
 
 
 def _pause(seconds: float) -> None:
@@ -543,6 +586,7 @@ def status(config_dir: Path) -> BridgeStatus:
             last_error=state.last_error,
             last_error_at=state.last_error_at,
             last_ok_at=state.last_ok_at,
+            full_at=state.full_at,
         )
 
     if state.pid <= 0 or not alive(state.pid):
@@ -552,9 +596,9 @@ def status(config_dir: Path) -> BridgeStatus:
         return said("stopped")
     token = slot_files.read_token(config_dir)
     found = _health(config_dir, state.port, state.pid, token) if token is not None else None
-    if found is None:
+    if found is None or (found == FULL_ANSWER and ours is not True):
         return said("unresponsive", state.pid)
-    return said("running", state.pid)
+    return said("running", state.pid)  # full is running: busy, answering what it can
 
 
 def forget(config_dir: Path) -> None:

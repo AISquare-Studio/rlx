@@ -211,6 +211,9 @@ class State:
     proc_start: str = ""
     """The bridge process's start token (``core.procs.inspect``): a pid a reboot or a crash
     handed to another program has another one. ``""`` when the system did not tell."""
+    full_at: float | None = None
+    """When the bridge last turned connections away, every place it answers on taken (said at
+    most once a minute); ``None`` until it has."""
 
 
 def read_state(config_dir: Path) -> State | None:
@@ -237,6 +240,7 @@ def read_state(config_dir: Path) -> State | None:
         last_error_at=moment("last_error_at"),
         last_ok_at=moment("last_ok_at"),
         proc_start=str(found.get("proc_start") or ""),
+        full_at=moment("full_at"),
     )
 
 
@@ -252,6 +256,7 @@ def write_state(config_dir: Path, state: State) -> None:
             "last_error_at": state.last_error_at,
             "last_ok_at": state.last_ok_at,
             "proc_start": state.proc_start,
+            "full_at": state.full_at,
         },
     )
 

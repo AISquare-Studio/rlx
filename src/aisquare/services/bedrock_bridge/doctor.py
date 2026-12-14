@@ -68,6 +68,11 @@ def row(config_dir: Path, slot: int | None) -> Row | None:
         said = f"stopped; it starts{kept} with the slot's next agent"
     ok = found.state != "unresponsive"
     fix: str | None = UNRESPONSIVE_FIX if not ok else None
+    if found.full_at is not None:
+        said += (
+            f"; it was full {_when(found.full_at)} and turned connections away with a 503 "
+            "Claude Code retries"
+        )
     if found.last_error and found.last_error_at is not None:
         since = found.last_ok_at is not None and found.last_ok_at >= found.last_error_at
         said += f"; last Bedrock error {_when(found.last_error_at)}: {found.last_error}"
