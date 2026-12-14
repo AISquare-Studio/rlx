@@ -2,7 +2,8 @@
 
 **What it answers** (every route but ``HEAD`` and the proof asks for the slot's local token,
 in :data:`API_KEY_HEADER` or ``Authorization: Bearer``, as Claude Code sends its
-``apiKeyHelper``'s output; anything else gets 401):
+``apiKeyHelper``'s output, and each of the two that is sent must hold it; anything else gets
+401):
 
 - ``POST /v1/messages``: streamed (server-sent events) or not, through ConverseStream or
   Converse (``converse``). A body that is no Messages request is a 400; anything that fails
@@ -86,6 +87,9 @@ WATCH_EVERY_S: Final = 5.0
 """How often the bridge looks whether it is idle or its slot is gone."""
 HEADERS_GRACE_S: Final = 5.0
 PING_EVERY_S: Final = 10.0
+HANGUP_CHECK_S: Final = 0.25
+"""How often a stream waiting on a silent Bedrock looks whether Claude Code hung up (Esc), so
+Bedrock's request ends then, not at the next ping that fails."""
 CLIENT_TIMEOUT_S: Final = 60.0
 """How long a client socket may sit without sending what the bridge reads (a request's line,
 headers or body) or taking what it writes: a connection that sends half a request holds a
@@ -115,15 +119,42 @@ def nonce_ok(nonce: str) -> bool:
 
 def sessions_running(config_dir: Path) -> list[int]:
     """The pids of the Claude Code sessions running on the slot now. Each keeps
-    ``sessions/<pid>.json`` in its config dir while it runs (2.1.318 and later); one whose
-    process is gone (killed, so its file stayed) is not counted. Only the names are read."""
+    ``sessions/<pid>.json`` in its config dir while it runs (2.1.318 and later). One whose
+    process is gone (killed, so its file stayed) is not counted, nor one whose pid another
+    process has now: its ``procStart`` names another start than :func:`procs.inspect` gives,
+    where the two are of one kind (macOS: both ``ps``'s start time). A name that is no pid is
+    skipped; nothing in a file can raise."""
     try:
         entries = list((config_dir / SESSIONS).iterdir())
     except OSError:
         return []
-    named = (entry for entry in entries if entry.suffix == ".json" and entry.stem.isdigit())
-    pids = (int(entry.stem) for entry in named)
-    return [pid for pid in pids if pid != os.getpid() and procs.alive(pid)]
+    found: list[int] = []
+    for entry in entries:
+        stem = entry.stem
+        if entry.suffix != ".json" or not (stem.isascii() and stem.isdigit() and len(stem) < 10):
+            continue
+        pid = int(stem)
+        if pid > 0 and pid != os.getpid() and procs.alive(pid) and _same_session(entry, pid):
+            found.append(pid)
+    return found
+
+
+def _same_session(entry: Path, pid: int) -> bool:
+    """Whether the session file's process is still ``pid``'s: true unless its ``procStart``
+    and the process's start token are of one kind and differ."""
+    try:
+        said: Any = json.loads(entry.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # being written, or unreadable: the live pid decides
+    start = said.get("procStart") if isinstance(said, dict) else None
+    if not isinstance(start, str) or not start.strip():
+        return True
+    now = procs.inspect(pid)
+    if now is None or not now.started:
+        return True
+    written, token = " ".join(start.split()), " ".join(now.started.split())
+    one_kind = written.isdigit() == token.isdigit() and len(written.split()) == len(token.split())
+    return written == token or not one_kind
 
 
 class BridgeServer(ThreadingHTTPServer):
@@ -140,6 +171,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.last_activity = time.monotonic()
         self.inflight = 0
+        self.stopping = False
         self.ended = threading.Event()
         self._config_signature: tuple[int, int] | None = None
         self._config: slot_files.Config | None = None
@@ -221,10 +253,25 @@ class BridgeServer(ThreadingHTTPServer):
 
     # -- activity -----------------------------------------------------------------------
 
-    def request_began(self) -> None:
+    def request_began(self) -> bool:
+        """Count a request in; ``False`` once the bridge took a stop, and so answers no more."""
         with self.lock:
+            if self.stopping:
+                return False
             self.inflight += 1
             self.last_activity = time.monotonic()
+            return True
+
+    def stop_when(self, *, idle_only: bool) -> bool:
+        """Take a stop (the caller answers it, then :meth:`end_bridge`): ``False`` when
+        ``idle_only`` and a request is in flight. Checked and taken under the lock
+        :meth:`request_began` counts under, so no request slips between the check and the
+        stop: one that comes after is refused, and Claude Code retries it."""
+        with self.lock:
+            if idle_only and self.inflight:
+                return False
+            self.stopping = True
+        return True
 
     def request_finished(self) -> None:
         with self.lock:
@@ -236,7 +283,10 @@ class BridgeServer(ThreadingHTTPServer):
             return 0.0 if self.inflight else time.monotonic() - self.last_activity
 
     def end_bridge(self) -> None:
-        """Stop serving, from any thread but the serving one."""
+        """Stop serving, from any thread but the serving one; a request that comes after is
+        refused (Claude Code retries it), never begun and then cut."""
+        with self.lock:
+            self.stopping = True
         if not self.ended.is_set():
             self.ended.set()
             threading.Thread(target=self.shutdown, daemon=True).start()
@@ -291,6 +341,12 @@ class Handler(BaseHTTPRequestHandler):
             data = data.replace(secret.encode(), slot_files.REDACTED.encode())
         return data
 
+    def _header(self, name: str, value: str) -> None:
+        """A header of an answer, through :meth:`_clean` like its body (a request id is
+        Bedrock's to word), and printable ASCII only."""
+        cleaned = self._clean(value.encode("utf-8", "replace")).decode("ascii", "replace")
+        self.send_header(name, "".join(ch for ch in cleaned if " " <= ch <= "~")[:256])
+
     def _remember(self, status: int, words: str) -> None:
         self.server.remember_error(status, words, self._secrets)
 
@@ -313,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         for name, value in (headers or {}).items():
-            self.send_header(name, value)
+            self._header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -347,11 +403,16 @@ class Handler(BaseHTTPRequestHandler):
         if expected is None:
             return False
         self._keep_secret(expected)
-        offered = self.headers.get(API_KEY_HEADER) or ""
-        bearer = self.headers.get("authorization") or ""
-        if not offered and bearer.lower().startswith("bearer "):
-            offered = bearer[7:].strip()
-        return bool(offered) and hmac.compare_digest(offered.encode(), expected.encode())
+        offered: list[str] = []
+        if (key := self.headers.get(API_KEY_HEADER)) is not None:
+            offered.append(key.strip())
+        if (bearer := self.headers.get("authorization")) is not None:
+            scheme, _, value = bearer.strip().partition(" ")
+            offered.append(value.strip() if scheme.lower() == "bearer" else "")
+        # every token header sent must hold the token: one right beside one wrong is refused
+        return bool(offered) and all(
+            hmac.compare_digest(each.encode(), expected.encode()) for each in offered
+        )
 
     def _local_host(self) -> bool:
         """The Host header names this loopback listener: a page in a browser that a DNS name
@@ -451,11 +512,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = self._route()
         if route == STOP:
+            idle_only = "if_idle=1" in self.path.partition("?")[2].split("&")
+            if not self.server.stop_when(idle_only=idle_only):
+                self._error(409, "the bridge is answering a request; ask again once it is idle")
+                self._log("stop refused: a request is in flight")
+                return
             self._send_json(200, {"ok": True})
             self._log("stop asked")
             self.server.end_bridge()
             return
-        self.server.request_began()
+        if not self.server.request_began():
+            self.close_connection = True
+            self._error(503, "the slot's bridge is stopping; retrying reaches the next one")
+            return
         started = time.monotonic()
         try:
             body = self._body()
@@ -496,9 +565,9 @@ class Handler(BaseHTTPRequestHandler):
                 "the Amazon Ergo slot's Bedrock key file is missing or does not hold one key: "
                 + converse.REKEY
             )
-            self._remember(401, words)
-            self._error(401, words, retry=False)
-            return "401 no key"
+            self._remember(400, words)
+            self._error(400, words, retry=False, kind="invalid_request_error")
+            return "400 no key"
         self._keep_secret(key)
         try:
             endpoint = upstream.endpoint_in_use(config.region)
@@ -518,7 +587,9 @@ class Handler(BaseHTTPRequestHandler):
     def _failed(
         self, status: int, headers: dict[str, str], raw: bytes, *, in_stream: bool = False
     ) -> converse.Mapped:
-        mapped = converse.upstream_error(status, headers, raw, in_stream=in_stream)
+        mapped = converse.upstream_error(
+            status, headers, raw, in_stream=in_stream, secrets=self._secrets
+        )
         self._remember(mapped.status, mapped.words)
         return mapped
 
@@ -587,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
         estimate = _Usage(input_tokens=estimate_tokens(body))
         translator: converse.StreamTranslator | None = None
         try:
-            kind, item = _next(inbox, worker, HEADERS_GRACE_S)
+            kind, item = self._awaited(inbox, worker, HEADERS_GRACE_S)
             if kind == "unreachable":
                 self._remember(502, str(item))
                 self._error(502, str(item))
@@ -603,7 +674,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(502, words)
                 return "502 broken before the stream"
             request_id = item.get("x-amzn-requestid") if kind == "opened" else None
-            translator = converse.StreamTranslator(model, translated.names, request_id)
+            translator = converse.StreamTranslator(
+                model, translated.names, request_id, secrets=tuple(self._secrets)
+            )
             self._begin_stream(request_id)
             last_out = time.monotonic()
             self._write(translator.message_start(estimate))
@@ -625,7 +698,7 @@ class Handler(BaseHTTPRequestHandler):
                 if outcome is not None:
                     return outcome
                 wait = max(0.0, PING_EVERY_S - (time.monotonic() - last_out))
-                kind, item = _next(inbox, worker, wait)
+                kind, item = self._awaited(inbox, worker, wait)
         finally:
             cancel.cut()  # Bedrock's request ends at once: Claude Code hung up, or it is done
             if translator is not None:
@@ -633,6 +706,36 @@ class Handler(BaseHTTPRequestHandler):
                     f" pings={stats.pings} gap={stats.longest_gap:.1f}s {translator.described()}"
                 )
                 self._end_stream()
+
+    def _awaited(
+        self, inbox: queue.Queue[tuple[str, Any]], worker: threading.Thread, wait: float
+    ) -> tuple[str, Any]:
+        """The worker's next word within ``wait`` (:func:`_next`), looking every
+        :data:`HANGUP_CHECK_S` whether Claude Code hung up meanwhile: then
+        :class:`ConnectionResetError`, and the caller's ``finally`` cuts Bedrock's request."""
+        deadline = time.monotonic() + wait
+        while True:
+            left = max(0.0, deadline - time.monotonic())
+            kind, item = _next(inbox, worker, min(HANGUP_CHECK_S, left))
+            if kind != "quiet" or time.monotonic() >= deadline:
+                return kind, item
+            if self._client_left():
+                raise ConnectionResetError("Claude Code hung up")
+
+    def _client_left(self) -> bool:
+        """Whether Claude Code closed its end: its socket reads as ended. Bytes waiting (a next
+        request) are not a hang-up and are left where they are."""
+        sock: socket.socket = self.connection
+        try:
+            import select
+
+            readable, _, _ = select.select([sock], [], [], 0)
+            if not readable:
+                return False
+            waiting: bytes = sock.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+        return not waiting
 
     def _step(
         self, translator: converse.StreamTranslator, kind: str, item: Any
@@ -684,7 +787,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         self.send_header("transfer-encoding", "chunked")
         if request_id:
-            self.send_header("request-id", request_id)
+            self._header("request-id", request_id)
         self.end_headers()
 
     def _write(self, events: Iterable[Event]) -> bool:
@@ -790,25 +893,37 @@ def bind_slot(config_dir: Path) -> BridgeServer:
 
 
 def _watch_slot(server: BridgeServer, idle_seconds: float) -> None:
+    """Every few seconds: end the bridge when its slot is forgotten, or idle with no Claude
+    Code session of the slot running. A look that fails is logged by kind and tried again:
+    the watcher never ends before the bridge does."""
     every = max(0.01, min(WATCH_EVERY_S, idle_seconds / 4))
     kept = False
     while not server.ended.wait(every):
-        if server.slot_config() is None:
-            server.bridge_log("the slot's bridge config is gone: ending")
-            server.end_bridge()
-        elif server.idle_for() >= idle_seconds:
-            running = sessions_running(server.config_dir)
-            if not running:
-                server.bridge_log(f"idle for {idle_seconds:.0f}s: ending")
-                server.end_bridge()
-            elif not kept:
-                server.bridge_log(
-                    f"idle for {idle_seconds:.0f}s, but {len(running)} Claude Code session(s) "
-                    "of the slot run: keeping the port their settings name"
-                )
-                kept = True
-        else:
-            kept = False
+        try:
+            kept = _look(server, idle_seconds, kept)
+        except Exception as exc:
+            server.bridge_log(f"the slot watcher's look failed ({type(exc).__name__}); again soon")
+
+
+def _look(server: BridgeServer, idle_seconds: float, kept: bool) -> bool:
+    """One look of :func:`_watch_slot`; whether the idle bridge is being kept for a session."""
+    if server.slot_config() is None:
+        server.bridge_log("the slot's bridge config is gone: ending")
+        server.end_bridge()
+        return kept
+    if server.idle_for() < idle_seconds:
+        return False
+    running = sessions_running(server.config_dir)
+    if not running:
+        server.bridge_log(f"idle for {idle_seconds:.0f}s: ending")
+        server.end_bridge()
+    elif not kept:
+        server.bridge_log(
+            f"idle for {idle_seconds:.0f}s, but {len(running)} Claude Code session(s) "
+            "of the slot run: keeping the port their settings name"
+        )
+        return True
+    return kept
 
 
 def serve_slot(config_dir: Path) -> int:
@@ -818,10 +933,15 @@ def serve_slot(config_dir: Path) -> int:
         slot_files.log_line(config_dir, "start refused: no config or no token in the slot")
         return 2
     server = bind_slot(config_dir)
+    me = procs.inspect(os.getpid())
     slot_files.write_state(
         config_dir,
         slot_files.State(
-            pid=os.getpid(), port=server.port, started_at=time.time(), version=__version__
+            pid=os.getpid(),
+            port=server.port,
+            started_at=time.time(),
+            version=__version__,
+            proc_start=me.started if me is not None else "",
         ),
     )
     server.bridge_log(f"listening on {HOST}:{server.port} for {config.profile} in {config.region}")

@@ -87,7 +87,7 @@ def test_ensure_running_starts_one_bridge_that_answers_and_a_second_call_finds_i
     assert bedrock_bridge.status(slot.config_dir).state == "running"
 
 
-def test_a_stopped_bridge_comes_back_on_the_same_port_with_the_same_token(
+def test_a_stopped_bridge_comes_back_on_the_same_port_with_a_new_token(
     slot: bedrock_bridge.BridgeSlot,
 ) -> None:
     first = bedrock_bridge.ensure_running(slot)
@@ -98,7 +98,11 @@ def test_a_stopped_bridge_comes_back_on_the_same_port_with_the_same_token(
     second = bedrock_bridge.ensure_running(slot)
     assert second.pid != first.pid
     assert second.port == first.port
-    assert second.token_path.read_text(encoding="ascii") == token
+    # a new token at every start: one another program saw while none ran is the slot's no more
+    renewed = second.token_path.read_text(encoding="ascii")
+    assert renewed != token
+    assert bedrock_bridge.ensure_running(slot) == second  # found again: the token stays
+    assert second.token_path.read_text(encoding="ascii") == renewed
 
 
 @pytest.fixture(autouse=True)
@@ -308,9 +312,9 @@ class Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, port: int = 0) -> None:
+    def __init__(self, port: int = 0, handler: type[BaseHTTPRequestHandler] | None = None) -> None:
         self.seen: list[tuple[str, str, dict[str, str]]] = []
-        super().__init__(("127.0.0.1", port), _Recording)
+        super().__init__(("127.0.0.1", port), handler or _Recording)
         self.thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
 
     def __enter__(self) -> Recorder:
@@ -674,3 +678,382 @@ def test_rlxs_doctor_shows_the_slots_bridge_row(
     assert row.status != "ok"
     assert row.fix is not None and "re-key the Amazon Ergo slot" in row.fix
     assert row.ui_fix is not None and not names_a_command(row.ui_fix)
+
+
+# --- review round 3 (seq 11553): each test below failed on 48b1c9382 ------------------------
+
+
+def _state_naming(config_dir: Path, pid: int, port: int, proc_start: str) -> None:
+    """state.json as a bridge left it, naming ``pid``: written whole, so an rlx that does not
+    know ``proc_start`` reads the rest."""
+    record = {"pid": pid, "port": port, "started_at": 0.0, "version": "t"}
+    record["proc_start"] = proc_start
+    path = slot_files.made_folder(config_dir) / slot_files.STATE
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+# 2: a pid another program has now never locks the slot, where argv cannot be read too
+
+
+@pytest.mark.parametrize("written", ["Thu Jan  1 00:00:00 2026", ""])
+def test_a_pid_another_program_got_never_locks_the_slot_where_the_system_cannot_tell(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: None)  # as on Windows
+    config_dir = lifecycle.real(slot.config_dir)
+    other = _sleeper()  # the old bridge's pid, a reboot later: another program's
+    try:
+        _state_naming(config_dir, other.pid, _free_port(), written)
+        assert bedrock_bridge.status(config_dir).state == "stopped"
+        assert bedrock_bridge.stop(config_dir) is True
+        running = bedrock_bridge.ensure_running(slot)
+        assert running.pid != other.pid
+        assert other.poll() is None, "another program's process was ended"
+    finally:
+        _ended(other)
+
+
+def test_a_port_held_by_what_rlx_cannot_tell_is_said_without_asking_anyone_to_end_a_program(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: None)  # as on Windows
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    config_dir = lifecycle.real(slot.config_dir)
+    other = _sleeper()
+    try:
+        with Recorder() as holder:
+            _state_naming(config_dir, other.pid, holder.port, "")
+            with pytest.raises(bedrock_bridge.BridgeError) as raised:
+                bedrock_bridge.ensure_running(slot)
+        said = str(raised.value)
+        assert "end it" not in said and str(other.pid) not in said
+        assert other.poll() is None
+    finally:
+        _ended(other)
+
+
+# 6: a busy bridge of another version is kept, and not even asked to stop
+
+
+def test_a_busy_bridge_of_another_version_is_kept_and_not_asked_to_stop(
+    slot: bedrock_bridge.BridgeSlot, fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+
+    from tests.bedrock_fake import stream_reply
+
+    first = bedrock_bridge.ensure_running(slot)
+    token = first.token_path.read_text(encoding="ascii").strip()
+    held = threading.Event()
+    reply = stream_reply(text="a turn in flight")
+    reply.hold = held
+    fake.queue.append(reply)
+    answers: list[bytes] = []
+
+    def turn() -> None:
+        connection = http.client.HTTPConnection("127.0.0.1", first.port, timeout=30)
+        asked = {
+            "model": "m",
+            "max_tokens": 64,
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        connection.request(
+            "POST",
+            "/v1/messages",
+            body=json.dumps(asked),
+            headers={"x-api-key": token, "content-type": "application/json"},
+        )
+        answers.append(connection.getresponse().read())
+
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    _until(lambda: bool(fake.received), "the turn to reach Bedrock")
+    monkeypatch.setattr(lifecycle, "__version__", "0.0.0-older", raising=False)
+    try:
+        assert bedrock_bridge.ensure_running(slot).pid == first.pid
+    finally:
+        held.set()
+        worker.join(timeout=10)
+    assert answers and b"message_stop" in answers[0]
+    log = (slot_files.folder(slot.config_dir) / slot_files.LOG).read_text(encoding="utf-8")
+    assert "stop asked" not in log and "stop refused" not in log
+
+
+# 12: tests that hold what they claim
+
+
+def test_a_bridge_that_misses_one_health_answer_is_asked_again_before_it_is_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[object] = []
+
+    def health(*args: object) -> dict[str, object] | None:
+        calls.append(args)
+        return None if len(calls) == 1 else {"ok": True}
+
+    monkeypatch.setattr(lifecycle, "_health", health)
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: True)
+    monkeypatch.setattr(lifecycle, "_bridge_of", lambda state, where: True, raising=False)
+    monkeypatch.setattr(lifecycle, "alive", lambda pid: True)
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.01, raising=False)
+    state = slot_files.State(pid=4242, port=24000, started_at=0.0, version="t")
+    assert lifecycle._answering(tmp_path, state, "t" * 43) == {"ok": True}
+    assert len(calls) == 2
+
+
+def test_each_proof_is_asked_with_a_fresh_nonce() -> None:
+    with Recorder() as listener:
+        for _ in range(2):
+            assert not lifecycle._proven(listener.port, 4242, "t" * 43)
+    nonces = [path.split("nonce=", 1)[1] for _, path, _ in listener.seen]
+    assert len(nonces) == 2 and nonces[0] != nonces[1]
+    assert all(len(nonce) >= 32 for nonce in nonces)
+
+
+# 13: the proof check: bytes compared, the answer capped, one deadline
+
+
+class _Answers:
+    """A listener that answers every request with ``payload``, ``drip`` seconds a byte."""
+
+    def __init__(self, payload: bytes, drip: float = 0.0) -> None:
+        import socket
+
+        self.payload, self.drip = payload, drip
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = int(self.sock.getsockname()[1])
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self) -> _Answers:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.done.set()
+        self.sock.close()
+        self.thread.join(timeout=10)
+
+    def _serve(self) -> None:
+        while not self.done.is_set():
+            try:
+                client, _ = self.sock.accept()
+            except OSError:
+                return
+            with client:
+                client.settimeout(5)
+                with contextlib.suppress(OSError):
+                    client.recv(65536)
+                    if not self.drip:
+                        client.sendall(self.payload)
+                        continue
+                    for at in range(len(self.payload)):
+                        if self.done.wait(self.drip):
+                            return
+                        client.sendall(self.payload[at : at + 1])
+
+
+def _http(body: bytes) -> bytes:
+    head = f"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {len(body)}"
+    return head.encode() + b"\r\n\r\n" + body
+
+
+def test_a_proof_that_is_no_ascii_is_refused_and_raises_nothing() -> None:
+    with _Answers(_http(json.dumps({"proof": "é" * 64}).encode())) as listener:
+        assert lifecycle._proven(listener.port, 4242, "t" * 43) is False
+
+
+def test_an_answer_dripped_a_byte_at_a_time_is_cut_off_at_one_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(lifecycle, "HEALTH_TIMEOUT_S", 0.5)
+    with _Answers(_http(json.dumps({"ok": True, "pad": "x" * 200}).encode()), drip=0.1) as slow:
+        began = time.monotonic()
+        assert lifecycle._get(slow.port, "/_bridge/health") is None
+        assert time.monotonic() - began < 3
+
+
+def test_an_answer_larger_than_a_bridge_gives_is_refused() -> None:
+    with _Answers(_http(json.dumps({"ok": True, "pad": "x" * 100_000}).encode())) as big:
+        assert lifecycle._get(big.port, "/_bridge/health") is None
+
+
+# --- tester round 2 (seq 11562), folded into round 3 ----------------------------------------
+
+
+# T7: no forged proof gets the token, from status, stop, a start or the helper
+
+
+class Forger(Recorder):
+    """A program on the port the slot's state names that answers the proof as ``how`` says:
+    ``echo`` (the nonce back), ``relay`` (the real bridge's own answer, from its own port),
+    ``other_pid`` (the right HMAC for this port but another pid), ``old_nonce`` (the right
+    HMAC for this port and pid, of a nonce asked once before) or ``anything`` (64 hex
+    digits). The last two stand for a proof seen once; they are made with the slot's token,
+    which no real listener has, so that only the binding under test refuses them. It keeps
+    every request it was sent."""
+
+    def __init__(self, how: str, config_dir: Path) -> None:
+        self.how, self.config_dir = how, config_dir
+        self.relay_to = 0
+        super().__init__(handler=_Forging)
+
+
+class _Forging(_Recording):
+    server: Forger
+
+    def _proof_for(self, nonce: str) -> str:
+        if self.server.how == "echo":
+            return nonce
+        if self.server.how == "relay":
+            import http.client
+
+            asked = http.client.HTTPConnection("127.0.0.1", self.server.relay_to, timeout=5)
+            try:
+                asked.request("GET", self.path)  # Host 127.0.0.1, as rlx itself asks
+                return str(json.loads(asked.getresponse().read()).get("proof", ""))
+            except (OSError, ValueError):
+                return ""
+            finally:
+                asked.close()
+        if self.server.how in ("other_pid", "old_nonce"):
+            from aisquare.services.bedrock_bridge import server
+
+            token = slot_files.read_token(self.server.config_dir) or ""
+            state = slot_files.read_state(self.server.config_dir)
+            pid = state.pid if state is not None else 0
+            if self.server.how == "other_pid":
+                return server.proof(token, nonce, self.server.port, pid + 1)
+            return server.proof(token, "0" * 32, self.server.port, pid)
+        return "a" * 64
+
+    def _answer(self) -> None:
+        self.server.seen.append((self.command, self.path, dict(self.headers.items())))
+        nonce = self.path.partition("nonce=")[2]
+        said = {"ok": True, "pid": 1, "slot": "x", "version": "t", "inflight": 0}
+        if nonce:
+            said["proof"] = self._proof_for(nonce)
+        body = json.dumps(said).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+
+def _named_at(config_dir: Path, port: int) -> int:
+    """Point the slot's state at ``port``, keeping the live bridge's pid and start token; the
+    bridge's own port, for the relay."""
+    state = slot_files.read_state(config_dir)
+    assert state is not None and state.proc_start
+    slot_files.write_state(config_dir, replace(state, port=port))
+    return state.port
+
+
+@pytest.mark.parametrize("how", ["echo", "relay", "other_pid", "old_nonce", "anything"])
+def test_no_forged_proof_gets_the_token_from_status_stop_a_start_or_the_helper(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    config_dir = lifecycle.real(slot.config_dir)
+    tokens: set[str] = set()
+
+    def started() -> None:
+        bedrock_bridge.ensure_running(slot)
+        tokens.add(slot_files.read_token(config_dir) or "")
+
+    forger = Forger(how, config_dir)
+    with forger:
+        started()
+        forger.relay_to = _named_at(config_dir, forger.port)
+        assert bedrock_bridge.status(config_dir).state == "unresponsive"
+
+        forger.relay_to = _named_at(config_dir, forger.port)
+        assert bedrock_bridge.stop(config_dir) is True  # by its start token, not by the port
+
+        started()
+        forger.relay_to = _named_at(config_dir, forger.port)
+        assert bedrock_bridge.ensure_running(slot).port != forger.port
+        tokens.add(slot_files.read_token(config_dir) or "")
+
+        forger.relay_to = _named_at(config_dir, forger.port)
+        code, out, _ = lifecycle.helper_token(
+            config_dir, {BASE_URL_VAR: f"http://127.0.0.1:{forger.port}"}
+        )
+        tokens.add(slot_files.read_token(config_dir) or "")
+        assert (code, out) == (1, "")
+
+        tokens.discard("")
+        assert len(tokens) >= 3  # a new token at every start
+        assert forger.seen, "the listener was never asked to prove itself"
+        asked = sorted({(method, path.partition("?")[0]) for method, path, _ in forger.seen})
+        assert asked == [("GET", "/_bridge/proof")], asked
+        assert not forger.carried(*tokens)
+
+
+# N29: a state naming another slot's bridge never ends it
+
+
+def test_a_state_that_names_another_slots_bridge_never_ends_it(
+    slot: bedrock_bridge.BridgeSlot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Windows tells no command line: the start token alone decides there")
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    other_dir = tmp_path / "slot-10"
+    other_dir.mkdir()
+    shutil.copy2(slot.key_path, other_dir / "ergo.key")
+    other = replace(slot, config_dir=other_dir, key_path=other_dir / "ergo.key")
+    try:
+        theirs = bedrock_bridge.ensure_running(other)
+        their_state = slot_files.read_state(lifecycle.real(other_dir))
+        assert their_state is not None and their_state.proc_start
+        config_dir = lifecycle.real(slot.config_dir)
+        for copied in (their_state, replace(their_state, proc_start="")):
+            slot_files.made_folder(config_dir)
+            slot_files.write_state(config_dir, copied)  # a slot folder copied from the other
+            assert bedrock_bridge.status(config_dir).state != "running"
+            assert bedrock_bridge.stop(config_dir) is True
+            assert lifecycle.alive(theirs.pid), "another slot's bridge was ended"
+        ours = bedrock_bridge.ensure_running(slot)
+        assert ours.pid != theirs.pid and lifecycle.alive(theirs.pid)
+    finally:
+        bedrock_bridge.stop(other_dir)
+
+
+# N30: a process whose command line cannot be read is not taken for the bridge
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows tells no command line")
+def test_a_process_whose_command_line_cannot_be_read_is_not_the_bridge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(procs, "invocation", lambda pid: None)
+    assert lifecycle._ours(os.getpid(), tmp_path) is False
+
+
+# N16: the helper takes the port of a loopback http base URL alone
+
+
+@pytest.mark.parametrize(
+    ("url", "port"),
+    [
+        ("http://127.0.0.1:24001", 24001),
+        ("http://localhost:24001", 24001),
+        ("http://evil.example:24001", None),
+        ("http://127.0.0.1.nip.io:24001", None),
+        ("https://127.0.0.1:24001", None),
+        ("http://127.0.0.1", None),
+        ("http://127.0.0.1:99999", None),
+        ("http://10.0.0.7:24001", None),
+    ],
+)
+def test_the_helper_takes_a_port_from_a_loopback_http_base_url_alone(
+    tmp_path: Path, url: str, port: int | None
+) -> None:
+    assert lifecycle.settings_port(tmp_path, {BASE_URL_VAR: url}) == port

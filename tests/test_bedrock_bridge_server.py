@@ -154,8 +154,10 @@ def test_a_request_without_the_slots_token_is_refused_and_reaches_no_bedrock(
 ) -> None:
     response = bridge.call("POST", "/v1/messages", _ask(), token=token)
     body = json.loads(response.read())
+    # the bridge's own token refusal stays a 401: Claude Code runs its key helper again
     assert response.status == 401
     assert body["error"]["type"] == "authentication_error"
+    assert response.getheader("x-should-retry") != "true"
     assert bridge.fake.received == []
     assert bridge.call("GET", "/_bridge/health", token=token).status == 401
 
@@ -359,13 +361,14 @@ def test_a_refused_key_stops_claude_code_with_the_fix_and_the_doctor_keeps_it(
     )
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
-    assert response.status == 401
+    # a 400 Claude Code shows at once; a 401 it would retry for minutes (round 3, manager)
+    assert response.status == 400
     assert response.getheader("x-should-retry") == "false"
-    assert body["error"]["type"] == "authentication_error"
+    assert body["error"]["type"] == "invalid_request_error"
     assert "re-key the Amazon Ergo slot" in body["error"]["message"]
     state = slot_files.read_state(bridge.slot)
     assert state is not None and state.last_error is not None
-    assert state.last_error.startswith("401: ")
+    assert "re-key the Amazon Ergo slot" in state.last_error
 
 
 def test_missing_permissions_stop_claude_code_with_the_iam_actions_it_needs(bridge: Bridge) -> None:
@@ -378,9 +381,13 @@ def test_missing_permissions_stop_claude_code_with_the_iam_actions_it_needs(brid
     )
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
-    assert (response.status, body["error"]["type"]) == (403, "permission_error")
+    assert (response.status, body["error"]["type"]) == (400, "invalid_request_error")
     assert response.getheader("x-should-retry") == "false"
     assert "bedrock:InvokeModelWithResponseStream" in body["error"]["message"]
+    from aisquare.services.bedrock_bridge import converse, doctor
+
+    row = doctor.row(bridge.slot, 9)
+    assert row is not None and not row.ok and row.fix == converse.IAM
 
 
 def test_a_bedrock_that_cannot_be_reached_is_a_502_claude_code_retries(
@@ -416,7 +423,7 @@ def test_a_slot_whose_key_file_is_gone_is_told_so_and_bedrock_is_not_asked(bridg
     (bridge.slot / "ergo.key").unlink()
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
-    assert response.status == 401
+    assert (response.status, body["error"]["type"]) == (400, "invalid_request_error")
     assert response.getheader("x-should-retry") == "false"
     assert "key file is missing" in body["error"]["message"]
     assert bridge.fake.received == []
@@ -850,7 +857,7 @@ def test_a_session_file_whose_process_is_gone_does_not_hold_the_port(
     assert not thread.is_alive()
 
 
-# 7: Bedrock's own words for a refused key are a 401 with the re-key fix, in the doctor too
+# 7: Bedrock's own words for a refused key get the re-key fix (a 400 since round 3), doctor too
 
 
 def test_a_key_bedrock_refuses_in_its_own_words_gets_the_rekey_fix_from_the_doctor(
@@ -862,7 +869,7 @@ def test_a_key_bedrock_refuses_in_its_own_words_gets_the_rekey_fix_from_the_doct
     bridge.fake.queue.append(Reply(status=403, error={"Message": said}))
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
-    assert response.status == 401
+    assert response.status == 400
     assert converse.REKEY in body["error"]["message"]
     assert said in body["error"]["message"]
     row = doctor.row(bridge.slot, 9)
@@ -873,12 +880,11 @@ def test_a_key_bedrock_refuses_in_its_own_words_gets_the_rekey_fix_from_the_doct
 # 8: Esc ends Bedrock's request at once
 
 
-def test_esc_ends_the_request_to_bedrock_at_once(
-    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_esc_ends_the_request_to_bedrock_at_once(bridge: Bridge) -> None:
     import socket
 
-    monkeypatch.setattr(server, "PING_EVERY_S", 0.05)
+    # the ping keeps its own 10 s: the hang-up is seen in Bedrock's silence, not at a ping
+    assert server.PING_EVERY_S >= 10
     reply = bedrock_fake.stream_reply(text="a long answer Claude Code stops reading")
     reply.chunked, reply.stall_after = True, 2
     bridge.fake.queue.append(reply)
@@ -896,7 +902,7 @@ def test_esc_ends_the_request_to_bedrock_at_once(
     connection.sock.shutdown(socket.SHUT_RDWR)  # Esc: Claude Code drops the stream
     response.close()
     connection.close()
-    assert bridge.fake.hung_up.wait(5), "Bedrock's request outlived Claude Code's"
+    assert bridge.fake.hung_up.wait(3), "Bedrock's request outlived Claude Code's"
 
 
 def test_a_request_claude_code_already_left_is_never_sent_to_bedrock(fake: FakeBedrock) -> None:
@@ -1186,4 +1192,361 @@ def test_a_half_sent_body_does_not_hold_the_bridge_busy(
     while bridge.srv.inflight and time.monotonic() < deadline:
         time.sleep(0.02)
     assert bridge.srv.inflight == 0
+    # idle time counts from the request's end; Windows' clock ticks in ~16 ms steps
+    while bridge.srv.idle_for() == 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
     assert bridge.srv.idle_for() > 0
+
+
+# --- review round 3 (seq 11553): each test below failed on 48b1c9382 ------------------------
+
+
+LONG_KEY = "ABSK" + "Q" * 696  # longer than the 500 characters of Bedrock's words kept
+
+
+def _windows(secret: str, size: int = 24) -> list[str]:
+    return [secret[at : at + size] for at in range(0, len(secret) - size + 1, size // 2)]
+
+
+# 3: Bedrock's words lose the key before they are cut
+
+
+def test_a_long_key_bedrock_echoes_across_the_cut_never_gets_out_in_part(bridge: Bridge) -> None:
+    key_file = bridge.slot / "ergo.key"
+    key_file.write_text(LONG_KEY + "\n", encoding="utf-8")
+    echoed = "x" * 450 + f" {LONG_KEY} was not accepted"
+    in_stream = bedrock_fake.stream_reply(text="a turn")
+    in_stream.events = in_stream.events[:2]
+    in_stream.exception = ("validationException", {"message": echoed})
+    bridge.fake.queue += [
+        Reply(
+            status=400,
+            headers={"x-amzn-errortype": "ValidationException"},
+            error={"message": echoed},
+        ),
+        in_stream,
+    ]
+    whole = bridge.call("POST", "/v1/messages", _ask()).read().decode()
+    streamed = bridge.call("POST", "/v1/messages", _ask()).read().decode()
+    kept = bridge.state_text() + bridge.log("stop=")
+    for text in (whole, streamed, kept):
+        leaked = [part for part in _windows(LONG_KEY[4:]) if part in text]
+        assert not leaked, f"{len(leaked)} pieces of the key got out"
+    assert "[redacted]" in whole and "[redacted]" in streamed
+
+
+# 6: a stop asked only if idle is refused while a request is in flight
+
+
+def test_a_stop_asked_only_if_idle_is_refused_while_a_turn_runs_and_the_turn_finishes(
+    bridge: Bridge,
+) -> None:
+    held = threading.Event()
+    reply = bedrock_fake.stream_reply(text="a turn the stop must not cut")
+    reply.hold = held
+    bridge.fake.queue.append(reply)
+    answers: list[http.client.HTTPResponse] = []
+    turn = threading.Thread(
+        target=lambda: answers.append(bridge.call("POST", "/v1/messages", _ask())), daemon=True
+    )
+    turn.start()
+    deadline = time.monotonic() + 10
+    while not bridge.fake.received and time.monotonic() < deadline:
+        time.sleep(0.01)
+    refused = bridge.call("POST", server.STOP + "?if_idle=1", {})
+    assert refused.status == 409
+    refused.read()
+    held.set()
+    turn.join(timeout=10)
+    assert _events(answers[0])[-1][0] == "message_stop"
+    assert not bridge.srv.ended.is_set()
+    while bridge.srv.inflight and time.monotonic() < deadline:  # counted out after its log line
+        time.sleep(0.01)
+    taken = bridge.call("POST", server.STOP + "?if_idle=1", {})
+    assert taken.status == 200
+    taken.read()
+    assert bridge.srv.ended.wait(5)
+
+
+def test_a_request_that_comes_once_a_stop_was_taken_is_refused_for_a_retry(
+    bridge: Bridge,
+) -> None:
+    assert bridge.srv.stop_when(idle_only=True)
+    response = bridge.call("POST", "/v1/messages", _ask())
+    assert response.status == 503
+    assert response.getheader("x-should-retry") == "true"
+    response.read()
+    assert bridge.fake.received == []
+
+
+def test_health_says_how_many_requests_are_in_flight(bridge: Bridge) -> None:
+    held = threading.Event()
+    reply = bedrock_fake.stream_reply(text="held")
+    reply.hold = held
+    bridge.fake.queue.append(reply)
+    turn = threading.Thread(
+        target=lambda: bridge.call("POST", "/v1/messages", _ask()).read(), daemon=True
+    )
+    turn.start()
+    deadline = time.monotonic() + 10
+    while not bridge.fake.received and time.monotonic() < deadline:
+        time.sleep(0.01)
+    busy = json.loads(bridge.call("GET", "/_bridge/health").read())
+    held.set()
+    turn.join(timeout=10)
+    while bridge.srv.inflight and time.monotonic() < deadline:  # counted out after its log line
+        time.sleep(0.01)
+    idle = json.loads(bridge.call("GET", "/_bridge/health").read())
+    assert (busy["inflight"], idle["inflight"]) == (1, 0)
+
+
+# 9: Esc in Bedrock's silence is seen without a ping (the Esc test above, at the real ping)
+
+
+def test_a_hang_up_before_bedrocks_head_comes_is_seen_at_once(bridge: Bridge) -> None:
+    import socket
+
+    assert server.HEADERS_GRACE_S >= 5  # the real wait for Bedrock's head, not a short one
+    reply = bedrock_fake.stream_reply(text="late")
+    reply.delay = 3.0  # Bedrock silent before its head
+    bridge.fake.queue.append(reply)
+    sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10)
+    body = json.dumps(_ask()).encode()
+    sock.sendall(
+        b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        + f"x-api-key: {bridge.token}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    deadline = time.monotonic() + 10
+    while not bridge.fake.received and time.monotonic() < deadline:
+        time.sleep(0.01)
+    sock.close()  # Esc while Bedrock has said nothing yet
+    path = slot_files.folder(bridge.slot) / slot_files.LOG
+    seen = time.monotonic() + 2
+    while time.monotonic() < seen:
+        if "client hung up" in (path.read_text(encoding="utf-8") if path.exists() else ""):
+            return
+        time.sleep(0.02)
+    raise AssertionError("the hang-up was not seen within 2 s")
+
+
+# 11: session files are trusted by pid AND start, and nothing in them stops the watcher
+
+
+def test_a_session_file_whose_pid_another_process_has_now_does_not_hold_the_port(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+    import sys
+
+    from aisquare.core import procs
+
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        written = sessions / f"{other.pid}.json"
+        written.write_text(json.dumps({"procStart": "Thu Jan  1 00:00:00 2026"}), "utf-8")
+        assert server.sessions_running(tmp_path) == []  # the file's start is another process's
+        now = procs.inspect(other.pid)
+        assert now is not None
+        written.write_text(json.dumps({"procStart": now.started}), "utf-8")
+        assert server.sessions_running(tmp_path) == [other.pid]
+        written.write_text("{}", encoding="utf-8")  # no start written: the live pid decides
+        assert server.sessions_running(tmp_path) == [other.pid]
+    finally:
+        other.kill()
+        other.wait(timeout=10)
+
+
+def test_session_file_names_that_are_no_pid_are_skipped(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    for name in ("\u00b2", "1" * 40, "-5", "0", "12.x"):
+        (sessions / f"{name}.json").write_text("{}", encoding="utf-8")
+    assert server.sessions_running(tmp_path) == []
+
+
+def test_the_slot_watcher_lives_through_a_look_that_fails(
+    tmp_path: Path, fake: FakeBedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks: list[int] = []
+    real = server.sessions_running
+
+    def once_broken(config_dir: Path) -> list[int]:
+        looks.append(1)
+        if len(looks) == 1:
+            raise ValueError("a session file nobody foresaw")
+        return real(config_dir)
+
+    monkeypatch.setattr(server, "sessions_running", once_broken)
+    slot, _ = _slot(tmp_path, idle=0.2)
+    thread = _serving(slot)
+    _until_listening(slot)
+    thread.join(timeout=20)
+    assert not thread.is_alive(), "the bridge never idled out: its watcher died"
+    log = (slot_files.folder(slot) / slot_files.LOG).read_text(encoding="utf-8")
+    assert "the slot watcher's look failed (ValueError)" in log
+
+
+# 12: tests that hold what they claim
+
+
+def test_the_proof_binds_the_nonce_the_port_and_the_pid_under_the_token(bridge: Bridge) -> None:
+    import hmac
+
+    nonce = "0123456789abcdef" * 2
+    response = bridge.call("GET", f"{server.PROOF}?nonce={nonce}", token=None)
+    said = json.loads(response.read())["proof"]
+    message = f"rlx-bedrock-bridge:{nonce}:{bridge.srv.port}:{os.getpid()}".encode()
+    assert said == hmac.new(bridge.token.encode(), message, "sha256").hexdigest()
+    for port, pid in ((bridge.srv.port + 1, os.getpid()), (bridge.srv.port, os.getpid() + 1)):
+        assert said != server.proof(bridge.token, nonce, port, pid)
+
+
+def test_a_proof_asked_under_another_host_name_is_refused(bridge: Bridge) -> None:
+    nonce = "ab" * 16
+    for host in ("evil.example", "127.0.0.1.nip.io"):
+        response = bridge.call("GET", f"{server.PROOF}?nonce={nonce}", token=None, host=host)
+        assert response.status == 403, host
+        assert "proof" not in response.read().decode()
+
+
+def test_a_request_left_while_bedrocks_head_came_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancel = upstream.Cancel()
+    reads: list[int] = []
+
+    class _Raw:
+        def read(self, size: int = -1) -> bytes:
+            reads.append(size)
+            return b""
+
+    class _Answer:
+        status = 200
+        raw = _Raw()
+
+        def __init__(self) -> None:
+            self.headers = {"x-amzn-requestid": "fa4e"}
+
+        def close(self) -> None:
+            pass
+
+    def post(*args: Any, **kwargs: Any) -> _Answer:
+        cancel.cut()  # Claude Code hung up as Bedrock's head came
+        return _Answer()
+
+    monkeypatch.setattr(upstream, "post", post)
+    inbox: queue.Queue[tuple[str, Any]] = queue.Queue()
+    server._pump_upstream(server._Call("http://127.0.0.1:9", "/m", FAKE_KEY), {}, inbox, cancel)
+    assert [inbox.get_nowait()[0]] == ["broken"]
+    assert inbox.empty() and reads == []
+
+
+# 14: Bedrock's request id is a header Claude Code gets through the same redaction
+
+
+def test_a_request_id_that_quotes_the_key_reaches_claude_code_redacted(bridge: Bridge) -> None:
+    named = f"fa4e-{FAKE_KEY}"
+    bridge.fake.queue += [
+        Reply(
+            status=400,
+            headers={"x-amzn-errortype": "ValidationException"},
+            error={"message": "no"},
+            request_id=named,
+        ),
+        bedrock_fake.stream_reply(text="hi"),
+    ]
+    bridge.fake.queue[-1].request_id = named
+    whole = bridge.call("POST", "/v1/messages", _ask())
+    whole_body = whole.read().decode()
+    streamed = bridge.call("POST", "/v1/messages", _ask())
+    streamed.read()
+    for header in (whole.getheader("request-id"), streamed.getheader("request-id")):
+        assert header is not None and FAKE_KEY not in header and "[redacted]" in header
+    assert FAKE_KEY not in whole_body
+
+
+# 4: Cancel shuts a TLS socket's plain socket, leaving its TLS layer in place
+
+
+def test_cancel_shuts_a_tls_socket_without_dropping_its_tls_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import ssl
+
+    dropped: list[int] = []
+    monkeypatch.setattr(ssl.SSLSocket, "shutdown", lambda self, how: dropped.append(how))
+    near, far = socket.socketpair()
+    context = ssl.create_default_context()
+    wrapped = context.wrap_socket(
+        near, server_hostname="bedrock.invalid", do_handshake_on_connect=False
+    )
+    try:
+        upstream._shut(wrapped)
+        assert dropped == [], "the TLS layer was dropped before the socket was shut"
+        far.settimeout(5)
+        assert far.recv(1) == b""  # the socket itself was shut both ways
+    finally:
+        wrapped.close()
+        far.close()
+
+
+# --- tester round 2 (seq 11562), folded into round 3 ----------------------------------------
+
+
+# S3b: each token header Claude Code sends must hold the token
+
+
+@pytest.mark.parametrize(
+    ("api_key", "bearer", "status"),
+    [
+        ("right", "wrong", 401),
+        ("wrong", "right", 401),
+        ("right", "right", 200),
+        ("right", None, 200),
+        (None, "right", 200),
+        ("right", "Basic right", 401),
+    ],
+)
+def test_a_right_token_beside_a_wrong_one_is_refused(
+    bridge: Bridge, api_key: str | None, bearer: str | None, status: int
+) -> None:
+    def given(said: str) -> str:
+        return said.replace("right", bridge.token).replace("wrong", bridge.token[:-1] + "x")
+
+    headers: dict[str, str] = {}
+    if api_key is not None:
+        headers["x-api-key"] = given(api_key)
+    if bearer is not None:
+        headers["authorization"] = given(bearer if " " in bearer else f"Bearer {bearer}")
+    response = bridge.call("GET", "/_bridge/health", token=None, headers=headers)
+    assert response.status == status
+    response.read()
+
+
+# S19: a failure outside the handler's care is logged by its kind alone
+
+
+def test_a_failure_outside_a_handler_is_logged_by_its_kind_never_its_text(bridge: Bridge) -> None:
+    try:
+        raise ValueError(f"a header quoted: x-api-key: {bridge.token}")
+    except ValueError:
+        bridge.srv.handle_error(None, ("127.0.0.1", 9))
+    log = (slot_files.folder(bridge.slot) / slot_files.LOG).read_text(encoding="utf-8")
+    assert "a request failed: ValueError" in log
+    assert bridge.token not in log and "a header quoted" not in log
+
+
+# N9, N34: a proof is given only for a nonce of the shape rlx sends
+
+
+@pytest.mark.parametrize(
+    "nonce", ["", "ab", "zz" * 16, "AB" * 16, "a" * 129, "ab" * 8 + "%20", "ab" * 8 + "-"]
+)
+def test_a_proof_asked_with_a_nonce_rlx_never_sends_is_refused(bridge: Bridge, nonce: str) -> None:
+    response = bridge.call("GET", f"{server.PROOF}?nonce={nonce}", token=None)
+    assert response.status == 400
+    assert "proof" not in json.loads(response.read())

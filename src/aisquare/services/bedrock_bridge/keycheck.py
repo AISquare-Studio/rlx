@@ -79,12 +79,12 @@ def check_key(key: str, region: str, profile_id: str) -> KeyCheck:
         raw = b""
     finally:
         response.close()
-    code, message = _refusal(response.headers, raw)
-    said = slot_files.redacted(message, [cleaned]) if message else None
+    code, said = _refusal(response.headers, raw, cleaned)
     return KeyCheck(ok=code in ACCEPTED, status=response.status, aws_code=code, aws_message=said)
 
 
-def _refusal(headers: dict[str, str], raw: bytes) -> tuple[str | None, str | None]:
+def _refusal(headers: dict[str, str], raw: bytes, key: str) -> tuple[str | None, str | None]:
+    """Bedrock's exception name and words, the key taken out of them before they are cut."""
     try:
         found: Any = json.loads(raw or b"{}")
     except ValueError:
@@ -94,5 +94,5 @@ def _refusal(headers: dict[str, str], raw: bytes) -> tuple[str | None, str | Non
     if isinstance(found, dict):
         typed = typed or str(found.get("__type") or "")
         said = found.get("message") or found.get("Message")
-        message = " ".join(str(said).split())[:500] if said else None
+        message = converse.bedrock_words(str(said), [key]) if said else None
     return (converse.exception_name(typed) if typed else None), message

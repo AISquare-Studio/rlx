@@ -5,9 +5,12 @@ aisquare.services.bedrock_bridge serve <slot>``), in its own session (POSIX) or 
 from the console (Windows), so closing the pane or restarting the agent does not end it.
 A slot's own key and region stay with its own process; a slot removed takes its bridge with
 it. Never two: a bridge that no longer answers is asked once more, then ended (SIGTERM, then
-SIGKILL, when its command line proves it is the slot's bridge) before another starts on the
-same port; one this system cannot tell apart (Windows) stops the start instead. A bridge of an
-older rlx is replaced the same way once it has no request in flight.
+SIGKILL) before another starts on the same port, when it is provably the slot's bridge: the
+process start token it wrote in its state (``core.procs``) still matches, or its command line
+says so. A pid another program has now (a reboot, a crash) is the old bridge gone, and so is
+one rlx cannot tell with nothing on the bridge's port: nothing is ended, and no one is told to
+end a program. A bridge of an older rlx is replaced the same way once it has no request in
+flight; it refuses that stop itself if one came in meanwhile.
 
 **Who starts it.** :func:`ensure_running`, which the provider calls at every launch onto an
 Ergo slot (the fleet's spawn, restart and switch, and a plain session rlx starts), before
@@ -20,16 +23,17 @@ settings (:func:`settings_for`). The port is the slot's own: each bridge binds a
 its last had, and a bridge never gives it up while a Claude Code session of the slot runs
 (``server.sessions_running``), so the URL stays right. Only when another program took it
 while no session ran does a new one come; :func:`ensure_running` returns the new URL for the
-settings, and the slot gets a new token with it.
+settings.
 
-**The token** is random, 0600 in the slot, and kept across restarts on the slot's port, so a
-running Claude Code keeps working when its bridge comes back. Claude Code sends a key
-helper's output both as its API key header and as ``Authorization: Bearer``; a request
-without it is refused. It is sent to a port only after the listener there proved it is the
-slot's bridge (:func:`_proven`: an HMAC of a fresh nonce under the token, asked without it),
-by status, stop, the doctor and every start alike. The helper fails closed (:func:`helper_token`):
-no token, and a non-zero exit, unless the slot's own bridge answers on the very port the
-settings name, so a program that took the port never gets it.
+**The token** is random, 0600 in the slot, and new at every bridge start, so one another
+program saw is never the slot's again. A running Claude Code gets one 401 from the new bridge,
+runs its key helper again and goes on. Claude Code sends a key helper's output both as its API
+key header and as ``Authorization: Bearer``; a request without it is refused. It is sent to a
+port only after the listener there proved it is the slot's bridge (:func:`_proven`: an HMAC of
+a fresh nonce under the token, asked without it), by status, stop, the doctor and every start
+alike. The helper fails closed (:func:`helper_token`): no token, and a non-zero exit, unless
+the slot's own bridge answers on the very port the settings name, so a program that took the
+port never gets it.
 
 **The Bedrock key** is the provider's 0600 file in the slot. Only the bridge process reads it,
 per request; it is in no argv, no environment, no settings file and no log.
@@ -61,9 +65,12 @@ from aisquare.services.bedrock_bridge import converse, slot_files, upstream
 MODULE: Final = "aisquare.services.bedrock_bridge"
 IDLE_SECONDS: Final = 30 * 60
 HELPER_TTL_MS: Final = 60_000
-"""How often Claude Code should run the slot's key helper, and so how soon a bridge that ended
-is started again: a minute (Claude Code's default is five). The provider sets it in the slot's
-settings env with the rest of Claude Code's variables."""
+"""How often Claude Code should run the slot's key helper: a minute (Claude Code's default is
+five). The helper starts a bridge that ended, so an idle-out between turns costs nothing. A
+bridge that dies in the middle of a turn is not back within that minute: Claude Code (2.1.346)
+does not run the helper while it retries a refused connection, so that turn fails, and the
+next turn or agent start brings the bridge back. The provider sets it in the slot's settings
+env with the rest of Claude Code's variables."""
 START_WAIT_S: Final = 15.0
 LOCK_WAIT_S: Final = 20.0
 HEALTH_TIMEOUT_S: Final = 3.0
@@ -72,6 +79,10 @@ HEALTH_RETRY_S: Final = 0.5
 STOP_WAIT_S: Final = 10.0
 HEALTH_PATH: Final = "/_bridge/health"
 STOP_PATH: Final = "/_bridge/stop"
+ANSWER_CAP: Final = 16 * 1024
+"""The most a proof or health answer may be: a few hundred bytes are."""
+BUSY: Final = 409
+"""What a bridge asked to stop only if idle answers while a request is in flight."""
 
 OTHER_DROPPED_ENV: Final = ("AWS_BEARER_TOKEN_BEDROCK", "AISQUARE_FLEET_AGENT")
 """Besides every login Claude Code would prefer to its key helper and the base URL (the Claude
@@ -196,12 +207,16 @@ def _ensure(config_dir: Path, config: slot_files.Config, *, wait_s: float) -> Ru
                 found = _answering(config_dir, state, token)
                 if found is not None and (found.get("version") == __version__ or _busy(found)):
                     return _running(config_dir, state.port, state.pid)
-                asked = found is not None and _post(state.port, token, STOP_PATH)  # older, idle
-                _end(config_dir, state.pid, asked=asked)
-            running = _started(config_dir, token, wait_s)
-            if state is not None and state.port and running.port != state.port:
-                slot_files.renewed_token(config_dir)
-            return running
+                asked = False
+                if found is not None:  # an older rlx's bridge, idle: asked to stop if still so
+                    said = _post(state.port, token, STOP_PATH + "?if_idle=1")
+                    if said == BUSY:  # a request came in since: kept until it is idle
+                        return _running(config_dir, state.port, state.pid)
+                    asked = said == 200
+                _end(config_dir, state, asked=asked)
+            # A new token at every start: one another program saw (on a port it held while
+            # no bridge ran, say) is never the slot's again.
+            return _started(config_dir, slot_files.renewed_token(config_dir), wait_s)
     except TimeoutError:
         raise BridgeError("another start of this slot's bridge did not finish in time") from None
     except BridgeError:
@@ -222,34 +237,56 @@ def _running(config_dir: Path, port: int, pid: int) -> Running:
 
 
 def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | None:
+    """A bridge's JSON answer to ``GET path``, or ``None``: within one deadline for the whole
+    answer (a listener that drips bytes is cut off at it, not held per read), and at most
+    :data:`ANSWER_CAP` bytes of it."""
     import http.client
+    import socket
+    import threading
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=HEALTH_TIMEOUT_S)
+    deadline: threading.Timer | None = None
     try:
+        connection.connect()
+        sock = connection.sock
+        if isinstance(sock, socket.socket):
+            deadline = threading.Timer(HEALTH_TIMEOUT_S, _cut_off, args=(sock,))
+            deadline.daemon = True
+            deadline.start()
         headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
-        body = response.read()
-        if response.status != 200:
+        body = response.read(ANSWER_CAP + 1)
+        if response.status != 200 or len(body) > ANSWER_CAP:
             return None
         found: Any = json.loads(body)
         return found if isinstance(found, dict) else None
     except (OSError, http.client.HTTPException, ValueError):
         return None
     finally:
+        if deadline is not None:
+            deadline.cancel()
         connection.close()
 
 
-def _post(port: int, token: str, path: str) -> bool:
+def _cut_off(sock: Any) -> None:
+    import socket
+
+    with contextlib.suppress(OSError, ValueError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _post(port: int, token: str, path: str) -> int | None:
+    """The status the bridge on ``port`` answers ``path`` with; ``None`` when it does not."""
     import http.client
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=HEALTH_TIMEOUT_S)
     try:
         headers = {"Authorization": f"Bearer {token}", "content-type": "application/json"}
         connection.request("POST", path, body=b"{}", headers=headers)
-        return connection.getresponse().status == 200
+        return connection.getresponse().status
     except (OSError, http.client.HTTPException):
-        return False
+        return None
     finally:
         connection.close()
 
@@ -265,9 +302,8 @@ def _proven(port: int, pid: int, token: str) -> bool:
     nonce = secrets.token_hex(16)
     found = _get(port, f"{server.PROOF}?nonce={nonce}")
     said = found.get("proof") if found is not None else None
-    return isinstance(said, str) and hmac.compare_digest(
-        said, server.proof(token, nonce, port, pid)
-    )
+    expected = server.proof(token, nonce, port, pid).encode("ascii")
+    return isinstance(said, str) and hmac.compare_digest(said.encode("utf-8", "replace"), expected)
 
 
 def _health(config_dir: Path, port: int, pid: int, token: str) -> dict[str, Any] | None:
@@ -284,34 +320,70 @@ def _health(config_dir: Path, port: int, pid: int, token: str) -> dict[str, Any]
 
 def _answering(config_dir: Path, state: slot_files.State, token: str) -> dict[str, Any] | None:
     """The health of the bridge the slot's state names, asked twice before it is taken for
-    one that no longer answers."""
+    one that no longer answers; never asked of a process that is another program's now."""
+    if _bridge_of(state, config_dir) is False:
+        return None
     found = _health(config_dir, state.port, state.pid, token)
-    if found is None and alive(state.pid) and _ours(state.pid, config_dir) is not False:
+    if found is None and alive(state.pid):
         _pause(HEALTH_RETRY_S)
         found = _health(config_dir, state.port, state.pid, token)
     return found
 
 
-def _end(config_dir: Path, pid: int, *, asked: bool = False) -> None:
-    """Make sure process ``pid``, the bridge the slot's state names, is gone before another
-    starts: never two bridges on one slot. One ``asked`` to stop is waited for; then it is
-    ended (SIGTERM, then SIGKILL) when it is provably the slot's bridge, and a pid that is
-    another program's now is the old bridge long gone. :class:`BridgeError` when it runs and
-    cannot be told apart (Windows) or will not end."""
+def _end(config_dir: Path, state: slot_files.State, *, asked: bool = False) -> None:
+    """Make sure the bridge the slot's state names is gone before another starts: never two
+    bridges on one slot. One ``asked`` to stop is waited for; then it is ended (SIGTERM, then
+    SIGKILL) when it is provably the slot's bridge. A pid that is another program's now, or
+    one rlx cannot tell with nothing listening on the bridge's port, is the old bridge long
+    gone: nothing is ended. :class:`BridgeError` when it cannot be told apart and something
+    holds the port, or it will not end; its words never ask anyone to end a process."""
+    pid = state.pid
     if asked:
         deadline = time.monotonic() + STOP_WAIT_S
         while alive(pid) and time.monotonic() < deadline:
             _pause(0.05)
     if not alive(pid):
         return
-    ours = _ours(pid, config_dir)
+    ours = _bridge_of(state, config_dir)
+    if ours is False or (ours is None and not _listening(state.port)):
+        return
     if ours is None:
         raise BridgeError(
-            f"the slot's bridge (process {pid}) does not answer, and this system does not tell "
-            "rlx whether that process is the bridge: end it, then start the agent again"
+            f"the slot's bridge port {state.port} is held by a program that does not answer "
+            "as its bridge, and rlx cannot tell whether it is one, so it ends nothing: start "
+            "the slot's agent again once that port is free"
         )
-    if ours and not _terminated(pid):
+    if not _terminated(pid):
         raise BridgeError(f"the slot's bridge (process {pid}) does not answer and did not end")
+
+
+def _bridge_of(state: slot_files.State, config_dir: Path) -> bool | None:
+    """Whether the process the slot's state names is still the slot's bridge. The start token
+    the bridge wrote must be the process's (another one is another program that got the pid),
+    and where the system tells a command line it must be this slot's bridge (:func:`_ours`): a
+    state file copied from another slot names that slot's bridge, never this one's. Without a
+    start token the command line alone decides; ``None`` where neither can be told."""
+    if state.proc_start:
+        found = procs.inspect(state.pid)
+        if found is not None and found.started:
+            if found.started != state.proc_start:
+                return False
+            return _ours(state.pid, config_dir) is not False
+    return _ours(state.pid, config_dir)
+
+
+def _listening(port: int) -> bool:
+    """Whether something accepts connections on loopback ``port``: a live bridge always does,
+    so a refused connection says the bridge is gone."""
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=HEALTH_TIMEOUT_S):
+            return True
+    except ConnectionRefusedError:
+        return False
+    except OSError:
+        return True  # something is there, or cannot be told: never taken for gone
 
 
 def _terminated(pid: int) -> bool:
@@ -422,11 +494,11 @@ def stop(config_dir: Path) -> bool:
     token = slot_files.read_token(config_dir)
     if state is None or state.pid <= 0 or not alive(state.pid):
         return True
-    ours = _ours(state.pid, config_dir)
-    if ours is False:
+    ours = _bridge_of(state, config_dir)
+    if ours is False or (ours is None and not _listening(state.port)):
         return True  # the pid is another program's: the slot's bridge is long gone
     proven = token is not None and _proven(state.port, state.pid, token)
-    if proven and token is not None and _post(state.port, token, STOP_PATH):
+    if proven and token is not None and _post(state.port, token, STOP_PATH) == 200:
         deadline = time.monotonic() + STOP_WAIT_S
         while alive(state.pid) and time.monotonic() < deadline:
             _pause(0.05)
@@ -472,7 +544,10 @@ def status(config_dir: Path) -> BridgeStatus:
             last_ok_at=state.last_ok_at,
         )
 
-    if state.pid <= 0 or not alive(state.pid) or _ours(state.pid, config_dir) is False:
+    if state.pid <= 0 or not alive(state.pid):
+        return said("stopped")
+    ours = _bridge_of(state, config_dir)
+    if ours is False or (ours is None and not _listening(state.port)):
         return said("stopped")
     token = slot_files.read_token(config_dir)
     found = _health(config_dir, state.port, state.pid, token) if token is not None else None

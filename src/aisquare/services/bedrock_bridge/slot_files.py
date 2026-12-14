@@ -208,6 +208,9 @@ class State:
     last_error_at: float | None = None
     last_ok_at: float | None = None
     """When Bedrock last answered well after :attr:`last_error`; ``None`` until it has."""
+    proc_start: str = ""
+    """The bridge process's start token (``core.procs.inspect``): a pid a reboot or a crash
+    handed to another program has another one. ``""`` when the system did not tell."""
 
 
 def read_state(config_dir: Path) -> State | None:
@@ -233,6 +236,7 @@ def read_state(config_dir: Path) -> State | None:
         last_error=error if isinstance(error, str) else None,
         last_error_at=moment("last_error_at"),
         last_ok_at=moment("last_ok_at"),
+        proc_start=str(found.get("proc_start") or ""),
     )
 
 
@@ -247,6 +251,7 @@ def write_state(config_dir: Path, state: State) -> None:
             "last_error": state.last_error,
             "last_error_at": state.last_error_at,
             "last_ok_at": state.last_ok_at,
+            "proc_start": state.proc_start,
         },
     )
 

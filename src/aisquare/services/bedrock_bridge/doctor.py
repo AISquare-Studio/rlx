@@ -3,8 +3,8 @@ error Bedrock answered with. Never the key or the token.
 
 A stopped bridge is no problem: it ends when idle and starts with the slot's next agent (or
 Claude Code's next key-helper call). The row fails only where a person must act: Bedrock
-refused the slot's key (401) or its permissions (403) and has not answered well since, or a
-bridge is alive and does not answer.
+refused the slot's key or its permissions (the re-key or IAM words the bridge sent) and has
+not answered well since, or a bridge is alive and does not answer.
 """
 
 from __future__ import annotations
@@ -40,6 +40,17 @@ def _when(moment: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(moment))
 
 
+def _fix_for(last_error: str) -> str | None:
+    """The fix a person must make for Bedrock's last error: another key, or the key's IAM
+    permissions, read from the words the bridge sent Claude Code (a 400 since round 3; a
+    401 or 403 before)."""
+    if converse.REKEY in last_error or last_error.startswith("401"):
+        return converse.REKEY
+    if converse.IAM in last_error or last_error.startswith("403"):
+        return converse.IAM
+    return None
+
+
 def row(config_dir: Path, slot: int | None) -> Row | None:
     """The slot's row, or ``None`` for a slot that has had no bridge."""
     if not has_bridge(config_dir):
@@ -62,6 +73,6 @@ def row(config_dir: Path, slot: int | None) -> Row | None:
         said += f"; last Bedrock error {_when(found.last_error_at)}: {found.last_error}"
         if since:
             said += " (it has answered well since)"
-        elif found.last_error.startswith(("401", "403")):
-            ok, fix = False, converse.REKEY if found.last_error.startswith("401") else converse.IAM
+        elif (person := _fix_for(found.last_error)) is not None:
+            ok, fix = False, person
     return Row(NAME.format(slot=slot if slot is not None else "unknown"), ok, head + said, fix)

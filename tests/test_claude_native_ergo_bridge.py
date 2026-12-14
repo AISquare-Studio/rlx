@@ -106,7 +106,9 @@ class ErgoSlot:
 
     def run_claude(self, prompt: str) -> subprocess.CompletedProcess[str]:
         """``claude -p`` in the workspace on the slot, as the slot's agents run: an env with no
-        key in it, the slot's settings pointing at the bridge."""
+        key in it, the slot's settings pointing at the bridge. The env carries the fake's
+        switch and pytest's marker: a bridge the key helper starts from it goes to the fake,
+        and with no fake named it sends nothing (never to AWS)."""
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": str(self.home),
@@ -118,6 +120,8 @@ class ErgoSlot:
         for name in ("AISQUARE_HOME", "RLX_HOME", "TMUX_TMPDIR"):
             if name in os.environ:
                 env[name] = os.environ[name]
+        env[upstream.TEST_ENDPOINT_ENV] = self.fake.url
+        env["PYTEST_CURRENT_TEST"] = os.environ["PYTEST_CURRENT_TEST"]
         return subprocess.run(
             [installed_claude(), "-p", prompt, "--output-format", "json", "--max-turns", "8"],
             cwd=self.workspace,
@@ -266,3 +270,21 @@ def test_real_claude_code_retries_a_bedrock_throttle_and_finishes_the_turn(
     found = bedrock_bridge.status(ergo_slot.config_dir)
     assert found.last_ok_at is not None and found.last_error_at is not None
     assert found.last_ok_at >= found.last_error_at  # the doctor sees it answered well since
+
+
+def test_a_bridge_the_key_helper_starts_again_sends_only_to_the_fake(ergo_slot: ErgoSlot) -> None:
+    target = ergo_slot.workspace / "greeting.py"
+    script = Script(target)
+    ergo_slot.fake.answer = script
+    assert bedrock_bridge.stop(ergo_slot.config_dir) is True  # none runs as Claude Code starts
+
+    result = _result(ergo_slot.run_claude(PROMPT))
+
+    assert result.get("result") == ANSWER
+    assert len(script.turns) == 3  # every request of the turn reached the fake
+    found = bedrock_bridge.status(ergo_slot.config_dir)
+    assert found.state == "running" and found.pid not in (None, ergo_slot.running.pid)
+    started = procs.invocation(found.pid)
+    assert started is not None, "the bridge's argv and env cannot be read"
+    assert started.env.get(upstream.TEST_ENDPOINT_ENV) == ergo_slot.fake.url
+    assert started.env.get("PYTEST_CURRENT_TEST")

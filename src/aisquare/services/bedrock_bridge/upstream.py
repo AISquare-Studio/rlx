@@ -90,12 +90,19 @@ def _test_endpoint(parts: SplitResult) -> bool:
 
 def endpoint_in_use(region: str) -> str:
     """Where a request for ``region`` goes: Bedrock's own endpoint, or inside a pytest run the
-    fake Bedrock its test names (:data:`TEST_ENDPOINT_ENV`). :class:`EndpointRefused` for a
-    region that is no such name, or the switch set where it is not taken."""
+    fake Bedrock its test names (:data:`TEST_ENDPOINT_ENV`), and only that: a pytest run with
+    no fake named sends nothing. :class:`EndpointRefused` for a region that is no such name,
+    the switch set where it is not taken, or a pytest run without it."""
     named = os.environ.get(TEST_ENDPOINT_ENV)
-    if not named:
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    if not named and not in_pytest:
         return endpoint_for(region)
-    if os.environ.get("PYTEST_CURRENT_TEST") and _test_endpoint(urlsplit(named)):
+    if not named:  # a test's bridge never reaches AWS, whatever env it was started with
+        raise EndpointRefused(
+            f"inside a pytest run the bridge sends only to the fake Bedrock {TEST_ENDPOINT_ENV} "
+            "names, and none is named"
+        )
+    if in_pytest and _test_endpoint(urlsplit(named)):
         return named.rstrip("/")
     raise EndpointRefused(
         f"{TEST_ENDPOINT_ENV} is for rlx's own tests: the bridge sends the slot's key only to "
@@ -136,10 +143,12 @@ class Cancel:
 
 
 def _shut(sock: socket.socket | None) -> None:
-    """Shut ``sock`` down both ways: a read blocked on it in another thread returns at once."""
+    """Shut ``sock`` down both ways: a read blocked on it in another thread returns at once.
+    The plain socket's shutdown, also for a TLS socket: ``SSLSocket.shutdown`` drops its TLS
+    layer first, and a write in between would go out unencrypted."""
     if sock is not None:
         with contextlib.suppress(OSError, ValueError):
-            sock.shutdown(socket.SHUT_RDWR)
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
 class UpstreamUnreachable(OSError):

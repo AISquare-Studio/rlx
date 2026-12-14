@@ -8,9 +8,9 @@ whose earlier messages changed, and the prompt cache keys on the prefix.
 
 **Request** (:func:`request`), Messages → Converse:
 
-======================================  =====================================================
+--------------------------------------  -----------------------------------------------------
 Messages                                Converse
-======================================  =====================================================
+--------------------------------------  -----------------------------------------------------
 ``system`` (text or text blocks)        ``system: [{text}]``, empty text dropped
 ``cache_control`` on a block            ``{cachePoint: {type: default}}`` after it; system and
                                         messages only, at most :data:`MAX_CACHE_POINTS` (the
@@ -41,7 +41,7 @@ no ``tools``, tool blocks in history    one ``toolSpec`` per name the history us
 ``output_config.effort``                ``additionalModelRequestFields.reasoning_config``
 ``temperature``, ``top_p``, ``top_k``,  dropped (Ergo refuses the first two; it always
 ``thinking``, ``metadata``, the rest    reasons)
-======================================  =====================================================
+--------------------------------------  -----------------------------------------------------
 
 **Reply** (:func:`message`, :class:`StreamTranslator`), Converse → Messages: the rows the other
 way; ``stopReason`` by :data:`STOP_REASONS` (``malformed_model_output`` an error); usage
@@ -53,7 +53,9 @@ way; ``stopReason`` by :data:`STOP_REASONS` (``malformed_model_output`` an error
 status Claude Code acts on, its words starting with the AWS exception's name, and the
 ``capability_rejected:`` token that sets off Claude Code's own recovery where one applies.
 A key Bedrock refuses in its own words (:data:`KEY_WORDS`: wrong, expired, cut short, of
-another region) is a 401 with the re-key fix and Bedrock's words, whatever the name.
+another region) gets the re-key fix and Bedrock's words, whatever the name. That refusal and a
+missing IAM permission go out as a 400 ``invalid_request_error``, which Claude Code shows at
+once (a 401 or 403 it would retry for minutes first).
 """
 
 from __future__ import annotations
@@ -64,7 +66,7 @@ import contextlib
 import hashlib
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 from urllib.parse import quote
@@ -72,6 +74,7 @@ from urllib.parse import quote
 from aisquare.services.bedrock_bridge import messages as anthropic
 from aisquare.services.bedrock_bridge.eventstream import Message
 from aisquare.services.bedrock_bridge.messages import Event, MessageStream, Usage
+from aisquare.services.bedrock_bridge.slot_files import redacted
 
 PROFILES: Final = ("global.amazon.ergo-1.0", "us.amazon.ergo-1.0")
 """The inference profiles a slot may call; never the base model id, which Bedrock refuses."""
@@ -586,6 +589,8 @@ class StreamTranslator:
     scanned: str = ""
     text_tool_calls: int = 0
     shape: dict[str, int] = field(default_factory=dict)
+    secrets: tuple[str | None, ...] = ()
+    """What Bedrock's words lose before they are cut or kept (the request's key)."""
     """What the stream held, for the bridge's log line: blocks by kind (``reasoning``,
     ``signed``, ``redacted``, ``text``, ``tools``)."""
     bedrock_stop: str | None = None
@@ -689,7 +694,7 @@ class StreamTranslator:
         """The Messages events one ConverseStream event makes; :class:`Failed` for an exception
         Bedrock sent in the stream, or a reply that must not be passed on."""
         if event.message_type in ("exception", "error"):
-            raise Failed(*stream_exception(event))
+            raise Failed(*stream_exception(event, self.secrets))
         try:
             payload: Any = json.loads(event.payload or b"{}")
         except ValueError:
@@ -865,12 +870,28 @@ def _key_refusal(name: str, detail: str) -> Mapped:
         lead = "the slot's key has expired"
     else:
         lead = "Amazon Bedrock rejected the slot's key"
-    said = f"{name}: {lead}: {REKEY}"
-    return Mapped(401, said + (f" (Amazon Bedrock said: {detail})" if detail else ""), retry=False)
+    said = f"{name}: {lead}: {REKEY}" + (f" (Amazon Bedrock said: {detail})" if detail else "")
+    return _for_a_person(said)
 
 
-def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
-    detail = " ".join(detail.split())[:500]
+def _for_a_person(words: str) -> Mapped:
+    """A refusal only a person can fix (another key, the key's IAM permissions): a 400
+    ``invalid_request_error``, which Claude Code shows at once. A 401 or 403 would have it
+    retry for minutes first, as it does while it has a key helper; the bridge's own local
+    token refusal stays a 401, so Claude Code runs the helper again."""
+    return Mapped(400, words, retry=False, kind="invalid_request_error")
+
+
+def bedrock_words(detail: str, secrets: Iterable[str | None] = ()) -> str:
+    """Bedrock's words as the bridge keeps and passes them: ``secrets`` taken out FIRST, then
+    one line, cut to 500 characters (a key that crossed the cut would no longer match)."""
+    return " ".join(redacted(detail, secrets).split())[:500]
+
+
+def _mapped(
+    name: str, status: int, detail: str, *, in_stream: bool, secrets: Iterable[str | None] = ()
+) -> Mapped:
+    detail = bedrock_words(detail, secrets)
     lowered = detail.lower()
     if not name:
         fallback = "InternalServerException" if status >= 500 else "ValidationException"
@@ -885,7 +906,7 @@ def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
             said += f" {THINKING_SIGNATURE}"
         return Mapped(400, said, retry=False)
     if name == "AccessDeniedException":
-        return Mapped(403, f"{name}: Amazon Bedrock refused the request: {IAM}", retry=False)
+        return _for_a_person(f"{name}: Amazon Bedrock refused the request: {IAM}")
     if name == "ResourceNotFoundException":
         said = f"{name}: the Amazon Ergo profile is not available to this key in its region"
         return Mapped(404, said + (f": {detail}" if detail else ""), retry=False)
@@ -908,7 +929,12 @@ def _mapped(name: str, status: int, detail: str, *, in_stream: bool) -> Mapped:
 
 
 def upstream_error(
-    status: int, headers: Mapping[str, str], body: bytes, *, in_stream: bool = False
+    status: int,
+    headers: Mapping[str, str],
+    body: bytes,
+    *,
+    in_stream: bool = False,
+    secrets: Iterable[str | None] = (),
 ) -> Mapped:
     """A Bedrock error answer as Claude Code gets it. Bedrock's own message is kept only where
     it says what to fix (a refused request, a missing profile, a refused key); an explicit
@@ -924,14 +950,15 @@ def upstream_error(
     if isinstance(found, dict):
         detail = str(found.get("message") or found.get("Message") or "")
         typed = typed or str(found.get("__type") or "")
-    mapped = _mapped(exception_name(typed) if typed else "", status, detail, in_stream=in_stream)
+    name = exception_name(typed) if typed else ""
+    mapped = _mapped(name, status, detail, in_stream=in_stream, secrets=secrets)
     given = headers.get("retry-after")
     if mapped.retry and given and given.strip().isdigit():
         return Mapped(mapped.status, mapped.words, mapped.retry, given.strip(), mapped.kind)
     return mapped
 
 
-def stream_exception(event: Message) -> tuple[int, str, str]:
+def stream_exception(event: Message, secrets: Iterable[str | None] = ()) -> tuple[int, str, str]:
     """An exception sent inside a ConverseStream as (status, words, Messages error type)."""
     detail = ""
     try:
@@ -943,7 +970,8 @@ def stream_exception(event: Message) -> tuple[int, str, str]:
     if not detail:
         detail = str(event.headers.get(":error-message", ""))
     typed = event.exception_type
-    mapped = _mapped(exception_name(typed) if typed else "", 500, detail, in_stream=True)
+    name = exception_name(typed) if typed else ""
+    mapped = _mapped(name, 500, detail, in_stream=True, secrets=secrets)
     return mapped.status, mapped.words, mapped.error_type
 
 

@@ -137,6 +137,8 @@ def test_a_region_profile_or_key_that_is_no_such_thing_is_refused_and_nothing_is
         ("http://127.0.0.1:99999", True),
         ("http://127.0.0.1.nip.io:8080", True),
         ("http://user@127.0.0.1:8080", True),
+        ("https://127.0.0.1:8080", True),
+        ("http://127.0.0.1", True),
     ],
 )
 def test_the_test_endpoint_switch_is_loopback_alone_and_inside_pytest_alone_and_else_refuses(
@@ -149,13 +151,24 @@ def test_the_test_endpoint_switch_is_loopback_alone_and_inside_pytest_alone_and_
         check_key(FAKE_KEY, "us-east-1", PROFILE)
 
 
-def test_without_the_switch_the_key_goes_to_the_regions_bedrock_endpoint_alone(
+def test_outside_pytest_and_without_the_switch_the_key_goes_to_the_regions_endpoint_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(upstream.TEST_ENDPOINT_ENV, raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
     assert (
         upstream.endpoint_in_use("eu-west-3") == "https://bedrock-runtime.eu-west-3.amazonaws.com"
     )
+
+
+def test_inside_pytest_without_the_switch_nothing_is_sent_and_never_to_aws(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(upstream.TEST_ENDPOINT_ENV, raising=False)
+    with pytest.raises(upstream.EndpointRefused, match="inside a pytest run"):
+        upstream.endpoint_in_use("us-east-1")
+    with pytest.raises(upstream.EndpointRefused):
+        check_key(FAKE_KEY, "us-east-1", PROFILE)
 
 
 def test_no_answer_is_an_oserror_that_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,3 +214,42 @@ def test_the_key_rule_is_the_providers_one(
     with pytest.raises(ValueError):
         _check(fake)
     assert fake.received == []
+
+
+# review round 3 (seq 11553), 3: the key leaves Bedrock's words before they are cut
+
+
+def test_a_long_key_bedrock_echoes_across_the_cut_never_comes_back_in_part(
+    fake: FakeBedrock,
+) -> None:
+    long_key = "ABSK" + "Q" * 696
+    echoed = "x" * 450 + f" {long_key} was not accepted"
+    fake.queue.append(
+        Reply(
+            status=400,
+            headers={"x-amzn-errortype": "ValidationException"},
+            error={"message": echoed},
+        )
+    )
+    found = check_key(long_key, "us-east-1", PROFILE)
+    said = found.aws_message or ""
+    assert "[redacted]" in said
+    pieces = [long_key[4:][at : at + 24] for at in range(0, 672, 12)]
+    assert not [piece for piece in pieces if piece in said]
+
+
+# tester round 2 (U4): what "unreachable" says is chosen by kind, never the exception's text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError(f"connection reset while sending x-api-key: {FAKE_KEY}"),
+        ConnectionRefusedError(f"Authorization: Bearer {FAKE_KEY}"),
+        TimeoutError(f"timed out; header was {FAKE_KEY}"),
+    ],
+)
+def test_unreachable_words_never_quote_the_failures_own_text(failure: BaseException) -> None:
+    said = upstream._unreachable_words(failure)
+    assert FAKE_KEY not in said and "Bearer" not in said and "x-api-key" not in said
+    assert said.startswith("Amazon Bedrock")

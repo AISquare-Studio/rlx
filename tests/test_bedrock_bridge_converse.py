@@ -954,9 +954,10 @@ def test_every_recorded_stream_keeps_the_invariants_claude_code_relies_on(name: 
             "invalid_request_error",
             False,
         ),
-        (403, "AccessDeniedException", 403, "permission_error", False),
-        (403, "UnrecognizedClientException", 401, "authentication_error", False),
-        (403, "ExpiredTokenException", 401, "authentication_error", False),
+        # a refused key or IAM permission: a 400 Claude Code shows at once (manager, round 3)
+        (403, "AccessDeniedException", 400, "invalid_request_error", False),
+        (403, "UnrecognizedClientException", 400, "invalid_request_error", False),
+        (403, "ExpiredTokenException", 400, "invalid_request_error", False),
         (404, "ResourceNotFoundException", 404, "not_found_error", False),
         (429, "ThrottlingException", 429, "rate_limit_error", True),
         (400, "ServiceQuotaExceededException", 429, "rate_limit_error", True),
@@ -965,7 +966,7 @@ def test_every_recorded_stream_keeps_the_invariants_claude_code_relies_on(name: 
         (424, "ModelErrorException", 500, "api_error", True),
         (500, "InternalServerException", 500, "api_error", True),
         (503, "ServiceUnavailableException", 529, "overloaded_error", True),
-        (401, "", 401, "authentication_error", False),
+        (401, "", 400, "invalid_request_error", False),
         (503, "", 529, "overloaded_error", True),
         (502, "", 500, "api_error", True),
         (418, "", 400, "invalid_request_error", False),
@@ -1124,24 +1125,24 @@ def test_claude_codes_environment_entry_stays_where_it_stood_as_the_conversation
         (403, "AccessDeniedException", "API Key is not scoped to a valid region", "another region"),
     ],
 )
-def test_bedrocks_own_words_for_a_refused_key_are_a_401_with_the_rekey_fix_and_its_words(
+def test_bedrocks_own_words_for_a_refused_key_are_a_400_with_the_rekey_fix_and_its_words(
     status: int, errortype: str, said: str, lead: str
 ) -> None:
     headers = {"x-amzn-errortype": errortype} if errortype else {}
     found = converse.upstream_error(status, headers, json.dumps({"Message": said}).encode())
-    assert (found.status, found.error_type, found.retry) == (401, "authentication_error", False)
+    assert (found.status, found.error_type, found.retry) == (400, "invalid_request_error", False)
     assert lead in found.words
     assert converse.REKEY in found.words
     assert said in found.words
     assert converse.IAM not in found.words
 
 
-def test_a_key_refused_inside_a_stream_is_a_401_with_the_rekey_fix_too() -> None:
+def test_a_key_refused_inside_a_stream_is_a_400_with_the_rekey_fix_too() -> None:
     frame = bedrock_fake.exception_frame(
         "accessDeniedException", {"message": "Bearer Token has expired"}
     )
     status, words, kind = converse.stream_exception(eventstream.decode(frame))
-    assert (status, kind) == (401, "authentication_error")
+    assert (status, kind) == (400, "invalid_request_error")
     assert converse.REKEY in words
 
 
@@ -1151,7 +1152,7 @@ def test_access_denied_in_other_words_is_still_the_iam_fix() -> None:
         {"x-amzn-errortype": "AccessDeniedException"},
         b'{"message": "You don\'t have access to the model with the specified model ID."}',
     )
-    assert found.status == 403
+    assert (found.status, found.error_type, found.retry) == (400, "invalid_request_error", False)
     assert converse.IAM in found.words
 
 
