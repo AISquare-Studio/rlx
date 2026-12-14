@@ -516,14 +516,24 @@ def refresh_plan(
         atomic.write_replacing(account.config_dir / PLAN_FILE, json.dumps(record), durable=False)
 
 
+def tier_label(tier: str | None) -> str:
+    """How a Kimi Code membership tier reads in a plan column: ``Kimi Ultra`` for the ``Ultra``
+    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` (:data:`LABEL`)
+    for none. One wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code
+    CLI slot (``core.kimi_accounts``), so the two read alike side by side (#112)."""
+    if tier is None:
+        return LABEL
+    return tier if tier.lower().startswith("kimi") else f"Kimi {tier}"
+
+
 def plan_label(account: ClaudeAccount) -> str:
     """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
     current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
-    slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
+    slot no longer has (:func:`tier_label`). Read from :data:`PLAN_FILE` alone: no request."""
     kept = read_plan(account)
-    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+    if kept is None or kept.digest != _key_digest(account):
         return LABEL
-    return kept.tier if kept.tier.lower().startswith("kimi") else f"Kimi {kept.tier}"
+    return tier_label(kept.tier)
 
 
 # --- limits ------------------------------------------------------------------------------------

@@ -336,6 +336,49 @@ def test_codex_is_in_the_add_menu_installed_or_not_and_says_how_to_install_it() 
     assert codex(installed) == (True, "0.162.1 · /opt/bin/codex")
 
 
+@pytest.mark.parametrize("width", [100, 160])
+def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(width: int) -> None:
+    """N2 of #861: the Kimi-key entry's name (32 cells, decision 134) set the ▾'s name column so
+    wide that, at 100 columns, Codex's not-installed line wrapped, its install page from the
+    menu's left edge. Where the widest line fits, every detail starts in one column, as at 160;
+    where it would not, the column narrows to what lets every detail fit
+    (``account_menus.name_column``) and a name wider than it runs on into its own row, so every
+    entry is still drawn on one line."""
+    from textual.widgets import OptionList
+
+    overview = AccountsOverview(
+        claude=INSTALLED[core.AGENT],
+        accounts=[],
+        installs={core.AGENT: INSTALLED[core.AGENT], CODEX: ClaudeInstall(installed=False)},
+    )
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], int]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(width, 40)
+        await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        prompts = [
+            str(options.get_option_at_index(index).prompt).rstrip()
+            for index in range(options.option_count)
+        ]
+        return prompts, options.virtual_size.height
+
+    prompts, drawn = drive(go, overview=overview)
+    install = "install it from https://developers.openai.com/codex/cli"
+    claude, codex, key = prompts
+    assert drawn == len(prompts), f"an entry wrapped at {width} columns: {prompts}"
+    assert codex.endswith(f"not installed · {install}")
+    if width == 160:  # room for the widest name: every detail in one column
+        assert codex.endswith(f"{'Codex':32}  not installed · {install}")
+        assert key.endswith("Kimi (Claude Code on a Kimi key)  a Kimi Code Console key")
+        assert claude.index("2.1.266") == codex.index("not installed") == key.index("a Kimi Code")
+    else:  # the column narrowed: Claude Code and Codex still line up; the key entry runs on
+        assert claude.index("2.1.266") == codex.index("not installed")
+        assert key.endswith("Kimi (Claude Code on a Kimi key)  a Kimi Code Console key")
+
+
 # --- the page ----------------------------------------------------------------------------------
 
 
@@ -435,7 +478,7 @@ def test_a_claude_only_machine_lists_codex_in_the_add_menu_dim_with_how_to_insta
     seen = drive(go, overview=overview)
     install = "install it from https://developers.openai.com/codex/cli"
     assert list(seen["entries"]) == [core.AGENT, CODEX, KIMI_KEY]
-    assert seen["entries"][CODEX].endswith(f"Codex        not installed · {install}")
+    assert seen["entries"][CODEX].endswith(f"{'Codex':32}  not installed · {install}")
     assert core.kind(CODEX).install_command not in seen["entries"][CODEX]  # R13
     assert seen["closed"], "Esc closes the menu"
     assert seen["notice"] == f"Codex is not installed — {install}, then add the account again"
