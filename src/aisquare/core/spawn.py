@@ -674,7 +674,7 @@ SEAMS: dict[str, Seam] = {
     "aisquare/services/rlxd_pipe.py::_spawn_pipe": Seam(
         EXCLUDED,
         "the fleet UI's one long-lived `rlxd pipe`, its connection to this home's rlxd: "
-        "rlxd's own command line, as `upgrade_daemons._run` is, and no model process",
+        "rlxd's own command line, as `upgrade` and the fleet's host run it, and no model process",
         strips_identity=True,
     ),
     "aisquare/core/selfcli.py::run": Seam(
