@@ -5,8 +5,8 @@ whole doctor reads the Keychain once per Claude account, and an app must never b
 ask for it. So the narrow form is held to both halves: its rows are the whole doctor's, word for
 word, and it starts no process but the hosts' own, connects to nothing and writes nothing.
 
-An rlx from before it answers as to any option it does not know, exit 2, which is how rlx.app
-knows to fall back.
+An rlx from before it answers as to any option it does not know, exit 2. rlx.app takes that for a
+failed check, and never runs the whole doctor in its place.
 """
 
 from __future__ import annotations

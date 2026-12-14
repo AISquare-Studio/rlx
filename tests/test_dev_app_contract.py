@@ -85,6 +85,9 @@ LIVE = "tests/test_fleet_ls_follow_live.py"
 CONTRACT = "tests/test_app_contract.py"
 ENVELOPE = "tests/test_cli_envelope.py"
 
+DOCTOR = "rlx --json doctor --only fleet-hosts"
+"""The one form of the doctor rlx.app runs: never the whole, which reads the Keychain."""
+
 PINS: tuple[Pin, ...] = (
     Pin("home", "RLX_HOME names the home every call reads", "PR 31"),
     Pin("projects", "rlx --json project list", "PR 30"),
@@ -136,9 +139,16 @@ PINS: tuple[Pin, ...] = (
         "tests/test_fleet_on_real_rlxd.py::"
         "test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed",
     ),
-    Pin("doctor.tmux", "rlx --json doctor: the row 'fleet host tmux'", "#88"),
-    Pin("doctor.rlxd", "rlx --json doctor: the row 'fleet host rlxd'", "#88"),
-    Pin("doctor.none", "rlx --json doctor: no row for a host that does not run", "#88"),
+    Pin("doctor.tmux", f"{DOCTOR}: the row 'fleet host tmux'", "#88, #103"),
+    Pin("doctor.rlxd", f"{DOCTOR}: the row 'fleet host rlxd'", "#88, #103"),
+    Pin("doctor.none", f"{DOCTOR}: [] while no host runs", "#103"),
+    Pin("doctor.usage", "rlx --json doctor --only: what it refuses, exit 2", "#103"),
+    Pin(
+        "doctor.quiet",
+        f"{DOCTOR} reads no Keychain: it starts the hosts' programs alone and writes nothing",
+        "#103",
+        "tests/test_doctor_only.py::test_on_a_real_server_it_asks_tmux_alone_and_writes_nothing",
+    ),
     Pin("follow.lines", "fleet ls --all --every-project --follow: its lines", "#91"),
     Pin(
         "follow.removed",
@@ -780,26 +790,29 @@ def _hosts(
     rlxd_pid: int | None = None,
     owner: responsible.Owner = OWN,
 ) -> dict[str, dict[str, Any]]:
-    """``rlx --json doctor``'s rows whose name starts ``fleet host``, by name."""
+    """What :data:`DOCTOR` prints, by each row's name."""
     status = None if rlxd_pid is None else {"pid": rlxd_pid}
     monkeypatch.setattr(diagnostics, "_uncreated_home", lambda name: None)
     monkeypatch.setattr(diagnostics, "_fleet_server", lambda socket: _Server(tmux_pid))
     monkeypatch.setattr(fleet_service, "other_host_kept", lambda config=None: None)
     monkeypatch.setattr(rlxd_host, "status_or_none", lambda call=None: status)
     monkeypatch.setattr(responsible, "owner", lambda pid, resolve=None: owner)
-    done = rlx("--json", "doctor")
-    rows = json.loads(done.stdout.strip().splitlines()[-1])
-    keys = {"name": "string", "status": "string", "detail": "string"}
+    done = rlx(*DOCTOR.split()[1:])
+    rows = _json(done, "doctor.tmux")
+    assert isinstance(rows, list), rows
+    keys = {"name": "string", "status": "string", "detail": "string", "fix": "string or null"}
     wrong = [line for row in rows for line in _wrong("doctor", row, keys)]
     assert not wrong, wrong
-    return {row["name"]: row for row in rows if row["name"].startswith("fleet host")}
+    return {row["name"]: row for row in rows}
 
 
 @pins("doctor.tmux")
 def test_the_doctors_tmux_host_row(rlx: Rlx, monkeypatch: pytest.MonkeyPatch) -> None:
     """rlx.app reads it once after an action that started the server: anything but this puts its
     stricter rule for tmux back."""
-    own = _hosts(rlx, monkeypatch, tmux_pid=4242)["fleet host tmux"]
+    hosts = _hosts(rlx, monkeypatch, tmux_pid=4242)
+    assert list(hosts) == ["fleet host tmux"], "the hosts that run, and no other check"
+    own = hosts["fleet host tmux"]
     assert own["status"] == "ok" and "responsible: own" in own["detail"]
     apps = _hosts(rlx, monkeypatch, tmux_pid=4242, owner=AN_APP)["fleet host tmux"]
     assert apps["status"] == "warn" and "responsible: pid 88101 (iTerm2)" in apps["detail"]
@@ -819,6 +832,26 @@ def test_the_doctor_has_no_row_for_a_host_that_does_not_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert _hosts(rlx, monkeypatch) == {}
+
+
+@pins("doctor.usage")
+@pytest.mark.parametrize(
+    "more",
+    [["--only", "keychain"], ["--only", "fleet-hosts", "--live"],
+     ["--only", "fleet-hosts", "--fix"]],
+    ids=["a name it does not know", "--live", "--fix"],
+)  # fmt: skip
+def test_what_the_narrow_doctor_refuses(
+    rlx: Rlx, monkeypatch: pytest.MonkeyPatch, more: list[str]
+) -> None:
+    """Exit 2, as an rlx from before ``--only`` answers it. rlx.app takes that for a failed
+    check and keeps its stricter rule: it never runs the whole doctor instead."""
+    ran: list[str] = []
+    monkeypatch.setattr(diagnostics, "doctor", lambda **_: ran.append("the whole doctor"))
+    monkeypatch.setattr(diagnostics, "apply_fixes", lambda: ran.append("its fixes"))
+    done = rlx("--json", "doctor", *more)
+    assert done.code == 2 and json.loads(done.stdout)["error"] == "usage", done
+    assert ran == []
 
 
 # --- fleet ls --follow ---------------------------------------------------------------------------
