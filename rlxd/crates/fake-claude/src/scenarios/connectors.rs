@@ -151,6 +151,11 @@ pub fn play_noisy(fake: &mut Fake, schedule: Schedule, answer: &str) -> i32 {
     play_as(fake, schedule, answer, true)
 }
 
+/// How long a try whose connector is not there goes on before it answers all the same: far
+/// longer than rlxd can take to end it on a slow machine. At 1.5 s it answered first on one, and
+/// the fixture's log then said that the prompt was delivered to a try that missed.
+const MISSED_MS: u64 = 30_000;
+
 fn play_as(fake: &mut Fake, schedule: Schedule, answer: &str, noisy: bool) -> i32 {
     let message = if route_1() {
         let mut said = schedule.status_at(now(fake));
@@ -191,7 +196,7 @@ fn play_as(fake: &mut Fake, schedule: Schedule, answer: &str, noisy: bool) -> i3
     let status = schedule.status_at(now(fake));
     init(fake, schedule, status);
     if status != "connected" {
-        fake.sleep_ms(1500);
+        fake.sleep_ms(MISSED_MS);
     } else if let Ok(tool) = std::env::var(TRY_TOOL_ENV) {
         fake.pre_tool_use(&tool, &json!({"channel": "probe", "text": "probe"}));
     }

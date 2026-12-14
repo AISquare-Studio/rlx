@@ -30,6 +30,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import store_wake
 from aisquare.services import team as team_service
 from aisquare.services.store_wake import FLEET, Follower, StoreWake, board
+from tests.test_ui_tick_budget import TMUX_ONLY, Panes, fleet  # noqa: F401 - the fixture, by name
 
 HOUR = timedelta(hours=1)
 
@@ -284,6 +285,74 @@ def test_two_tuis_on_one_home_do_not_wake_each_other_in_turns(home: Home) -> Non
         second.poll()
     second.close()
     assert reads == {"first": 1, "second": 1}
+
+
+def _bracketed(wake: StoreWake, woken: list[str]) -> Callable[[], ui_app._FleetRead]:
+    """The app's read of the fleet as it makes it, for a view that notes its wakes."""
+    follower = wake.follow(FLEET, lambda: woken.append("fleet"))
+
+    def read() -> ui_app._FleetRead:
+        with follower.reading() as reading:
+            frame = ui_app._read_fleet(False, viewed=())
+            reading.wrote = frame.wrote
+        return frame
+
+    return read
+
+
+@TMUX_ONLY
+def test_the_tick_that_finds_an_agent_dead_is_not_woken_by_ending_its_row(
+    fleet: tuple[list[ProjectInfo], Panes],  # noqa: F811
+) -> None:
+    """30 agents on one tmux server, and two TUIs. One agent dies, and one is told to wait by its
+    hook in the same moment: that one is news."""
+    projects, panes = fleet
+    fleet_service.take_census()
+    now = [100.0]
+    woken: dict[str, list[str]] = {"one": [], "two": []}
+    wakes = [
+        StoreWake(paths.db_path(), fleet_service.RECENTLY_ENDED, clock=lambda: now[0])
+        for _ in woken
+    ]
+    one, two = (_bracketed(wake, seen) for wake, seen in zip(wakes, woken.values(), strict=True))
+
+    def settle() -> None:
+        for _ in range(4):
+            now[0] += store_wake.COALESCE
+            for wake in wakes:
+                wake.poll()
+
+    assert one().wrote == two().wrote == frozenset()
+    settle()
+    assert woken == {"one": [], "two": []}, "a tick that wrote nothing woke somebody"
+
+    panes.panes[4]["pane_dead"] = "1"
+    panes.panes[4]["pane_dead_status"] = "3"
+    frame = one()
+    [dead] = [s for s in frame.agents[projects[1].id] if s.state == "exited"]
+    assert dead.agent.id == "agt_01_1" and dead.agent.ended_at is not None
+    assert frame.wrote == {"agt_01_1", "ses_01_1"}
+    settle()
+    assert woken == {"one": [], "two": ["fleet"]}, "its own frame shows it; the other's does not"
+    assert two().wrote == frozenset(), "ended already: nothing is written again"
+    settle()
+    assert woken == {"one": [], "two": ["fleet"]}
+
+    panes.panes[7]["pane_dead"] = "1"
+    real = fleet_service.list_agents_many
+
+    def meanwhile(listings: Any) -> Any:
+        many = real(listings)
+        _do("touch_session", "ses_00_0", state="waiting")()  # a hook, as the tick runs
+        return many
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(fleet_service, "list_agents_many", meanwhile)
+        one()
+    settle()
+    assert woken["one"] == ["fleet"], "a hook's commit in the same read was taken for its own"
+    for wake in wakes:
+        wake.close()
 
 
 # --- a store that can't be read ---------------------------------------------------------------

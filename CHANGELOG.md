@@ -104,6 +104,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The TUI shows what an agent or a command did at once, not up to 2 seconds later (#89).** An
+  agent that starts to wait, a task that is claimed or done, a project renamed in another
+  terminal: each is on screen in about a quarter of a second. The board reads nothing while
+  nobody writes to it, and its reads no longer hold the screen up.
 - **The TUI looks at agents on rlxd without starting a process for each look (#89).** It keeps
   one connection to rlxd open while such an agent runs or is on screen. Drawing one took two
   processes and about 11 ms, and now takes 0.1 ms. With no agent on rlxd it opens none; with no
