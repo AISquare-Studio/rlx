@@ -46,7 +46,7 @@ from aisquare.core.store import store_session
 from aisquare.services import home_migration, lifecycle, upgrade_daemons, watch
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.old_home import make_old_home
-from tests.real_rlxd import _rlxd, rlx_program
+from tests.real_rlxd import _rlxd, gives_the_real_rlxd, rlx_program
 from tests.test_home_migration import Installed, installed  # noqa: F401 - the fixture, by name
 
 
@@ -148,6 +148,7 @@ def moving(monkeypatch: pytest.MonkeyPatch) -> Iterator[Moving]:
 
 
 @pytest.fixture
+@gives_the_real_rlxd
 def with_rlxd(moving: Moving, monkeypatch: pytest.MonkeyPatch) -> Iterator[Moving]:
     """:func:`moving` with the real rlxd installed beside rlx (``RLXD_BIN``, as
     ``upgrade_daemons.installed_rlxd`` finds it): its children's programs are this checkout's

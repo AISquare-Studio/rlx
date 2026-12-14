@@ -22,8 +22,38 @@ import sysconfig
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+INTEROP = "rlxd_interop"
+"""The marker of every test that runs the real rlxd: ``pytest -m rlxd_interop`` is all of
+them, and no other. ``tests/conftest.py`` sets it from the fixtures that give one
+(:func:`gives_the_real_rlxd`); a test that asks :func:`_rlxd` itself marks itself, and fails
+there when it is not marked."""
+
+_marked = False
+"""Whether the test that runs now has the marker (``pytest_runtest_setup``)."""
+
+
+def gives_the_real_rlxd(fixture: Any) -> Any:
+    """Says a fixture gives its test the real rlxd: put under ``@pytest.fixture``."""
+    fixture.gives_the_real_rlxd = True
+    return fixture
+
+
+def note_the_marker(item: pytest.Item) -> None:
+    global _marked
+    _marked = item.get_closest_marker(INTEROP) is not None
+
+
+def mark_if_it_runs_rlxd(item: pytest.Item) -> None:
+    found = getattr(getattr(item, "_fixtureinfo", None), "name2fixturedefs", {})
+    if any(
+        getattr(one.func, "gives_the_real_rlxd", False) for all_ in found.values() for one in all_
+    ):
+        item.add_marker(INTEROP)
+
 
 # Read at import: the suite's autouse fixtures clear what they call ambient, not these.
 _RLXD_BIN = os.environ.get("RLXD_BIN") or None
@@ -44,6 +74,8 @@ RLX_CONFIG = (
 
 
 def _rlxd() -> Path:
+    if not _marked:
+        pytest.fail(f"this test runs the real rlxd: mark it @pytest.mark.{INTEROP}")
     if _RLXD_BIN is None:
         if _REQUIRED:
             pytest.fail("RLXD_INTEROP_REQUIRED is set, but RLXD_BIN names no rlxd binary")
@@ -101,6 +133,7 @@ def rlx_program() -> str:
 
 
 @pytest.fixture
+@gives_the_real_rlxd
 def rlxd(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rlxd]:
     """rlxd in a fresh home with a short path, as a Unix socket's path must fit about 100
     bytes (pytest's tmp_path on macOS does not). Python's registry reads that home."""
