@@ -25,7 +25,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agents
+from aisquare.core import agents, program
 from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import held_secrets
 from aisquare.models import ClaudeInstall
@@ -469,7 +469,9 @@ def test_a_mark_the_agent_wrote_itself_is_no_way_past(tmp_path: Path) -> None:
 
 def test_a_mode_it_cannot_read_or_a_rule_that_is_not_there_is_refused(tmp_path: Path) -> None:
     home = _home(tmp_path, "yolo", rule=False)
-    assert "Kimi Code would not ask" in _refused(kimi_asks.decide(_payload("git push -f"), home))
+    said = _refused(kimi_asks.decide(_payload("git push -f"), home))
+    assert "Kimi Code would not ask" in said
+    assert f"`{program.words('agents', 'connect', 'kimi')}` writes the rule" in said
     other = _home(tmp_path / "o", "yolo")
     lost = {**_payload("git push -f"), "session_id": "no-such-session"}
     assert "could not find session" in _refused(kimi_asks.decide(lost, other))

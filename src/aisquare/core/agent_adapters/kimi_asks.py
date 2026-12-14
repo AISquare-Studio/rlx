@@ -61,10 +61,12 @@ The session's mode is the last ``permission.set_mode`` its agents' wire journals
 a session with none runs Always Ask (``permissionModeKey``'s default).
 
 LEAN ON PURPOSE, as ``aisquare.statusline`` is: it runs before every ``Bash`` call of every
-native Kimi agent, so it imports the standard library only (no ``typer``, ``rich``,
-``pydantic``, ``sqlite3``; pinned by ``tests/test_kimi_asks.py``), and ``aisquare.__main__``
-runs it before the CLI is imported. A full ``aisquare`` start costs seconds on a loaded
-machine, and a hook that times out is let through by Kimi Code (it fails open).
+native Kimi agent, so it imports the standard library only, and ``core.program`` (as light)
+where a refusal names a command; no ``typer``, ``rich``, ``pydantic``, ``sqlite3``, pinned by
+``tests/test_kimi_asks.py``. ``aisquare.__main__`` loads it from its file, so neither the CLI
+nor this package's ``__init__`` (every adapter, ``pydantic``) is imported first. A full
+``aisquare`` start costs seconds on a loaded machine, and a hook that times out is let
+through by Kimi Code (it fails open).
 """
 
 from __future__ import annotations
@@ -911,9 +913,14 @@ def decide(payload: Mapping[str, Any], home: Path | None) -> dict[str, Any] | No
         )
     missing = rule_missing(home)
     if missing is not None:
+        from aisquare.core import program  # the standard library's weight: kept off the hot path
+
         return _refuse(
             what,
-            f"Kimi Code would not ask: {missing}. Connecting rlx to Kimi Code again writes it",
+            f"Kimi Code would not ask: {missing}"
+            + program.shell_advice(
+                f"; `{program.words('agents', 'connect', 'kimi')}` writes the rule"
+            ),
         )
     if command.startswith(MARK):
         return None  # marked already: the rule asks
