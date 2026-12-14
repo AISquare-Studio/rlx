@@ -4579,10 +4579,10 @@ def summary_sentence(
 
 def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
     """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
-    list --usage`` and ``accounts usage`` alike, #106): once one of them is a Kimi-backed slot,
-    whose plan has a monthly quota. Every row then shows one, ``—`` where its plan has none. A
-    machine with no Kimi account shows the columns it always did, as the agent marks show only
-    when the table lists more than one agent."""
+    list --usage`` and ``accounts usage`` alike, #106): once one of them is another provider's
+    slot, a Kimi plan's monthly quota or an Ergo slot's dollars this month. Every row then shows
+    one, ``—`` where its plan has none. A machine with no such account shows the columns it
+    always did, as the agent marks show only when the table lists more than one agent."""
     return any(status.provider is not None for status in statuses)
 
 

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from textual.app import App
+from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Input, OptionList, Select, Static
 
@@ -170,6 +171,51 @@ def test_a_refused_key_keeps_the_box_open_and_says_why(monkeypatch: pytest.Monke
     assert said == "✗ Amazon Bedrock refused the key (403). Nothing was added."
     assert ready and answers == []
     assert FAKE_KEY not in said
+
+
+def test_a_long_refusal_at_80x24_keeps_add_and_its_whole_words_in_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester's N3 on #146: with no Ergo account yet, a 403's words (the key or its IAM
+    user) ran four lines and pushed *Add*, *Cancel* and their own end below the box at 80x24.
+    The box scrolls to what it says, so the words and the buttons stay in view."""
+    said = claude_ergo.key_check_words(
+        403,
+        "AccessDeniedException",
+        "User is not authorized to perform: bedrock:CallWithBearerToken",
+        region="us-west-2",
+        profile="global",
+    )
+    _recording(monkeypatch, ergo_slots.KeyRejected(said))
+
+    async def run() -> tuple[bool, bool, bool, str, int]:
+        app = Host()
+        async with app.run_test(size=(80, 24)) as pilot:
+            screen = app.screen
+            screen.query_one("#ergo-key", Input).value = FAKE_KEY
+            await pilot.click("#ergo-add")
+            await settle_page(app)
+            box = screen.query_one(Vertical)
+            inside = box.region.shrink(box.styles.gutter)
+            status = screen.query_one("#ergo-status", Static)
+            label = screen.query_one("#ergo-profile").query_one("#label", Static)
+            return (
+                screen.region.contains_region(box.region),
+                inside.contains_region(status.region),
+                all(
+                    inside.contains_region(screen.query_one(f"#ergo-{part}", Button).region)
+                    for part in ("add", "cancel")
+                ),
+                _shown(status),
+                label.region.height,
+            )
+
+    whole, words, buttons, shown, label_rows = asyncio.run(run())
+    assert shown.startswith("✗ Amazon Bedrock refused the key") and len(shown) > 3 * 72
+    assert whole and words and buttons, (whole, words, buttons)
+    # The box's scrollbar takes two columns: the profile's label stays one line, not
+    # "Profile: global (any" over "Region)" (N3).
+    assert label_rows == 1
 
 
 def test_a_us_profile_outside_the_us_is_refused_in_the_box_with_no_request(

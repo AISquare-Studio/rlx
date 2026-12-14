@@ -161,7 +161,7 @@ def anthropic_api_refusal(env: Mapping[str, str]) -> str | None:
         return None
     label = routing_label(env)
     return (
-        f"this environment carries a {label} session's routing "
+        f"this environment carries {_article(label)} session's routing "
         f"({', '.join(carried)}) — not calling the {AGENT_OWN_PROVIDER} API from it, which would "
         f"send its {AGENT_OWN_PROVIDER} credentials to {label}"
     )
@@ -552,19 +552,31 @@ def crossing(
     agent: str, leaving: int | None, target: ClaudeAccount, *, ran_on: str | None = None
 ) -> str | None:
     """Why a session of ``agent`` on slot ``leaving`` cannot be switched to ``target``: another
-    model provider's account. ``None`` when both are one provider's (``ran_on`` as for
-    :func:`crosses`)."""
+    model provider's account, or one provider's on another route (a Kimi region, an Ergo
+    Region or profile), which it names with both routes. ``None`` when both are one route's
+    (``ran_on`` as for :func:`crosses`)."""
     if not crosses(agent, leaving, target, ran_on=ran_on):
         return None
     source_key = _source_key(agent, leaving, ran_on)
+    target_key = _provider_key(of_account(target))
     label = _label(source_key)
+    source = of_slot(agent, leaving)
+    still = source is not None and _same_route(_provider_key(source), source_key)
+    target_name = accounts_core.label(target)
+    if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
+        # One provider, two routes (the tester's N1 on #146): never "between providers".
+        route = _route(source_key)
+        return (
+            f"it runs on {route} ({source.name if still and source else _gone(leaving)}) and "
+            f"{target_name} runs on {_route(target_key)}: a session stays on the route it "
+            "started on — its thinking is signed by the deployment that wrote it, and each "
+            f"of {label}'s routes is its own. Switch it to another account on {route}, or stop "
+            f"it and spawn a new agent on {target_name} for its task"
+        )
     if source_key == OWN_KEY:
         on = f"it runs on an {AGENT_OWN_PROVIDER} account"
     else:
-        source = of_slot(agent, leaving)
-        still = source is not None and _same_route(_provider_key(source), source_key)
         on = f"it runs on {label} ({source.name if still and source else _gone(leaving)})"
-    target_name = accounts_core.label(target)
     return (
         f"{on} and {target_name} is {_article(provider_name(of_account(target)))} account: a "
         "session cannot move between model providers — its thinking is signed by the provider "
@@ -581,9 +593,18 @@ def crossing_note(
     who: str = "the replacement",
     ran_on: str | None = None,
 ) -> str:
-    """What a restart or a fork onto another provider's account says: ``who`` starts fresh
-    (``ran_on`` as for :func:`crosses`)."""
-    source = _label(_source_key(agent, leaving, ran_on))
+    """What a restart or a fork onto another provider's account, or onto another route of
+    its own (:func:`crossing`), says: ``who`` starts fresh (``ran_on`` as for
+    :func:`crosses`)."""
+    source_key = _source_key(agent, leaving, ran_on)
+    target_key = _provider_key(of_account(target))
+    if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
+        return (
+            f"the session ran on {_route(source_key)} and the account it moves to runs on "
+            f"{_route(target_key)}: a session stays on the route it started on — {who} starts "
+            "fresh with a hand-off prompt"
+        )
+    source = _label(source_key)
     destination = provider_name(of_account(target))
     return (
         f"the session ran on {source} and the account it moves to is {destination}'s: a "
@@ -629,6 +650,20 @@ def _label(key: str) -> str:
     prose names it."""
     found = claude_provider.provider_row(_name(key))
     return found.label if found is not None else AGENT_OWN_PROVIDER
+
+
+def _route(key: str) -> str:
+    """``Kimi Code · China (kimi.com)``, ``Amazon Ergo · us-west-2 · global profile (Bedrock)``:
+    a crossing key's provider and place as a person reads them (``Provider.place_label``);
+    the provider's label for a key with no place."""
+    name, _, place = key.partition("@")
+    found = claude_provider.provider_row(name)
+    if found is None:
+        return AGENT_OWN_PROVIDER
+    if not place:
+        return found.label
+    region, _, profile = place.partition("/")
+    return found.place_label(region, profile)
 
 
 def _gone(slot: int | None) -> str:

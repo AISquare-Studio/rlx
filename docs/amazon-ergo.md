@@ -66,7 +66,9 @@ Bedrock has no plan windows to read. The Accounts page and `rlx accounts usage` 
 account spent instead, as `$0.42 today` and `$3.10 this month`. These figures are an
 estimate: the account's own transcripts priced at the list price ($1.00 in / $3.00 out per
 million tokens on the global profile, 10% more on the US one; cache reads $0.03, cache writes
-$1.25). Your AWS bill is the real figure.
+$1.25). Every request is priced at the profile it ran on, even one Claude Code asked for under
+another model's name: the bridge runs the account's profile whatever was asked. Your AWS bill
+is the real figure.
 
 A `ThrottlingException` means the per-minute token quota for Ergo is spent. Claude Code retries
 it, and rlx treats the account as limited for one minute.

@@ -231,10 +231,11 @@ def _day(stamp: Any, tz: tzinfo | None) -> str | None:
     return when.astimezone(tz).date().isoformat()
 
 
-def _read(path: Path, tz: tzinfo | None) -> _FileSpend | None:
+def _read(path: Path, tz: tzinfo | None, profile: str) -> _FileSpend | None:
     """``path``'s cost per local day: each request once (by ``message.id``; a streamed reply
     writes one line per block, each with the request's usage), at its largest usage, priced by
-    ``core.pricing``. ``None`` when it cannot be read. Never raises on a line."""
+    ``core.pricing`` at the Ergo profile it recorded, else at the slot's ``profile``
+    (:func:`_priced_as`). ``None`` when it cannot be read. Never raises on a line."""
     from aisquare.core import pricing
 
     try:
@@ -267,7 +268,7 @@ def _read(path: Path, tz: tzinfo | None) -> _FileSpend | None:
             requests[key] = (day, model if isinstance(model, str) else "", usage)
     spent = _FileSpend(stat.st_size, stat.st_mtime_ns)
     for day, model, usage in requests.values():
-        cost = pricing.cost_usd(model, _tokens(usage)) if model else None
+        cost = pricing.cost_usd(_priced_as(model, profile), _tokens(usage))
         if cost is None:
             spent.unpriced[day] = spent.unpriced.get(day, 0) + 1
         else:
@@ -275,8 +276,19 @@ def _read(path: Path, tz: tzinfo | None) -> _FileSpend | None:
     return spent
 
 
-def _file_spend(path: Path, tz: tzinfo | None) -> _FileSpend | None:
-    key = f"{path}|{tz!r}"
+def _priced_as(recorded: str, profile: str) -> str:
+    """The model a request in an Ergo slot ran, to price it by: the Ergo profile its transcript
+    recorded (a re-key since to the other profile leaves it at its own), else the slot's
+    ``profile``. The bridge runs every request on the slot's profile and echoes the id Claude
+    Code asked for, so an in-session ``/model claude-opus-5-5`` records Opus's id for a request
+    Bedrock billed as Ergo's (the tester's N4 on #146)."""
+    from aisquare.core import pricing
+
+    return recorded if pricing.ergo_list(recorded) is not None else profile
+
+
+def _file_spend(path: Path, tz: tzinfo | None, profile: str) -> _FileSpend | None:
+    key = f"{path}|{tz!r}|{profile}"
     try:
         stat = path.stat()
     except OSError:
@@ -287,7 +299,7 @@ def _file_spend(path: Path, tz: tzinfo | None) -> _FileSpend | None:
         kept = _FILES.get(key)
     if kept is not None and (kept.size, kept.mtime_ns) == (stat.st_size, stat.st_mtime_ns):
         return kept
-    read = _read(path, tz)
+    read = _read(path, tz, profile)
     with _FILES_LOCK:
         if read is None:
             _FILES.pop(key, None)
@@ -301,18 +313,20 @@ def _month_start(today: date, tz: tzinfo | None) -> datetime:
     return first.replace(tzinfo=tz) if tz is not None else first.astimezone()
 
 
-def spend_of(config_dir: Path, *, now: datetime, tz: tzinfo | None = None) -> UsageSpend:
-    """What the slot at ``config_dir`` spent today and this month, in the local zone (``tz``
-    for a test): its transcripts priced (:data:`BASIS`), every request once. Unpriced requests
-    (a model the price table has no row for) are counted apart, never priced like a
-    neighbour."""
+def spend_of(
+    config_dir: Path, *, profile: str, now: datetime, tz: tzinfo | None = None
+) -> UsageSpend:
+    """What the slot at ``config_dir``, on Ergo's ``profile`` (its id), spent today and this
+    month, in the local zone (``tz`` for a test): its transcripts priced (:data:`BASIS`), every
+    request once, each at the profile it ran on (:func:`_priced_as`). A request no price
+    covers is counted apart, never priced like a neighbour."""
     local = now.astimezone(tz)
     today = local.date()
     month = today.isoformat()[:7]
     today_usd = month_usd = 0.0
     unpriced = 0
     for path in transcripts(config_dir, _month_start(today, tz)):
-        spent = _file_spend(path, tz)
+        spent = _file_spend(path, tz, profile)
         if spent is None:
             continue
         for day, cost in spent.days.items():
@@ -345,7 +359,9 @@ def account_usage(account: ClaudeAccount, *, now: datetime | None) -> ClaudeUsag
             fetched_at=moment,
         )
     return ClaudeUsage(
-        available=True, spend=spend_of(account.config_dir, now=moment), fetched_at=moment
+        available=True,
+        spend=spend_of(account.config_dir, profile=provider.model, now=moment),
+        fetched_at=moment,
     )
 
 

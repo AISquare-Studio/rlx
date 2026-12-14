@@ -271,7 +271,9 @@ def failed_turn_said(label: str, failure: str, *, provider: str | None = None) -
     if _SIGNED_OUT.search(error):
         found = claude_provider.provider_row(provider) if provider is not None else None
         if found is not None:
-            return f"{label}'s {found.key_noun} was refused: open Accounts"
+            # The provider's short name (Kimi key, Ergo key): "Bedrock key" ran the row to 51
+            # cells at a 10-character label, past the lane's 48 (the tester's U7 on #146).
+            return f"{label}'s {found.short} key was refused: open Accounts"
         return f"{label}'s login expired: open it to sign in"
     if _OUT_OF_CREDIT.search(error):
         return f"{label} is out of credit: open it to move it"

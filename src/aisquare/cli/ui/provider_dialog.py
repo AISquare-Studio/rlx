@@ -71,6 +71,8 @@ ProviderAddScreen .picker-header { height: auto; padding: 1 0 0 0; }
 ProviderAddScreen .provider-label { height: 1; margin-top: 1; color: $text-muted; }
 ProviderAddScreen .provider-pins { height: auto; margin-top: 1; }
 ProviderAddScreen .provider-pins Select { width: 1fr; }
+ProviderAddScreen .provider-pins SelectCurrent Static#label { height: 1; text-wrap: nowrap;
+                                                              text-overflow: ellipsis; }
 ProviderAddScreen .provider-pins Input { width: 1fr; border-title-color: $text-muted; }
 ProviderAddScreen .provider-status { height: auto; }
 ProviderAddScreen .provider-status.-refused { color: $text-error; }
@@ -299,11 +301,15 @@ class ProviderAddScreen(ModalScreen[Any]):
     def _say(self, text: str, *, refused: bool = False) -> None:
         """``text`` on the box's status line: a refusal in the theme's own error ink (its CSS's
         ``$text-error``), anything else dim. Never a colour of its own, which no theme follows:
-        it was ``bold red`` on every one (K1R of #824, MINOR 7)."""
+        it was ``bold red`` on every one (K1R of #824, MINOR 7). The box scrolls to its end once
+        the words are laid out, so they and *Add* stay in view on a short terminal: a 403's
+        words ran four lines and pushed the buttons below an 80x24 box (#146, N3)."""
         status = self.query_one(f"#{self._part_id('status')}", Static)
         status.set_class(refused, "-refused")
         status.update(Text(text, style="" if refused else "dim"))
         status.display = True
+        box = self.query_one(Vertical)
+        self.call_after_refresh(box.scroll_end, animate=False, immediate=True)
 
 
 class ErgoAddScreen(ProviderAddScreen):

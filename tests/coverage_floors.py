@@ -40,6 +40,9 @@ SEAM = (
 #: py3.12, every shard): lower one only in a commit that says why.
 FLOORS: Mapping[str, tuple[float, float]] = {
     f"{PACKAGE}/core/agent_adapters/claude_code.py": (95.1, 93.7),
+    # Amazon Ergo slots' models, spend, limits, key-check words and doctor row (EG2): measured
+    # locally on its own suites and Kimi's, 92.99 / 85.53.
+    f"{PACKAGE}/core/agent_adapters/claude_ergo.py": (91.9, 84.5),
     f"{PACKAGE}/core/agent_adapters/claude_installs.py": (94.2, 85.1),
     # Kimi-backed slots' usage, limits, models, prices and doctor row (rc/kimi A2): measured
     # locally on its own suites and A1's, 98.9 / 94.9.
@@ -48,6 +51,9 @@ FLOORS: Mapping[str, tuple[float, float]] = {
     # Claude Code's permission mode on another provider's account (rc/kimi A3): measured
     # locally on its own suite (tests/test_kimi_fleet.py), 100.0 / 100.0.
     f"{PACKAGE}/core/agent_adapters/claude_modes.py": (99.0, 99.0),
+    # The provider seam's per-provider readers, Kimi's or Ergo's (EG2): measured locally on
+    # Kimi's suites and Ergo's, 97.96 / 93.75.
+    f"{PACKAGE}/core/agent_adapters/claude_provided.py": (96.9, 92.7),
     # Kimi-backed slots' seam (rc/kimi A1): measured locally on its own suites, 100.0 / 95.0.
     f"{PACKAGE}/core/agent_adapters/claude_provider.py": (99.0, 94.0),
     f"{PACKAGE}/core/agent_adapters/claude_screen.py": (97.7, 91.6),

@@ -69,10 +69,11 @@ def check_key(key: str, region: str, profile: str) -> tuple[str, ...]:
     """Ask Bedrock whether ``key`` works for Ergo's ``profile`` in ``region`` (the bridge's own
     check, one tiny streamed request: ``provider_bridge.check_key``), before anything is made;
     what to say beside the add when it does (a throttle still proves the key; a short-term key
-    ends soon). :class:`KeyRejected` when Bedrock refuses the key or its permissions (401,
-    403), :class:`ErgoUnreachable` when it could not be asked, :class:`ErgoError` for any other
-    refusal (the Region or profile); each in AWS's own words, then what they mean
-    (``claude_ergo.key_check_words``). The key is sent and never said."""
+    ends soon). :class:`KeyRejected` when Bedrock refuses the key (``KeyCheck.key_refused``,
+    under whatever status) or its permissions (401, 403), :class:`ErgoUnreachable` when it
+    could not be asked, :class:`ErgoError` for any other refusal (the Region or profile); each
+    in AWS's own words, then what they mean (``claude_ergo.key_check_words``). The key is sent
+    and never said."""
     try:
         found = provider_bridge.check_key(key, region, profile)
     except provider_bridge.BridgeDown:
@@ -94,7 +95,9 @@ def check_key(key: str, region: str, profile: str) -> tuple[str, ...]:
     )
     if found.status is None:
         raise ErgoUnreachable(said)
-    if found.status in (401, 403):
+    if found.key_refused or found.status in (401, 403):
+        # The bridge's reading of the key first: Bedrock refuses a malformed or expired key
+        # under a 400 too, and that is the key's to fix, not the Region's or profile's.
         raise KeyRejected(said)
     raise ErgoError(said)
 

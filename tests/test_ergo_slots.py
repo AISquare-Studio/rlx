@@ -48,7 +48,9 @@ def _installed(monkeypatch: pytest.MonkeyPatch) -> None:
 class Bedrock:
     """A stand-in bridge whose key check answers as Bedrock would: ``answer`` is what
     ``check_key`` returns (``ok`` by default), ``None`` for no answer at all. Records each check
-    as (region, profile id, whether a slot existed yet), never the key."""
+    as (region, profile id, whether a slot existed yet), never the key. As EG1 round 2 (#953 at
+    48b1c938) has it: ``port`` is where the next ``ensure_running`` answers, and a new port
+    is a new token its key helper hands out only to settings naming that port."""
 
     def __init__(self, answer: SimpleNamespace | None = None, *, fails: bool = False) -> None:
         self.answer = answer if answer is not None else SimpleNamespace(ok=True)
@@ -56,6 +58,7 @@ class Bedrock:
         self.checked: list[tuple[str, str, int]] = []
         self.ensured: list[Any] = []
         self.forgotten: list[Path] = []
+        self.port = 53211
 
     def check_key(self, key: str, region: str, profile: str) -> SimpleNamespace:
         assert key.startswith(("ABSK", "bedrock-api-key-")), "the key as typed, trimmed"
@@ -71,7 +74,7 @@ class Bedrock:
         if self.fails:
             raise OSError("no free port")
         self.ensured.append(slot)
-        return SimpleNamespace(base_url="http://127.0.0.1:53211", port=53211, pid=4242)
+        return SimpleNamespace(base_url=f"http://127.0.0.1:{self.port}", port=self.port, pid=4242)
 
     def settings_for(self, slot: Any, running: Any) -> dict[str, Any]:
         return {"apiKeyHelper": "rlx-token", "env": {"ANTHROPIC_BASE_URL": running.base_url}}
@@ -176,8 +179,13 @@ def test_a_new_slot_that_fails_after_its_bridge_started_forgets_bridge_and_key(
             "its IAM user may not call",
             "make another",
         ),
+        (  # Bedrock refuses a malformed or expired key under 400 too (the tester's EG1 list)
+            _refusal(400, "ValidationException", "Invalid API Key format", key_refused=True),
+            "make another long-term Bedrock API key",
+            "does not serve Ergo",
+        ),
     ],
-    ids=["the-key-itself", "its-iam-user"],
+    ids=["the-key-itself", "its-iam-user", "the-key-under-400"],
 )
 def test_the_bridge_telling_key_from_iam_says_the_one_fix(
     fake_home: Path,
@@ -187,7 +195,9 @@ def test_the_bridge_telling_key_from_iam_says_the_one_fix(
     never: str,
 ) -> None:
     """EG1's ``KeyCheck.key_refused`` (review 8): a key Bedrock refused itself needs another
-    key; a 403 with the key taken is its IAM user's permissions. Either way nothing is made."""
+    key, whatever the status it came under (a 400 included: a :class:`KeyRejected`, never the
+    Region or profile words); a 403 with the key taken is its IAM user's permissions. Either
+    way nothing is made."""
     _use(monkeypatch, Bedrock(answer))
     with pytest.raises(ergo_slots.KeyRejected) as refused:
         ergo_slots.add(ERGO_KEY)
@@ -333,9 +343,13 @@ def test_a_re_add_re_keys_the_one_ergo_slot_in_place_keeping_its_route(
     assert found is not None and (found.region, found.model) == ("us-east-1", US_ID)
     assert bedrock.checked[-1] == ("us-east-1", US_ID, 1), "checked on the slot's own route"
 
+    bedrock.port = 53299  # the bridge came back on another port since: a new token there
     moved = ergo_slots.add(NEW_KEY, slot=str(first.slot), region="us-west-2", profile="global")
     found = provider.provider_of(moved.status.account)
     assert found is not None and (found.region, found.model) == ("us-west-2", GLOBAL_ID)
+    settings = json.loads(sharing.settings_path(first).read_text())
+    assert settings["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:53299"
+    assert settings["env"]["ANTHROPIC_MODEL"] == GLOBAL_ID
 
 
 def test_two_ergo_slots_need_one_named_and_a_kimi_slot_is_not_re_keyed_as_ergo(
