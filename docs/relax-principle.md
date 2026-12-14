@@ -181,8 +181,8 @@ stays in `share/share.json` in rlx's home. Opening the page (⚙ Settings ▸ Yo
 merged pull requests through `gh`.
 
 **The agent of *Make it your own*** is started by a click and opens nothing by itself: a page opens
-only in a turn you started by typing in its pane, in words that ask for it, within 10 minutes. When
-it has made something, one toast says so.
+only in a turn you started by typing in its pane, with a message that tells it to and says nothing
+else (*post it on LinkedIn*), within 10 minutes. When it has made something, one toast says so.
 
 **Turning it off.** *Don't ask again* on the card, or App settings ▸ Display ▸ *Point out a week worth
 a look* (`[ui] offer_your_week`). The page stays in Settings.

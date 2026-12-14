@@ -9,6 +9,7 @@ rule, that nothing of the work is named unless the person turned it on, is check
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -420,6 +421,8 @@ def test_every_post_fits_its_network_and_names_and_sells_nothing(
         text = words.post(found, network, voice, line=line, helped="smaller tasks")
         assert places.left(network, text) >= 0, text
         assert text.endswith(f"\n\n{words.TAG}") and text.count("#") == 1
+        unmarked = words.post(found, network, voice, line=line, helped="smaller tasks", mark=False)
+        assert unmarked == text.removesuffix(f"\n\n{words.TAG}"), "the tag goes with the mark"
         assert "atlas-api" not in text and words.LINK not in text
         assert (
             "None" not in text and "  " not in text and ". ." not in text and "0 prompt" not in text
@@ -439,9 +442,43 @@ def test_no_post_opens_on_what_the_picture_already_says() -> None:
     ), "each voice opens in its own way (a caption is the same on both its networks)"
 
 
-def test_the_playful_line_changes_from_week_to_week() -> None:
-    later = week(since=MONDAY + timedelta(days=7))
-    assert words.post(week()).split("\n")[0] != words.post(later).split("\n")[0]
+def test_the_playful_line_changes_from_week_to_week_and_is_always_their_figures() -> None:
+    """No slogan anyone could post: each opening holds a figure of the week's."""
+    weeks = [week(since=MONDAY + timedelta(days=7 * at)) for at in range(3)]
+    openings = [words.post(one, "linkedin", "playful").split("\n")[0] for one in weeks]
+    assert len(set(openings)) == 3
+    for said in openings:
+        assert re.search(r"\b(96|7|22) hours\b", said), said
+    short = week(hands_off=timedelta(minutes=5), night_hours=0.0)
+    assert words.post(short, "linkedin", "playful").startswith("My agents put in 96 hours")
+    assert "96 hours" in words.post(week(), "instagram", "playful")
+
+
+def test_no_post_asks_for_an_answer_or_says_who_was_replaced() -> None:
+    for at in range(3):
+        found = week(since=MONDAY + timedelta(days=7 * at))
+        for network, voice in EVERY_POST:
+            text = words.post(found, network, voice, line="I made ramen.").lower()
+            assert "?" not in text
+            assert not any(word in text for word in ("junior", "promoted", "replace", "team"))
+
+
+def test_the_calm_post_says_what_got_done_and_never_twice() -> None:
+    assert "Also last week: 14 pull requests merged, 23 tasks done." in words.post(
+        week(), "linkedin", "calm", line="I made ramen."
+    )
+    said = words.post(week(), "linkedin", "calm", line="14 pull requests merged.")
+    assert said.count("14 pull requests merged") == 1 and "Also last week: 23 tasks done." in said
+    nothing = words.post(week(tasks_done=0, prs_merged=None), "linkedin", "calm")
+    assert "Also" not in nothing
+
+
+def test_less_than_a_minute_is_never_said_to_be_one() -> None:
+    assert words.hours_said(0.01) == words.minutes_long(0.4) == "under a minute"
+    assert words.minutes_said(0.4) == "under 1 min"
+    assert (words.hours_said(1 / 60), words.minutes_said(1), words.minutes_long(1.9)) == (
+        "1 minute", "1 min", "1 minute",
+    )  # fmt: skip
 
 
 def test_what_helped_is_said_only_when_there_is_something() -> None:
@@ -466,6 +503,9 @@ def test_the_alt_text_says_the_card_in_words() -> None:
     said = words.alt_text(week(), line="I made ramen.")
     assert "My agents worked 96 hours. I made ramen." in said
     assert "agents were at work in 91 of its 168 hours, and I typed in 10" in said
+    assert "The lights on the water are the week, hour by hour" in said
+    month = words.alt_text(week(period="month"))
+    assert "The lights on the water are an average week of the month, hour by hour" in month
 
 
 @pytest.mark.parametrize(
@@ -946,6 +986,31 @@ def test_a_picture_is_saved_beside_one_already_there_never_over_it(tmp_path: Pat
     assert (first.read_bytes(), second.read_bytes()) == (b"one", b"two")
 
 
+def test_two_saves_at_once_are_two_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each looks before the other has written: neither may take the other's name."""
+    monkeypatch.setattr(Path, "exists", lambda _self, **_kw: False)
+    saved = [places.save_picture(words_, "a.png", tmp_path) for words_ in (b"one", b"two", b"3")]
+    assert [file.name for file in saved] == ["a.png", "a-2.png", "a-3.png"]
+    assert [file.read_bytes() for file in saved] == [b"one", b"two", b"3"]
+
+
+def test_a_save_that_fails_leaves_no_half_of_a_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Full(io.BytesIO):
+        def write(self, _png: object) -> int:
+            raise OSError("no space left")
+
+    def made(self: Path, _mode: str) -> Full:
+        self.touch()
+        return Full()
+
+    monkeypatch.setattr(Path, "open", made)
+    with pytest.raises(OSError, match="no space left"):
+        places.save_picture(b"png", "a.png", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize(
     ("platform", "env", "tools", "starts", "piped"),
     [
@@ -971,6 +1036,18 @@ def test_the_platforms_own_tool_takes_the_picture(
         return
     assert found is not None
     assert (found[0][0], found[1]) == (starts, piped)
+
+
+def test_no_quote_in_a_path_ends_powershells_string() -> None:
+    """It takes the curly ones for quotes as well; doubled, each is only itself."""
+    picture = Path("/Users/d\u2019Arc/it's \u201bhers\u2018.png")
+    found = clipboard.picture_command(picture, platform="win32", env={})
+    assert found is not None
+    inside = re.search(r"FromFile\('(.*)'\)", found[0][-1])
+    assert inside is not None
+    said = inside[1]
+    assert re.sub("(['\u2018\u2019\u201a\u201b])\\1", r"\1", said) == str(picture)
+    assert all(len(run) % 2 == 0 for run in re.findall("['\u2018\u2019\u201a\u201b]+", said))
 
 
 def test_over_ssh_no_clipboard_is_written(monkeypatch: pytest.MonkeyPatch) -> None:

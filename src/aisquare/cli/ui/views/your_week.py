@@ -671,6 +671,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
             helped=self.helped,
             names=self.choices.names,
             hours=self.choices.hours,
+            mark=self.choices.mark,
         )
 
     def _paint_week(self) -> None:
@@ -1065,7 +1066,8 @@ class MakeItYourOwnScreen(ModalScreen[FleetAgent | None]):
     WHAT = (
         "rlx starts an agent of yours. From how you use rlx, it picks the card's look and writes "
         "three versions of the words, then waits in the sidebar for changes you ask for. It opens "
-        "nothing and posts nothing: only you can tell it to open a page, by typing so to it."
+        "nothing by itself and never posts: to have it open a page for you, type to it, on its "
+        "own, \u201cpost it on LinkedIn\u201d."
     )
 
     def __init__(self, week: Highlight, choices: CardChoices) -> None:

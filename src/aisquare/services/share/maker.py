@@ -378,21 +378,114 @@ class Made:
     """What the person should look at before posting: a number their figures do not hold."""
 
 
-_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_TOKEN = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?|[a-z]+")
+_UNITS = {
+    "pr": "pull requests", "prs": "pull requests", "task": "tasks", "tasks": "tasks",
+    "hour": "hours", "hours": "hours", "h": "hours", "hrs": "hours",
+    "minute": "minutes", "minutes": "minutes", "min": "minutes", "mins": "minutes",
+    "prompt": "prompts", "prompts": "prompts", "agent": "agents", "agents": "agents",
+    "week": "weeks", "weeks": "weeks", "day": "days", "days": "days", "session": "sessions",
+    "sessions": "sessions",
+}  # fmt: skip
+"""What a number in the words can be a number of."""
+_UNIT_NEAR = 2
+"""How many words may stand between a number and what it counts: ``14 merged pull requests``."""
+_LABEL_UNITS = {
+    "Prompts you typed": "prompts", "Most agents at once": "agents", "Agents started": "agents",
+    "Agent hours by day": "hours", "Outcome": "hours",
+}  # fmt: skip
+"""What the numbers of a figure count where its value does not say: ``71 of those while you typed
+nothing``."""
+_SMALL = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen",
+)  # fmt: skip
+_TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_WORTH = {
+    **{word: at for at, word in enumerate(_SMALL)},
+    **{word: 10 * at for at, word in enumerate(_TENS, start=2)},
+    "dozen": 12, "hundred": 100, "thousand": 1000,
+}  # fmt: skip
 
 
-def numbers_in(text: str) -> list[str]:
-    """The numbers ``text`` says, each once, as it says them."""
-    found = (number.rstrip(",") for number in _NUMBER.findall(text))
-    return list(dict.fromkeys(found))
+@dataclass(frozen=True)
+class Counted:
+    """One number in the words, and what it counts where they say."""
+
+    value: str
+    unit: str = ""
+    said: str = ""
+
+
+def _number_at(tokens: Sequence[str], at: int) -> tuple[str, int]:
+    """The number that starts at ``tokens[at]``, in digits or in words, and where it ends; ``""``
+    when none does."""
+    if tokens[at][0].isdigit():
+        return tokens[at].replace(",", ""), at + 1
+    total = part = 0
+    end = at
+    while end < len(tokens) and tokens[end] in _WORTH:
+        worth = _WORTH[tokens[end]]
+        if worth in (12, 100, 1000) and tokens[end] != "twelve":
+            part = max(part, 1) * worth
+            if worth == 1000:
+                total, part = total + part, 0
+        else:
+            part += worth
+        end += 1
+    return (str(total + part), end) if end > at else ("", at)
+
+
+def counted_in(text: str) -> list[Counted]:
+    """The numbers ``text`` says, each with what it counts. One in words counts only with that, or
+    from ten up: ``one of us`` is no figure."""
+    plain = re.sub(r"pull[ -]requests?", "prs", text.lower()).replace("-", " ")
+    tokens = _TOKEN.findall(plain)
+    found: list[Counted] = []
+    at = 0
+    while at < len(tokens):
+        if at and tokens[at - 1] == "week" and tokens[at].isdigit():
+            found.append(Counted(tokens[at], "the week's number", f"week {tokens[at]}"))
+            at += 1
+            continue
+        value, end = _number_at(tokens, at)
+        if not value:
+            at += 1
+            continue
+        unit, last = "", end
+        for near in range(end, min(end + _UNIT_NEAR + 1, len(tokens))):
+            if tokens[near][0].isdigit() or tokens[near] in _WORTH:
+                break
+            if tokens[near] in _UNITS:
+                unit, last = _UNITS[tokens[near]], near + 1
+                break
+        in_digits = tokens[at][0].isdigit()
+        if in_digits or unit or int(value) >= 10:
+            number = tokens[at] if in_digits else " ".join(tokens[at:end])
+            found.append(Counted(value, unit, f"{number} {unit}".strip() if last > end else number))
+        at = end
+    return found
 
 
 def numbers_not_in(text: str, week: Highlight, *, names: bool = False) -> list[str]:
-    """The numbers ``text`` says that the figures do not."""
-    known = " ".join(value for _, value in given(week, names=names))
-    known += " " + " ".join(angle.said for angle in words.angles(week))
-    figures = {number.replace(",", "") for number in numbers_in(known)}
-    return [n for n in numbers_in(text) if n.replace(",", "") not in figures]
+    """The numbers ``text`` says that the figures do not, as it says them: one that counts
+    something is held to the figures that count the same, so ``50 pull requests`` is none of
+    ``week 50``."""
+    known: set[tuple[str, str]] = set()
+    for label, value in given(week, names=names):
+        if label != "Project names":
+            unit = _LABEL_UNITS.get(label, "")
+            known |= {(one.value, one.unit or unit) for one in counted_in(value)}
+    for angle in words.angles(week):
+        known |= {(one.value, one.unit) for one in counted_in(angle.said)}
+    values = {value for value, unit in known if unit != "the week's number"}
+    wrong = [
+        one.said
+        for one in counted_in(text)
+        if ((one.value, one.unit) not in known if one.unit else one.value not in values)
+    ]
+    return list(dict.fromkeys(wrong))
 
 
 def _words_checked(value: object, most: int, what: str, wrong: list[str]) -> str:
@@ -440,9 +533,9 @@ def made_from(body: object, week: Highlight, choices: CardChoices) -> Made:
         )
     if wrong or sky is None or shape is None or not isinstance(first, str):
         raise MakerError("; ".join(wrong))
-    said = " ".join([line, *(getattr(one, key) for one in versions for key in LIMITS)])
+    said = " . ".join([line, *(getattr(one, key) for one in versions for key in LIMITS)])
     check = tuple(
-        f"{number} is not in your figures"
+        f"\u201c{number}\u201d is not in your figures"
         for number in numbers_not_in(said, week, names=choices.names)
     )
     return Made(week.key, first, line, sky, shape, tuple(versions), _now().isoformat(), check)

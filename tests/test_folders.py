@@ -30,8 +30,9 @@ def test_macos_is_downloads_in_the_home(tmp_path: Path) -> None:
         ('XDG_DOWNLOAD_DIR="$HOME/Téléchargements"', "Téléchargements"),
         ('  XDG_DOWNLOAD_DIR = "$HOME/a \\"b\\" c"  ', 'a "b" c'),
         ('XDG_DOWNLOAD_DIR="$HOME/old"\nXDG_DOWNLOAD_DIR="$HOME/new"', "new"),
-        ('XDG_DOWNLOAD_DIR="$HOME/"', "Downloads"),  # xdg-user-dirs' way of saying none
-        ('XDG_DOWNLOAD_DIR="$HOME"', "Downloads"),
+        # xdg-user-dirs' way of saying there is none: the rest of the desktop saves in the home
+        ('XDG_DOWNLOAD_DIR="$HOME/"', "."),
+        ('XDG_DOWNLOAD_DIR="$HOME"', "."),
         ('XDG_DOWNLOAD_DIR="relative"', "Downloads"),
         ('#XDG_DOWNLOAD_DIR="$HOME/off"', "Downloads"),
         ('XDG_DESKTOP_DIR="$HOME/Bureau"', "Downloads"),
@@ -68,9 +69,10 @@ def test_windows_is_the_known_folder_wherever_it_was_moved(
 
 
 def test_the_file_manager_is_asked_its_own_way(tmp_path: Path) -> None:
-    file = tmp_path / "a b.png"
+    file = tmp_path / "a, b.png"
     assert folders.show_command(file, platform="darwin") == ("open", "-R", str(file))
-    assert folders.show_command(file, platform="win32") == ("explorer", f"/select,{file}")
+    # in quotes of its own: a comma ends the path for Explorer, and Python would add none for one
+    assert folders.show_command(file, platform="win32") == f'explorer /select,"{file}"'
     assert folders.show_command(file, platform="linux") == ("xdg-open", str(tmp_path))
 
 

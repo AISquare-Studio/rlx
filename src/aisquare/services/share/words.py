@@ -37,8 +37,8 @@ LINK = "aisquare.studio/rlx"
 """Where a reader finds rlx, beside its mark on the card: the post itself sells nothing."""
 
 TAG = "#ThenRelax"
-"""The one tag every post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so
-they can be found together; the person can delete it."""
+"""The one tag a post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so they
+can be found together. It goes with rlx's mark: with the mark off the post has none."""
 
 SUGGESTIONS = 5
 """The most lines that are suggested."""
@@ -65,9 +65,10 @@ def count(number: int, one: str, many: str | None = None) -> str:
 
 def hours_said(hours: float) -> str:
     """``96 hours``, ``1 hour``, ``40 minutes``: never more than was measured (rounded down)."""
-    if hours < 1:
-        return count(max(1, int(hours * 60)), "minute")
-    return count(int(hours), "hour")
+    if hours >= 1:
+        return count(int(hours), "hour")
+    minutes = int(hours * 60)
+    return count(minutes, "minute") if minutes else "under a minute"
 
 
 def stretch_said(stretch: timedelta) -> str:
@@ -78,7 +79,7 @@ def minutes_said(minutes: float) -> str:
     """What one prompt bought: ``47 min``, ``2 h 5 min``."""
     whole = int(minutes)
     if whole < 60:
-        return f"{max(whole, 1)} min"
+        return f"{whole} min" if whole else "under 1 min"
     hours, rest = divmod(whole, 60)
     return f"{hours} h {rest} min" if rest else f"{hours} h"
 
@@ -285,8 +286,9 @@ def alt_text(
     if hours:
         worked = sum(1 for day in week.hours for hour in day if hour.agents > 0.02)
         typed = sum(1 for day in week.hours for hour in day if hour.typed)
+        shown = "the week" if week.period == "week" else "an average week of the month"
         parts.append(
-            "The picture is a low sun over water. The lights on the water are the week, hour by "
+            f"The picture is a low sun over water. The lights on the water are {shown}, hour by "
             f"hour: agents were at work in {worked} of its 168 hours, and I typed in {typed}."
         )
     else:
@@ -307,9 +309,9 @@ def voices_for(network: Network) -> tuple[Voice, ...]:
 
 def minutes_long(minutes: float) -> str:
     """:func:`minutes_said` as a sentence says it: ``47 minutes``, ``1 hour 15 minutes``."""
-    whole = max(1, int(minutes))
+    whole = int(minutes)
     if whole < 60:
-        return count(whole, "minute")
+        return count(whole, "minute") if whole else "under a minute"
     hours, rest = divmod(whole, 60)
     return count(hours, "hour") + (f" {count(rest, 'minute')}" if rest else "")
 
@@ -323,26 +325,29 @@ def post(
     helped: str = "",
     names: bool = False,
     hours: bool = True,
+    mark: bool = True,
 ) -> str:
     """The post's text to start from. ``line``: the card's second, left out when it is empty.
     ``helped``: what helped most, for LinkedIn's *Numbers*. ``names``: say which projects (you
     turned it on). ``hours``: the picture shows your hours, so the words may say what its lights
-    are."""
+    are. ``mark``: the card has rlx's mark, so the post has :data:`TAG`."""
     mine = second_line(line)
+    tag = TAG if mark else ""
     worked = hours_said(week.agent_hours)
     typed = count(week.prompts, "prompt")
     if voice not in voices_for(network):
         voice = "playful"
     if network in ("instagram", "tiktok"):
         if voice == "playful":
-            said = "The agents are at work. I am also at work. This is work."
+            there = "I was there for some of it." if week.prompts else ""
+            said = _sentences(f"{worked} of agent work {week.this}.", there, mine)
         elif hours:
             said = _sentences(
                 "Every light is an hour my agents worked. The white ones are me.", mine
             )
         else:
             said = _sentences(f"My agents worked {worked} {week.this}.", mine)
-        return _paragraphs(said, TAG)
+        return _paragraphs(said, tag)
     if network == "x":
         if voice == "calm" and week.prompts:
             said = _sentences(f"{typed} from me. {worked} of work from my agents.", mine)
@@ -355,9 +360,9 @@ def post(
         else:
             tired = "We are both very tired." if mine else "They are not even tired."
             said = _sentences(f"My agents worked {worked} {week.this}.", mine, tired)
-        return _paragraphs(said, TAG)
+        return _paragraphs(said, tag)
     where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
-    return _paragraphs(*_linkedin(week, voice, mine, helped, worked, typed), where, TAG)
+    return _paragraphs(*_linkedin(week, voice, mine, helped, worked, typed), where, tag)
 
 
 def _linkedin(
@@ -372,16 +377,10 @@ def _linkedin(
                 f"I typed {typed} {week.this}. My coding agents turned "
                 f"{'it' if week.prompts == 1 else 'them'} into {worked} of work."
             )
-        rest = "I'm still working out what to do with the rest of the time."
-        return opening, _sentences(mine, rest), "How do you spend yours?"
+        return opening, mine, _got_done(week, mine)
     if voice == "playful":
-        put_in = f"My agents put in {worked} {week.this}."
-        if _turn_of(week) % 2:
-            return (
-                "One of us is getting promoted and it's not clear who.",
-                _sentences(put_in, mine),
-            )
-        return "Fairly sure I'm the junior on this team now.", _sentences(put_in, mine)
+        openings = _playful(week, worked)
+        return openings[_turn_of(week) % len(openings)], mine
     measured = f"{worked} of agent work{f', {typed} from me' if week.prompts else ''}."
     if week.minutes_per_prompt is not None:
         measured += f" That is {minutes_long(week.minutes_per_prompt)} of work per prompt"
@@ -397,8 +396,37 @@ def _linkedin(
     return f"I measured a {week.period} of running coding agents.", measured, best
 
 
+def _playful(week: Highlight, worked: str) -> list[str]:
+    """Openings from this period's figures, one a week: dry, and of the person's own work alone."""
+    found = [f"My agents put in {worked} {week.this}. Nobody has asked about overtime."]
+    if week.hands_off >= timedelta(hours=2):
+        long = stretch_said(week.hands_off)
+        found.append(
+            f"My agents went {long} {week.this} without hearing from me. "
+            "I like to think they noticed."
+        )
+    if week.night_hours >= 2:
+        night = hours_said(week.night_hours)
+        found.append(
+            f"{night} of my agents' work {week.this} happened overnight. "
+            "I can't say I was much help."
+        )
+    return found
+
+
+def _got_done(week: Highlight, mine: str) -> str:
+    """What got done, plainly: less what the person's own line says already."""
+    done = []
+    if week.prs_merged:
+        done.append(count(week.prs_merged, "pull request") + " merged")
+    if week.tasks_done:
+        done.append(count(week.tasks_done, "task") + " done")
+    said = ", ".join(one for one in done if one not in mine)
+    return f"Also {week.this}: {said}." if said else ""
+
+
 def _turn_of(week: Highlight) -> int:
-    """A number that goes up by one each week, or each month: which of two lines is its turn."""
+    """A number that goes up by one each week, or each month: whose turn it is of a few lines."""
     if week.period == "month":
         return week.since.month
     return int(week.since.date().isocalendar()[1])

@@ -35,6 +35,7 @@ import contextlib
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -867,7 +868,8 @@ def picture_command(
         lines = [part for line in _APPLE_PICTURE for part in ("-e", line)]
         return ("osascript", *lines, str(picture)), False
     if platform == "win32":
-        quoted = "'" + str(picture).replace("'", "''") + "'"
+        # PowerShell ends a quoted string at a curly quote too; any of them doubled is itself.
+        quoted = "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", str(picture)) + "'"
         script = _WINDOWS_PICTURE.replace("{path}", quoted)
         return ("powershell", "-NoProfile", "-STA", "-Command", script), False
     if env.get("WAYLAND_DISPLAY") and which("wl-copy"):

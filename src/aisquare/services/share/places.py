@@ -139,9 +139,18 @@ def save_picture(png: bytes, name: str, folder: Path | None = None) -> Path:
     where.mkdir(parents=True, exist_ok=True)
     stem, dot, ending = name.rpartition(".")
     target, number = where / name, 2
-    while target.exists():
-        target, number = where / f"{stem}-{number}{dot}{ending}", number + 1
-    atomic.write_replacing(target, png, durable=False)
+    while True:
+        try:
+            file = target.open("xb")  # made here or not at all: two saves at once are two files
+            break
+        except FileExistsError:
+            target, number = where / f"{stem}-{number}{dot}{ending}", number + 1
+    try:
+        with file:
+            file.write(png)
+    except OSError:
+        target.unlink(missing_ok=True)  # a full disk: no half of a picture is left
+        raise
     return target
 
 

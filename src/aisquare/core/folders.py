@@ -6,7 +6,8 @@ everything else on the machine call Downloads, which is not always ``~/Downloads
 - **macOS**: ``~/Downloads`` (Finder shows it translated; on disk it is this).
 - **Linux**: ``XDG_DOWNLOAD_DIR`` as ``user-dirs.dirs`` names it, where a desktop in another
   language keeps it (``~/Téléchargements``); else ``~/Downloads``. A line that names the home itself
-  is xdg-user-dirs' way of saying there is none.
+  is xdg-user-dirs' way of saying there is no such folder, and everything else on that desktop
+  then saves in the home: so does this.
 - **Windows**: the Downloads known folder, which a person may have moved to another drive or into
   OneDrive; else ``~/Downloads``.
 
@@ -46,7 +47,7 @@ _DOWNLOADS_ID = "374DE290-123F-4565-9164-39C4925E467B"
 
 def xdg_downloads(home: Path, env: Mapping[str, str]) -> Path | None:
     """The folder ``user-dirs.dirs`` names for downloads, as its own format writes it: an absolute
-    path, or one from ``$HOME``. ``None`` with no such file or line, or where it names the home."""
+    path, or one from ``$HOME``. ``None`` with no such file or line."""
     config = env.get("XDG_CONFIG_HOME", "")
     base = Path(config) if config and Path(config).is_absolute() else home / ".config"
     try:
@@ -58,12 +59,8 @@ def xdg_downloads(home: Path, env: Mapping[str, str]) -> Path | None:
         return None
     value = re.sub(r"\\(.)", r"\1", lines[-1])
     if value == "$HOME" or value.startswith("$HOME/"):
-        folder = home / value.removeprefix("$HOME").lstrip("/")
-    elif value.startswith("/"):
-        folder = Path(value)
-    else:
-        return None  # the format allows no other form
-    return None if folder == home else folder
+        return home / value.removeprefix("$HOME").lstrip("/")
+    return Path(value) if value.startswith("/") else None  # the format allows no other form
 
 
 def _windows_downloads() -> Path | None:
@@ -107,16 +104,17 @@ def downloads_dir(
     return where / "Downloads" if named is None else named
 
 
-def show_command(file: Path, *, platform: str) -> tuple[str, ...]:
-    """What shows ``file`` in this platform's file manager."""
+def show_command(file: Path, *, platform: str) -> tuple[str, ...] | str:
+    """What shows ``file`` in this platform's file manager. Explorer reads its own command line,
+    where a comma ends a path that is not in quotes (and no file there has a quote in its name)."""
     if platform == "darwin":
         return ("open", "-R", str(file))
     if platform == "win32":
-        return ("explorer", f"/select,{file}")
+        return f'explorer /select,"{file}"'
     return ("xdg-open", str(file.parent))
 
 
-def _run_show(argv: tuple[str, ...]) -> bool:
+def _run_show(argv: tuple[str, ...] | str) -> bool:
     try:
         done = subprocess.run(
             argv,
@@ -129,10 +127,10 @@ def _run_show(argv: tuple[str, ...]) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     # Explorer answers 1 whether or not it showed the file.
-    return done.returncode == 0 or argv[0] == "explorer"
+    return done.returncode == 0 or isinstance(argv, str)
 
 
-_show: Callable[[tuple[str, ...]], bool] = _run_show
+_show: Callable[[tuple[str, ...] | str], bool] = _run_show
 """How the file manager is asked. Tests replace it: no test opens a window."""
 
 

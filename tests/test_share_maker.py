@@ -32,7 +32,7 @@ from aisquare.core.store import store_session
 from aisquare.models import ContextEntry, FleetAgent, TurnMetric
 from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks
-from aisquare.services.share import card, maker, places, words
+from aisquare.services.share import card, maker, places
 from aisquare.services.share.card import CardChoices
 from tests.fsperms import can_symlink
 from tests.share_weeks import week
@@ -227,10 +227,13 @@ def _held(tool: str, **given: object) -> tuple[int, str]:
     adapter = default_adapter()
     commands, files = ("rlx share draft", "rlx share open"), (folder / "draft.json",)
     line = agents_core.held_command(adapter.id, commands, files)
-    words = shlex.split(line.removesuffix(" || exit 2").replace("\\", "/"))
+    said_line = shlex.split(line.removesuffix(" || exit 2").replace("\\", "/"))
     payload = {"tool_name": tool, "tool_input": given, "cwd": str(folder)}
     asked = CliRunner().invoke(
-        cli_app, words[words.index("hook") :], input=json.dumps(payload), catch_exceptions=False
+        cli_app,
+        said_line[said_line.index("hook") :],
+        input=json.dumps(payload),
+        catch_exceptions=False,
     )
     if not asked.stdout.strip():
         return asked.exit_code, ""
@@ -402,8 +405,31 @@ def test_a_number_the_figures_do_not_hold_is_pointed_out(monkeypatch: pytest.Mon
     rows = [dict(row) for row in DRAFT["versions"]]
     rows[0]["linkedin"] = "96 hours, 14 pull requests and 10,000 users."
     made = maker.hand_in(_write_draft(versions=rows))
-    assert made.check == ("10,000 is not in your figures",)
-    assert "10,000 is not in your figures" in " ".join(maker.summary_of(made))
+    assert made.check == ("\u201c10,000\u201d is not in your figures",)
+    assert made.check[0] in " ".join(maker.summary_of(made))
+
+
+@pytest.mark.parametrize(
+    ("said", "wrong"),
+    [
+        ("14 pull requests merged, 23 tasks done, 96 hours of work.", []),
+        ("14 merged PRs in week 50. 123 prompts, 47 minutes each. 47 min a prompt.", []),
+        ("Fourteen pull requests and ninety-six hours. Seven hours straight.", []),
+        ("One of us slept. The other two did not.", []),
+        ("7 of them were mine.", []),
+        ("71 hours while I typed nothing, 22 of them on Friday.", []),
+        ("50 pull requests merged.", ["50 pull requests"]),
+        ("Fifty pull requests merged.", ["fifty pull requests"]),
+        ("14 tasks done.", ["14 tasks"]),
+        ("Two hundred hours, a dozen agents.", ["two hundred hours", "dozen agents"]),
+        ("In week 49.", ["week 49"]),
+        ("5 days, 50 of them good.", ["5 days", "50"]),
+        ("10x", ["10"]),
+    ],
+)
+def test_a_number_is_held_to_the_figure_that_counts_the_same(said: str, wrong: list[str]) -> None:
+    """``week 50`` is in every week's figures, and is no pull request."""
+    assert maker.numbers_not_in(said, week()) == wrong
 
 
 def test_a_secret_is_scrubbed_from_what_it_hands_in(monkeypatch: pytest.MonkeyPatch) -> None:

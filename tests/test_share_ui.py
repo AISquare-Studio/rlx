@@ -839,7 +839,10 @@ def test_make_it_your_own_says_what_happens_before_anything_does(
             assert f"{label}: {value}" in given
         assert "atlas-api" not in given and "No project is named" in given
         what = str(dialog.query_one("#make-what", Static).render())
-        assert "It opens nothing and posts nothing" in " ".join(what.split())
+        said = " ".join(what.split())
+        assert "It opens nothing by itself and never posts" in said
+        told = said.partition("\u201c")[2].partition("\u201d")[0]
+        assert maker.go_ahead_in(told) == maker.GoAhead(("linkedin",)), "what it says to type works"
         assert "It runs as Claude Code on work" in str(
             dialog.query_one("#make-where", Static).render()
         )
