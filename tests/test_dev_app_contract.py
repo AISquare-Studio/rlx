@@ -28,6 +28,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -913,7 +914,8 @@ def fleets_tmux() -> Iterator[TmuxServer]:
 @pins("tmux.formats")
 def test_the_dev_apps_tmux_reads_answer_on_the_fleets_server(fleets_tmux: TmuxServer) -> None:
     """Its own commands, ``-N`` and all (which starts no server). A format tmux does not know
-    prints nothing, so each field is looked at."""
+    prints nothing, so each field is looked at. The command is filled at once, and the
+    program's own name once the pane's process has become it: until then Linux says ``tmux``."""
 
     def read(*command: str) -> list[list[str]]:
         argv = ["tmux", "-N", "-L", fleets_tmux.socket, *command]
@@ -922,7 +924,12 @@ def test_the_dev_apps_tmux_reads_answer_on_the_fleets_server(fleets_tmux: TmuxSe
 
     [[pane, width, height, dead, session, window, command]] = read("list-panes", "-a", "-F", PANES)
     assert pane.startswith("%") and (width, height, dead) == ("120", "40", "0")
-    assert (session, window, command) == ("asq-amber-otter", "coder-1", "sleep")
+    assert (session, window) == ("asq-amber-otter", "coder-1") and command
+    deadline = time.monotonic() + 30
+    while command != "sleep" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        [[*_, command]] = read("list-panes", "-a", "-F", PANES)
+    assert command == "sleep", "pane_current_command never named the pane's program"
     [[named, activity]] = read("list-panes", "-a", "-F", ACTIVITY)
     assert named == "asq-amber-otter" and activity.isdigit()
     [[session_id, name]] = read("list-sessions", "-F", SESSIONS)

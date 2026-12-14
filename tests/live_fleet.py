@@ -51,10 +51,17 @@ def hook(agent: FleetAgent, root: Path, event: str, name: str) -> None:
 
 
 def spawn(project: ProjectInfo, root: Path) -> FleetAgent:
-    """One agent spawned in ``project``, registered by its hooks: ``waiting``."""
+    """One agent spawned in ``project``, registered by its hooks: ``waiting``. Looked at, as a
+    hook that failed exits 0 too, and an agent it left unregistered reads ``waiting`` as well,
+    its screen captured on every listing."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     hook(agent, root, "SessionStart", "session-start")
     hook(agent, root, "Stop", "stop")
+    assert agent.session_id is not None
+    with store_session() as store:
+        session = store.get_session(agent.session_id)
+    assert session is not None, f"{agent.label}'s hooks registered no session"
+    assert session.last_seen_at >= agent.created_at, (session.last_seen_at, agent.created_at)
     return agent
 
 
