@@ -667,7 +667,15 @@ class KimiAccounts:
         return signed_in(account)  # its credential file, read afresh every time
 
     def subscription(self, account: ClaudeAccount) -> str | None:
-        return plan(account)
+        """The plan column's words: the tier ``/me`` named as a Kimi-backed Claude Code slot's
+        reads (``Kimi Ultra``, ``claude_kimi.tier_label``), ``Kimi Code`` for a signed-in slot
+        whose tier is not known yet, ``None`` for one with no sign-in (#112)."""
+        from aisquare.core.agent_adapters import claude_kimi
+
+        tier = plan(account)
+        if tier is None and not signed_in(account):
+            return None
+        return claude_kimi.tier_label(tier)
 
     def token_state(self, account: ClaudeAccount) -> str:
         return token_state(account)

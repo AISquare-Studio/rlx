@@ -825,8 +825,10 @@ CENSUS = {
     # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured the same
     # day at 9 by the docs pass for the merged feature (#99), which added `doctor --live`.
     # Re-measured 2026-12-05 at 13 when it gained Kimi Code (native) (#112): `agents connect
-    # kimi`, `doctor`, `fleet spawn --agent kimi`, `team bind --agent kimi`.
-    "docs/kimi-code.md": (13, 0),
+    # kimi`, `doctor`, `fleet spawn --agent kimi`, `team bind --agent kimi`. Re-measured the
+    # same day at 15 when its native section gained Kimi Code accounts (#112 part 2): `accounts
+    # add --agent kimi`, `accounts enable`.
+    "docs/kimi-code.md": (15, 0),
     # The Kimi Code CLI beta guide (task #3 on humble-weasel), measured 2026-12-14 on the day
     # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
     # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified

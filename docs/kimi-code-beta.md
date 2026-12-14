@@ -28,10 +28,6 @@ rlx doctor
 
 On macOS, write `aisquare-cli[tray]` in place of `aisquare-cli` to keep the menu-bar icon.
 
-- **Until [#966](https://github.com/AISquare-Studio/rlx/pull/966) lands, install from
-  `fleet/humble-weasel/kimi-sync-0104-into-kimi-cli` instead of `rc/kimi-cli`.** That PR
-  brings 0.10.4 into the branch. Before it lands, `rc/kimi-cli` is older than the 0.10.4
-  you're running, and installing it would take you back a release.
 - `rlx --version` reads 0.10.4 for the branch and the release alike. `uv tool list
   --show-version-specifiers` says which one you have.
 - **To go back to the release:** run `uv tool install --force --python 3.13 --with tiktoken
@@ -159,35 +155,28 @@ What to expect from a Kimi agent in this beta:
 
 ## What's left before rc/kimi-cli ships in a release
 
-- **0.10.4 in the branch:** [#966](https://github.com/AISquare-Studio/rlx/pull/966), the
-  sync. Until it lands, install from its branch (step 1).
-- **Workspace and plan in rlx (task #5):**
+- **Workspace and plan in rlx:** [#968](https://github.com/AISquare-Studio/rlx/pull/968)
+  (task #5):
   - rlx shows which workspace and plan each Kimi Code login is on, in `rlx accounts list`,
     the Accounts page and `rlx doctor`;
   - a login whose workspace has no Kimi Code is reported as that, with the fix, never as an
     agent that failed to start, and automatic choice skips it;
-  - rlx opens Kimi Code in a slot's home for its `/workspace`.
+  - `rlx accounts workspace <slot>` opens Kimi Code in a slot's home for its `/workspace`, so
+    a slot `rlx accounts add --agent kimi` made can move to a Business workspace too.
 
-  Until then, step 3 is done by hand, in your own home.
-- **rlx-kept Kimi Code slots for a team (task #5, then task #6):** `rlx accounts add --agent
-  kimi` makes a slot with its own home and sign-in. A slot can't be moved to a Business
-  workspace from rlx yet, so this page uses your own home.
-- **The open rc/kimi-cli PRs (task #6):**
-  - [#856](https://github.com/AISquare-Studio/rlx/pull/856): the native launch's two races,
-    a kickoff typed before Kimi Code's prompt is up and hooks that land out of order;
-  - [#861](https://github.com/AISquare-Studio/rlx/pull/861): Kimi Code accounts on the
-    Accounts page;
-  - [#859](https://github.com/AISquare-Studio/rlx/pull/859): one native Kimi agent end to
-    end, from spawn to review;
-  - KB4: a limit-driven move between two Kimi Code slots.
-
-  Each is rebased onto the sync and green in CI, or written up on the board.
-- **Decisions on the older Kimi PRs (task #6):**
-  [#864](https://github.com/AISquare-Studio/rlx/pull/864),
+  Until it lands, step 3 is done by hand, in your own home.
+- **Native agents ask first:** [#972](https://github.com/AISquare-Studio/rlx/pull/972)
+  (task #7): a native Kimi agent asks a person before a force push, a remote branch or tag
+  delete, a pull request merge or a repository delete, and is refused them where nobody can
+  answer. No Kimi credential reaches the commands it runs.
+- **KB4, a limit-driven move between two Kimi Code slots:** its draft branch,
+  `fleet/solar-sparrow/01m933cf-kimi-kb4-carry`, isn't in a PR yet.
+- **The older Kimi PRs:** [#864](https://github.com/AISquare-Studio/rlx/pull/864),
   [#866](https://github.com/AISquare-Studio/rlx/pull/866) (Kimi behind `[experimental]`)
-  and [#772](https://github.com/AISquare-Studio/rlx/pull/772).
+  and [#772](https://github.com/AISquare-Studio/rlx/pull/772). Task #6 posted a decision on
+  each for the owner, who closes them.
 - **Kimi's real refusal reasons:** [#958](https://github.com/AISquare-Studio/rlx/pull/958)
-  (task #2), on main's line, reaches this branch with the next sync, and the workspace
+  (task #2) is in rc/0.10.5 and reaches this branch with the 0.10.5 sync; the workspace
   reporting reuses its wording.
 - **Measured live, on a Business seat:**
   - a sign-in and a usage read on a throwaway slot;
