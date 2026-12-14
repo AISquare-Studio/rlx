@@ -196,17 +196,7 @@ pub fn open(home: &Home, as_app: bool, target: &Target) -> Result<Connection, As
 /// token, and with the test gate credential when the role is `app` and there is one.
 pub fn open_as(home: &Home, role: &str, target: &Target) -> Result<Connection, AskError> {
     let as_app = role == "app";
-    // The token first, as `rlxd call` reads it: one the caller named (--token-file, or
-    // for --socket) is unauthorized when it can't be read, whatever runs here. Only the
-    // home's own, missing where no rlxd ever ran, says not running when none does.
-    let token = match target.token(home) {
-        Ok(token) => token,
-        Err(message) if target.token_is_the_homes() => {
-            connect(home, None)?;
-            return Err(AskError::Unauthorized(message));
-        }
-        Err(message) => return Err(AskError::Unauthorized(message)),
-    };
+    let token = token_for(home, target)?;
     let mut connection = connect(home, target.socket.as_deref())?;
     let mut hello = hello_params(&token, &json!(PROTOCOL_VERSION), CLIENT, role);
     let kept = as_app.then(|| target.credential_file(home)).flatten();
@@ -220,6 +210,21 @@ pub fn open_as(home: &Home, role: &str, target: &Target) -> Result<Connection, A
         return Err(AskError::Refused(Box::new(reply)));
     }
     Ok(connection)
+}
+
+/// The token `target` is given, read before it connects, as `rlxd call` reads it: one the
+/// caller named (--token-file, or for --socket) is unauthorized when it can't be read,
+/// whatever runs here. Only the home's own, missing where no rlxd ever ran, says not running
+/// when none does.
+pub fn token_for(home: &Home, target: &Target) -> Result<String, AskError> {
+    match target.token(home) {
+        Ok(token) => Ok(token),
+        Err(message) if target.token_is_the_homes() => {
+            connect(home, None)?;
+            Err(AskError::Unauthorized(message))
+        }
+        Err(message) => Err(AskError::Unauthorized(message)),
+    }
 }
 
 /// `rlxd call`.
@@ -915,7 +920,8 @@ fn describe(reply: &Reply) -> ExitCode {
 
 /// `hello`'s params, as `rlxd call` sends them: written out, not built through
 /// `HelloParams`, so a test can send what rlxd must refuse.
-fn hello_params(token: &str, version: &Value, client: &str, role: &str) -> Data {
+/// `hello`'s params, with no capabilities.
+pub fn hello_params(token: &str, version: &Value, client: &str, role: &str) -> Data {
     let hello = json!({
         "token": token,
         "protocol_version": version,
@@ -986,7 +992,8 @@ pub fn connect(home: &Home, socket: Option<&Path>) -> Result<Connection, AskErro
     }
 }
 
-fn connect_error(home: &Home, error: ConnectError) -> AskError {
+/// Why `home`'s rlxd could not be connected to, as these commands say it.
+pub fn connect_error(home: &Home, error: ConnectError) -> AskError {
     match error {
         ConnectError::NotRunning { .. } => {
             AskError::NotRunning(format!("rlxd is not running for {}", home.root().display()))

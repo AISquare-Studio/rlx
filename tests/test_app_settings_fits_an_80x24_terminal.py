@@ -312,23 +312,18 @@ async def _off_screen_then_scrolled_to(app: FleetApp, body: Widget) -> dict[str,
     return seen
 
 
-def test_at_80x24_reset_all_and_a_binding_s_clear_armed_stay_whole_in_the_view(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_at_80x24_reset_all_and_a_binding_s_clear_armed_stay_whole_in_the_view() -> None:
     """Armed in place (``ui.confirm_button``), *Reset all* and a binding's *Clear* show their
     longer question in the place they had: on screen beside the sidebar, not cut.
 
     Each click waits for its button's click guard to come down: scrolled into view, *Clear*
     has moved, and a click before the frame showing it was ignored on a loaded runner (full
-    matrix 41695523169, py3.12 shard 1/4, 26 s for this test). And an armed button disarms
-    after ``ARMED_FOR``, 3 s, which a settle on such a runner can outlast before the read:
-    either left ``{'clear': (False, True), 'clear note': (False, True)}``. The question's
-    layout is what is tested here, not its time, so it stays armed until read."""
-    from aisquare.cli.ui import confirm_button
+    matrix 41695523169, py3.12 shard 1/4, 26 s for this test): it left
+    ``{'clear': (False, True), 'clear note': (False, True)}``, as a question that lapsed
+    before the read did (``conftest``'s ``a_confirm_stays_armed``)."""
     from aisquare.cli.ui.confirm_button import ConfirmButton
     from aisquare.services import settings as settings_service
 
-    monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
     settings_service.bind_role("reviewer", agent_bin="claude2", args=["-v"])
 
     async def go(pilot: Pilot[None]) -> dict[str, tuple[bool, bool]]:

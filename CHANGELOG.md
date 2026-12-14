@@ -104,6 +104,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The TUI looks at agents on rlxd without starting a process for each look (#89).** It keeps
+  one connection to rlxd open while such an agent runs or is on screen. Drawing one took two
+  processes and about 11 ms, and now takes 0.1 ms. With no agent on rlxd it opens none; with no
+  connection it asks as before; and it never keeps rlxd running. The connection is a new
+  command, `rlxd pipe`: `hello`'s reply, then requests in and replies and events out, until
+  either side ends.
 - **A silent agent's screen is read once, not on every refresh (#104).** An agent the board calls
   `working` whose pane has printed nothing for 30 s has its screen read, to see whether it sits
   idle at its prompt. `fleet ls --follow` did that every 2 s and the TUI on each refresh, for up

@@ -56,7 +56,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -245,6 +245,17 @@ class RlxdError(Exception):
         self.code = code
 
 
+def data_of(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """A reply's ``data``, or the :class:`RlxdError` it says, however it was asked for: by
+    process, or on the TUI's kept connection (``services.rlxd_pipe``)."""
+    if not envelope.get("ok"):
+        error = envelope.get("error") or {}
+        code = str(error.get("code") or "error")
+        raise RlxdError(code, str(error.get("message") or code))
+    data = envelope.get("data")
+    return data if isinstance(data, dict) else {}
+
+
 @dataclass(frozen=True)
 class Rlxd:
     """The rlxd command line: ``command`` is the program and any arguments before the
@@ -282,12 +293,7 @@ class Rlxd:
             raise RlxdError("unreachable", f"rlxd {' '.join(args)}: {said}") from exc
         if not isinstance(envelope, dict):
             raise RlxdError("unreachable", f"rlxd {' '.join(args)}: {done.stdout.strip()}")
-        if not envelope.get("ok"):
-            error = envelope.get("error") or {}
-            code = str(error.get("code") or "error")
-            raise RlxdError(code, str(error.get("message") or code))
-        data = envelope.get("data")
-        return data if isinstance(data, dict) else {}
+        return data_of(envelope)
 
     def command_data(self, *args: str) -> dict[str, Any]:
         """``rlxd <args>``'s data, such as ``serve --detach --service``'s status (#19).

@@ -72,6 +72,7 @@ pub mod marks;
 mod out;
 pub mod peer;
 mod pending;
+mod pipe;
 pub mod pty;
 pub mod registry;
 #[cfg(target_os = "macos")]
@@ -184,6 +185,13 @@ enum Action {
     /// --follow every later one. Exits 0 at --until or --limit, 4 at --timeout.
     // Boxed, as Call is.
     Events(Box<EventsOptions>),
+    /// Keep one connection to rlxd open for the program that started this: hello's reply,
+    /// then stdin's frames to rlxd and rlxd's to stdout, until either side ends.
+    Pipe {
+        /// The hello's role.
+        #[arg(long, value_name = "R", default_value = "cli", value_parser = ["cli", "tui", "remote"])]
+        role: String,
+    },
     /// Put a PTY in this terminal, as `tmux attach` puts a pane in it. Ctrl-] detaches.
     Attach {
         /// The PTY, as `pty.spawn` named it and `pty.list` lists it.
@@ -499,6 +507,7 @@ pub fn main() -> ExitCode {
         Action::Gate(GateAction::Unpair { device, all }) => cli::gate_unpair(device, all),
         #[cfg(windows)]
         Action::PtyShim { job, argv } => pty::shim(&job, &argv),
+        Action::Pipe { role } => pipe::pipe(&role),
         Action::Attach { pty_id, read_only } => {
             attach::attach(attach::AttachArgs { pty_id, read_only })
         }

@@ -264,6 +264,7 @@ from aisquare.services import (
     first_run_mark,
     install_route,
     project_groups,
+    rlxd_pipe,
     service_host,
 )
 from aisquare.services import fleet as fleet_service
@@ -2046,6 +2047,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def on_mount(self) -> None:
         feature_use.record("tui.launch")
+        # Before the first read: an agent on rlxd is then looked at on one kept connection,
+        # not by a process a look. With none there it opens nothing (#89).
+        rlxd_pipe.keep_connection()
         restore_theme(self)
         self._theme_restored = True
         self.watch(self.content, "current", self._content_switched, init=False)
@@ -2582,6 +2586,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         registration = instances.this_registration()
         if registration is not None:
             registration.deliver_quits_to(None)
+        rlxd_pipe.stop_keeping()
         # The TUI is leaving: no ngrok may outlive it. The saved switches stay, so a
         # Remote that was on comes back on at the next start (restore()). It stops on a
         # thread of its own, started first so the saves below overlap it; run_ui waits

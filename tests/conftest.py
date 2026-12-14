@@ -47,7 +47,7 @@ from aisquare.models import ProjectInfo
 from aisquare.services import ci_client, explainability_ops, store_broker
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
-from tests import private_fleets, shards
+from tests import private_fleets, real_rlxd, shards
 from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
@@ -2525,13 +2525,25 @@ def pytest_configure(config: pytest.Config) -> None:
         f"{PROXY_PORT_MARK}: serves its own stand-in on the explainability proxy's port, so "
         "the proxy's health read is not stubbed and the network guard lets that port through",
     )
+    config.addinivalue_line(
+        "markers",
+        f"{real_rlxd.INTEROP}: runs the real rlxd binary that RLXD_BIN names (tests/real_rlxd.py); "
+        "skipped without one, but for rlxd.yml's interop step, which must have it",
+    )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).
     shards.register(config)
 
 
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    real_rlxd.note_the_marker(item)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """In a captain-OFF run, skip what needs the captain on, with the reason."""
+    """Mark what runs the real rlxd (``tests.real_rlxd``), before ``-m`` chooses. And in a
+    captain-OFF run, skip what needs the captain on, with the reason."""
+    for item in items:
+        real_rlxd.mark_if_it_runs_rlxd(item)
     if not SUITE_CAPTAIN_OFF:
         return
     skip = pytest.mark.skip(
@@ -2540,6 +2552,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker(NEEDS_CAPTAIN) is not None:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def a_confirm_stays_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A button that asks in place (``cli.ui.confirm_button``) stays armed until its second
+    press, however long a runner takes to get there.
+
+    It disarms after ``ARMED_FOR``, 3 s. A test that lets the app go quiet between its two
+    presses can outlast that on a loaded runner, and its second press then only armed the
+    button again: a Clear cleared nothing (CI 49200958071), and *Reset all* reset nothing (CI
+    49228409680). With the time cut to 0.01 s, 37 tests in 10 files failed that way. The lapse
+    itself is ``tests/test_confirm_button.py``'s, which sets its own time.
+
+    Where no test imports the UI, nothing is imported for this.
+    """
+    if "textual" in sys.modules:
+        from aisquare.cli.ui import confirm_button
+
+        monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
 
 
 @pytest.fixture(autouse=True)

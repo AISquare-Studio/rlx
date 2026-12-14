@@ -33,7 +33,6 @@ from textual.widgets import (
 )
 from textual.widgets._tooltip import Tooltip
 
-from aisquare.cli.ui import confirm_button
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.settings_kit import SettingRow
@@ -1221,15 +1220,6 @@ def test_the_unset_dialogs_button_is_guarded_against_the_opener_s_double_click()
         }
 
     assert drive(scenario) == {"asked": True, "guarded": True}
-
-
-@pytest.fixture(autouse=True)
-def stays_armed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An armed button stays armed until its second press, however long a runner takes to get
-    there. It disarms after ``ARMED_FOR``, 3 s, and that press then armed it again: a Clear here
-    cleared nothing, and the file still held the binding (CI 49200958071, and 49159553250 before
-    it). The lapse is tests/test_confirm_button.py's."""
-    monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
 
 
 def test_unset_key_and_clear_write_what_team_bind_writes() -> None:

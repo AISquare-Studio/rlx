@@ -20,7 +20,14 @@ import pytest
 
 from aisquare.services import fleet as fleet_service
 from aisquare.services import rlxd_host, upgrade_daemons
-from tests.real_rlxd import RLX_CONFIG, Rlxd, _rlxd, rlx_program, rlxd  # noqa: F401 - by name
+from tests.real_rlxd import (  # noqa: F401 - the fixture, by name
+    RLX_CONFIG,
+    Rlxd,
+    _rlxd,
+    gives_the_real_rlxd,
+    rlx_program,
+    rlxd,
+)
 
 #: A program that prints the variable rlx.app attributes an agent's writes by, from itself
 #: and from a child of its own, then echoes each line it reads: an agent and its stdio MCP
@@ -219,6 +226,7 @@ def test_a_quit_ends_the_terminals_it_named_on_real_rlxd_and_never_another(
 
 
 @pytest.fixture
+@gives_the_real_rlxd
 def three_homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, Path]]:
     """A short temp HOME holding ``~/.rlx`` and ``~/.aisquare``, and a third home rlx reads
     through ``RLX_HOME``: (HOME, the third home)."""

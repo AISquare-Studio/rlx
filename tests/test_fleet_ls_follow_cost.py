@@ -278,6 +278,7 @@ def _mixed_fleet(tmp_path: Path, home: Path) -> Made:
     return made
 
 
+@pytest.mark.rlxd_interop
 def test_a_quiet_minute_with_agents_on_rlxd_in_the_mix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
