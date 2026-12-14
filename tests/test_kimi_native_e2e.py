@@ -67,7 +67,7 @@ from aisquare.services.remote_server import build_app
 from tests.remote_kit_helpers import base, make_client, make_runtime, unlock
 from tests.test_claude_native import Stub, Turn
 from tests.test_kimi_cli_accounts import _sign_in
-from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit
+from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit, model_config
 
 pytestmark = [
     pytest.mark.skipif(
@@ -90,7 +90,8 @@ def _knock_outs() -> ModuleType:
 
 KNOCK_OUTS = _knock_outs()
 MODEL = "k3.1-pro"
-"""The Kimi model its variables name: what its turns' ends record, included in the Kimi plan."""
+"""The Kimi model of its slots' homes (``model_config``): what its turns' ends record, included
+in the Kimi plan."""
 TITLE = "native e2e task: claim it, hand it over, put it up for review"
 NOTE = "native e2e: carried on after the hand-over"
 REVIEW = "native e2e: done, verify by reading the board"
@@ -268,11 +269,16 @@ def _cli(*argv: str) -> str:
 def _slots(stub: Stub) -> tuple[ClaudeAccount, ClaudeAccount]:
     """Two Kimi Code CLI slots as ``rlx accounts add --agent kimi`` and a ``kimi login`` leave
     them (fake tokens, its API the stub: rlx reads no usage off Kimi), each opted in to automatic
-    selection, as ``rlx accounts enable`` does (decision 100)."""
+    selection, as ``rlx accounts enable`` does (decision 100). Each home's model is the stub,
+    :data:`MODEL`: a session rlx starts runs on its home's model, every ``KIMI_MODEL_*``
+    variable left out (``kimi.CREDENTIAL_ENV``)."""
     made: list[ClaudeAccount] = []
     for name in ("one", "two"):
         account = core.create_account(AGENT)
         _sign_in(account.config_dir, name, base_url=f"{stub.url}/coding/v1")
+        config = account.config_dir / "config.toml"
+        login = config.read_text(encoding="utf-8")
+        config.write_text(model_config(stub, MODEL) + "\n" + login, encoding="utf-8")
         accounts.set_disabled(str(account.slot), False)
         made.append(account)
     return made[0], made[1]
@@ -292,6 +298,8 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
 ) -> None:
     _knocked_out(monkeypatch)
     with kimi_kit(stub, monkeypatch) as kit:
+        # A developer's own, which rlx leaves out of the session it starts: let in without its
+        # key, it would fail every turn (`kimi.CREDENTIAL_ENV`).
         monkeypatch.setenv("KIMI_MODEL_NAME", MODEL)
         config = load_config()
         config.accounts.on_limit = "switch"
@@ -426,11 +434,9 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             assert any(NOTE in text for text in notes), run.board()
 
         with step(run, "seen"):
-            # Its row in `fleet top`: on the slot it was handed to, its session's tokens. Its cost
-            # reads `$0.00*`, not the plan, here alone: a `kimi login` names its model
-            # `kimi-code/k3.1-pro` from the first request, but the stub is reached through the
-            # `KIMI_MODEL_*` variables, whose session's first turn is counted under
-            # `__kimi_env_model__` (`kimi_usage`), and this session has had one turn.
+            # Its row in `fleet top`: on the slot it was handed to, its session's tokens. Its
+            # model is its home's, named `k3.1-pro` from the first request, as its turns' ends
+            # name it (a `kimi login` names it `kimi-code/k3.1-pro`; `kimi_usage`).
             top = _cli("fleet", "top", "--project", kit.project.id, "--sort", "tokens")
             row_of = next((line for line in top.splitlines() if label in line), "")
             assert f"account {other.slot}" in row_of and re.search(r"\d\.\dK", row_of), top

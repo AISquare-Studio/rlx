@@ -24,6 +24,7 @@ from aisquare.core.agent_adapters.types import (
     AgentAdapter,
     BadEffortError,
     LaunchPart,
+    held_secrets,
     merged_settings,
 )
 from aisquare.core.config import AppConfig, config_snapshot, load_config, save_config
@@ -786,6 +787,36 @@ def _carried(raw: str | None) -> dict[str, Any]:
     except ValueError:
         return {}
     return carried if isinstance(carried, dict) else {}
+
+
+def drop_tool_child_secrets(adapter: AgentAdapter, env: dict[str, str]) -> list[str]:
+    """Take out of ``env`` each credential the agent would hand to every command it runs
+    (``capabilities.tool_child_secrets``: Kimi Code's ``KIMI_MODEL_*``…), inherited or
+    bound; a note naming each one taken, never its value."""
+    dropped = held_secrets(adapter.capabilities.tool_child_secrets, env)
+    for name in dropped:
+        del env[name]
+    return tool_child_secrets_note(adapter, dropped)
+
+
+def tool_child_secrets_note(adapter: AgentAdapter, dropped: Sequence[str]) -> list[str]:
+    """The note :func:`drop_tool_child_secrets` gives for ``dropped``: ``[]`` for none. Where
+    a prefix took them (Kimi Code's ``KIMI_MODEL_*``, the model they define), it says the
+    model went with them."""
+    if not dropped:
+        return []
+    note = (
+        f"{', '.join(dropped)} left out of {adapter.label}'s environment: it hands its whole "
+        "environment to every command, MCP server and hook it runs, and runs on its home's "
+        "sign-in"
+    )
+    prefixes = [p for p in adapter.capabilities.tool_child_secrets if p.endswith("*")]
+    if any(held_secrets(prefixes, dropped)):
+        note += (
+            f"; the model {', '.join(prefixes)} defined goes with them whole, so it runs on "
+            "its home's own model too"
+        )
+    return [note]
 
 
 def compose(

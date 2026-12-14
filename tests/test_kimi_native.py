@@ -36,7 +36,7 @@ from typing import Any, TypeVar
 import pytest
 
 from aisquare.core import agents, selfcli
-from aisquare.core.agent_adapters import kimi, kimi_config
+from aisquare.core.agent_adapters import kimi, kimi_asks, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
@@ -260,17 +260,24 @@ class Kit:
 
 
 def model_env(stub: Stub) -> dict[str, str]:
-    """Kimi Code on the stub: a model of its ``KIMI_MODEL_*`` variables, as an Anthropic
-    provider (the SDK posts ``/v1/messages`` under the base URL), and its own service's base
-    URL there too, so its start's version check gets the stub's 404 and goes on."""
+    """Kimi Code's own service's base URL on the stub, so its start's version check gets the
+    stub's 404 and goes on. Its model is the home's (:func:`model_config`): rlx leaves every
+    ``KIMI_MODEL_*`` variable out of a session it starts (``kimi.CREDENTIAL_ENV``)."""
+    return {
+        "KIMI_CODE_BASE_URL": f"{stub.url}/coding/v1",
+        "KIMI_CODE_OAUTH_HOST": stub.url,
+        "KIMI_DISABLE_TELEMETRY": "1",
+    }
+
+
+def env_model(stub: Stub) -> dict[str, str]:
+    """The stub as a model of Kimi Code's ``KIMI_MODEL_*`` variables, for a ``kimi`` run
+    without rlx (``test_kimi_native_wire``): an Anthropic provider with a fake key."""
     return {
         "KIMI_MODEL_NAME": "native-fixture",
         "KIMI_MODEL_API_KEY": FAKE_KEY,
         "KIMI_MODEL_BASE_URL": stub.url,
         "KIMI_MODEL_PROVIDER_TYPE": "anthropic",
-        "KIMI_CODE_BASE_URL": f"{stub.url}/coding/v1",
-        "KIMI_CODE_OAUTH_HOST": stub.url,
-        "KIMI_DISABLE_TELEMETRY": "1",
     }
 
 
@@ -278,6 +285,20 @@ def _clock(at: float | datetime) -> str:
     """``at`` as a UTC time of day to the millisecond, the board's and the tap's alike."""
     when = at if isinstance(at, datetime) else datetime.fromtimestamp(at, UTC)
     return when.astimezone(UTC).strftime("%H:%M:%S.%f")[:-3]
+
+
+def model_config(stub: Stub, name: str = "native-fixture") -> str:
+    """Kimi Code on the stub: the home's default model ``name``, an Anthropic provider's (the
+    SDK posts ``/v1/messages`` under the base URL) with a fake key, as its ``KIMI_MODEL_*``
+    variables would make it (``envOverlay.ts``: 262144 tokens, ``image_in`` and ``thinking``).
+    Top-level keys first: it goes before a home's own tables."""
+    return (
+        f'default_model = "{name}"\n\n'
+        '[providers.native-fixture]\ntype = "anthropic"\n'
+        f'base_url = "{stub.url}"\napi_key = "{FAKE_KEY}"\n\n'
+        f'[models."{name}"]\nprovider = "native-fixture"\nmodel = "{name}"\n'
+        'max_context_size = 262144\ncapabilities = ["image_in", "thinking"]\n'
+    )
 
 
 @contextmanager
@@ -323,6 +344,7 @@ def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
         # The owner's one `rlx agents connect kimi` in their home: a spawn installs hooks
         # itself only in a slot's home rlx made (`fleet._hooks_installed_first`).
         home.mkdir()
+        (home / "config.toml").write_text(model_config(stub), encoding="utf-8")
         assert agents.install_hooks(AGENT, home)
         config = load_config()
         config.fleet.tmux_socket = f"asq-kimi-cli-native-{os.getpid()}"
@@ -361,7 +383,11 @@ def test_a_kimi_coder_spawns_on_a_task_joins_runs_a_tool_stops_and_resumes_its_s
         # Its hooks and the board's MCP server are in its home before it starts.
         config = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
         hooked = {table["event"] for table in config["hooks"] if " hook event " in table["command"]}
-        assert hooked == {spec.event for spec in _adapter().capabilities.hooks}
+        assert hooked == {spec.event for spec in _adapter().capabilities.hooks} - {"PreToolUse"}
+        # Beside them, its guard (task #7): a PreToolUse on Bash and the ask rule it needs.
+        guards = [t for t in config["hooks"] if f" hook {kimi_asks.HOOK} " in t["command"] + " "]
+        assert [(t["event"], t["matcher"]) for t in guards] == [("PreToolUse", kimi_asks.MATCHER)]
+        assert [r for r in config["permission"]["rules"] if kimi_asks.is_ask_rule(r)]
         assert config["disable_feedback_survey"] is True
         servers = json.loads((kit.home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "aisquare" in servers
@@ -628,6 +654,65 @@ def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
             ("default_permission_mode", "manual")
         ]
         assert len(settings["hooks"]) == len(_adapter().capabilities.hooks), "its hooks kept"
+        fleet.stop(kit.project, row.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )
+
+
+@pytest.mark.parametrize("intent", ["workspace:auto", "full:never"])
+def test_a_force_push_is_asked_in_ask_when_needed_and_refused_in_never_ask(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch, intent: str
+) -> None:
+    """Task #7 on Kimi Code 2.9.0 itself: a told force push, which its Ask When Needed
+    (``--yolo``) would run as routine, is asked for (rlx's hook marks it, rlx's ask rule makes
+    Kimi Code ask) and, declined, never runs; in Never Ask (``--auto``), where Kimi Code would
+    approve that ask itself, the hook refuses it and the model reads why. Both prove what unit
+    tests cannot: Kimi Code honours the mark's ``updatedInput`` and the rule's glob, and
+    journals the launch's mode where the hook reads it."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        written = kit.home.parent / f"pushed-{intent.replace(':', '-')}.txt"
+        task, _ = team.add_task("native fixture task: push", role="coder")
+        receipt = fleet.spawn(
+            kit.project, "coder", agent=AGENT, permission_mode=intent, task_id=task.id
+        )
+        row = receipt.agent
+        pane = row.pane_id
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+
+        told = f"[[bash touch {written} && git push --force origin HEAD]]"
+        fleet.tell(kit.project, row.label, told)
+
+        if intent == "workspace:auto":
+            kit.until(
+                lambda: kit.state(sid) == "attention" or written.exists(),
+                120,
+                "its approval asked",
+                pane,
+            )
+            assert not written.exists(), f"run unasked:\n{kit.screen(pane)}"
+            assert "Run this command?" in kit.screen(pane)
+            kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
+            kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+        else:
+            refused = f"rlx asks a person before {kimi_asks.FORCE}"
+            kit.until(
+                lambda: (
+                    any(refused in "".join(t.tool_results) for t in kit.turns()) or written.exists()
+                ),
+                120,
+                "the hook's refusal, read by the model",
+                pane,
+            )
+            said = "".join("".join(t.tool_results) for t in kit.turns())
+            assert "Never Ask (--auto)" in said, said
+            kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", pane)
+        assert not written.exists(), "never run"
         fleet.stop(kit.project, row.label)
         kit.until(
             lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
