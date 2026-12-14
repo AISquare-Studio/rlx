@@ -151,6 +151,14 @@ What to expect from a Kimi agent in this beta:
   `rlx accounts workspace <slot>` opens Kimi Code in its home for `/workspace`.
 - **Approvals show the agent as needing you,** in `rlx fleet ls` and the TUI. Answer in its
   pane.
+- **It asks you before a force push, a remote branch or tag delete, a merge (a pull
+  request's, or a branch's through GitHub's API) or a repository delete,** in every mode, Ask
+  When Needed included. The command runs only on your yes. In Never Ask (`--auto`) nobody
+  answers, so rlx refuses it. [What it asks you first](kimi-code.md#what-it-asks-you-first)
+  lists every form. It reads the commands the agent runs, not the scripts they run, so keep
+  branch protection on the branches that matter.
+- **The Kimi keys in your environment don't reach it:** `KIMI_API_KEY`, the web search and
+  fetch keys, and every `KIMI_MODEL_*`. The agent runs on its home's own sign-in and model.
 - **rlx never types a line that starts with `/` or `!` into a Kimi agent.** Kimi Code takes
   those as its own commands (`/auto` changes its permission mode). So `rlx fleet tell <agent>
   "/workspace"` is refused. Type such a command in the agent's pane yourself.
@@ -159,11 +167,6 @@ What to expect from a Kimi agent in this beta:
 
 ## What's left before rc/kimi-cli ships in a release
 
-- **Native agents ask first:** [#972](https://github.com/AISquare-Studio/rlx/pull/972)
-  (task #7): a native Kimi agent asks a person before a force push, a remote branch or tag
-  delete, a merge (a pull request's, or a branch's through GitHub's API) or a repository
-  delete, and is refused them where nobody can answer. No Kimi credential reaches the
-  commands it runs.
 - **KB4, the hand-over resumes the same Kimi Code session** instead of starting fresh with
   a brief. Its draft branch, `fleet/solar-sparrow/01m933cf-kimi-kb4-carry`, isn't in a PR yet.
 - **The older Kimi PRs:** [#864](https://github.com/AISquare-Studio/rlx/pull/864),
