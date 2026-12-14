@@ -2933,9 +2933,11 @@ class SlotProfile(Protocol):
         choice (``services.claude_accounts.auto_pickable``)."""
         ...
 
-    def note_failure(self, account: ClaudeAccount, message: str | None, *, now: datetime) -> bool:
-        """A turn on ``account`` failed with ``message``: keep it when it is the service's
-        refusal of the plan (:meth:`refused` reads it after). Whether it was."""
+    def note_turn(self, account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:
+        """How a turn on ``account`` ended, from its hooks: ``failure`` is the words it failed
+        with, ``None`` for a turn that ended. The service's refusal of the plan is kept
+        (:meth:`refused` reads it after), and a turn that ends clears it. Whether the turn was
+        that refusal. Reads the slot's own files alone: every turn's end of the agent asks."""
         ...
 
 

@@ -562,7 +562,6 @@ def turn_failed(
     """
     if session_id is None:
         return
-    _note_refusal(session_id, message, agent)
     if notice is None and (error or "").strip() == "rate_limit":
         # A Kimi quota names no time: the slot's reading on record does, once, for the plan
         # and the board alike. Words that name no window are read off the session's own
@@ -609,28 +608,6 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
-
-
-def _note_refusal(session_id: str, message: str | None, agent: str | None) -> None:
-    """A failed turn on an agent whose slots keep a profile (``AgentAccounts.profile``: Kimi
-    Code's): when its words are the service's refusal of the login's plan (Kimi's "does not have
-    access to Kimi Code"), note it on the slot the session runs on, which then reads as a login
-    with no Kimi Code and is out of every automatic choice (``SlotProfile.note_failure``). No
-    store read for any other agent, or for a turn whose words say nothing. Best effort."""
-    if not agent or not message:
-        return
-    try:
-        kept = claude_accounts_core.kind(agent).profile
-    except ValueError:
-        return
-    if kept is None:
-        return
-    slot, whose = _limited_slot(session_id)
-    account = claude_accounts_core.find_account(slot, whose or agent) if slot is not None else None
-    if account is None or account.agent != agent:
-        return
-    with contextlib.suppress(OSError):
-        kept.note_failure(account, message, now=datetime.now(tz=UTC))
 
 
 def _provider_notice(

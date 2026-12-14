@@ -548,7 +548,8 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.read_failed: "usage read failed",
     UsageCause.not_reported: "Kimi: no usage figures",
     UsageCause.key_refused: "Kimi refused the key",
-    UsageCause.plan_refused: "Kimi: plan lacks Kimi Code",
+    # 25 cells: with "! " it fits the 27 the cell has where no row has a month window.
+    UsageCause.plan_refused: "Kimi plan lacks Kimi Code",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -955,8 +956,7 @@ def account_cells(
     cells["agent"] = agent_mark(account.agent, dark)  # the theme's darkness picks its colour
     cells["name"] = name_text(status)
     if status.identity is not None and status.workspace is not None:
-        # A Kimi Code CLI login's tier on the workspace it is on, that workspace under it (#5).
-        cells["plan"] = Text(f"{status.subscription or '—'}\n{status.workspace}", style="dim")
+        cells["plan"] = workspace_plan_cell(status.subscription, status.workspace)
     elif status.identity is not None and status.subscription:
         cells["plan"] = plan_cell(status.subscription)
     problem = accounts_service.usage_problem(status, usage) is not None
@@ -1002,6 +1002,28 @@ def plan_cell(plan: str) -> Text:
     while rest and cell_len(f"{first} {rest[0]}") <= width:
         first = f"{first} {rest.pop(0)}"
     return Text(f"{first}\n{' '.join(rest)}", style="dim") if rest else Text(plan, style="dim")
+
+
+def workspace_plan_cell(plan: str | None, workspace: str) -> Text:
+    """A Kimi Code CLI login's plan cell (#5): its tier, and under it the workspace it is on
+    (``Ultra`` / ``Acme Studio``), the personal one as ``Personal``. The row is two lines tall,
+    so each has one line of the column: a tier or a workspace wider than it ends in ``…``
+    (``Acme Stud…``), and the cell's tooltip says both whole (:func:`plan_tooltip`), as the
+    name's does."""
+    return Text(f"{plan or '—'}\n{workspace}", style="dim")
+
+
+def plan_tooltip(status: ClaudeAccountStatus) -> str | None:
+    """The plan cell's hover for a Kimi Code CLI login on a workspace: ``Ultra · workspace Acme
+    Studio``, whole, and the login's lack of Kimi Code with its fix (``status.refused``);
+    ``None`` for every other row, whose cell says its plan whole."""
+    if status.workspace is None:
+        return None
+    said = f"{status.subscription or '—'} · workspace {status.workspace}"
+    refused = status.refused
+    if refused is not None:
+        said += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
+    return said
 
 
 def _two_lines(bar: Text, reset: Text) -> Text:
@@ -1719,6 +1741,8 @@ class AccountRow(Vertical, can_focus=True):
                 cell.tooltip = self._cell_tooltip(column.key, cells[column.key])
             elif column.key == "agent":
                 cell.tooltip = core.agent_label(account.agent) + stage_mark_of(account.agent)
+            elif column.key == "plan":
+                cell.tooltip = plan_tooltip(self.status)  # a Kimi Code CLI login's, whole (#5)
         # No usage to show: why in words across the usage cells, the whole and the fix on hover.
         why = problem_tooltip(self.status, self.usage)
         problem = self.cell(PROBLEM_COLUMN.key)

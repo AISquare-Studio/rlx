@@ -30,11 +30,11 @@ from aisquare.cli import accounts as accounts_cli
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import kimi_accounts as kimi
+from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, ProjectInfo, UsageCause
+from aisquare.services import agent_events, diagnostics, needs
 from aisquare.services import claude_accounts as service
-from aisquare.services import diagnostics, needs
-from aisquare.services import hooks as hooks_service
 from tests import fakebin
 from tests.test_kimi_accounts_usage import _usages
 from tests.test_kimi_cli_accounts import (  # noqa: F401 - board is a fixture, by name
@@ -51,6 +51,17 @@ API = "https://api.kimi.ai/coding/v1"
 REFUSED_WORDS: str = ANSWERS["prompt_refused"]["body"]["error"]["message"]
 #: The token a login in a test signs in with, by its name (``_sign_in``'s fake tokens).
 ACCESS = "kimi-test-access-{}"
+KIMI = get_adapter("kimi")
+#: Kimi Code 2.9.0's own hook payloads, as its native suite recorded them.
+HOOKS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "agent_events" / "kimi.json").read_text("utf-8")
+)["events"]
+
+
+def _hook(event: str, cwd: Path, **changes: Any) -> dict[str, Any]:
+    """Kimi Code's recorded ``event`` payload, in ``cwd``, with ``changes``."""
+    payload: dict[str, Any] = json.loads(json.dumps(HOOKS[event]["payload"]))
+    return {**payload, "cwd": str(cwd), **changes}
 
 
 class KimiApi:
@@ -136,6 +147,17 @@ def test_workspaces_are_read_by_kimi_codes_own_rules_and_keep_no_id() -> None:
     assert listed(personal, {**personal, "current": False}) is None  # two personal
     assert listed(blank, {**shut, "current": True}) is None  # two current
     assert listed({"type": "business", "business": {"name": "No id"}}) is None
+    assert listed({"type": "business", "business": {"id": "", "name": "Blank id"}}) is None
+    # Kimi Code's isPersonal: `type` personal, or no business at all, whatever else the type says
+    assert listed({"type": "individual", "current": True}, shut) == (
+        kimi.Workspace("personal", "Personal", current=True),
+        kimi.Workspace("business", "Old", current=False, disabled=True),
+    )
+    assert listed({"type": "personal", "business": "", "current": True}) == (
+        kimi.Workspace("personal", "Personal", current=True),
+    )
+    assert listed({"type": "individual", "business": ""}) is None  # neither: refused whole
+    assert listed(shut, {**shut, "current": True}) is None  # one business id twice
     assert kimi.workspaces_from(b'{"workspaces": "none"}') is None
     assert kimi.workspaces_from(b"<html>") is None
 
@@ -158,8 +180,8 @@ def test_a_login_on_its_personal_workspace_says_so_and_names_the_switch(
     ref = str(account.slot)
     assert reading.reason == "no Kimi Code: it is on your personal workspace, whose plan is Free"
     assert reading.fix == (
-        f"switch the login to your Business workspace Acme Studio: `rlx accounts workspace {ref}` "
-        "opens Kimi Code on it; type /workspace, pick Acme Studio, then leave it with /exit"
+        f"switch the login to your Business workspace Acme Studio: run `rlx accounts workspace "
+        f"{ref}`, then in Kimi Code type /workspace, pick Acme Studio, then leave it with /exit"
     )
     kept = (account.config_dir / kimi.PROFILE_FILE).read_text("utf-8")
     for secret in ("kimi-test-biz-0005", "kimi-test-user-0005", "ROLE_", "kimi-test-access"):
@@ -171,8 +193,8 @@ def test_a_login_on_its_personal_workspace_says_so_and_names_the_switch(
     assert "Free · Personal" in said
     assert (
         f"account {ref}: no Kimi Code — it is on your personal workspace, whose plan is Free. "
-        f"fix: switch the login to your Business workspace Acme Studio: `rlx accounts workspace "
-        f"{ref}`"
+        f"fix: switch the login to your Business workspace Acme Studio: run `rlx accounts "
+        f"workspace {ref}`"
     ) in said
 
 
@@ -194,7 +216,7 @@ def test_a_personal_only_login_on_free_is_told_the_plan_and_has_nothing_to_switc
     said = " ".join(result.stderr.split())
     assert f"account {account.slot} (dev@example.test) is on Personal · plan Free" in said
     assert "● Personal · personal workspace" in said
-    assert "No Kimi Business workspace is listed for this login" in said
+    assert "Kimi lists no Kimi Business workspace for this login" in said
     assert "Kimi Code opens now" not in said
 
 
@@ -256,7 +278,7 @@ def test_a_login_with_no_kimi_code_is_out_of_automatic_choice_and_the_doctor_war
         "your personal workspace, whose plan is Free; no automatic choice takes it"
     )
     assert warning.fix is not None and warning.fix.startswith(
-        f"switch the login to your Business workspace Acme Studio: `rlx accounts workspace "
+        f"switch the login to your Business workspace Acme Studio: run `rlx accounts workspace "
         f"{wrong.slot}`"
     )
     [listing] = [c for c in checks if c.name == "kimi-accounts"]
@@ -266,35 +288,40 @@ def test_a_login_with_no_kimi_code_is_out_of_automatic_choice_and_the_doctor_war
 # --- a session Kimi refused: never an agent that failed to start ----------------------------
 
 
+def _seat_running(project: ProjectInfo, tmp_path: Path, api: KimiApi) -> tuple[ClaudeAccount, str]:
+    """A native Kimi agent on its own slot, on the Business workspace, opted in, its board
+    session keyed as Kimi Code's hooks key it (``agent_events.session_key``)."""
+    account = _slot("seat")
+    _read(account, api)
+    account = _enabled(account)
+    native = HOOKS["StopFailure"]["payload"]["session_id"]
+    session = agent_events.session_key(KIMI, account.config_dir, native)
+    _running(project, account, session, _wire(tmp_path / "wire.jsonl", {"type": "turn.prompt"}))
+    return account, session
+
+
 def test_a_session_kimi_refused_kimi_code_marks_its_login_until_kimi_serves_it(
     board: ProjectInfo,  # noqa: F811 - pytest resolves fixtures by NAME
     tmp_path: Path,
 ) -> None:
     """A native Kimi agent's turn fails on Kimi's 403 "does not have access to Kimi Code"
-    (Kimi Code's StopFailure, its words as Kimi said them): the lane says the login has no Kimi
-    Code, never that a turn failed and a retry mends it; the slot reads as that, on the Business
-    workspace it is on, with the plan's fix (no other Business workspace is listed), and is out
-    of automatic choice. A usage read whose windows Kimi answers clears it."""
-    account = _slot("seat")
+    (Kimi Code's StopFailure, through the hook entry, its words as Kimi said them): the lane
+    says the login has no Kimi Code, never that a turn failed and a retry mends it; the slot
+    whose home the hook names reads as that, on the Business workspace it is on, with the
+    admin's fix and the way back (no other Business workspace is listed), and is out of
+    automatic choice. A forced re-read keeps it; a usage read whose windows Kimi answers
+    clears it."""
     api = KimiApi({"seat": _login("ultra", "on_business")})
-    _read(account, api)
-    account = _enabled(account)
+    account, session = _seat_running(board, tmp_path, api)
     assert service.auto_pickable([account]) == [account]
-    wire = _wire(tmp_path / "wire.jsonl", {"type": "turn.prompt"})
-    _running(board, account, "sess-seat", wire)
 
-    hooks_service.turn_failed(
-        session_id="sess-seat",
-        error="APIStatusError",
-        message=REFUSED_WORDS,
-        transcript_path=str(wire),
-        cwd=board.root,
-        agent="kimi",
+    agent_events.handle(
+        KIMI, _hook("StopFailure", board.root, error_message=REFUSED_WORDS), account.config_dir
     )
 
     with store_session() as store:
-        session = store.get_session("sess-seat")
-    assert session is not None and session.state == "waiting"  # parked, not crashed or limited
+        found = store.get_session(session)
+    assert found is not None and found.state == "waiting"  # parked, not crashed or limited
     assert needs.failed_turn_said("coder-1", f"APIStatusError: {REFUSED_WORDS}") == (
         "coder-1 has no Kimi Code: open it to see why"
     )
@@ -305,7 +332,9 @@ def test_a_session_kimi_refused_kimi_code_marks_its_login_until_kimi_serves_it(
         "Acme Studio"
     )
     assert status.refused.fix == (
-        "ask the admin of the Business workspace Acme Studio for a seat that includes Kimi Code"
+        "ask the admin of the Business workspace Acme Studio for a seat that includes Kimi "
+        "Code; once they have, a turn that ends on the login clears this: open it with "
+        f"`rlx accounts run {account.slot}` and send one prompt"
     )
     assert service.auto_pickable([account]) == []
     assert service.usage(account, fetch=api).cause is UsageCause.plan_refused
@@ -320,25 +349,52 @@ def test_a_session_kimi_refused_kimi_code_marks_its_login_until_kimi_serves_it(
     assert service.auto_pickable([account]) == [account]
 
 
+def test_a_turn_that_ends_on_the_login_clears_its_refusal(
+    board: ProjectInfo,  # noqa: F811 - pytest resolves fixtures by NAME
+    tmp_path: Path,
+) -> None:
+    """The way back where a Business seat's ``/usages`` stays ``{}``: once the admin adds Kimi
+    Code, a turn that ends on the login (Kimi Code's ``Stop``) clears the refusal, and the
+    slot is an automatic pick again. A turn in another slot's home clears nothing of it."""
+    api = KimiApi({"seat": _login("ultra", "on_business"), "other": _login("ultra", "on_business")})
+    account, _session = _seat_running(board, tmp_path, api)
+    other = _slot("other")
+    _read(other, api)
+    agent_events.handle(
+        KIMI, _hook("StopFailure", board.root, error_message=REFUSED_WORDS), account.config_dir
+    )
+    assert service.auto_pickable([account]) == []
+
+    ended = _hook("Stop", board.root, transcript_path=None, session_id="session_other", turn_id=7)
+    agent_events.handle(KIMI, ended, other.config_dir)
+    assert service.describe_all([account])[0].refused is not None
+
+    agent_events.handle(KIMI, _hook("Stop", board.root, transcript_path=None), account.config_dir)
+
+    assert service.describe_all([account])[0].refused is None
+    assert service.auto_pickable([account]) == [account]
+
+
 def test_another_failed_turn_marks_nothing_and_reads_as_before(
     board: ProjectInfo,  # noqa: F811 - pytest resolves fixtures by NAME
     tmp_path: Path,
 ) -> None:
-    account = _slot("seat")
-    _read(account, KimiApi({"seat": _login("ultra", "on_business")}))
-    wire = _wire(tmp_path / "wire.jsonl", {"type": "turn.prompt"})
-    _running(board, account, "sess-seat", wire)
+    account, _session = _seat_running(
+        board, tmp_path, KimiApi({"seat": _login("ultra", "on_business")})
+    )
 
-    hooks_service.turn_failed(
-        session_id="sess-seat",
-        error="APIStatusError",
-        message="unable to verify your membership benefits at this time",
-        transcript_path=str(wire),
-        cwd=board.root,
-        agent="kimi",
+    agent_events.handle(
+        KIMI,
+        _hook(
+            "StopFailure",
+            board.root,
+            error_message="unable to verify your membership benefits at this time",
+        ),
+        account.config_dir,
     )
 
     assert service.describe_all([account])[0].refused is None
+    assert service.auto_pickable([account]) == [account]
     assert needs.failed_turn_said("coder-1", "APIStatusError: overloaded") == (
         "coder-1's turn failed: open it to retry"
     )
@@ -456,8 +512,81 @@ def test_accounts_workspace_needs_a_terminal_and_names_the_step_without_one(
 
     assert result.exit_code != 0
     said = " ".join(result.output.split())
-    assert f"rlx accounts run {account.slot}, then type /workspace" in said
+    assert (
+        f"rlx accounts run {account.slot}, then type /workspace, pick Acme Studio, then leave it "
+        "with /exit"
+    ) in said
     assert not switching_kimi.exists()
+
+
+def test_an_unread_workspace_list_is_no_word_on_the_seat_and_kimi_code_opens_all_the_same(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, switching_kimi: Path
+) -> None:
+    """M1 of #968's review: rlx's own ``/workspaces`` read fails (here a 404; a timeout, or an
+    answer Kimi Code's reader refuses, reads alike). That is kept as unread, never as "no
+    Business workspace": ``--list`` says rlx could not read it, ``--json`` says ``null``, and
+    ``accounts workspace`` still opens Kimi Code, whose own ``/workspace`` reads the list, with
+    the step for whichever workspace the person wants. A refusal Kimi then gives names both
+    fixes, the switch and the plan."""
+    account = _slot("dev")
+    unread = {"dev": {"/me": ANSWERS["me"]["free"], "/usages": ANSWERS["usages_empty"]}}
+    api = KimiApi(unread)
+    monkeypatch.setattr(service, "http_get", api)
+    runner = CliRunner()
+
+    listed = runner.invoke(app, ["accounts", "workspace", str(account.slot), "--list"])
+    assert listed.exit_code == 0, listed.output
+    said = " ".join(listed.stderr.split())
+    assert f"account {account.slot} (dev@example.test) is on a workspace rlx could not read" in said
+    assert "That says nothing of a Business seat" in said
+    body = json.loads(
+        runner.invoke(app, ["--json", "accounts", "workspace", str(account.slot)]).output
+    )
+    assert body["workspaces"] is None and body["no_kimi_code"] is None  # Free decides nothing here
+
+    monkeypatch.setattr(accounts_cli, "not_interactive_reason", lambda: None)
+    api.logins[ACCESS.format("business")] = _login("ultra", "on_business")
+    opened = runner.invoke(app, ["accounts", "workspace", str(account.slot)])
+
+    assert opened.exit_code == 0, opened.output
+    said = " ".join(opened.stderr.split())
+    assert "Kimi lists no Kimi Business workspace" not in said
+    assert (
+        f"Kimi Code opens now on account {account.slot}: type /workspace, pick the workspace you "
+        "want, then leave it with /exit"
+    ) in said
+    assert json.loads(switching_kimi.read_text("utf-8"))["home"] == str(account.config_dir)
+    assert f"account {account.slot} (dev@example.test) is on Acme Studio · plan Ultra" in said
+
+    other = _slot("other")
+    api.logins[ACCESS.format("other")] = unread["dev"]
+    service.usage(other, fetch=api)
+    kimi.note_turn(other, REFUSED_WORDS, now=datetime.now(UTC))
+    [status] = service.describe_all([other])
+    assert status.refused is not None and status.refused.fix == (
+        "if the Kimi account has a Kimi Business seat, switch the login to that workspace: run "
+        f"`rlx accounts workspace {other.slot}`, then in Kimi Code type /workspace, pick the "
+        "workspace you want, then leave it with /exit; else move the Kimi account to a plan "
+        "that includes Kimi Code"
+    )
+
+
+def test_a_failed_reread_keeps_the_list_the_same_login_had(fake_home: Path) -> None:
+    """The workspace is the login's token's: a re-read of the same login whose ``/workspaces``
+    then fails keeps the list read before, rather than forget where the login is."""
+    account = _slot("dev")
+    api = KimiApi({"dev": _login("free", "personal_and_business")})
+    _read(account, api)
+    del api.logins[ACCESS.format("dev")]["/workspaces"]
+
+    service.refresh_profile(account, fetch=api, force=True)
+
+    assert api.paths()[-2:] == ["/me", "/workspaces"]
+    found = kimi.current_profile(account)
+    assert found is not None and found.workspaces == (
+        kimi.Workspace("personal", "Personal", current=True),
+        kimi.Workspace("business", "Acme Studio", current=False),
+    )
 
 
 def test_the_plain_kimi_home_is_put_on_a_workspace_too(

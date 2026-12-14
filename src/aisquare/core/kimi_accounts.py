@@ -34,7 +34,7 @@ a throwaway home):
   after. The profile keeps every workspace's kind, name and whether it is current or disabled,
   for display; never a business id.
 - **No Kimi Code** (:func:`no_kimi_code`): a login Kimi answered ``403`` "does not have access
-  to Kimi Code" in a session (:func:`note_failure`, the words ``claude_kimi`` reads for a
+  to Kimi Code" in a session (:func:`note_turn`, the words ``claude_kimi`` reads for a
   Kimi-backed slot), or one on its personal workspace whose plan is Free. Its fix is the switch
   when a Business workspace is listed, else the plan. ``/me``'s tier on a Business workspace
   decides nothing: it is not proven to name the seat (board seq 16546).
@@ -350,16 +350,18 @@ class Profile:
     read_at: datetime
     level: int | None = None
     """``/me``'s ``user_level`` (``10`` is Free: :data:`FREE_LEVEL`)."""
-    workspaces: tuple[Workspace, ...] = ()
-    """Every workspace ``/workspaces`` listed; ``()`` when it was not read."""
+    workspaces: tuple[Workspace, ...] | None = None
+    """Every workspace ``/workspaces`` listed (``()``: it listed none); ``None`` while it is
+    unread: an answer that failed, or one Kimi Code's own reader would refuse, is no word that
+    the login has no Business workspace."""
     refused_at: datetime | None = None
-    """When a session on this login was refused Kimi Code in Kimi's words (:func:`note_failure`);
-    a usage read whose windows Kimi answered clears it."""
+    """When a session on this login was refused Kimi Code in Kimi's words (:func:`note_turn`);
+    a turn that then ends on the login, or a usage read whose windows Kimi answered, clears it."""
 
     @property
     def workspace(self) -> Workspace | None:
         """The workspace the login is on, when ``/workspaces`` said."""
-        return next((found for found in self.workspaces if found.current), None)
+        return next((found for found in self.workspaces or () if found.current), None)
 
     @property
     def free(self) -> bool:
@@ -390,16 +392,16 @@ def _when_read(raw: object) -> datetime | None:
         return None
 
 
-def _kept_workspaces(raw: object) -> tuple[Workspace, ...]:
+def _kept_workspaces(raw: object) -> tuple[Workspace, ...] | None:
     if not isinstance(raw, list):
-        return ()
+        return None
     found: list[Workspace] = []
     for entry in raw:
         if not isinstance(entry, dict):
-            return ()
+            return None
         kind, name = entry.get("kind"), _string(entry.get("name"))
         if kind not in ("personal", "business") or name is None:
-            return ()
+            return None
         found.append(
             Workspace(kind, name, entry.get("current") is True, entry.get("disabled") is True)
         )
@@ -467,32 +469,39 @@ def profile_from(body: bytes, login: str, now: datetime) -> Profile | None:
 
 
 def workspaces_from(body: bytes) -> tuple[Workspace, ...] | None:
-    """The workspaces a ``/workspaces`` answer's ``body`` lists, by the rules Kimi Code's own
-    reader keeps (``parseManagedWorkspacesPayload``): an entry is ``business`` when its ``type``
-    says so or it carries a ``business`` object (whose ``id`` and ``name`` it must have), else
-    ``personal``; at most one personal one and one current one. ``None`` for an answer it would
-    refuse. Nothing of it is kept but each one's kind, name and state: never an id or a role."""
+    """The workspaces a ``/workspaces`` answer's ``body`` lists, by the rules of Kimi Code's own
+    reader (``parseManagedWorkspacesPayload``, ``packages/oauth/src/managed-workspaces.ts``): an
+    entry is ``business`` when its ``type`` says so or it carries a ``business`` object, which
+    must hold a non-empty ``id`` and a ``name``; else ``personal`` when its ``type`` says so or it
+    carries no ``business`` at all. At most one personal entry, one current entry, and one entry
+    per business id. ``None`` for an answer that reader refuses. Nothing of it is kept but each
+    entry's kind, name and state: never an id or a role (decision 104)."""
     data = _json(body)
     entries = data.get("workspaces") if data is not None else None
     if not isinstance(entries, list):
         return None
     found: list[Workspace] = []
+    seen: set[str] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             return None
         business = entry.get("business")
         current = entry.get("current") is True
-        if entry.get("type") == "business" or isinstance(business, dict):
-            if not isinstance(business, dict) or _string(business.get("id")) is None:
+        kind = entry.get("type")
+        if kind == "business" or isinstance(business, dict):
+            if not isinstance(business, dict):
                 return None
-            raw_name = business.get("name")
-            if not isinstance(raw_name, str):
+            ident, raw_name = business.get("id"), business.get("name")
+            if not isinstance(ident, str) or not ident or not isinstance(raw_name, str):
                 return None
+            if ident in seen:
+                return None
+            seen.add(ident)
             name = raw_name.strip()
             shown = name if name and _SHOWN_NAME.fullmatch(name) else UNNAMED_WORKSPACE
             disabled = business.get("status") == "STATUS_DISABLED"
             found.append(Workspace("business", shown, current, disabled))
-        elif business is None and entry.get("type") in (None, "personal"):
+        elif kind == "personal" or business is None:
             if any(not each.business for each in found):
                 return None
             found.append(Workspace("personal", PERSONAL, current))
@@ -512,7 +521,7 @@ def write_profile(account: ClaudeAccount, found: Profile) -> None:
     }
     if found.level is not None:
         body["level"] = found.level
-    if found.workspaces:
+    if found.workspaces is not None:
         body["workspaces"] = [
             {
                 "kind": each.kind,
@@ -562,8 +571,9 @@ def _refresh_profile(
     """Ask ``/me`` and ``/workspaces`` when the profile is missing, a day old, or was read for
     another login (or ``force``: the person just switched in Kimi Code), and keep what they
     said. A refusal noted for the same login stands. Best effort: a ``/me`` that names no user,
-    or a file that cannot be written, leaves the profile as it was; a ``/workspaces`` that would
-    not answer leaves the workspaces unread (``()``)."""
+    or a file that cannot be written, leaves the profile as it was. A ``/workspaces`` that would
+    not answer keeps the list read before for the same login (the workspace is the login's
+    token's, so the same login is on the same one), else leaves it unread (``None``)."""
     from aisquare.core.agent_adapters import claude_kimi
 
     stamp = profile_key(login)
@@ -580,7 +590,9 @@ def _refresh_profile(
     workspaces = workspaces_from(listed.body) if listed.status == 200 else None
     found = replace(
         found,
-        workspaces=workspaces or (),
+        workspaces=workspaces
+        if workspaces is not None
+        else (held.workspaces if same and held is not None else None),
         refused_at=held.refused_at if same and held is not None else None,
     )
     try:
@@ -593,11 +605,13 @@ def _set_refused(account: ClaudeAccount, when: datetime | None) -> bool:
     """Note (``when``) or clear (``None``) a refusal of Kimi Code on the slot's login, in its
     profile; a login with no profile yet is given one that names no one until ``/me`` says.
     Whether the profile changed."""
+    held = read_profile(account)
+    if when is None and (held is None or held.refused_at is None):
+        return False  # nothing to clear, read without the login: every turn's end asks
     login = _login(account)
     stamp = profile_key(login) if login is not None and login.usable else None
     if stamp is None:
         return False
-    held = read_profile(account)
     if held is None or held.login != stamp:
         if when is None:
             return False
@@ -616,12 +630,18 @@ def refused_words(message: str | None) -> bool:
     return bool(message and _NO_KIMI_CODE.search(message))
 
 
-def note_failure(account: ClaudeAccount, message: str | None, *, now: datetime) -> bool:
-    """A failed turn on the slot (its ``StopFailure``'s words): when Kimi said its plan has no
-    Kimi Code (:func:`refused_words`), note it on the slot's login, so the slot reads as that
+def note_turn(account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:
+    """How a turn on the slot ended, from its hooks: ``failure`` is its ``StopFailure``'s words,
+    ``None`` for a turn that ended (its ``Stop``). When Kimi said the plan has no Kimi Code
+    (:func:`refused_words`), note it on the slot's login, so the slot reads as that
     (:func:`no_kimi_code`) and no automatic choice takes it until the login changes (a sign-in,
-    a workspace switch) or Kimi answers its usage. Whether it was that refusal."""
-    if not refused_words(message):
+    a workspace switch), Kimi answers its usage, or a turn ends on it: a turn that ended is Kimi
+    serving the login Kimi Code (an admin who added it to the seat since, say), and clears it.
+    Any other failure changes nothing. Whether the turn was that refusal."""
+    if failure is None:
+        _set_refused(account, None)
+        return False
+    if not refused_words(failure):
         return False
     _set_refused(account, now)
     return True
@@ -646,12 +666,13 @@ def switch_steps(names: Sequence[str]) -> str:
 def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCode | None:
     """Whether the slot's login is on a workspace that has no Kimi Code, and what mends it:
 
-    - Kimi refused a session on this login in its words for it (:func:`note_failure`), or the
+    - Kimi refused a session on this login in its words for it (:func:`note_turn`), or the
       login is on its personal workspace and ``/me`` names its plan Free (:data:`FREE_LEVEL`).
       On a Business workspace the tier decides nothing (it is not proven to name the seat).
     - The fix is the switch, ``{program} accounts workspace {ref}``, when ``/workspaces`` lists a
       Business workspace it is not on; else the plan: a seat with Kimi Code from the Business
-      workspace's admin, or a plan with it for a personal one.
+      workspace's admin, or a plan with it for a personal one. While ``/workspaces`` is unread,
+      the fix names both: the switch where the account has a Business seat, else the plan.
 
     ``None`` for any other login, and while nothing was read."""
     found = current_profile(account)
@@ -666,6 +687,14 @@ def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCod
         why = "it is on your personal workspace, whose plan is Free"
     else:
         return None
+    switch = f"run `{program} accounts workspace {ref}`, then in Kimi Code"
+    if found.workspaces is None:
+        fix = (
+            f"if the Kimi account has a Kimi Business seat, switch the login to that workspace: "
+            f"{switch} {switch_steps(())}; else move the Kimi account to a plan that includes "
+            "Kimi Code"
+        )
+        return NoKimiCode(why, fix)
     others = tuple(
         each.name
         for each in found.workspaces
@@ -674,12 +703,15 @@ def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCod
     if others:
         named = " or ".join(others)
         fix = (
-            f"switch the login to your Business workspace {named}: `{program} accounts workspace "
-            f"{ref}` opens Kimi Code on it; {switch_steps(others)}"
+            f"switch the login to your Business workspace {named}: {switch} {switch_steps(others)}"
         )
         return NoKimiCode(why, fix, others)
     if on is not None and on.business:
-        fix = f"ask the admin of {on.said()} for a seat that includes Kimi Code"
+        fix = (
+            f"ask the admin of {on.said()} for a seat that includes Kimi Code; once they have, a "
+            f"turn that ends on the login clears this: open it with `{program} accounts run "
+            f"{ref}` and send one prompt"
+        )
     else:
         fix = "move the Kimi account to a plan that includes Kimi Code"
     return NoKimiCode(why, fix)
@@ -688,8 +720,8 @@ def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCod
 class KimiProfile:
     """The slot's :data:`PROFILE_FILE` (``agent_adapters.types.SlotProfile``): ``/me``'s name
     and plan tier and ``/workspaces``' workspaces for display, read again where a sign-in or a
-    workspace switch landed (:meth:`refresh`), and a refusal of Kimi Code a session met
-    (:meth:`note_failure`)."""
+    workspace switch landed (:meth:`refresh`), and a refusal of Kimi Code a session met, until a
+    turn ends on the login (:meth:`note_turn`)."""
 
     files: tuple[str, ...] = (PROFILE_FILE,)
 
@@ -710,8 +742,8 @@ class KimiProfile:
             return None
         return PlanRefusal(short="no Kimi Code", why=found.why, fix=found.fix)
 
-    def note_failure(self, account: ClaudeAccount, message: str | None, *, now: datetime) -> bool:
-        return note_failure(account, message, now=now)
+    def note_turn(self, account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:
+        return note_turn(account, failure, now=now)
 
 
 # --- usage ---------------------------------------------------------------------------------------

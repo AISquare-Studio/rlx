@@ -401,17 +401,23 @@ current subscription does not have access to Kimi Code right now".
    can switch to (`●` marks the one it is on). `<slot>` is the login's number in `rlx accounts
    list`. Your own home is `-3` there, once `rlx agents connect kimi` has connected it.
 
+   A list with no Business line means Kimi lists no Business workspace for this login: the
+   workspace's admin hasn't invited this Kimi account, or you signed in with another one. If
+   it says the login is on "a workspace rlx could not read" and lists nothing, rlx's own read
+   of `/workspaces` failed. That says nothing about your seat, and step 3 still works: Kimi
+   Code's `/workspace` reads the list itself.
+
 3. **Switch it if it's on the wrong one**, with Kimi Code's own `/workspace`:
 
    ```sh
    rlx accounts workspace <slot>
    ```
 
-   rlx opens Kimi Code in that login's home and says the step: type `/workspace`, pick your
-   Business workspace, then leave with `/exit`. rlx then reads the workspace and plan again
-   and says what they are now. For your own home, run `kimi` and type `/workspace` there.
-   rlx never switches a login itself. The switch exchanges the login's token at Kimi's
-   sign-in service, and only Kimi Code CLI does that.
+   rlx opens Kimi Code in that login's home (`-3` for your own) and says the step: type
+   `/workspace`, pick your Business workspace, then leave with `/exit`. rlx then reads the
+   workspace and plan again and says what they are now. rlx never switches a login itself. The
+   switch exchanges the login's token at Kimi's sign-in service, and only Kimi Code CLI does
+   that.
 
 4. **Opt the slot in** to automatic choice when you want agents to land on it without naming
    it: `rlx accounts enable <slot>`.
@@ -424,7 +430,9 @@ when the login lists a Business workspace it isn't on. Otherwise it is the plan:
 Business workspace's admin for a seat that includes Kimi Code, or move a personal account to a
 plan that includes it. An agent that hit this is shown as "has no Kimi Code", not as a failed
 turn to retry. No automatic choice takes the login until it is switched, signed in again,
-or Kimi reports usage for it. On a Business workspace, Kimi's plan name alone decides
+Kimi reports usage for it, or a turn ends on it. So once the admin has added Kimi Code to
+the seat, open the login with `rlx accounts run <slot>` and send one prompt. On a Business
+workspace, Kimi's plan name alone decides
 nothing: Free there is not proven to mean the seat lacks Kimi Code, so only Kimi's refusal
 of a session counts.
 
@@ -439,16 +447,26 @@ On a machine with Kimi Code CLI and a Business seat. Keep the output to yourself
 your account and your workspace.
 
 ```sh
-rlx accounts add --agent kimi              # sign in with the account the seat is for
-rlx accounts workspace <slot> --list       # ● on your Business workspace?
-rlx accounts workspace <slot>              # if not: /workspace, pick it, /exit
-rlx accounts list --usage                  # plan · workspace, and usage, not "no Kimi Code"
-rlx accounts run <slot> -p "Reply with OK" # Kimi Code answers on the seat
+rlx accounts add --agent kimi              # 1. sign in with the account the seat is for
+rlx accounts workspace <slot> --list       # 2. which workspace the login is on
+rlx accounts workspace <slot>              # 3. only if 2 has no ● on it: /workspace, pick it, /exit
+rlx accounts run <slot> -p "Reply with OK" # 4. the check
 ```
 
-A reply means the seat has Kimi Code. If the reply is the 403 "does not have access to Kimi
-Code" while the login is on your Business workspace, the seat has no Kimi Code: ask the
-workspace's admin.
+What each step says:
+
+- **2** prints `… is on <workspace> · plan <tier>`, then one row per workspace: `● <name> ·
+  Business workspace` for the one the login is on, `○` for the others. No Business row means
+  Kimi lists no Business workspace for this login (step 2 above says what that means). "a
+  workspace rlx could not read" means rlx's own read failed, not that there's no seat: go
+  on to 3.
+- **3** opens Kimi Code. After `/exit`, rlx prints step 2's lines again. The `●` should now be on
+  your Business workspace.
+- **4** is the only step that proves the seat. A reply (`OK`) means the seat has Kimi Code.
+  If it prints Kimi's 403, "does not have access to Kimi Code", while step 2 shows `●` on your
+  Business workspace, the seat has no Kimi Code: ask the workspace's admin. `rlx accounts
+  list` shows the plan column as `<tier> · <workspace>`. On a Business workspace neither the
+  tier nor the usage columns tell you whether the seat has Kimi Code.
 
 ### Use it for agents
 

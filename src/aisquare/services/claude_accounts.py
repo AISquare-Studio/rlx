@@ -2094,8 +2094,7 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
         "automatic choice takes it)"
     ),
     # Kimi took the key and refused the plan: only a plan or seat with Kimi Code mends it, and
-    # the next read that Kimi answers brings the slot back. Never a new key. (A Kimi Code CLI
-    # login's reading carries its own fix, the workspace switch where one is listed.)
+    # the next read that Kimi answers brings the slot back. Never a new key.
     UsageCause.plan_refused: (
         "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
         "a seat that includes it); until Kimi answers it again no automatic choice takes it"

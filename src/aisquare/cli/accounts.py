@@ -2068,9 +2068,13 @@ def _workspace_json(
     return {
         "account": _account_json(account),
         "plan": profile.plan if profile is not None else None,
-        "workspaces": [
+        # ``null`` while unread (``/workspaces`` failed, or answered in a shape Kimi Code's own
+        # reader refuses); ``[]`` when Kimi listed none.
+        "workspaces": None
+        if profile is None or profile.workspaces is None
+        else [
             {"kind": w.kind, "name": w.name, "current": w.current, "disabled": w.disabled}
-            for w in (profile.workspaces if profile is not None else ())
+            for w in profile.workspaces
         ],
         "no_kimi_code": None if refused is None else {"why": refused.why, "fix": refused.fix},
     }
@@ -2091,12 +2095,23 @@ def _on_now(account: ClaudeAccount, ref: str) -> kimi_accounts.Profile | None:
         return None
     console = stderr_console()
     on = profile.workspace
-    where = on.name if on is not None else "a workspace Kimi did not name"
+    if profile.workspaces is None:
+        where = "a workspace rlx could not read"
+    else:
+        where = on.name if on is not None else "a workspace Kimi did not name"
     console.print(
         f"{core.label(account)} ({profile.name}) is on {where} · plan {profile.plan or _DASH}",
         markup=False,
     )
-    for row in _workspace_rows(profile.workspaces):
+    if profile.workspaces is None:
+        console.print(
+            "  Kimi did not list this login's workspaces to rlx (its /workspaces read failed, or "
+            "answered in a shape Kimi Code's own reader refuses). That says nothing of a "
+            "Business seat: Kimi Code's /workspace lists them itself.",
+            markup=False,
+            style="yellow",
+        )
+    for row in _workspace_rows(profile.workspaces or ()):
         console.print(row, markup=False)
     refused = kimi_accounts.no_kimi_code(account, program=prog.word(), ref=ref)
     if refused is not None:
@@ -2139,28 +2154,27 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     before = _on_now(account, named)
     if list_only:
         return
-    if before is not None and not any(w.business for w in before.workspaces):
+    listed = before.workspaces if before is not None else None
+    if listed is not None and not any(w.business for w in listed):
+        # Only a list Kimi answered says there is no Business workspace; an unread one opens
+        # Kimi Code all the same, whose own /workspace reads the list.
         stderr_console().print(
-            "No Kimi Business workspace is listed for this login, so Kimi Code's /workspace has "
+            "Kimi lists no Kimi Business workspace for this login, so Kimi Code's /workspace has "
             "nothing to switch to. A Business seat comes from the workspace's admin inviting this "
             "Kimi account; sign in with the account the seat is for.",
             markup=False,
         )
         return
+    choices = tuple(w.name for w in listed or () if w.business and not w.current and not w.disabled)
     reason = not_interactive_reason()
     if reason is not None:
         fail(
             f"accounts workspace opens Kimi Code and needs an interactive terminal ({reason}) — "
             "run it in a terminal, or open Kimi Code yourself: "
-            f"{prog.words('accounts', 'run', named)}, then {kimi_accounts.switch_steps(())}",
+            f"{prog.words('accounts', 'run', named)}, then {kimi_accounts.switch_steps(choices)}",
             error="not_a_tty",
             detail=reason,
         )
-    choices = tuple(
-        w.name
-        for w in (before.workspaces if before is not None else ())
-        if w.business and not w.current and not w.disabled
-    )
     stderr_console().print(
         f"Kimi Code opens now on {core.label(account)}: {kimi_accounts.switch_steps(choices)}. "
         "rlx then reads the workspace it is on.",
@@ -2171,7 +2185,13 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
     except accounts_service.ClaudeNotInstalled as exc:
         _fail_not_installed(exc, account.agent)
     after = _on_now(account, named)
-    if after is not None and before is not None and after.workspace == before.workspace:
+    if (
+        after is not None
+        and before is not None
+        and after.workspaces is not None
+        and before.workspaces is not None
+        and after.workspace == before.workspace
+    ):
         stderr_console().print(
             f"The login is still on the same workspace — to switch, run this again and "
             f"{kimi_accounts.switch_steps(choices)}",
