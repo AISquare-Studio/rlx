@@ -443,12 +443,16 @@ fn a_pty_killed_while_a_screen_is_held_back_still_says_how_it_ended() {
     }
 }
 
-/// Whether the last thing a stream said before its reply is that its PTY's process ended.
+/// Whether the last thing a stream said before its reply is that its PTY's process ended, and
+/// by one `pty.exited` at most.
 fn says_its_end(seen: &[Value]) -> bool {
     let [.., last, reply] = seen else {
         return false;
     };
-    reply["ok"] == true && (last["type"] == "pty.exited" || last["data"]["exited"] == true)
+    let exits = seen.iter().filter(|e| e["type"] == "pty.exited").count();
+    reply["ok"] == true
+        && (last["type"] == "pty.exited" || last["data"]["exited"] == true)
+        && exits <= 1
 }
 
 /// On Windows a ConPTY holds its first process until its own question is answered, which it
@@ -472,6 +476,39 @@ fn a_pty_killed_as_it_starts_says_how_it_ended_and_soon() {
         assert!(
             took < Duration::from_millis(3_500),
             "round {round}: {took:?}"
+        );
+    }
+}
+
+/// A screen that says `exited` says the end: neither a stream that got one for a new size, nor
+/// one opened on an ended PTY, gets an older `pty.exited` after it.
+#[test]
+fn a_stream_told_of_the_end_by_a_screen_is_not_told_again() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    let argv = if cfg!(windows) {
+        json!(["cmd", "/q", "/c", "pause"])
+    } else {
+        json!(["sh", "-c", "read x"])
+    };
+    let id = spawn(&mut one, &argv);
+    let stream = Stream::of(&home, &id);
+    done(&mut one, "pty.resize", &size(90, 24, &id));
+    stream.until("the first screen", |seen| seen.iter().any(is_screen));
+    done(&mut one, "pty.resize", &size(100, 24, &id)); // held for 100 ms
+    done(&mut one, "pty.write", &json!({"pty_id": id, "text": "\r"}));
+    let ended = |e: &Value| e["type"] == "pty.exited" || e["data"]["exited"] == true;
+    stream.until("its process ended", |seen| seen.iter().any(ended));
+    let late = Stream::of(&home, &id);
+    done(&mut one, "pty.kill", &json!({"pty_id": id}));
+    for stream in [stream, late] {
+        let rest = stream.until("its reply", |seen| {
+            seen.last().is_some_and(|line| line["ok"] == true)
+        });
+        assert!(
+            rest.iter().all(|e| e["type"] != "pty.exited"),
+            "told again: {rest:#?}"
         );
     }
 }
