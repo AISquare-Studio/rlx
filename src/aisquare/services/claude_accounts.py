@@ -1445,8 +1445,9 @@ def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
     this. Left out, as a disabled one is, while a flag, a binding or a default still run it:
 
     - a Kimi-backed slot the owner has not opted in (``core.auto_selectable``);
-    - a Kimi-backed slot whose key Kimi refused (:func:`key_refused`): every request on it
-      would fail, so it is never room, until its key is re-added."""
+    - a Kimi-backed slot whose key Kimi refused, or whose plan it refused (:func:`key_refused`):
+      every request on it would fail, so it is never room, until its key is re-added or Kimi
+      answers it again."""
     allowed = [account for account in accounts if core.auto_selectable(account)]
     if not any(claude_provider.is_kimi(account) for account in allowed):
         return allowed  # no store read for a machine with no Kimi slot
@@ -1454,10 +1455,14 @@ def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
     return [account for account in allowed if not key_refused(account, refused)]
 
 
+REFUSED_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.plan_refused})
+"""The readings of a provider-backed slot every request on which would fail: its key refused,
+or its plan (a Kimi plan without Kimi Code). Never room, and out of every automatic choice."""
+
 KEY_REFUSED_PREFIX = "provider_key_refused:"
 """Store meta ``provider_key_refused:<slot>``: a provider-backed slot whose key its provider
-refused (``UsageCause.key_refused``, recorded by :func:`read_usage`), holding that key's
-fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
+refused, or whose plan (:data:`REFUSED_CAUSES`, recorded by :func:`read_usage`), holding that
+key's fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
 hook that asks :func:`somewhere_to_hand_over` without a request knows it too. A re-added key
 has another fingerprint and is judged afresh; an answer the provider gives the key clears
 it."""
@@ -1479,8 +1484,9 @@ def refused_keys() -> dict[int, str]:
 
 
 def key_refused(account: ClaudeAccount, refused: Mapping[int, str] | None = None) -> bool:
-    """Whether ``account``'s provider refused the key it holds now (``refused``: a read of
-    :func:`refused_keys` to share, else one is made)."""
+    """Whether ``account``'s provider refused the key it holds now, or the plan it is on
+    (:data:`REFUSED_CAUSES`; ``refused``: a read of :func:`refused_keys` to share, else one is
+    made)."""
     found = refused_keys() if refused is None else refused
     digest = found.get(account.slot)
     return digest is not None and digest == core.provider_fingerprint(account)
@@ -1499,7 +1505,7 @@ def _remember_refusals(
         if digest is None:
             continue
         name = f"{KEY_REFUSED_PREFIX}{account.slot}"
-        if reading.cause is UsageCause.key_refused:
+        if reading.cause in REFUSED_CAUSES:
             store.set_meta(name, digest)
         elif reading.available or reading.cause is UsageCause.not_reported:
             store.delete_meta(name)  # the key it holds now was answered: no refusal stands
@@ -2020,6 +2026,12 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
     UsageCause.key_refused: (
         "re-add its key: {program} accounts add --kimi --slot {slot} (until then no "
         "automatic choice takes it)"
+    ),
+    # Kimi took the key and refused the plan: only a plan or seat with Kimi Code mends it, and
+    # the next read that Kimi answers brings the slot back. Never a new key.
+    UsageCause.plan_refused: (
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it"
     ),
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
@@ -6295,7 +6307,7 @@ def choose_for_handover(
             account
             for account in own
             if (seen := decision.readings.get(account_key(account))) is None
-            or seen.cause is not UsageCause.key_refused
+            or seen.cause not in REFUSED_CAUSES
         ]
         first = preferred_account(_unmarked(answered), skip, walked)
         fallback = AccountChoice(first, "preferred" if first is not None else None, walked)

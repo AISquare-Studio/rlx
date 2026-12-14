@@ -88,6 +88,18 @@ KIMI_MONTH = (
 #: User-Agent got there (hard reviewer, board seq 31307: ``cloudflare_error: true``).
 KIMI_401 = (401, b'{"error":{"type":"invalid_authentication_error","message":"Invalid Auth"}}')
 KIMI_AUTH_403 = (403, b'{"error":{"type":"permission_denied_error","message":"key revoked"}}')
+#: Kimi's 403 to a good key on a plan without Kimi Code, as ``POST /v1/messages`` answered a Kimi
+#: Business account (2026-12-13): the key taken, the plan refused.
+PLAN_WORDS = (
+    "Your current subscription does not have access to Kimi Code right now. Upgrade your plan to "
+    "keep coding with Kimi Code: https://www.kimi.com/code/#pricing"
+)
+KIMI_PLAN_403 = (
+    403,
+    json.dumps(
+        {"error": {"type": "permission_error", "message": PLAN_WORDS}, "type": "error"}
+    ).encode(),
+)
 EDGE_403 = (403, b'{"cloudflare_error":true,"status":403,"title":"Attention Required!"}')
 EDGE_403_HTML = (403, b"<!DOCTYPE html><title>Attention Required! | Cloudflare</title>")
 #: The rest of that run's StopFailure payload, as it came (the error is ``rate_limit``).
@@ -230,13 +242,17 @@ def test_a_new_plan_has_no_week_and_no_figures_is_the_plain_note_never_a_false_z
     assert new_plan.available and new_plan.ranked_percent == pytest.approx(10.0)
 
 
-@pytest.mark.parametrize("answer", [KIMI_401, KIMI_AUTH_403], ids=["401", "kimi-403"])
+@pytest.mark.parametrize(
+    ("answer", "words"),
+    [(KIMI_401, "Invalid Auth"), (KIMI_AUTH_403, "key revoked")],
+    ids=["401", "kimi-403"],
+)
 def test_a_key_kimi_refuses_is_key_refused_never_the_plain_note(
-    fake_home: Path, answer: tuple[int, bytes]
+    fake_home: Path, answer: tuple[int, bytes], words: str
 ) -> None:
     """R1's B2: a valid Console key is answered (HTTP 200, measured 2026-12-03), so a 401, or a
     403 whose body is Kimi's own authentication error, is the key itself refused: revoked or
-    wrong. Never "not reported", which counts as room."""
+    wrong. Never "not reported", which counts as room. Kimi's own words go with it."""
     provider = claude_provider.provider_of(_kimi_slot("a"))
     assert provider is not None
 
@@ -244,7 +260,7 @@ def test_a_key_kimi_refuses_is_key_refused_never_the_plain_note(
 
     assert not reading.available and reading.windows == ()
     assert reading.cause is UsageCause.key_refused
-    assert reading.reason == f"Kimi refused the slot's key (HTTP {answer[0]})"
+    assert reading.reason == f'Kimi refused the slot\'s key (HTTP {answer[0]}): Kimi said "{words}"'
     assert "sk-kimi-test-a" not in (reading.reason or "")
 
 

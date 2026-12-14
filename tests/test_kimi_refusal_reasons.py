@@ -1,0 +1,474 @@
+"""When Kimi won't serve a Kimi Code account, rlx says what Kimi said and the fix that fits it.
+
+Measured 2026-12-13 on the owner's Kimi Business workspace (global region): two fresh Console keys
+got Kimi's 401 "The API Key appears to be invalid or may have expired" from every endpoint, and
+rlx answered with "a Kimi Open Platform key does not work here", which they were not. The same
+account, signed in through Kimi's own client, got ``/models`` 200, ``/usages`` ``{}``, ``/me``
+naming its plan ``Free`` and a 403 ``permission_error`` "Your current subscription does not have
+access to Kimi Code" on every prompt. So these cases, each said as itself:
+
+- **a key Kimi refuses** (401): Kimi's words, and the fix those words call for. "Invalid or may
+  have expired" is a new Console key on a plan with Kimi Code, never an Open Platform hint; that
+  hint is "Invalid Authentication"'s, the case Kimi's error reference gives it for;
+- **a plan without Kimi Code** (Kimi's 403 permission error): its own reading, never "refused the
+  key", at the add, in ``accounts usage`` and in ``doctor --live``, with the plan's fix.
+
+The add never asks ``/me`` and never refuses on the tier it names (A4, withdrawn by the manager
+on 2026-12-13): the owner's premium seats were assigned while ``/me`` said ``Free``, so that tier
+is not proven to reflect a Kimi Business seat, and refusing on it could lock real members out.
+
+Whatever of Kimi's text rlx relays is capped, stripped of control characters and never holds the
+key. Every key here is a fake; every request goes to a scripted Kimi.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_kimi
+from aisquare.core.agent_adapters import claude_provider as provider
+from aisquare.models import UsageCause
+from aisquare.services import claude_accounts as service
+from aisquare.services import diagnostics, kimi_slots
+from tests.test_kimi_accounts_usage import (
+    EDGE_403,
+    KIMI_AUTH_403,
+    KIMI_PLAN_403,
+    PLAN_WORDS,
+    _kimi_slot,
+    _usages,
+)
+from tests.test_kimi_slots import _installed
+
+KEY = "sk-kimi-test-2222-fake-key-QwErTy34"
+
+#: Kimi's three 401s, as its error reference words them (2026-12-13); the first is what both
+#: of the owner's Console keys got from every endpoint, in both regions.
+EXPIRED = (
+    "The API Key appears to be invalid or may have expired. Please verify your credentials and "
+    "try again."
+)
+INVALID_AUTH = "Invalid Authentication"
+INACTIVE = (
+    "The account associated with these credentials was not found or is no longer active. "
+    "Please re-login to refresh your credentials."
+)
+
+#: ``/me`` as it answered the Business seat probed (2026-12-13), its personal fields made up;
+#: and a paid key's. Neither is asked at the add, nor decides anything there.
+ME_FREE = {
+    "id": "u-0000-made-up",
+    "email": "person@example.com",
+    "user_level": 10,
+    "user_level_name": "Free",
+    "workspace_name": "Made-up Workspace",
+}
+ME_ULTRA = {"id": "u-1111-made-up", "user_level": 30, "user_level_name": "Ultra"}
+MODELS = {"data": [{"id": "k3.1-pro"}, {"id": "k3"}]}
+
+Answer = tuple[int, bytes] | BaseException
+
+
+def _error(
+    status: int, message: str, kind: str = "invalid_authentication_error"
+) -> tuple[int, bytes]:
+    return status, json.dumps({"error": {"message": message, "type": kind}}).encode()
+
+
+def _ok(payload: Any) -> tuple[int, bytes]:
+    return 200, json.dumps(payload).encode()
+
+
+class Kimi:
+    """A scripted Kimi: an answer per path (``models``, ``me``, ``usages``), the same in every
+    region unless ``hosts`` names one for a host, and every request kept as (host, path, key)."""
+
+    def __init__(
+        self,
+        answers: Mapping[str, Answer],
+        hosts: Mapping[tuple[str, str], Answer] | None = None,
+    ) -> None:
+        self.answers = dict(answers)
+        self.hosts = dict(hosts or {})
+        self.asked: list[tuple[str, str, str]] = []
+
+    def __call__(
+        self, url: str, headers: Mapping[str, str], timeout: float
+    ) -> tuple[int, bytes, Mapping[str, str]]:
+        host = url.split("//", 1)[1].split("/", 1)[0]
+        path = url.rsplit("/", 1)[-1]
+        self.asked.append((host, path, headers["Authorization"].removeprefix("Bearer ")))
+        answer = self.hosts.get((host, path), self.answers.get(path, (404, b"{}")))
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer[0], answer[1], {}
+
+    def paths(self) -> list[str]:
+        return [f"{host}/{path}" for host, path, _ in self.asked]
+
+
+@pytest.fixture
+def installed(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _installed(monkeypatch)
+    return fake_home
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, kimi: Kimi) -> Kimi:
+    monkeypatch.setattr(service, "http_get", kimi)
+    return kimi
+
+
+def _nothing_added(home: Path, *keys: str) -> None:
+    """No slot, and no file anywhere under the home holding any of ``keys``."""
+    assert core.managed_accounts() == []
+    root = core.accounts_root()
+    assert not root.exists() or list(root.iterdir()) == []
+    _no_file_holds(home, *keys)
+
+
+def _no_file_holds(home: Path, *keys: str) -> None:
+    for path in home.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            data = path.read_bytes()
+            for key in keys:
+                assert key.encode() not in data, path
+
+
+def _key_said_nowhere(text: str, key: str = KEY) -> None:
+    """Not the key, nor any piece of it long enough to be one (its tail, its middle)."""
+    assert text
+    for piece in (key, key[-8:], key[8:24], key[:20]):
+        assert piece not in text, (piece, text)
+
+
+# --------------------------------------------------------------- A1: invalid or expired key
+
+
+def test_a_key_kimi_says_is_invalid_or_expired_quotes_kimi_and_never_blames_the_open_platform(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kimi = _serve(monkeypatch, Kimi({"models": _error(401, EXPIRED)}))
+
+    with pytest.raises(kimi_slots.KeyRejected) as caught:
+        kimi_slots.add(KEY)
+
+    said = str(caught.value)
+    assert said.startswith("Kimi refused the key (api.kimi.ai and api.kimi.com)"), said
+    assert f'Kimi said "{EXPIRED}"' in said, "Kimi's words, once: both regions said the same"
+    assert said.count(EXPIRED) == 1, said
+    assert "make a new key in the Kimi Code Console" in said, said
+    assert "check that the account's plan includes Kimi Code" in said, said
+    assert "a Kimi Business member needs a seat that includes it" in said, said
+    # It WAS a Console key: nothing says or implies it is an Open Platform one.
+    for wrong in ("Open Platform", "platform.moonshot", "platform.kimi", "moonshot"):
+        assert wrong not in said, (wrong, said)
+    _key_said_nowhere(said)
+    _nothing_added(installed, KEY)
+    # Each region asked once for the key's check, and the plan never asked of a refused key.
+    assert kimi.paths() == ["api.kimi.ai/models", "api.kimi.com/models"]
+
+
+def test_the_add_command_says_kimis_words_and_exits_having_added_nothing(
+    installed: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _serve(monkeypatch, Kimi({"models": _error(401, EXPIRED)}))
+    key_file = tmp_path / "kimi.key"
+    key_file.write_text(KEY + "\n")
+
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+
+    assert result.exit_code != 0
+    text = " ".join(result.output.split())
+    assert f'Kimi said "{EXPIRED}"' in text and "Nothing was added." in text, text
+    assert "Open Platform" not in text, text
+    _key_said_nowhere(result.output)
+    _nothing_added(installed, KEY)
+
+
+# --------------------------------------------------------------- A2: an Open Platform key
+
+
+def test_invalid_authentication_keeps_the_open_platform_hint_beside_kimis_words(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve(monkeypatch, Kimi({"models": _error(401, INVALID_AUTH)}))
+
+    with pytest.raises(kimi_slots.KeyRejected) as caught:
+        kimi_slots.add(KEY)
+
+    said = str(caught.value)
+    assert f'Kimi said "{INVALID_AUTH}"' in said, said
+    assert "a Kimi Open Platform key or base URL" in said and "does not work here" in said, said
+    assert "use a key from the Kimi Code Console" in said, said
+    _nothing_added(installed, KEY)
+
+
+@pytest.mark.parametrize(
+    ("words", "fix", "not_said"),
+    [
+        (EXPIRED, "make a new key in the Kimi Code Console", "Open Platform"),
+        (INVALID_AUTH, "a Kimi Open Platform key or base URL", "plan includes"),
+        (INACTIVE, "check that the Kimi account is still active", "Open Platform"),
+        ("Something Kimi has not said before", "make a new key", "Open Platform"),
+        (None, "a Kimi Open Platform key does not work here", "still active"),
+    ],
+    ids=["expired", "invalid-authentication", "inactive", "unknown-words", "no-words"],
+)
+def test_each_of_kimis_401s_gets_the_fix_its_own_words_call_for(
+    words: str | None, fix: str, not_said: str
+) -> None:
+    said = kimi_slots.refusal_fix(words)
+    assert fix in said and not_said not in said, said
+    if words is None:  # no words at all: both likely causes, the plan's among them
+        assert "plan includes Kimi Code" in said, said
+
+
+def test_two_regions_that_refuse_in_different_words_are_each_quoted() -> None:
+    kimi = Kimi(
+        {"models": _error(401, EXPIRED)},
+        hosts={("api.kimi.com", "models"): _error(401, INVALID_AUTH)},
+    )
+    with pytest.raises(kimi_slots.KeyRejected) as caught:
+        kimi_slots.check_key(KEY, fetch=kimi)
+    said = str(caught.value)
+    assert f'api.kimi.ai said "{EXPIRED}"' in said, said
+    assert f'api.kimi.com said "{INVALID_AUTH}"' in said, said
+    assert "make a new key in the Kimi Code Console" in said, "the first region's fix"
+
+
+def test_a_refusal_beside_an_unreachable_region_still_says_kimis_words() -> None:
+    kimi = Kimi(
+        {"models": _error(401, EXPIRED)},
+        hosts={("api.kimi.com", "models"): OSError("connection refused")},
+    )
+    with pytest.raises(kimi_slots.KimiUnreachable) as caught:
+        kimi_slots.check_key(KEY, fetch=kimi)
+    said = str(caught.value)
+    assert f'api.kimi.ai: refused the key: Kimi said "{EXPIRED}"' in said, said
+    assert "api.kimi.com: connection refused" in said, said
+
+
+# --------------------------------------------------------------- A3: a plan without Kimi Code
+
+
+def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refused_key() -> None:
+    assert claude_kimi.KimiAnswer("u", *KIMI_PLAN_403).reading == "plan_refused"
+    assert not claude_kimi.key_refused(*KIMI_PLAN_403)
+    # The plan's words alone, whatever the type, are the plan's: every 403 in Kimi's reference.
+    plan_words_only = _error(403, "Your current plan supports only k3.1-pro up to 256K context.")
+    assert claude_kimi.plan_refused(*plan_words_only)
+    # A 403 that is Kimi's own authentication error is still a refused key.
+    assert claude_kimi.KimiAnswer("u", *KIMI_AUTH_403).reading == "refused"
+    auth_403 = _error(403, "Invalid Authentication", "authentication_error")
+    assert claude_kimi.KimiAnswer("u", *auth_403).reading == "refused"
+    # The edge's 403 says nothing of the key or the plan, JSON or HTML.
+    assert claude_kimi.KimiAnswer("u", *EDGE_403).reading == "unreadable"
+    html = (403, b"<html><title>subscription plan</title></html>")
+    assert claude_kimi.KimiAnswer("u", *html).reading == "unreadable"
+    # And a 401 is a refused key, whatever words it carries.
+    plan_401 = _error(401, PLAN_WORDS, "permission_error")
+    assert claude_kimi.KimiAnswer("u", *plan_401).reading == "refused"
+
+
+def test_the_add_says_a_plan_without_kimi_code_and_never_asks_for_a_new_key(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kimi = _serve(monkeypatch, Kimi({"models": KIMI_PLAN_403}))
+
+    with pytest.raises(kimi_slots.NoKimiCode) as caught:
+        kimi_slots.add(KEY)
+
+    assert not isinstance(caught.value, kimi_slots.KeyRejected)
+    said = str(caught.value)
+    assert said.startswith(f"{claude_kimi.PLAN_REFUSED} (api.kimi.ai)"), said
+    assert f'Kimi said "{PLAN_WORDS}"' in said, said
+    assert claude_kimi.PLAN_FIX in said, said
+    for wrong in ("refused the key", "re-add", "new key", "accounts add"):
+        assert wrong not in said, (wrong, said)
+    _nothing_added(installed, KEY)
+    # The region that took the key answered for its plan: China is never asked.
+    assert kimi.paths() == ["api.kimi.ai/models"]
+
+
+def test_accounts_usage_says_the_plan_has_no_kimi_code_with_its_fix_never_a_re_key(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = _kimi_slot("plan")
+    _serve(monkeypatch, Kimi({"usages": KIMI_PLAN_403}))
+
+    reading = service.usage(slot, fetch=service.http_get)
+    assert reading.cause is UsageCause.plan_refused, reading
+    assert reading.reason == (f'{claude_kimi.PLAN_REFUSED} (HTTP 403): Kimi said "{PLAN_WORDS}"'), (
+        reading.reason
+    )
+    assert reading.fix is not None and "plan that includes Kimi Code" in reading.fix
+    assert "re-add" not in reading.fix and "--kimi" not in reading.fix, reading.fix
+
+    result = runner.invoke(app, ["accounts", "usage", "--refresh"], env={"COLUMNS": "250"})
+
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert claude_kimi.PLAN_REFUSED in text and "Your current subscription" in text, text
+    assert "move the Kimi account to a plan that includes Kimi Code" in text, text
+    assert "re-add its key" not in text and "Kimi refused" not in text, text
+
+
+def test_doctor_live_says_the_key_is_taken_and_the_plan_has_no_kimi_code(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = _kimi_slot("plan")
+    _serve(monkeypatch, Kimi({"models": KIMI_PLAN_403}))
+
+    (row,) = diagnostics._provider_slot_checks(live=True)
+
+    assert row.name == f"kimi-slot-{slot.slot}" and row.status != "ok"
+    assert "key ✓ accepted" in row.detail, row.detail
+    assert f"plan ✗ {claude_kimi.PLAN_REFUSED} (HTTP 403)" in row.detail, row.detail
+    assert "Your current subscription does not have access to Kimi Code" in row.detail
+    assert row.fix == claude_kimi.PLAN_FIX
+    assert "Kimi refused" not in row.detail and "re-add" not in (row.fix or "")
+
+
+def test_a_slot_whose_plan_kimi_refuses_is_out_of_automatic_choice_until_kimi_answers_it(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was "refused" before, and so out of every automatic choice; a reading of its own must
+    not put it back in: every prompt on it fails 403. Kimi answering it again (the plan changed)
+    brings it back, with the same key."""
+    slot = _kimi_slot("plan", auto=True)
+    kimi = _serve(monkeypatch, Kimi({"usages": KIMI_PLAN_403}))
+
+    service.read_usage([slot], fetch=kimi)
+
+    assert service.key_refused(slot)
+    assert service.auto_pickable([slot]) == []
+    kimi.answers["usages"] = _ok(_usages(0.1))
+    service.read_usage([slot], fetch=kimi)
+    assert not service.key_refused(slot)
+    assert [a.slot for a in service.auto_pickable([slot])] == [slot.slot]
+
+
+# --------------------------------------------------------------- A5: the add, as before
+
+
+@pytest.mark.parametrize("me", [ME_FREE, ME_ULTRA], ids=["me-says-free", "me-says-ultra"])
+def test_the_add_goes_on_as_before_whatever_me_would_say_and_asks_kimi_only_for_models(
+    installed: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, me: dict[str, Any]
+) -> None:
+    """Whatever ``/me`` would name, ``Free`` included, the add is today's: one ``GET /models``
+    per region asked, no refusal, no warning, nothing said of a plan. A paid account whose
+    ``/usages`` is ``{}`` still reads the plain note, never a plan's refusal."""
+    kimi = _serve(monkeypatch, Kimi({"models": _ok(MODELS), "me": _ok(me), "usages": _ok({})}))
+
+    added = kimi_slots.add(KEY)
+
+    assert not added.refreshed and added.notes == ()
+    assert kimi.paths() == ["api.kimi.ai/models"], "never /me, nor anything that spends quota"
+    account = added.status.account
+    assert (account.config_dir / provider.KEY_FILE).read_text() == KEY + "\n"
+    reading = claude_kimi.usage(
+        provider.provider_of(account),  # type: ignore[arg-type]
+        now=None,
+        fetch=kimi,
+    )
+    assert reading.cause is UsageCause.not_reported and reading.reason == claude_kimi.NOT_REPORTED
+
+    # The command says what it always said: no word of a plan, a tier or a workspace.
+    key_file = tmp_path / "kimi.key"
+    key_file.write_text(KEY + "\n")
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    assert result.exit_code == 0, result.output
+    assert f"Kimi account {account.slot}" in result.output, result.output
+    for unsaid in ("Free", "Ultra", "Made-up Workspace", "Kimi Code access", "plan"):
+        assert unsaid not in result.output, (unsaid, result.output)
+    assert [a.slot for a in core.managed_accounts()] == [account.slot]
+
+
+# --------------------------------------------------------------- A6: Kimi's words, made safe
+
+
+def test_kimis_words_never_carry_the_key_even_when_kimi_echoes_it(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    echoed = f"The API Key {KEY} appears to be invalid or may have expired."
+    _serve(monkeypatch, Kimi({"models": _error(401, echoed)}))
+
+    with pytest.raises(kimi_slots.KeyRejected) as caught:
+        kimi_slots.add(KEY)
+
+    said = str(caught.value)
+    assert f"The API Key {claude_kimi.REDACTED} appears to be invalid" in said, said
+    _key_said_nowhere(said)
+    _nothing_added(installed, KEY)
+
+
+def test_the_usage_reason_and_the_doctor_never_carry_an_echoed_key(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = _kimi_slot("echo")
+    key = "sk-kimi-test-echo"
+    body = _error(403, f"Your current subscription ({key}) has no Kimi Code.", "permission_error")
+    _serve(monkeypatch, Kimi({"usages": body, "models": body}))
+
+    reading = service.usage(slot, fetch=service.http_get)
+    (row,) = diagnostics._provider_slot_checks(live=True)
+
+    for text in (reading.reason or "", row.detail):
+        assert claude_kimi.REDACTED in text and key not in text, text
+
+
+@pytest.mark.parametrize(
+    "where",
+    [0, 150, 185, 190, 195, 199, 400],
+    ids=lambda n: f"key-at-{n}",
+)
+def test_kimis_words_are_capped_after_the_key_is_redacted_so_no_cut_leaves_a_piece_of_it(
+    where: int,
+) -> None:
+    message = "x" * where + KEY + " " + "y" * 600
+    words = claude_kimi.kimi_words(json.dumps({"error": {"message": message}}), KEY)
+    assert words is not None and len(words) <= claude_kimi.WORDS_CAP, len(words or "")
+    for size in range(8, len(KEY) + 1):
+        assert KEY[:size] not in words, size  # never a head of the key the cut left whole
+
+
+def test_kimis_words_lose_their_control_characters_and_a_key_hidden_by_them() -> None:
+    hidden = KEY[:10] + "\x00" + KEY[10:]
+    message = f"\x1b[31mred\x1b[0m line\nbreak‮flip \x07bell {hidden} \x7fdel"
+    words = claude_kimi.kimi_words(json.dumps({"error": {"message": message}}), KEY)
+    assert words == f"[31mred[0m line breakflip bell {claude_kimi.REDACTED} del", words
+    assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in words), words
+
+
+def test_a_token_spelled_like_a_key_is_redacted_even_when_it_is_not_the_key_sent() -> None:
+    words = claude_kimi.kimi_words(
+        json.dumps({"error": {"message": "key sk-kimi-somebody-elses-1234 refused"}}), KEY
+    )
+    assert words == f"key {claude_kimi.REDACTED} refused", words
+    # With no key to hand, a key-shaped token is still redacted.
+    alone = claude_kimi.kimi_words(json.dumps({"message": "bad sk-kimi-abcdef123456 here"}))
+    assert alone == f"bad {claude_kimi.REDACTED} here", alone
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<!DOCTYPE html><title>Attention Required! | Cloudflare</title>",
+        EDGE_403[1],
+        b'{"error":{"type":"permission_error"}}',
+        b'{"error":{"message":"\\u0000\\u0007  "}}',
+        b"",
+    ],
+    ids=["html", "cloudflare-json", "no-message", "only-control", "empty"],
+)
+def test_nothing_is_relayed_where_kimi_said_nothing_readable(body: bytes) -> None:
+    assert claude_kimi.kimi_words(body, KEY) is None
+    assert claude_kimi.quoted(None) == ""

@@ -1535,6 +1535,8 @@ def _add_kimi(
         _fail_not_installed(exc)
     except kimi_slots.KeyRejected as exc:
         fail(f"{exc}. Nothing was added.", error="key_rejected")
+    except kimi_slots.NoKimiCode as exc:
+        fail(f"{exc}. Nothing was added.", error="no_kimi_code")
     except accounts_service.NoSuchAccount as exc:
         fail(str(exc), error="not_found", ref=slot)
     except (kimi_slots.KimiError, OSError) as exc:

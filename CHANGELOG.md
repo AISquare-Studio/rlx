@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **When Kimi turns down a Kimi Code account, rlx says what Kimi said, and the fix that fits.**
+  A key Kimi calls "invalid or may have expired" now gets the fix for that: make a new key in
+  the Kimi Code Console, and check that the plan includes Kimi Code (a Kimi Business member
+  needs a seat with it). rlx no longer calls it an Open Platform key; that hint is now kept for
+  Kimi's "Invalid Authentication". A plan without Kimi Code is its own case at the add, in
+  `rlx accounts usage` and in `rlx doctor --live`. rlx used to read it as a refused key and
+  send you to re-add the key. Kimi's words are shortened to 200 characters, never include
+  your key, and can't change your terminal.
+
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle
