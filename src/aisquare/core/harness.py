@@ -1192,12 +1192,12 @@ def model_mismatch(
     profile = ROLE_PROFILES.get(base_role(role))
     if profile is None:
         return None
-    from aisquare.core.agent_adapters.claude_kimi import is_kimi_model  # it imports this
+    from aisquare.core.agent_adapters.claude_provided import is_provider_model  # imports this
 
-    # A Kimi model is off no ladder: a Kimi-backed slot runs it for every rung of every ladder
-    # (``claude_kimi.model_for``), so there is no other model to be on (coder-kimi-fleet saw a
-    # live Kimi session flagged).
-    if is_kimi_model(model):
+    # Another provider's model (Kimi's, Ergo's) is off no ladder: its slot runs it for every
+    # rung of every ladder (``claude_kimi.model_for``, ``claude_ergo.model_for``), so there is
+    # no other model to be on (coder-kimi-fleet saw a live Kimi session flagged).
+    if is_provider_model(model):
         return None
     if any(
         same_reading(model, one)

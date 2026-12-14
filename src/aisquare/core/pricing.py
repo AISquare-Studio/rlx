@@ -99,6 +99,40 @@ PRICES: dict[str, Price] = {
     "claude-haiku-4-5": Price(1.0, 5.0),
 }
 
+ERGO_PRICES_AS_OF = "2026-12-13"
+ERGO_PRICES_SOURCE = (
+    "Amazon Bedrock's Amazon Ergo-1.0 model card (docs.aws.amazon.com/bedrock, read "
+    "2026-12-13): the global profile $1.00 in / $3.00 out per million tokens, cache reads "
+    "$0.03 and 30-minute cache writes $1.25; the US-only profile 10% more"
+)
+
+ERGO_PRICES: dict[str, Price] = {
+    # Ergo's inference profile ids, as an Ergo slot pins them in every model variable and its
+    # bridge echoes them into the transcript: so Ergo turns are priced as Ergo's, never as
+    # Anthropic's and never left unpriced. Cache reads 0.03x input, writes 1.25x.
+    "global.amazon.ergo-1.0": Price(1.0, 3.0, cache_read=0.03),
+    "us.amazon.ergo-1.0": Price(1.1, 3.3, cache_read=0.03),
+}
+"""Amazon Ergo on Bedrock (an Ergo-backed Claude Code slot's model), from
+:data:`ERGO_PRICES_SOURCE`: in :data:`PRICES` beside Anthropic's, under ids no Anthropic model
+has."""
+
+PRICES.update(ERGO_PRICES)
+
+ERGO_LIST_NAME = "Amazon Ergo"
+"""What a summary calls :data:`ERGO_PRICES`' list beside an agent's (``Amazon Ergo prices as of
+…``): Bedrock's, not Anthropic's."""
+
+
+def ergo_list(model: str) -> tuple[str, str, str] | None:
+    """The list an Ergo profile id is priced off (``types.PriceTable.own_list``): Bedrock's
+    (:data:`ERGO_PRICES_SOURCE`, as of :data:`ERGO_PRICES_AS_OF`); ``None`` for any other
+    model, which Anthropic's list prices."""
+    if canonical_model(model) not in ERGO_PRICES:
+        return None
+    return ERGO_LIST_NAME, ERGO_PRICES_AS_OF, ERGO_PRICES_SOURCE
+
+
 _DATE_SUFFIX = re.compile(r"-\d{8}$")
 _CONTEXT_SUFFIX = re.compile(r"\[[^\]]*\]$")
 

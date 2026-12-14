@@ -60,12 +60,13 @@ import json
 import re
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 from aisquare.core import paths
+from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.claude_provider import (
     CONTEXT_WINDOWS,
     KEY_FLAW_WORDS,
@@ -78,7 +79,7 @@ from aisquare.core.agent_adapters.claude_provider import (
     provider_of,
     read_key,
 )
-from aisquare.core.agent_adapters.types import UsageFetch, option_occurrences
+from aisquare.core.agent_adapters.types import UsageFetch
 from aisquare.models import (
     MONTH_WINDOW,
     SESSION_MINUTES,
@@ -539,6 +540,13 @@ def usage(
     return ClaudeUsage(available=True, windows=found, fetched_at=now)
 
 
+def _kimi(account: ClaudeAccount) -> SlotProvider | None:
+    """``account``'s provider when it is Kimi's, else ``None``: what is read here (``/usages``,
+    ``/me``, Kimi's models and its doctor checks) is Kimi's alone, never another provider's."""
+    provider = provider_of(account)
+    return provider if provider is not None and provider.name == provider_core.KIMI else None
+
+
 def account_usage(
     account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch
 ) -> ClaudeUsage | None:
@@ -546,7 +554,7 @@ def account_usage(
     own (``ClaudeCodeAccounts.usage``). A reading Kimi answered also refreshes the slot's plan
     tier when it is a day old (:func:`refresh_plan`): the one other request a usage read makes,
     at most once a day per key."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     reading = usage(provider, now=now, fetch=fetch, slot=account.slot)
@@ -747,7 +755,8 @@ the owner's choice outlives a new key."""
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
+    every Anthropic-backed slot, and another provider's (a Kimi-backed one, an Amazon Ergo one)
+    the owner opted in: its plan or its bill is no Anthropic plan's."""
     if provider_of(account) is None:
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
@@ -767,7 +776,7 @@ def _opted(path: Any, text: str) -> bool:
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, through
+    """Record the owner's opt-in (``on``) or opt-out on a provider-backed slot's marker, through
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock."""
@@ -794,13 +803,16 @@ asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
 
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
-    """What the add command ends with: how to let automatic selection take the new slot.
+    """What the add command ends with: how to let automatic selection take the new slot (a Kimi
+    slot's, or another provider's: an Ergo slot's, by its row's short name).
     ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
     ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
     its number when not given."""
     name = ref if ref is not None else str(account.slot)
+    provider = provider_of(account)
+    short = provider.spec.short if provider is not None else "Kimi"
     return (
-        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"{short} slot {account.slot} is out of automatic selection until you opt in: "
         f"{program} accounts enable {name}. --account {name}, a role binding "
         "or a default use it now."
     )
@@ -869,8 +881,8 @@ page): each to the nearest level at or above it, so no choice weakens thinking p
 asked, and none turns it off."""
 
 
-class ModelRefused(ValueError):
-    """A model a Kimi-backed slot cannot run, said plainly with what it can."""
+ModelRefused = provider_core.ModelRefused
+"""A model a Kimi-backed slot cannot run (the seam's, every provider's alike)."""
 
 
 def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:
@@ -922,6 +934,13 @@ def thinking_kept(env: dict[str, str], model: str) -> list[str]:
     variables dropped, for a note."""
     if model not in THINKING_ONLY:
         return []
+    return drop_thinking_off(env)
+
+
+def drop_thinking_off(env: dict[str, str]) -> list[str]:
+    """Drop from ``env`` every variable that turns Claude Code's thinking off
+    (:data:`THINKING_OFF_VARS` at ``0`` or empty), for a model that answers only with it on;
+    the variables dropped."""
     dropped = []
     for name in THINKING_OFF_VARS:
         value = env.get(name)
@@ -931,77 +950,34 @@ def thinking_kept(env: dict[str, str], model: str) -> list[str]:
     return dropped
 
 
-@dataclass(frozen=True)
-class LaunchModel:
-    """A Kimi launch's model choice, mapped: the flags' new values and what was changed."""
+LaunchModel = provider_core.LaunchModel
 
-    model: str
-    effort: str | None
-    notes: tuple[str, ...]
+MODEL_FLAG: Final = provider_core.MODEL_FLAG
+FALLBACK_FLAG: Final = provider_core.FALLBACK_FLAG
+EFFORT_FLAG: Final = provider_core.EFFORT_FLAG
+fallback_models = provider_core.fallback_models
 
-
-MODEL_FLAG: Final = "--model"
-FALLBACK_FLAG: Final = "--fallback-model"
-"""Claude Code's models to fall back to when the first is overloaded, comma-separated; it takes
-them in any session (2.1.335). rlx never adds one, so only a typed one is here."""
-EFFORT_FLAG: Final = "--effort"
-
-
-def fallback_models(args: list[str]) -> list[str]:
-    """Each model ``args`` names with :data:`FALLBACK_FLAG`, read as Claude Code reads its
-    options (``types.option_occurrences``), every comma-separated one apart."""
-    return [
-        part.strip()
-        for item in option_occurrences(args, FALLBACK_FLAG)
-        for part in item.value.split(",")
-        if part.strip()
-    ]
-
-
-def _replaced(args: list[str], flag: str, value: str) -> list[str]:
-    """``args`` with every ``flag``'s value ``value``, read as Claude Code reads them up to its
-    own ``--`` (``types.option_occurrences``): ``--model X`` and ``--model=X`` alike."""
-    out = list(args)
-    for item in option_occurrences(args, flag):
-        out[item.value_index] = item.prefix + value
-    return out
+RULES: Final = provider_core.ModelRules(
+    label=LABEL,
+    model_for=lambda requested, provider, slot: model_for(requested, provider, slot=slot),
+    effort_for=lambda requested: effort_for(requested),
+    scale="low, high or max",
+)
+"""Kimi's model and effort rules, as the one launch mapping (``claude_provider.map_launch_args``)
+applies them."""
 
 
 def map_launch_args(
     args: list[str], provider: SlotProvider, *, slot: int | None = None
 ) -> tuple[list[str], LaunchModel]:
     """``args`` (a Claude Code launch's whole argv after the binary) as a Kimi-backed slot runs
-    them: every ``--model`` the slot's Kimi id (:func:`model_for`; :class:`ModelRefused` for one
-    it cannot run, before anything starts), each model of every ``--fallback-model`` likewise
-    (an Anthropic one would fall back off Kimi, hard reviewer's N1 on #744), every ``--effort``
-    on K3.1 Pro's scale (:func:`effort_for`). ``--model`` is added when none is given, so the
-    session asks for the slot's model whatever a settings file under it says."""
-    notes: list[str] = []
-    models = [item.value for item in option_occurrences(args, MODEL_FLAG)]
-    chosen = provider.model
-    out = list(args)
-    for value in models:
-        chosen = model_for(value, provider, slot=slot)
-        if chosen != value:
-            notes.append(f"model {value!r} → {chosen!r} ({LABEL})")
-    out = _replaced(out, MODEL_FLAG, chosen) if models else [MODEL_FLAG, chosen, *out]
-    for item in option_occurrences(out, FALLBACK_FLAG):
-        parts = fallback_models([FALLBACK_FLAG, item.value])
-        value = ",".join(dict.fromkeys(model_for(part, provider, slot=slot) for part in parts))
-        if parts and value != item.value:
-            notes.append(f"fallback model {item.value!r} → {value!r} ({LABEL})")
-            out[item.value_index] = item.prefix + value
-    effort: str | None = None
-    for item in option_occurrences(out, EFFORT_FLAG):
-        mapped = effort_for(item.value)
-        if mapped is None:
-            continue
-        effort = mapped
-        if mapped != item.value.strip().lower():
-            notes.append(f"effort {item.value!r} → {mapped!r} ({LABEL}: low, high or max)")
-    if effort is not None:
-        out = _replaced(out, EFFORT_FLAG, effort)
-    return out, LaunchModel(chosen, effort, tuple(dict.fromkeys(notes)))
+    them (``claude_provider.map_launch_args`` with :data:`RULES`): every ``--model`` the slot's
+    Kimi id (:func:`model_for`; :class:`ModelRefused` for one it cannot run, before anything
+    starts), each model of every ``--fallback-model`` likewise (an Anthropic one would fall back
+    off Kimi, hard reviewer's N1 on #744), every ``--effort`` on K3.1 Pro's scale
+    (:func:`effort_for`). ``--model`` is added when none is given, so the session asks for the
+    slot's model whatever a settings file under it says."""
+    return provider_core.map_launch_args(args, provider, RULES, slot=slot)
 
 
 def launch_argv(
@@ -1026,7 +1002,7 @@ def refusal(account: ClaudeAccount, models: list[str | None]) -> str | None:
     """Why a Kimi-backed ``account`` cannot run one of ``models`` (:func:`model_for`'s
     words), asked before a spawn opens its window; ``None`` when each maps to a Kimi id, or
     for any other account."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     for model in models:
@@ -1085,56 +1061,13 @@ def checks(
     (a doctor that stays on this machine) stops after the key file. Every fix that needs a new
     key names the one command (:func:`rekey_fix`) for ``slot``; a plan's names the plan
     (:data:`PLAN_FIX`). Never says the key."""
-    found: list[Check] = []
     rekey = rekey_fix(slot)
-    path = provider.key_path
-    try:
-        restricted = paths.owner_only(path)
-    except OSError:
-        found.append(Check("key file", False, f"{path} is missing", rekey))
-        return found
-    windows = sys.platform == "win32"
-    if restricted is False and windows:
-        # Its mode bits say nothing there: the DACL read back grants another account.
-        found.append(
-            Check(
-                "key file",
-                False,
-                f"{path} is readable by other accounts on this machine",
-                f"{rekey}, which writes it owner-only",
-            )
-        )
-        return found
-    if restricted is False:
-        mode = stat.S_IMODE(path.stat().st_mode)
-        # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
-        in_app = f"make {path.name} readable by you alone, or {REKEY_IN_APP}, which writes it so"
-        found.append(  # by name: the asq sweep reads each ui_fix where it is set
-            Check(
-                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
-            )
-        )
-        return found
-    key = read_key(provider)
+    found, ok = key_file_checks(
+        provider, rekey=rekey, rekey_in_app=REKEY_IN_APP, reason=key_file_reason
+    )
+    key = read_key(provider) if ok else None
     if key is None:
-        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
-        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
-        # the file beside a ✗ for what is in it (the tester's verdict on #785).
-        found.append(Check("key file", False, key_file_reason(provider), rekey))
         return found
-    if restricted is None:
-        # Windows would not give the DACL back: the add set it owner-only, but nothing here
-        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
-        # Not a failure: no fix would make Windows answer.
-        found.append(
-            Check(
-                "key file",
-                True,
-                f"{path.name} present; owner-only not verified (Windows did not say)",
-            )
-        )
-    else:
-        found.append(Check("key file", True, f"{path.name} present, owner-only"))
     if fetch is None:
         return found
     answer = ask(provider.base_url, MODELS_PATH, key, fetch=fetch)
@@ -1188,6 +1121,70 @@ def checks(
     return found
 
 
+def key_file_checks(
+    provider: SlotProvider,
+    *,
+    rekey: str,
+    rekey_in_app: str,
+    reason: Callable[[SlotProvider], str],
+) -> tuple[list[Check], bool]:
+    """The doctor's key-file check of a provider-backed slot (a Kimi slot's, an Ergo slot's):
+    there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``), holding one
+    key. With whether the next checks can be asked. ``rekey`` is the fix that writes a new key
+    (``rekey_in_app`` asq's words for it), ``reason`` the slot's words for a file that holds no
+    key (:func:`key_file_reason`). Never says the key."""
+    found: list[Check] = []
+    path = provider.key_path
+    try:
+        restricted = paths.owner_only(path)
+    except OSError:
+        found.append(Check("key file", False, f"{path} is missing", rekey))
+        return found, False
+    windows = sys.platform == "win32"
+    if restricted is False and windows:
+        # Its mode bits say nothing there: the DACL read back grants another account.
+        found.append(
+            Check(
+                "key file",
+                False,
+                f"{path} is readable by other accounts on this machine",
+                f"{rekey}, which writes it owner-only",
+            )
+        )
+        return found, False
+    if restricted is False:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
+        in_app = f"make {path.name} readable by you alone, or {rekey_in_app}, which writes it so"
+        found.append(  # by name: the asq sweep reads each ui_fix where it is set
+            Check(
+                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
+            )
+        )
+        return found, False
+    key = read_key(provider)
+    if key is None:
+        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
+        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
+        # the file beside a ✗ for what is in it (the tester's verdict on #785).
+        found.append(Check("key file", False, reason(provider), rekey))
+        return found, False
+    if restricted is None:
+        # Windows would not give the DACL back: the add set it owner-only, but nothing here
+        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
+        # Not a failure: no fix would make Windows answer.
+        found.append(
+            Check(
+                "key file",
+                True,
+                f"{path.name} present; owner-only not verified (Windows did not say)",
+            )
+        )
+    else:
+        found.append(Check("key file", True, f"{path.name} present, owner-only"))
+    return found, True
+
+
 @dataclass(frozen=True)
 class DoctorRow:
     """One Kimi slot's doctor row: ``ok`` when every check is, its words, and the first fix,
@@ -1204,7 +1201,7 @@ class DoctorRow:
 def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow | None:
     """The doctor's row of a Kimi-backed ``account`` (:func:`checks`), ``None`` for any other.
     Offline (``fetch`` ``None``) it says the network checks are ``--live``'s."""
-    provider = provider_of(account)
+    provider = _kimi(account)
     if provider is None:
         return None
     found = checks(provider, fetch=fetch, slot=account.slot)

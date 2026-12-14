@@ -344,3 +344,45 @@ def test_the_running_claude_codes_session_file_holds_the_slots_port(
     assert result.get("result") == ANSWER
     assert seen, "Claude Code wrote no session file while its turn ran"
     assert seen["counted"] == [seen["pid"]], "the bridge did not count the live session"
+
+
+@pytest.mark.parametrize(
+    ("own", "sent"),
+    [({}, "medium"), ({"effortLevel": "low"}, "low")],
+    ids=["rlxs-medium", "a-persons-own"],
+)
+def test_real_claude_code_on_an_ergo_slot_thinks_at_medium_unless_a_person_set_another(
+    ergo_slot: ErgoSlot, own: dict[str, str], sent: str
+) -> None:
+    """The tester's T1 on #146 (round 2): with nothing naming an effort, Claude Code asks for
+    ``high`` on every turn (``CLAUDE_CODE_ALWAYS_ENABLE_EFFORT``, which an Ergo slot sets), so
+    the slot thought, and billed its thinking, at high. Its settings as rlx writes them
+    (``claude_provider.apply_settings`` over the bridge's) start at medium and keep an effort a
+    person set; nothing in the env pins one. What the fake Bedrock is asked for is what runs."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    path = ergo_slot.config_dir / "settings.json"
+    found = claude_provider.SlotProvider(
+        name=claude_provider.ERGO,
+        region="us-east-1",
+        base_url=claude_provider.bedrock_url("us-east-1") or "",
+        model=PROFILE,
+        key_path=ergo_slot.config_dir / "ergo.key",
+    )
+    slot = bedrock_bridge.BridgeSlot(ergo_slot.config_dir, "us-east-1", PROFILE, found.key_path)
+    bridge = bedrock_bridge.settings_for(slot, ergo_slot.running)
+    held = {**json.loads(path.read_text(encoding="utf-8")), **own}
+    written = claude_provider.apply_settings(held, found, bridge=bridge)
+    path.write_text(json.dumps(written, indent=2), "utf-8")
+    script = Script(ergo_slot.workspace / "greeting.py")
+    ergo_slot.fake.answer = script
+
+    result = _result(ergo_slot.run_claude(PROMPT))
+
+    assert result.get("result") == ANSWER
+    assert len(script.turns) == 3
+    asked = [turn.body.get("additionalModelRequestFields") for turn in script.turns]
+    assert asked == [{"reasoning_config": sent}] * 3
+    assert written["effortLevel"] == sent
+    assert claude_provider.EFFORT_VAR not in written["env"]
+    assert written["env"][claude_provider.ALWAYS_EFFORT_VAR] == "1"
