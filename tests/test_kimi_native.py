@@ -497,8 +497,18 @@ def test_rlx_launch_kimi_by_hand_reaches_its_prompt_joins_the_board_and_asks_for
         )
         assert "❯ Trust and continue" in asked, asked  # noqa: RUF001 (its own cursor)
         kit.srv.run("send-keys", "-t", pane, "Enter")
-        kit.until(lambda: "│ >" in kit.screen(pane), 60, "its prompt", pane)
-        shown = kit.screen(pane)
+        # Its prompt box is drawn while it still says "Preparing Kimi Code…" (2.9.0 under load:
+        # #971's CI run read the box before the welcome): ready once that is gone.
+        shown = kit.until(
+            lambda: (
+                shown
+                if "│ >" in (shown := kit.screen(pane)) and "Preparing Kimi Code" not in shown
+                else None
+            ),
+            60,
+            "its prompt",
+            pane,
+        )
         assert not [words for words in DIALOGS[1:] if words in shown], shown
         assert "No session yet" in shown, shown
         time.sleep(1)

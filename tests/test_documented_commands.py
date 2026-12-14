@@ -124,6 +124,9 @@ DOCUMENTED = (
     # Kimi Code-backed Claude Code accounts (task #94): adding the account, opting it into
     # automatic selection, spawning on it and removing it are steps a reader types.
     "docs/kimi-code.md",
+    # The Kimi Code CLI beta guide for a Kimi Business seat (task #3 on humble-weasel): the
+    # install, the checks, connecting rlx and spawning a Kimi agent are steps a reader types.
+    "docs/kimi-code-beta.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -826,6 +829,11 @@ CENSUS = {
     # same day at 15 when its native section gained Kimi Code accounts (#112 part 2): `accounts
     # add --agent kimi`, `accounts enable`.
     "docs/kimi-code.md": (15, 0),
+    # The Kimi Code CLI beta guide (task #3 on humble-weasel), measured 2026-12-14 on the day
+    # it was written: six fenced commands (`doctor` after the install; `agents connect kimi`,
+    # `agents status kimi`, `doctor`; `fleet spawn --agent kimi`, `fleet ls`) and two classified
+    # mentions (the `uv tool install` line's `aisquare-cli` and its git URL).
+    "docs/kimi-code-beta.md": (6, 2),
 }
 
 
