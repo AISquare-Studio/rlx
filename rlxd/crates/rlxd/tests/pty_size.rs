@@ -60,6 +60,15 @@ fn spawn(connection: &mut Connection, argv: &Value) -> String {
     data["pty_id"].as_str().unwrap().to_owned()
 }
 
+/// Waits until a program that says `ready`, as it waits for a line, has said it. On Windows
+/// such a program is `set /p`, never `pause`, which drops the keys typed before it waits.
+fn ready(connection: &mut Connection, id: &str) {
+    eventually("it waits for a line", || {
+        let screen = done(connection, "pty.screen", &json!({"pty_id": id}));
+        screen["text"].as_str().unwrap().contains("ready")
+    });
+}
+
 /// Has [`echoes`]' program say `word`: the terminal's echo of the typing holds it too.
 fn say(connection: &mut Connection, id: &str, word: &str) {
     let text = if cfg!(windows) {
@@ -488,11 +497,12 @@ fn a_stream_told_of_the_end_by_a_screen_is_not_told_again() {
     home.start();
     let mut one = connect_as(&home, Role::Tui, "one");
     let argv = if cfg!(windows) {
-        json!(["cmd", "/q", "/c", "pause"])
+        json!(["cmd", "/q", "/c", "set /p x=ready"])
     } else {
-        json!(["sh", "-c", "read x"])
+        json!(["sh", "-c", "printf ready; read x"])
     };
     let id = spawn(&mut one, &argv);
+    ready(&mut one, &id);
     let stream = Stream::of(&home, &id);
     done(&mut one, "pty.resize", &size(90, 24, &id));
     stream.until("the first screen", |seen| seen.iter().any(is_screen));
@@ -554,22 +564,21 @@ fn a_stream_too_far_behind_for_its_ptys_end_still_says_it_last() {
     home.start();
     let mut one = connect_as(&home, Role::Tui, "one");
     // More than any OS holds for a client that reads nothing.
-    let mut big = (0..700)
+    let mut big = (0..400)
         .map(|n| format!("{n:04}{}", "x".repeat(900)))
         .collect::<Vec<_>>()
         .join("\r\n");
     big.push_str("\r\nTHE END\r\n");
     std::fs::write(home.root().join("big.txt"), big).unwrap();
     let argv = if cfg!(windows) {
-        json!([
-            "cmd", "/q", "/c", "pause", "&", "type", "big.txt", "&", "pause"
-        ])
+        json!(["cmd", "/q", "/c", "set /p x=ready& type big.txt& set /p x="])
     } else {
-        json!(["sh", "-c", "read x; cat big.txt; read x"])
+        json!(["sh", "-c", "printf ready; read x; cat big.txt; read x"])
     };
-    let params = json!({"argv": argv, "cols": 1000, "rows": 800, "cwd": home.root()});
+    let params = json!({"argv": argv, "cols": 1000, "rows": 500, "cwd": home.root()});
     let data = done(&mut one, "pty.spawn", &params);
     let id = data["pty_id"].as_str().unwrap();
+    ready(&mut one, id);
 
     let params = PtySubscribeParams::new(id, true).unwrap();
     let mut behind = connect_as(&home, Role::Tui, "behind")
