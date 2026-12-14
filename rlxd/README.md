@@ -36,6 +36,8 @@ rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json> | -]
           # --as-app, --gate-credential-file: gate dev mode builds only
+rlxd pipe [--role cli|tui|remote]
+                        # keep one connection open for the program that started it
 rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]
             [--limit N] [--timeout S] [--socket PATH] [--token T | --token-file F]
             [--gate-credential-file F]  # --as-app, --gate-credential-file: dev builds only
@@ -70,6 +72,13 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
 - **The service alone.** `rlxd call service.stop` ends the rlx service's tray and child, and
   `service.restart` ends them and starts the child again at once (the `cli` role alone). rlxd
   and every agent in it run on.
+- **One connection, kept.** `rlxd pipe` says `hello` and prints its reply, whose id is 0. Then
+  stdin's bytes go to rlxd and rlxd's to stdout, both at once, so a program asks and listens
+  for as long as it likes with no process a request. It says it is `cli`, unless `--role` says
+  `tui` or `remote`, which `stop_if_idle` counts as a client that keeps rlxd up. It ends at
+  once when stdin ends (a reply still on its way is dropped) and when rlxd does. It exits 0
+  for stdin's end, 1 when `hello` was refused or rlxd ended it, and 3 when no rlxd runs. rlx's
+  TUI holds one while it shows agents on rlxd (#89).
 - **Params on stdin.** `rlxd call <method> -` reads its params from stdin. Prefer it for typed
   text and environments: a command line shows in `ps` to every user, and Linux takes at most
   128 KiB in one argument.

@@ -306,6 +306,15 @@ impl Connection {
         })
     }
 
+    /// The socket itself, checked as [`Connection::open`] checks it, for a caller that reads
+    /// and writes at once. Only before anything is sent: what was read ahead goes with the
+    /// connection. Windows has none: its pipe is opened for one thing at a time.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn into_stream(self) -> std::os::unix::net::UnixStream {
+        self.writer
+    }
+
     /// Sends `line`, which must hold one frame and no newline, as a frame.
     pub fn send_line(&mut self, line: &str) -> io::Result<()> {
         let mut frame = Vec::with_capacity(line.len() + 1);
@@ -551,11 +560,7 @@ fn open_stream(path: &Path) -> Result<Stream, ConnectError> {
             Err(source) => return Err(ConnectError::Io { endpoint, source }),
         }
     };
-    // Anyone can create a pipe of this name while no rlxd serves it, so before the token
-    // goes over it, check that this user's process serves it.
-    let ours = crate::windows::Sid::current_user()
-        .and_then(|me| crate::windows::pipe_server_user(&pipe).map(|server| server == me));
-    match ours {
+    match crate::windows::is_served_by_this_user(&pipe) {
         Ok(true) => Ok(pipe),
         Ok(false) => Err(ConnectError::NotOurs { endpoint }),
         Err(source) => Err(ConnectError::Io { endpoint, source }),

@@ -154,6 +154,12 @@ impl std::fmt::Debug for Sid {
     }
 }
 
+/// Whether the process serving the pipe client `pipe` runs as this user, to ask before a token
+/// goes over it: anyone can make a pipe of an rlxd's name while no rlxd has it.
+pub fn is_served_by_this_user(pipe: &impl AsRawHandle) -> io::Result<bool> {
+    Ok(pipe_server_user(pipe)? == Sid::current_user()?)
+}
+
 /// The user the process serving the pipe client `pipe` runs as.
 pub fn pipe_server_user(pipe: &impl AsRawHandle) -> io::Result<Sid> {
     let mut pid = 0u32;
