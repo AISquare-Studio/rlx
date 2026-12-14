@@ -1013,17 +1013,19 @@ def workspace_plan_cell(plan: str | None, workspace: str) -> Text:
     return Text(f"{plan or '—'}\n{workspace}", style="dim")
 
 
-def plan_tooltip(status: ClaudeAccountStatus) -> str | None:
+def plan_tooltip(status: ClaudeAccountStatus) -> Text | None:
     """The plan cell's hover for a Kimi Code CLI login on a workspace: ``Ultra · workspace Acme
     Studio``, whole, and the login's lack of Kimi Code with its fix (``status.refused``);
-    ``None`` for every other row, whose cell says its plan whole."""
+    ``None`` for every other row, whose cell says its plan whole. A ``Text``, never markup: the
+    workspace's name is its admin's to choose, and a tooltip given a ``str`` reads it as markup
+    (``Acme [/dev]`` would raise ``MarkupError``, ``[Research]`` would vanish)."""
     if status.workspace is None:
         return None
     said = f"{status.subscription or '—'} · workspace {status.workspace}"
     refused = status.refused
     if refused is not None:
         said += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
-    return said
+    return Text(said)
 
 
 def _two_lines(bar: Text, reset: Text) -> Text:
@@ -1737,8 +1739,10 @@ class AccountRow(Vertical, can_focus=True):
             cell.update(cells[column.key])
             if column.key == "name" or column.key in WINDOWS:
                 # The whole value, for the cell that cut it short with an ellipsis, and a
-                # window's whole reset.
-                cell.tooltip = self._cell_tooltip(column.key, cells[column.key])
+                # window's whole reset. The name's is a Text, never markup: it says the Kimi
+                # workspace, whose name its admin chooses (plan_tooltip).
+                tip = self._cell_tooltip(column.key, cells[column.key])
+                cell.tooltip = Text(tip) if column.key == "name" and tip is not None else tip
             elif column.key == "agent":
                 cell.tooltip = core.agent_label(account.agent) + stage_mark_of(account.agent)
             elif column.key == "plan":

@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.app import App, ComposeResult
+from textual.content import Content
+from textual.widgets._tooltip import Tooltip
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.views import accounts as accounts_view
@@ -86,7 +89,22 @@ READINGS: dict[tuple[str, int], ClaudeUsage] = {
         fetched_at=NOW,
     ),
     (KIMI, 6): _reading(_window("session", 0.2, timedelta(hours=2))),
+    (KIMI, 7): _reading(_window("session", 0.3, timedelta(hours=1))),
 }
+BRACKETED = "[Research] Acme [/dev]"
+"""A workspace name its admin chose with square brackets. Read as markup, ``[Research]`` is a
+style that vanishes and ``[/dev]`` closes no tag: ``MarkupError``, and the page is gone."""
+ODD = _native(
+    7,
+    "odd@example.test",
+    "Ultra",
+    BRACKETED,
+    PlanRefusal(
+        short="no Kimi Code",
+        why=f'Kimi said its plan "does not have access to Kimi Code" on {BRACKETED}',
+        fix=f"ask the admin of {BRACKETED} for a seat that includes Kimi Code",
+    ),
+)
 OVERVIEW = AccountsOverview(
     claude=INSTALLS[core.AGENT],
     accounts=[_status(1, "me@example.com"), WRONG, RIGHT],
@@ -103,8 +121,8 @@ def readings(no_network: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
 def test_the_plan_cell_is_the_tier_over_the_workspace_and_its_tooltip_says_both_whole() -> None:
     assert accounts_view.workspace_plan_cell("Ultra", WIDE).plain == f"Ultra\n{WIDE}"
     assert accounts_view.workspace_plan_cell(None, "Personal").plain == "—\nPersonal"
-    assert accounts_view.plan_tooltip(RIGHT) == f"Ultra · workspace {WIDE}"
-    assert accounts_view.plan_tooltip(WRONG) == (
+    assert str(accounts_view.plan_tooltip(RIGHT)) == f"Ultra · workspace {WIDE}"
+    assert str(accounts_view.plan_tooltip(WRONG)) == (
         f"Free · workspace Personal\nno Kimi Code: {WHY}\nfix: {FIX}"
     )
     assert accounts_view.plan_tooltip(_status(1, "me@example.com")) is None  # its cell says all
@@ -153,3 +171,47 @@ def test_the_page_draws_each_logins_tier_and_workspace_and_says_which_has_no_kim
     # Whole: no row has a month window here, so the cell is 27 cells wide (problem_width).
     assert seen["problem"] == "! Kimi plan lacks Kimi Code", seen
     assert WHY in seen["problem_tip"] and FIX in " ".join(seen["problem_tip"].split()), seen
+
+
+def test_a_workspace_named_in_square_brackets_is_said_whole_on_hover() -> None:
+    """The plan cell's and the name's hovers say the workspace as its admin named it, square
+    brackets and all: each is handed to the screen's ``Tooltip`` as hovering does, and what it
+    renders is the name whole, never markup (a ``str`` raised ``MarkupError`` on ``[/dev]``).
+    The row reads its usage, so no problem cell is in it (#8 has that one)."""
+    overview = AccountsOverview(
+        claude=OVERVIEW.claude,
+        accounts=[_status(1, "me@example.com"), ODD],
+        installs=OVERVIEW.installs,
+    )
+
+    async def hovers() -> dict[str, Any]:
+        app = FleetApp(refresh_seconds=3600, doctor=list, accounts=lambda: overview)
+        async with app.run_test(size=(140, 44)) as pilot:
+            await settle(app)
+            view = await open_accounts(pilot)
+            await settle_until(app, lambda: painted(view, 1, 7))
+            return {key: row(view, 7).cell(key).tooltip for key in ("plan", "name")}
+
+    class Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Tooltip()
+
+    async def rendered(tips: dict[str, Any]) -> dict[str, str]:
+        host = Host()
+        said: dict[str, str] = {}
+        async with host.run_test() as pilot:
+            shown = host.query_one(Tooltip)
+            for key, tip in tips.items():
+                shown.update(tip)  # what the screen does with the hovered cell's tooltip
+                await pilot.pause()
+                visual = shown.visual
+                said[key] = visual.plain if isinstance(visual, Content) else str(visual)
+        return said
+
+    said = asyncio.run(rendered(asyncio.run(hovers())))
+    assert said["plan"] == (
+        f"Ultra · workspace {BRACKETED}\nno Kimi Code: {ODD.refused.why}\n"  # type: ignore[union-attr]
+        f"fix: {ODD.refused.fix}"  # type: ignore[union-attr]
+    ), said
+    assert f" · Ultra · workspace {BRACKETED}\nno Kimi Code: " in said["name"], said
+    assert said["name"].count(BRACKETED) == 3, said  # the workspace, in the why and in the fix
