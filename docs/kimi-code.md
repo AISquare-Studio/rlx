@@ -9,6 +9,13 @@ quota instead of an Anthropic plan.
 rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
 choose that one: see [Kimi Code (native)](#kimi-code-native).
 
+On a Kimi Business seat, use Kimi Code CLI. As of 2026-12-14, Kimi refuses Business console
+keys for every client (401 "The API Key appears to be invalid or may have expired"), but a
+Business account works in Kimi Code CLI after its own sign-in.
+[Kimi Code CLI agents on a Kimi Business seat](kimi-code-beta.md) walks through the
+install, the sign-in and workspace steps, a one-minute check that the seat works, and the
+spawn.
+
 Kimi Code is a subscription, not pay-per-token billing. Every request a Kimi account makes
 counts against your membership's quota, which your other Kimi devices, the Kimi CLI and your
 other API keys share. Kimi Code starts at the Plus plan. K3.1 Pro needs Plus or higher; its
