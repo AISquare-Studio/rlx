@@ -7,12 +7,13 @@ import json
 import time
 from contextlib import suppress
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from aisquare.core import agents, launch_seal, orchestrator
+from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.agent_adapters.types import AgentAdapter, AgentEvent
 from aisquare.core.claude_accounts import LimitNotice
@@ -224,6 +225,7 @@ def _dispatch(
             account=account,
         )
     if event.kind == "stop":
+        _note_turn(adapter, config_dir, None)
         if session_id:
             hooks.observe_stop(session_id, adapter.id, event.session_id, usage, account)
         decision = hooks.turn_stopped(
@@ -254,6 +256,7 @@ def _dispatch(
         if adapter.capabilities.session_end_closes_turn:
             metrics.close_turn(session_id)
     elif event.kind == "turn_failed":
+        _note_turn(adapter, config_dir, event.message or "")
         hooks.turn_failed(
             session_id=session_id,
             error=event.error,
@@ -407,6 +410,25 @@ def _deliver_owed_nudge(project_id: str | None) -> None:
         fleet.deliver_owed_nudge(project_id)
     except Exception:  # the hook's own work is done; a lost nudge is the whole cost
         return
+
+
+def _note_turn(adapter: AgentAdapter, config_dir: Path, failure: str | None) -> None:
+    """How a turn ended (``failure``: the words it failed with; ``None``: it ended), on the slot
+    whose home the hook names, for an agent whose slots keep a profile (``AgentAccounts.
+    profile``: Kimi Code's). Its service's refusal of the login's plan (Kimi's "does not have
+    access to Kimi Code") is noted there, so the slot reads as a login with no Kimi Code and is
+    out of every automatic choice, and a turn that ends clears it (``SlotProfile.note_turn``).
+    The slot is the home's, by the agent's own ``launched_account``: no store read. Nothing for
+    any other agent. Never raises: a note not kept costs its display, never the hook."""
+    with suppress(Exception):
+        accounts = accounts_core.kind(adapter.id)
+        if accounts.profile is None:
+            return
+        account = accounts.launched_account(
+            {accounts.home_env: str(config_dir)}, accounts_core.list_accounts()
+        )
+        if account is not None and account.agent == adapter.id:
+            accounts.profile.note_turn(account, failure, now=datetime.now(tz=UTC))
 
 
 def _with_transcript(adapter: AgentAdapter, event: AgentEvent, config_dir: Path) -> AgentEvent:
