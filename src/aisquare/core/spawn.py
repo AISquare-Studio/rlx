@@ -158,6 +158,8 @@ Excluded, the fleet's own plumbing (docs/plans/fleet-tui.md §3.4):
   * ``core/tmux_control.py::_spawn_client`` — the UI's one long-lived ``tmux -C`` client
     per server, which carries the pane on screen's commands; stripped, since its
     ``attach-session`` starts a server when none runs.
+  * ``services/rlxd_pipe.py::_spawn_pipe`` — the UI's one long-lived ``rlxd pipe``, its kept
+    connection to this home's rlxd; no model process, stripped as rlxd's command line is.
   * ``core/selfcli.py::run`` — our own CLI as a subprocess for the fleet UI's
     onboarding (``init``, ``doctor``); no model process; not stripped, for the
     same reason ``sdk_doctor`` is not.
@@ -667,6 +669,12 @@ SEAMS: dict[str, Seam] = {
         "the fleet UI's one long-lived `tmux -C` control client per server — a tmux "
         "client, not an agent. Stripped like `_tmux`: its `attach-session` starts the "
         "server when none is running, and the server hands its environment to every window",
+        strips_identity=True,
+    ),
+    "aisquare/services/rlxd_pipe.py::_spawn_pipe": Seam(
+        EXCLUDED,
+        "the fleet UI's one long-lived `rlxd pipe`, its connection to this home's rlxd: "
+        "rlxd's own command line, as `upgrade_daemons._run` is, and no model process",
         strips_identity=True,
     ),
     "aisquare/core/selfcli.py::run": Seam(

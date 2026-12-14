@@ -26,7 +26,8 @@ command — everything this class does not override — reaches the runner, whic
 cannot answer holds, and no tmux runs for an agent on rlxd.
 
 rlxd is asked through its own command line (``upgrade_daemons.Rlxd``: ``rlxd call <method> -``,
-one process a call, its params on stdin), told this rlx's home (``core.spawn.rlxd_env``, #74).
+one process a call, its params on stdin), told this rlx's home (``core.spawn.rlxd_env``, #74),
+or in the TUI, for what only reads, on one connection it keeps (``services.rlxd_pipe``, #89).
 Whether it runs has three answers, as tmux's has: it answers; it says none runs for this home
 (``not_running``), and then none of its PTYs does either; or it could not be asked, which is
 no evidence that it is gone (:func:`rlxd_up`).
@@ -150,15 +151,22 @@ Call = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def _call_rlxd(method: str, params: dict[str, Any]) -> dict[str, Any]:
-    """The one way this module asks rlxd: the rlxd installed beside rlx, told this home, with
-    ``params`` on its stdin (``Rlxd.call_unseen``)."""
-    from aisquare.services import upgrade_daemons
+    """The one way this module asks rlxd: on the TUI's kept connection, where there is one that
+    answers (``services.rlxd_pipe``: reads alone), else the rlxd installed beside rlx, told this
+    home, with ``params`` on its stdin (``Rlxd.call_unseen``)."""
+    from aisquare.services import rlxd_pipe, upgrade_daemons
 
-    rlxd = upgrade_daemons.find_rlxd()
-    if rlxd is None:
-        raise RlxdMissing
+    kept = rlxd_pipe.kept_connection()
     try:
-        return rlxd.call_unseen(method, params)
+        if kept is not None and (reply := kept.ask(method, params)) is not None:
+            return upgrade_daemons.data_of(reply)
+        rlxd = upgrade_daemons.find_rlxd()
+        if rlxd is None:
+            raise RlxdMissing
+        data = rlxd.call_unseen(method, params)
+        if kept is not None:
+            kept.heard_by_process(method, data, rlxd.command)
+        return data
     except upgrade_daemons.RlxdError as exc:
         late = isinstance(exc.__cause__, subprocess.TimeoutExpired) or exc.code == "disconnected"
         raise (RlxdTimedOut if late else RlxdUnreachable)(f"{exc.code}: {exc}") from exc

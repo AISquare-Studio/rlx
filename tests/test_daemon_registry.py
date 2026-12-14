@@ -112,3 +112,13 @@ from tests.test_home_move_stops_rlxd import (  # noqa: E402, F401 - the rows and
     test_whatever_raises_as_rlxd_starts_again_is_said_and_the_move_stays_made,
     with_rlxd,
 )
+
+# tests/test_rlxd_pipe.py's real-rlxd rows (#89: the TUI's kept connection, whose pipe on
+# Windows no other OS stands in for), imported for the same reason, with their fixture.
+from tests.test_rlxd_pipe import (  # noqa: E402, F401 - the rows and fixture, by name
+    kept,
+    test_rlxd_push_a_killed_connection_costs_the_next_look_under_a_second,
+    test_rlxd_push_a_tick_with_agents_on_rlxd_starts_no_process,
+    test_rlxd_push_an_rlxd_that_stops_and_starts_is_followed,
+    test_rlxd_push_the_kept_connection_never_keeps_rlxd_up,
+)
