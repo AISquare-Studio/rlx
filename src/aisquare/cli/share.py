@@ -3,8 +3,8 @@
 app.
 
 ``draft`` hands in what it wrote, checked whole, with everything to fix said at once. ``open`` opens
-LinkedIn, X or Instagram with a version of it, and refuses unless the person asked for that by
-typing in the agent's own pane, just now.
+LinkedIn, X or Instagram with a version of it, and refuses unless the person told it to, in a
+message of its own typed in the agent's pane, just now.
 """
 
 from __future__ import annotations

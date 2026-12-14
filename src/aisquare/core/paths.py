@@ -1070,15 +1070,20 @@ def share_dir() -> Path:
     return aisquare_home() / "share"
 
 
+YOUR_WEEK = "your-week"
+
+
 def your_week_dir() -> Path:
     """Where the agent of *Make it your own* works: a project of its own, holding the figures it
     was given and what it made (``services.share.maker``)."""
-    return share_dir() / "your-week"
+    return share_dir() / YOUR_WEEK
 
 
 def in_your_week(cwd: Path | None) -> bool:
-    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's."""
-    if cwd is None:
+    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's. Asked of every
+    folder a project is resolved for, so by its name first: the home's disk is asked of none
+    other."""
+    if cwd is None or cwd.name != YOUR_WEEK:
         return False
     try:
         return cwd.resolve() == your_week_dir().resolve()

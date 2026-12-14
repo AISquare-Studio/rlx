@@ -14,18 +14,23 @@ that folder, on the account it runs on, and nothing else).
 days, and the roles of the agents that ran. Never a project, repository, file or person's name
 unless the names were turned on; never code, prompts, board text, accounts or cost. rlx's own
 memory is kept from it too (``services.hooks``). Its tools are its shell for two commands and one
-file in its folder (``AgentAdapter.confined_args``), and what is not allowed is refused, not asked.
+file in its folder, whatever the person's own settings allow their other sessions
+(``AgentAdapter.confined_args``), and what is not allowed is refused, not asked.
 
 **What it may do.** Choose the card's options and write three versions of the words, in
 ``draft.json``, and hand them in (:func:`hand_in`, the ``share draft`` command). rlx checks them
 and keeps them beside *Your week*, where the person finds them when they look.
 
 **What it may never do by itself** is open anything. :func:`open_for_person` (``share open``) opens
-a page only when the turn the agent is in was started by the person, typing in this agent's own
-pane, in words that ask for it, within :data:`GO_AHEAD_LASTS` (:func:`go_ahead`). A first message,
-a message sent from elsewhere, a wake, or the agent's own going on is none of those; a go-ahead
-opens each place once; and the command run from anywhere else is refused. So nothing opens at a
-desk because someone came back to it.
+a page only when the turn the agent is in was started in this agent's own pane, by a message that
+is an instruction to open it and nothing else (:func:`go_ahead_in`), within :data:`GO_AHEAD_LASTS`
+(:func:`go_ahead`). A first message, one rlx or another agent sent (``fleet tell``, the phone), a
+wake, or the agent's own going on is none of those, and a go-ahead opens each place it names once.
+So nothing opens at a desk because someone came back to it.
+
+That is a rule for this agent, which has no other way to open anything. It is no guard against
+another program on the machine: one that types into the pane through tmux cannot be told from the
+person, and one that can do that can open a browser by itself.
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ GO_AHEAD_LASTS = timedelta(minutes=10)
 """How long after the person typed it a go-ahead holds."""
 
 PROMPT_NEAR = timedelta(seconds=90)
-"""How far apart a turn's start and its prompt's record may be."""
+"""How long after a turn's start its prompt's record may be written."""
 
 AGENT_ENV = "AISQUARE_FLEET_AGENT"
 """The fleet's own mark on every process of an agent's window: its row's id."""
@@ -154,10 +159,11 @@ then run exactly: {program} share draft {draft}
 It says what to fix, if anything. Once it is taken, tell the person in two sentences what you made,
 that it is in Your week, and that they can ask you for changes here. Then stop.
 
-YOU NEVER OPEN OR POST ANYTHING BY YOURSELF. Only if the person types here, in their own words,
-that you should post or open it, run: {program} share open linkedin (or x, or instagram), with
---version 1, 2 or 3. It opens the page with the words in it; they paste the picture and they post.
-If it refuses, tell them what it said, and do not try another way.
+YOU NEVER OPEN OR POST ANYTHING BY YOURSELF. Only when the person types an instruction to, on its
+own, like "post it on LinkedIn" or "open X with version 2", run: {program} share open linkedin (or
+x, or instagram), with --version 1, 2 or 3. If they do not say where, ask. It opens the page with
+the words in it; they paste the picture and they post. If it refuses, tell them what it said, and
+do not try another way.
 """
 
 
@@ -183,10 +189,10 @@ def first_message(week: Highlight, *, names: bool = False) -> str:
 
 
 def project() -> ProjectInfo:
-    """The project it works in: a folder of rlx's own, marked as a project so that a home kept in
-    git is not taken for it."""
+    """The project it works in: a folder of rlx's own, and a project whatever is around it
+    (``workspace.find_project_root``)."""
     root = paths.your_week_dir()
-    (root / ".aisquare").mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     return ProjectInfo(id=project_id_for(root), root=root)
 
@@ -206,16 +212,17 @@ def at_work(store: ContextStore | None = None) -> FleetAgent | None:
 
 
 def _spawn(message: str, size: tuple[int, int] | None) -> SpawnReceipt:
-    from aisquare.core import harness
+    from aisquare.core import agents, harness
     from aisquare.core.agent_adapters import default_adapter
     from aisquare.services import claude_accounts as accounts_service
     from aisquare.services import fleet
 
     place = project()
     adapter = default_adapter()
+    commands = (prog.words("share", "draft"), prog.words("share", "open"))
+    files = (place.root / DRAFT_NAME,)
     confined = adapter.confined_args(
-        (prog.words("share", "draft"), prog.words("share", "open")),
-        files=(place.root / DRAFT_NAME,),
+        commands, files=files, ask=agents.held_command(adapter.id, commands, files)
     )
     if confined is None:
         raise MakerError("no agent here can be held to its own folder")
@@ -500,33 +507,92 @@ def made_at() -> float | None:
 
 # --- the person's go-ahead --------------------------------------------------------------------
 
-_ASKS = re.compile(r"\b(post|share|open|publish|upload)\b|\bgo ahead\b", re.IGNORECASE)
-_NOT = re.compile(
-    r"\b(don['\u2019]?t|do not|not|never|no|wait|hold|until|before|later|without|stop)\b",
-    re.IGNORECASE,
+_VERSION = (
+    r"(?:(?:version|number|option|v) ?(?P<{0}>[1-9])"
+    r"|the (?P<{0}_word>first|second|third|1st|2nd|3rd)(?: one| version)?)"
 )
-_NAMED: dict[Network, re.Pattern[str]] = {
-    "linkedin": re.compile(r"\blinked ?in\b", re.IGNORECASE),
-    "x": re.compile(r"\b(x|twitter|tweet)\b", re.IGNORECASE),
-    "instagram": re.compile(r"\b(instagram|insta|story)\b", re.IGNORECASE),
-}
+_PLACE_WORDS: dict[str, Network] = {
+    "linkedin": "linkedin", "linked in": "linkedin", "x": "x", "twitter": "x",
+    "instagram story": "instagram", "instagram": "instagram", "insta": "instagram",
+    "story": "instagram",
+}  # fmt: skip
+_A_PLACE = rf"(?:{'|'.join(_PLACE_WORDS)})\b"
+_GOOD = (
+    r"(?:ok|okay|yes|yep|yeah|sure|good|great|nice|perfect|lovely|cool|fine|thanks|thank you|done"
+    r"|all good|love it|i love it|i like it|good job|nice work|well done|that works|works for me"
+    r"|please|now)"
+)
+_SAID_YES = re.compile(
+    rf"{_GOOD}"
+    rf"|(?:(?:it|this|that|{_VERSION.format('liked')})(?: is|'s))? ?"
+    r"(?:looks )?(?:good|great|fine|perfect|lovely|the one|the best|best)"
+)
+"""A clause that only says they are content."""
+_INSTRUCTION = re.compile(
+    rf"(?:{_GOOD} (?=(?:and|now|then|please|go) ))?"
+    r"(?:(?:ok|okay|yes|and|now|then|so|please|just|let's|go ahead and) )*"
+    r"(?P<verb>post|share|publish|upload|open|tweet)"
+    r"(?: (?:it|this|that|them|this one|that one|the post|the card|the picture|the draft))?"
+    rf"(?: (?:(?:with|as|use) )?{_VERSION.format('version')})?"
+    rf"(?P<places>(?: (?:and |& )?(?:(?:on|to|in|onto|as) )?(?:my |the |a )?{_A_PLACE})*)"
+    rf"(?: (?:(?:with|as|use) )?{_VERSION.format('late')})?"
+    r"(?: (?:there|now|please|again|for me|then|thanks))*"
+)
+"""A clause that tells it to open a place, in words that can mean nothing else."""
+_WHICH = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3}
 
 
-def asks_for(text: str, network: Network) -> bool:
-    """Whether a person's ``text`` asks for ``network`` to be opened: it asks, it holds nothing
-    that says not to or not yet, and it names this place or none."""
-    if not _ASKS.search(text) or _NOT.search(text):
-        return False
-    named = [place for place, words_for in _NAMED.items() if words_for.search(text)]
-    return not named or network in named
+@dataclass(frozen=True)
+class GoAhead:
+    """What a person's message told it to open."""
+
+    places: tuple[Network, ...] = ()
+    """The places it names; none: one, whichever the agent takes the words to."""
+    version: int | None = None
+    """The version it names."""
+
+
+def go_ahead_in(text: str) -> GoAhead | None:
+    """The go-ahead in a person's ``text``; ``None`` when it is not one.
+
+    It is one only when the whole message is: an instruction to post, share or open, with at most
+    a place, a version and a word that they are content. ``post it on LinkedIn``, ``great, open X
+    with version 2``. A message that says anything else besides is not, whatever words are in it:
+    an edit (``make the post shorter``), a question (``is this ready to post?``), a condition, a
+    no. What it costs is that they say it once more, on its own, with the last words seen."""
+    said = " ".join(text.lower().replace("\u2019", "'").split(" "))
+    if "?" in said:
+        return None
+    named: list[Network] = []
+    version: int | None = None
+    told = False
+    for clause in filter(None, (one.strip() for one in re.split(r"[,.;:!\n\u2014]+", said))):
+        if found := _INSTRUCTION.fullmatch(clause):
+            here = [_PLACE_WORDS[word] for word in re.findall(_A_PLACE, found["places"])]
+            if found["verb"] == "tweet":
+                here.append("x")
+            if found["verb"] == "open" and not here:
+                return None  # open what?
+            told = True
+            named += here
+        elif not (found := _SAID_YES.fullmatch(clause)):
+            return None
+        for key, value in found.groupdict().items():
+            if value and key not in ("verb", "places"):
+                version = _WHICH.get(value) or int(value)
+    return GoAhead(tuple(dict.fromkeys(named)), version) if told else None
 
 
 def go_ahead(
-    store: ContextStore, network: Network, environ: Mapping[str, str], now: datetime
+    store: ContextStore,
+    network: Network,
+    version: int,
+    environ: Mapping[str, str],
+    now: datetime,
 ) -> str:
-    """The go-ahead this command runs on: the key of the turn the person started by typing in this
-    agent's pane, in words that ask for ``network``. Raises :class:`NotAsked`, saying why, for
-    anything else."""
+    """The go-ahead this command runs on: what names it, from the turn the person started by typing
+    in this agent's pane, as an instruction to open ``network`` (:func:`go_ahead_in`) and with
+    ``version`` if they named one. Raises :class:`NotAsked`, saying why, for anything else."""
     row = store.get_fleet_agent(environ.get(AGENT_ENV, "")) if environ.get(AGENT_ENV) else None
     if row is None or row.ended_at is not None or row.project_id != project().id:
         raise NotAsked("only the agent started from Your week can open it, in its own pane")
@@ -537,23 +603,29 @@ def go_ahead(
         for turn in store.outcome_turns(now - GO_AHEAD_LASTS, now + PROMPT_NEAR)
         if turn.session_id == row.session_id
     ]
-    ask = 'ask them to type "post it" here if they want it opened'
+    name = places.NETWORKS[network].name
+    ask = f'if they want it opened, ask them to type "post it on {name}" here and nothing else'
     if not turns:
         raise NotAsked(f"the person has asked for nothing in the last few minutes: {ask}")
     turn = max(turns, key=lambda one: one.started_at)
     if turn.origin != prompt_origin.HUMAN_TYPED or turn.ended_at is not None:
         raise NotAsked(f"the person did not start this turn by typing here: {ask}")
-    near = [
+    # Its hook stamps the turn and then keeps the words, so the turn's own come after its start;
+    # those kept just before it are another turn's.
+    kept_words = [
         prompt
         for prompt in store.recent_prompts(turn.project_id, limit=10)
-        if abs(prompt.created_at - turn.started_at) <= PROMPT_NEAR
+        if timedelta(0) <= prompt.created_at - turn.started_at <= PROMPT_NEAR
     ]
-    if not near:
+    if not kept_words:
         raise NotAsked("rlx keeps no prompts here, so it cannot see one: they open it in Your week")
-    said = min(near, key=lambda prompt: abs(prompt.created_at - turn.started_at)).text
-    if not asks_for(said, network):
-        raise NotAsked(f"what they typed does not ask for {places.NETWORKS[network].name}: {ask}")
-    return f"{row.session_id}:{turn.started_at.isoformat()}:{network}"
+    told = go_ahead_in(min(kept_words, key=lambda prompt: prompt.created_at).text)
+    if told is None or (told.places and network not in told.places):
+        raise NotAsked(f"what they typed does not tell you to open {name}: {ask}")
+    if told.version not in (None, version):
+        raise NotAsked(f"they asked for version {told.version}: --version {told.version}")
+    # A message that names no place is a yes to one.
+    return f"{row.session_id}:{turn.started_at.isoformat()}:{network if told.places else 'one'}"
 
 
 def _spent_path() -> Path:
@@ -581,7 +653,7 @@ def open_for_person(
     :class:`NotAsked` or :class:`MakerError`."""
     env = os.environ if environ is None else environ
     with store_session() as store:
-        key = go_ahead(store, network, env, _now())
+        key = go_ahead(store, network, version, env, _now())
     week, choices = _making()
     made = made_for(week.key)
     if made is None:

@@ -12,6 +12,9 @@ No test starts an agent, opens a browser or writes the clipboard: each is a stan
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +23,8 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
-from aisquare.core import clipboard, folders, paths
+from aisquare.core import agents as agents_core
+from aisquare.core import clipboard, folders, paths, workspace
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, default_adapter
 from aisquare.core.ids import new_entry_id, new_trace_id
@@ -30,6 +34,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks
 from aisquare.services.share import card, maker, places, words
 from aisquare.services.share.card import CardChoices
+from tests.fsperms import can_symlink
 from tests.share_weeks import week
 
 SESSION = "5e551011-0000-0000-0000-000000000001"
@@ -96,7 +101,7 @@ def test_projects_are_named_to_it_only_with_the_tick(monkeypatch: pytest.MonkeyP
 def test_nothing_it_can_read_in_its_folder_says_more(monkeypatch: pytest.MonkeyPatch) -> None:
     _start(monkeypatch)
     folder = maker.project().root
-    assert [entry.name for entry in folder.iterdir()] == [".aisquare"]
+    assert list(folder.iterdir()) == []
     kept = maker._kept_path().read_text(encoding="utf-8")
     assert "atlas-api" not in kept and "Rate-limit" not in kept
 
@@ -128,6 +133,25 @@ def test_rlxs_own_memory_is_kept_from_it() -> None:
     elsewhere = paths.aisquare_home().parent / "elsewhere"
     elsewhere.mkdir()
     assert "never ship on a Friday" in hooks.session_start_context(elsewhere)
+
+
+def test_its_folder_is_its_own_project_in_a_home_kept_in_git(runner: CliRunner) -> None:
+    """Git is asked first for a folder's project, and answered with the repository: none of the
+    agent's turns were on record, so no yes of the person's was ever found."""
+    home = paths.aisquare_home()
+    home.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(home.parent)], check=True)
+    own = maker.project()
+    assert workspace.find_project_root(own.root) == own.root
+    assert workspace.find_project_root(home.parent) == home.parent.resolve(), "and it alone"
+    with store_session() as store:
+        store.onboard_project(own)
+    said = {"prompt": "post it on linkedin", "session_id": SESSION, "cwd": str(own.root)}
+    runner.invoke(cli_app, ["hook", "user-prompt-submit"], input=json.dumps(said))
+    with store_session() as store:
+        assert [one.text for one in store.recent_prompts(own.id)] == ["post it on linkedin"]
+        (turn,) = store.outcome_turns(_now() - timedelta(minutes=5), _now())
+    assert (turn.project_id, turn.session_id) == (own.id, SESSION)
 
 
 # --- the start --------------------------------------------------------------------------------
@@ -174,6 +198,12 @@ def test_it_is_spawned_held_to_two_commands_and_one_file(monkeypatch: pytest.Mon
         f"Edit(/{draft})",
     ]
     assert "--strict-mcp-config" in args
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings["disableAllHooks"] is False, "on, where the person's settings turn hooks off"
+    (every,) = settings["hooks"]["PreToolUse"]
+    assert every["matcher"] == "*"
+    asks = every["hooks"][0]["command"]
+    assert "hook held --agent claude-code --command" in asks and draft in asks
 
 
 def test_an_agent_that_cannot_be_held_to_its_folder_is_not_started(
@@ -184,7 +214,113 @@ def test_an_agent_that_cannot_be_held_to_its_folder_is_not_started(
     with pytest.raises(maker.MakerError, match="held to its own folder"):
         maker.start(week(), CardChoices())
     others = [one for one in adapters() if one.id != default_adapter().id]
-    assert all(one.confined_args(("x",), files=()) is None for one in others)
+    assert all(one.confined_args(("x",), files=(), ask="rlx") is None for one in others)
+
+
+# --- what holds it, whatever the person's own settings allow ----------------------------------
+
+
+def _held(tool: str, **given: object) -> tuple[int, str]:
+    """rlx's word on one tool call, as the started session's own hook asks for it: the exit code
+    and the reason given for a no."""
+    folder = maker.project().root
+    adapter = default_adapter()
+    commands, files = ("rlx share draft", "rlx share open"), (folder / "draft.json",)
+    line = agents_core.held_command(adapter.id, commands, files)
+    words = shlex.split(line.removesuffix(" || exit 2").replace("\\", "/"))
+    payload = {"tool_name": tool, "tool_input": given, "cwd": str(folder)}
+    asked = CliRunner().invoke(
+        cli_app, words[words.index("hook") :], input=json.dumps(payload), catch_exceptions=False
+    )
+    if not asked.stdout.strip():
+        return asked.exit_code, ""
+    said = json.loads(asked.stdout)["hookSpecificOutput"]
+    assert (said["hookEventName"], said["permissionDecision"]) == ("PreToolUse", "deny")
+    return asked.exit_code, said["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    ("command", "runs"),
+    [
+        ("rlx share draft draft.json", True),
+        ("rlx share open linkedin --version 2", True),
+        ("rlx share open x", True),
+        ("open https://www.linkedin.com/feed/", False),
+        ("printenv PATH", False),
+        ("touch escaped.txt", False),
+        ("rlx", False),
+        ("rlx share", False),
+        ("rlx share drafts", False),
+        ("rlx share draft draft.json && open https://x.com", False),
+        ("rlx share draft draft.json; open https://x.com", False),
+        ("rlx share draft draft.json | pbcopy", False),
+        ("rlx share draft draft.json > ~/.zshrc", False),
+        ("rlx share draft $(open https://x.com)", False),
+        ("rlx share draft `open https://x.com`", False),
+        ("rlx share draft draft.json\nopen https://x.com", False),
+        ("AISQUARE_FLEET_AGENT=agt_other rlx share open x", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_its_shell_runs_its_two_commands_and_nothing_else(command: object, runs: bool) -> None:
+    """Asked before each call, so an allow rule of the person's own settings opens no way out."""
+    code, why = _held("Bash", command=command)
+    assert code == 0
+    assert (why == "") is runs, why
+    if not runs:
+        assert "`rlx share draft ...` or `rlx share open ...`" in why, "it is told what it may run"
+
+
+@pytest.mark.parametrize("tool", ["Read", "Write", "Edit"])
+def test_it_reads_and_writes_its_own_file_and_no_other(tool: str, tmp_path: Path) -> None:
+    folder = maker.project().root
+    assert _held(tool, file_path=str(folder / "draft.json")) == (0, "")
+    assert _held(tool, file_path="draft.json") == (0, "")
+    for other in (folder / "notes.txt", folder / ".." / "share.json", tmp_path / "draft.json"):
+        assert "and to draft.json in its folder" in _held(tool, file_path=str(other))[1], other
+    for nothing in ("", None, 7):
+        assert _held(tool, file_path=nothing)[1]
+
+
+@pytest.mark.skipif(not can_symlink(), reason="no symlinks here")
+def test_a_link_in_its_files_place_is_another_file(tmp_path: Path) -> None:
+    (tmp_path / "private.txt").write_text("theirs", encoding="utf-8")
+    draft = maker.project().root / "draft.json"
+    draft.symlink_to(tmp_path / "private.txt")
+    assert _held("Read", file_path=str(draft))[1]
+
+
+@pytest.mark.parametrize("tool", ["WebFetch", "Task", "NotebookEdit", "mcp__gmail__send", ""])
+def test_every_other_tool_is_refused(tool: str) -> None:
+    folder = maker.project().root
+    assert _held(tool, file_path=str(folder / "draft.json"), command="rlx share open x")[1]
+
+
+def test_what_cannot_be_checked_is_refused(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    """Every other hook of rlx's fails open. This one is all that holds the session."""
+    line = ["hook", "held", "--agent", "claude-code", "--command", "rlx share", "--file", "/d"]
+    assert "deny" in runner.invoke(cli_app, line, input="not json").stdout
+    assert runner.invoke(cli_app, ["hook", "held", "--agent", "claude-code"]).exit_code == 2
+    unknown = [word if word != "claude-code" else "no-such-agent" for word in line]
+    assert runner.invoke(cli_app, unknown, input="{}").exit_code == 2
+
+    def broken(*_args: object, **_kwargs: object) -> str:
+        raise OSError("disk")
+
+    monkeypatch.setattr(type(default_adapter()), "confined_reply", broken)
+    refused = runner.invoke(cli_app, line, input="{}")
+    assert (refused.exit_code, refused.stdout) == (2, "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="its shell may have no ||")
+def test_a_check_that_cannot_even_start_is_a_no(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code lets a call go on when its hook fails in any way but exit 2."""
+    monkeypatch.setattr(agents_core, "_aisquare_command", lambda: "/no/such/rlx")
+    line = agents_core.held_command("claude-code", ("rlx share draft",), (Path("/d"),))
+    assert subprocess.run(["sh", "-c", line], capture_output=True).returncode == 2
 
 
 def _there(**changed: object) -> None:
@@ -388,7 +524,7 @@ def test_nothing_but_the_person_typing_there_opens_anything(
 
 def test_a_go_ahead_does_not_outlive_its_own_turn(ready: list[str]) -> None:
     """Said, answered, and then the agent goes on by itself: nothing opens on the old yes."""
-    _turn("post it", ago=3, over=True)
+    _turn("post it on linkedin", ago=3, over=True)
     with pytest.raises(maker.NotAsked):
         maker.open_for_person("linkedin", 1, environ=ENV)
     _turn("rlx: board update", "agent:wake", ago=1)
@@ -419,33 +555,140 @@ def test_one_go_ahead_opens_a_place_once(ready: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "network", "asks"),
+    ("text", "named", "version"),
     [
-        ("post it", "x", True),
-        ("Go ahead.", "linkedin", True),
-        ("share this on LinkedIn please", "linkedin", True),
-        ("open X", "x", True),
-        ("put it on my story, open instagram", "instagram", True),
-        ("post it on linkedin", "x", False),
-        ("don't post it yet", "linkedin", False),
-        ("don\u2019t open anything", "linkedin", False),
-        ("do not share this", "linkedin", False),
-        ("wait, make it shorter before you post it", "linkedin", False),
-        ("never open linkedin", "linkedin", False),
-        ("make version 2 drier", "linkedin", False),
-        ("yes", "linkedin", False),
-        ("", "linkedin", False),
+        ("post it", "", None),
+        ("Post it.", "", None),
+        ("ok, post it", "", None),
+        ("yes please post it", "", None),
+        ("let\u2019s post it", "", None),
+        ("go ahead and post it", "", None),
+        ("post version 2", "", 2),
+        ("share this on LinkedIn please", "linkedin", None),
+        ("looks good, post it on LinkedIn", "linkedin", None),
+        ("great, now post it there", "", None),
+        ("great now post it on x", "x", None),
+        ("open X", "x", None),
+        ("open linkedin again", "linkedin", None),
+        ("open linkedin and x", "linkedin x", None),
+        ("open linkedin, and open x", "linkedin x", None),
+        ("open X with version 2", "x", 2),
+        ("post v3 on linked in!", "linkedin", 3),
+        ("post the second one to my linkedin", "linkedin", 2),
+        ("version 2 is the best, post it on LinkedIn", "linkedin", 2),
+        ("tweet it", "x", None),
+        ("share it on twitter for me", "x", None),
+        ("post it as my story", "instagram", None),
+        ("open my instagram story", "instagram", None),
     ],
 )
-def test_only_words_that_ask_for_it_ask_for_it(
-    text: str, network: words.Network, asks: bool
+def test_an_instruction_on_its_own_is_a_go_ahead(
+    text: str, named: str, version: int | None
 ) -> None:
-    assert maker.asks_for(text, network) is asks
+    assert maker.go_ahead_in(text) == maker.GoAhead(tuple(named.split()), version)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # the words are there, and it is an edit
+        "make the post shorter",
+        "can you make the post drier",
+        "open with the PR count",
+        "share less about my hours in version 3",
+        "put it on my story, open instagram",
+        "make it shorter, then post it",
+        "post less of it",
+        "the post should open on the hours",
+        "shorten the linkedin post",
+        "use x words in the post",
+        "good post",
+        "nice linkedin post",
+        # a question
+        "what would you post?",
+        "is this ready to post",
+        "is this ready to post?",
+        "can you post it?",
+        "would you share it on x",
+        "which one should I post",
+        "post it?",
+        # not yet, or not at all
+        "don't post it yet",
+        "don\u2019t open anything",
+        "do not share this",
+        "never open linkedin",
+        "wait, make it shorter before you post it",
+        "post it later",
+        "post it when I am back",
+        "post it tomorrow on linkedin",
+        "ok, but do not post it",
+        "I will post it",
+        "I posted it on linkedin",
+        # no place to open, or no instruction
+        "open it",
+        "open version 2",
+        "go ahead",
+        "linkedin",
+        "version 2",
+        "looks good",
+        "yes",
+        "",
+        "   ",
+        "/share",
+        "post it on linkedin\n\nand rename the second one",
+        "post it on facebook",
+    ],
+)
+def test_a_message_that_says_anything_else_is_none(text: str) -> None:
+    """Whatever words are in it. The agent is told to ask for it on its own, which costs one line;
+    a page that opens on an edit is the thing that must not happen."""
+    assert maker.go_ahead_in(text) is None
+
+
+def test_an_edit_that_says_post_opens_nothing_anywhere(ready: list[str]) -> None:
+    _turn("make the post shorter")
+    for place in ("linkedin", "x", "instagram"):
+        with pytest.raises(maker.NotAsked, match="does not tell you to open"):
+            maker.open_for_person(place, 1, environ=ENV)
+    assert ready == []
+
+
+def test_a_go_ahead_that_names_no_place_opens_one(ready: list[str]) -> None:
+    _turn("post it")
+    maker.open_for_person("x", 1, environ=ENV)
+    for place in ("x", "linkedin", "instagram"):
+        with pytest.raises(maker.NotAsked, match="opened once already"):
+            maker.open_for_person(place, 1, environ=ENV)
+    assert len(ready) == 1
+
+
+def test_the_version_they_name_is_the_one_that_opens(ready: list[str]) -> None:
+    _turn("post version 2 on x")
+    with pytest.raises(maker.NotAsked, match="they asked for version 2: --version 2"):
+        maker.open_for_person("x", 3, environ=ENV)
+    assert ready == []
+    maker.open_for_person("x", 2, environ=ENV)
+    assert ready == [places.composer_link("x", DRAFT["versions"][1]["x"])]
+
+
+def test_the_words_of_the_turn_before_are_not_this_ones(ready: list[str]) -> None:
+    """Half a minute after a yes they typed something rlx kept no words of (a picture alone)."""
+    _turn("post it on linkedin", ago=0.5, over=True)
+    with store_session() as store:
+        store.open_turn(
+            TurnMetric(
+                trace_id=new_trace_id(), project_id=maker.project().id, session_id=SESSION,
+                started_at=_now(), trigger="prompt_submit", origin="human:typed",
+            )
+        )  # fmt: skip
+    with pytest.raises(maker.NotAsked, match="keeps no prompts"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
 
 
 def test_words_that_ask_for_something_else_open_nothing(ready: list[str]) -> None:
     _turn("make the second one drier")
-    with pytest.raises(maker.NotAsked, match="does not ask for LinkedIn"):
+    with pytest.raises(maker.NotAsked, match="does not tell you to open LinkedIn"):
         maker.open_for_person("linkedin", 1, environ=ENV)
     assert ready == []
 

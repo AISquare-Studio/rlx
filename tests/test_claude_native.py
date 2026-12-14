@@ -232,6 +232,9 @@ class Stub(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Messages)
         self.turns: list[Turn] = []
         self.side: list[dict[str, Any]] = []
+        self.scripted: dict[str, tuple[str, dict[str, Any]]] = {}
+        """The tool call (its name, its arguments) that answers a prompt saying these words, where
+        a directive in the prompt would change what is being tested: the words themselves."""
         self.gate = threading.Semaphore(0)
         self.holding = threading.Event()
         self.lock = threading.Lock()
@@ -311,6 +314,10 @@ class _Messages(BaseHTTPRequestHandler):
         if turn.tool_results and not found:
             self._reply(body, model, text_reply(model, DONE), DONE)
             return
+        for words, (tool, arguments_) in self.server.scripted.items():
+            if words in turn.said:
+                self._reply(body, model, tool_reply(model, tool, arguments_), "")
+                return
         if verb == "bash":
             reply = tool_reply(model, "Bash", {"command": rest, "description": "native fixture"})
         elif verb == "write":

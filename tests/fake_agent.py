@@ -974,8 +974,15 @@ class FakeAgentAdapter:
         at = next((i for i, word in enumerate(args) if word == "--thread"), None)
         return args[at + 1] if at is not None and at + 1 < len(args) else None
 
-    def confined_args(self, commands: Sequence[str], *, files: Sequence[Path]) -> list[str] | None:
+    def confined_args(
+        self, commands: Sequence[str], *, files: Sequence[Path], ask: str
+    ) -> list[str] | None:
         return None
+
+    def confined_reply(
+        self, payload: Mapping[str, Any], commands: Sequence[str], *, files: Sequence[Path]
+    ) -> str:
+        raise NotImplementedError("it is never confined")
 
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         return ["inbox", native_session_id, message]
