@@ -811,6 +811,35 @@ def test_list_windows_parses_each_pane_and_skips_a_malformed_line(
     assert _server(gone, fake_bin, conf).list_windows("asq-amber-fox") == []
 
 
+def test_one_listing_says_every_pane_s_size_and_when_it_last_printed(
+    fake_bin: Path, conf: Path
+) -> None:
+    """What a look at a pane's screen is remembered under (``services.fleet._look_once``, #104),
+    in the one ``list-panes`` a refresh makes anyway: the size costs no process of its own."""
+    said = {
+        **dict.fromkeys(tmux_module._WINDOW_FIELDS, "0"),
+        "session_name": "asq-amber-fox",
+        "session_id": "$4",
+        "pane_id": "%7",
+        "pane_width": "132",
+        "pane_height": "43",
+        "window_activity": "1760346007",
+    }
+    asked = [
+        field.removeprefix("#{").removesuffix("}")
+        for field in tmux_module._EVERY_FORMAT.split(_SEP)
+    ]
+    fake = FakeTmux(Completed(0, _SEP.join(said[field] for field in asked) + "\n", ""))
+
+    every, printed = _server(fake, fake_bin, conf).every_window()
+
+    assert [(w.pane_id, w.size) for w in every["asq-amber-fox"]] == [("%7", (132, 43))]
+    assert printed == {"%7": datetime.fromtimestamp(1760346007, tz=UTC)}
+    assert fake.commands() == [["list-panes", "-a", "-F", tmux_module._EVERY_FORMAT]], (
+        "and no other"
+    )
+
+
 def test_pane_pid_is_the_pid_tmux_started_in_the_pane(fake_bin: Path, conf: Path) -> None:
     """One question, asked of the pane by id, and the answer checked to be about
     that pane: an attached client's current pane may answer for a target
