@@ -52,7 +52,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -810,9 +810,30 @@ def stopped_by_you() -> bool:
         return False
 
 
-def _clear_stopped_by_you() -> None:
+def forget_the_stop() -> None:
+    """The person's stop no longer holds (:func:`mark_stopped_by_you`): the service is started
+    again, or a quit stopped nothing after all."""
     with contextlib.suppress(OSError):
         (paths.aisquare_home() / FOLDER / STOPPED_NAME).unlink(missing_ok=True)
+
+
+QUIT_SAID_NAME = "quit-said.json"
+"""In the service's folder: why the tray's last *Quit rlx* stopped nothing, for its menu."""
+
+
+def say_the_quit(refused: NotNamed) -> None:
+    """A quit that found an agent its question had not named, told where the person looks next
+    (#101): the tray's menu, its next question naming that agent too, and the service's log.
+    The quit runs detached from the tray, so it is left in the service's folder."""
+    live = [{"id": one.id, "name": one.name} for one in refused.live]
+    said = {"said": str(refused), "in_rlxd": live, "at": time.time()}
+    with contextlib.suppress(OSError):
+        (service_dir() / QUIT_SAID_NAME).write_text(json.dumps(said), encoding="utf-8")
+    line = f"{datetime.now().isoformat(sep=' ', timespec='seconds')} INFO quit: {refused}\n"
+    with contextlib.suppress(OSError):
+        log_path().parent.mkdir(parents=True, exist_ok=True)
+        with log_path().open("a", encoding="utf-8") as log:
+            log.write(line)
 
 
 # --- running it: ``rlx service run`` -----------------------------------------------------------
@@ -936,7 +957,7 @@ def run_service(
     alone = under_rlxd is not None
     with contextlib.nullcontext() if alone else _one_per_home():
         registration = _register(alone=alone)
-        _clear_stopped_by_you()  # it runs: at login, or however it was started
+        forget_the_stop()  # it runs: at login, or however it was started
         try:
             registration.deliver_quits_to(lambda asked: quit_asked(asked.who))
             registration.start()
@@ -1135,7 +1156,7 @@ def start_service(
     if sys.platform == "win32":
         raise ServiceError(NOT_HERE)
     global _last_start
-    _clear_stopped_by_you()
+    forget_the_stop()
     _last_start = None  # asq's last start's why is past once another start is asked for
     already = running_service()
     if already is not None:
@@ -1233,20 +1254,136 @@ def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[b
     )
 
 
-def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
+@dataclass(frozen=True)
+class Stopped:
+    """What :func:`stop_the_service` did."""
+
+    ran: bool
+    """Whether the service ran."""
+    rlxd_runs: bool | None = None
+    """Whether its rlxd runs on; ``None`` where the service was not rlxd's."""
+    holds: str | None = None
+    """What keeps rlxd running, in its words."""
+    agents: tuple[str, ...] = ()
+    """The agents and terminals that run on in it, named."""
+    ended: tuple[str, ...] = ()
+    """Those ended with it, named: never one that was not named first."""
+
+    def to_json(self) -> dict[str, Any]:
+        """``rlx service stop --json``: ``stopped``, as ever, and ``rlxd`` where the service was
+        rlxd's."""
+        said: dict[str, Any] = {"stopped": self.ran}
+        if self.rlxd_runs is not None:
+            said["rlxd"] = {
+                "running": self.rlxd_runs,
+                "holds": self.holds,
+                "agents": list(self.agents),
+                "ended": list(self.ended),
+            }
+        return said
+
+
+class NotNamed(ServiceError):
+    """A quit that found an agent in rlxd its question had not named: nothing was stopped."""
+
+    def __init__(self, unnamed: Sequence[Any], live: Sequence[Any]) -> None:
+        names = _phrase([one.name for one in unnamed])
+        verb, them = ("runs", "it") if len(unnamed) == 1 else ("run", "them")
+        super().__init__(
+            f"not quit: {names} {verb} in {PRODUCT_NAME} too, which the question did not say. "
+            f"Quit again to end {them} as well"
+        )
+        self.live = tuple(live)
+
+
+def _phrase(names: Sequence[str]) -> str:
+    """``names`` as one phrase: ``a``, ``a and b``, ``a, b and c``."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def stop_the_service(
+    *,
+    force: bool = False,
+    named: Collection[str] | None = None,
+    say: Callable[[str], None] | None = None,
+    timeout: float = STOP_WAIT_SECONDS,
+) -> Stopped:
+    """``rlx service stop`` (#101): the service stopped, and the rlxd that ran it only if it then
+    holds nothing (``stop_if_idle``). One that holds an agent of the fleet, or anything else,
+    runs on, and what it holds is in the answer: no agent ends that nobody was told of.
+
+    ``force`` ends rlxd with everything in it: each agent and terminal is told to ``say`` first,
+    then ended by its id, and one that starts meanwhile is named and ended in its turn.
+    ``named`` is a quit's (the tray's *Quit rlx*): the ids its question named. rlxd holding any
+    other is :class:`NotNamed`, with nothing stopped; one that starts after that look is left
+    running, and rlxd with it.
+
+    :class:`ServiceError` when the service is still there after ``timeout`` seconds, or rlxd
+    would not say; it is never killed."""
+    from aisquare.services import service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
+    up = rlxd is not None and service_rlxd.status(rlxd) is not None
+    under = rlxd is not None and up and service_rlxd.runs_it(rlxd)
+    if rlxd is None or not (under or (force and up)):
+        return Stopped(stop_service(timeout=timeout, rlxd="keep"))
+    try:
+        if not force:
+            service_rlxd.end_service(rlxd)
+            holds = service_rlxd.stop_unless_held(rlxd)
+            if holds is None:
+                return Stopped(under, rlxd_runs=False)
+            live = service_rlxd.live_in(rlxd)
+            return Stopped(under, True, holds, tuple(one.name for one in live))
+        live = service_rlxd.live_in(rlxd)
+        unnamed = [one for one in live if named is not None and one.id not in named]
+        if unnamed:
+            raise NotNamed(unnamed, live)
+        if under:
+            service_rlxd.end_service(rlxd)
+        ended: list[str] = []
+        for _ in range(FORCED_ROUNDS):
+            for one in live:
+                if say is not None:
+                    say(one.name)
+                service_rlxd.end_terminal(rlxd, one)
+                ended.append(one.name)
+            holds = service_rlxd.stop_unless_held(rlxd, ptys_only=True)
+            if holds is None:
+                return Stopped(under, rlxd_runs=False, ended=tuple(ended))
+            live = service_rlxd.live_in(rlxd)
+            if named is not None:
+                break  # it started after the look: never ended unnamed
+        return Stopped(under, True, holds, tuple(one.name for one in live), tuple(ended))
+    except service_rlxd.RlxdRefused as exc:
+        raise ServiceError(f"the {SERVICE} could not be stopped: rlxd said {exc}") from exc
+
+
+FORCED_ROUNDS = 5
+"""How often a forced stop ends what started in rlxd since its last look."""
+
+
+def stop_service(
+    *, timeout: float = STOP_WAIT_SECONDS, rlxd: Literal["keep", "end"] = "end"
+) -> bool:
     """Stop the running service as a quit request does: its parts wound down cleanly, its
     Remote's switch kept. Whether one ran. :class:`ServiceError` when it is still there after
     ``timeout`` seconds; it is never killed.
 
-    One rlxd runs (#19, SP1) is stopped with rlxd (``rlxd stop``: its tray, then the child, its
-    stdin closed, which it takes as a quit request); one of 0.10.2, started without rlxd, by a
-    quit request, as before."""
+    What its rlxd does (#19, SP1) is the caller's (#101): ``keep`` stops the service alone, for
+    an upgrade, whose own step stops rlxd once it has asked what runs in it; ``end`` stops rlxd
+    with it (``rlxd stop``), for the uninstall and the home's move, which refuse while an agent
+    runs. A person's stop is :func:`stop_the_service`. One of 0.10.2, started without rlxd, is
+    stopped by a quit request, as before."""
     from aisquare.services import service_rlxd
 
-    rlxd = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
-    if rlxd is not None and service_rlxd.runs_it(rlxd):
+    found = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
+    if found is not None and service_rlxd.runs_it(found):
         try:
-            service_rlxd.stop(rlxd)
+            if rlxd == "keep":
+                service_rlxd.end_service(found)
+            else:
+                service_rlxd.stop(found)
         except service_rlxd.RlxdRefused as exc:
             raise ServiceError(f"the {SERVICE} could not be stopped: rlxd said {exc}") from exc
         return True
@@ -1267,8 +1404,35 @@ def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
 
 
 def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance:
-    stop_service(timeout=timeout)
-    return start_service()
+    """The service stopped, if it runs, and started again, as the rlx now installed. One rlxd
+    runs is started again in the same rlxd (``service.restart``, #101), which goes on with every
+    agent in it."""
+    from aisquare.services import service_login, service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STOP_TIMEOUT_SECONDS)
+    if rlxd is None or not service_rlxd.runs_it(rlxd):
+        stop_service(timeout=timeout, rlxd="keep")  # one rlxd took up since: left to it
+        return start_service()
+    global _last_start
+    forget_the_stop()
+    _last_start = None
+    before = running_service()
+    try:
+        service_rlxd.restart_in(rlxd)
+    except service_rlxd.RlxdRefused as exc:
+        raise ServiceError(f"the {SERVICE} was not restarted: rlxd said {exc}") from exc
+
+    def another() -> instances.Instance | None:
+        now = running_service()
+        return now if now is not None and (before is None or now.id != before.id) else None
+
+    found = service_login.wait_for(another, START_WAIT_SECONDS)
+    if found is not None:
+        return found
+    error = service_rlxd.service_of(service_rlxd.status(rlxd)).get("error")
+    why = error.get("message") if isinstance(error, dict) else None
+    said = why or "rlxd runs it, and it has not said it runs yet"
+    raise ServiceError(f"{NOT_STARTED} within {START_WAIT_SECONDS:.0f} s: {said}")
 
 
 def start_as_set(*, ran: bool) -> str | None:
@@ -1402,12 +1566,11 @@ def after_an_install() -> str | None:
     if running is None or running.version == __version__:
         return start_as_set(ran=running is not None)
     try:
-        stop_service()
+        # One rlxd runs is started again in it, and no agent in it ends (#101).
+        service = restart_service()
     except ServiceError as exc:
-        return f"the {SERVICE} still runs {release_name(running.version)}: {exc}"
-    try:
-        service = start_service()
-    except ServiceError as exc:
+        if running_service() is not None:
+            return f"the {SERVICE} still runs {release_name(running.version)}: {exc}"
         return (
             f"nothing runs now: the {SERVICE} of {release_name(running.version)} stopped, then "
             f"{not_started(str(exc))}"

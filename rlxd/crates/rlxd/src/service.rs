@@ -26,6 +26,9 @@
 //!   closed, SIGTERM to its group, [`TRAY_GRACE`], then SIGKILL), then the child (its stdin
 //!   closed, which it takes as a quit request, [`CHILD_GRACE`] to wind Remote down, then
 //!   SIGTERM, [`KILL_GRACE`], then SIGKILL). `rlxd stop` waits 30 s for all of rlxd's stop.
+//! - **Stopped or restarted alone** (#101): `service.stop` ends the tray and the child as that
+//!   stop does, and wants it no more; `service.restart` ends them and starts the child again
+//!   at once. rlxd, and every agent it runs, goes on.
 //! - **Native Windows** has no rlx service in this release (`rlx service run` refuses
 //!   there): `service.start` starts nothing, and `status.service.error` says
 //!   `service_unsupported`.
@@ -67,6 +70,10 @@ pub const TRAY_GRACE: Duration = Duration::from_secs(3);
 /// How long after a SIGTERM before a SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
+/// How long `service.stop` and `service.restart` wait for the child to be gone: longer than
+/// its tray's end and its own can take.
+const GONE_WAIT: Duration = Duration::from_secs(20);
+
 /// How long, once the child has ended, rlxd reads what it wrote just before.
 const DRAIN_WAIT: Duration = Duration::from_millis(500);
 
@@ -98,6 +105,11 @@ struct Shared {
     home: Home,
     state: Mutex<rlxd_proto::Service>,
     wanted: watch::Sender<bool>,
+    /// Counted up to start another child now: the one that runs ended, or the wait before
+    /// the next one cut short.
+    turns: watch::Sender<u64>,
+    /// How many children have ended.
+    ended: watch::Sender<u64>,
     log: Arc<Mutex<LogFile>>,
     tray_log: Arc<Mutex<LogFile>>,
     /// `status.autostart`, as rlx last said it (#19, SP2).
@@ -122,6 +134,8 @@ impl Shared {
 enum Ended {
     /// rlxd is stopping.
     Stopping,
+    /// It was asked to end alone (`service.stop`, `service.restart`).
+    Turned,
     /// It said why it ended, and is not started again until asked.
     OnPurpose(String),
     /// It ended or could not start: why, as `status.service.error` says.
@@ -150,6 +164,8 @@ impl Service {
             home: home.clone(),
             state: Mutex::new(state),
             wanted: watch::Sender::new(false),
+            turns: watch::Sender::new(0),
+            ended: watch::Sender::new(0),
             log: open(LOG_NAME)?,
             tray_log: open(TRAY_LOG_NAME)?,
             autostart: Mutex::new(None),
@@ -187,6 +203,49 @@ impl Service {
         }
         self.shared.wanted.send_replace(true);
         self.status()
+    }
+
+    /// `service.stop`: the service no longer wanted, its tray and its child ended, and
+    /// `status.service` once they are gone. rlxd goes on.
+    pub async fn end(&self) -> rlxd_proto::Service {
+        {
+            let mut state = self.shared.state();
+            state.wanted = false;
+            state.error = None;
+        }
+        // Read by the supervisor wherever it is: it starts no child, ends the one that runs,
+        // or the one it was just about to start.
+        self.until_one_ended(|| {
+            self.shared.wanted.send_replace(false);
+        })
+        .await;
+        self.status()
+    }
+
+    /// `service.restart`: its tray and its child ended, and the child started again at once,
+    /// or started when the service was not wanted; `status.service` once the old one is gone.
+    pub async fn restart(&self) -> rlxd_proto::Service {
+        if !self.shared.state().wanted {
+            return self.ask();
+        }
+        // One asked for between two children is for the one about to start.
+        self.until_one_ended(|| self.shared.turns.send_modify(|turn| *turn += 1))
+            .await;
+        self.status()
+    }
+
+    /// Does `ask`, and waits until the child that ran then, if one did, is gone.
+    async fn until_one_ended(&self, ask: impl FnOnce()) {
+        let mut ended = self.shared.ended.subscribe();
+        let before = *ended.borrow_and_update();
+        let runs = self.shared.state().pid.is_some();
+        ask();
+        if runs {
+            let gone = ended.wait_for(|ended| *ended > before);
+            if timeout(GONE_WAIT, gone).await.is_err() {
+                warning!("service: the child was not gone within {GONE_WAIT:?}");
+            }
+        }
     }
 
     /// `status.service`.
@@ -249,6 +308,7 @@ async fn supervise(
 ) {
     let mut failures = Failures::default();
     let mut started_once = false;
+    let mut turns = shared.turns.subscribe();
     loop {
         let asked = tokio::select! {
             biased;
@@ -258,9 +318,20 @@ async fn supervise(
         if !asked {
             break;
         }
-        let (ended, ready) = run(&shared, &mut stopping, &mut env, &mut started_once).await;
+        turns.borrow_and_update(); // every turn until now is this child's start
+        let mut asks = Asks {
+            stopping: &mut stopping,
+            wanted: &mut wanted,
+            turns: &mut turns,
+        };
+        let (ended, ready) = run(&shared, &mut asks, &mut env, &mut started_once).await;
+        shared.ended.send_modify(|ended| *ended += 1);
         let error = match ended {
             Ended::Stopping => break,
+            Ended::Turned => {
+                failures.clear();
+                continue;
+            }
             Ended::OnPurpose(why) => {
                 info!("service: it ended on purpose: {why}");
                 failures.clear();
@@ -286,6 +357,14 @@ async fn supervise(
         }
         let waited = tokio::select! {
             () = sleep(wait) => true,
+            () = turned(&mut turns) => {
+                failures.clear();
+                true
+            }
+            () = unwanted(&mut wanted) => {
+                failures.clear();
+                true
+            }
             () = stopped(&mut stopping) => false,
         };
         shared.state().backoff_ms = None;
@@ -301,7 +380,7 @@ async fn supervise(
 /// One child, from its start to its end: how it ended, and when it said its hello.
 async fn run(
     shared: &Shared,
-    stopping: &mut watch::Receiver<bool>,
+    asks: &mut Asks<'_>,
     env: &mut watch::Receiver<EnvValues>,
     started_once: &mut bool,
 ) -> (Ended, Option<Instant>) {
@@ -375,7 +454,7 @@ async fn run(
         exit: Exit(spawned.exit),
         tree: spawned.tree,
     };
-    let outcome = serve(shared, &mut child, spawned.stdout, stopping).await;
+    let outcome = serve(shared, &mut child, spawned.stdout, asks).await;
     record.leave();
     shared.state().pid = None;
     outcome
@@ -415,7 +494,7 @@ async fn serve(
     shared: &Shared,
     child: &mut Running,
     stdout: Option<ChildStdout>,
-    stopping: &mut watch::Receiver<bool>,
+    asks: &mut Asks<'_>,
 ) -> (Ended, Option<Instant>) {
     let mut lines = stdout.map(BufReader::new);
     let mut tray: Option<Running> = None;
@@ -424,17 +503,19 @@ async fn serve(
     loop {
         let next = tokio::select! {
             biased;
-            () = stopped(stopping) => Next::Stop,
+            () = stopped(asks.stopping) => Next::Stop(Ended::Stopping),
+            () = unwanted(asks.wanted) => Next::Stop(Ended::Turned),
+            () = turned(asks.turns) => Next::Stop(Ended::Turned),
             said = child.exit.wait() => Next::Ended(said),
             said = tray_ended(&mut tray) => Next::TrayEnded(said),
             line = read_line(&mut lines) => Next::Line(line),
         };
         match next {
-            Next::Stop => {
+            Next::Stop(ended) => {
                 end_tray(shared, &mut tray, None).await;
                 let said = child.end(CHILD_GRACE, false).await;
                 info!("service: stopped ({said})");
-                return (Ended::Stopping, ready);
+                return (ended, ready);
             }
             Next::Ended(said) => {
                 end_tray(shared, &mut tray, None).await;
@@ -496,8 +577,8 @@ async fn serve(
 
 /// What woke the service's supervisor.
 enum Next {
-    /// rlxd stops.
-    Stop,
+    /// rlxd stops, or the child alone does (`service.stop`, `service.restart`).
+    Stop(Ended),
     /// The child ended, so.
     Ended(String),
     /// The tray ended, so.
@@ -624,6 +705,28 @@ fn exit_code(said: &str) -> Option<i32> {
     said.strip_prefix("exit status: ")
         .or_else(|| said.strip_prefix("exit code: "))
         .and_then(|code| code.trim().parse().ok())
+}
+
+/// What ends a child that runs: rlxd stopping, the service no longer wanted
+/// (`service.stop`), or a turn (`service.restart`).
+struct Asks<'a> {
+    stopping: &'a mut watch::Receiver<bool>,
+    wanted: &'a mut watch::Receiver<bool>,
+    turns: &'a mut watch::Receiver<u64>,
+}
+
+/// Resolves while the service is not wanted, so a stop is heard whenever it came.
+async fn unwanted(wanted: &mut watch::Receiver<bool>) {
+    if wanted.wait_for(|wanted| !*wanted).await.is_err() {
+        std::future::pending().await
+    }
+}
+
+/// Resolves once another child is asked for; never when nothing can ask any more.
+async fn turned(turns: &mut watch::Receiver<u64>) {
+    if turns.changed().await.is_err() {
+        std::future::pending().await
+    }
 }
 
 async fn stopped(stopping: &mut watch::Receiver<bool>) {
