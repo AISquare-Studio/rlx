@@ -336,7 +336,10 @@ class RlxdControl:
                     result = _frame_of({"ok": False, "error": error}, params)
             self._deliver(partial(self._frame_came, done, result))
 
-        threading.Thread(target=ask, name="rlxd-frame", daemon=True).start()
+        # A local, whose ``start`` the call-graph guards read as a thread's
+        # (tests/test_config_writes_stay_in_the_cli.py).
+        worker = threading.Thread(target=ask, name="rlxd-frame", daemon=True)
+        worker.start()
 
     def _frame_came(
         self, done: Callable[[Capture | TmuxError], None], result: Capture | TmuxError

@@ -704,6 +704,96 @@ def test_opening_a_pane_and_typing_size_the_pty_and_another_s_fit_stands_until_a
     run(drive())
 
 
+def test_the_tuis_own_keys_and_tabs_leave_a_fit_and_a_key_into_the_pane_takes_it_back(
+    ptys: Ptys,
+) -> None:
+    """rlx-app's precision (2026-12-14): only what goes INTO the pane takes the size back after a
+    *Fit*. The escape key, the scroll keys, a copy, the focus click and a tab switched away and
+    back are the TUI's own."""
+    one, two = ptys.python(ECHO), ptys.python(ECHO)
+
+    async def drive() -> None:
+        app = Tabs(one, two)
+        async with app.run_test(size=(80, 20)) as pilot:
+            tabs = app.query_one("#tabs", ContentSwitcher)
+            pane = app.query_one("#first", TerminalPane)
+            pane.focus()
+            await _until_so(pilot, _live(pane))
+            await pilot.press("a")
+            full = tuple(pane.content_size)
+            await _until_so(pilot, lambda: ptys.size(one)[:2] == full and ptys.size(one)[2] != "")
+            claims = pane._claims
+            ptys.resize(one, 50, 12)  # Fit
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.width == 50)
+
+            def fits() -> bool:
+                return ptys.size(one)[:2] == (50, 12)
+
+            for key in (pane.escape_key, *pane.SCROLL_KEYS, "super+c"):
+                await pilot.press(key)
+            await _never(pilot, 0.5, fits)
+            await press(pilot, pane, (5, 5))
+            await release(pilot, pane, (5, 5))
+            await pilot.click(pane, offset=(5, 5))
+            await _never(pilot, 0.5, fits)
+            tabs.current = "second"
+            await _until_so(pilot, _live(app.query_one("#second", TerminalPane)))
+            tabs.current = "first"
+            await _until_so(pilot, lambda: pane._link is not None and pane.facts is not None)
+            await _never(pilot, 1.0, fits)
+            assert pane._claims == claims, "something that typed nothing claimed the size"
+
+            pane.focus()
+            await pilot.press("b")
+            await _until_so(pilot, lambda: ptys.size(one)[:2] == full)
+            assert pane._claims == claims + 1
+
+    run(drive())
+
+
+def test_a_terminal_resized_behind_another_tab_sizes_the_pty_when_its_tab_is_back(
+    ptys: Ptys,
+) -> None:
+    one, two = ptys.python(ECHO), ptys.python(ECHO)
+
+    async def drive() -> None:
+        app = Tabs(one, two)
+        async with app.run_test(size=(80, 20)) as pilot:
+            tabs = app.query_one("#tabs", ContentSwitcher)
+            pane = app.query_one("#first", TerminalPane)
+            await _until_so(pilot, _live(pane))
+            tabs.current = "second"
+            await _until_so(pilot, lambda: pane._link is None)
+            await pilot.resize_terminal(66, 18)
+            tabs.current = "first"
+            await _until_so(pilot, lambda: ptys.size(one)[:2] == (66, 18))
+            await _until_so(pilot, _live(pane))
+
+    run(drive())
+
+
+@unix_only
+def test_a_click_the_program_is_sent_takes_the_size_back(ptys: Ptys, tmp_path: Path) -> None:
+    command = [sys.executable, "-c", RECORDER, str(tmp_path / "b"), r"\x1b[?1000h\x1b[?1006h"]
+    pty_id = ptys.run(command)
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane = app.pane
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, _live(pane))
+            full = tuple(pane.content_size)
+            ptys.resize(pty_id, 50, 12)  # Fit
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.width == 50)
+            assert pane.facts is not None and pane.facts.mouse_on
+            await press(pilot, pane, (5, 5))
+            await release(pilot, pane, (5, 5))
+            await _until_so(pilot, lambda: ptys.size(pty_id)[:2] == full)
+
+    run(drive())
+
+
 def test_a_pane_opened_on_a_pty_another_client_sizes_leaves_it_and_says_whose_it_is(
     ptys: Ptys, monkeypatch: pytest.MonkeyPatch
 ) -> None:

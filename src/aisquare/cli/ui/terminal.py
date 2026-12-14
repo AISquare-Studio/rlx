@@ -1902,7 +1902,9 @@ class TerminalPane(Widget, can_focus=True):
         """A hidden tab came back: pick the pane up at the fast cadence (and the control
         client follows it, :meth:`_control_link`)."""
         if self._on_rlxd:
-            self._size_anew()  # the person opened it, and its claim went as it was hidden
+            # Only when this pane's own size changed while it was hidden. A size that another
+            # client gave meanwhile stands: a tab switched to is no key typed at the agent.
+            self._sync_size()
         self._frame_now()
         self._schedule(self.FAST_INTERVAL)
 
@@ -1933,6 +1935,7 @@ class TerminalPane(Widget, can_focus=True):
             self._clear_own_selection()
         if self._on_rlxd:
             self._drop_link()  # its connection is this pane's alone, and its size claim with it
+            self._claiming = self._sizing = False
         else:
             self._unwatch()
         self._clear_render_cache()
@@ -3539,10 +3542,14 @@ class TerminalPane(Widget, can_focus=True):
         (:meth:`_claim_size`) — a press and a release in ONE cell only, whoever the
         mouse goes to. A drag that ends on the pane arrives here too, and a drag is
         reading, as the wheel is: claimed, it resized the agent under the selection
-        it was making, and the reflow wiped it (tester of #463).
+        it was making, and the reflow wiped it (tester of #463). On rlxd, only a click the
+        program is sent: one that only gives the pane the focus is the TUI's own
+        (:meth:`_size_on_rlxd`).
         """
         self.focus()
         if self._pressed_at is not None and event.offset == self._pressed_at:
+            if self._on_rlxd and not self._program_owns_mouse():
+                return
             self._claim_size()
         if self._program_owns_mouse() and not event.shift:
             # The press and the release already went to the program (#148): a
@@ -4362,20 +4369,15 @@ class TerminalPane(Widget, can_focus=True):
         (``services.rlxd_control``), never by a process on this thread."""
         return isinstance(self.server, RlxdView)
 
-    def _size_anew(self) -> None:
-        """Have the next :meth:`_sync_size` size the PTY, whatever was sent before."""
-        self._synced = None
-        self._sync_size()
-
     def _size_on_rlxd(self, wanted: tuple[str, int, int]) -> None:
         """Size the PTY to this widget, unless another client owns its size: rlxd decides as it
         runs it.
 
-        Only for what the person did: they opened the pane (:meth:`attach`, :meth:`on_show`) or
-        resized the terminal (:meth:`on_resize`). Never in answer to a size or an owner a frame
-        shows, as rlx.app's *Fit* would then be undone at once, with nobody having acted
-        (rlx-app's condition, #89). So a pane does not size the PTY when another owner lets go
-        either, where one on tmux does. One that could not be sent is sent once it can
+        Only for what the person did: they opened the agent (:meth:`attach`) or resized the
+        terminal (:meth:`on_resize`), behind another tab too (:meth:`on_show`). Never in answer to
+        a size or an owner a frame shows, nor to the TUI's own keys and tabs: rlx.app's *Fit*
+        would be undone with nothing typed at the agent (rlx-app's condition, #89). So a pane does not
+        size the PTY when another owner lets go either, where one on tmux does. One that could not be sent is sent once it can
         (:meth:`_rlxd_frame_shown`)."""
         link = self._control_link()
         if link is None or link.rlxd is None:
