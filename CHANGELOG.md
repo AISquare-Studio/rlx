@@ -153,6 +153,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An agent on rlxd that is stopped never goes on looking alive (#89).** On Windows, one
+  stopped as it was starting took 4 seconds to go, and the app was never told that it had
+  ended. Nor was a program that had fallen far behind on an agent's output, on any system. Both
+  are told now, and the stop is as quick as any other.
 - **On a busy machine, rlxd no longer restarts its Python helper over and over.** The first
   account-usage answer of a new helper process could take longer than the 2 seconds rlxd
   allows, so rlxd replaced it with another that was just as slow, up to five times, and runs

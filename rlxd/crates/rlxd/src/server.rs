@@ -41,7 +41,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use rlxd_client::Home;
@@ -252,6 +252,19 @@ struct PtyWatch {
     resized: bool,
     /// When the last such screen was sent.
     redrawn_at: Option<tokio::time::Instant>,
+    /// The PTY's `pty.exited`, once there is one.
+    end: Arc<OnceLock<Line>>,
+    /// The stream said that the PTY's process ended, by that or by a screen that says so.
+    end_said: bool,
+}
+
+/// A PTY's screen, as a `pty.snapshot` line.
+struct Snapshot {
+    line: Line,
+    /// The last event it takes in.
+    seq: u64,
+    /// It says that the process ended.
+    exited: bool,
 }
 
 /// The least time between two screens sent for a new size: a person dragging a window's edge
@@ -1242,7 +1255,9 @@ impl Daemon {
             .map_err(|e| error(codes::INVALID_PARAMS, &e.to_string()))?
             .with_keep_trailing_spaces(params.keep_trailing_spaces)
             .with_include_modes(params.include_modes);
-        let (snapshot, seq) = off_worker(|| self.pty_snapshot(&screen))?;
+        let end = self.ptys.end_of(&params.pty_id).map_err(pty_refused)?;
+        let snapshot = off_worker(|| self.pty_snapshot(&screen))?;
+        let seq = snapshot.seq;
         let topics = Topics::of([topics::PTY]).expect("the bus carries pty events");
         let cursor = self
             .bus
@@ -1256,16 +1271,18 @@ impl Daemon {
             pty: Some(PtyWatch {
                 id: params.pty_id,
                 screen,
-                snapshot,
+                snapshot: snapshot.line,
                 resized: false,
                 redrawn_at: None,
+                end,
+                end_said: snapshot.exited,
             }),
         })
     }
 
     /// The screen `params` ask for as a `pty.snapshot` event's line, and the seq it is
     /// pinned to: printed as the stream asked.
-    fn pty_snapshot(&self, params: &PtyScreenParams) -> Result<(Line, u64), ErrorBody> {
+    fn pty_snapshot(&self, params: &PtyScreenParams) -> Result<Snapshot, ErrorBody> {
         let screen = self.ptys.screen(params).map_err(pty_refused)?;
         let data = screen
             .to_data()
@@ -1284,7 +1301,11 @@ impl Daemon {
             return Err(screen_too_long(line.len()));
         }
         line.push(b'\n');
-        Ok((Line::from(line), screen.seq))
+        Ok(Snapshot {
+            line: Line::from(line),
+            seq: screen.seq,
+            exited: screen.exited,
+        })
     }
 
     /// `debug.emit {count}`: `count` events, `daemon.debug {index, count}`, published one
@@ -2665,7 +2686,10 @@ where
             let lines = match &mut subscription.pty {
                 None => lines,
                 Some(pty) => match pty_lines(daemon, &mut subscription.cursor, pty, lines) {
-                    Ok(lines) => lines,
+                    Ok(lines) => {
+                        pty.end_said |= lines.iter().any(is_end);
+                        lines
+                    }
                     Err(()) => break,
                 },
             };
@@ -2674,6 +2698,15 @@ where
             }
         }
         if ending || subscription.cursor.is_done() {
+            // Its PTY's end is the last thing a stream says, whatever it missed: the bus may
+            // have dropped it while the client read nothing.
+            if let Some(pty) = &subscription.pty
+                && !pty.end_said
+                && let Some(end) = pty.end.get()
+                && send_lines(writer, std::slice::from_ref(end)).await.is_err()
+            {
+                return end_watch(session, Flow::Close);
+            }
             let data = object(&SubscribeData::new(subscription.cursor.after()));
             let reply = Envelope::ok(data).with_id(subscription.id);
             if send(writer, &reply).await.is_err() {
@@ -2766,14 +2799,13 @@ fn pty_lines(
     lines: Vec<Line>,
 ) -> Result<Vec<Line>, ()> {
     let id = format!("\"pty_id\":\"{}\"", pty.id);
-    let exited = |line: &Line| contains(line, b"\"type\":\"pty.exited\"");
     let mut kept: Vec<Line> = Vec::with_capacity(lines.len());
     for line in lines {
         if contains(&line, b"\"type\":\"daemon.gap\"") {
             let snapshot = redraw(daemon, cursor, pty)?;
             // The snapshot stands for the output before it, not for the PTY's end: a
             // pty.exited of this PTY's already read goes before it (#2641 minor 5).
-            kept.retain(exited);
+            kept.retain(is_end);
             kept.push(snapshot);
             return Ok(kept);
         }
@@ -2782,7 +2814,7 @@ fn pty_lines(
         }
         if contains(&line, b"\"type\":\"pty.resized\"") {
             pty.resized = true;
-        } else if !pty.resized || exited(&line) {
+        } else if !pty.resized || is_end(&line) {
             kept.push(line);
         }
     }
@@ -2797,9 +2829,15 @@ fn redraw(daemon: &Daemon, cursor: &mut Cursor, pty: &mut PtyWatch) -> Result<Li
     if std::mem::take(&mut pty.resized) {
         pty.redrawn_at = Some(tokio::time::Instant::now());
     }
-    let (snapshot, seq) = off_worker(|| daemon.pty_snapshot(&pty.screen)).map_err(|_| ())?;
-    daemon.bus.resync(cursor, seq).map_err(|_| ())?;
-    Ok(snapshot)
+    let snapshot = off_worker(|| daemon.pty_snapshot(&pty.screen)).map_err(|_| ())?;
+    daemon.bus.resync(cursor, snapshot.seq).map_err(|_| ())?;
+    pty.end_said |= snapshot.exited;
+    Ok(snapshot.line)
+}
+
+/// Whether `line`, an event of a stream's own PTY, says how that ended.
+fn is_end(line: &Line) -> bool {
+    contains(line, b"\"type\":\"pty.exited\"")
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

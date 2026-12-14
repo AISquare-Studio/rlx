@@ -439,9 +439,164 @@ fn a_pty_killed_while_a_screen_is_held_back_still_says_how_it_ended() {
         let seen = stream.until("its end", |seen| {
             seen.last().is_some_and(|line| line["ok"] == true)
         });
-        let ended = |e: &Value| e["type"] == "pty.exited" || e["data"]["exited"] == true;
-        assert!(seen.iter().any(ended), "round {round}: {seen:#?}");
+        assert!(says_its_end(&seen), "round {round}: {seen:#?}");
     }
+}
+
+/// Whether the last thing a stream said before its reply is that its PTY's process ended, and
+/// by one `pty.exited` at most.
+fn says_its_end(seen: &[Value]) -> bool {
+    let [.., last, reply] = seen else {
+        return false;
+    };
+    let exits = seen.iter().filter(|e| e["type"] == "pty.exited").count();
+    reply["ok"] == true
+        && (last["type"] == "pty.exited" || last["data"]["exited"] == true)
+        && exits <= 1
+}
+
+/// On Windows a ConPTY holds its first process until its own question is answered, which it
+/// is not once the PTY is ending, and only then does that process join the PTY's job: a kill
+/// that ended the job alone left it waiting, and let the PTY go 4 s later with no end said.
+#[test]
+fn a_pty_killed_as_it_starts_says_how_it_ended_and_soon() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    for round in 0..5 {
+        let id = echoes(&mut one);
+        let stream = Stream::of(&home, &id);
+        let asked = Instant::now();
+        done(&mut one, "pty.kill", &json!({"pty_id": id}));
+        let took = asked.elapsed();
+        let seen = stream.until("its end", |seen| {
+            seen.last().is_some_and(|line| line["ok"] == true)
+        });
+        assert!(says_its_end(&seen), "round {round}: {seen:#?}");
+        assert!(
+            took < Duration::from_millis(3_500),
+            "round {round}: {took:?}"
+        );
+    }
+}
+
+/// A screen that says `exited` says the end: neither a stream that got one for a new size, nor
+/// one opened on an ended PTY, gets an older `pty.exited` after it.
+#[test]
+fn a_stream_told_of_the_end_by_a_screen_is_not_told_again() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    let argv = if cfg!(windows) {
+        json!(["cmd", "/q", "/c", "pause"])
+    } else {
+        json!(["sh", "-c", "read x"])
+    };
+    let id = spawn(&mut one, &argv);
+    let stream = Stream::of(&home, &id);
+    done(&mut one, "pty.resize", &size(90, 24, &id));
+    stream.until("the first screen", |seen| seen.iter().any(is_screen));
+    done(&mut one, "pty.resize", &size(100, 24, &id)); // held for 100 ms
+    done(&mut one, "pty.write", &json!({"pty_id": id, "text": "\r"}));
+    let ended = |e: &Value| e["type"] == "pty.exited" || e["data"]["exited"] == true;
+    stream.until("its process ended", |seen| seen.iter().any(ended));
+    let late = Stream::of(&home, &id);
+    done(&mut one, "pty.kill", &json!({"pty_id": id}));
+    for stream in [stream, late] {
+        let rest = stream.until("its reply", |seen| {
+            seen.last().is_some_and(|line| line["ok"] == true)
+        });
+        assert!(
+            rest.iter().all(|e| e["type"] != "pty.exited"),
+            "told again: {rest:#?}"
+        );
+    }
+}
+
+/// A process that outlives its kill takes no stream's last word with it: rlxd says the end
+/// itself before the PTY goes, once, whenever that process ends.
+#[test]
+fn a_pty_whose_process_outlives_its_kill_still_says_its_end_once() {
+    let home = TestHome::new().with_env("RLXD_TEST_PTY_OUTLIVES_KILL", "1");
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    let id = echoes(&mut one);
+    let stream = Stream::of(&home, &id);
+    say(&mut one, &id, "hello");
+    stream.until("the word", |seen| printed(seen).contains("hello"));
+    done(&mut one, "pty.kill", &json!({"pty_id": id}));
+    let seen = stream.until("its end", |seen| {
+        seen.last().is_some_and(|line| line["ok"] == true)
+    });
+    assert!(says_its_end(&seen), "{seen:#?}");
+    let end = &seen[seen.len() - 2]["data"];
+    if cfg!(windows) {
+        assert_eq!((&end["status"], end.get("signal")), (&json!(1), None));
+    } else {
+        assert_eq!((&end["status"], &end["signal"]), (&json!(137), &json!(9)));
+    }
+    std::thread::sleep(Duration::from_secs(1)); // its process ends with its terminal
+    let run = home.rlxd(&[
+        "call",
+        "events.subscribe",
+        r#"{"topics":["pty"],"since":0,"follow":false}"#,
+    ]);
+    let ends = run.lines();
+    let ends = ends.iter().filter(|e| e["type"] == "pty.exited").count();
+    assert_eq!(ends, 1);
+}
+
+/// A client that reads nothing while its PTY ends, and while so much else happens that the
+/// bus drops that end, is told it all the same.
+#[test]
+fn a_stream_too_far_behind_for_its_ptys_end_still_says_it_last() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    // More than any OS holds for a client that reads nothing.
+    let mut big = (0..700)
+        .map(|n| format!("{n:04}{}", "x".repeat(900)))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    big.push_str("\r\nTHE END\r\n");
+    std::fs::write(home.root().join("big.txt"), big).unwrap();
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd", "/q", "/c", "pause", "&", "type", "big.txt", "&", "pause"
+        ])
+    } else {
+        json!(["sh", "-c", "read x; cat big.txt; read x"])
+    };
+    let params = json!({"argv": argv, "cols": 1000, "rows": 800, "cwd": home.root()});
+    let data = done(&mut one, "pty.spawn", &params);
+    let id = data["pty_id"].as_str().unwrap();
+
+    let params = PtySubscribeParams::new(id, true).unwrap();
+    let mut behind = connect_as(&home, Role::Tui, "behind")
+        .subscribe_pty(&params)
+        .unwrap();
+    let mut next = || match behind.next_frame().unwrap() {
+        Next::Event(event) => serde_json::from_str::<Value>(&event.line).unwrap(),
+        Next::End(reply) => serde_json::from_str(&reply.line).unwrap(),
+    };
+    assert_eq!(next()["type"], "pty.snapshot"); // and it reads no more until the end
+    done(&mut one, "pty.write", &json!({"pty_id": id, "text": "\r"}));
+    eventually("all of it is on the screen", || {
+        let screen = done(&mut one, "pty.screen", &json!({"pty_id": id}));
+        screen["text"].as_str().unwrap().contains("THE END")
+    });
+    done(&mut one, "pty.kill", &json!({"pty_id": id}));
+    home.emit(12_000); // the bus keeps the last 10,000
+
+    let mut seen = vec![next()];
+    while seen.last().unwrap()["ok"] != true {
+        seen.push(next());
+    }
+    assert!(
+        says_its_end(&seen),
+        "{:?}",
+        seen.iter().rev().take(3).collect::<Vec<_>>()
+    );
 }
 
 #[test]
