@@ -498,6 +498,7 @@ class FakeTmux(TmuxServer):
             # on a detached session, so it must not be what the service reads.
             activity=True,
             server_started=self.started,  # asked in the same `list-panes`, as the real one
+            size=(facts.width, facts.height),
         )
 
     def pane_facts(self, pane_id: str) -> PaneFacts | None:
@@ -25194,6 +25195,7 @@ def test_fleet_ls_reads_a_quiet_idle_agent_waiting_within_busy_quiet_seconds(
     assert (idle.state, idle.detail) == ("waiting", "idle (the board said working)")
 
     tmux.screens[agent.pane_id] = REAL_WORKING  # mid-turn, a long tool call: still working
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=45))  # it drew that (#104)
     [busy] = fleet_service.list_agents(project)
     assert busy.state == "working"
 
@@ -25218,6 +25220,7 @@ def test_tell_types_into_a_quiet_idle_agent_the_board_calls_working(
     assert tmux.typed == []
 
     tmux.screens[agent.pane_id] = REAL_IDLE
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=45))  # its turn ended, and it drew that
     idle = fleet_service.tell(project, "coder-1", "second")
     assert idle.delivered and "typed" in idle.how
     assert tmux.typed == [(agent.pane_id, "paste", "second"), (agent.pane_id, "key", "Enter")]

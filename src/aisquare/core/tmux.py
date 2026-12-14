@@ -284,6 +284,8 @@ _WINDOW_FIELDS = (
     "window_activity_flag",
     "start_time",
     "pane_pid",
+    "pane_width",
+    "pane_height",
 )
 _WINDOW_FORMAT = _SEP.join(f"#{{{name}}}" for name in _WINDOW_FIELDS)
 #: :meth:`TmuxServer.every_window`'s line: the session (its name, then tmux's own id for it), a
@@ -868,6 +870,11 @@ class WindowInfo:
     """The pid tmux started in the pane (``#{pane_pid}``), asked in the same ``list-panes``:
     what a listing reads a stopped agent's tree from (``services.suspended``, CZ1) at no
     tmux call of its own. ``None`` when tmux did not say, and on a spawned window."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, asked in the same ``list-panes``. A resize lays the screen
+    out anew and is no output: tmux's activity time does not move for it (measured on 3.8), so
+    a listing that remembers what a screen said needs both (``services.fleet._look_once``).
+    ``None`` as :attr:`pid` is."""
 
 
 @dataclass(frozen=True)
@@ -888,6 +895,12 @@ def _int(value: str, default: int = 0) -> int:
         return int(value)
     except ValueError:
         return default
+
+
+def _size(width: str, height: str) -> tuple[int, int] | None:
+    """A pane's columns and rows as a listing says them; ``None`` when either is not said."""
+    columns, rows = _optional_int(width), _optional_int(height)
+    return None if columns is None or rows is None else (columns, rows)
 
 
 def _optional_int(value: str) -> int | None:
@@ -1730,6 +1743,7 @@ class TmuxServer:
                     server_started=_epoch(values["start_time"]),
                     session_id=session_id,
                     pid=_optional_int(values["pane_pid"]),
+                    size=_size(values["pane_width"], values["pane_height"]),
                 )
             )
         return windows

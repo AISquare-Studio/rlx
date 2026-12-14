@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -387,6 +388,32 @@ def test_a_pane_still_printing_is_not_read_and_one_read_holds_until_it_prints_ag
     _drawn(tmux, agent, shots.TEACH_AUTO_MODE_60, at=10)
     assert fleet_service.list_agents(project)[0].state == "attention"
     assert tmux.captured.count(agent.pane_id) == 2, "read again once it printed"
+
+
+@pytest.mark.parametrize("side", ["width", "height"])
+def test_a_resized_pane_s_dialog_is_read_again_though_it_printed_nothing(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    side: str,
+) -> None:
+    """A resize lays the screen out anew and is no output: tmux's activity time does not move
+    (``test_a_real_tmux_says_both_in_one_listing``). A dialog cut off by a small pane, and so
+    read as none, is seen once the pane is larger, whichever side grew (#104)."""
+    agent = _held(tmux, project, ["?", ""])
+    _later(monkeypatch, QUIET)
+    assert [fleet_service.list_agents(project)[0].state for _ in range(2)] == ["waiting"] * 2
+    assert tmux.captured.count(agent.pane_id) == 1, "the premise: read once, as no dialog"
+
+    printed, facts = tmux.output_at[agent.pane_id], tmux.facts[agent.pane_id]
+    tmux.screens[agent.pane_id] = list(shots.TEACH_AUTO_MODE)
+    grown = {side: getattr(facts, side) + 20}
+    tmux.facts[agent.pane_id] = replace(facts, **grown)
+
+    assert [fleet_service.list_agents(project)[0].state for _ in range(2)] == ["attention"] * 2
+    assert tmux.output_at[agent.pane_id] == printed, "it printed nothing"
+    assert tmux.captured.count(agent.pane_id) == 2, "one look at each size"
 
 
 def _pickers() -> dict[str, list[str]]:
@@ -979,7 +1006,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
 ) -> None:
     """Review of #774, NIT 4: a quiet ``working`` row is asked whether its box is idle (#123)
     and whether a dialog Claude Code put up holds it (RA9). One capture serves both on a
-    tick, and the dialog read is not taken again while the pane prints nothing."""
+    tick, and neither read is taken again while the pane prints nothing (#104)."""
     agent = _coder(project)
     _board_session(agent, "working")
     tmux.set_command(agent.pane_id, "claude")
@@ -989,7 +1016,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
     assert fleet_service.list_agents(project)[0].state == "attention"
     assert tmux.captured.count(agent.pane_id) == 1, "one capture for both reads"
     assert fleet_service.list_agents(project)[0].state == "attention"
-    assert tmux.captured.count(agent.pane_id) == 2, "the idle read's; the dialog read held"
+    assert tmux.captured.count(agent.pane_id) == 1, "and neither again: nothing was printed"
 
 
 def test_the_session_rating_survey_over_a_ready_box_is_no_need(
