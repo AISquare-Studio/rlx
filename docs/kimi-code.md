@@ -27,8 +27,8 @@ rlx accounts add --kimi
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
 It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
 couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
-Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
-which does the same.
+Accounts page's *+ Add account* ▾ lists *Kimi (Claude Code on a Kimi key)*, which does the
+same.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -358,8 +358,7 @@ permission modes, not Claude Code.
   itself and asks only about the rest, so an agent can work through a task with no one
   watching.
 - **Choose Claude Code on a Kimi account** to keep Claude Code's tools, skills and
-  settings, and rlx's account slots for it: their usage, their limits and the move to
-  another Kimi account when one runs out. It suits work someone is around to answer.
+  settings. It suits work someone is around to answer.
 
 ### Set it up
 
@@ -373,8 +372,21 @@ rlx doctor                       # kimi-version: the release, and whether it is 
 ```
 
 Kimi Code keeps its login and settings in one folder: `KIMI_CODE_HOME` when your shell sets
-it, `~/.kimi-code` otherwise. In this beta, rlx runs Kimi Code on that folder: it doesn't
-keep Kimi Code account slots yet, read their usage, or move an agent between them at a limit.
+it, `~/.kimi-code` otherwise. rlx can also keep Kimi Code accounts of its own, each in a
+folder of its own, as it does for Claude Code:
+
+```sh
+rlx accounts add --agent kimi    # a new account, signed in by Kimi Code's device code
+rlx accounts enable <slot>       # let rlx pick it automatically too
+```
+
+The sign-in is on kimi.ai unless you add `--region china` (kimi.com). A new account stays
+out of automatic selection until you enable it; `--account <slot>` runs it before that.
+`rlx accounts list` and the Accounts page show its 5-hour and monthly windows, the name it
+signed in as and its plan. In the TUI, the Accounts page's *+ Add account* ▾ lists *Kimi Code
+(native, beta)* beside *Kimi (Claude Code on a Kimi key)*. When an agent's account reaches its
+monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where it
+starts fresh with a hand-off brief.
 
 ### On a Kimi Business seat
 
@@ -396,10 +408,11 @@ current subscription does not have access to Kimi Code right now".
    ```
 
 2. **See which workspace and plan the login is on.** `rlx accounts list` shows it in the plan
-   column (`Ultra · Acme Studio`, or `Free · Personal`), the Accounts page shows the workspace
-   under the plan, and `rlx accounts workspace <slot> --list` lists every workspace the login
-   can switch to (`●` marks the one it is on). `<slot>` is the login's number in `rlx accounts
-   list`. Your own home is `-3` there, once `rlx agents connect kimi` has connected it.
+   column (`Kimi Ultra · Acme Studio`, or `Kimi Free · Personal`), the Accounts page shows
+   the workspace under the plan, and `rlx accounts workspace <slot> --list` lists every
+   workspace the login can switch to (`●` marks the one it is on). `<slot>` is the login's
+   number in `rlx accounts list`. Your own home is `-3` there, once `rlx agents connect kimi`
+   has connected it.
 
    A list with no Business line means Kimi lists no Business workspace for this login: the
    workspace's admin hasn't invited this Kimi account, or you signed in with another one. If
@@ -465,7 +478,7 @@ What each step says:
 - **4** is the only step that proves the seat. A reply (`OK`) means the seat has Kimi Code.
   If it prints Kimi's 403, "does not have access to Kimi Code", while step 2 shows `●` on your
   Business workspace, the seat has no Kimi Code: ask the workspace's admin. `rlx accounts
-  list` shows the plan column as `<tier> · <workspace>`. On a Business workspace neither the
+  list` shows the plan column as `Kimi <tier> · <workspace>`. On a Business workspace neither the
   tier nor the usage columns tell you whether the seat has Kimi Code.
 
 ### Use it for agents

@@ -238,8 +238,11 @@ def test_a_login_on_its_business_workspace_shows_it_and_its_tier_decides_nothing
     service.usage(free, fetch=api)
 
     rows = {status.account.slot: status for status in service.describe_all([paid, free])}
-    assert (rows[paid.slot].subscription, rows[paid.slot].workspace) == ("Ultra", "Acme Studio")
-    assert (rows[free.slot].subscription, rows[free.slot].workspace) == ("Free", "Acme Studio")
+    assert (rows[paid.slot].subscription, rows[paid.slot].workspace) == (
+        "Kimi Ultra",
+        "Acme Studio",
+    )
+    assert (rows[free.slot].subscription, rows[free.slot].workspace) == ("Kimi Free", "Acme Studio")
     assert rows[paid.slot].refused is None and rows[free.slot].refused is None
     assert service.usage(free, fetch=api).cause is UsageCause.not_reported
     listed = CliRunner().invoke(app, ["--json", "accounts", "list"])
@@ -274,7 +277,7 @@ def test_a_login_with_no_kimi_code_is_out_of_automatic_choice_and_the_doctor_war
     [warning] = [c for c in checks if c.name == f"kimi-account-{wrong.slot}-plan"]
     assert warning.status.value == "warn"
     assert warning.detail == (
-        f"account {wrong.slot} (dev@example.test) (Free · Personal): no Kimi Code — it is on "
+        f"account {wrong.slot} (dev@example.test) (Kimi Free · Personal): no Kimi Code — it is on "
         "your personal workspace, whose plan is Free; no automatic choice takes it"
     )
     assert warning.fix is not None and warning.fix.startswith(
@@ -282,7 +285,7 @@ def test_a_login_with_no_kimi_code_is_out_of_automatic_choice_and_the_doctor_war
         f"{wrong.slot}`"
     )
     [listing] = [c for c in checks if c.name == "kimi-accounts"]
-    assert f"{right.slot} dev@example.test (Ultra · Acme Studio)" in listing.detail
+    assert f"{right.slot} dev@example.test (Kimi Ultra · Acme Studio)" in listing.detail
 
 
 def test_asq_says_the_fix_without_a_command_and_the_shell_says_it_whole(
