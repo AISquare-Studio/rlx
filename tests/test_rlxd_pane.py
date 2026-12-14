@@ -819,7 +819,9 @@ def test_the_agents_view_shows_it_live_and_types_into_it(ptys: Ptys) -> None:
             "role": "coder",
             "binary": "claude",
             "tmux_socket": SOCKET,
-            "pane_id": pty_id,  # where a row keeps its PTY (#88)
+            "host": "rlxd",
+            "pty_id": pty_id,
+            "pane_id": pty_id,  # what every read and key of it names, in memory (#88)
             "cwd": tempfile.gettempdir(),
             "created_at": "2026-12-14T10:00:00Z",
         }
