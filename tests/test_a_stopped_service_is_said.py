@@ -62,6 +62,8 @@ def _row(
     paths.aisquare_home().mkdir(parents=True, exist_ok=True)  # else the row waits for `home`'s
     instance = AnInstance(4242, __version__) if runs else None
     monkeypatch.setattr(service_host, "service_status", lambda: SimpleNamespace(instance=instance))
+    # An installed rlx's row: the suite runs from a checkout, whose row has no button (SV2).
+    monkeypatch.setattr(service_login, "not_an_install", lambda: None)
     monkeypatch.setattr(
         service_login,
         "at_login_state",
@@ -89,7 +91,10 @@ def test_the_doctor_reads_a_running_service_as_ok_with_nothing_to_press(
     row = _row(monkeypatch, runs=True, on=True)
 
     assert row.status is CheckStatus.ok
-    assert row.detail == f"runs (pid 4242), rlx {__version__}; it starts at login"
+    assert row.detail == (
+        f"runs (pid 4242), rlx {__version__}; it starts at login; "
+        f"its {'menu bar' if sys.platform == 'darwin' else 'tray'} icon has not said how it is yet"
+    )
     assert row.fix is None and row.offer is None
     assert _buttons(row) == []
 

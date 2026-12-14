@@ -39,6 +39,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("reports", "seal"),
     ("serve",),
     ("service",),  # tests/test_rlx_service.py; `run` runs until stopped, `start` a real process
+    ("app-entry",),  # tests/test_app_entry.py; `open` opens the person's terminal
     ("captain", "serve"),
     ("captain",),
     ("captain", "say"),
@@ -65,6 +66,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("whoami",),
     ("instances",),
     ("tidy",),
+    ("star",),  # the GitHub star ask's state (ST1): tests/test_star_engine.py
     ("auth", "status"),
     ("auth", "token"),
     ("ui",),
@@ -203,7 +205,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "group",
         )
     ),
-    *(("config", command) for command in ("list", "get", "set", "redaction", "reset")),
+    *(("config", command) for command in ("list", "get", "set", "unset", "redaction", "reset")),
     *(
         ("agents", command)
         for command in ("list", "scan", "status", "connect", "disconnect", "use", "refresh-hooks")
@@ -233,6 +235,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
         for command in ("show", "list", "tokens", "ledger", "stats", "backfill", "ship", "ping")
     ),
     *(("metrics", "share", command) for command in ("on", "off", "status", "preview", "reset-id")),
+    *(("power-saver", command) for command in ("on", "off", "status")),  # PS1
     *(
         ("persona", command)
         for command in (

@@ -490,6 +490,19 @@ LIKE_A_RELEASE = "rlx 9.9.9"
 LONG = "Payments, the whole of the billing and the ledgers, every region and every currency"
 """A project's name longer than the header's row has room for, at 80 columns and at 120."""
 
+MEASURED_AT = "0.10.2.1"
+"""The release the header's widths below were measured with. Where the long form fits moves
+with the release's length: "rlx 0.10.3" is two cells shorter, so its long form fits at 70
+columns for this machine and at 80 for a short name (RP1). The tests that draw the header at
+a width show this release, so they hold whatever the next one is; the real one's header is
+:func:`test_the_doctor_header_names_rlx_s_version_and_the_project_as_a_project`'s."""
+
+
+def _measured_release(monkeypatch: pytest.MonkeyPatch) -> str:
+    """rlx's name for itself while the app shows :data:`MEASURED_AT` as its version."""
+    monkeypatch.setattr(version_mod, "__version__", MEASURED_AT)
+    return version_mod.release_name()
+
 
 def _scratch() -> None:
     """Every test here runs in a scratch home of its own: never the developer's."""
@@ -593,13 +606,16 @@ def test_rlx_version_and_the_doctor_header_say_one_version(tmp_path: Path) -> No
     assert text.split(" · ")[0] == printed.output.strip()
 
 
-def test_the_machine_s_checks_name_rlx_s_version_and_this_machine(tmp_path: Path) -> None:
+def test_the_machine_s_checks_name_rlx_s_version_and_this_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No project: the header names rlx's version and "this machine"; at 70 columns, where the
-    long form does not fit, the short form, whole."""
+    long form does not fit (with :data:`MEASURED_AT`'s length), the short form, whole."""
     _scratch()
 
     assert _header().text == f"{RLX} · checks for this machine"
-    assert _header((70, 40)).row.rstrip() == f"{RLX} · this machine"
+    measured = _measured_release(monkeypatch)
+    assert _header((70, 40)).row.rstrip() == f"{measured} · this machine"
 
 
 @pytest.mark.parametrize(
@@ -630,20 +646,22 @@ def test_the_long_form_holds_while_it_leaves_the_name_its_fewest_cells(
 @pytest.mark.parametrize("columns", [70, 74, 80, 120])
 @pytest.mark.parametrize("name", [LIKE_A_RELEASE, LONG], ids=["like-a-release", "long"])
 def test_the_header_is_one_row_in_the_theme_s_ink_and_always_shows_some_of_the_name(
-    tmp_path: Path, theme: str, columns: int, name: str
+    tmp_path: Path, theme: str, columns: int, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Acceptance 2, a headless ``FleetApp`` at 70, 74, 80 and 120 columns, dark and light: the
     header is one row, drawn in the theme's own foreground, rlx's version first and whole. At
     120 the long form; narrower, where it would leave the name too few cells (at 70 to 73 it
     showed none, for every project: m1 of the review), the short form. A name too long for
-    the row is cut at its end with "…", and at least ``NAME_CELLS`` cells of it show."""
+    the row is cut at its end with "…", and at least ``NAME_CELLS`` cells of it show. Drawn
+    with :data:`MEASURED_AT`'s length, which these widths were measured with."""
     _seed(tmp_path, name)
+    measured = _measured_release(monkeypatch)
 
     header = _header((columns, 40), theme)
 
     assert header.height == 1, "one row"
     shown = header.row.rstrip()
-    prefix = f"{RLX} · checks for the project " if columns >= 120 else f"{RLX} · project "
+    prefix = f"{measured} · checks for the project " if columns >= 120 else f"{measured} · project "
     assert shown.startswith(prefix), shown
     part = shown.removeprefix(prefix)
     if part.endswith("…"):
@@ -651,6 +669,6 @@ def test_the_header_is_one_row_in_the_theme_s_ink_and_always_shows_some_of_the_n
         assert len(part) >= NAME_CELLS, f"some of the name shows: {shown!r}"
     else:
         assert part == name, shown
-    whole = f"{RLX} · checks for the project {name}"
+    whole = f"{measured} · checks for the project {name}"
     assert header.text == whole, "the header holds the whole line; the row says what fits"
     assert header.ink == header.foreground, f"{theme}: {header.ink.hex}, not the foreground"

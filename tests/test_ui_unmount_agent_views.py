@@ -32,6 +32,7 @@ from textual.widget import Widget
 from textual.widgets import Button
 from textual.worker import Worker, WorkerState, active_worker
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp, HelpScreen, Panes
 from aisquare.cli.ui.sidebar import AgentSelected, ProjectSelected
 from aisquare.cli.ui.stop import StopAgentScreen
@@ -600,7 +601,7 @@ def test_a_view_whose_pause_still_runs_waits_and_its_answer_is_still_said(
     seen = drive(go)
     assert seen["while it runs"] == [view_of(live)]
     assert seen["after"] == []
-    assert f"⏸ coder-00 paused: {KEPT}." in seen["told"]  # type: ignore[operator]
+    assert f"{icons.PAUSED_ICON} coder-00 paused: {KEPT}." in seen["told"]  # type: ignore[operator]
 
 
 def test_a_workers_answer_queued_on_a_view_as_it_goes_is_still_handled(
@@ -619,7 +620,7 @@ def test_a_workers_answer_queued_on_a_view_as_it_goes_is_still_handled(
         return fleet_service.StopReceipt(ended(live.agent), [], None)
 
     monkeypatch.setattr(fleet_service, "pause_agent", pause_agent)
-    paused = f"⏸ coder-00 paused: {KEPT}."
+    paused = f"{icons.PAUSED_ICON} coder-00 paused: {KEPT}."
 
     async def go(pilot: Pilot[None]) -> tuple[int, int, list[str]]:
         app = fleet_app(pilot)

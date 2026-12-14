@@ -155,8 +155,9 @@ def test_an_unrelated_set_and_unset_leaves_no_agent_table_and_holds_no_setting(
     from aisquare.core import paths
     from aisquare.core.harness import PLAIN_ROLE
 
-    for value in ("user", "project"):  # project is the default: set, then unset
-        result = runner.invoke(app, ["config", "set", "default_pool", value])
+    # Set, then unset (CF1: a `config set` of the default's own value is a setting too).
+    for verb in (["set", "default_pool", "user"], ["unset", "default_pool"]):
+        result = runner.invoke(app, ["config", *verb])
         assert result.exit_code == 0, result.output
     written = paths.config_path().read_text(encoding="utf-8")
     assert f"[fleet.roles.{PLAIN_ROLE}]" not in written

@@ -719,9 +719,11 @@ def is_kimi_model(model: str | None) -> bool:
     """THE answer to "is this model id Kimi's" (the R1 fold): one of :data:`KIMI_IDS`, under any
     context suffix or the CLI's ``kimi-code/`` prefix, or Kimi's spelling of one
     (:data:`_KIMI_FAMILY`). What prices a Kimi model as included, what tells a Kimi session's
-    model pins in an environment (``services.account_provider.inherited_routing``) and what
-    keeps a Kimi pin off the model ladder's check (``core.harness``) all ask this; the models a
-    slot may pin (``claude_provider.KIMI_MODELS``) are all Kimi's by it."""
+    model pins in an environment with no base URL (``services.account_provider.inherited_routing``)
+    and what keeps a Kimi pin off the model ladder's check (``core.harness``) all ask this; the
+    models a slot may pin (``claude_provider.KIMI_MODELS``) are all Kimi's by it. Beside a base
+    URL, the URL decides instead: a model variable spelled so next to an operator's own gateway
+    may be that gateway's alias."""
     if not model or not model.strip():
         return False
     lowered = canonical_model(model)
@@ -941,12 +943,16 @@ def included_note(model: str) -> str | None:
 
 @dataclass(frozen=True)
 class Check:
-    """One line of a Kimi slot's doctor row: ``ok``, its words, and a fix when not ok."""
+    """One line of a Kimi slot's doctor row: ``ok``, its words, and a fix when not ok; with
+    ``ui_fix``, what asq's Doctor says in its place, where the fix is a command to type (R13:
+    ``diagnostics`` builds every fix at a shell, so a ``program.shell_advice`` there gives the
+    shell's)."""
 
     name: str
     ok: bool
     detail: str
     fix: str | None = None
+    ui_fix: str | None = None
 
 
 def checks(
@@ -980,7 +986,13 @@ def checks(
         return found
     if restricted is False:
         mode = stat.S_IMODE(path.stat().st_mode)
-        found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
+        # asq names no command to type (R13; K1R of #824, MINOR 7): in words, and its own way.
+        in_app = f"make {path.name} readable by you alone, or {REKEY_IN_APP}, which writes it so"
+        found.append(  # by name: the asq sweep reads each ui_fix where it is set
+            Check(
+                "key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}", ui_fix=in_app
+            )
+        )
         return found
     key = read_key(provider)
     if key is None:
@@ -1044,12 +1056,15 @@ def checks(
 
 @dataclass(frozen=True)
 class DoctorRow:
-    """One Kimi slot's doctor row: ``ok`` when every check is, its words, and the first fix."""
+    """One Kimi slot's doctor row: ``ok`` when every check is, its words, and the first fix,
+    with what asq's Doctor says in its place where that fix has its own words
+    (:attr:`Check.ui_fix`)."""
 
     name: str
     ok: bool
     detail: str
     fix: str | None
+    ui_fix: str | None = None
 
 
 def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow | None:
@@ -1064,8 +1079,9 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     if fetch is None and ok:
         said += "; endpoint, key and model: checked with --live"
     head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
-    fix = next((check.fix for check in found if not check.ok and check.fix), None)
-    return DoctorRow(f"kimi-slot-{account.slot}", ok, head + said, fix)
+    first = next((check for check in found if not check.ok and check.fix), None)
+    fix, ui_fix = (first.fix, first.ui_fix) if first is not None else (None, None)
+    return DoctorRow(f"kimi-slot-{account.slot}", ok, head + said, fix, ui_fix)
 
 
 def listed_models(body: Any) -> set[str]:

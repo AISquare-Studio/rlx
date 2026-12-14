@@ -83,6 +83,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
+from aisquare.core.harness import model_family
 from aisquare.core.names import name_key
 from aisquare.core.spawn import untraced_env
 from aisquare.core.store import ContextStore, store_session
@@ -1938,6 +1939,42 @@ def http_get(
 
 _FAMILIES = core.MODEL_FAMILY_NAMES
 """The model families a per-family window or limit can name (``opus``, ``sonnet``…)."""
+
+UNKNOWN_FAMILY = "unknown"
+"""The ``family`` a pick weighs for an agent of AISquare's model ladders whose model is not on
+record (:func:`session_family`): every family's week and limit mark counts for it, the fullest
+week the one that blocks (:func:`family_week`, :meth:`LimitMark.blocks`). Weighed as no family
+at all, an agent whose session never reported its model was moved onto an account whose Opus
+week was spent, and refused on its first request. Never a window's name."""
+
+
+def session_family(agent: str | None, model: str | None) -> str | None:
+    """The model family a pick weighs for a session of ``agent`` running ``model`` (#277): for
+    an agent of AISquare's model ladders (``capabilities.model_ladders``: Claude Code), its
+    model's family (``harness.model_family``), else :data:`UNKNOWN_FAMILY`: no model on record,
+    or one of no family; ``None`` for an agent whose models are its own, whose accounts keep no
+    family weeks. ``agent`` ``None`` is the default agent's (``recorded_adapter``)."""
+    adapter = recorded_adapter(agent)
+    if adapter is None or not adapter.capabilities.model_ladders:
+        return None
+    return model_family(model) or UNKNOWN_FAMILY
+
+
+def family_week(reading: ClaudeUsage, family: str | None) -> tuple[str, float] | None:
+    """The family week that counts for an agent of ``family``, by name, and its percent USED:
+    that family's; for :data:`UNKNOWN_FAMILY` the fullest ``reading`` has, the one that refuses
+    it whichever family it runs (a tie goes to the first name, so the answer is one). ``None``
+    for no family, or no such week read."""
+    if family is None:
+        return None
+    weeks = reading.family_week_percent
+    if family == UNKNOWN_FAMILY:
+        if not weeks:
+            return None
+        name = max(sorted(weeks), key=lambda each: weeks[each])
+        return name, weeks[name]
+    own = weeks.get(family)
+    return None if own is None else (family, own)
 
 
 # --- why there is no reading, and what to do about it --------------------------------------------
@@ -4094,9 +4131,9 @@ def _floor_words(reading: ClaudeUsage | None, family: str | None, now: datetime)
     ):
         return "and no window has reset since"
     limiting = held.limiting
-    own = held.family_week_percent.get(family) if family is not None else None
-    if own is not None and (limiting is None or own >= (limiting.used_percent or 0.0)):
-        name = f"{family} week"
+    own = family_week(held, family)
+    if own is not None and (limiting is None or own[1] >= (limiting.used_percent or 0.0)):
+        name = f"{own[0]} week"
     elif limiting is None:
         return "and no window has reset since"
     elif limiting.name == SESSION_WINDOW:
@@ -4274,7 +4311,8 @@ def headroom_percent(reading: ClaudeUsage, family: str | None = None) -> float |
 
     Given the agent's model ``family`` (``core.harness.model_family``), that family's
     week counts too (#277): an Opus limit refuses an Opus agent exactly as a weekly one
-    does, and refuses no other family's.
+    does, and refuses no other family's. An agent whose family is not on record
+    (:data:`UNKNOWN_FAMILY`) is weighed by the fullest family week (:func:`family_week`).
 
     The FULLEST of the windows it has, percent used. A weekly limit refuses requests
     exactly as a five-hour one does, and an account that has spent its week builds no
@@ -4292,8 +4330,8 @@ def headroom_percent(reading: ClaudeUsage, family: str | None = None) -> float |
     always has.
     """
     used = reading.ranked_percent
-    own = reading.family_week_percent.get(family) if family is not None else None
-    return used if used is None or own is None else max(used, own)
+    own = family_week(reading, family)
+    return used if used is None or own is None else max(used, own[1])
 
 
 def describe_headroom(
@@ -4317,10 +4355,14 @@ def describe_headroom(
     spare = "" if left is None else f"{left:.0f}% left"
     lead = "" if first.name == SESSION_WINDOW else f"{first.name} "
     limiting = reading.limiting
-    own = reading.family_week_percent.get(family) if family is not None else None
+    week = family_week(reading, family)
     fullest = limiting.used_percent if limiting is not None else None
-    if own is not None and own > (first.used_percent or 0) and (fullest is None or own > fullest):
-        detail = f"{family} week {own:.0f}% used" + (f", {spare}" if spare else "")
+    if (
+        week is not None
+        and week[1] > (first.used_percent or 0)
+        and (fullest is None or week[1] > fullest)
+    ):
+        detail = f"{week[0]} week {week[1]:.0f}% used" + (f", {spare}" if spare else "")
         return f"{name} {lead}{first.used_percent:.0f}% used ({detail})"
     if limiting is not None and limiting != first and limiting.used_percent != first.used_percent:
         detail = f"{limiting.name} {limiting.used_percent:.0f}% used" + (
@@ -4364,7 +4406,10 @@ def fleet_headroom(
     *,
     now: datetime | None = None,
 ) -> HeadroomSummary:
-    """How much room the fleet has LEFT, from readings already taken. Pure: no disk, no network.
+    """How much room the fleet has LEFT, from readings already taken. No network; on disk, only
+    each slot's marker, which says whether a Kimi slot is in automatic selection
+    (:func:`counts_in_fleet`), through ``core.parsed_files``: a stat each time, read again only
+    when it changed.
 
     The formula, as the help screen quotes it:
 
@@ -4414,11 +4459,7 @@ def fleet_headroom_by_account(
     per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
     as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
     and ``week_left_by_account`` give each account's."""
-    enabled = [
-        account
-        for account in accounts
-        if not account.disabled and core.auto_selectable(account)  # a Kimi slot once opted in
-    ]
+    enabled = [account for account in accounts if counts_in_fleet(account)]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4474,6 +4515,15 @@ def fleet_headroom_by_account(
         limit_by_account=used_by,
         week_left_by_account=week_left,
     )
+
+
+def counts_in_fleet(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is one of the fleet's for its room: enabled, and one an automatic
+    pick may take (a Kimi slot once the owner opted it in, decision 100). The one test both the
+    figures (:func:`fleet_headroom_by_account`) and the words that count the accounts behind
+    them (:func:`counted_words`) apply, so the line never counts an account whose figures it
+    leaves out (#124 FL1)."""
+    return not account.disabled and core.auto_selectable(account)
 
 
 def limit_by_account(
@@ -4562,10 +4612,12 @@ def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
 def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
     """What the fleet line counts, before its first figure: ``All 3 Claude Code accounts``,
     ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
-    (another is disabled, and the figures leave it out), ``1 Kimi account``. A Kimi-backed slot
-    is named for Kimi, not for the Claude Code it runs, as its row is: by its listed provider
-    (``ClaudeAccountStatus.provider``), with no read of its folder."""
-    enabled = [status for status in counted if not status.account.disabled]
+    (another is disabled, and the figures leave it out), ``1 Kimi account``. An account the
+    figures leave out (:func:`counts_in_fleet`) is left out here too: a disabled one, and a Kimi
+    slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1). A
+    Kimi-backed slot is named for Kimi, not for the Claude Code it runs, as its row is: by its
+    listed provider (``ClaudeAccountStatus.provider``)."""
+    enabled = [status for status in counted if counts_in_fleet(status.account)]
     kinds = {
         "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
         for status in enabled
@@ -4955,8 +5007,9 @@ class LimitMark:
 
     def blocks(self, family: str | None) -> bool:
         """Whether it shuts the account to an agent of ``family``: a window every model
-        shares blocks everyone; a family's only that family (an unknown word is shared)."""
-        return self.window not in _FAMILIES or self.window == family
+        shares blocks everyone; a family's only that family (an unknown word is shared), and
+        an agent whose family is not on record (:data:`UNKNOWN_FAMILY`), which may run it."""
+        return self.window not in _FAMILIES or family in (self.window, UNKNOWN_FAMILY)
 
     def describe(self, *, now: datetime) -> str:
         """``weekly limit until Mon 00:00 (in 2d 4h), refused 10:42``."""
@@ -5060,25 +5113,31 @@ def provider_limit_notice(
 ) -> core.LimitNotice | None:
     """A Kimi quota message (``core.kimi_limit_notice``), from a Kimi-backed Claude Code slot
     or a Kimi Code CLI one, as a notice whose reset is the slot's own reading on record, when
-    one is (no request: a hook's read); ``None`` for any other message, which
-    :func:`core.parse_limit_notice` reads as it always did. The slot is ``agent``'s (the
-    session's: another agent may hold the same number), any agent's when ``None``. A slot that
-    cannot be found, or a store that cannot be read, costs the reading: the reset is then the
-    window's bound."""
+    one is (no request: a hook's read); ``None`` for any other message, and for a message of
+    any other slot or of one that cannot be found (#824's review, NIT 12), which
+    :func:`core.parse_limit_notice` reads as it always did. A Kimi Code CLI slot is one whose
+    agent's limits come from its errors (``AgentAccounts.limits_from_errors``): its every
+    request is Kimi's, where an Anthropic slot's turn that failed with such words is not. So a
+    Kimi session whose slot is gone gets no reset at all, where it got the window's bound: the
+    trade, as its message cannot be told from an Anthropic slot's. The slot is ``agent``'s (the
+    session's: another agent may hold the same number), any agent's when ``None``. A store
+    that cannot be read costs the reading: the reset is then the window's bound."""
     from aisquare.core.agent_adapters import claude_kimi
 
     if claude_kimi.limit_window(message) is None:
         return None
+    account = core.find_account(slot, agent) if slot is not None else None
+    if account is None or (
+        core.provider_fingerprint(account) is None
+        and not core.kind(account.agent).limits_from_errors
+    ):
+        return None
     moment = now or _now()
     reading: ClaudeUsage | None = None
-    account = core.find_account(slot, agent) if slot is not None else None
-    if account is not None and (
-        core.provider_fingerprint(account) is not None or core.kind(account.agent).network_usage
-    ):
-        with contextlib.suppress(sqlite3.Error, OSError):
-            reading = _on_record(
-                [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
-            ).get(account.slot)
+    with contextlib.suppress(sqlite3.Error, OSError):
+        reading = _on_record([account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment).get(
+            account.slot
+        )
     return core.kimi_limit_notice(message, now=moment, reading=reading)
 
 
@@ -5466,11 +5525,12 @@ def headroom_decision(
         key = account_key(account)
         reading = readings[key]
         percent = headroom_percent(reading, family)
-        own = reading.family_week_percent.get(family) if family is not None else None
-        if own is not None and own >= 100:
-            # Spent for this agent's family: it refuses the first request, so it is no
-            # answer at all, not even the least bad one a switch by hand takes (P0-W3c).
-            notes.append(f"headroom: {core.label(account)} skipped — its {family} week is spent")
+        week = family_week(reading, family)
+        if week is not None and week[1] >= 100:
+            # Spent for this agent's family (any family's, its own not on record): it refuses
+            # the first request, so it is no answer at all, not even the least bad one a
+            # switch by hand takes (P0-W3c).
+            notes.append(f"headroom: {core.label(account)} skipped — its {week[0]} week is spent")
         elif percent is not None:
             measured.append((account, percent))
             if (
@@ -5943,10 +6003,10 @@ def _week_of(reading: ClaudeUsage, family: str | None) -> tuple[float, datetime 
         limiting = reading.limiting
         used = headroom_percent(reading) or 0.0
         resets = limiting.resets_at if limiting is not None else None
-    own = reading.family_week_percent.get(family) if family is not None else None
-    if family is not None and own is not None and own > used:
-        used = own
-        resets = reading.family_week_resets_at.get(family) or resets
+    own = family_week(reading, family)
+    if own is not None and own[1] > used:
+        used = own[1]
+        resets = reading.family_week_resets_at.get(own[0]) or resets
     return used, resets
 
 
@@ -6384,6 +6444,66 @@ def _not_crossing(
     return choice if why is None else AccountChoice(None, None, [*choice.notes, why])
 
 
+def spent_on_record(
+    account: ClaudeAccount, family: str | None, *, now: datetime | None = None
+) -> str | None:
+    """Why ``account`` would refuse an agent of ``family`` now, by what is on record alone
+    (nothing is asked), in a clause that follows its name (``is spent — …``); ``None`` when
+    nothing on record says it would. What ``fleet switch --to`` checks before it moves an agent
+    there: an account named by hand reads no usage (``choose``'s flag rung).
+
+    First a limit mark in force that shuts it to ``family`` (:meth:`LimitMark.blocks`: the
+    account refused with that limit, or a reading saw that family's week spent), then its newest
+    reading on record for the login it holds now, however old, as a floor (:func:`_floor`):
+    usage only rises until its window resets, so a window, or ``family``'s week
+    (:func:`family_week`, the fullest one for :data:`UNKNOWN_FAMILY`), read 100 % used and not
+    reset since is spent now. Said with when it resets."""
+    moment = now or _now()
+    mark = next((m for m in marks_on(account, limit_marks(now=moment)) if m.blocks(family)), None)
+    if mark is not None:
+        return f"is spent — {mark.describe(now=moment)}"
+    recorded = by_account(
+        [account],
+        lambda batch: _recorded_usage(
+            batch,
+            _logins(batch, moment),
+            since=moment - LAST_GOOD_LOOKBACK,
+            now=moment,
+            current=False,
+        ),
+    )
+    last = recorded.get(account_key(account))
+    held = _floor(last, moment) if last is not None else None
+    if held is None:
+        return None
+    full: list[tuple[str, datetime | None]] = [
+        (_window_words(window.name), window.resets_at)
+        for window in held.windows
+        if window.used_percent is not None and window.used_percent >= 100
+    ]
+    week = family_week(held, family)
+    if week is not None and week[1] >= 100:
+        full.append((f"{week[0]} week", held.family_week_resets_at.get(week[0])))
+    if not full:
+        return None
+    # The one that lifts last: the account takes the agent again only once every one has.
+    name, until = max(full, key=lambda each: each[1] or moment)
+    if until is None:
+        return f"is spent — its {name} is 100% used"
+    when = until.astimezone().strftime("%a %H:%M")
+    distance = core.format_reset(until, now=moment, clock=False)
+    return f"is spent — its {name} is 100% used until {when} ({distance})"
+
+
+def _window_words(name: str) -> str:
+    """A window's name in a sentence: ``five-hour window``, ``week``, ``<name> window``."""
+    if name == SESSION_WINDOW:
+        return "five-hour window"
+    if name == WEEK_WINDOW:
+        return "week"
+    return f"{name} window"
+
+
 # --- before the limit (F2 of #400) ---------------------------------------------------------
 #
 # ``[accounts] before_limit`` moves (or, ``warn``, names) a fleet agent whose account reads
@@ -6474,10 +6594,9 @@ def line_reading(
         (reading.session_percent, reading.session_resets_at),
         (reading.week_percent, reading.week_resets_at),
     ]
-    if family is not None:
-        windows.append(
-            (reading.family_week_percent.get(family), reading.family_week_resets_at.get(family))
-        )
+    week = family_week(reading, family)
+    if week is not None:
+        windows.append((week[1], reading.family_week_resets_at.get(week[0])))
     over = [when for percent, when in windows if percent is not None and percent >= switch_at]
     resets = [when for when in over if when is not None]
     lifts_at = max(resets) if resets and len(resets) == len(over) else None
@@ -6527,8 +6646,8 @@ def room_on_record(
         reading = readings.get(account_key(account))
         if reading is None or not reading.available or is_kept(reading):
             return True
-        own = reading.family_week_percent.get(family) if family is not None else None
-        if own is not None and own >= 100:
+        week = family_week(reading, family)
+        if week is not None and week[1] >= 100:
             continue
         used = headroom_percent(reading, family)
         if used is None or used < switch_at:
@@ -7184,9 +7303,15 @@ def session_env(account: ClaudeAccount, base: Mapping[str, str] | None = None) -
     started from the Accounts page or from ``accounts run`` is not a board role
     and must not file its work under whichever traced session happened to
     start it.
+
+    With the agent's own switch for a session begun on another of its accounts
+    (``account_move_env``: ``accounts run <slot> --resume …`` of a session a switch moved),
+    unless ``base`` sets it.
     """
-    env = untraced_env(base)
-    return core.apply_launch_env(env, account, shell=base)
+    env = core.apply_launch_env(untraced_env(base), account, shell=base)
+    for name, value in get_adapter(account.agent).account_move_env().items():
+        env.setdefault(name, value)
+    return env
 
 
 def _leave_it_to_the_child(signum: int, frame: Any) -> None:

@@ -24,7 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import atomic
+from aisquare.core import atomic, paths
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider as provider
@@ -641,6 +641,49 @@ def test_every_launch_onto_a_kimi_slot_makes_sure_it_allows_rlxs_board_commands(
     account_provider.on_provider(["claude"], {}, None, agent=core.AGENT)
     theirs = sharing.settings_path(anthropic)
     assert not theirs.exists() or "task:*" not in theirs.read_text()
+
+
+@pytest.mark.parametrize("how", ["moved", "copied"])
+def test_a_launch_after_the_home_moved_reads_the_key_where_it_is_now(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, tmp_path: Path, how: str
+) -> None:
+    """K1R of #824, MINOR 8: the key helper is an absolute path, written at the add and at a
+    re-key only, and the home move leaves slots with hooks as they are. A home moved since left
+    it naming a file gone (Claude Code then had no key); a copy, the old home's key. The next
+    launch points it at the slot's key file where it is now, keeps the rest of the file, says
+    so once, and then writes nothing."""
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    old_key = account.config_dir / provider.KEY_FILE
+    assert _settings(account)["apiKeyHelper"] == provider.key_helper(old_key)
+
+    old_home = paths.aisquare_home()
+    new_home = tmp_path / "moved-home"
+    if how == "moved":
+        old_home.rename(new_home)
+    else:
+        shutil.copytree(old_home, new_home, symlinks=True)
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(new_home))
+    moved = service.resolve(str(account.slot))
+    routed = account_provider.of_account(moved)
+    assert routed is not None
+    new_key = routed.provider.key_path
+    assert new_key.is_relative_to(new_home) and new_key.read_text().strip() == FAKE_KEY
+    before = _settings(moved)
+
+    launched = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+
+    after = _settings(moved)
+    assert after["apiKeyHelper"] == provider.key_helper(Path(os.path.realpath(new_key)))
+    assert {k: v for k, v in after.items() if k != "apiKeyHelper"} == {
+        k: v for k, v in before.items() if k != "apiKeyHelper"
+    }
+    said = f"account {account.slot}'s key is read from {new_key} now"
+    assert any(note.startswith(said) for note in launched.notes), launched.notes
+    written = sharing.settings_path(moved).read_bytes()
+    again = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert sharing.settings_path(moved).read_bytes() == written, "once"
+    assert not any("key is read from" in note for note in again.notes), again.notes
 
 
 def test_the_board_rules_name_each_subcommand_under_both_spellings() -> None:

@@ -429,6 +429,35 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
 
 
+def test_accounts_usage_counts_only_the_kimi_slots_whose_figures_it_shows(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fleet line's count and its figures agree (#124 FL1): a fresh Kimi slot, read but out
+    of automatic selection until enabled (decision 100), is left out of both, as a disabled one
+    is; enabled, it is in both, its month with it. Its row is listed and read either way."""
+    _kimi_slot("a", auto=True)
+    fresh = _kimi_slot("b")
+    now = service._now()
+    kimi = _Kimi(
+        {
+            "sk-kimi-test-a": _usages(0.4, month=0.6, now=now),
+            "sk-kimi-test-b": _usages(0.2, month=0.3, now=now),
+        }
+    )
+    monkeypatch.setattr(service, "http_get", kimi)
+
+    def line() -> str:
+        result = runner.invoke(app, ["accounts", "usage", "--refresh"], env={"COLUMNS": "250"})
+        assert result.exit_code == 0, result.output
+        [said] = [row for row in result.output.splitlines() if "left now" in row]
+        assert "20% · resets in 2h" in " ".join(result.output.split()), result.output
+        return said
+
+    assert line() == "1 Kimi account: 40% left now · month: 0.4 of 1 account left"
+    assert claude_kimi.set_auto(fresh, True)
+    assert line() == "All 2 Kimi accounts: 55% left now · month: 1.1 of 2 accounts left"
+
+
 def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     fake_home: Path,
 ) -> None:
@@ -461,9 +490,10 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     ],
 )
 def test_kimis_three_limit_messages_read_for_their_window_and_reset(
-    message: str, window: str, bound: timedelta
+    fake_home: Path, message: str, window: str, bound: timedelta
 ) -> None:
-    notice = core.parse_limit_notice(message, now=NOW)
+    kimi = _kimi_slot("a")
+    notice = core.parse_limit_notice(message, now=NOW, account=kimi)
     assert notice is not None and notice.window == window
     # The message names no time: the most the window can still run (a month: the longest
     # billing cycle), so every Kimi limit leaves a mark to wait out.
@@ -474,13 +504,44 @@ def test_kimis_three_limit_messages_read_for_their_window_and_reset(
         available=True,
         windows=claude_kimi.windows_in(_usages(1.0, week=1.0, month=1.0)),
     )
-    read = core.parse_limit_notice(message, now=NOW, reading=reading)
+    read = core.parse_limit_notice(message, now=NOW, reading=reading, account=kimi)
     expected = {
         "session": NOW + timedelta(hours=2),
         "weekly": NOW + timedelta(days=3),
         "monthly": NOW + timedelta(days=20),
     }[window]
     assert read is not None and read.window == window and read.resets_at == expected
+
+
+@pytest.mark.parametrize("message", [KIMI_5H, KIMI_WEEK, KIMI_MONTH], ids=["5h", "week", "month"])
+def test_a_kimi_shaped_message_from_another_slot_is_no_kimi_quota(
+    fake_home: Path,
+    work: ProjectInfo,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    """#824's review, NIT 12: Kimi's quota wording was read for every agent's message, ungated,
+    so an Anthropic slot's turn that failed with such words parked its row with Kimi's bound and
+    left a limit mark that kept the slot out of every pick until then. Read for a Kimi-backed
+    slot alone (``core.provider_fingerprint``); any other's is read as Claude Code's, as before
+    Kimi: limited, with no reset and no mark."""
+    monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
+    monkeypatch.setattr(hooks_service, "_detach", lambda argv: None)
+    anthropic = _slot("work@example.com", "tok-work")
+    kimi = _kimi_slot("a")
+
+    _park(work, runner, "sess-anthropic", anthropic.slot, message)
+
+    state, resets = _state("sess-anthropic")
+    assert (state, resets) == ("limited", None)
+    assert service.limit_marks().get(service.account_key(anthropic)) is None
+    for slot in (None, anthropic.slot, 99):
+        assert service.provider_limit_notice(slot, message, now=NOW) is None
+    assert service.provider_limit_notice(kimi.slot, message, now=NOW) is not None  # the control
+    for account in (None, anthropic):
+        assert core.parse_limit_notice(message, now=NOW, account=account) is None
+    assert core.parse_limit_notice(message, now=NOW, account=kimi) is not None
 
 
 def test_throttles_and_claude_codes_own_notices_are_not_read_as_kimi_quotas() -> None:
@@ -1540,6 +1601,27 @@ def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path, mo
     assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
+def test_asqs_doctor_says_a_loose_key_file_in_words_never_a_chmod(fake_home: Path) -> None:
+    """K1R of #824, MINOR 7: the shell's fix stays ``chmod 600 <path>``, but asq's Doctor shows
+    a fix as written when it is no command of rlx's (``ui_way``), so the chmod reached asq
+    verbatim. There it is said in words, with asq's own way (the Accounts page's re-key, which
+    writes the file owner-only), naming no command (R13)."""
+    from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+    from aisquare.services import diagnostics
+
+    kimi = _kimi_slot("a")
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
+
+    rows = diagnostics._provider_slot_checks(live=False)
+
+    [row] = [each for each in rows if each.name == f"kimi-slot-{kimi.slot}"]
+    assert row.fix is not None and row.fix.startswith("chmod 600 "), row  # the shell's, as was
+    way = ui_way(row, {})
+    assert way is not None and "chmod" not in way and not names_a_command(way), way
+    assert claude_kimi.REKEY_IN_APP in way and "readable by you alone" in way, way
+
+
 def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1575,6 +1657,24 @@ def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     assert unknown is not None and unknown.ok
     assert "owner-only not verified (Windows did not say)" in unknown.detail
     assert "owner-only ACL set" not in unknown.detail  # never claimed unread
+
+
+def test_a_kimi_rows_name_hover_names_no_flag(fake_home: Path) -> None:
+    """K1R of #824, MINOR 7: the Accounts page's hover on a Kimi row's name said "picked only by
+    --account": a flag to type, in asq (R13). In words, with the page's own Enable."""
+    from rich.text import Text
+
+    from aisquare.cli.ui.views.accounts import AccountRow
+    from aisquare.cli.ui.views.doctor import names_a_command
+
+    status = service.describe(_kimi_slot("a"))
+    assert not core.auto_selectable(status.account), "a Kimi slot is off until enabled"
+
+    hover = AccountRow(status)._cell_tooltip("name", Text("kimi a")) or ""
+
+    assert "picked only where a spawn, a preset or a default names it" in hover, hover
+    assert "until you press Enable" in hover, hover
+    assert "--" not in hover and not names_a_command(hover), hover
 
 
 def test_doctor_lists_one_row_per_kimi_slot(
@@ -2164,12 +2264,20 @@ def test_one_kimi_model_predicate_answers_routing_pricing_and_the_ladder_alike(m
     """R1's fold, row 4: five answers to "is this model Kimi's" disagreed (``k3.1-pro-highspeed``
     was Kimi's to three and not to the seam; ``k2.8-preview`` was priced as included and not
     routed as Kimi). Now one (``claude_kimi.is_kimi_model``), and this fails if any of them
-    comes apart from it again."""
+    comes apart from it again. Its routing answer is for an environment with no base URL (a
+    window of a tmux server a Kimi pane started); beside one, the base URL decides, a Kimi
+    host's always and an operator's own gateway's never (#824's review, MINOR 5 and A)."""
     from aisquare.services import account_provider
 
     kimi = claude_kimi.is_kimi_model(model)
     pane = {name: model for name in claude_provider.MODEL_VARS}  # a pane's model pins
     assert bool(account_provider.inherited_routing(pane)) is kimi
+    gateway = {claude_provider.BASE_URL_VAR: "https://llm-gateway.corp.example"}
+    assert account_provider.inherited_routing({**pane, **gateway}) == ()
+    assert account_provider.inherited_routing(pane, inherited=gateway) == ()
+    kimi_url = {claude_provider.BASE_URL_VAR: claude_provider.REGIONS["global"]}
+    assert account_provider.inherited_routing({**pane, **kimi_url})
+    assert account_provider.inherited_routing(pane, inherited=kimi_url)
     assert (claude_kimi.included_note(model) is not None) is kimi
     assert (pricing.included_in_plan(model) is not None) is kimi
     if kimi:  # a Kimi model is off no ladder

@@ -35,6 +35,25 @@ def test_cache_reads_use_the_models_own_discount() -> None:
     assert pricing.cost_usd("claude-sonnet-5-5", million_read) == pytest.approx(0.10)
     assert pricing.cost_usd("claude-opus-5-5", million_read) == pytest.approx(0.20)
     assert pricing.cost_usd("claude-fable-5-1", million_read) == pytest.approx(0.25)
+    assert pricing.cost_usd("claude-fable-5-2", million_read) == pytest.approx(0.20)
+
+
+@pytest.mark.parametrize("model", ["claude-fable-5-2", "claude-mythos-5-2"])
+def test_fable_and_mythos_5_2_are_priced_at_their_list_rates(model: str) -> None:
+    """$8 / $40 per MTok, cache reads $0.20, writes $10 (5 minutes) and $16 (1 hour): the
+    claude-api skill bundled with Claude Code 2.1.340 (cached 2026-11-03). Claude Code names
+    the model with its context window, which prices as the bare id."""
+    million = 1_000_000
+    tokens = RequestTokens(
+        input=million,
+        cache_write_5m=million,
+        cache_write_1h=million,
+        cache_read=million,
+        output=million,
+    )
+    assert pricing.cost_usd(model, tokens) == pytest.approx(8.0 + 10.0 + 16.0 + 0.20 + 40.0)
+    assert pricing.cost_usd(f"{model}[1m]", tokens) == pricing.cost_usd(model, tokens)
+    assert pricing.weighted_tokens(model, RequestTokens(output=1)) == pytest.approx(5.0)
 
 
 def test_haiku_5_5_bills_a_long_prompt_at_the_long_rate() -> None:

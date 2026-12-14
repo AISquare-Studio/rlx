@@ -26,6 +26,7 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.widgets import Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
@@ -55,6 +56,10 @@ from tests import test_ui_shell as ui_suite
 from tests.test_codex_contract import ROLLOUT as CODEX_ROLLOUT
 from tests.test_codex_contract import TURN_CONTEXT
 from tests.test_ui_shell import Script, on_screen, on_slot, row_for, seed, settle
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+TESTER_ICON = icons.ROLE_ICON["tester"]
 
 # The shell suite's fixtures, bound here so pytest finds them for this module's tests
 # (``no_real_tmux`` is autouse there: every tmux call held to a private socket).
@@ -150,14 +155,15 @@ def test_the_info_line_reads_in_the_owners_order_with_effort_and_account() -> No
     manager = _status(label="manager", role="manager", state="waiting", effort="xhigh", slot=2)
     coder = _status()
     assert info_line(manager, LABELS, _claude({2: 42.0})).plain == (
-        "🧭 manager  ◦ waiting  work · 42%  claude-opus-5-5 xhigh"
+        f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  claude-opus-5-5 xhigh"
     )
     assert info_line(coder, LABELS, _claude({3: 87.0})).plain == (
-        "🔨 coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
+        f"{CODER_ICON} coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
     )
     full = _status(state="attention", detail="Claude needs your permission", slot=2)
     assert info_line(full, LABELS, _claude({2: 42.0})).plain == (
-        "🔨 coder-auth  ● attention  work · 42%  claude-opus-5-5 high  Claude needs your permission"
+        f"{CODER_ICON} coder-auth  ● attention  work · 42%  claude-opus-5-5 high  "
+        "Claude needs your permission"
     )
 
 
@@ -186,11 +192,16 @@ def test_the_header_names_the_agents_task_by_number_and_title_cut_to_fit() -> No
     line = info_line(_status(slot=2), LABELS, _claude({2: 42.0}), task=words)
     shown = "#14 Agent view: move a limited …"
     assert cell_len(shown) == TASK_KEEP and words.startswith(shown[:-1])
-    assert line.plain == f"🔨 coder-auth  ▶ working  work · 42%  {shown}  claude-opus-5-5 high"
+    assert (
+        line.plain
+        == f"{CODER_ICON} coder-auth  ▶ working  work · 42%  {shown}  claude-opus-5-5 high"
+    )
     short = info_line(_status(slot=2), LABELS, _claude({2: 42.0}), task="#3 Fix it").plain
-    assert short == "🔨 coder-auth  ▶ working  work · 42%  #3 Fix it  claude-opus-5-5 high"
+    assert (
+        short == f"{CODER_ICON} coder-auth  ▶ working  work · 42%  #3 Fix it  claude-opus-5-5 high"
+    )
     narrow = _cut(info_line(_status(slot=2), LABELS, _claude({2: 42.0}), width=37, task=words), 37)
-    assert narrow == "🔨 coder-auth  ▶ working  work · 42%…"  # the task gives way first
+    assert narrow == f"{CODER_ICON} coder-auth  ▶ working  work · 42% …"  # the task gives way first
 
 
 def _cut(line: Text, width: int) -> str:
@@ -212,14 +223,14 @@ def test_a_line_too_wide_gives_way_in_its_label_first() -> None:
     labels = {2: "work", 3: "max"}  # 1 and 4 unaliased: "plain claude", "account 4"
     coder = _status(label="coder-01k8zq7m", slot=3)
     line = info_line(coder, labels, usage, width=37)
-    assert _cut(line, 37) == "🔨 coder-01k8…  ▶ working  max · 42%…"
+    assert _cut(line, 37) == f"{CODER_ICON} coder-01k8z…  ▶ working  max · 42%…"
     assert line.plain.endswith("max · 42%  claude-opus-5-5 high")  # the rest, there to cut
     wide = info_line(coder, labels, usage, width=87)
-    assert wide.plain == "🔨 coder-01k8zq7m  ▶ working  max · 42%  claude-opus-5-5 high"
+    assert wide.plain == f"{CODER_ICON} coder-01k8zq7m  ▶ working  max · 42%  claude-opus-5-5 high"
     assert info_line(coder, labels, usage).plain == wide.plain  # no width: the whole label
     # A label that fits its room is not cut, though the rest is.
     assert _cut(info_line(_status(slot=3), labels, usage, width=37), 37) == (
-        "🔨 coder-auth  ▶ working  max · 42% …"
+        f"{CODER_ICON} coder-auth  ▶ working  max · 42%  …"
     )
 
 
@@ -233,17 +244,21 @@ def test_the_label_keeps_six_characters_and_a_narrower_row_is_cut_at_its_end() -
     def at_37(**fields: object) -> str:
         return _cut(info_line(_status(**fields), labels, usage, width=37), 37)  # type: ignore[arg-type]
 
-    assert at_37(label="coder-01m5d34v", slot=1) == "🔨 coder-…  ▶ working  plain claude …"
+    assert (
+        at_37(label="coder-01m5d34v", slot=1) == f"{CODER_ICON} coder-…  ▶ working  plain claude ·…"
+    )
     assert at_37(label="tester-01m5d34v", role="tester", state="waiting", slot=4) == (
-        "🧪 tester…  ◦ waiting  account 4 · 4…"
+        f"{TESTER_ICON} tester…  ◦ waiting  account 4 · 42…"
     )
     # The needs-you dot is one cell where the bell was two (OA3): the label keeps one more.
     assert at_37(label="coder-01m5d34v", state="attention", slot=2) == (
-        "🔨 coder-0…  ● attention  work · 42%…"
+        f"{CODER_ICON} coder-01…  ● attention  work · 42%…"
     )
     # The manager's label is shorter than the floor: never cut.
     manager = _status(label="manager", role="manager", state="waiting", slot=1)
-    assert info_line(manager, labels, usage, width=37).plain.startswith("🧭 manager  ◦")
+    assert info_line(manager, labels, usage, width=37).plain.startswith(
+        f"{MANAGER_ICON} manager  ◦"
+    )
 
 
 def test_the_effort_follows_the_model_and_is_left_out_while_unknown() -> None:
@@ -272,7 +287,7 @@ def test_with_no_slot_the_sessions_account_alone_and_with_neither_no_account() -
     line = info_line(by_hand, LABELS, _claude({1: 10.0, 2: 20.0, 3: 30.0})).plain
     assert "▶ working  .claude-work  claude-opus-5-5" in line, line  # no figure, no " · "
     neither = info_line(_status(slot=None, account=None), LABELS, _claude({3: 30.0})).plain
-    assert neither == "🔨 coder-auth  ▶ working  claude-opus-5-5 high"
+    assert neither == f"{CODER_ICON} coder-auth  ▶ working  claude-opus-5-5 high"
 
 
 def test_the_figure_is_the_window_that_limits() -> None:
@@ -339,7 +354,7 @@ def test_a_persona_badge_gives_way_before_the_session_figure_never_after() -> No
                 assert badge.endswith("…"), (width, plain)
     # A row with room for everything shows the whole badge, the label still padded.
     wide = agent_row_text(_status(slot=1, persona="skeptic"), 42.0, width=60).plain
-    assert wide == "🔨 coder-auth    ▶ #1·42% · skeptic"
+    assert wide == f"{CODER_ICON} coder-auth    ▶ #1·42% · skeptic"
     # Too narrow even for a cut badge: it is dropped, the figure is not.
     # Nothing after the figure (n1: '"·sk" not in tight' could not fail, as a cut badge
     # reads " · s…").
@@ -355,7 +370,7 @@ def test_the_persona_ends_the_info_line_and_is_the_first_thing_a_narrow_row_drop
     usage = _claude({3: 87.0})
     status = _status(persona="skeptic")
     bare = info_line(_status(), LABELS, usage)  # the same agent with no persona
-    assert bare.plain == "🔨 coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
+    assert bare.plain == f"{CODER_ICON} coder-auth  ▶ working  dev · 87%  claude-opus-5-5 high"
     assert info_line(status, LABELS, usage).plain == f"{bare.plain} · skeptic"
     wide = info_line(status, LABELS, usage, width=100)
     assert wide.plain == f"{bare.plain} · skeptic"
@@ -473,11 +488,14 @@ def test_no_hash_tmux_command_role_task_or_working_directory_in_the_info_line() 
 
 def test_an_exited_row_says_its_exit_once() -> None:
     line = info_line(_status(state="exited", exit_status=1, detail="exit 1"), LABELS).plain
-    assert "💤 exited(1)" in line
+    assert f"{icons.EXITED_ICON} exited(1)" in line
     assert "exit 1" not in line and "exited 1" not in line  # not a second time
     # Another detail on an exited row still shows, in the detail's place.
     gone = info_line(_status(state="exited", exit_status=None, detail="exit 3"), LABELS).plain
-    assert gone == "🔨 coder-auth  💤 exited  dev  claude-opus-5-5 high  exit 3"
+    assert (
+        gone
+        == f"{CODER_ICON} coder-auth  {icons.EXITED_ICON} exited  dev  claude-opus-5-5 high  exit 3"
+    )
 
 
 def test_the_detail_comes_last_after_the_account_and_the_model() -> None:
@@ -490,7 +508,7 @@ def test_the_detail_comes_last_after_the_account_and_the_model() -> None:
     )
     # Without an account, the detail follows the effort; without a session, the state.
     alone = _status(state="unknown", detail="tmux unavailable", session=False, slot=None)
-    assert info_line(alone, LABELS).plain == "🔨 coder-auth  · unknown  tmux unavailable"
+    assert info_line(alone, LABELS).plain == f"{CODER_ICON} coder-auth  · unknown  tmux unavailable"
     bare = _status(state="lost", detail="pane gone", slot=None)
     assert info_line(bare, LABELS).plain.endswith("claude-opus-5-5 high  pane gone")
 
@@ -690,7 +708,9 @@ def test_a_codex_rows_line_and_sidebar_figure_come_from_its_own_readings(tmp_pat
     # A Codex row is listed beside Claude Code's accounts, so its line names its agent, after
     # the account and its use (C1 of #120).
     line = info_line(status, {CODEX_SLOT: "codex-1"}, usage, named=True)
-    assert line.plain == "🔨 coder-1  ▶ working  codex-1 · 42%  codex  gpt-5.5-codex high"
+    assert (
+        line.plain == f"{CODER_ICON} coder-1  ▶ working  codex-1 · 42%  codex  gpt-5.5-codex high"
+    )
     assert agent_row_text(status, usage.get(("codex", CODEX_SLOT))).plain.endswith("▶ #5·42%")
     # Control: Claude Code's summary alone — what the line read before — has no figure for it.
     alone = info_line(status, {CODEX_SLOT: "codex-1"}, _claude(claude.limit_by_slot)).plain

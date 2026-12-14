@@ -509,14 +509,18 @@ def test_the_cap_reaches_the_command_the_gate_runs_not_just_the_report(
         ["pytest", "-W", "-n8"],
         ["pytest", "--deselect", "-n9"],
         ["python", "-m", "pytest", "-m", "-n=12", "tests"],
+        ["pytest", "--ramp", "-n8"],
     ],
-    ids=["k-expression", "k-word", "W-value", "deselect-value", "m-value-under-python"],
-)
+    ids=[
+        "k-expression", "k-word", "W-value", "deselect-value", "m-value-under-python",
+        "ramp-value",
+    ],
+)  # fmt: skip
 def test_an_option_s_value_is_never_read_as_n(command: list[str]) -> None:
     """Review of #765, 1: ``-k "-n 8"`` came back as ``-k -n3``, which changed what the run
     selects; ``-W -n8`` and ``--deselect -n9`` were rewritten too. Only a word that IS xdist's
     option is rewritten, never another option's value: the command runs as written, with no
-    line about it."""
+    line about it. ``--ramp`` is pytest-xdist 3.9.0's (CC1), which takes a duration."""
     capped = fleet_service.cap_test_workers(command, 3, cpus=14, environ={})
     assert capped.command == command
     assert capped.said == ()

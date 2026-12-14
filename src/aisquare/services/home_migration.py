@@ -492,7 +492,9 @@ def planned_move() -> Plan | None:
         )
     if layout == paths.NEW:
         old = Path.home() / paths.OLD_HOME_NAME
-        if not named and root.is_dir() and old.is_dir() and not old.is_symlink():
+        # ~/.aisquare the move's link to ~/.rlx is no second home: a junction on Windows
+        # without Developer Mode, which is_symlink says is none (JF1).
+        if not named and root.is_dir() and old.is_dir() and not _a_link(old):
             raise MigrationRefused(
                 f"both {paths.shown(old)} and {paths.shown(root)} are here: rlx uses "
                 f"{paths.shown(root)}, and {paths.shown(old)} is left as it is"
@@ -2284,8 +2286,9 @@ def _start_the_service_after_the_move(*, ran: bool) -> str | None:
     """The service once the home is moved, and in a finished move's resume (SV1): started again
     when it ran before the move (``ran``: this run stopped it, or the move's record says it
     ran), and started now when it did not but starts at login, as the next login would start
-    it, so the tray shows now and not only from that login. ``None`` when neither: a service
-    the person turned off stays off. A move refused or rolled back starts only what it stopped.
+    it, so the tray shows now and not only from that login, or is on by default with no item
+    yet (``service_login.on_by_default``, SV2). ``None`` when none: a service the person turned
+    off stays off. A move refused or rolled back starts only what it stopped.
 
     One that did not run starts from its login item as this install writes it for the home
     where it now is (``service_login.refresh_the_item``, as ``rlx service start`` refreshes it
@@ -2297,15 +2300,17 @@ def _start_the_service_after_the_move(*, ran: bool) -> str | None:
     from aisquare.services import service_host, service_login
 
     try:
-        if not service_login.starts_at_login():
+        at_login = service_login.starts_at_login()
+        # Or with no item yet, nothing chosen on the default home: on by default (SV2).
+        if not at_login and not service_login.on_by_default():
             return None
         service_login.refresh_the_item()
     except Exception as exc:  # never a fleet left paused for it
         return f"the {service_host.SERVICE} was not started ({_why_stopped(exc)})"
-    return _start_the_service_again(ran=False)
+    return _start_the_service_again(ran=False, by_default=not at_login)
 
 
-def _start_the_service_again(*, ran: bool = True) -> str:
+def _start_the_service_again(*, ran: bool = True, by_default: bool = False) -> str:
     """Start the rlx service :func:`_stop_the_service` stopped (``ran``), or one that did not
     run and starts at login (:func:`_start_the_service_after_the_move`), by this install: what
     the move says of it. It never raises: each caller resumes the fleet after it, and a service
@@ -2322,7 +2327,8 @@ def _start_the_service_again(*, ran: bool = True) -> str:
         again = " again" if ran else ""
         return f"the {service_host.SERVICE} did not start{again} ({_why_stopped(exc)})"
     if not ran:
-        return f"the {service_host.SERVICE} runs now (pid {service.pid}), as it starts at login"
+        why = service_host.why_it_runs_now(by_default)
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), {why}"
     return f"the {service_host.SERVICE} runs again (pid {service.pid})"
 
 
@@ -2882,7 +2888,7 @@ def _link_old_home(journal: Journal) -> None:
     if journal.named:
         return
     old, new = Path(journal.old_root), Path(journal.new_root)
-    if os.path.lexists(old) and (old.is_symlink() or _a_junction(old)):
+    if os.path.lexists(old) and _a_link(old):
         journal.linked = True
         return
     if os.path.lexists(old):
@@ -2906,9 +2912,16 @@ def _link_old_home(journal: Journal) -> None:
     journal.linked = True
 
 
-def _a_junction(path: Path) -> bool:
-    is_junction = getattr(os.path, "isjunction", None)
-    return bool(is_junction(path)) if is_junction is not None else False
+def _a_link(path: Path) -> bool:
+    """Whether ``path`` is a symbolic link or a Windows junction, by its own ``lstat``
+    (:func:`paths.is_link_or_junction`): what :func:`_link_old_home` leaves at ``~/.aisquare``,
+    a junction where Windows makes no symbolic link (no Developer Mode). A junction is told by
+    its reparse tag, which Python 3.11's ``lstat`` has too, where ``os.path.isjunction`` is
+    3.12's (JF1). ``False`` where it cannot be looked at, as ``os.path.islink`` says."""
+    try:
+        return paths.is_link_or_junction(os.lstat(path))
+    except (OSError, ValueError):
+        return False
 
 
 def _make_junction(target: Path, link: Path) -> bool:
@@ -3034,9 +3047,12 @@ def _roll_back_move(journal: Journal | None = None) -> bool:
 
 
 def _undo_link(journal: Journal) -> None:
-    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it."""
+    """The link ``~/.aisquare`` → ``~/.rlx`` removed, when the move made it: one the journal
+    says it made, or, after a crash between making it and writing that down, the link or
+    junction (:func:`_a_link`) at ``~/.aisquare`` once the root was renamed. ``os.unlink``
+    removes a junction as it does a link (JF1)."""
     old_root = Path(journal.old_root)
-    if journal.linked or (not journal.named and journal.flipped and old_root.is_symlink()):
+    if journal.linked or (not journal.named and journal.flipped and _a_link(old_root)):
         with contextlib.suppress(FileNotFoundError):
             old_root.unlink()
         journal.linked = False

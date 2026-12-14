@@ -306,7 +306,7 @@ class KimiHomeMode:
             "to Always Ask, which this launch's intent asks for"
         )
 
-    def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+    def resume_note(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
         """2.9.0 sets a resumed session's mode from ``--yolo`` or ``--auto``
         (``applyStartupModesToResumedSession``); with neither, an ``ask`` intent's, the session
         keeps the mode it last ran in (:func:`session_mode`), over its home's: one a person
@@ -365,6 +365,9 @@ class KimiAdapter:
     exit_command = "/exit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = MappingProxyType({})
+    #: None measured: no undo key was measured on 2.9.0, so the fleet UI's pane sends nothing
+    #: for ctrl+z (CZ1), never the byte that would suspend it.
+    undo_key: str | None = None
     accounts: AgentAccounts | None = kimi_accounts.KimiAccounts(install_hint)
     plugin: AgentPlugin | None = None
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
@@ -743,6 +746,12 @@ class KimiAdapter:
     def unattended_env(self) -> Mapping[str, str]:
         """None beyond every launch's (:data:`LAUNCH_ENV`): its survey and cache-expired
         dialog are kept out by the home's files (:meth:`fleet_settings`)."""
+        return MappingProxyType({})
+
+    def account_move_env(self) -> Mapping[str, str]:
+        """None: a Kimi Code session is resumed only under the ``KIMI_CODE_HOME`` it ran under
+        (``capabilities.resumes_across_homes``); a hand-over starts fresh with the brief, so
+        no login it began on is asked about."""
         return MappingProxyType({})
 
     def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:

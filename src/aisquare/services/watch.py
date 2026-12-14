@@ -28,7 +28,9 @@ under its lock). Per project with new items, the full items go to
 (``watch: 3 new (2 permission, 1 pr_approved): aisquare watch show <path>``); then the
 manager's guarded nudge (``fleet.nudge_manager``, P0-W2). A working manager gets the
 event at its turn's end: an event addressed to it is a wake (P1 WS-2's ``wake_class``).
-With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b).
+With ``[watch] auto_stop`` each tick also stops the finished workers (P2-W1b), unless
+``[fleet] auto_stop_finished`` is off (AS1b: ``autostop.reap_finished`` reads it), and wakes
+each one it parked that has something addressed to it waiting on the board (AS1).
 """
 
 from __future__ import annotations
@@ -125,6 +127,9 @@ class TickReport:
     nudged: list[str] = field(default_factory=list)
     stopped: list[str] = field(default_factory=list)
     """Labels of the finished workers auto-stop stopped this tick."""
+    woken: list[str] = field(default_factory=list)
+    """A line for each parked agent this tick woke, or whose wake was refused, for something
+    addressed to it (AS1, ``autostop.wake_waiting``)."""
     notes: list[str] = field(default_factory=list)
     """Lines for the operator: a source failing (once per streak), a GitHub error."""
     tidied: PassReport | None = None
@@ -139,6 +144,7 @@ class TickReport:
             "files": {pid: str(path) for pid, path in self.files.items()},
             "nudged": self.nudged,
             "stopped": self.stopped,
+            "woken": self.woken,
             "notes": self.notes,
             "tidied": self.tidied.as_json() if self.tidied is not None else None,
         }
@@ -383,7 +389,9 @@ class Watcher:
 
     def tick(self, now: datetime | None = None) -> TickReport:
         """Scan, then for each project with new items: the detail file, one ``watch`` event
-        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers.
+        to its manager, one nudge. Then, with ``[watch] auto_stop``, the finished workers (none
+        with ``[fleet] auto_stop_finished`` off, AS1b), and the parked ones something
+        addressed to them wakes (AS1).
 
         An item is marked seen only once its project's delivery went through: a delivery
         that raises (a busy store, say) is a note, and its items are new again next tick
@@ -454,6 +462,10 @@ class Watcher:
                     for done in autostop.reap_finished(autostop.every_project())
                     if done.stopped
                 ]
+            with contextlib.suppress(Exception):  # nor does a wake (AS1)
+                from aisquare.services import autostop
+
+                report.woken = [autostop.woken_said(w) for w in autostop.wake_waiting()]
         if self.tidy_job is not None:
             report.tidied = self.tidy_job.after_tick(now, notes)
         return report

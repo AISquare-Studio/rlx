@@ -29,11 +29,13 @@ from textual.pilot import Pilot
 from textual.widgets import DataTable, Static, TabbedContent
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import Panes, PaneSwitch
 from aisquare.cli.ui.board import GROUP_ROW, BoardPanel
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import CardChips, ProjectSelected
 from aisquare.core import tmux as tmux_core
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, SILENCE_OFF
 from aisquare.core.store import ContextStore, store_session
 from aisquare.models import (
     FleetAgent,
@@ -45,6 +47,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (
     Script,
@@ -292,12 +295,14 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     rung = [row.agent.label for row in rows if rings_the_bell(row)]
     on_the_lane = [label for kind, label in seen["kinds"] if kind in needs_model.AGENT_KINDS]
     assert rung == on_the_lane == ["coder-1", "coder-3"], (rung, seen["kinds"])
-    assert seen["chips"].count("●") == 1 and "⏳1" in seen["chips"], seen["chips"]
+    assert seen["chips"].count("●") == 1 and f"{icons.LIMITED_ICON}1" in seen["chips"], seen[
+        "chips"
+    ]
     assert "●" in seen["rows"]["coder-1"], seen["rows"]
     assert "●" not in seen["rows"]["coder-2"], "granted: the row moved on, as the lane did"
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
-        "2  🚫 coder-3 couldn't be moved: open it to move it",
+        f"2  {icons.NOT_MOVED_ICON} coder-3 couldn't be moved: open it to move it",
     ], seen["lane"]
 
 
@@ -490,7 +495,7 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime
     return alpha
 
 
-FAILED_ROW = "1  🚫 coder-1 can't be moved: open it to see why"
+FAILED_ROW = f"1  {icons.NOT_MOVED_ICON} coder-1 can't be moved: open it to see why"
 """``coder-1``'s lane row. The suite's home has no other account it could move to, and asq's
 view of it offers no *Move*: its row promises none (RA16). What its key does is the lane's
 heading's to say, once for every row (BF8)."""
@@ -525,7 +530,7 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
         return seen
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["opened"] == "agent-agt_coder_1"
 
@@ -641,7 +646,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
         }
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
     assert lane == [FAILED_ROW], lane
@@ -675,7 +680,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
     seen = drive(go)
     assert seen["on the feed at first"] and not seen["on the feed after"], seen
     assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", f"{icons.LIMITED_ICON}4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
 
 
@@ -781,3 +786,77 @@ def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset
     assert team_service.handover_failed_said("coder-x") == (
         "coder-x couldn't be moved: open it to move it"
     )
+
+
+# --- silence's critical-only choice (SM1): what each silence hears -------------------------
+
+
+def test_the_critical_needs_are_every_kind_but_an_agent_waiting_on_the_person() -> None:
+    """SM1: what silence's critical-only choice still hears is rlx failing with a person to act,
+    every kind but ``waiting`` (a permission, a dialog, a first message no turn took: nothing
+    broke). Named in full here, so a kind joining or leaving it is a change to this test."""
+    assert {
+        needs_model.FAILED,
+        needs_model.NOT_RESTARTED,
+        needs_model.LOST,
+        needs_model.CRASHED,
+        needs_model.MANAGER_DOWN,
+        needs_model.FLEET_DOWN,
+        needs_model.HANDOVER,
+    } == needs_model.CRITICAL
+    assert needs_model.CRITICAL | {needs_model.WAITING} == set(needs_model.KINDS)
+
+
+def test_each_silence_hears_its_kinds_and_rings_only_the_ones_that_ring() -> None:
+    """Silence off hears every kind; its critical-only choice the critical ones; silence none
+    (``needs.heard_kinds``). What rings stays :data:`needs.RINGS` within what is heard: a
+    failed hand-over is heard (the project's dot) and never rings, with silence off too."""
+    assert needs_model.heard_kinds(SILENCE_OFF) == set(needs_model.KINDS)
+    assert needs_model.heard_kinds(SILENCE_CRITICAL) == needs_model.CRITICAL
+    assert needs_model.heard_kinds(SILENCE_ALL) == frozenset()
+    critical_rings = needs_model.RINGS & needs_model.heard_kinds(SILENCE_CRITICAL)
+    assert critical_rings == needs_model.RINGS - {needs_model.WAITING}
+    assert needs_model.HANDOVER in needs_model.CRITICAL - needs_model.RINGS
+
+
+def test_the_bell_rings_for_a_kind_its_silence_hears_and_remembers_every_frame(
+    now: datetime,
+) -> None:
+    """``needs.Bell`` given what silence hears: in its critical-only choice an agent coming to
+    wait on the person rings nothing, a lost one rings once, and a spawn first seen held rings
+    only for a critical need (RA9b). In silence nothing rings, and every frame is remembered
+    whatever was heard, so a need that started unheard rings no later when silence goes."""
+    critical = needs_model.heard_kinds(SILENCE_CRITICAL)
+    every = needs_model.heard_kinds(SILENCE_OFF)
+    coder_1 = status("prj_alpha", "coder-1", "coder", "working")
+    coder_2 = status("prj_alpha", "coder-2", "coder", "working", minute=1)
+    waits = coder_1.model_copy(update={"state": "attention"})
+    lost = coder_2.model_copy(update={"state": "lost", "detail": "pane gone"})
+
+    def at(seconds: int) -> datetime:
+        return now + timedelta(seconds=seconds)
+
+    def spawned(label: str, state: str, exit_status: int | None = None) -> FleetAgentStatus:
+        row = status("prj_alpha", label, "coder", state, exit_status=exit_status)
+        return row.model_copy(update={"agent": row.agent.model_copy(update={"created_at": at(30)})})
+
+    bell = needs_model.Bell()
+    assert not bell.ring(needs_model.frame([coder_1, coder_2]), at(0), heard=critical)
+    assert not bell.ring(needs_model.frame([waits, coder_2]), at(1), heard=critical), "a wait"
+    assert bell.ring(needs_model.frame([waits, lost]), at(2), heard=critical), "lost: once"
+    assert not bell.ring(needs_model.frame([waits, lost]), at(3), heard=critical), "it stays"
+    assert not bell.ring(needs_model.frame([waits, lost]), at(4), heard=every), "seen: no late"
+    trusting, crashed = spawned("coder-3", "attention"), spawned("coder-4", "exited", 1)
+    rows = [waits, lost, trusting]
+    assert not bell.ring(
+        needs_model.frame(rows), at(31), born=needs_model.born(rows), heard=critical
+    ), "a spawn first seen waiting: unheard"
+    rows = [waits, lost, trusting, crashed]
+    assert bell.ring(
+        needs_model.frame(rows), at(32), born=needs_model.born(rows), heard=critical
+    ), "a spawn first seen crashed: heard, once"
+
+    quiet = needs_model.Bell()
+    assert not quiet.ring(needs_model.frame([coder_1, coder_2]), at(0), heard=frozenset())
+    assert not quiet.ring(needs_model.frame([coder_1, lost]), at(1), heard=frozenset())
+    assert not quiet.ring(needs_model.frame([coder_1, lost]), at(2), heard=every), "no late"

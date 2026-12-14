@@ -36,6 +36,8 @@ from textual.widgets import Static, TabbedContent
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
+from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import (
@@ -47,6 +49,7 @@ from aisquare.cli.ui.sidebar import (
     GroupHeader,
     ProjectTitle,
     agent_row_text,
+    bells_of,
     group_header_text,
     project_chips_text,
     state_styles,
@@ -68,6 +71,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
     theme_variable_defaults,
 )
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, SILENCE_OFF, Silence
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent
 from aisquare.services import needs as needs_model
@@ -180,7 +184,39 @@ def test_a_group_header_shows_one_dot_and_no_count() -> None:
         group, _undo = groups_service.create_group(store, "tools", [project.id])
     entry = GroupEntry(group=group, members=[project], pinned_members=[])
     agents = {project.id: _agents("working", "attention", "attention")}
-    assert group_header_text(entry, agents).plain == f"▾ 📁 tools  3 · {MARK}"
+    assert (
+        group_header_text(entry, agents).plain
+        == f"▾ {icons.with_icon(icons.GROUP_ICON, 'tools')}  3 · {MARK}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("silence", "drawn"),
+    [(SILENCE_OFF, (True, True)), (SILENCE_CRITICAL, (False, True)), (SILENCE_ALL, (False, False))],
+    ids=["silence off", "critical-only", "silence"],
+)
+def test_the_project_dot_counts_only_the_needs_its_silence_hears(
+    silence: Silence, drawn: tuple[bool, bool]
+) -> None:
+    """SM1: the card's and the group header's dot count the needs silence still hears
+    (``needs.heard_kinds``): with silence off, every one; in its critical-only choice an agent
+    lost, never one waiting on the person; in silence, none. ``drawn``: whether a project whose
+    one need is a wait draws it, then one with an agent lost as well."""
+    heard = needs_model.heard_kinds(silence)
+    project = ProjectInfo(id="prj_alpha", root=Path("/w/alpha"))
+    with store_session() as store:
+        store.onboard_project(project)
+        group, _undo = groups_service.create_group(store, "tools", [project.id])
+    entry = GroupEntry(group=group, members=[project], pinned_members=[])
+    shown = []
+    for rows in (_agents("working", "attention"), _agents("working", "attention", "lost")):
+        card = MARK in project_chips_text(project, rows, heard=heard).plain
+        header = MARK in group_header_text(entry, {project.id: rows}, heard=heard).plain
+        assert card == header, (rows, card, header)
+        shown.append(card)
+    assert tuple(shown) == drawn
+    counted = bells_of(_agents("working", "attention", "lost"), heard)
+    assert counted == {SILENCE_OFF: 2, SILENCE_CRITICAL: 1, SILENCE_ALL: 0}[silence]
 
 
 def test_the_words_go_where_the_mark_goes() -> None:
@@ -403,7 +439,9 @@ def test_drawn_the_mark_sits_where_the_bell_was_and_cuts_nothing_more(
     row = row.model_copy(update={"agent": row.agent.model_copy(update={"account_slot": 1})})
     now = agent_row_text(row, 42.0, width=seen["row width"]).plain
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(STATE_CHIP, "attention", (BELL, "bold red"))
+        # STATE_CHIP is read-only (it reads each mark from the set drawn, IC1): today's table
+        # with the bell, as a copy, for this one row.
+        patch.setattr(sidebar_mod, "STATE_CHIP", {**STATE_CHIP, "attention": (BELL, "bold red")})
         then = agent_row_text(row, 42.0, width=seen["row width"]).plain
     assert cell_len(now) <= cell_len(then) and now.endswith("#1·42%"), (now, then)
     assert len(now.split(MARK)[0]) >= len(then.split(BELL)[0]), (now, then)

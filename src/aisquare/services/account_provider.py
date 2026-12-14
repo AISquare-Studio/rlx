@@ -30,6 +30,7 @@ No value of a key, a token or a header is ever read into a message here: names a
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -189,7 +190,12 @@ class OnProvider:
 
 
 def on_provider(
-    argv: Sequence[str], env: dict[str, str], routed: Routed | None, *, agent: str
+    argv: Sequence[str],
+    env: dict[str, str],
+    routed: Routed | None,
+    *,
+    agent: str,
+    inherited: Mapping[str, str] | None = None,
 ) -> OnProvider:
     """THE provider rewrite of a launch's ``argv`` (the binary first) and ``env`` (in place),
     keyed on ``routed``, the slot the launch runs on as its environment says it
@@ -199,8 +205,10 @@ def on_provider(
 
     - :func:`scrub` (both ways: onto another provider's slot, the tracing routing and the
       logins Claude Code would prefer to its key; onto the agent's own, a Kimi session's
-      routing inherited from its pane). Idempotent: ``rlx launch`` scrubs before its tracing
-      wiring reads the environment, and this finds nothing more;
+      routing inherited from its pane, told in ``inherited`` too, the environment the launch
+      was started with, for an ``env`` that has lost its base URL already). Idempotent:
+      ``rlx launch`` scrubs before its tracing wiring reads the environment, and this finds
+      nothing more;
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
       Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
@@ -208,13 +216,14 @@ def on_provider(
     - on another provider's slot, rlx's board commands allowed in its own settings.json
       (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
       resume or switch onto a slot made before the add wrote them otherwise waited for a person
-      at its first ``aisquare board`` (board #31421).
+      at its first ``aisquare board`` (board #31421); and its key helper reading the key where
+      its key file is now, which a home moved or copied since the add left naming the old place.
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
     notes: list[str] = []
-    dropped = scrub(env, routed)
+    dropped = scrub(env, routed, inherited=inherited)
     if dropped:
         notes.append(scrub_note(routed, dropped))
     if routed is not None:
@@ -237,9 +246,11 @@ def allow_board(routed: Routed) -> list[str]:
     when it is so. A line when it changed, naming the rules taken out, and one when it could
     not, which never stops the launch: its agent then asks before each. And a line naming what
     its own deny refuses of them (:func:`denied_board`): a deny is the owner's, never dropped,
-    and Claude Code refuses what it covers whatever the allow says."""
+    and Claude Code refuses what it covers whatever the allow says. First, that its key helper
+    reads the key where it is now (:func:`keep_key_helper`), and a line when it did not."""
     from aisquare.core import claude_sharing
 
+    notes = keep_key_helper(routed)
     rules = claude_provider.board_rules()
     retired = claude_provider.retired_board_rules()
     taken_out = claude_sharing.allowing(routed.account, retired)
@@ -247,10 +258,10 @@ def allow_board(routed: Routed) -> list[str]:
         changed = claude_sharing.allow_rules(routed.account, rules, retired=retired)
     except (claude_sharing.SharingError, OSError) as exc:
         return [
+            *notes,
             f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
-            "its agent asks before each"
+            "its agent asks before each",
         ]
-    notes = []
     if changed:
         commands = claude_provider.board_commands_said()
         notes.append(
@@ -270,6 +281,40 @@ def allow_board(routed: Routed) -> list[str]:
             f"that covers of rlx's board commands ({stopped})"
         )
     return notes
+
+
+def keep_key_helper(routed: Routed) -> list[str]:
+    """Make sure the slot a launch runs on reads its key where its key file is now: its
+    settings.json's ``apiKeyHelper`` names the file by an absolute path, written at the add and
+    at a re-key only, so a home moved or copied since left it naming the old place
+    (``claude_provider.stale_key_helper``; K1R of #824, MINOR 8). Rewritten here, the rest of
+    the file kept; nothing written, and nothing said, when it is right. A line when it changed,
+    and one when it could not, which never stops the launch: its agent then finds no key at the
+    old place, as before. A slot with no settings.json of its own, or one that is a link, is
+    left alone (``claude_sharing.allow_rules`` says so of the link)."""
+    from aisquare.core import atomic, claude_sharing
+
+    target = claude_sharing.settings_path(routed.account)
+    key_path = routed.provider.key_path
+    try:
+        if target.is_symlink() or not target.is_file():
+            return []
+        own = claude_sharing.read_settings(target, "its own settings.json")
+        helper = claude_provider.stale_key_helper(own.get(claude_provider.KEY_HELPER), key_path)
+        if helper is None:
+            return []
+        atomic.write_replacing(
+            target, json.dumps({**own, claude_provider.KEY_HELPER: helper}, indent=2) + "\n"
+        )
+    except (claude_sharing.SharingError, OSError) as exc:
+        return [
+            f"{routed.name}'s settings.json still reads its key from where it was ({exc}): "
+            f"its key file is {key_path} now"
+        ]
+    return [
+        f"{routed.name}'s key is read from {key_path} now: its home moved or was copied since "
+        "its key was written"
+    ]
 
 
 def denied_board(account: ClaudeAccount) -> list[str]:
@@ -304,7 +349,9 @@ def auto_mode_note(routed: Routed) -> str:
     )
 
 
-def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
+def scrub(
+    env: dict[str, str], routed: Routed | None, *, inherited: Mapping[str, str] | None = None
+) -> list[str]:
     """Drop from ``env``, in place, what a launch on ``routed`` must not carry, and return the
     names dropped (never their values). Both ways, as a launch's agent would otherwise send one
     provider's credential to the other's host:
@@ -319,9 +366,12 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     - onto the agent's own provider's (``None``): what a session on such a slot handed its
       children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
       server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
+      ``inherited`` is the environment the launch was started with, for an ``env`` that has
+      lost its base URL already: ``accounts run``'s (``claude_accounts.session_env``) drops it
+      with the tracing variables, and the Kimi pane's model pins and logins stay.
     """
     if routed is None:
-        names: tuple[str, ...] = inherited_routing(env)
+        names: tuple[str, ...] = inherited_routing(env, inherited=inherited)
     else:
         names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
     dropped: list[str] = []
@@ -332,22 +382,37 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     return dropped
 
 
-def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
+def inherited_routing(
+    env: Mapping[str, str], *, inherited: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
     """The variables in ``env`` a session on another provider's slot handed its children: Claude
     Code puts its settings' ``env`` into its own environment, so every process a Kimi-backed
     session starts (a tool's shell, a hook, an ``rlx launch`` typed in its pane) carries the
-    slot's base URL and model pins (measured on 2.1.335). Named when the base URL is a Kimi
-    host's or a model variable names a Kimi id; then the slot's whole settings block goes:
-    base URL, model pins, effort and context window, and every login variable beside them
+    slot's base URL and model pins (measured on 2.1.335). Then the slot's whole settings block
+    goes: base URL, model pins, effort and context window, and every login variable beside them
     (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
     shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
-    would otherwise reach the Anthropic API. Empty for any other environment."""
+    would otherwise reach the Anthropic API. Empty for any other environment.
+
+    The base URL decides when there is one, ``env``'s, else ``inherited``'s (the environment a
+    launch was started with, for an ``env`` that has lost it): a Kimi host's
+    (``claude_provider.kimi_region``), which a Kimi slot's settings always set, names the block;
+    any other is an operator's own gateway, whose model alias may read as a Kimi id
+    (``ANTHROPIC_MODEL=kimi-k2``) and whose base URL, logins and cloud provider stay (#824's
+    review, MINOR 5). With no base URL at all, a model variable naming a Kimi id
+    (``claude_kimi.is_kimi_model``) marks it: a tmux server first started from a Kimi pane holds
+    the pane's pins and key with its base URL stripped (``core.spawn.tmux_client_env``), and
+    hands them to every window it opens (#824's re-review, A)."""
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    routed_url = bool(base_url) and claude_provider.kimi_region(base_url) is not None
-    kimi_model = any(
-        claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
-    )
-    if not (routed_url or kimi_model):
+    if not base_url and inherited is not None:
+        base_url = inherited.get(claude_provider.BASE_URL_VAR, "").strip()
+    if base_url:
+        kimi = claude_provider.kimi_region(base_url) is not None
+    else:
+        kimi = any(
+            claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
+        )
+    if not kimi:
         return ()
     return (
         claude_provider.BASE_URL_VAR,

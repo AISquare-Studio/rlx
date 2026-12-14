@@ -45,8 +45,10 @@ no_tmux = _no_tmux
 script = _script
 
 T = TypeVar("T")
-SIZE = (120, 53)
-"""Where Confirm covers cells of *Stop all…* and of *Pause all…* with one agent."""
+SIZE = (120, 36)
+"""Where Confirm covers cells of *Stop all…* and of *Pause all…* with one agent. Since SU2's hub
+(no line under a link) both are covered at 120x35 to 120x38, so a height inside it, a line to
+spare each way; a move of the hub's Fleet row can take it away, and the premise says so."""
 DOUBLE = FleetApp.CLICK_CHAIN_TIME_THRESHOLD / 2
 """The second press of a double-click, this long after the first."""
 APART = FleetApp.CLICK_CHAIN_TIME_THRESHOLD * 2

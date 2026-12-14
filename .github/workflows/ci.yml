@@ -139,7 +139,7 @@ jobs:
       # job" (review of #307). uv itself is pinned, so a uv release cannot turn the
       # lock check red on its own; a relock with a newer uv still checks.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -185,8 +185,10 @@ jobs:
     # twice (run 45857783948). Refreshing .test_durations does not even it out: a few
     # tests take 95-165 s, and one test's time varies up to sixfold between runs, so a
     # shard lands 15-30% off its leg's mean whatever the split (#47). Linux gets 25, as
-    # Windows has; the coverage leg 35.
-    timeout-minutes: ${{ matrix.leg == 'py3.12' && 35 || 25 }}
+    # Windows has. The coverage leg had 35 until 0.10.4, whose suite takes 22-32 minutes a
+    # green py3.12 shard, and 35 cut shard 2/4 99% through, twice (runs 48817457855 and
+    # 48847733638): it gets 50.
+    timeout-minutes: ${{ matrix.leg == 'py3.12' && 50 || 25 }}
     strategy:
       fail-fast: false
       # Each leg's suite as `shards` jobs: `leg` x `shard`, each leg's settings added
@@ -231,7 +233,7 @@ jobs:
 
       # Pinned as in `lint`, and why is said there.
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -729,7 +731,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10.4.1
         with:
           version: "0.13.0"
           enable-cache: true
@@ -845,6 +847,16 @@ jobs:
               [f"aisquare{suffix}", "--help"],
           ):
               subprocess.run([str(bindir / argv[0]), *argv[1:]], check=True)
+
+          # The app entry's icons ship in the wheel (AE1): the package data the entry copies.
+          icons = (
+              "from importlib import resources\n"
+              "names = {p.name for p in resources.files('aisquare.assets.app_entry').iterdir()}\n"
+              "wanted = {'rlx.svg', 'rlx.icns', 'rlx-16.png', 'rlx-48.png', 'rlx-256.png'}\n"
+              "assert wanted <= names, sorted(wanted - names)\n"
+          )
+          python = bindir / f"python{suffix}"
+          subprocess.run([str(python), "-c", icons], check=True)
 
           # Remote works out of the box (#34): with no extra, the bundled ngrok
           # imports and the server starts and serves its page, in a home of its own.

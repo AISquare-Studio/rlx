@@ -287,7 +287,10 @@ def _start(
         return real(project, spawn=spawns, live=lambda p: [], **kwargs)
 
     monkeypatch.setattr(first_run, "start_fleet", scripted)
-    first_run.start_on_agent(_project(root), which=which)
+    # Two coders asked for: Welcome asks none since ON1, and with none every "each coder
+    # keeps its agent" below held of no coder at all.
+    first_run.start_on_agent(_project(root), coders=2, which=which)
+    assert sum(role == "coder" for role, _kwargs in spawns.calls) == 2, spawns.calls
     return spawns
 
 

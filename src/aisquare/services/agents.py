@@ -245,18 +245,20 @@ def other_home_said(other: agent_core.OtherHome) -> str:
 def add_own_account(name: str, *, app: bool = False) -> str:
     """This home's own way to give ``name`` an account, as a clause: the command at a shell,
     the Accounts page's button in asq (R13), or that alone with ``app`` (a doctor row's
-    ``ui_fix``, which is built at a shell)."""
+    ``ui_fix``, which is built at a shell). The page's words as #849 left them: *+ Add account*
+    adds the default agent's, and its ▾ lists every other kind (K1R of #824, MINOR 3)."""
     from aisquare.core import claude_accounts as accounts_core  # lazy, as its other readers
 
     adapter = get_adapter(name)
-    in_app = (
-        f"add an account of this home's own with + Add {accounts_core.agent_noun(name)} "
-        "account on the Accounts page"
+    # No --agent for the agent whose slots predate the others (``AgentAccounts.legacy_slots``),
+    # whose account *+ Add account* adds; the ▾ lists every other kind.
+    legacy = adapter.accounts is None or adapter.accounts.legacy_slots
+    button = (
+        "+ Add account" if legacy else f"+ Add account's ▾, then {accounts_core.agent_label(name)},"
     )
+    in_app = f"add an account of this home's own with {button} on the Accounts page"
     if app:
         return in_app
-    # No --agent for the agent whose slots predate the others (``AgentAccounts.legacy_slots``).
-    legacy = adapter.accounts is None or adapter.accounts.legacy_slots
     flag = () if legacy else ("--agent", name)
     return prog.shell_advice(
         f"add an account of this home's own: {prog.words('accounts', 'add', *flag)}", app=in_app

@@ -25,7 +25,7 @@ from textual.widgets._toast import Toast
 
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.sidebar import AgentSelected, AppSettingsSelected
-from aisquare.cli.ui.stop import ASK_AGAIN_WHERE, DONT_ASK, StopAgentScreen, grace_seconds
+from aisquare.cli.ui.stop import DONT_ASK, StopAgentScreen, ask_again_where, grace_seconds
 from aisquare.cli.ui.views.agent import AgentView
 from aisquare.cli.ui.views.app_settings import NOT_ASKING_LINE
 from aisquare.core import paths
@@ -264,7 +264,7 @@ def test_ticked_stop_or_force_saves_dont_ask_again_for_good(
     assert seen["dialog open"] is False
     toasts = seen["said"]
     assert isinstance(toasts, list)
-    assert f"Stop will not ask again. {ASK_AGAIN_WHERE} turns it back on." in toasts
+    assert f"Stop will not ask again. {ask_again_where()} turns it back on." in toasts
 
     async def relaunched(pilot: Pilot[None]) -> tuple[bool, bool, bool]:
         app = fleet_app(pilot)

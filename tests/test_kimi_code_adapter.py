@@ -732,11 +732,11 @@ def test_a_resume_with_no_mode_flag_says_the_mode_its_session_keeps(
     home = _kimi_home(tmp_path, None)
     _wire(home, *modes)
     assert KIMI.home_mode is not None
-    assert KIMI.home_mode.resumed(home, ["--plan"], SID) == (
+    assert KIMI.home_mode.resume_note(home, ["--plan"], SID) == (
         f"Kimi Code resumes {SID} in the permission mode it last ran in, {named}: Kimi Code "
         "cannot be started asking on a resume, so the session keeps its own"
     )
-    assert KIMI.home_mode.resumed(home, ["--yolo"], SID) is None
+    assert KIMI.home_mode.resume_note(home, ["--yolo"], SID) is None
     from aisquare.core.agent_adapters import kimi
 
     assert kimi.session_mode(home, "../../etc") is None

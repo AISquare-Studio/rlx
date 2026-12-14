@@ -1113,8 +1113,8 @@ READ_ELSEWHERE: dict[str, Made] = {
         "the launch's model resolution's notes",
     ),
     f"{_FLEET}::spawn::kept": Made(
-        ((f"{_KIMI}::KimiHomeMode.resumed", "returns"),),
-        "the mode a resumed session keeps (``AgentHomeMode.resumed``; #110 round 4): Kimi Code's",
+        ((f"{_KIMI}::KimiHomeMode.resume_note", "returns"),),
+        "the mode a resumed session keeps (``AgentHomeMode.resume_note``, #110 round 4): Kimi's",
     ),
     f"{_FLEET}::switch::choice.notes": Made(_HANDED_OVER, "the hand-over's account notes"),
     f"{_FLEET}::switch::receipt.failures": Made(_RESPAWNED, "the replacement's spawn receipt"),

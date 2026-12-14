@@ -2067,6 +2067,9 @@ class ContextStore(Protocol):
         self, project_id: str, session_id: str, kind: str, *, since: datetime
     ) -> TeamEvent | None: ...
     def latest_seq(self, project_id: str) -> int: ...
+    def newest_event_seq(self) -> int: ...
+    def tasks_done_after(self, seq: int) -> int: ...
+    def first_event_at(self) -> datetime | None: ...
     def terminal_events(self, project_id: str) -> dict[str, TeamEvent]: ...
     def set_codename(self, project_id: str, codename: str) -> ProjectInfo: ...
     def swap_codename(self, project_id: str, codename: str) -> tuple[str | None, ProjectInfo]: ...
@@ -2092,6 +2095,7 @@ class ContextStore(Protocol):
     def fleet_agents(self, project_id: str, *, live_only: bool = False) -> list[FleetAgent]: ...
     def live_fleet_agent_ids_written(self, project_id: str) -> list[str]: ...
     def live_fleet_agents(self) -> list[FleetAgent]: ...
+    def has_fleet_agent_rows(self) -> bool: ...
     def fleet_label_heads(self, project_id: str | None = None) -> list[FleetAgent]: ...
     def fleet_agents_ended_since(self, project_id: str, since: datetime) -> list[FleetAgent]: ...
     def fleet_live_counts(self, since: datetime) -> dict[str, int]: ...
@@ -5638,6 +5642,28 @@ class SqliteStore:
         ).fetchone()
         return int(row[0])
 
+    def newest_event_seq(self) -> int:
+        """The newest board event's number on any board (``0`` for none): where the star
+        engine's look for tasks done starts (``services.star``). The key's own maximum."""
+        row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM team_event").fetchone()
+        return int(row[0])
+
+    def tasks_done_after(self, seq: int) -> int:
+        """How many tasks reached done (``task_done``) on any board after event ``seq``: a
+        range of the key from ``seq`` on, so a frame that asks reads only what came since."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM team_event WHERE seq > ? AND kind = 'task_done'", (seq,)
+        ).fetchone()
+        return int(row[0])
+
+    def first_event_at(self) -> datetime | None:
+        """When the oldest board event left was written, on any board; ``None`` for none: how
+        long this home has been used, for the star engine's first look (``services.star``)."""
+        row = self._conn.execute(
+            "SELECT created_at FROM team_event ORDER BY seq LIMIT 1"
+        ).fetchone()
+        return None if row is None else datetime.fromisoformat(row["created_at"])
+
     # --- fleet -----------------------------------------------------------------
 
     def set_codename(self, project_id: str, codename: str) -> ProjectInfo:
@@ -6562,6 +6588,12 @@ class SqliteStore:
             (project_id,),
         ).fetchall()
         return [str(row[0]) for row in rows]
+
+    def has_fleet_agent_rows(self) -> bool:
+        """Whether any fleet row was ever written in this home: ended ones, and ones whose
+        project row is gone, included. Whether the home has held an agent, for its first-run
+        mark (``services.first_run_mark``, ON1)."""
+        return self._conn.execute("SELECT 1 FROM fleet_agent LIMIT 1").fetchone() is not None
 
     def live_fleet_agents(self) -> list[FleetAgent]:
         """Every live fleet row, in every project, forgotten ones' included, oldest first.

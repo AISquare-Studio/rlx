@@ -25,6 +25,7 @@ import re
 import sqlite3
 import threading
 import tomllib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from typer.testing import CliRunner
 from aisquare.cli import watch
 from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui import icons
 from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -50,14 +52,20 @@ from aisquare.cli.ui.sidebar import (
     SettingsRow,
     StatusLine,
 )
-from aisquare.cli.ui.views.app_settings import DISPLAY_TAB
+from aisquare.cli.ui.views.app_settings import (
+    CRITICAL_WHILE_SILENCED_TIP,
+    DISPLAY_TAB,
+)
 from aisquare.core import paths
+from aisquare.core.config import SILENCE_ALL, SILENCE_CRITICAL, SILENCE_OFF, UiSettings
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
+from tests import toast_log
 from tests.rendered import plain as _plain
+from tests.test_asq_names_no_command import GUARD as COMMAND_NAMED
 from tests.test_board_needs_you import CODER as BOARD_CODER
 from tests.test_board_needs_you import CODER_2 as BOARD_CODER_2
 from tests.test_board_needs_you import MANAGER as BOARD_MANAGER
@@ -83,6 +91,7 @@ from tests.test_ui_shell import (
     session_use,
     settle,
     shown,
+    status,
     to_the_sidebar,
 )
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -121,20 +130,39 @@ async def _click_the_toggle(pilot: Pilot[None], app: FleetApp) -> None:
     await settle(app)
 
 
+SHOWN_OFF = icons.SOUND_ON_ICON
+"""The toggle while silence is off: the sound-on icon (``icons.SOUND_ON_ICON``), in the text
+colour."""
+SHOWN_ON = f"{icons.SOUND_OFF_ICON} (struck) (muted)"
+"""The toggle while silence is on: the sound-off icon struck through, in the muted ink (its
+``-on`` class). In a set where the two are one glyph (IC1), the stroke says silence is on
+without colour (WCAG 1.4.1), and the ink with it."""
+
+
+def struck_text(widget: Widget) -> str:
+    """What ``widget`` draws struck through on its first line, as it renders it."""
+    strip = widget.render_line(0)
+    return "".join(s.text for s in strip if s.style is not None and s.style.strike).strip()
+
+
 def _toggle_seen(app: FleetApp) -> tuple[str, str, bool]:
     toggle = app.query_one(sidebar_mod.SilenceToggle)
-    return shown(toggle), str(toggle.tooltip), app.silenced
+    drawn = shown(toggle)
+    struck = " (struck)" if drawn and struck_text(toggle) == drawn.strip() else ""
+    muted = " (muted)" if toggle.has_class("-on") else ""
+    return f"{drawn}{struck}{muted}", str(toggle.tooltip), app.silenced
 
 
 # --- the toggle: one click, one switch, kept -----------------------------------------------
 
 
 def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
-    tmp_path: Path, script: Script
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Acceptance 4: one click toggles it, and the file says so at once; the icon and its words
     say which. The words name it, and no command (R13)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -144,27 +172,27 @@ def test_one_click_on_the_bottom_bars_toggle_turns_silence_on_and_another_off(
         seen["on"] = (*_toggle_seen(app), settings_service.ui_settings())
         await _click_the_toggle(pilot, app)
         seen["off"] = (*_toggle_seen(app), settings_service.ui_settings())
-        seen["said"] = [n.message for n in app._notifications]
+        seen["said"] = list(posted)
         return seen
 
     seen = drive(go)
     icon, tip, quiet, ui = seen["before"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
     )
     icon, tip, quiet, ui = seen["on"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_ON_ICON,
+        SHOWN_ON,
         sidebar_mod.SILENCE_ON_TIP,
         True,
         False,
     )
     icon, tip, quiet, ui = seen["off"]
     assert (icon, tip, quiet, ui.bell) == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
         True,
@@ -204,7 +232,7 @@ def test_the_toggle_and_the_display_row_are_one_switch(tmp_path: Path, script: S
     assert seen["row"] is True and "needs-you dots" in seen["label"], seen
     assert seen["row after the toggle"] is False and seen["file after the toggle"] is False
     assert seen["toggle after the row"] == (
-        sidebar_mod.SILENCE_OFF_ICON,
+        SHOWN_OFF,
         sidebar_mod.SILENCE_OFF_TIP,
         False,
     ), seen
@@ -230,7 +258,7 @@ def test_silence_is_still_on_when_the_app_starts_again(tmp_path: Path, script: S
 
     assert drive(toggle) is True
     assert tomllib.loads(config.read_text(encoding="utf-8"))["ui"]["bell"] is False
-    assert drive(again) == (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
+    assert drive(again) == (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
 
 
 @pytest.mark.parametrize("size", [(60, 24), (100, 30)], ids=["60x24", "100x30"])
@@ -252,11 +280,13 @@ def test_the_bottom_bar_fits_the_toggle_at_the_end_of_the_settings_row(
         await settle(app)
         row, toggle = app.query_one(SettingsRow), app.query_one(sidebar_mod.SilenceToggle)
         line = app.query_one(StatusLine)
-        others = app.query_one(OthersSection)
+        # The section's lines each keep their own one-cell padding (SB1: a highlighted line's
+        # band is its ground, edge to edge): the Settings bar's content is the section's.
+        others = app.query_one(OthersSection).query_one("#settings-bar")
         return {
             "row": row.region,
             "toggle": toggle.region,
-            "line": line.region,
+            "line": line.content_region,
             "others": others.content_region,
             "drawn": composited_text(app, toggle),
             "words": composited_text(app, row).rstrip(),
@@ -268,7 +298,7 @@ def test_the_bottom_bar_fits_the_toggle_at_the_end_of_the_settings_row(
     assert row.height == toggle.height == 1 and row.y == toggle.y, seen
     assert others.contains_region(row) and others.contains_region(toggle), seen
     assert row.right <= toggle.x and toggle.right == others.right, seen
-    icon = sidebar_mod.SILENCE_ON_ICON if silence else sidebar_mod.SILENCE_OFF_ICON
+    icon = icons.SOUND_OFF_ICON if silence else icons.SOUND_ON_ICON
     assert seen["drawn"].strip() == icon, seen["drawn"]
     assert seen["words"].endswith("Settings  ✗ 1  ⚠ 2"), seen["words"]
     assert line.y > row.y and (line.x, line.right) == (others.x, others.right), seen
@@ -392,8 +422,8 @@ def test_a_second_asq_on_the_same_home_follows_the_toggle_at_its_next_frame(
         return seen
 
     seen = drive(go, headroom=session_use((1, 42.0)))
-    on = (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
-    off = (sidebar_mod.SILENCE_OFF_ICON, sidebar_mod.SILENCE_OFF_TIP, False)
+    on = (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True)
+    off = (SHOWN_OFF, sidebar_mod.SILENCE_OFF_TIP, False)
     assert seen["clicked"] == on and seen["other before its frame"] == off, seen
     assert seen["other at its frame"] == (*on, False), seen["other at its frame"]
     assert not any(seen["other's marks"].values()), seen["other's marks"]
@@ -410,16 +440,17 @@ def test_a_click_while_a_frame_is_read_is_not_undone_by_that_frame(
     script: Script, rung: list[str], monkeypatch: pytest.MonkeyPatch, silence: bool
 ) -> None:
     """Tester #7687: the toggle clicked after a frame's read found the file, before the frame is
-    painted. The read is held right there, in its read of ``[ui] bell``, while the click lands,
+    painted. The read is held right there, in its read of ``[ui] bell`` (and SM1's
+    ``critical_while_silenced``, read with it: ``settings.silence_setting``), while the click lands,
     and coder-1's new need is in that frame. The frame keeps the click: clicked on, the need
     rings nothing; clicked off, it rings once. Two frames on, the click stands and nothing more
     rang. ``silence``: as it was before the click."""
     coder = script["prj_alpha"][1]
     script["prj_alpha"][1] = coder.model_copy(update={"state": "working"})
-    real_read = settings_service.bell_setting
+    real_read = settings_service.silence_setting
     armed, began, release = threading.Event(), threading.Event(), threading.Event()
 
-    def held_read() -> bool | None:
+    def held_read() -> settings_service.SilenceSetting | None:
         found = real_read()  # the file as the frame's read finds it, before the click
         if armed.is_set() and threading.current_thread() is not threading.main_thread():
             armed.clear()
@@ -427,7 +458,7 @@ def test_a_click_while_a_frame_is_read_is_not_undone_by_that_frame(
             release.wait(60)
         return found
 
-    monkeypatch.setattr(settings_service, "bell_setting", held_read)
+    monkeypatch.setattr(settings_service, "silence_setting", held_read)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -614,7 +645,7 @@ def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_n
     if silence:
         assert not any("nothing needs you" in row for row in lane), lane
         assert lane[0].startswith("silence hides agents waiting"), lane
-        assert lane == [board_mod.SILENCED_LANE], lane
+        assert lane == [board_mod.silenced_lane_words()], lane
     else:
         lead, *rows = lane
         assert lead.startswith("needs you") and len(rows) == 1, lane
@@ -716,19 +747,22 @@ def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
     script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Tester #7687 (NIT): at 80x24 the line was cut ("…in their panes are not"). As drawn
-    there, with silence on and nothing else to list, it is the whole line."""
+    there, with silence on and nothing else to list, it is the whole line. The toggle's mark
+    in it is struck through, as the toggle draws it in silence (IC1, addendum 2)."""
     _without_questions(monkeypatch)
 
-    async def go(pilot: Pilot[None]) -> str:
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
         app = fleet_app(pilot)
         panel = await _alphas_board(pilot)
         await _click_the_toggle(pilot, app)
         panel.query_one("#tasks").focus()
         await settle(app)
-        return composited_text(app, panel.query_one("#lane-lead"))
+        lead = panel.query_one("#lane-lead")
+        return composited_text(app, lead), struck_text(lead)
 
-    drawn = drive(go, size=(80, 24))
-    assert drawn.strip() == board_mod.SILENCED_LANE, drawn
+    drawn, struck = drive(go, size=(80, 24))
+    assert drawn.strip() == board_mod.silenced_lane_words(), drawn
+    assert struck == icons.SOUND_OFF_ICON, (struck, drawn)
 
 
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------
@@ -763,7 +797,7 @@ def test_board_w_lane_in_silence_says_silence_hides_the_waiting_whether_or_not_o
     if silence:
         assert not any("nothing needs you" in row for row in seen["idle"]), seen["idle"]
         assert seen["idle"] == seen["waiting"], "the same line, whether or not one waits"
-        assert seen["idle"] == [board_mod.SILENCED_LANE_ALONE], seen
+        assert seen["idle"] == [board_mod.silenced_lane_alone()], seen
         assert seen["rung"] == [], seen["rung"]
     else:
         assert seen["idle"] == [board_mod.NOTHING_NEEDS_YOU_ALONE], seen["idle"]
@@ -953,3 +987,384 @@ def test_fleet_ls_says_needs_you_without_the_dot_in_silence_and_its_json_keeps_t
         else:
             assert f"tester-py311 tester {MARK} NEEDS YOU permission %9" in out, out
     assert '"state": "attention"' in data.stdout, data.stdout
+
+
+# --- critical needs still show while silenced (SM1) ----------------------------------------
+#
+# The owner (2026-12-05): "have critical only mode in that snooze, if enabled show critical, if
+# not silence all". App settings ▸ Display's switch under the bell's, ``[ui]
+# critical_while_silenced``, off by default: silence as above. Ticked, silence still hears the
+# critical needs (``needs.CRITICAL``, every kind but an agent waiting on the person): one bell
+# when one starts, and the project's dot on its card and its group's header while it stands.
+# On rc each test that ticks it fails: there is no such key, row or words, and silence rings
+# nothing and draws no dot.
+
+CRITICAL = "#ui-critical-while-silenced"
+
+CRITICAL_FLIPS: dict[str, Callable[[FleetAgentStatus], list[FleetAgentStatus]]] = {
+    "failed turn": lambda coder: [
+        coder.model_copy(update={"state": "waiting", "turn_failed": "server_error: Overloaded"})
+    ],
+    "not restarted": lambda coder: [
+        coder.model_copy(update={"state": "exited", "not_restarted": True})
+    ],
+    "lost": lambda coder: [coder.model_copy(update={"state": "lost", "detail": "pane gone"})],
+    "crashed": lambda _coder: [
+        status("prj_beta", "coder-1", "coder", "exited", minute=1, exit_status=1)
+    ],
+    "manager down": lambda coder: [status("prj_beta", "manager", "manager", "lost"), coder],
+    "tmux silent": lambda coder: [coder.model_copy(update={"unheard": True, "state": "unknown"})],
+    "failed hand-over": lambda coder: [
+        coder.model_copy(update={"state": "limited", "handover_failed": True})
+    ],
+}
+"""beta's rows once its working ``coder-1`` meets each critical need (``needs.CRITICAL``)."""
+
+RINGS_THROUGH = {kind for kind in CRITICAL_FLIPS if kind != "failed hand-over"}
+"""The critical needs that ring: a failed hand-over has never rung (``needs.RINGS``), with
+silence off too, and the critical-only choice is never louder than silence off."""
+
+
+def _critical_only(*, silenced: bool = True) -> None:
+    """Display's *Critical needs still show while silenced* ticked, as its click saves it, and
+    silence on (``silenced``), as the toggle saves it."""
+    settings_service.set_display_choice("critical_while_silenced", True)
+    if silenced:
+        settings_service.set_display_choice("bell", False)
+
+
+def _project_dots(app: FleetApp) -> dict[str, bool]:
+    """Whether the project's dot shows (or its tooltip says it) on alpha's and beta's cards and
+    on the tools group's header (beta's), and on alpha's waiting ``coder-1`` row."""
+    widgets: dict[str, Widget] = {
+        "alpha card": card_for(app, "prj_alpha").query_one(CardChips),
+        "beta card": card_for(app, "prj_beta").query_one(CardChips),
+        "tools header": next(h for h in app.sidebar.query(GroupHeader) if h.group.name == "tools"),
+        "alpha row": row_for(app, "agt_alpha_coder-1"),
+    }
+    return {
+        name: MARK in composited_text(app, widget) or MARK in str(widget.tooltip or "")
+        for name, widget in widgets.items()
+    }
+
+
+async def _open_display(pilot: Pilot[None], app: FleetApp) -> None:
+    app.post_message(AppSettingsSelected())
+    await settle(app)
+    app.query_one("#app-settings-tabs", TabbedContent).active = DISPLAY_TAB
+    await settle(app)
+
+
+def test_the_critical_only_choice_is_one_ui_key_off_by_default_read_with_the_bell() -> None:
+    """``[ui] critical_while_silenced``: off by default, so silence is as it was; it matters only
+    while silenced (``UiSettings.silence``), and each fleet frame reads it with ``[ui] bell``
+    (``settings.silence_setting``). Saved alone, as every Display switch is."""
+    assert UiSettings().critical_while_silenced is False
+    assert UiSettings().silence == SILENCE_OFF
+    assert settings_service.silence_setting() == (True, False)
+    settings_service.set_display_choice("critical_while_silenced", True)
+    config = tomllib.loads(paths.config_path().read_text(encoding="utf-8"))
+    assert config["ui"] == {"critical_while_silenced": True}, config
+    assert settings_service.ui_settings().silence == SILENCE_OFF, "bell on: nothing silenced"
+    settings_service.set_display_choice("bell", False)
+    assert settings_service.ui_settings().silence == SILENCE_CRITICAL
+    assert settings_service.silence_setting() == (False, True)
+    settings_service.set_display_choice("critical_while_silenced", False)
+    assert settings_service.ui_settings().silence == SILENCE_ALL
+    paths.config_path().write_text("[ui\nbell = tru", encoding="utf-8")
+    assert settings_service.silence_setting() is None, "unreadable: the shown state stands"
+
+
+def test_the_critical_only_choice_sits_under_the_bells_row_and_the_toggle_says_it(
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Display's switch is the row under *Bell and needs-you dots*, in the owner's words, off,
+    its tooltip saying what it lets through. Ticked, the toggle keeps its icons and says which
+    silence a click turns on; clicked on, it and its toast say critical only; it lasts across a
+    restart. None of it names a key or a command (R13)."""
+    seed(tmp_path, ("prj_alpha", "alpha", None))
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await _open_display(pilot, app)
+        box = app.query_one(CRITICAL, Checkbox)
+        order = [str(c.id) for c in app.query(".display-choice")]
+        seen: dict[str, Any] = {
+            "row": (str(box.label), str(box.tooltip), box.value),
+            "under the bell": order.index(CRITICAL[1:]) == order.index("ui-bell") + 1,
+        }
+        await pilot.click(CRITICAL)
+        await settle(app)
+        seen["ticked"] = (_toggle_seen(app), settings_service.ui_settings())
+        await _click_the_toggle(pilot, app)
+        seen["on"] = (_toggle_seen(app), app.silence)
+        await _click_the_toggle(pilot, app)
+        seen["off"] = (_toggle_seen(app), app.silence)
+        await _click_the_toggle(pilot, app)
+        seen["said"] = [message for message in posted if message.startswith("Silence")]
+        return seen
+
+    async def again(pilot: Pilot[None]) -> tuple[tuple[str, str, bool], str]:
+        app = fleet_app(pilot)
+        await settle(app)
+        return _toggle_seen(app), app.silence
+
+    seen = drive(go)
+    assert seen["row"] == (
+        "Critical needs still show while silenced",
+        CRITICAL_WHILE_SILENCED_TIP,
+        False,
+    ), seen["row"]
+    assert seen["under the bell"] is True, seen
+    toggle, ui = seen["ticked"]
+    assert (ui.bell, ui.critical_while_silenced) == (True, True)
+    off = (SHOWN_OFF, sidebar_mod.SILENCE_OFF_CRITICAL_TIP, False)
+    on = (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
+    assert toggle == off, toggle
+    assert seen["on"] == (on, SILENCE_CRITICAL), seen["on"]
+    assert seen["off"] == (off, SILENCE_OFF), seen["off"]
+    assert seen["said"] == [
+        sidebar_mod.SILENCE_CRITICAL_SAID,
+        sidebar_mod.SILENCE_OFF_SAID,
+        sidebar_mod.SILENCE_CRITICAL_SAID,
+    ], seen["said"]
+    assert drive(again) == (on, SILENCE_CRITICAL), "still critical-only after a restart"
+    words = (
+        sidebar_mod.SILENCE_OFF_CRITICAL_TIP,
+        sidebar_mod.SILENCE_CRITICAL_TIP,
+        sidebar_mod.SILENCE_CRITICAL_SAID,
+        CRITICAL_WHILE_SILENCED_TIP,
+        seen["row"][0],
+    )
+    for said in words:
+        assert not COMMAND_NAMED.search(said), said  # "what rlx failed at" names none
+        assert "`" not in said and "--" not in said and "[" not in said, said
+
+
+@pytest.mark.usefixtures("needing")
+@pytest.mark.parametrize("silence", [SILENCE_CRITICAL, SILENCE_ALL], ids=["critical-only", "all"])
+@pytest.mark.parametrize("kind", list(CRITICAL_FLIPS))
+def test_silence_rings_and_dots_a_critical_need_only_with_the_critical_only_choice(
+    script: Script, rung: list[str], kind: str, silence: str
+) -> None:
+    """Silenced, alpha's ``coder-1`` comes to wait on the person, then beta's ``coder-1`` meets a
+    critical need. Critical-only: the wait rings nothing and draws no dot anywhere; the critical
+    need rings once (a failed hand-over never: it never rang) and draws the dot on beta's card
+    and its group's header, never on alpha's, whose need is only a wait; Textual's own bell (a
+    disabled key, an error) stays silent. Without the choice (``all``) it is silence as it was:
+    nothing rings, and no dot."""
+    if silence == SILENCE_CRITICAL:
+        _critical_only()
+    else:
+        settings_service.set_display_choice("bell", False)
+    alpha = list(script["prj_alpha"])
+    script["prj_alpha"] = [alpha[0], alpha[1].model_copy(update={"state": "working"}), alpha[2]]
+    beta = script["prj_beta"][0].model_copy(update={"state": "working"})
+    script["prj_beta"] = [beta]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        seen: dict[str, Any] = {"start": _project_dots(app)}
+        script["prj_alpha"] = alpha  # coder-1 waits on the person: never critical
+        await refreshed(app)
+        seen["waiting"], seen["rung for the wait"] = _project_dots(app), list(rung)
+        script["prj_beta"] = CRITICAL_FLIPS[kind](beta)
+        await refreshed(app)
+        seen["critical"], seen["rung"] = _project_dots(app), list(rung)
+        await refreshed(app)
+        await app.action_bell()  # Textual's own bell
+        await settle(app)
+        seen["rung later"] = list(rung)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    assert not any(seen["start"].values()), seen["start"]
+    assert not any(seen["waiting"].values()), seen["waiting"]
+    assert seen["rung for the wait"] == [], "a wait is never critical: no bell"
+    critical_only = silence == SILENCE_CRITICAL
+    rings = critical_only and kind in RINGS_THROUGH
+    assert seen["critical"] == {
+        "alpha card": False,
+        "beta card": critical_only,
+        "tools header": critical_only,
+        "alpha row": False,
+    }, seen["critical"]
+    assert seen["rung"] == (["FleetApp"] if rings else []), seen["rung"]
+    assert seen["rung later"] == seen["rung"], "once per flip; Textual's own stays silent"
+
+
+@pytest.mark.usefixtures("needing")
+def test_with_silence_off_the_critical_only_choice_changes_nothing(
+    script: Script, rung: list[str]
+) -> None:
+    """Ticked with silence off, nothing changes: a wait rings once and draws every dot, as on
+    rc, and Textual's own bell (a disabled key, an error) still sounds; the toggle's words say
+    what a click would silence."""
+    _critical_only(silenced=False)
+    alpha = list(script["prj_alpha"])
+    script["prj_alpha"] = [alpha[0], alpha[1].model_copy(update={"state": "working"}), alpha[2]]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        seen: dict[str, Any] = {"start": _project_dots(app), "toggle": _toggle_seen(app)}
+        script["prj_alpha"] = alpha
+        await refreshed(app)
+        seen["waiting"], seen["rung"] = _project_dots(app), list(rung)
+        await app.action_bell()  # Textual's own bell
+        await settle(app)
+        seen["rung later"] = list(rung)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    assert seen["start"] == {
+        "alpha card": False,
+        "beta card": True,
+        "tools header": True,
+        "alpha row": False,
+    }, seen["start"]
+    assert all(seen["waiting"].values()), seen["waiting"]
+    assert seen["rung"] == ["FleetApp"], "silence off: one bell per flip, as on rc"
+    assert seen["rung later"] == ["FleetApp", "FleetApp"], "Textual's own bell, as on rc"
+    assert seen["toggle"] == (
+        SHOWN_OFF,
+        sidebar_mod.SILENCE_OFF_CRITICAL_TIP,
+        False,
+    ), seen["toggle"]
+
+
+@pytest.mark.usefixtures("needing")
+def test_a_critical_need_seen_in_silence_rings_no_later_when_the_choice_or_silence_changes(
+    script: Script, rung: list[str]
+) -> None:
+    """beta's ``coder-1`` is lost while silence hears nothing. Ticking the choice then draws its
+    dot at once and rings nothing for it; nor does turning silence off, which brings every dot
+    back. A critical need after that rings once."""
+    settings_service.set_display_choice("bell", False)
+    beta = script["prj_beta"][0].model_copy(update={"state": "working"})
+    script["prj_beta"] = [beta]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        script["prj_beta"] = CRITICAL_FLIPS["lost"](beta)
+        await refreshed(app)
+        seen: dict[str, Any] = {"silence": (_project_dots(app), list(rung))}
+        await _open_display(pilot, app)
+        await pilot.click(CRITICAL)
+        await settle(app)
+        seen["ticked"] = (_project_dots(app), list(rung), _toggle_seen(app))
+        await refreshed(app)
+        seen["next frame"] = list(rung)
+        await _click_the_toggle(pilot, app)
+        await refreshed(app)
+        seen["off"] = (_project_dots(app), list(rung))
+        coder_2 = script["prj_alpha"][2]
+        lost = coder_2.model_copy(update={"state": "lost", "detail": "pane gone"})
+        script["prj_alpha"] = [*script["prj_alpha"][:2], lost]
+        await refreshed(app)
+        seen["rung for a new need"] = list(rung)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    dots, bells = seen["silence"]
+    assert not any(dots.values()) and bells == [], seen["silence"]
+    dots, bells, toggle = seen["ticked"]
+    assert dots == {
+        "alpha card": False,  # alpha's coder-1 only waits
+        "beta card": True,
+        "tools header": True,
+        "alpha row": False,
+    }, dots
+    assert bells == [] and seen["next frame"] == [], "seen while silent: no late bell"
+    assert toggle == (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True)
+    dots, bells = seen["off"]
+    assert all(dots.values()) and bells == [], seen["off"]
+    assert seen["rung for a new need"] == ["FleetApp"], seen["rung for a new need"]
+
+
+@pytest.mark.usefixtures("needing")
+def test_the_critical_only_choice_saved_elsewhere_is_followed_before_the_next_frame_rings(
+    script: Script, rung: list[str]
+) -> None:
+    """Silenced, another asq on this home ticks the choice (its Display save is this file
+    write). This asq's next frame reads it with ``[ui] bell`` before its rows can ring: beta's
+    ``coder-1`` lost in that frame rings once and draws its dot; the toggle and the open
+    Display row show the choice."""
+    settings_service.set_display_choice("bell", False)
+    beta = script["prj_beta"][0].model_copy(update={"state": "working"})
+    script["prj_beta"] = [beta]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await _open_display(pilot, app)
+        box = app.query_one(CRITICAL, Checkbox)
+        seen: dict[str, Any] = {"before": (_toggle_seen(app), box.value)}
+        settings_service.set_display_choice("critical_while_silenced", True)
+        script["prj_beta"] = CRITICAL_FLIPS["lost"](beta)
+        await refreshed(app)
+        seen["after"] = (_toggle_seen(app), box.value, app.silence)
+        seen["dots"], seen["rung"] = _project_dots(app), list(rung)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    assert seen["before"] == (
+        (SHOWN_ON, sidebar_mod.SILENCE_ON_TIP, True),
+        False,
+    ), seen["before"]
+    assert seen["after"] == (
+        (SHOWN_ON, sidebar_mod.SILENCE_CRITICAL_TIP, True),
+        True,
+        SILENCE_CRITICAL,
+    ), seen["after"]
+    assert seen["dots"]["beta card"] is True and seen["dots"]["tools header"] is True, seen
+    assert seen["rung"] == ["FleetApp"], seen["rung"]
+
+
+@pytest.mark.parametrize(
+    "choice", ["critical-only", "ticked while it runs", "all"], ids=lambda choice: choice
+)
+def test_board_w_in_silence_rings_for_a_critical_need_only_with_the_critical_only_choice(
+    board: dict[str, Any], rung: list[str], choice: str
+) -> None:
+    """``board -w`` reads the choice as asq does, with each fleet read. Silenced with it ticked
+    (from the start, or saved by asq while the board runs): a wait rings nothing and its lane
+    row stays hidden, Textual's own bell stays silent, and a lost agent rings once. Without it,
+    silence as it was: nothing rings. The lost agent's ✗ row is on the lane either way, being
+    no dot."""
+    settings_service.set_display_choice("bell", False)
+    if choice == "critical-only":
+        settings_service.set_display_choice("critical_while_silenced", True)
+    board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "working")]
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            await app.action_bell()  # Textual's own bell
+            await settle_page(app)
+            seen: dict[str, Any] = {"wait": (lane_rows(panel), list(rung))}
+            if choice == "ticked while it runs":
+                settings_service.set_display_choice("critical_while_silenced", True)
+            board["agents"] = [_row(BOARD_MANAGER, "lost"), _row(BOARD_CODER, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            seen["critical"] = (lane_rows(panel), list(rung), app.silence)
+            return seen
+
+    seen = asyncio.run(run())
+    lane, bells = seen["wait"]
+    assert not any(MARK in row for row in lane) and bells == [], seen["wait"]
+    lane, bells, level = seen["critical"]
+    assert any("✗" in row and "manager" in row for row in lane), lane
+    assert not any(MARK in row for row in lane), lane
+    heard = choice != "all"
+    assert level == (SILENCE_CRITICAL if heard else SILENCE_ALL), level
+    assert bells == (["Standalone"] if heard else []), bells
