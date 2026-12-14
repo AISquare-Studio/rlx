@@ -663,18 +663,22 @@ def switch_steps(names: Sequence[str]) -> str:
     return f"type /workspace, pick {which}, then leave it with /exit"
 
 
-def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCode | None:
+def no_kimi_code(account: ClaudeAccount, *, ref: str) -> NoKimiCode | None:
     """Whether the slot's login is on a workspace that has no Kimi Code, and what mends it:
 
     - Kimi refused a session on this login in its words for it (:func:`note_turn`), or the
       login is on its personal workspace and ``/me`` names its plan Free (:data:`FREE_LEVEL`).
       On a Business workspace the tier decides nothing (it is not proven to name the seat).
-    - The fix is the switch, ``{program} accounts workspace {ref}``, when ``/workspaces`` lists a
+    - The fix is the switch, ``rlx accounts workspace {ref}``, when ``/workspaces`` lists a
       Business workspace it is not on; else the plan: a seat with Kimi Code from the Business
       workspace's admin, or a plan with it for a personal one. While ``/workspaces`` is unread,
       the fix names both: the switch where the account has a Business seat, else the plan.
 
-    ``None`` for any other login, and while nothing was read."""
+    Each command it names is a shell's (``program.shell_advice``): asq, which names none, says
+    to open a session on the account instead. ``None`` for any other login, and while nothing
+    was read."""
+    from aisquare.core import program
+
     found = current_profile(account)
     if found is None:
         return None
@@ -687,7 +691,10 @@ def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCod
         why = "it is on your personal workspace, whose plan is Free"
     else:
         return None
-    switch = f"run `{program} accounts workspace {ref}`, then in Kimi Code"
+    switch = program.shell_advice(
+        f"run `{program.word()} accounts workspace {ref}`, then in Kimi Code",
+        app="open a session on this account, then in Kimi Code",
+    )
     if found.workspaces is None:
         fix = (
             f"if the Kimi account has a Kimi Business seat, switch the login to that workspace: "
@@ -709,8 +716,12 @@ def no_kimi_code(account: ClaudeAccount, *, program: str, ref: str) -> NoKimiCod
     if on is not None and on.business:
         fix = (
             f"ask the admin of {on.said()} for a seat that includes Kimi Code; once they have, a "
-            f"turn that ends on the login clears this: open it with `{program} accounts run "
-            f"{ref}` and send one prompt"
+            "turn that ends on the login clears this: "
+            + program.shell_advice(
+                f"open it with `{program.word()} accounts run {ref}`",
+                app="open a session on this account",
+            )
+            + " and send one prompt"
         )
     else:
         fix = "move the Kimi account to a plan that includes Kimi Code"
@@ -736,8 +747,8 @@ class KimiProfile:
         found = workspace(account)
         return found.name if found is not None else None
 
-    def refused(self, account: ClaudeAccount, *, program: str, ref: str) -> PlanRefusal | None:
-        found = no_kimi_code(account, program=program, ref=ref)
+    def refused(self, account: ClaudeAccount, *, ref: str) -> PlanRefusal | None:
+        found = no_kimi_code(account, ref=ref)
         if found is None:
             return None
         return PlanRefusal(short="no Kimi Code", why=found.why, fix=found.fix)
@@ -798,10 +809,10 @@ def usage(account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch) ->
 def _no_kimi_code_reading(account: ClaudeAccount, now: datetime | None) -> ClaudeUsage | None:
     """An answered read with no windows on a login whose workspace has no Kimi Code
     (:func:`no_kimi_code`): that, with its fix, rather than a provider that keeps its figures."""
-    from aisquare.core import claude_accounts, program
+    from aisquare.core import claude_accounts
 
     ref = claude_accounts.ref_among(account, claude_accounts.all_managed_accounts())
-    found = no_kimi_code(account, program=program.word(), ref=ref)
+    found = no_kimi_code(account, ref=ref)
     if found is None:
         return None
     return ClaudeUsage(

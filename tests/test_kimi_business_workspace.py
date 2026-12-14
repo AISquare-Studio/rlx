@@ -285,6 +285,56 @@ def test_a_login_with_no_kimi_code_is_out_of_automatic_choice_and_the_doctor_war
     assert f"{right.slot} dev@example.test (Ultra · Acme Studio)" in listing.detail
 
 
+def test_asq_says_the_fix_without_a_command_and_the_shell_says_it_whole(
+    fake_home: Path,
+) -> None:
+    """The fix is shared: the CLI and ``doctor`` print it, asq's Accounts page shows it in the
+    plan cell's tooltip. Each command it names goes through ``program.shell_advice``, so asq,
+    which names none (R13), says to open a session on the account, and the shell's text is
+    unchanged: the switch, and the way back for a login refused on its Business workspace."""
+    from datetime import UTC, datetime
+
+    from aisquare.core import program
+
+    wrong, seat = _slot("wrong"), _slot("seat")
+    api = KimiApi(
+        {"wrong": _login("free", "personal_and_business"), "seat": _login("ultra", "on_business")}
+    )
+    for account in (wrong, seat):
+        _read(account, api)
+    kimi.note_turn(seat, REFUSED_WORDS, now=datetime.now(UTC))
+
+    def fixes() -> list[str]:
+        return [
+            found.fix
+            for found in (kimi.no_kimi_code(each, ref=str(each.slot)) for each in (wrong, seat))
+            if found is not None
+        ]
+
+    shell = fixes()
+    program.enter_app()
+    try:
+        in_asq = fixes()
+    finally:
+        program.leave_app()
+    assert shell == [
+        f"switch the login to your Business workspace Acme Studio: run `rlx accounts workspace "
+        f"{wrong.slot}`, then in Kimi Code type /workspace, pick Acme Studio, then leave it with "
+        "/exit",
+        "ask the admin of the Business workspace Acme Studio for a seat that includes Kimi Code; "
+        "once they have, a turn that ends on the login clears this: open it with "
+        f"`rlx accounts run {seat.slot}` and send one prompt",
+    ]
+    assert in_asq == [
+        "switch the login to your Business workspace Acme Studio: open a session on this "
+        "account, then in Kimi Code type /workspace, pick Acme Studio, then leave it with /exit",
+        "ask the admin of the Business workspace Acme Studio for a seat that includes Kimi Code; "
+        "once they have, a turn that ends on the login clears this: open a session on this "
+        "account and send one prompt",
+    ]
+    assert not any("rlx " in fix or "`" in fix for fix in in_asq)
+
+
 # --- a session Kimi refused: never an agent that failed to start ----------------------------
 
 

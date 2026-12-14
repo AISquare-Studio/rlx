@@ -2926,11 +2926,11 @@ class SlotProfile(Protocol):
         Kimi Business one), for display; ``None`` while unread."""
         ...
 
-    def refused(self, account: ClaudeAccount, *, program: str, ref: str) -> PlanRefusal | None:
+    def refused(self, account: ClaudeAccount, *, ref: str) -> PlanRefusal | None:
         """Whether ``account``'s login is on a plan or workspace the agent's service refuses
-        to serve it on (Kimi Code's: no Kimi Code), with the fix, which names ``ref`` in
-        ``program``'s commands; ``None`` otherwise. Such a login is out of every automatic
-        choice (``services.claude_accounts.auto_pickable``)."""
+        to serve it on (Kimi Code's: no Kimi Code), with the fix, which names ``ref`` in its
+        commands, each a shell's (``core.program.shell_advice``); ``None`` otherwise. Such a
+        login is out of every automatic choice (``services.claude_accounts.auto_pickable``)."""
         ...
 
     def note_turn(self, account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:

@@ -391,7 +391,7 @@ def _refused(
     kept = core.kind(account.agent).profile
     if kept is None:
         return None
-    return kept.refused(account, program=prog.word(), ref=ref_for(account, accounts))
+    return kept.refused(account, ref=ref_for(account, accounts))
 
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:

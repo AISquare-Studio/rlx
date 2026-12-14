@@ -2064,7 +2064,7 @@ def _workspace_rows(found: Sequence[kimi_accounts.Workspace]) -> list[str]:
 def _workspace_json(
     account: ClaudeAccount, profile: kimi_accounts.Profile | None, ref: str
 ) -> dict[str, Any]:
-    refused = kimi_accounts.no_kimi_code(account, program=prog.word(), ref=ref)
+    refused = kimi_accounts.no_kimi_code(account, ref=ref)
     return {
         "account": _account_json(account),
         "plan": profile.plan if profile is not None else None,
@@ -2113,7 +2113,7 @@ def _on_now(account: ClaudeAccount, ref: str) -> kimi_accounts.Profile | None:
         )
     for row in _workspace_rows(profile.workspaces or ()):
         console.print(row, markup=False)
-    refused = kimi_accounts.no_kimi_code(account, program=prog.word(), ref=ref)
+    refused = kimi_accounts.no_kimi_code(account, ref=ref)
     if refused is not None:
         console.print(
             f"  no Kimi Code — {refused.why}. fix: {refused.fix}", markup=False, style="yellow"
@@ -2127,11 +2127,11 @@ def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
 
     A Kimi Code sign-in is for one workspace. Kimi Code's own ``/workspace`` switches it, in a
     session: this opens Kimi Code in the slot's home (the plain one too); type ``/workspace``
-    there, pick the workspace, and leave it with ``/exit``. rlx then says which workspace and
-    plan the login is on. ``--list`` (and ``--json``) only say it.
+    there, pick the workspace, and quit Kimi Code. rlx then says which workspace and plan the
+    login is on. ``--list`` (and ``--json``) only say it.
     """
     account = _resolve(ref)
-    if account.agent != kimi_accounts.AGENT:
+    if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
         fail(
             f"{core.label(account)} is a {core.agent_label(account.agent)} account: only a Kimi "
             "Code CLI login is on a workspace",
