@@ -152,6 +152,20 @@ def test_a_heartbeat_wakes_nobody_though_it_commits(home: Home) -> None:
     assert home.wakes(_do("set_meta", "usage:other", "x")) == []
 
 
+def test_however_many_commit_the_views_are_woken_twice_a_second_at_most(home: Home) -> None:
+    """A fleet that starts: a row every 50 ms for two seconds, asked about every 250."""
+    home.woken.clear()
+    looks = home.wake.looks
+    for n in range(40):
+        _do("upsert_fleet_agent", _agent(100 + n))()
+        home.now += 0.05
+        if n % 5 == 4:
+            home.wake.poll()
+    assert 3 <= len(home.woken) <= 4 and home.wake.looks - looks <= 4
+    home.settle()
+    assert home.fleet.quiet, "the last of them was not looked at"
+
+
 def test_a_board_is_woken_by_its_own_lines_and_tasks_and_no_other_boards(home: Home) -> None:
     home.follow("board", board("prj_w"))
     home.follow("other", board("prj_x"))
