@@ -12363,6 +12363,22 @@ def list_agents_many(listings: Listings) -> ManyAgents:
     return ManyAgents(agents, errors)
 
 
+def written_by(listings: Listings, many: ManyAgents) -> frozenset[str]:
+    """What a tick wrote as it listed (:func:`list_agents_many`): the rows it ended, their pane
+    dead, and the sessions whose failed turn it recorded, by id. Its own frame shows them, so the
+    commits they were are no news to it (``services.store_wake``)."""
+    wrote: set[str] = set()
+    for project_id, listing in listings.listings.items():
+        live = {row.id for row in listing.agents if row.ended_at is None}
+        for status in many.agents.get(project_id, []):
+            agent = status.agent
+            if agent.id in live and agent.ended_at is not None:
+                wrote.update(part for part in (agent.id, agent.session_id) if part)
+            elif status.session is not None and status.session != _session_of(listing, agent):
+                wrote.add(status.session.id)
+    return frozenset(wrote)
+
+
 @dataclass(frozen=True)
 class FleetRead:
     """One :func:`read_fleet`: what it derived, each project's agents (as
