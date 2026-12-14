@@ -595,6 +595,19 @@ impl TestHome {
             .unwrap_or_default()
     }
 
+    /// The waits of `child` ("brain" or "service") before each start again, in ms and in
+    /// order, as rlxd's log keeps them. `status` says only the one it is in: a slow
+    /// machine that asks now and then misses a short one.
+    pub fn waits(&self, child: &str) -> Vec<u64> {
+        let of = format!("{child}: ");
+        self.log()
+            .lines()
+            .filter(|line| line.contains(&of))
+            .filter_map(|line| line.rsplit_once("; starting it again in ")?.1.strip_suffix(" ms"))
+            .filter_map(|ms| ms.parse().ok())
+            .collect()
+    }
+
     /// Writes a gate.json holding one device, "planted", of `route`, whose credential is
     /// `credential`: as any process of the user's could.
     pub fn plant(&self, route: &str, credential: &str) {

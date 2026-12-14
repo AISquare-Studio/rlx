@@ -137,9 +137,9 @@ LABELS_TTL = 30.0
 """How long the sessions block keeps the slot labels before asking the registry again."""
 LABELS_WORKER = "board-account-labels"
 HISTORY_WORKER = "board-task-history"
+"""The reader's history read, off the UI thread: one store query per task opened."""
 BOARD_WORKER = "board-read"
 """Reads the board, off the UI's thread (:meth:`BoardPanel._read_in_worker`)."""
-"""The reader's history read, off the UI thread: one store query per task opened."""
 TASKS_HIDDEN = "tasks hidden — b shows them"
 """What the feed's title adds while ``b`` has the Work column out of sight (wide)."""
 WIDE_FROM = 120

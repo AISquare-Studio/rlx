@@ -316,8 +316,8 @@ class StoreWake:
         return follower
 
     def unfollow(self, follower: Follower) -> None:
-        with self._lock, contextlib.suppress(ValueError):
-            self._followers.remove(follower)
+        with self._lock:
+            self._followers = [each for each in self._followers if each is not follower]
 
     def open(self) -> None:
         worker = threading.Thread(target=self._keep_looking, name="store-wake", daemon=True)

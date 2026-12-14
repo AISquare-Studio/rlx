@@ -6196,6 +6196,7 @@ def _waited_reads() -> dict[str, str]:
         agent.LABELS_WORKER: "an agent's account names",
         agent.TASK_WORKER: "an agent's task",
         agent.OFFER_WORKER: "the account a limited agent can move to",
+        board.BOARD_WORKER: "a board's read",
         board.LABELS_WORKER: "a board's account names",
         board.HISTORY_WORKER: "a board's task history",
         fleet_bulk.PLAN_WORKER: "Settings ▸ Fleet's read of the running agents",

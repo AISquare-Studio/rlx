@@ -176,8 +176,14 @@ fn a_brain_that_dies_at_start_is_started_again_with_backoff() {
     // Waits of 250, 500, 1000 and 2000 ms: about 3 starts again in 2.5 s, never a spin.
     let restarts = now["restarts"].as_u64().unwrap();
     assert!((2..=4).contains(&restarts), "{now}");
-    let waiting = now["backoff_ms"].as_u64();
-    assert!(waiting.is_some_and(|ms| ms >= 500), "{now}");
+    let waits = home.waits("brain");
+    assert!(
+        waits.len() >= 2 && [250, 500, 1000, 2000, 4000].starts_with(&waits),
+        "{waits:?}"
+    );
+    common::eventually("status says the wait it is in", || {
+        brain(&home)["backoff_ms"].as_u64() >= Some(500)
+    });
     // A request meanwhile is refused as never delivered, not left to hang.
     let ping = home.rlxd(&["call", "hook.ping"]);
     assert_eq!(ping.code(), Some(1), "{ping:?}");

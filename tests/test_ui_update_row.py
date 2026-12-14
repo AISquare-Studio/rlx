@@ -1195,6 +1195,7 @@ def test_an_app_a_test_builds_runs_no_release_check_and_run_ui_runs_the_real_one
             "release_check": updates.check_for_release,
             "restart_check": updates.restart_after_update,
             "star": True,  # the GitHub star ask (ST1), in the asq a person opens alone
+            "wakes": True,  # on what the store's others write (#89), in that one alone too
             "service_start": service_host.start_when_meant,
             "after_update": True,
         }

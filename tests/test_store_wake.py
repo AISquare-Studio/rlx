@@ -22,6 +22,7 @@ import pytest
 
 from aisquare.cli.ui import app as ui_app
 from aisquare.cli.ui import board as ui_board
+from aisquare.cli.ui.app import _WorkerThreads
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.core import paths
 from aisquare.core.store import store_session
@@ -217,6 +218,18 @@ def _task() -> TeamTask:
     )
     with store_session() as store:
         return store.upsert_task(task)[0]
+
+
+def test_a_view_that_is_gone_is_neither_looked_for_nor_woken(home: Home) -> None:
+    """A project's view closed: the others are looked for as before."""
+    gone = home.follow("gone", FLEET)
+    assert home.wakes(_do("upsert_fleet_agent", _agent(50))) == ["fleet", "gone"], "control"
+    gone.stop()
+    looks = home.wake.looks
+
+    assert home.wakes(_do("upsert_fleet_agent", _agent(51))) == ["fleet"]
+    assert home.wake.looks == looks + 1
+    gone.stop()  # once more is no error
 
 
 def test_a_column_nobody_masked_counts_a_new_one_too(home: Home) -> None:
@@ -663,6 +676,39 @@ def test_a_board_read_asked_for_while_one_runs_comes_after_it(
             )
             await asyncio.sleep(0.2)
             assert len(panel.reads) == before + 2, "one read for the three"
+        app.store_wake.close()
+
+    asyncio.run(drive())
+
+
+def test_a_board_read_held_for_an_update_is_read_when_the_update_is_called_off(home: Home) -> None:
+    """While asq waits to hand its terminal over, the board's read is held as every other is: the
+    panel asks for no second, and goes on reading once the hand-over is called off."""
+    home.wake.close()
+
+    async def drive() -> None:
+        app, panel = _board_app(home, interval=3600)
+        held = app._workers = _WorkerThreads(app)
+        app.hand_off = None
+        async with app.run_test(size=(120, 40)):
+            await _until(lambda: panel._follower is not None and panel._follower.quiet)
+            app.hand_off = ("upgrade", "--reopen")
+            before = len(panel.reads)
+            for line in ("held", "held too"):
+                await asyncio.to_thread(_line, home, line)
+                panel._read_in_worker()
+            await asyncio.sleep(0.3)
+            assert len(panel.reads) == before, "a read began that the quit would cut off"
+            app.hand_off = None
+            assert held.release() == []
+            await _until(
+                lambda: (
+                    any(e.text == "held too" for e in panel._events_by_id.values())
+                    and not panel._worker_reads
+                )
+            )
+            await asyncio.to_thread(_line, home, "and on")
+            await _until(lambda: any(e.text == "and on" for e in panel._events_by_id.values()))
         app.store_wake.close()
 
     asyncio.run(drive())
