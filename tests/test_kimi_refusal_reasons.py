@@ -369,6 +369,24 @@ def test_kimis_other_403s_record_nothing_keep_the_slot_choosable_and_say_kimis_w
             assert wrong not in text, (wrong, text)
 
 
+def test_every_problems_words_fit_the_narrowest_problem_cell_whole() -> None:
+    """A row with no usage says why across its usage cells, ``!`` and its cause's words: 27 cells
+    where no row has a month window (``problem_width``), as on a machine whose only Kimi account
+    is refused. ``Kimi: plan lacks Kimi Code`` took 28 there and read ``…Kimi Co…``; the words are
+    #968's, so main and rc/kimi-cli say the same (review of #968, seq 16867)."""
+    from rich.cells import cell_len
+
+    narrowest = accounts_view.problem_width(months=False)
+    assert narrowest == 27
+    assert accounts_view.PROBLEM_WORDS[UsageCause.plan_refused] == "Kimi plan lacks Kimi Code"
+    too_wide = {
+        cause.value: words
+        for cause, words in accounts_view.PROBLEM_WORDS.items()
+        if cell_len(f"{accounts_view.PROBLEM_MARK} {words}") > narrowest
+    }
+    assert not too_wide, too_wide
+
+
 def test_the_doctor_says_kimis_words_for_a_5xx_and_none_for_the_edges_403(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

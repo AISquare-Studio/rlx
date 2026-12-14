@@ -548,7 +548,8 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.read_failed: "usage read failed",
     UsageCause.not_reported: "Kimi: no usage figures",
     UsageCause.key_refused: "Kimi refused the key",
-    UsageCause.plan_refused: "Kimi: plan lacks Kimi Code",
+    # 25 cells: with "! " it fits the 27 the cell has where no row has a month window.
+    UsageCause.plan_refused: "Kimi plan lacks Kimi Code",
     UsageCause.turned_away: "Kimi: could not be read",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
