@@ -181,6 +181,22 @@ mod posix {
         home.wait_until_gone();
     }
 
+    /// A person's quit (#101) ends a service still wanted with rlxd: only a PTY keeps it.
+    #[test]
+    fn stop_if_idle_for_the_ptys_only_ends_the_service_too() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start_with(&["--service"]);
+        eventually("the service runs", || {
+            home.status()["service"]["pid"].is_u64()
+        });
+        let child = service(&home)["pid"].as_u64().unwrap();
+        let ptys_only = json!({"ptys_only": true}).to_string();
+        let stopped = home.rlxd(&["call", "stop_if_idle", &ptys_only]);
+        assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+        home.wait_until_gone();
+        assert!(!alive(child), "the service's child ended with it");
+    }
+
     /// A PTY as an agent of the fleet is, and its id.
     fn agent(home: &TestHome) -> String {
         let params = json!({"argv": ["sleep", "60"], "cols": 80, "rows": 24}).to_string();

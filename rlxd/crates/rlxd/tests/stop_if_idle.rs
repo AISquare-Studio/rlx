@@ -275,6 +275,27 @@ fn it_takes_its_two_params_and_nothing_else() {
     home.wait_until_gone();
 }
 
+/// Taking the login item away (#19, SP3) lets go of the service and of nothing else: a client
+/// that is open keeps rlxd, as it does without the param.
+#[test]
+fn with_service_is_kept_by_all_that_is_not_the_service() {
+    let home = TestHome::new();
+    home.start();
+    let open = connect(&home, Role::Tui);
+    let with_service = json!({"with_service": true});
+    let held = call(&home, "stop_if_idle", &with_service);
+    assert_eq!(held.error_code(), "not_idle", "{held:?}");
+    assert_eq!(
+        held.json()["error"]["message"],
+        "rlxd has a connected tui client"
+    );
+    drop(open);
+    eventually("the client is gone, and rlxd stops", || {
+        call(&home, "stop_if_idle", &with_service).code() == Some(0)
+    });
+    home.wait_until_gone();
+}
+
 /// A person's quit (#101): a job or an open client does not keep rlxd then, and a PTY still
 /// does, as an agent may have started since they were told which run.
 #[test]
