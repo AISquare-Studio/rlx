@@ -12,6 +12,7 @@ import string
 import sys
 from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from importlib import metadata
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
@@ -127,6 +128,24 @@ def _shipping_status() -> ShippingStatus | None:
         dead=state.dead,
         reason=state.reason,
     )
+
+
+class DoctorOnly(StrEnum):
+    """What ``rlx doctor --only`` takes: a closed set, each a few of :func:`doctor`'s rows."""
+
+    fleet_hosts = "fleet-hosts"
+
+
+def doctor_only(only: DoctorOnly) -> list[DoctorCheck]:
+    """``only``'s rows of :func:`doctor`, from the same functions and in the same words, and no
+    other check run (#103). For rlx.app, which reads the fleet hosts' rows after an action of
+    its own: the whole doctor reads the Keychain once per Claude account, and an app must never
+    be what makes macOS ask for it. These read no account, run no agent and leave nothing
+    written."""
+    with prog.at_a_shell():
+        match only:
+            case DoctorOnly.fleet_hosts:
+                return _check_fleet_hosts()
 
 
 def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:

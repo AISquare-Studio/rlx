@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
@@ -55,6 +56,28 @@ def test_set_invalid_value_fails(runner: CliRunner) -> None:
     result = runner.invoke(app, ["config", "set", "default_pool", "bogus"])
     assert result.exit_code == 1
     assert "invalid value" in result.output
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "why"),
+    [
+        ("fleet.first_prompt", "shout", " (it is 'argv' or 'type')"),
+        ("default_pool", "bogus", " (it is 'user' or 'project')"),
+        ("fleet.max_agents_per_project", "lots", ""),  # a number too: the words are half of it
+        ("fleet.busy_floor", "0", ""),
+    ],
+)
+def test_an_invalid_values_detail_says_what_a_key_of_a_few_words_takes(
+    runner: CliRunner, key: str, value: str, why: str
+) -> None:
+    """rlx.app shows it as it is (#102); ``fleet.host``'s is test_app_contract's P7."""
+    result = runner.invoke(app, ["--json", "config", "set", key, value])
+    assert result.exit_code == 1
+    assert _json(result.stdout) == {
+        "error": "invalid_value",
+        "ref": key,
+        "detail": f"invalid value for '{key}': '{value}'{why}",
+    }
 
 
 def test_set_unknown_key_fails(runner: CliRunner) -> None:

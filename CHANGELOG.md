@@ -23,6 +23,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
   its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
   end it, and the doctor names who each running host belongs to.
+- **`rlx doctor --only fleet-hosts` runs the fleet host checks alone.** It prints the
+  doctor's `fleet host tmux` and `fleet host rlxd` rows, word for word, and does nothing else:
+  no account or Keychain read, no connection, no agent started, nothing written. `--only`
+  refuses any other name, `--live` and `--fix` as usage errors.
+- **`config set` says what a refused value may be.** `--json`'s `invalid_value` has a `detail`
+  now, and a key that takes one of a few words names them: `invalid value for 'fleet.host':
+  'screen' (it is 'tmux' or 'rlxd')`. `error` and `ref` are as they were.
 - **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
   keeping its label, task claim, worktree, account and session, and reads `paused`; the
   fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
