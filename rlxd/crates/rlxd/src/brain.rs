@@ -26,6 +26,15 @@
 //!   [`CallError::Failed`] and an overrun [`CallError::TimedOut`] (the brain is killed and
 //!   started again, so the queue moves): the request may have run, and must not run
 //!   again.
+//! - **A brain's first of each method may overrun** (#99). What a method does once in a
+//!   process (a new home's store made, say) can take longer than its caller waits on a
+//!   loaded machine, and a brain killed for it was replaced by one as cold, which overran
+//!   too. The caller has its [`CallError::TimedOut`] at its own deadline all the same; the
+//!   brain has [`COLD_RUN`] from when the request was written, and its late reply is read
+//!   and dropped. Requests behind it wait that long at most, and each whose accept window
+//!   ends meanwhile is not delivered, as behind any request that runs. One that still has
+//!   not answered is hung, and is killed. Before its hello the brain does what it can of
+//!   this itself (`services/brain.py`'s `warm_up`).
 //! - **Supervision** (`crate::supervise`, which the rlx service's shares). A brain that
 //!   ends is started again after a backoff that doubles from 250 ms to 30 s with each
 //!   start that fails, and starts over once a brain has run 30 s from its hello.
@@ -58,6 +67,7 @@
 
 mod process;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -85,6 +95,10 @@ const HELLO_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the brain has to say `accepted` once a request is written.
 pub const ACK_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a brain's first request of a method may run before the brain is taken for hung,
+/// when its caller waits less.
+const COLD_RUN: Duration = Duration::from_secs(10);
 
 /// How long a stopping rlxd lets the brain end on its own, and then after a SIGTERM.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -329,14 +343,32 @@ const PING_RUN: Duration = Duration::from_secs(10);
 
 /// `hook.ping`: the brain's `{pid}`, or why it did not answer.
 pub async fn ping(brain: &Brain) -> Result<Data, ErrorBody> {
-    match brain.call("ping", Data::new(), PING_ACCEPT, PING_RUN).await {
+    let (accept, run) = ping_waits();
+    match brain.call("ping", Data::new(), accept, run).await {
         Ok(data) => Ok(data),
         Err(CallError::NotDelivered(error) | CallError::Failed(error)) => Err(error),
         Err(CallError::TimedOut) => Err(failure(
             codes::TIMED_OUT,
-            "the brain did not answer in time, and was started again",
+            "the brain did not answer in time",
         )),
     }
+}
+
+/// Test builds only: `RLXD_TEST_PING_MS` is how long `hook.ping` waits, to be taken and to be
+/// answered, so a test's overruns in less than a brain's first may take.
+#[cfg(feature = "debug-methods")]
+fn ping_waits() -> (Duration, Duration) {
+    let given = std::env::var("RLXD_TEST_PING_MS").ok();
+    match given.and_then(|text| text.parse().ok()) {
+        Some(ms) => (Duration::from_millis(ms), Duration::from_millis(ms)),
+        None => (PING_ACCEPT, PING_RUN),
+    }
+}
+
+/// A release build's are [`PING_ACCEPT`] and [`PING_RUN`].
+#[cfg(not(feature = "debug-methods"))]
+fn ping_waits() -> (Duration, Duration) {
+    (PING_ACCEPT, PING_RUN)
 }
 
 /// A job dropped unanswered: never taken means never run.
@@ -584,6 +616,8 @@ async fn serve(
 ) -> Ended {
     let mut exit = brain.exit_watch();
     let mut next_id: u64 = 0;
+    // The methods this brain was asked for: its first of each may overrun ([`COLD_RUN`]).
+    let mut asked = HashSet::new();
     loop {
         let next = tokio::select! {
             biased;
@@ -629,7 +663,7 @@ async fn serve(
                     continue;
                 }
                 next_id += 1;
-                match run_job(shared, brain, job, next_id, stopping).await {
+                match run_job(shared, brain, job, next_id, &mut asked, stopping).await {
                     Ok(()) => {}
                     Err(Ended::Stopping) => {
                         stop(brain).await;
@@ -659,13 +693,14 @@ enum Next {
     Job(Job),
 }
 
-/// Runs request `id`, answering `job` whatever happens. `Err` when the brain must be
-/// ended, or rlxd stops.
+/// Runs request `id`, answering `job` whatever happens. `asked` are the methods this brain was
+/// asked for before. `Err` when the brain must be ended, or rlxd stops.
 async fn run_job(
     shared: &Shared,
     brain: &mut Process,
     job: Job,
     id: u64,
+    asked: &mut HashSet<String>,
     stopping: &mut watch::Receiver<bool>,
 ) -> Result<(), Ended> {
     let params = job.claim.take_params();
@@ -677,7 +712,9 @@ async fn run_job(
             return Ok(());
         }
     };
+    let first = asked.insert(job.method.clone());
     let mut exit = brain.exit_watch();
+    let cold_by = Instant::now() + COLD_RUN;
     let ack_by = Instant::now() + ACK_WAIT;
     // Not seen accepted yet: whatever goes wrong now, `refuse` reads what the brain wrote
     // before it decides.
@@ -758,14 +795,57 @@ async fn run_job(
             return Err(exited(&format!("it ended running a request ({said})")));
         }
         Err(_) => {
+            let method = job.method.clone();
             job.answer(Err(CallError::TimedOut));
-            return Err(unresponsive("a request ran past its deadline"));
+            if !first {
+                return Err(unresponsive("a request ran past its deadline"));
+            }
+            return late_first(shared, brain, id, &method, cold_by, stopping).await;
         }
     };
     if let Ended::Failed(error) = &ended {
         job.answer(Err(CallError::Failed(error.clone())));
     }
     Err(ended)
+}
+
+/// A brain's first request of `method`, `id`, whose caller was answered already: its reply read
+/// and dropped, if it comes by `cold_by`. `Err` when it does not (the brain hangs), or the
+/// brain ends or breaks the protocol, or rlxd stops.
+async fn late_first(
+    shared: &Shared,
+    brain: &mut Process,
+    id: u64,
+    method: &str,
+    cold_by: Instant,
+    stopping: &mut watch::Receiver<bool>,
+) -> Result<(), Ended> {
+    let mut exit = brain.exit_watch();
+    let frame = tokio::select! {
+        frame = timeout_at(cold_by, brain.frames.recv()) => frame,
+        said = exit.wait() => return Err(exited(&format!("it ended ({said})"))),
+        () = stopped(stopping) => return Err(Ended::Stopping),
+    };
+    match frame {
+        Ok(Some(Ok(BrainOutput::Reply { id: said, .. }))) if said == id => {
+            shared.state().handled += 1;
+            info!("brain: its first {method} answered late: it runs on, warm now");
+            Ok(())
+        }
+        Ok(Some(Ok(frame))) => Err(unresponsive(&format!(
+            "it answered request {id} with {}",
+            kind_of(&frame)
+        ))),
+        Ok(Some(Err(unread))) => Err(unresponsive(&format!("it said {unread}"))),
+        Ok(None) => {
+            let said = end_of(&mut exit).await;
+            Err(exited(&format!("it ended running a request ({said})")))
+        }
+        Err(_) => Err(unresponsive(&format!(
+            "its first {method} ran past {} s",
+            COLD_RUN.as_secs()
+        ))),
+    }
 }
 
 /// Answers a job rlxd did not see accepted, once the brain is gone: killed and reaped

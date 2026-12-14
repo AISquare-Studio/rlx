@@ -133,6 +133,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **On a busy machine, rlxd no longer restarts its Python helper over and over.** The first
+  account-usage answer of a new helper process could take longer than the 2 seconds rlxd
+  allows, so rlxd replaced it with another that was just as slow, up to five times, and runs
+  started meanwhile without knowing which account had room. The helper now gets ready before
+  it says it is, and one that is late with its first answer may finish it, within 10 seconds
+  (#99).
 - **An app run's first tool call is no longer refused as a tool the run never loaded
   when it comes fast.** Claude Code names a run's tools as it starts, and rlx checks
   each call against that list; a call could reach rlx before rlx had read the list, and

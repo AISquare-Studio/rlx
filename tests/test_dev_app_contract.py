@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -55,6 +56,7 @@ from tests.test_app_contract import (  # noqa: F401 - fixtures, by name
     fake_fleet,
     rlx,
 )
+from tests.test_fleet_auto_admission import Machine
 from tests.test_fleet_host_choice import FakeRlxd, fake_rlxd  # noqa: F401 - fixtures, by name
 from tests.test_fleet_pause_resume import Fleet, fleet, tmux  # noqa: F401 - fixtures, by name
 from tests.test_fleet_service import FakeTmux, _add_task, _board_session
@@ -108,9 +110,22 @@ PINS: tuple[Pin, ...] = (
         "#93",
         f"{CONTRACT}::test_p13_fleet_pause_of_a_label_prints_the_paused_agents_receipt",
     ),
+    Pin("pause.help", "rlx fleet pause --help: its Usage line takes a label", "#93"),
     Pin("resume", "rlx --json fleet resume of a paused agent", "the task"),
     Pin("errors.agent", "no_such_agent, exit 1, from stop, restart, tell and pause", "PR 30"),
     Pin("errors.usage", "fleet pause: usage errors exit 2, no v1 form exits 70", "#93"),
+    Pin(
+        "errors.capacity-spawn",
+        "capacity_busy from a spawn: exit 1, its detail a sentence, its hint retry_at <time>",
+        "PR 30",
+        "tests/test_fleet_auto_admission.py::"
+        "test_json_fleet_spawn_says_capacity_busy_even_with_an_infinite_hold",
+    ),
+    Pin(
+        "errors.capacity-restart",
+        "capacity_busy from a restart of an ended agent, said as a spawn's is",
+        "PR 30",
+    ),
     Pin(
         "host.setting",
         "rlx --json config get|set fleet.host, and invalid_value",
@@ -704,6 +719,38 @@ def test_fleet_pauses_usage_errors(agents: Agents, rlx: Rlx) -> None:
     versioned = rlx("--json", "--schema-version", "1", "fleet", "pause", agents.worker.label)
     assert versioned.code == 70
     assert json.loads(versioned.stdout)["error"]["code"] == "no_versioned_form"
+
+
+@pins("errors.capacity-restart")
+def test_a_restart_a_busy_machine_holds(
+    agents: Agents, rlx: Rlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of an agent that ended: a running one's frees its own seat, and a paused one's, the app's
+    Resume, is never held (tests/test_fleet_auto_admission.py). rlx.app parses the time out of
+    the hint and shows it on the person's clock, with the detail's sentence."""
+    agent = agents.ended
+    assert rlx("--json", "config", "set", "fleet.busy_floor", "1").code == 0
+    Machine(monkeypatch).busy()
+    done = rlx("--json", "fleet", "restart", f"--project={agents.project}", "--", agent.label)
+    said = _refused(done, 1)
+    assert said["error"] == "capacity_busy", said
+    found = re.fullmatch(r"retry_at (\S+)", said["hint"])
+    assert found is not None, f"rlx.app reads the hint as 'retry_at <time>': {said['hint']!r}"
+    assert datetime.fromisoformat(found[1]) > datetime.now(tz=UTC)
+    assert "nothing started" in said["detail"] and len(said["detail"].split()) > 5, said
+
+
+@pins("pause.help")
+def test_fleet_pauses_help_names_the_label(agents: Agents, rlx: Rlx) -> None:
+    """rlx.app's one way to learn that this rlx pauses one agent. Were the label gone from this
+    line, its Pause would go from the app, and nothing would say why."""
+    before = _json(_app_lists(rlx, agents.project), "fleet-ls.top")["agents"]
+    done = rlx("fleet", "pause", "--help")
+    assert done.code == 0, done
+    usage = [line for line in done.stdout.splitlines() if "usage:" in line.lower()]
+    assert len(usage) == 1 and re.search(r"\bpause\b.*\blabel\b", usage[0], re.I), usage
+    after = _json(_app_lists(rlx, agents.project), "fleet-ls.top")["agents"]
+    assert [row["agent"] for row in after] == [row["agent"] for row in before], "it paused nobody"
 
 
 # --- the host ------------------------------------------------------------------------------------

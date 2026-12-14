@@ -237,6 +237,102 @@ fn a_request_the_brain_never_accepted_was_never_delivered() {
     });
 }
 
+/// A home whose `hook.ping` waits 2 s for its answer, and whose brain holds every
+/// answer while `<home>/fake-brain-hold` is there.
+fn a_brain_that_can_be_held() -> TestHome {
+    let home = TestHome::new()
+        .with_rlx(fake_brain("print-env"))
+        .with_env("RLXD_TEST_PING_MS", "2000");
+    home.start();
+    home
+}
+
+fn hold(home: &TestHome) -> std::path::PathBuf {
+    home.root().join("fake-brain-hold")
+}
+
+/// #99: what a brain's first request does once in its process can outlast its caller's wait
+/// on a loaded machine. Killed for it, it was replaced by one as cold, which was killed too.
+#[test]
+fn a_brain_slow_at_its_first_request_is_left_to_finish_it() {
+    let home = a_brain_that_can_be_held();
+    let pid = brain_pid(&home);
+    std::fs::write(hold(&home), "").unwrap();
+    let asked = Instant::now();
+    let first = home.rlxd(&["call", "hook.ping"]);
+    assert_eq!(first.error_code(), "timed_out", "{first:?}");
+    // Told at its 2 s, and not at the 6 its own margin for a kill would let it wait.
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "its caller waited no longer than before: {:?}",
+        asked.elapsed()
+    );
+    thread::sleep(Duration::from_millis(1500));
+    assert!(alive(pid), "it was killed at its caller's deadline");
+    std::fs::remove_file(hold(&home)).unwrap();
+    let second = home.rlxd(&["call", "hook.ping"]);
+    assert_eq!(second.code(), Some(0), "{second:?}");
+    let now = brain(&home);
+    assert_eq!(now["pid"], pid, "one start: {now}");
+    assert_eq!(now["restarts"], 0, "{now}");
+    assert_eq!(now["handled"], 2, "the late one too: {now}");
+    assert!(
+        home.log().contains("its first ping answered late"),
+        "{}",
+        home.log()
+    );
+}
+
+/// The first is given 10 s, no more: one that hangs on it is killed as ever.
+#[test]
+fn a_brain_that_hangs_on_its_first_request_is_still_started_again() {
+    let home = a_brain_that_can_be_held();
+    let pid = brain_pid(&home);
+    std::fs::write(hold(&home), "").unwrap();
+    let asked = Instant::now();
+    let first = home.rlxd(&["call", "hook.ping"]);
+    assert_eq!(first.error_code(), "timed_out", "{first:?}");
+    thread::sleep(Duration::from_secs(5).saturating_sub(asked.elapsed()));
+    assert!(alive(pid), "it has longer than its caller waited");
+    let limit = asked + Duration::from_secs(20);
+    while alive(pid) {
+        assert!(Instant::now() < limit, "a hung brain was left running");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(asked.elapsed() >= Duration::from_secs(9), "{asked:?}");
+    assert!(
+        home.log().contains("its first ping ran past 10 s"),
+        "{}",
+        home.log()
+    );
+    eventually("the brain is started again", || {
+        let now = brain(&home);
+        now["restarts"] == 1 && now["pid"].as_u64().is_some_and(|now| now != pid)
+    });
+}
+
+/// Once it has answered one, a brain that overruns the next hangs: killed at the deadline.
+#[test]
+fn a_brain_that_overruns_a_later_request_is_started_again_at_once() {
+    let home = a_brain_that_can_be_held();
+    let pid = brain_pid(&home);
+    assert_eq!(home.rlxd(&["call", "hook.ping"]).code(), Some(0));
+    std::fs::write(hold(&home), "").unwrap();
+    let asked = Instant::now();
+    let second = home.rlxd(&["call", "hook.ping"]);
+    assert_eq!(second.error_code(), "timed_out", "{second:?}");
+    let limit = asked + Duration::from_secs(9);
+    while alive(pid) {
+        assert!(Instant::now() < limit, "it was given a first one's time");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        home.log().contains("a request ran past its deadline"),
+        "{}",
+        home.log()
+    );
+}
+
 /// The other side of the accept wait: an `accepted` the brain wrote, still unread in the
 /// pipe when the wait ends, is read once the brain is killed, so the request timed out and
 /// was never "not delivered" (review #2555 M1, tester #2645). The fake brain writes it

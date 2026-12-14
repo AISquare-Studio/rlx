@@ -8271,6 +8271,25 @@ def _missing_from(connection: sqlite3.Connection, expected: _Schema) -> list[str
     return missing
 
 
+def is_current(path: Path) -> bool:
+    """Whether a store is at ``path`` already, at this build's schema or a later one: opening it
+    then makes nothing and upgrades nothing.
+
+    Read off the file's own header (its ``user_version``: bytes 60 to 63, SQLite's file
+    format), with no connection, so asking makes no file, takes no lock and upgrades nothing
+    either. One whose last upgrade is still in its write-ahead log reads as it was before it."""
+    try:
+        with path.open("rb") as file:
+            header = file.read(64)
+    except OSError:
+        return False
+    return (
+        len(header) == 64
+        and header.startswith(b"SQLite format 3\0")
+        and int.from_bytes(header[60:64], "big") >= SCHEMA_VERSION
+    )
+
+
 def open_store() -> ContextStore:
     """Open (creating and migrating if needed) the context store.
 

@@ -571,6 +571,16 @@ rlxd call env.get
   queued or not, runs on the new brain. It is stopped as rlxd's stop stops it and started
   at once, with no backoff and no `error`; `status.brain.restarts` counts it. A change to
   the values it already has doesn't restart it.
+- **A slow first answer doesn't cost the brain its life** (#99). A brain that overruns its
+  caller's wait is taken for hung, killed and started again, but for its first request of each
+  method: what a process does once can take longer than the caller waits on a loaded machine,
+  and the brain started in its place would be as cold. The caller is told at its own deadline
+  all the same (a run's start goes on with no usage after 2 s), and the brain has 10 s from
+  when the request was written. Requests behind it may wait that long, and one whose accept
+  window ends meanwhile is not delivered, as behind any request: a hook then runs `rlx hook`.
+  Past 10 s it is hung, and is killed. Before its hello, for which rlxd waits 30 s, the brain
+  imports what its hooks need and, where the home has a current store, reads `usage` once, so
+  its first is as fast as its next. It makes no store and upgrades none by starting.
 - **Keychain.** rlx keeps `/usr/bin/security` as the only Keychain reader, and rlxd
   links no Keychain crate. `deny.toml` bans `security-framework` and `keyring` for
   `rlxd.yml`'s `cargo deny`. `tests/env.rs` runs 4.3's line as written (`cargo tree

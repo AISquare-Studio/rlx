@@ -502,8 +502,8 @@ def _import_the_hook_path() -> None:
 def take_baseline() -> None:
     """Keeps every module-level value of every rlx module loaded, and a copy of the content
     of each container among them: the state a fresh ``rlx hook`` starts from, which
-    :func:`fresh_state` puts back before each hook. :func:`serve` takes it after the hello,
-    before any request."""
+    :func:`fresh_state` puts back before each hook. :func:`warm_up` takes it, before the hello
+    and so before any request."""
     _import_the_hook_path()
     _BASELINE.clear()
     _BASELINE_MODULES.clear()
@@ -1088,9 +1088,37 @@ def _protocol_of(frame: Mapping[str, Any]) -> int | None:
     return protocol
 
 
-def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
+def warm_up(methods: Mapping[str, Method]) -> None:
+    """What a brain's first requests would pay for, paid before it says hello (#99).
+
+    rlxd allows 30 s for a hello and 2 s for a ``usage``, and starts a brain again that misses
+    it: on a loaded machine each new one was as cold as the last, and missed it too. So the
+    baseline is taken here, and then one ``usage`` is read and dropped: with a store there, a
+    fresh process's first takes 10 ms on a quiet Mac and its second 2, 94 and 4 on a loaded one.
+    After the baseline, so a hook still starts from a fresh process's state.
+
+    The read is ``usage``'s own (no Keychain, no network), and only where the home's store is
+    made and current: there it writes nothing. Anywhere else it would make the store, or
+    upgrade it, at every brain's start, where nobody asked anything of it. The first ``usage``
+    of such a home makes it, and rlxd lets a brain's first request run past its deadline for
+    that (``COLD_RUN``, rlxd's brain.rs). One that fails costs only the warmth."""
+    from aisquare.core import paths, store
+
+    take_baseline()
+    usage = methods.get("usage")
+    try:
+        if usage is not None and store.is_current(paths.db_path()):
+            usage({})
+    except Exception as exc:  # the hello says the brain serves, not that usage reads
+        _say(f"the first usage was not read: {type(exc).__name__}: {exc}")
+
+
+def greet(
+    channel: Channel, frame: Mapping[str, Any], ready: Callable[[], None] = lambda: None
+) -> bool:
     """Answers rlxd's hello, ``frame``: whether rlxd and this brain share a protocol.
-    Refuses, and says why, when they do not."""
+    Refuses, and says why, when they do not. ``ready`` runs before the hello that says they
+    do, as rlxd sends requests from then on."""
     if frame.get("type") != "hello":
         raise ProtocolError(f"the first frame must be hello, not {frame.get('type')!r}")
     protocol = _protocol_of(frame)
@@ -1120,6 +1148,7 @@ def greet(channel: Channel, frame: Mapping[str, Any]) -> bool:
         channel.write({"type": "refused", "code": "env_allowlist_differs", "message": message})
         _say(message)
         return False
+    ready()
     channel.write(
         {"type": "hello", "protocol": protocol, "pid": os.getpid(), "rlx_version": _rlx_version()}
     )
@@ -1153,9 +1182,8 @@ def serve(channel: Channel, methods: Mapping[str, Method] | None = None) -> int:
         hello = channel.read()
         if hello is None:
             return 0  # rlxd went away before it said anything
-        if not greet(channel, hello):
+        if not greet(channel, hello, lambda: warm_up(methods)):
             return 3
-        take_baseline()
         while True:
             frame = channel.read()
             if frame is None:
