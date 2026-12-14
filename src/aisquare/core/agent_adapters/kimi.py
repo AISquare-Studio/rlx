@@ -306,7 +306,7 @@ class KimiHomeMode:
             "to Always Ask, which this launch's intent asks for"
         )
 
-    def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+    def resume_note(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
         """2.9.0 sets a resumed session's mode from ``--yolo`` or ``--auto``
         (``applyStartupModesToResumedSession``); with neither, an ``ask`` intent's, the session
         keeps the mode it last ran in (:func:`session_mode`), over its home's: one a person

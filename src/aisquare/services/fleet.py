@@ -6670,7 +6670,7 @@ def spawn(
     if resume is not None and not resume.fork and selected.adapter.home_mode is not None:
         # A resumed session that keeps the mode it last ran in, its intent's flags none: said
         # on the receipt, the mode named where it can be read (the #110 reopen's known limit).
-        kept = selected.adapter.home_mode.resumed(
+        kept = selected.adapter.home_mode.resume_note(
             starts_in,
             [*native, *arguments.argv],
             resume.native_session_id or resume.session_id,

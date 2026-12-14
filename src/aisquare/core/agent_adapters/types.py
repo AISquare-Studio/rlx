@@ -1258,7 +1258,7 @@ class AgentHomeMode(Protocol):
         says so. ``OSError`` or ``ValueError`` where it cannot be."""
         ...
 
-    def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+    def resume_note(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
         """The line a restart's receipt says of a session ``session_id`` of ``home`` resumed
         with ``args``, where the agent brings back the mode the session last ran in rather
         than the one ``args`` ask for: that mode, named where it can be read. ``None`` where

@@ -1780,7 +1780,7 @@ class _ModeOfItsHome:
         path.write_text(json.dumps({**settings, "mode": "ask"}), encoding="utf-8")
         return f"{path}: set to ask"
 
-    def resumed(self, home: Path, args: Any, session_id: str) -> str | None:
+    def resume_note(self, home: Path, args: Any, session_id: str) -> str | None:
         return None if "--own-mode" in args else f"{session_id} resumes in its own mode"
 
 
