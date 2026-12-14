@@ -33,6 +33,7 @@ from textual.widgets import (
 )
 from textual.widgets._tooltip import Tooltip
 
+from aisquare.cli.ui import confirm_button
 from aisquare.cli.ui.confirm_button import ConfirmButton
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.settings_kit import SettingRow
@@ -1222,6 +1223,15 @@ def test_the_unset_dialogs_button_is_guarded_against_the_opener_s_double_click()
     assert drive(scenario) == {"asked": True, "guarded": True}
 
 
+@pytest.fixture(autouse=True)
+def stays_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An armed button stays armed until its second press, however long a runner takes to get
+    there. It disarms after ``ARMED_FOR``, 3 s, and that press then armed it again: a Clear here
+    cleared nothing, and the file still held the binding (CI 49200958071, and 49159553250 before
+    it). The lapse is tests/test_confirm_button.py's."""
+    monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
+
+
 def test_unset_key_and_clear_write_what_team_bind_writes() -> None:
     """Clear asks in place: one press arms it and the note line under the buttons, always in
     sight, says the whole binding goes, and it writes nothing; the focus leaving disarms it; a
@@ -1276,16 +1286,10 @@ def test_unset_key_and_clear_write_what_team_bind_writes() -> None:
     assert seen["empty"] is True
 
 
-def test_the_role_bindings_section_fits_80_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_role_bindings_section_fits_80_columns() -> None:
     """The fleet UI runs in an 80-column tmux pane as often as not: a binding's row, its
     called-out paths and its three buttons stay inside it, its Clear armed too.
-
-    An armed button disarms after ``ARMED_FOR``, 3 s, which the settle outlasted on a loaded
-    runner (run 49159553250, py3.12 shard 4/4): the layout is tested here, not its time, so it
-    stays armed until read, as in ``tests/test_app_settings_fits_an_80x24_terminal.py``."""
-    from aisquare.cli.ui import confirm_button
-
-    monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
+    """
     _bind_cli("reviewer", "--env", "CLAUDE_CONFIG_DIR=/srv/claude-accounts/2", "--arg", "-v")
 
     async def run() -> tuple[int, list[int], int]:
