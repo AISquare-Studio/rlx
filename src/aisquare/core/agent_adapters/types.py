@@ -441,9 +441,10 @@ class AgentCapabilities:
     :attr:`AgentAdapter.home_env` is the spawner's own (``core.spawn.tool_shell_homes``)."""
     tool_child_secrets: tuple[str, ...] = ()
     """Credentials the agent reads from its own environment and hands on, whole, to every
-    command, MCP server and hook it starts (Kimi Code's ``KIMI_MODEL_API_KEY``, read on its
-    source): ``aisquare launch`` leaves each out of the agent's environment, inherited or
-    bound, and says so, as no other seam keeps one from the commands its agent runs."""
+    command, MCP server and hook it starts (Kimi Code's ``KIMI_MODEL_*``, read on its source),
+    a name or a prefix ending in ``*`` (:func:`held_secrets`): every session rlx starts on the
+    agent leaves each out of its environment, inherited or bound, and ``aisquare launch`` and
+    ``accounts run`` say so, as no other seam keeps one from the commands its agent runs."""
     process_env: str | None = None
     """The variable the agent sets in every process it starts, its hooks included (Claude
     Code's ``CLAUDECODE``): a command run where it is set runs under that agent, so a
@@ -2932,3 +2933,12 @@ def trusted_by(records: Mapping[str, bool], scope: TrustScope) -> str | None:
         if said is not None:
             return key if said else None
     return None
+
+
+def held_secrets(patterns: Sequence[str], names: Iterable[str]) -> list[str]:
+    """Each of ``names`` (an environment's) that ``patterns`` name
+    (:attr:`AgentCapabilities.tool_child_secrets`: a whole name, or a prefix ending in ``*``),
+    sorted; never a value."""
+    exact = {pattern for pattern in patterns if not pattern.endswith("*")}
+    prefixes = tuple(pattern[:-1] for pattern in patterns if pattern.endswith("*"))
+    return sorted({name for name in names if name in exact or name.startswith(prefixes)})

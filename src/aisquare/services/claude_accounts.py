@@ -81,7 +81,7 @@ from aisquare.core.agent_adapters import (
     kimi_routing,
     recorded_adapter,
 )
-from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
+from aisquare.core.agent_adapters.types import FolderTrust, SharePart, held_secrets, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.harness import model_family
 from aisquare.core.names import name_key
@@ -7307,10 +7307,18 @@ def session_env(account: ClaudeAccount, base: Mapping[str, str] | None = None) -
     With the agent's own switch for a session begun on another of its accounts
     (``account_move_env``: ``accounts run <slot> --resume …`` of a session a switch moved),
     unless ``base`` sets it.
+
+    Without the credentials the agent would hand to every command it runs
+    (``capabilities.tool_child_secrets``: Kimi Code's ``KIMI_MODEL_*``…), as
+    ``aisquare launch`` leaves them out (``agent_launch.drop_tool_child_secrets``): the
+    session runs on the slot's own sign-in, and its sign-in and refresh need none.
     """
+    adapter = get_adapter(account.agent)
     env = core.apply_launch_env(untraced_env(base), account, shell=base)
-    for name, value in get_adapter(account.agent).account_move_env().items():
+    for name, value in adapter.account_move_env().items():
         env.setdefault(name, value)
+    for name in held_secrets(adapter.capabilities.tool_child_secrets, list(env)):
+        del env[name]
     return env
 
 

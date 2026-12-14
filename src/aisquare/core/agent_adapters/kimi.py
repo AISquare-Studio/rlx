@@ -121,13 +121,15 @@ EVENTS: Mapping[str, EventKind] = MappingProxyType(
 #: The hook that has it ask a person before a force push, a remote delete or a PR merge,
 #: run as ``python -E -P -m aisquare hook kimi-asks`` (:meth:`KimiAdapter.hook_entry`).
 ASKS_HOOK = HookSpec("PreToolUse", kimi_asks.HOOK, kimi_asks.TIMEOUT, kimi_asks.MATCHER)
-#: The credentials it reads from its environment (its ``KIMI_MODEL_*`` model's key, its web
-#: tools' keys, the legacy ``kimi-cli``'s): a launch leaves each out, inherited or bound. It
-#: hands its whole environment to every Bash command, MCP server and hook it starts (read on
-#: its source: ``buildEnv`` spreads ``process.env`` under each child's own), so one let in
-#: reaches every command its agent runs. rlx's native agents run on their home's sign-in.
+#: The credentials it reads from its environment (its env-defined model, every ``KIMI_MODEL_*``
+#: variable: the key and the rest go together, as ``KIMI_MODEL_NAME`` without its
+#: ``KIMI_MODEL_API_KEY`` fails every turn; its web tools' keys; the legacy ``kimi-cli``'s): a
+#: session rlx starts leaves each out, inherited or bound. It hands its whole environment to
+#: every Bash command, MCP server and hook it starts (read on its source: ``buildEnv`` spreads
+#: ``process.env`` under each child's own), so one let in reaches every command its agent
+#: runs. rlx's native agents run on their home's sign-in and model.
 CREDENTIAL_ENV = (
-    "KIMI_MODEL_API_KEY",
+    "KIMI_MODEL_*",
     "KIMI_WEB_SEARCH_API_KEY",
     "KIMI_WEB_FETCH_API_KEY",
     "KIMI_API_KEY",

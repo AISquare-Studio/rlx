@@ -49,7 +49,7 @@ from aisquare.core.agent_adapters import (
     get_adapter,
     stage_mark_of,
 )
-from aisquare.core.agent_adapters.types import stage_mark
+from aisquare.core.agent_adapters.types import held_secrets, stage_mark
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.spawn import LAUNCH_PID_ENV
 from aisquare.core.state import get_state
@@ -2064,6 +2064,13 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     for note in accounts_service.share_for_launch(account=account):
         stderr_console().print(f"accounts: {note}", style="dim")
     env = accounts_service.session_env(account)
+    # Its credentials for every command it runs are left out (session_env), as by `rlx launch`.
+    from aisquare.services import agent_launch
+
+    adapter = get_adapter(account.agent)
+    held = held_secrets(adapter.capabilities.tool_child_secrets, os.environ)
+    for note in agent_launch.tool_child_secrets_note(adapter, held):
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
     # The one provider rewrite `rlx launch` and the fleet run through, keyed on the slot this
     # environment runs on (account_provider.on_provider): both ways, from a Kimi pane onto an
     # Anthropic slot the Kimi session's base URL, model pins and logins stay behind; onto a
@@ -2090,8 +2097,6 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     # task it named was refused for good (#824's review, MAJOR 1). The agent is exec'd in
     # this process, so its pid is this one, and a tool shell's variables it inherited would
     # read its own hooks as a nested child's (`agent_sessions.own_process`).
-    from aisquare.services import agent_launch
-
     env["AISQUARE_LAUNCH_ID"] = str(uuid.uuid4())
     env[LAUNCH_PID_ENV] = str(os.getpid())
     capabilities = get_adapter(account.agent).capabilities

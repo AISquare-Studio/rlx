@@ -408,11 +408,18 @@ A native Kimi Code agent asks a person before any of these, in every mode above,
 Needed (`--yolo`) included:
 
 - a force push: `git push --force`, `-f`, `--force-with-lease`, `--mirror`, or a `+` refspec
-  (`git push origin +main`);
+  (`git push origin +main`); `gh api -X PATCH` on a `git/refs/` path with `force`; GraphQL's
+  `updateRef` with `force`;
 - deleting a remote branch or tag: `git push --delete` (or `-d`), a `:` refspec
   (`git push origin :old`, `git push origin :refs/tags/v1`), `git push --prune`,
-  `gh release delete --cleanup-tag`, or `gh api -X DELETE` on a `git/refs/` path;
-- merging a pull request: `gh pr merge`, or `gh api -X PUT` on a `pulls/<n>/merge` path.
+  `gh release delete --cleanup-tag`, `gh api -X DELETE` on a `git/refs/` path, or GraphQL's
+  `deleteRef`;
+- merging a pull request: `gh pr merge`, `gh api -X PUT` on a `pulls/<n>/merge` path, or
+  GraphQL's `mergePullRequest` or `enablePullRequestAutoMerge`.
+
+`git push`'s long options count however far they're abbreviated, as git takes them (`--del`,
+`--mirr`), and `git-push` counts as `git push`. The API forms count through `curl`, `wget`,
+`http` or `xh` to `api.github.com` (or a GitHub Enterprise `/api/v3/`) as well as `gh api`.
 
 **Why.** None of these can be undone from the agent's side: a force push or a deleted branch
 drops other people's commits from the remote, and a merge ships the change. Claude Code
@@ -422,10 +429,13 @@ about nothing at all.
 
 **How.** `rlx agents connect kimi`, and every launch, put two things in the home's
 `config.toml`: a `PreToolUse` hook on Bash (`python -E -P -m aisquare hook kimi-asks`), and
-one `[[permission.rules]]` ask rule. The hook reads each command the way a shell would:
-through `&&`, `;`, pipes and new lines, `sh -c` and `bash -c`, `eval`, `$(…)`, variable
-prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env` or `sudo`, and `git -C <dir>`.
-When it finds one of the commands above:
+one `[[permission.rules]]` ask rule. The hook splits each command into shell words and reads
+every command in it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`,
+`for`, `case`, functions, `{ }` and `( )`; in `sh -c` and `bash -c`, `eval` and `$(…)`;
+behind variable prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`,
+`setsid` or `flock`, `find -exec`, `script -c`, and `git -C <dir>`. It isn't a shell, so
+where it can't know, it asks (see below). When it finds
+one of the commands above:
 
 - In Always Ask or Ask When Needed, it puts a no-op line in front,
   `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
@@ -441,13 +451,33 @@ When it finds one of the commands above:
   hook refuses too, and the reason names what's missing.
 
 A plain `git push`, `git push origin feature`, `gh pr view` and `gh pr create` run as
-before. A command it can't fully read (a script fed to a shell on stdin, a program named by a
-variable, a git alias set with `-c alias.`) is handled like the commands above. It reads the
-commands the agent runs, not the files they run: a push from inside a script the agent wrote,
-another language's process, or a git alias in your git config can still get past it. So keep
-branch protection on the branches that matter. The hook reads only the standard library and runs before rlx's command line loads,
-because Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out
-the hook and the rule together.
+before. What it can't know is handled like the commands above, so it may ask about a
+harmless command, but never lets a destructive one it can see through:
+
+- a push word only the shell knows: `git push origin $BRANCH`, `git push "$@"`, or
+  `git push origin "$(git branch --show-current)"` (write the branch, or `HEAD`, instead);
+- `git $CMD` or `gh pr $ACTION`, a git alias or a remote's push refspec set with `-c`,
+  `xargs` or `parallel` feeding `git` or `gh`, a script fed to a shell on stdin, a GraphQL
+  query read from a file or a variable;
+- shell syntax it doesn't follow (here-documents, a function that runs git by a variable)
+  wrapped around a risky word anywhere in the text: `push` with a force, delete, mirror or
+  prune flag, a `+`, `:` or `$` refspec, `pr merge`, `mergePullRequest`, `deleteRef`,
+  `updateRef`, or `git/refs` beside `DELETE` or `PATCH`;
+- a hook run that fails, when the command names `git` or `gh` at all.
+
+In Never Ask, the refusal of such a command tells the agent to write it plainly, and a plain
+command that does none of the above runs unasked. In `kimi -p` runs, Kimi Code refuses every
+ask itself, since nobody can approve one.
+
+It reads the commands the agent runs, not the files they run, so some things still get past
+it: a push from inside a script the agent wrote, another language's process (`python -c`,
+`node -e`), a git alias set in a git config by one command and used in the next, or a
+request to GitHub's API through a client it doesn't know. So keep branch protection on the
+branches that matter.
+
+The hook uses only the standard library and runs before rlx's command line loads, because
+Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook
+and the rule together.
 
 ### What rlx does differently for it
 
@@ -468,8 +498,14 @@ the hook and the rule together.
   yourself.
 - **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.
 - **Its credentials.** Kimi Code passes its whole environment on to every Bash command, MCP
-  server and hook it starts. So a launch leaves out the Kimi keys Kimi Code reads from the
-  environment (`KIMI_MODEL_API_KEY`, `KIMI_WEB_SEARCH_API_KEY`, `KIMI_WEB_FETCH_API_KEY`,
-  `KIMI_API_KEY`), whether your shell exported them or a role binding sets them, and says
-  which it left out. The agent runs on its home's own sign-in, which stays on disk and
-  never goes into the environment.
+  server and hook it starts. So every session rlx starts on Kimi Code leaves out the Kimi keys
+  it reads from the environment: `rlx launch` and the fleet, `rlx accounts run`, and a slot's
+  sign-in. That's `KIMI_WEB_SEARCH_API_KEY`, `KIMI_WEB_FETCH_API_KEY`, `KIMI_API_KEY`, and
+  the env-defined model whole, every `KIMI_MODEL_*` variable. They go together because
+  `KIMI_MODEL_NAME` without its `KIMI_MODEL_API_KEY` would still be Kimi Code's default model
+  and fail every turn. It holds whether your shell exported them or a role binding sets them,
+  and rlx says which it left out and that the agent runs on its home's own model. To run a
+  model of your own, put it in the home's `config.toml` (`[providers.…]`, `[models.…]`,
+  `default_model`). A file isn't handed to every command the way the environment is. The
+  agent runs on its home's own sign-in, which stays on disk and never goes into the
+  environment.

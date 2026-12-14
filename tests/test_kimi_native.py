@@ -208,18 +208,38 @@ class Kit:
 
 
 def model_env(stub: Stub) -> dict[str, str]:
-    """Kimi Code on the stub: a model of its ``KIMI_MODEL_*`` variables, as an Anthropic
-    provider (the SDK posts ``/v1/messages`` under the base URL), and its own service's base
-    URL there too, so its start's version check gets the stub's 404 and goes on."""
+    """Kimi Code's own service's base URL on the stub, so its start's version check gets the
+    stub's 404 and goes on. Its model is the home's (:func:`model_config`): rlx leaves every
+    ``KIMI_MODEL_*`` variable out of a session it starts (``kimi.CREDENTIAL_ENV``)."""
+    return {
+        "KIMI_CODE_BASE_URL": f"{stub.url}/coding/v1",
+        "KIMI_CODE_OAUTH_HOST": stub.url,
+        "KIMI_DISABLE_TELEMETRY": "1",
+    }
+
+
+def env_model(stub: Stub) -> dict[str, str]:
+    """The stub as a model of Kimi Code's ``KIMI_MODEL_*`` variables, for a ``kimi`` run
+    without rlx (``test_kimi_native_wire``): an Anthropic provider with a fake key."""
     return {
         "KIMI_MODEL_NAME": "native-fixture",
         "KIMI_MODEL_API_KEY": FAKE_KEY,
         "KIMI_MODEL_BASE_URL": stub.url,
         "KIMI_MODEL_PROVIDER_TYPE": "anthropic",
-        "KIMI_CODE_BASE_URL": f"{stub.url}/coding/v1",
-        "KIMI_CODE_OAUTH_HOST": stub.url,
-        "KIMI_DISABLE_TELEMETRY": "1",
     }
+
+
+def model_config(stub: Stub) -> str:
+    """Kimi Code on the stub: the home's default model, an Anthropic provider's (the SDK posts
+    ``/v1/messages`` under the base URL) with a fake key, as its ``KIMI_MODEL_*`` variables
+    would make it (``envOverlay.ts``: 262144 tokens, ``image_in`` and ``thinking``)."""
+    return (
+        'default_model = "native-fixture"\n\n'
+        '[providers.native-fixture]\ntype = "anthropic"\n'
+        f'base_url = "{stub.url}"\napi_key = "{FAKE_KEY}"\n\n'
+        '[models.native-fixture]\nprovider = "native-fixture"\nmodel = "native-fixture"\n'
+        'max_context_size = 262144\ncapabilities = ["image_in", "thinking"]\n'
+    )
 
 
 @contextmanager
@@ -264,6 +284,7 @@ def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
         # The owner's one `rlx agents connect kimi` in their home: a spawn installs hooks
         # itself only in a slot's home rlx made (`fleet._hooks_installed_first`).
         home.mkdir()
+        (home / "config.toml").write_text(model_config(stub), encoding="utf-8")
         assert agents.install_hooks(AGENT, home)
         config = load_config()
         config.fleet.tmux_socket = f"asq-kimi-cli-native-{os.getpid()}"

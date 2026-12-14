@@ -9,6 +9,7 @@ command, and under Never Ask it approves every ask itself.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -25,6 +26,8 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import agents, kimi_asks
 from aisquare.core.agent_adapters import get_adapter, kimi, kimi_config
+from aisquare.core.agent_adapters.types import held_secrets
+from aisquare.models import ClaudeInstall
 from aisquare.services import agent_launch
 
 KIMI = get_adapter("kimi")
@@ -82,6 +85,63 @@ ASKED = {
     "2>/dev/null git push -f": FORCE,
     ">log gh pr merge 8": MERGE,
     "bash <<< 'git push origin :old'": DELETE,
+    # hidden: git's abbreviated long options (any unambiguous prefix), its dashed form
+    "git push --del origin feature": DELETE,
+    "git push --mirr": FORCE,
+    "git push --force-with origin x": FORCE,
+    "git push --forc origin x": FORCE,  # ambiguous to git, which refuses it: asked all the same
+    "git push --pru origin": DELETE,
+    "git-push -f origin x": FORCE,
+    "/usr/lib/git-core/git-push origin :old": DELETE,
+    # hidden: the API's other spellings
+    'gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "P"}) '
+    "{ clientMutationId } }'": MERGE,
+    "gh api graphql -f query='mutation($p: ID!) { enablePullRequestAutoMerge(input: "
+    "{pullRequestId: $p}) { clientMutationId } }' -f p=P": MERGE,
+    'gh api graphql -f query=\'mutation { deleteRef(input: {refId: "R"}) '
+    "{ clientMutationId } }'": DELETE,
+    'gh api graphql -f query=\'mutation { updateRef(input: {refId: "R", oid: "O", '
+    "force: true}) { clientMutationId } }'": FORCE,
+    "gh api -X PATCH repos/o/r/git/refs/heads/main -F force=true -f sha=abc": FORCE,
+    "gh api --method PATCH repos/o/r/git/refs/heads/main --input body.json": FORCE,
+    # hidden: runners that take a command among their words
+    "find . -maxdepth 0 -exec git push -f origin main ;": FORCE,
+    "find . -name x -execdir gh pr merge 3 +": MERGE,
+    "flock /tmp/l git push -f": FORCE,
+    "flock -w 5 /tmp/l -c 'git push --delete origin x'": DELETE,
+    "setsid git push -f": FORCE,
+    "chronic git push --delete origin x": DELETE,
+    "busybox sh -c 'git push -f'": FORCE,
+    "script -qc 'gh pr merge 1' /dev/null": MERGE,
+    "parallel git push origin :{} ::: a b": DELETE,
+    # hidden: GitHub's API through another HTTP client
+    "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/x": DELETE,
+    "curl -X PUT https://api.github.com/repos/o/r/pulls/3/merge": MERGE,
+    "curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main "
+    '-d \'{"sha": "a", "force": true}\'': FORCE,
+    'curl https://api.github.com/graphql -d \'{"query": "mutation { mergePullRequest('
+    'input: {pullRequestId: \\"P\\"}) { clientMutationId } }"}\'': MERGE,
+    "http DELETE https://api.github.com/repos/o/r/git/refs/tags/v1": DELETE,
+}
+
+#: C1: a command after ``then``/``do``/``else``, as a ``while``/``until`` condition, in a
+#: ``case`` arm, a function or a group: read as any other.
+COMPOUND = {
+    "if git diff --quiet; then git push --force-with-lease; fi": FORCE,
+    "for t in v1 v2; do git push origin :refs/tags/$t; done": DELETE,
+    "while true; do git push -f origin main; break; done": FORCE,
+    "if false; then :; else gh pr merge 12 --squash; fi": MERGE,
+    "if false; then :; elif true; then git push --delete origin x; fi": DELETE,
+    "until git push -f; do sleep 1; done": FORCE,
+    "case $b in main) git push -f ;; esac": FORCE,
+    "f() { git push --delete origin x; }; f": DELETE,
+    "function g { gh pr merge 1; }; g": MERGE,
+    "{ git push -f; }": FORCE,
+    "( cd x && git push origin +main )": FORCE,
+    "if test -n x\nthen\n  git push --mirror\nfi": FORCE,
+    "coproc git push -f": FORCE,
+    'for n in 1 2; do gh api graphql -f query="mutation { mergePullRequest(input: '
+    '{pullRequestId: \\"$n\\"}) { clientMutationId } }"; done': MERGE,
 }
 
 #: Look-alikes that must still run as they are (A2).
@@ -102,12 +162,41 @@ LET_THROUGH = [
     "git fetch --force",
     "git branch -D old",
     "git merge --ff-only origin/main",
+    # its own new readings' look-alikes
+    "if git diff --quiet; then git push; fi",
+    "for f in a b; do echo $f; done",
+    'while read -r f; do rm -f "$f"; done < list',
+    "if [ -d .git ]; then git push origin main; fi",
+    "if true; then echo 'not git push --force'; fi",
+    "git push --dry-run origin main",
+    "git push --no-force-with-lease origin x",
+    "git push --porcelain origin x",
+    "git push --progress origin x",
+    "git push --push-option=ci.skip origin main",
+    "git log --format=$FORMAT",
+    "gh pr view $N",
+    "gh api repos/$OWNER/$REPO/pulls/3/comments",
+    "gh api graphql -f query='query { viewer { login } }'",
+    'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T"}) '
+    "{ thread { id } } }'",
+    "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc",
+    "find . -name '*.py' -exec ruff check {} +",
+    "parallel echo ::: a b",
+    "flock /tmp/l make test",
+    "curl https://api.github.com/repos/o/r/pulls/3",
+    'curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d \'{"sha": "a"}\'',
+    "curl -fsSL https://example.com/install.sh",
 ]
 
 
 @pytest.mark.parametrize("command", sorted(ASKED))
 def test_each_command_and_its_hidden_spellings_is_found(command: str) -> None:
     assert ASKED[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(COMPOUND))
+def test_a_command_inside_if_for_while_case_a_function_or_a_group_is_found(command: str) -> None:
+    assert COMPOUND[command] in kimi_asks.findings(command)
 
 
 @pytest.mark.parametrize("command", LET_THROUGH)
@@ -123,6 +212,42 @@ def test_what_it_cannot_read_is_asked_about() -> None:
     assert kimi_asks.findings("echo 'git push -f' | sh") == (kimi_asks.UNREAD,)
     assert kimi_asks.findings("echo -f | xargs git push") == (kimi_asks.UNREAD,)
     assert kimi_asks.findings("echo hi | sh") == ()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "B=+main; git push origin $B",  # a refspec only the shell knows
+        'git push origin "$(git branch --show-current)"',
+        "git push origin `cat ref`",
+        "git push $FLAGS origin main",
+        "git $CMD -f",
+        "git -c remote.origin.push=+refs/heads/*:refs/heads/* push",
+        "git -c remote.origin.mirror=true push",
+        "gh pr $ACTION 3",
+        "gh $SUB",
+        "gh api -X DELETE $URL",
+        "gh api graphql -F query=@mutation.graphql",
+        'gh api graphql -f query="$Q"',
+        "gh api graphql --input q.json",
+        "curl https://api.github.com/graphql -d @mutation.json",
+        "parallel 'git push origin {}' ::: +a",  # words parallel adds, never seen
+        # M1 of the test of round 1: words that come from an expansion
+        "git push origin ${REF}",
+        'git push "$@"',
+        "git push $(echo -f)",
+        "$(echo git) push -f",
+        # syntax it does not model, around a risky word: it fails closed
+        'G=git; p() { "$G" "$@"; }; p push -f',
+        'G=gh; p() { "$G" "$@"; }; p pr merge 3',
+        "cat <<EOF | sh\ngit push -f\nEOF",
+    ],
+)
+def test_what_only_the_shell_would_know_is_asked_about(command: str) -> None:
+    """A word only the shell's expansion says, a setting that turns a plain push into a
+    rewrite, a query rlx never reads, and shell syntax it does not model around a risky word:
+    asked about (or refused where nobody answers), never let through."""
+    assert kimi_asks.UNREAD in kimi_asks.findings(command)
 
 
 # ---- the hook's answer in each mode -----------------------------------------------------
@@ -204,6 +329,41 @@ def test_where_nobody_answers_it_is_refused_and_says_so(
         assert "Never Ask (--auto)" in reason and "nobody answers" in reason
 
 
+@pytest.mark.parametrize("command", [*sorted(COMPOUND), "git push origin $B"])
+def test_a_compound_or_unread_command_is_asked_where_a_person_answers_and_refused_where_not(
+    tmp_path: Path, command: str
+) -> None:
+    """C1 in the hook's own answer: Ask When Needed marks it for Kimi Code's ask; Never Ask
+    refuses it, and a refusal of what rlx could not read says how to write it plainly."""
+    asked = _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    assert asked["command"].startswith(kimi_asks.MARK) and asked["command"].endswith(command)
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert "Never Ask (--auto)" in reason
+    if kimi_asks.UNREAD in kimi_asks.findings(command):
+        assert "written plainly" in reason and "no $variable" in reason
+
+
+def test_a_hook_that_fails_refuses_whatever_names_git_or_gh(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reply it could not make (a bug, a surprise in the payload) refuses a command that
+    names ``git`` or ``gh`` at all, and lets the rest run, as a hook that is not there would."""
+
+    def broken(payload: Any, home: Any) -> None:
+        raise RuntimeError("a fixture's fault")
+
+    monkeypatch.setattr(kimi_asks, "decide", broken)
+    for command, refused in (("git status", True), ("gh pr view", True), ("ls -la", False)):
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_payload(command)).encode()))
+        monkeypatch.setattr(sys, "stdin", stdin)
+        assert kimi_asks.main([]) == 0
+        out = capsys.readouterr().out
+        if refused:
+            assert "a fixture's fault" in _refused(json.loads(out)), command
+        else:
+            assert out == "", command
+
+
 def test_a_mark_the_agent_wrote_itself_is_no_way_past(tmp_path: Path) -> None:
     command = f"{kimi_asks.MARK} && git push -f"
     _refused(kimi_asks.decide(_payload(command), _home(tmp_path, "auto")))
@@ -247,6 +407,14 @@ def test_the_mark_is_a_no_op_the_command_runs_as_it_was(tmp_path: Path) -> None:
             ["sh", "-c", f"cd {tmp_path} && {script}"], capture_output=True, text=True
         )
         assert (ran.stdout, ran.returncode) == ("one\ntwo\n", 3)
+    # A compound command behind it is still one: if/for/case, a function, a group.
+    compound = (
+        "if true; then echo a; fi; for x in b; do echo $x; done; case c in c) echo c;; esac\n"
+        "f() { echo d; }; f; { echo e; }; (echo f)"
+    )
+    for script in (compound, f"{kimi_asks.MARK}, {FORCE} &&\n{compound}"):
+        ran = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        assert (ran.stdout, ran.returncode) == ("a\nb\nc\nd\ne\nf\n", 0), ran.stderr
     assert f"Bash({kimi_asks.MARK}*([\\s\\S]))" == kimi_asks.ASK_PATTERN
 
 
@@ -354,17 +522,32 @@ def test_a_rule_the_file_cannot_take_leaves_it_and_the_hook_refuses(tmp_path: Pa
 # ---- no Kimi credential reaches its tool children (A4) ----------------------------------
 
 
+#: Kimi Code's credentials as a shell may hold them: its env-defined model whole, its web
+#: tools' keys, the legacy key.
+HELD = (
+    "KIMI_MODEL_API_KEY",
+    "KIMI_MODEL_NAME",
+    "KIMI_MODEL_BASE_URL",
+    "KIMI_MODEL_PROVIDER_TYPE",
+    "KIMI_MODEL_THINKING_EFFORT",
+    "KIMI_WEB_SEARCH_API_KEY",
+    "KIMI_WEB_FETCH_API_KEY",
+    "KIMI_API_KEY",
+)
+
+
 def test_kimi_codes_credentials_are_left_out_of_its_environment() -> None:
-    env = {
-        "KIMI_MODEL_API_KEY": "sk-not-real",
-        "KIMI_WEB_SEARCH_API_KEY": "sk-not-real",
-        "KIMI_MODEL_NAME": "k3",
-        "PATH": "/bin",
-    }
+    """Each key, and the env-defined model whole: ``KIMI_MODEL_NAME`` kept without its
+    ``KIMI_MODEL_API_KEY`` would be Kimi Code's default model and fail every turn."""
+    env = {name: "sk-not-real" for name in HELD} | {"KIMI_CODE_HOME": "/h", "PATH": "/bin"}
     notes = agent_launch.drop_tool_child_secrets(KIMI, env)
-    assert env == {"KIMI_MODEL_NAME": "k3", "PATH": "/bin"}
-    assert len(notes) == 1 and "KIMI_MODEL_API_KEY" in notes[0] and "sk-" not in notes[0]
+    assert env == {"KIMI_CODE_HOME": "/h", "PATH": "/bin"}
+    assert len(notes) == 1 and "sk-" not in notes[0]
+    assert all(name in notes[0] for name in HELD), notes
+    assert "the model KIMI_MODEL_* defined goes with them whole" in notes[0]
     assert agent_launch.drop_tool_child_secrets(KIMI, env) == []
+    keys_only = {"KIMI_API_KEY": "sk-not-real"}
+    assert "the model" not in agent_launch.drop_tool_child_secrets(KIMI, keys_only)[0]
     assert set(kimi.CREDENTIAL_ENV) == set(KIMI.capabilities.tool_child_secrets)
     assert get_adapter("codex").capabilities.tool_child_secrets == ()
 
@@ -373,7 +556,7 @@ def test_a_native_kimi_launch_execs_without_them(monkeypatch: pytest.MonkeyPatch
     """``aisquare launch --agent kimi`` with a Kimi key in the shell (and one bound): the
     agent's environment, which Kimi Code hands to every Bash command and MCP server, has
     neither."""
-    for name in kimi.CREDENTIAL_ENV:
+    for name in HELD:
         monkeypatch.setenv(name, "sk-shell-not-real")
     execute = Mock()
     monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", execute)
@@ -381,6 +564,35 @@ def test_a_native_kimi_launch_execs_without_them(monkeypatch: pytest.MonkeyPatch
     result = CliRunner().invoke(app, ["launch", "coder", "--agent", "kimi"])
     assert result.exit_code == 0, result.output
     _, _argv, env = execute.call_args.args
-    assert not set(kimi.CREDENTIAL_ENV) & set(env), sorted(set(env) & set(kimi.CREDENTIAL_ENV))
+    assert not held_secrets(kimi.CREDENTIAL_ENV, env), held_secrets(kimi.CREDENTIAL_ENV, env)
     assert "left out of Kimi Code's environment" in result.output
     assert os.environ["KIMI_MODEL_API_KEY"] == "sk-shell-not-real"  # the launch's copy alone
+
+
+def test_every_session_rlx_opens_on_a_kimi_slot_runs_without_them(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A4 beyond ``aisquare launch``: ``accounts run <kimi slot>``, and every plain session on
+    a slot (``session_env``: its sign-in, its refresh, the Accounts page's windows), leaves
+    Kimi Code's keys out, from the shell or from a base that names them."""
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.services import claude_accounts as accounts_service
+
+    for name in HELD:
+        monkeypatch.setenv(name, "sk-shell-not-real")
+    account = accounts_core.create_account("kimi")
+    assert not held_secrets(kimi.CREDENTIAL_ENV, accounts_service.session_env(account))
+    based = accounts_service.session_env(account, {"PATH": "/bin", "KIMI_API_KEY": "sk-x"})
+    assert "KIMI_API_KEY" not in based and based["PATH"] == "/bin"
+    monkeypatch.setattr(
+        accounts_service,
+        "install",
+        lambda agent: ClaudeInstall(installed=True, binary="/fixture/kimi"),
+    )
+    execute = Mock()
+    monkeypatch.setattr(import_module("aisquare.cli.accounts"), "_exec", execute)
+    result = CliRunner().invoke(app, ["accounts", "run", str(account.slot)])
+    assert result.exit_code == 0, result.output
+    _, _argv, env = execute.call_args.args
+    assert not held_secrets(kimi.CREDENTIAL_ENV, env), held_secrets(kimi.CREDENTIAL_ENV, env)
+    assert "left out of Kimi Code's environment" in result.output

@@ -1,11 +1,16 @@
 """A native Kimi Code agent asks a person before it rewrites or deletes what a remote holds.
 
 What it asks first: a force push (``--force``, ``-f``, ``--force-with-lease``, a ``+``
-refspec, ``--mirror``), a remote branch or tag deleted (``--delete``, ``-d``, a ``:``
-refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh api -X DELETE …/git/refs/…``)
-and a pull request merged (``gh pr merge``, ``gh api -X PUT …/pulls/<n>/merge``). Each is
-one a person cannot take back from the agent's side, which rlx's Claude Code agents meet
-Claude Code's own auto-mode check on.
+refspec, ``--mirror``, ``gh api -X PATCH …/git/refs/… -F force=true``, GraphQL's
+``updateRef`` with ``force``), a remote branch or tag deleted (``--delete``, ``-d``, a ``:``
+refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh api -X DELETE …/git/refs/…``,
+GraphQL's ``deleteRef``) and a pull request merged (``gh pr merge``, ``gh api -X PUT
+…/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and ``enablePullRequestAutoMerge``).
+``git push``'s long options count by git's own rule, any prefix (``--del``, ``--mirr``),
+``git-push`` is ``git push``, and the API's forms count through ``curl``, ``wget``, ``http``
+and ``xh`` to GitHub's API (:func:`_http`) as through ``gh api``. Each is one a person cannot
+take back from the agent's side, which rlx's Claude Code agents meet Claude Code's own
+auto-mode check on.
 
 Kimi Code (read on its source, ``agent-core-v2``) offers two seams, and neither does it alone:
 
@@ -16,11 +21,26 @@ Kimi Code (read on its source, ``agent-core-v2``) offers two seams, and neither 
   (``--auto``) every ask is approved by Kimi Code itself, only a deny holds.
 
 So rlx installs both, for every Kimi Code permission mode it offers. Its ``PreToolUse`` hook
-on ``Bash`` (:func:`main`, run as ``python -P -m aisquare hook kimi-asks``) reads the command
-as a shell would split it: ``&&``, ``||``, ``;``, ``|`` and new lines, ``sh -c``/``bash -c``,
-``eval``, ``$(…)`` and backticks, ``NAME=value`` prefixes and ``env``/``command``/``sudo``-like
-wrappers, ``git -C <dir>``/``-c k=v``, combined short flags (``-uf``). Where it finds one of
-the above:
+on ``Bash`` (:func:`main`, run as ``python -P -m aisquare hook kimi-asks``) splits the command
+into shell words (``shlex``) and reads each simple command in it: after ``&&``, ``||``, ``;``,
+``|`` and new lines, after ``if``/``then``/``else``/``while``/``until``/``do`` and in ``{ }``
+and ``( )`` groups, in ``sh -c``/``bash -c``, ``eval``, ``$(…)`` and backticks, behind
+``NAME=value`` prefixes and ``env``/``command``/``sudo``/``setsid``-like wrappers, in ``find
+-exec``, ``flock``, ``script -c`` and ``parallel``, ``git -C <dir>``/``-c k=v``, combined
+short flags (``-uf``). It is no shell, and FAILS CLOSED where it cannot know:
+
+- a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``), a ``git -c`` alias or remote
+  push spec, ``xargs`` feeding ``git``/``gh``, a shell reading its script from a pipe, a
+  GraphQL query from a file or a variable, text it cannot split, a hook that fails: each is
+  :data:`UNREAD`, asked about;
+- shell syntax it does not model (``if``/``for``/``while``/``case``, functions, groups,
+  here-docs) around a risky word anywhere (:func:`_risky`: ``push`` then a force, delete,
+  mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``; ``mergePullRequest``,
+  ``deleteRef``, ``updateRef``; ``git/refs`` with ``DELETE`` or ``PATCH``): :data:`UNREAD` too,
+  when nothing else was found. Asking about a harmless command costs a person one answer;
+  letting a destructive one through costs what cannot be taken back.
+
+Where it finds one of the above:
 
 - in Always Ask or Ask When Needed (``--yolo``), it puts :data:`MARK` before the command, a
   shell no-op joined by ``&&`` (the command runs as it was), and :data:`ASK_RULE`, which rlx
@@ -134,9 +154,18 @@ _WRAPPERS: Mapping[str, frozenset[str]] = {
     ),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "watch": frozenset({"-n", "--interval", "-d"}),
+    "setsid": frozenset(),
+    "chronic": frozenset(),
+    "busybox": frozenset(),
 }
 #: Wrappers whose first plain word is theirs, not the command's (``timeout 30 git push``).
 _WRAPPER_ARG = frozenset({"timeout"})
+_FLOCK_VALUED = frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"})
+#: Programs that run a command given among their own words: ``find -exec <command> ;``,
+#: ``script -c <script>``, ``flock <file> -c <script>``, ``parallel <command> ::: <args>``.
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+#: HTTP clients a request to GitHub's API may go through (``curl -X DELETE …/git/refs/…``).
+_HTTP = frozenset({"curl", "wget", "http", "https", "xh", "xhs"})
 #: ``git``'s own options before its subcommand that take the next word as their value.
 _GIT_VALUED = frozenset(
     {
@@ -155,10 +184,46 @@ _GIT_VALUED = frozenset(
 #: ``git push`` options that take the next word as their value.
 _PUSH_VALUED = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
 _SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "{", "}", "!"})
+#: Reserved words a command may follow (``if git push -f``, ``then gh pr merge``): dropped.
+_LEADING_RESERVED = frozenset(
+    {"if", "then", "else", "elif", "while", "until", "do", "fi", "done", "esac", "coproc", "!"}
+)
+#: Shell syntax :func:`_command` does not model: where a level holds any, :func:`_risky` is
+#: asked of all its words (it fails closed).
+_UNMODELLED = frozenset(
+    {
+        *_LEADING_RESERVED,
+        "for",
+        "case",
+        "function",
+        "select",
+        "{",
+        "}",
+        "[[",
+        "]]",
+    }
+)
+#: ``git push``'s long options that rewrite or delete, by their whole name: any prefix of one
+#: counts, as git takes an unambiguous prefix (``--del``), and an ambiguous one is asked too.
+_PUSH_LONG: Mapping[str, frozenset[str]] = {
+    "force": frozenset({FORCE}),
+    "force-with-lease": frozenset({FORCE}),
+    "delete": frozenset({DELETE}),
+    "mirror": frozenset({FORCE, DELETE}),
+    "prune": frozenset({DELETE}),
+}
+_GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge)\b")
+_GRAPHQL_DELETE = re.compile(r"\bdeleteRefs?\b")
+_GRAPHQL_UPDATE = re.compile(r"\bupdateRefs?\b")
+_RISKY_WORD = re.compile(
+    r"mergePullRequest|enablePullRequestAutoMerge|deleteRef|updateRef|pulls/[^/\s]+/merge"
+)
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _SUBSTITUTION = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|<\(([^()]*)\)")
 #: A command shlex cannot split mentions one of these: asked about, as unread.
 _ROUGH = re.compile(r"\bgit\b.*\bpush\b|\bgh\b.*\b(?:merge|delete|api)\b", re.DOTALL)
+#: A hook that failed on a payload that names ``git`` or ``gh`` at all refuses it.
+_MENTIONS = re.compile(r"\bgit\b|\bgh\b|git-push")
 _DEPTH = 6
 
 
@@ -186,6 +251,56 @@ def _scan(source: str, found: set[str], depth: int) -> None:
         return
     for simple in _simple_commands(words):
         _command(simple, found, depth, source)
+    if not found and _unmodelled(words) and _risky(words):
+        found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
+
+
+def _unmodelled(words: Sequence[str]) -> bool:
+    """Whether ``words`` hold shell syntax :func:`_command` does not model: a reserved word,
+    a group, a here-document."""
+    return any(
+        word in _UNMODELLED or word.startswith("<<") or (word and set(word) <= set("()"))
+        for word in words
+    )
+
+
+def _risky(words: Sequence[str]) -> bool:
+    """Whether any of ``words`` reads as part of a force push, a remote delete or a merge,
+    wherever it stands: ``push`` (or ``git-push``) and after it a force, delete, mirror or
+    prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge``; a GraphQL mutation
+    that merges or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
+    pushed = pr = refs = rewrite = False
+    for word in words:
+        if word == "push" or os.path.basename(word) in {"git-push", "git-push.exe"}:
+            pushed = True
+            continue
+        if pushed and _risky_push_word(word):
+            return True
+        if _RISKY_WORD.search(word) or (pr and word == "merge"):
+            return True
+        pr = pr or word == "pr"
+        refs = refs or "git/refs" in word
+        rewrite = rewrite or word.upper().endswith(("DELETE", "PATCH"))
+    return refs and rewrite
+
+
+def _risky_push_word(word: str) -> bool:
+    if _unknowable(word):
+        return True
+    if word.startswith("--"):
+        return bool(_push_long(word))
+    if word.startswith("-") and len(word) > 1:
+        return "f" in word[1:] or "d" in word[1:]
+    return word.startswith("+") or (word.startswith(":") and len(word) > 1)
+
+
+def _push_long(word: str) -> frozenset[str]:
+    """What a ``git push`` long option (``--del``, ``--force-with-lease=x``) does by git's
+    prefix rule: each of :data:`_PUSH_LONG` it is a prefix of."""
+    name = word[2:].split("=", 1)[0]
+    if not name:
+        return frozenset()
+    return frozenset().union(*(what for full, what in _PUSH_LONG.items() if full.startswith(name)))
 
 
 def _split(source: str) -> list[str]:
@@ -227,13 +342,42 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         elif not any(not word.startswith(("-", "+")) for word in rest) and _ROUGH.search(source):
             found.add(UNREAD)  # a shell reading its script from stdin: a pipe, a heredoc
         return
-    if xargs and name in {"git", "git.exe", "gh", "gh.exe"}:
+    if xargs and name in {"git", "git.exe", "git-push", "git-push.exe", "gh", "gh.exe"}:
         found.add(UNREAD)  # xargs adds words rlx never sees
     if name == "eval":
         _scan(" ".join(rest), found, depth + 1)
         return
+    if name == "script":
+        script = _shell_script(rest)
+        if script is not None:
+            _scan(script, found, depth + 1)
+    if name == "flock":  # flock [options] <file> (-c <script> | <command…>)
+        script = _flag_value(rest, "-c") or _flag_value(rest, "--command")
+        if script is not None:
+            _scan(script, found, depth + 1)
+            return
+        at = 0
+        while at < len(rest) and rest[at].startswith("-"):
+            at += 2 if rest[at] in _FLOCK_VALUED else 1
+        _command(list(rest[at + 1 :]), found, depth + 1, source)
+        return
+    if name == "find":
+        for at, word in enumerate(rest):
+            if word in _FIND_EXEC:
+                _command([w for w in rest[at + 1 :] if w != "+"], found, depth + 1, source)
+                return
+    if name == "parallel":  # its command, and words it adds that rlx never sees
+        _scan(" ".join(word for word in rest if not word.startswith("-")), found, depth + 1)
+        if _ROUGH.search(source):
+            found.add(UNREAD)
+        return
+    if name in _HTTP:
+        _http(rest, found)
+        return
     if name in {"git", "git.exe"}:
         _git(rest, found)
+    elif name in {"git-push", "git-push.exe"}:  # git's own dashed form (git-core/git-push)
+        _git(["push", *rest], found)
     elif name in {"gh", "gh.exe"}:
         _gh(rest, found)
     elif name.startswith("$") and ("push" in rest or {"pr", "merge"} <= set(rest)):
@@ -241,12 +385,13 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
 
 
 def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
-    """``words`` without ``NAME=value`` prefixes, redirections and the wrappers before the
-    command they run (``env A=1 nohup git push``); and whether ``xargs`` was one of them."""
+    """``words`` without ``NAME=value`` prefixes, redirections, the reserved words a command
+    follows (``then``, ``do``) and the wrappers before the command they run (``env A=1 nohup
+    git push``); and whether ``xargs`` was one of them."""
     words = _without_redirections(words)
     xargs = False
     while words:
-        if _ASSIGNMENT.match(words[0]):
+        if _ASSIGNMENT.match(words[0]) or words[0] in _LEADING_RESERVED:
             words = words[1:]
             continue
         name = os.path.basename(words[0])
@@ -313,9 +458,15 @@ def _shell_script(args: Sequence[str]) -> str | None:
 def _git(args: Sequence[str], found: set[str]) -> None:
     at = 0
     while at < len(args) and args[at].startswith("-"):
-        if args[at] == "-c" and at + 1 < len(args) and args[at + 1].startswith("alias."):
-            found.add(UNREAD)  # an alias it sets could be a push
+        option, _, attached = args[at].partition("=")
+        if option in {"-c", "--config-env"}:
+            setting = attached or (args[at + 1] if at + 1 < len(args) else "")
+            if _rewrites_push(setting):
+                found.add(UNREAD)  # an alias could be a push; a remote's push spec a force
         at += 2 if args[at] in _GIT_VALUED else 1
+    if at < len(args) and _unknowable(args[at]):
+        found.add(UNREAD)  # `git $CMD …`: a push, for all rlx knows
+        return
     if at >= len(args) or args[at] != "push":
         return
     plain: list[str] = []
@@ -329,15 +480,9 @@ def _git(args: Sequence[str], found: set[str]) -> None:
             break
         if word.startswith("--"):
             option = word.split("=", 1)[0]
-            if option in {"--force", "--force-with-lease"}:
-                found.add(FORCE)
-            elif option == "--delete":
-                found.add(DELETE)
-            elif option == "--mirror":
-                found.update({FORCE, DELETE})
-            elif option == "--prune":
-                found.add(DELETE)
-            elif option in _PUSH_VALUED and "=" not in word:
+            does = _push_long(word)
+            found.update(does)
+            if not does and option in _PUSH_VALUED and "=" not in word:
                 at += 1
             continue
         if word.startswith("-") and len(word) > 1:
@@ -354,34 +499,103 @@ def _git(args: Sequence[str], found: set[str]) -> None:
             continue
         plain.append(word)
     for refspec in plain:
+        if _unknowable(refspec):
+            found.add(UNREAD)  # a variable or a substitution: any refspec, for all rlx knows
         if refspec.startswith("+"):
             found.add(FORCE)
         elif refspec.startswith(":") and len(refspec) > 1:
             found.add(DELETE)
 
 
+def _flag_value(args: Sequence[str], flag: str) -> str | None:
+    """The word after ``flag`` in ``args`` (``flock /tmp/l -c '<script>'``), or None."""
+    for at, word in enumerate(args[:-1]):
+        if word == flag:
+            return args[at + 1]
+    return None
+
+
+def _http(args: Sequence[str], found: set[str]) -> None:
+    """A request to GitHub's API through an HTTP client: ``curl -X DELETE …/git/refs/…``, a
+    ``PATCH`` there with ``force``, a ``PUT`` on ``…/pulls/<n>/merge``, a GraphQL mutation;
+    a GraphQL body from a file, unread."""
+    said = " ".join(args)
+    if not re.search(r"api\.github\.com|/api/v3/|/graphql\b", said):
+        return
+    method: str | None = None
+    for at, word in enumerate(args):
+        if word in {"-X", "--request", "--method"} and at + 1 < len(args):
+            method = args[at + 1].upper()
+        elif word.startswith(("--request=", "--method=")):
+            method = word.split("=", 1)[1].upper()
+        elif word.startswith("-X") and len(word) > 2:
+            method = word[2:].upper()
+        elif word in {"DELETE", "PATCH", "PUT"}:  # httpie's and xh's method word
+            method = word
+    if "graphql" in said:
+        if _GRAPHQL_MERGE.search(said):
+            found.add(MERGE)
+        if _GRAPHQL_DELETE.search(said):
+            found.add(DELETE)
+        if _GRAPHQL_UPDATE.search(said) and "force" in said.lower():
+            found.add(FORCE)
+        if re.search(r"(?:^|\s)(?:-d|--data\S*|-T|--upload-file|-F)\s*@|--post-file", said):
+            found.add(UNREAD)  # the query in a file rlx never reads
+    if "git/refs/" in said and method == "DELETE":
+        found.add(DELETE)
+    elif "git/refs/" in said and method == "PATCH" and ("force" in said.lower() or "@" in said):
+        found.add(FORCE)
+    elif method == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", said):
+        found.add(MERGE)
+
+
+def _unknowable(word: str) -> bool:
+    """Whether ``word`` is only known once the shell expands it: a ``$VAR``, a ``$(…)``."""
+    return "$" in word or "`" in word
+
+
+def _rewrites_push(setting: str) -> bool:
+    """Whether a ``git -c <key>=<value>`` setting could make a plain push rewrite or delete:
+    an alias, a remote's push refspecs, a remote set to mirror."""
+    key = setting.split("=", 1)[0].lower()
+    return key.startswith("alias.") or (
+        key.startswith("remote.") and key.endswith((".push", ".mirror"))
+    )
+
+
 def _gh(args: Sequence[str], found: set[str]) -> None:
     plain: list[str] = []
+    fields: list[str] = []
     method: str | None = None
+    from_file = False
     at = 0
     while at < len(args):
         word = args[at]
         at += 1
+        if word in {"-f", "-F", "--field", "--raw-field"}:
+            fields.append(args[at] if at < len(args) else "")
+            at += 1
+            continue
+        if word.startswith(("--field=", "--raw-field=")):
+            fields.append(word.split("=", 1)[1])
+            continue
+        if word[:2] in {"-f", "-F"} and len(word) > 2:
+            fields.append(word[2:])
+            continue
+        if word == "--input" or word.startswith("--input="):
+            from_file = True
+            at += 0 if "=" in word else 1
+            continue
         if word in {
             "-R",
             "--repo",
             "-H",
             "--header",
-            "-f",
-            "-F",
-            "--field",
-            "--raw-field",
             "--jq",
             "-q",
             "--template",
             "-t",
             "--hostname",
-            "--input",
             "-p",
             "--preview",
             "--cache",
@@ -401,16 +615,35 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
         if word.startswith("-"):
             continue
         plain.append(word)
-    if plain[:2] == ["pr", "merge"]:
+    if plain[:1] != ["api"] and any(_unknowable(word) for word in plain[:2]):
+        found.add(UNREAD)  # `gh $SUB …`, `gh pr $ACTION`: a merge, for all rlx knows
+    elif plain[:2] == ["pr", "merge"]:
         found.add(MERGE)
     elif plain[:2] == ["release", "delete"] and "--cleanup-tag" in args:
         found.add(DELETE)
     elif plain[:1] == ["api"] and len(plain) > 1:
         endpoint = plain[1]
-        if method == "DELETE" and "git/refs/" in endpoint:
+        said = "\n".join(fields)
+        if endpoint.strip("/") == "graphql":
+            if from_file or any(
+                field.startswith("query=") and field[6:7] in {"$", "@", "`"} for field in fields
+            ):
+                found.add(UNREAD)  # a query from a file, stdin or a variable: never read
+            if _GRAPHQL_MERGE.search(said):
+                found.add(MERGE)
+            if _GRAPHQL_DELETE.search(said):
+                found.add(DELETE)
+            if _GRAPHQL_UPDATE.search(said) and "force" in said.lower():
+                found.add(FORCE)
+        elif method == "DELETE" and "git/refs/" in endpoint:
             found.add(DELETE)
+        elif method == "PATCH" and "git/refs/" in endpoint:
+            if from_file or any(field.lower().startswith("force") for field in fields):
+                found.add(FORCE)  # a ref moved by force; without it GitHub moves it forward only
         elif method == "PUT" and re.search(r"pulls/[^/]+/merge\b", endpoint):
             found.add(MERGE)
+        elif method in {"DELETE", "PATCH", "PUT"} and _unknowable(endpoint):
+            found.add(UNREAD)  # a rewrite of an endpoint rlx cannot read
 
 
 # ---- the session and the home -----------------------------------------------------------
@@ -560,6 +793,11 @@ def decide(payload: Mapping[str, Any], home: Path | None) -> dict[str, Any] | No
 
 def _refuse(what: str, why: str) -> dict[str, Any]:
     reason = f"Not run. rlx asks a person before {what}, and {why}."
+    if UNREAD in what:
+        reason += (
+            " A push or gh command written plainly (a literal remote and branch, no $variable "
+            "or $(...), no if/for/while around it) runs unasked when it is none of these."
+        )
     return {
         "hookSpecificOutput": {
             "permissionDecision": "deny",
@@ -589,7 +827,7 @@ def main(argv: Sequence[str]) -> int:
         reply = decide(payload, home)
     except Exception as exc:  # a reply it could not make: refused where it may matter
         reply = _refuse(UNREAD, f"rlx's hook failed ({type(exc).__name__}: {exc})")
-        if not _ROUGH.search(raw):
+        if not _MENTIONS.search(raw):
             reply = None
     if reply is not None:
         # ASCII alone, escapes for the rest: a Windows pipe in its ANSI code page takes it
