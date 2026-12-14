@@ -37,6 +37,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.dont_ask import PAUSE, RESTART, STOP
 from aisquare.cli.ui.sidebar import STOP_STATES
 from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer, parked
@@ -80,11 +81,11 @@ def agent_menu_options(
     options: list[Option] = []
     if parked(status):
         options.append(Option(move_prompt(offer, asked=asked), id=MOVE, disabled=offer is None))
-        options.append(Option("⏳ Wait", id=WAIT))
+        options.append(Option(f"{icons.LIMITED_ICON} Wait", id=WAIT))
     if paused:
         options.append(Option("▶ Resume", id=RESUME))
     elif pausable:
-        options.append(Option("⏸ Pause", id=PAUSE))
+        options.append(Option(f"{icons.PAUSED_ICON} Pause", id=PAUSE))
     if status.state in STOP_STATES:
         options.append(Option("■ Stop", id=STOP))
     if not paused:

@@ -25,7 +25,7 @@
   "ui rows": {
    "answer": {
     "1": "1  slot1@example.com  ▮▮▮▮▮ 95%  ↻ 1h  ▮▮▮▮▯ 70%  ↻ 6d 1h  max 20x",
-    "2": "2  slot2@example.com  ▯▯▯▯▯ 8%  ↻ 3h  ▮▯▯▯▯ 15%  ↻ 5d 2h  max 20x",
+    "2": "2  slot2@example.com  disabled  ▯▯▯▯▯ 8%  ↻ 3h  ▮▯▯▯▯ 15%  ↻ 5d 2h  max 20x",
     "3": "3  slot3@example.com  ▮▮▮▮▯ 70%  ↻ 2h  ▮▮▯▯▯ 45%  ↻ 4d 3h  pro",
     "4": "4  slot4@example.com  ▯▯▯▯▯ 8%  ↻ 3h  ▮▯▯▯▯ 15%  ↻ 3d 4h  max 5x"
    },

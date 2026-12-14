@@ -26,16 +26,21 @@ from typing import Any
 
 import pytest
 from rich.style import Style
-from textual.app import App
+from textual.app import App, ComposeResult
 from textual.theme import BUILTIN_THEMES
 from textual.widgets import OptionList
+from textual.widgets._select import SelectOverlay
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.attach import AttachTargetScreen
-from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP
-from aisquare.cli.ui.theme import RLX_THEME, register_themes
+from aisquare.cli.ui.groups import GroupPicker
+from aisquare.cli.ui.icons import GROUP_ICON, PAUSED_ICON
+from aisquare.cli.ui.sidebar import STATE_CHIP
+from aisquare.cli.ui.theme import RLX_THEME, register_themes, rich_ink, role_ink
+from aisquare.cli.ui.views.app_settings import ICON_SAMPLE, IconStyleSelect, icon_style_prompt
+from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES
 from aisquare.core.orchestrator import team_project
-from aisquare.models import FleetAgent, FleetAgentStatus
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectGroup
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from tests.test_ui_accounts import NOW, _mixed_frame, _table_usage, open_accounts, painted
@@ -274,7 +279,6 @@ def test_an_agents_bar_reads_at_four_and_a_half_to_one(
     """M8: Pause, Resume, Stop and Restart, every label on its fill at 4.5:1 or more, on every
     theme (catppuccin-latte's Pause was 2.32:1, solarized's Restart 3.41:1). Under the shell's
     own CSS (``RLX_CSS``), as ``FleetApp`` adds it."""
-    from textual.app import ComposeResult
     from textual.widgets import Button
 
     from aisquare.cli.ui.theme import RLX_CSS, theme_variable_defaults
@@ -329,9 +333,10 @@ def test_an_agents_bar_reads_at_four_and_a_half_to_one(
 def test_paused_is_the_pause_mark_and_waiting_a_muted_one_not_yellow(
     theme: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Q4 (the UX audit): one meaning per mark. A paused row draws ⏸, as Pause's own button and
-    menu entry do; a waiting row, an agent at rest at its prompt, draws ``◦`` in the theme's
-    muted tone, where it drew a yellow ⏸ (and paused a ⏯)."""
+    """Q4 (the UX audit): one meaning per mark. A paused row draws the pause mark
+    (``icons.PAUSED_ICON``), as Pause's own button and menu entry do; a waiting row, an agent at
+    rest at its prompt, draws ``◦`` in the theme's muted tone, where it drew a yellow ⏸ (and
+    paused a ⏯)."""
     from textual.color import Color
 
     from aisquare.cli.ui.sidebar import AgentRow
@@ -359,13 +364,13 @@ def test_paused_is_the_pause_mark_and_waiting_a_muted_one_not_yellow(
                 seen[row.status.state] = [
                     (char, _rgb(style, "color"))
                     for char, style in cells[row.region.x : row.region.right]
-                    if char in "◦⏸⏯" and style is not None
+                    if char in {"◦", PAUSED_ICON, "⏸", "⏯"} and style is not None
                 ]
             return seen
 
     seen = asyncio.run(drawn())
     (_muted, warning) = (rgb for _, rgb in seen["tones"])
-    assert [char for char, _ in seen["paused"]] == ["⏸"], seen["paused"]
+    assert [char for char, _ in seen["paused"]] == [PAUSED_ICON], seen["paused"]
     assert [char for char, _ in seen["waiting"]] == ["◦"], seen["waiting"]
     ((_, ink),) = seen["waiting"]
     # A grey (the muted tone, lifted where it must read as well as 0.10.1's yellow did), never
@@ -383,10 +388,10 @@ MARK_FLOOR = 3.0
 """A state's mark anywhere, the selected row's highlight bar and the faded side included
 (WCAG 1.4.11, the manager's call on #6). Where the keyboard is, an unselected row's mark is
 held to text's 4.5:1 too, as the first test of the marks and Spawn agent measures it."""
-TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()} - {"⏳", "💤"}
-"""The marks drawn as text, in a colour of ours: the emoji ones keep their own colours."""
-EMOJI = {"⏳", "💤", *ROLE_ICON.values(), CUSTOM_ROLE_ICON}
-"""What a row draws in the emoji's own colours: every other cell is ink of ours."""
+TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()}
+"""The marks drawn as text, in a colour of ours: every one since IC1, whose marks are the app's
+own (``ui.icons``), where two were emoji in their own colours. So is a row's role icon, in its
+role's ink: every cell of a row is ink of ours."""
 
 
 @pytest.mark.parametrize("theme", THEMES)
@@ -446,7 +451,7 @@ def test_the_sidebar_and_the_agent_bar_read_where_the_keyboard_is_and_where_it_i
             cells = text_cells(app, row)
             if glyph in TEXT_MARKS:
                 seen[f"selected mark {glyph}"] = min(r for c, r in cells if c == glyph)
-            words = [r for c, r in cells if c != glyph and c not in EMOJI]
+            words = [r for c, r in cells if c != glyph]
             assert words, f"the {state} row drew no words: a measurement of nothing"
             seen[f"selected words {state}"] = min(words)
         for name, widgets in (
@@ -549,3 +554,166 @@ def test_no_state_mark_reads_worse_than_0_10_1_drew_it(theme: str) -> None:
             if now < max(TEXT_FLOOR, then) - 0.01:
                 worse.append(f"{state} on {ground.hex}: {now:.2f} (0.10.1: {then:.2f})")
     assert not worse, f"{theme}: {worse}"
+
+
+class GroupPickerHost(App[None]):
+    """The group picker (``g``) over an app that offers our themes, two groups listed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        register_themes(self)
+
+    def on_mount(self) -> None:
+        groups = [
+            ProjectGroup(id=f"grp_{name}", name=name, created_at=NOW) for name in ("api", "web")
+        ]
+        self.push_screen(GroupPicker(groups, 1))
+
+
+GroupRow = tuple[tuple[int, int, int], tuple[int, int, int], float]
+"""A group's row in the picker: its icon's ink, its name's ink, and the icon's ratio to the
+ground under it."""
+
+
+def group_rows(app: App[Any], widget: Any) -> list[GroupRow]:
+    """Each row of ``widget`` that draws the group icon, top to bottom."""
+    rows: list[GroupRow] = []
+    region = widget.region
+    for y in range(region.y, region.bottom):
+        (strip,) = app.screen._compositor.render_full_update(simplify=True).strips[y]
+        cells = [(char, segment.style) for segment in strip for char in segment.text]
+        at = next((x for x, (char, _) in enumerate(cells) if char == GROUP_ICON), None)
+        if at is None:
+            continue
+        icon = cells[at][1]
+        name = next(style for char, style in cells[at + 1 :] if char.isalpha())
+        assert icon is not None and name is not None, cells
+        ink = _rgb(icon, "color")
+        rows.append((ink, _rgb(name, "color"), contrast(ink, _rgb(icon, "bgcolor"))))
+    return rows
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_group_pickers_icon_takes_the_bars_colour_on_it_and_reads_off_it(theme: str) -> None:
+    """Review of IC1: the picker drew the highlighted group's icon in the muted ink, which read
+    at 1.0 to 1.5:1 on the bar on seven themes. On the bar it takes the bar's own text colour,
+    the name's, as every mark there does (how well the bar itself reads is the theme's, as
+    :func:`marks_drawn` leaves it); off it, the muted ink, as its header's, at 3:1 or more.
+    Measured after a theme change (its repaint), and again once the highlight has moved."""
+
+    async def go() -> tuple[list[GroupRow], list[GroupRow]]:
+        host = GroupPickerHost()
+        async with host.run_test(size=(80, 24)):
+            await settle_page(host)
+            host.theme = theme  # after the paint: the repaint a theme change brings is measured
+            await settle_page(host)
+            listing = host.screen.query_one("#grouplist", OptionList)
+            first = group_rows(host, listing)
+            listing.highlighted = 1
+            await settle_page(host)
+            return first, group_rows(host, listing)
+
+    first, moved = asyncio.run(go())
+    if not GROUP_ICON:  # a set that draws no group icon (D) has none to read
+        assert first == moved == [], (first, moved)
+        return
+    assert len(first) == len(moved) == 2, (theme, first, moved)
+    for rows, bar in ((first, 0), (moved, 1)):
+        (on_ink, on_name, _), (off_ink, off_name, off_ratio) = rows[bar], rows[1 - bar]
+        assert on_ink == on_name, f"{theme}: the icon on the bar is not in the bar's colour"
+        assert off_ink != off_name, f"{theme}: the icon off the bar is not in the muted ink"
+        assert off_ratio >= FLOOR, f"{theme}: the icon off the bar reads at {off_ratio:.2f}:1"
+
+
+class IconsSelectHost(App[None]):
+    """App settings ▸ Display's *Icons* select over an app that offers our themes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        register_themes(self)
+
+    def compose(self) -> ComposeResult:
+        yield IconStyleSelect(DEFAULT_ICON_STYLE, id="ui-icons")
+
+
+ChoiceRow = tuple[list[tuple[int, int, int]], tuple[int, int, int], list[float], float]
+"""A choice's row in the open Icons select: its marks' inks, its name's ink, each mark's ratio
+to the ground under it, and the name's."""
+
+ChoicesSeen = tuple[int, dict[str, ChoiceRow]]
+"""The highlighted choice's index, and each choice's row."""
+
+
+def icon_choice_rows(app: App[Any], overlay: Any) -> dict[str, ChoiceRow]:
+    """Each choice's row in the open select's list, by style."""
+    rows: dict[str, ChoiceRow] = {}
+    region = overlay.region
+    for y in range(region.y, region.bottom):
+        (strip,) = app.screen._compositor.render_full_update(simplify=True).strips[y]
+        cells = [(char, segment.style) for segment in strip for char in segment.text]
+        text = "".join(char for char, _ in cells)
+        for style in ICON_STYLES:
+            prompt = icon_style_prompt(style).plain
+            at = text.find(prompt)
+            if at < 0:
+                continue
+            name = cells[at][1]
+            marks = [
+                cells[x][1]
+                for x in range(at + len(prompt.split("  ")[0]), at + len(prompt))
+                if text[x] != " "
+            ]
+            assert name is not None and len(marks) == len(ICON_SAMPLE), (style, text)
+            inks = [_rgb(mark, "color") for mark in marks if mark is not None]
+            rows[style] = (
+                inks,
+                _rgb(name, "color"),
+                [contrast(_rgb(m, "color"), _rgb(m, "bgcolor")) for m in marks if m is not None],
+                contrast(_rgb(name, "color"), _rgb(name, "bgcolor")),
+            )
+    return rows
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_icons_selects_marks_take_the_bars_colour_on_it_and_their_roles_inks_off_it(
+    theme: str,
+) -> None:
+    """Tester of IC1 (#9022/#9023): the open Icons select drew each choice's marks in their role
+    inks on the highlight bar too, at 1.26 to 3.85:1 on rlx's dark bar and 1.00:1 (the
+    manager's mark the bar's own colour) on textual-light. On the bar they take the bar's own
+    text colour, the name's, at 3:1 or more; off it, each role's ink, as the sidebar draws it.
+    How well the bar's own text reads is the theme's (gruvbox's, 2.36:1, as in the group
+    picker): there the marks read as the name does, never less. Measured after a theme change
+    (its repaint), and again once the highlight has moved."""
+
+    async def go() -> tuple[ChoicesSeen, ChoicesSeen, Any]:
+        host = IconsSelectHost()
+        async with host.run_test(size=(80, 24)):
+            await settle_page(host)
+            host.theme = theme  # after the paint: the repaint a theme change brings is measured
+            await settle_page(host)
+            select = host.query_one(IconStyleSelect)
+            select.expanded = True
+            await settle_page(host)
+            overlay = select.query_one(SelectOverlay)
+            first = overlay.highlighted
+            assert first is not None, "the premise: the open list highlights the value"
+            seen = (first, icon_choice_rows(host, overlay))
+            overlay.highlighted = moved = (first + 2) % len(ICON_STYLES)
+            await settle_page(host)
+            return seen, (moved, icon_choice_rows(host, overlay)), host.current_theme
+
+    first, moved, shown = asyncio.run(go())
+    inks = {
+        role: _rgb(Style.parse(rich_ink(role_ink(shown, role))), "color") for role in ICON_SAMPLE
+    }
+    for bar, rows in (first, moved):
+        assert list(rows) == list(ICON_STYLES) or set(rows) == set(ICON_STYLES), (theme, rows)
+        for index, style in enumerate(ICON_STYLES):
+            marks, name, ratios, named = rows[style]
+            if index == bar:
+                assert all(ink == name for ink in marks), f"{theme}: {style}'s marks on the bar"
+                floor = min(FLOOR, named)  # the theme's own bar text, where it reads less
+                assert min(ratios) >= floor, f"{theme}: {style}'s marks on the bar: {ratios}"
+            else:
+                assert marks == [inks[role] for role in ICON_SAMPLE], f"{theme}: {style} off it"

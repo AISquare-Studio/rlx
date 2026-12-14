@@ -9,7 +9,7 @@ status line with the dialog still open and the agent untouched — the rule the
 Spawn dialog follows for its own service (``spawn.py``, "a FleetError is an
 answer to show").
 
-On a 💤 exited row — offered since the release train's `remain-on-exit` keeps
+On a ◌ exited row — offered since the release train's `remain-on-exit` keeps
 a dead window for its last screen (#138) — the same command removes the window
 and the row leaves the listing; the question says so and offers no *Force*.
 
@@ -48,7 +48,7 @@ from textual.dom import DOMNode
 from textual.widgets import Button, Checkbox
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui.confirm_action import ASK_AGAIN_WHERE, STOP, ConfirmActionScreen
+from aisquare.cli.ui.confirm_action import STOP, ConfirmActionScreen, ask_again_where
 from aisquare.cli.ui.sidebar import ALIVE_STATES
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -56,7 +56,7 @@ from aisquare.services import fleet as fleet_service
 STOP_WORKER = "agent-stop"
 DONT_ASK = "stop-dont-ask"
 """The dialog's *Don't ask again* tick: ``stop`` in ``[ui] dont_ask``."""
-__all__ = ["ASK_AGAIN_WHERE", "DONT_ASK", "StopAgentScreen"]
+__all__ = ["DONT_ASK", "StopAgentScreen", "ask_again_where"]
 
 
 def grace_seconds() -> float:
@@ -103,7 +103,7 @@ def start_stop(
     all block. The dialog's call, and the shell's when it does not ask.
 
     Pinned to THIS row (``agent_id``), never to whoever holds the label now: the view
-    outlives its row, and a 💤 view's Stop by label stopped the replacement (review of
+    outlives its row, and a ◌ view's Stop by label stopped the replacement (review of
     #138).
     """
     label, agent_id = agent.label, agent.id
@@ -164,7 +164,7 @@ class StopAgentScreen(ConfirmActionScreen[FleetAgent | None]):
         """Whether there is a process to type the exit command into — ``ALIVE_STATES``, the
         button's own rule.
 
-        On a 💤 exited row the window is dead and kept only for its last screen
+        On a ◌ exited row the window is dead and kept only for its last screen
         (`remain-on-exit`, #138): the stop removes it and the row leaves the
         listing, with no exit command and no grace, so the question says that and
         *Force* — which only skips the exit command — has nothing to offer.

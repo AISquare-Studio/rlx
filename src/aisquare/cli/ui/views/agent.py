@@ -18,7 +18,7 @@ same ``services.fleet.stop`` the CLI runs. With ``[ui] confirm_stop`` off (the
 dialog's *Don't ask again*) the shell opens no dialog and stops the agent at
 once, gracefully (``FleetApp._stop_at_once``). It shows where
 ``sidebar.STOP_STATES`` says: while the agent HAS a process (``ALIVE_STATES``,
-the constant the card's "agents alive" chip counts by), and on a 💤 exited
+the constant the card's "agents alive" chip counts by), and on a ◌ exited
 row, whose dead window `remain-on-exit` kept for the last screen (#138) — Stop
 there removes it and the row leaves the listing. A ✗ lost row offers no Stop:
 it is ``fleet reap``'s business. **Restart** (#138) runs the service off the
@@ -38,7 +38,7 @@ pane to show, and its view says so in words where the pane was (:func:`pane_word
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -55,21 +55,23 @@ from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli import fleet as fleet_cli
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.confirm_action import PAUSE, RESTART, ConfirmActionScreen, ask_first
 from aisquare.cli.ui.sidebar import (
     BADGE_KEEP,
-    ROLE_ICON,
     STATE_CHIP,
     STOP_STATES,
+    SUSPENDED_WORD,
     StopAgent,
     persona_badge,
+    says_suspended,
     used_percent_text,
 )
+from aisquare.cli.ui.suspended_bar import SuspendedBar
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style, silenced
+from aisquare.cli.ui.theme import needs_you_style, rich_ink, role_ink, silenced
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
@@ -126,7 +128,7 @@ def account_text(status: FleetAgentStatus, labels: Mapping[int, str] | None = No
 
 LABEL_STYLE = "bold"
 DETAIL_STYLE = "italic"
-"""Not dim: the ``💤`` and ``·`` chips it can follow are."""
+"""Not dim: the ``◌`` and ``·`` chips it can follow are."""
 TASK_STYLE = "magenta"
 """The agent's task, ``#14 Agent view…``: a colour no neighbour has."""
 MODEL_STYLE = "dim cyan"
@@ -153,13 +155,15 @@ def info_line(
     named: bool = False,
     task: str | None = None,
     mark_style: str | None = None,
+    role_style: str | None = None,
 ) -> Text:
-    """``🔨 coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
+    """``□ coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
 
     The Agent view's header and the Manager tab's first line, both:
     ``<icon> <label>  <chip> <state>[(exit)]  <account> · <pct>%  [#N title]  <model> <effort>
-    [detail][ · <persona>]``. The role icon and the label; the state chip (``💤 exited(N)``
+    [detail][ · <persona>]``. The role icon (one cell, in ``role_style``: the role's ink,
+    ``theme.role_ink``, IC1) and the label; the state chip (``◌ exited(N)``
     once it ended); the account (:func:`account_text`, its NAME alone — no ``#slot``) with its
     five-hour window percent USED from ``usage`` (agent and number → percent, the slow headroom
     read's: ``claude_accounts.limit_by_account``); the agent's ``task`` (:func:`task_words`,
@@ -203,7 +207,7 @@ def info_line(
     theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task, mark_style)
+    text, essential = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -221,7 +225,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task, mark_style)
+        text, _ = _info_line(status, label, labels, usage, named, task, mark_style, role_style)
     return text
 
 
@@ -233,6 +237,7 @@ def _info_line(
     named: bool = False,
     task: str | None = None,
     mark_style: str | None = None,
+    role_style: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -240,15 +245,25 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
+    word: str = status.state
     if status.state == "attention" and mark_style is not None:
         chip_style = mark_style
+    if says_suspended(status):
+        # As its sidebar row says it (CZ1), from the same test: never "waiting" beside it.
+        chip, chip_style = icons.SUSPENDED_ICON, STATE_CHIP["paused"][1]
+        word = SUSPENDED_WORD
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append(f"{ROLE_ICON.get(agent.role, '🤖')} ")
+    text.append(icons.role_icon(agent.role), style=role_style or "")
+    text.append(" ")
     text.append_text(label)
     text.append(SEPARATOR)
     exited = status.state == "exited" and agent.exit_status is not None
     code = f"({agent.exit_status})" if exited else ""
-    text.append(f"{chip} {status.state}{code}", style=chip_style)
+    if status.done:
+        # Parked by auto-stop once it finished (AS1): no pause of the person's, so not "paused".
+        text.append(f"{icons.DONE_ICON} done", style="dim")
+    else:
+        text.append(f"{chip} {word}{code}", style=chip_style)
     account = account_text(status, labels)
     if account:
         text.append(SEPARATOR)
@@ -392,7 +407,7 @@ def parked(status: FleetAgentStatus) -> bool:
     hand-over failed (``FleetAgentStatus.handover_failed``). A failed hand-over with no reset
     reads ``limited`` only while its session is fresh (``fleet._derive``: ``_STALE_AFTER``),
     and such a row stands for hours; after that it reads ``waiting`` or ``working`` from tmux,
-    still flagged and drawn 🚫, and the lane still says to open it to move it (review of #787,
+    still flagged and drawn ⊘, and the lane still says to open it to move it (review of #787,
     M1). The switch takes such a row as it takes a limited one."""
     return status.state == "limited" or status.handover_failed
 
@@ -412,12 +427,12 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
     if not parked(status):
         return None
     kind = agent.agent or accounts_core.AGENT
-    adapter = recorded_adapter(agent.agent)
     session = status.session
-    family = (
-        harness.model_family(session.model if session is not None else None)
-        if adapter is not None and adapter.capabilities.model_ladders
-        else None
+    # The switch's own family (``fleet.switch``): with no model on record, every family's
+    # week counts, so *Move* never offers an account whose Opus week is spent to an agent
+    # that may run Opus (``accounts_service.UNKNOWN_FAMILY``).
+    family = accounts_service.session_family(
+        agent.agent, session.model if session is not None else None
     )
     # The account it leaves, read as the switch reads it: the row's slot, else its session's
     # config dir's, so a row its spawn put on no account is not offered the one it is on.
@@ -623,8 +638,9 @@ class InfoLine(Static):
             return
         width = self.content_size.width or None
         mark_style = needs_you_style(self.app)
+        role_style = rich_ink(role_ink(self.app.current_theme, self._line[0].agent.role))
         quiet = silenced(self)
-        wanted = (*self._line, width, mark_style, quiet)
+        wanted = (*self._line, width, mark_style, role_style, icons.drawn(), quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
@@ -639,6 +655,7 @@ class InfoLine(Static):
                     named=named,
                     task=task,
                     mark_style=mark_style,
+                    role_style=role_style,
                 ),
                 layout=layout,
             )
@@ -692,6 +709,37 @@ def key_spellings(status: FleetAgentStatus | None) -> Mapping[str, str]:
     return adapter.key_spellings if adapter is not None else {}
 
 
+def undo_key(status: FleetAgentStatus | None) -> str | None:
+    """The key that undoes the last edit in the prompt of the agent in ``status``'s pane
+    (``AgentAdapter.undo_key``), which its pane sends for ctrl+z; ``None`` for an agent with
+    none and for a row this install has no adapter for, where ctrl+z sends nothing."""
+    adapter = recorded_adapter(status.agent.agent) if status is not None else None
+    return adapter.undo_key if adapter is not None else None
+
+
+def suspended_screen(status: FleetAgentStatus | None) -> Callable[[Sequence[str]], bool] | None:
+    """How the screen of the agent in ``status``'s pane says it waits to be continued
+    (``AgentScreen.suspended_on_screen``, CZ1); ``None`` for an agent whose screen says none,
+    and for a row this install has no adapter for."""
+    adapter = recorded_adapter(status.agent.agent) if status is not None else None
+    screen = adapter.screen if adapter is not None else None
+    return screen.suspended_on_screen if screen is not None else None
+
+
+def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
+    """What an agent's pane takes from the row it shows, at each status: its agent's key
+    spellings and undo key, how its screen says it is suspended, and whether the listing
+    found it, or a program it runs, stopped (CZ1). The Agent view's pane and the manager's
+    alike."""
+    pane.key_spellings = key_spellings(status)
+    pane.undo_key = undo_key(status)
+    pane.suspended_screen = suspended_screen(status)
+    pane.show_listed_stopped(
+        agent=status is not None and status.suspended,
+        program=status is not None and status.program_stopped,
+    )
+
+
 def shown_pane(status: FleetAgentStatus) -> str | None:
     """The pane a view of ``status`` shows and types into — ``None`` for a ``lost`` row, a
     ``paused`` one (its window was killed, and its id is the next agent's to be given), and
@@ -736,6 +784,19 @@ KEPT = "its task, worktree and session are kept"
 PAUSED_WORDS = f"Paused. {KEPT[:1].upper()}{KEPT[1:]}; Resume brings it back where it was."
 """What a paused agent's view shows where its pane was: what a pause keeps, as its box and
 toast say it, and what Resume does."""
+DONE_WORDS = (
+    f"Done: it had finished, so rlx stopped it. {KEPT[:1].upper()}{KEPT[1:]}; telling it, a "
+    "note to it or its task reopened wakes it with its session, and Resume brings it back now."
+)
+"""What the view of an agent auto-stop parked shows where its pane was (AS1,
+``FleetAgentStatus.done``): why it stopped, what is kept, and what wakes it."""
+DONE_CLOSED_WORDS = (
+    "Done: it had finished, so rlx stopped it, and its task is closed: nothing wakes it by "
+    "itself. Resume brings it back with its session; Stop ends it, and a reap removes it with "
+    "its worktree."
+)
+"""The same, once its task has closed (``fleet.DONE_CLOSED_DETAIL``): nothing wakes it again,
+and the owner's own Resume still brings it back (``fleet.restart``)."""
 
 
 def pane_words(status: FleetAgentStatus) -> str:
@@ -747,7 +808,12 @@ def pane_words(status: FleetAgentStatus) -> str:
     listing's own reason. Its pane may still run on that server, so "gone" would claim
     what the listing does not know. A lost row, or one with no pane recorded: "(pane gone)",
     which is what happened to it. A row that shows its pane keeps that pane's own notices:
-    an exited agent's ``(exited N)``, a window killed under the view ``(pane gone)``."""
+    an exited agent's ``(exited N)``, a window killed under the view ``(pane gone)``. One
+    auto-stop parked once it finished: :data:`DONE_WORDS`, or :data:`DONE_CLOSED_WORDS` once its
+    task has closed (AS1)."""
+    if status.done:
+        closed = status.detail == fleet_service.DONE_CLOSED_DETAIL
+        return DONE_CLOSED_WORDS if closed else DONE_WORDS
     if status.state == "paused":
         return PAUSED_WORDS
     if status.held:
@@ -842,7 +908,7 @@ def said_paused(node: Widget | App[Any], agent: FleetAgent, event: Worker.StateC
         receipt = event.worker.result
         if receipt.killed:
             node.notify(receipt.killed, severity="warning", timeout=8, markup=False)
-        node.notify(f"⏸ {agent.label} paused: {KEPT}.", timeout=6, markup=False)
+        node.notify(f"{icons.PAUSED_ICON} {agent.label} paused: {KEPT}.", timeout=6, markup=False)
     elif event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
@@ -983,15 +1049,20 @@ class AgentView(Vertical):
         room.display = False  # until no account can take a failed hand-over (``_paint_offer``)
         yield room
         yield from self.compose_bars()
-        yield TerminalPane(
+        pane = TerminalPane(
             shown_pane(self.status),
             server=self.server,
             escape_key=self.escape_key,
             placeholder=pane_words(self.status),
-            key_spellings=key_spellings(self.status),
+            agent=True,
             label=self.status.agent.label,
             id="agent-pane",
         )
+        tell_pane(pane, self.status)
+        bar = SuspendedBar(pane, id="agent-suspended")
+        yield bar
+        yield pane
+        yield bar.row  # its Resume, under the pane: after the agent's own suspended line
 
     def compose_bars(self) -> ComposeResult:
         """More bars between the header and the pane — the captain's (``views/captain.py``,
@@ -1112,7 +1183,6 @@ class AgentView(Vertical):
         self._paint_info()
         self._paint_actions()
         self._paint_offer()
-        self.pane.key_spellings = key_spellings(status)
         self.labels.ask(self)
         self.current_task.ask(self, status)
         self._ask_offer()
@@ -1122,6 +1192,19 @@ class AgentView(Vertical):
             self.pane.refresh()
         if (wanted := shown_pane(status)) != self.pane.pane_id:
             self.pane.attach(wanted)
+        tell_pane(self.pane, status)
+
+    @on(TerminalPane.SuspendedChanged, "#agent-pane")
+    def _suspended_changed(self, event: TerminalPane.SuspendedChanged) -> None:
+        """The pane's agent became suspended, or stopped being so: the bar over it (CZ1)."""
+        event.stop()
+        self.query_one("#agent-suspended", SuspendedBar).show(event.suspended)
+
+    @on(TerminalPane.ResumeAsked, "#agent-pane")
+    def _resume_asked(self, event: TerminalPane.ResumeAsked) -> None:
+        """Enter in the pane while its agent is suspended: the bar's Resume."""
+        event.stop()
+        self.query_one("#agent-suspended", SuspendedBar).resume()
 
     def _paint_actions(self) -> None:
         """Pause while there is a process (not on the captain's row), Resume in its place on a

@@ -2521,6 +2521,75 @@ def test_the_captain_presses_any_answering_key_at_a_prompt_with_no_owner_words(
     assert pane.keys == [(actions.KEYS[key],)]
 
 
+PLAN_APPROVAL = [
+    " Ready to code?",
+    "",
+    " Would you like to proceed?",
+    "",
+    f" {MARK} 1. Yes, and use auto mode",
+    "   2. Yes, auto-accept edits",
+    "   3. Yes, manually approve edits",
+    "   4. No, keep planning",
+    "",
+    " tab to amend · esc to cancel",
+]
+"""MADE UP from Claude Code 2.1.341's strings (its plan's ``Ready to code?``, ``Would you like to
+proceed?`` and options): a plan's approval, every Yes a choice of how the session goes on."""
+NO_PLAIN_YES = {"a plan's approval": PLAN_APPROVAL, "the API key question": shots.API_KEY_QUESTION}
+
+
+@pytest.mark.parametrize("call", ["press yes", "approve_prompt", "unblock"])
+@pytest.mark.parametrize("what", sorted(NO_PLAIN_YES))
+def test_the_captains_yes_refuses_a_chooser_with_no_plain_one_time_yes_in_the_owners_words(
+    what: str,
+    call: str,
+    alpha: ProjectInfo,
+    agents: dict[str, FleetAgent],
+    fleet_rec: Fleet,
+    clock: Clock,
+) -> None:
+    """CC1, the manager's ruling on the review of #924: when the captain approves a permission
+    prompt on its own (``press yes``, ``approve_prompt``, ``unblock``), it takes only a plain
+    one-time Yes. A plan's every Yes chooses how the session goes on; the API key question's
+    ``1. Yes`` is remembered and bills the agent to that key (NIT 4). Both are refused, the
+    refusal saying why in the owner's words (no command, R13), and nothing is sent: the
+    chooser stays the owner's, a need."""
+    pane = _at(fleet_rec, NO_PLAIN_YES[what])
+    target = {"project": "alpha", "label": "coder-1"}
+    if call == "press yes":
+        message = refused(lambda: actions.press("alpha", "coder-1", "yes"))
+        assert message.startswith("refused: the prompt on coder-1 has no plain one-time Yes")
+        assert actions.MORE_THAN_THIS_CALL in message
+        assert "rlx " not in message and "aisquare " not in message, "no command (R13)"
+    else:
+        refused(lambda: actions.act(call, target))
+    assert pane.keys == []
+
+
+@pytest.mark.parametrize("what", sorted(NO_PLAIN_YES))
+def test_a_literal_key_the_captain_names_still_goes_on_a_chooser_with_no_plain_yes(
+    what: str, alpha: ProjectInfo, agents: dict[str, FleetAgent], fleet_rec: Fleet, clock: Clock
+) -> None:
+    """The owner's decision on #240 (R1-F3): the captain has full control of the agents' CLIs,
+    and presses any answering key with no owner words. Only its own approval takes the plain
+    Yes; a ``1`` it names is sent as on rc."""
+    pane = _at(fleet_rec, NO_PLAIN_YES[what], **{"1": IDLE})
+    ok(actions.press("alpha", "coder-1", "1", utterance=""))
+    assert pane.keys == [("1",)]
+
+
+def test_the_press_tools_words_say_its_yes_is_a_plain_one_and_the_rest_the_owners() -> None:
+    """The press tool's description, which the captain's model reads (the manager's ruling on
+    the review of #924): yes is the chooser's plain one-time Yes, its other Yes options are the
+    owner's to choose, answered only when the owner asked for that option, and no word says a
+    Yes is picked by its digit. No command (R13)."""
+    words = " ".join((actions.press.__doc__ or "").split())
+    assert "plain one-time Yes" in words and "owner's to choose" in words
+    assert "only when the owner has asked for that option" in words
+    assert "digit of its Yes option" not in words
+    assert "rlx " not in words and "aisquare " not in words
+
+
 # --- ui ---------------------------------------------------------------------------------
 
 

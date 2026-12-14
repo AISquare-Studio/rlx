@@ -51,6 +51,7 @@ claude_on_path = fleet_suite.claude_on_path
 repo = fleet_suite.repo
 project = fleet_suite.project
 later = autostop_suite.later
+tree = autostop_suite.tree
 
 NOW = datetime(2026, 10, 30, 22, 0, tzinfo=UTC)
 #: The real CPU probe, taken at import, before the suite's ``calm_machine`` replaces it.
@@ -165,7 +166,8 @@ def test_config_set_takes_auto_and_a_number_and_refuses_anything_else() -> None:
     assert load_config().fleet.max_agents_per_project == 5
     assert settings_service.set_value("fleet.max_agents_per_project", "auto") == "auto"
     assert load_config().fleet.max_agents_per_project == "auto"
-    assert "max_agents_per_project" not in settings_service.overrides().get("fleet", {})
+    # Set back to the default: the person's, kept (CF1).
+    assert settings_service.overrides()["fleet"] == {"max_agents_per_project": "auto"}
     with pytest.raises(ValueError):
         settings_service.set_value("fleet.max_agents_per_project", "plenty")
     assert settings_service.set_value("fleet.busy_floor", "2") == "2"
@@ -200,7 +202,8 @@ def test_config_set_takes_auto_in_any_case_as_the_settings_field_does(raw: str) 
     settings_service.set_value("fleet.max_agents_per_project", "5")
     assert settings_service.set_value("fleet.max_agents_per_project", raw) == "auto"
     assert load_config().fleet.max_agents_per_project == parse_max_agents(raw) == "auto"
-    assert "max_agents_per_project" not in settings_service.overrides().get("fleet", {})
+    # Stored as the word, "auto", not as typed: the person's, kept (CF1).
+    assert settings_service.overrides()["fleet"] == {"max_agents_per_project": "auto"}
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "true"])
@@ -848,7 +851,12 @@ def test_a_restart_of_a_running_agent_at_the_floor_is_never_held(
 
 
 def test_a_held_spawn_stops_the_projects_finished_workers_and_goes_ahead(
-    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, machine: Machine, later: None
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    later: None,
+    tree: list[tuple[int, int, str]],
 ) -> None:
     """P2-W1b's (c), for ``capacity_busy``: a finished reviewer's seat is the room."""
     machine.busy()

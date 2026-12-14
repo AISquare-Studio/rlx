@@ -19,7 +19,7 @@ was never shown, so it is left alone. Cancel has the focus, and Escape cancels. 
 
 A restart brings back the agents that died, not only the running ones (#38, after an
 outside SIGTERM killed a whole fleet and Restart all restarted none): an agent killed,
-crashed or left without its tmux server is listed apart, ``💤 exited (143) — will be
+crashed or left without its tmux server is listed apart, ``◌ exited (143) — will be
 started again``, and the count says how many are running and how many dead. One aisquare
 stopped on purpose is left, and says so.
 
@@ -50,6 +50,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import STATE_CHIP, agent_name, project_name
 from aisquare.cli.ui.views.agent import AgentRestarted
@@ -86,11 +87,12 @@ ABOUT: dict[fleet_service.BulkAction, str] = {
     "crashed, its tmux server gone) is brought back too; one stopped on purpose is left as "
     "it is.",
     "stop": "Each one is asked to quit (rlx types {exit}) and closed a few seconds later. "
-    "The tasks it took go back to the board. Agents that have exited (💤) are left as they are.",
+    "The tasks it took go back to the board. Agents that have exited "
+    "({exited}) are left as they are.",
     "pause": "Each one is asked to quit (rlx types {exit}), as a stop does, and keeps its name, "
     "task, worktree, account and conversation for a resume. Pausing every agent of a project "
-    "pauses the project too, so its manager starts no new agents. Agents that have exited (💤) "
-    "are left as they are.",
+    "pauses the project too, so its manager starts no new agents. Agents that have exited "
+    "({exited}) are left as they are.",
     "resume": "Each paused agent is started again under its label, with the same role, task, "
     "worktree and account, its conversation resumed from its transcript when that is on disk, "
     "and its project is no longer paused. An agent that exited without a pause stays as "
@@ -171,7 +173,7 @@ def exit_words(plan: fleet_service.BulkPlan | None) -> str:
 def about_text(action: fleet_service.BulkAction, plan: fleet_service.BulkPlan | None) -> str:
     """What ``action`` does to the agents ``plan`` acts on (:data:`ABOUT`), its exit command
     theirs (:func:`exit_words`)."""
-    return ABOUT[action].replace("{exit}", exit_words(plan))
+    return ABOUT[action].replace("{exit}", exit_words(plan)).replace("{exited}", icons.EXITED_ICON)
 
 
 def plan_text(plan: fleet_service.BulkPlan) -> Text:
@@ -595,7 +597,7 @@ def agent_toast(node: Widget | App[Any], receipt: fleet_service.BulkReceipt, act
     elif isinstance(result, fleet_service.RestartReceipt):
         node.post_message(AgentRestarted(result))
     elif isinstance(result, fleet_service.StopReceipt):
-        said = "⏸ paused" if action == "pause" else "✓ stopped"
+        said = f"{icons.PAUSED_ICON} paused" if action == "pause" else "✓ stopped"
         node.notify(f"{said} {named(receipt)}", timeout=5, markup=False)
         if result.release_failed:
             node.notify(

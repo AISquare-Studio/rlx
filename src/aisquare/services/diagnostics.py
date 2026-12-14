@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__, release_name
+from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -230,6 +230,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Beside the rlx processes that run: whether rlx's service does, which the tray shows
             # with (SV1). It warns only when it starts at login and does not run: a late row.
             *_optional(_check_service()),
+            *_optional(_check_app_entry()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -442,7 +443,9 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
         if row.ok:
             rows.append(_ok(row.name, row.detail))
         else:
-            rows.append(_fail(row.name, row.detail, row.fix or "see the detail"))
+            # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
+            ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
+            rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
     return rows
 
 
@@ -3369,15 +3372,21 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
-    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
-    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
-    one button that starts it: rlx failed there, and the person acts (the owner's relax
-    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
-    quiet."""
+    """``service`` (SV1, SV2, SV3): whether rlx's service runs, which the tray shows with,
+    whether it starts at login, and, while it runs, whether its icon is up, or why not (SV3,
+    ``service_tray.icon_words``, from the service's status). Read-only: the registry, the
+    service's status and the OS's login tools. ``None`` on native Windows, where it runs inside
+    WSL. Not running while it is meant to run (``service_login.meant_to_run``: on at login, or
+    undecided on the default home) warns, saying why (an rlx of another release that holds it
+    back, else what asq's last start met), its fix the one button that starts it: rlx failed
+    there, and the person acts (the owner's relax principle; no bell, no need). Stopped by the
+    person (``rlx service stop``, the tray's Quit) or turned off, it is an ok row whose button is
+    quiet: nothing failed. From a checkout, a development venv or uvx
+    (``service_login.not_an_install``), an ok row with no button: that copy's code never runs as
+    the home's service, which the installed rlx runs."""
     if sys.platform == "win32":
         return None
-    from aisquare.services import service_host, service_login
+    from aisquare.services import service_host, service_login, service_tray
 
     name = "service"  # not "rlx service", which reads as a command in asq (R13)
     try:
@@ -3385,6 +3394,12 @@ def _check_service() -> DoctorCheck | None:
             return uncreated
         found = service_host.service_status()
         at_login = service_login.at_login_state()
+        stopped = found.instance is None and service_host.stopped_by_you()
+        dev = service_login.not_an_install() if found.instance is None else None
+        meant = (
+            found.instance is None and not stopped and dev is None and service_login.meant_to_run()
+        )
+        held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
     login = (
@@ -3392,18 +3407,85 @@ def _check_service() -> DoctorCheck | None:
     )
     start = prog.words("service", "start")
     if found.instance is not None:
+        icon = service_tray.icon_words((getattr(found, "status", None) or {}).get("parts"))
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}; "
+            f"{icon}",
         )
-    if at_login.on:
-        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    if dev is not None:
+        # A checkout, a development venv, uvx's cache: its code is never the home's service, so
+        # no button starts it from here, and nothing failed (tester's MINOR 3, seq 8825; RELAX).
+        by_you = f": {service_host.STOPPED_BY_YOU}" if stopped else ""
+        return _ok(
+            name,
+            f"not running{by_you}, so the tray does not show; {login}; this {PRODUCT_NAME} is "
+            f"{dev}, which does not run the home's service: the installed {PRODUCT_NAME} does",
+        )
+    if stopped:
+        return _ok(
+            name,
+            f"not running: {service_host.STOPPED_BY_YOU}, so the tray does not show; {login}"
+            + prog.detail_advice(f"; `{start}` starts it"),
+            offer=start,
+        )
+    if meant:
+        # What holds it back now, else what asq's last start met (its log's end, the OS's word).
+        last = service_host.last_start_why()
+        why = held.removeprefix("not started: ") if held else _last_start(last) if last else None
+        said = f"; {why}" if why else ""
+        return _warn(name, f"not running, so the tray does not show; {login}{said}", start)
     return _ok(
         name,
         f"not running, so the tray does not show; {login}"
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _check_app_entry() -> DoctorCheck | None:
+    """``app entry`` (AE1): whether rlx is in the installed apps with its icon (the Linux
+    ``.desktop`` entry, the macOS ``~/Applications`` bundle), as this install would write it.
+    Read-only. ``None`` where rlx writes none (native Windows, WSL). Missing or written by
+    another install warns, its fix the one button that writes it; removed by the person, or a
+    named home's, it is an ok row that says so (the relax principle: no bell)."""
+    from aisquare.services import app_entry
+
+    name = "app entry"
+    try:
+        found = app_entry.entry_status()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    if found.state == "not here":
+        return None
+    where = f": {paths.shown(found.where)}" if found.where is not None else ""
+    if found.state == "in place":
+        # A hide the person made in the menu editor is theirs (AE1, MINOR 3 of #8830): said.
+        hidden = (
+            f"; {app_entry.HIDDEN_BY_PERSON}" if app_entry.HIDDEN_BY_PERSON in found.detail else ""
+        )
+        return _ok(name, f"rlx is in the installed apps{where}{hidden}")
+    if found.state in ("absent", "stale"):
+        said = "not in the installed apps" if found.state == "absent" else found.detail
+        return _warn(name, f"{said}{where}", prog.words("app-entry", "install"))
+    return _ok(name, f"{found.detail}{where}")
+
+
+def _last_start(why: str) -> str:
+    """asq's last start's why (``service_host.last_start_why``), said without the words that
+    begin it, ``the rlx service did not start``: asq alone keeps that why, and in asq they read
+    as a command to type (R13), as they do in one a lost race left (``the rlx service already
+    runs on this home``). Its log's end, the 10 s it waited, the OS's word stay."""
+    from aisquare.services import service_host
+
+    rest = why.removeprefix(service_host.NOT_STARTED).replace(
+        f"the {service_host.SERVICE}", "the service"
+    )
+    if rest.startswith(":"):
+        return f"its last start failed{rest}"
+    if rest.startswith(" "):  # " within 10 s (pid N): …"
+        return f"its last start did not come up{rest}"
+    return f"its last start failed: {rest}"
 
 
 def _check_watcher() -> DoctorCheck:
@@ -3440,7 +3522,8 @@ def _check_watcher() -> DoctorCheck:
 
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
-    worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
+    worktrees, the build output in them, the sessions' temp), pytest's runs in the system temp
+    apart from them (OA6's A7; none counted on native Windows), and what tidy would free. Warns at
     ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
     periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
     person may have to act; the row is passive, never the lane or the bell). On native Windows
@@ -3538,6 +3621,13 @@ def _disk_detail(use: DiskUse) -> str:
     would free, now or as of the last pass (local time). A size the look never reached is
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
+    pytest's runs in the system temp (OA6's A7) are said apart from rlx's folders, after them,
+    where there are any (review of #872, NIT 6: they are not rlx's): "; pytest's runs in the
+    system temp take 13.0 GB", and with a limit, that they count with rlx's folders, the two
+    against it, and where tidy deletes, when rlx frees them: ", which count with them: 15.0 GB
+    of their 10.0 GB limit (rlx frees the ended runs while over it)". rlx's folders' own size
+    is then said without the limit, which the two are read against together.
+
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
     nothing failed. On native Windows with a limit it is the row's warning, in place of the
@@ -3555,16 +3645,18 @@ def _disk_detail(use: DiskUse) -> str:
 
     whole, trees = use.use_whole, use.trees_whole
     limit = size_text(use.limit) if use.limit is not None else None
+    runs, own = use.pytest_runs, use.total - use.pytest_runs
+    against = limit if not runs else None  # with runs, the limit is said of the two together
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
         if limit is not None:
             sizes += f"; their limit is {limit}"
     else:
         head = (
-            f"rlx's folders take {amount(use.total, whole)}"
-            + (f" of their {limit} limit" if limit is not None else "")
-            if whole or use.total
-            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
+            f"rlx's folders take {amount(own, whole)}"
+            + (f" of their {against} limit" if against is not None else "")
+            if whole or own
+            else "rlx's folders" + (f" (their limit is {against})" if against is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3578,6 +3670,15 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
+        # A7: pytest's runs, where there are any, apart from rlx's folders (#872, NIT 6);
+        # measured last. With a limit, the two against it, and when rlx frees them (rule 6).
+        if runs:
+            sizes += f"; pytest's runs in the system temp take {amount(runs, whole)}"
+            if limit is not None:
+                both = amount(use.total, whole)
+                sizes += f", which count with them: {both} of their {limit} limit"
+                if tidy.DELETES:
+                    sizes += " (rlx frees the ended runs while over it)"
     if not whole and use.counted is not None and use.counted_said is not None:
         sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
     if use.limit is not None and not tidy.DELETES:

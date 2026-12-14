@@ -4627,6 +4627,44 @@ def test_a_service_that_did_not_run_but_starts_at_login_runs_after_the_upgrade(
     assert said in notes, notes
 
 
+def test_a_service_on_by_default_with_no_item_yet_runs_after_the_upgrade(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV2: nothing chosen on the default home and no item yet (installed with no installer, as
+    on the dev team's): on by default, so it runs after the upgrade too, on the install now in
+    place, said as on by default; read before the installer, as the at-login case is."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    order: list[tuple[str, int]] = []
+    started: list[list[str]] = []
+
+    def on_by_default() -> bool:
+        order.append(("by default", len(machine.installs)))
+        return True
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        order.append(("start", len(machine.installs)))
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(service_login, "starts_at_login", lambda: False)
+    monkeypatch.setattr(service_login, "on_by_default", on_by_default)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == [("by default", 0), ("start", 1)], "read before uv runs, started after"
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+    notes = _one_object(result.stdout)["notes"]
+    said = f"the rlx service runs now (pid 4242), on {machine.new_version}, as it is on by default"
+    assert said in notes, notes
+
+
 @pytest.mark.parametrize("ran", [True, False], ids=["it-ran", "it-starts-at-login"])
 def test_the_service_starts_after_the_installer_from_the_install_with_its_tray(
     runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch, ran: bool

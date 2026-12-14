@@ -147,3 +147,38 @@ def test_accounts_list_says_an_agent_is_not_installed_with_no_colour_and_no_mark
     # The control: colour was on, so a style would have shown (the table's bold header).
     header = [Text.from_ansi(each) for each in result.stdout.splitlines() if "signed in as" in each]
     assert header and any(Style.parse(str(span.style)).bold for span in header[0].spans), header
+
+
+def _yellow(style: Style) -> bool:
+    """Whether ``style`` draws its text yellow or amber, as a warning's tone did (the
+    terminal's yellow, or a colour whose red and green stand well above its blue)."""
+    colour = style.color
+    if colour is None:
+        return False
+    if colour.name in ("yellow", "bright_yellow"):
+        return True
+    red, green, blue = colour.get_truecolor()
+    return min(red, green) >= 120 and min(red, green) - blue >= 60
+
+
+@pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
+def test_adding_an_account_whose_agent_is_not_installed_says_so_calmly(theme: str) -> None:
+    """K1R of #824, MINOR 4: *+ Add account* with Claude Code not installed makes nothing and
+    says how to install it in the page's own dim ink: at #824's head it was the yellow of a
+    warning (RELAX, AC5 of #6762), never bold or red either."""
+
+    async def go(pilot: Pilot[None]) -> list[tuple[str, Style]]:
+        app = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        app.theme = theme
+        await settle(app)
+        await pilot.click("#claude-add")
+        await settle(app)
+        return _painted(view.query_one("#accounts-notice"))
+
+    runs = drive(go, overview=_not_installed())
+
+    said = "".join(text for text, _ in runs)
+    assert said.startswith("Claude Code is not installed — "), runs
+    assert not [text for text, style in runs if _yellow(style)], runs
+    assert not [text for text, style in runs if style.bold or _red(style)], runs

@@ -21,6 +21,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.project_menu import ProjectMenu
 from aisquare.cli.ui.views.fleet_bulk import TITLE, ConfirmBulk
@@ -176,7 +177,7 @@ def test_pause_all_lists_who_by_project_with_cancel_focused(running: Script) -> 
         "beta",
         "  manager · manager · ▶ working",
         "  coder-1 · coder · ◦ waiting",
-        "  tester-1 · tester · 💤 exited — left: exited",
+        f"  tester-1 · tester · {icons.EXITED_ICON} exited — left: exited",
     ]
     assert label == "Pause 4 agents"
     assert focused == "bulk-cancel"
@@ -197,11 +198,11 @@ def test_confirming_pause_all_pauses_each_agent_with_a_toast_and_sets_the_signal
     toasts = drive(go)
     assert [verb for verb, _, _ in acting_on_running.calls] == ["pause"] * 4
     assert acting_on_running.signals == [("on", "prj_a"), ("on", "prj_b")]
-    assert [t for t in toasts if t.startswith("⏸ paused")] == [
-        "⏸ paused manager (alpha)",
-        "⏸ paused coder-1 (alpha)",
-        "⏸ paused manager (beta)",
-        "⏸ paused coder-1 (beta)",
+    assert [t for t in toasts if t.startswith(f"{icons.PAUSED_ICON} paused")] == [
+        f"{icons.PAUSED_ICON} paused manager (alpha)",
+        f"{icons.PAUSED_ICON} paused coder-1 (alpha)",
+        f"{icons.PAUSED_ICON} paused manager (beta)",
+        f"{icons.PAUSED_ICON} paused coder-1 (beta)",
     ]
     assert [t for t in toasts if t.startswith("paused ")] == [
         "paused 4 · skipped 1 · failed 0\nprojects paused: alpha, beta\n"
@@ -278,11 +279,11 @@ def test_resume_all_lists_the_paused_agents_and_leaves_the_rest(acting_on_paused
     listed, label = drive(go)
     assert listed == [
         "alpha",
-        "  coder-1 · coder · ⏸ paused — will be resumed",
-        "  manager · manager · ⏸ paused — will be resumed",
+        f"  coder-1 · coder · {icons.PAUSED_ICON} paused — will be resumed",
+        f"  manager · manager · {icons.PAUSED_ICON} paused — will be resumed",
         "",
         "beta",
-        "  tester-1 · tester · 💤 exited — left: not paused",
+        f"  tester-1 · tester · {icons.EXITED_ICON} exited — left: not paused",
         "  manager · manager · ▶ working — left: not paused",
     ]
     assert label == "Resume 2 agents"
@@ -344,8 +345,8 @@ def test_the_card_menus_resume_asks_for_that_project_and_resumes_it_alone(
     assert title == "Resume the paused agents of alpha?"
     assert listed == [
         "alpha",
-        "  coder-1 · coder · ⏸ paused — will be resumed",
-        "  manager · manager · ⏸ paused — will be resumed",
+        f"  coder-1 · coder · {icons.PAUSED_ICON} paused — will be resumed",
+        f"  manager · manager · {icons.PAUSED_ICON} paused — will be resumed",
     ]
     assert [(verb, label) for verb, label, _ in acting_on_paused.calls] == [
         ("restart", "coder-1"),
@@ -472,7 +473,7 @@ def test_a_resume_that_is_not_the_owners_previews_each_paused_row_as_refused() -
 
     text = " ".join(plan_text(plan).plain.split())
 
-    assert f"coder-1 · coder · ⏸ paused — refused: {why}" in text, text
+    assert f"coder-1 · coder · {icons.PAUSED_ICON} paused — refused: {why}" in text, text
     assert WILL_RESUME not in text
     assert plan.targets == [] and not plan.acts
 

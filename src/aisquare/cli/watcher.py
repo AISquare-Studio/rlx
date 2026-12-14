@@ -41,6 +41,8 @@ def _print_tick(report: watch_service.TickReport) -> None:
         console.print(f"  → {path}", markup=False)
     for label in report.stopped:
         console.print(f"  auto-stopped {label}", markup=False)
+    for line in report.woken:
+        console.print(f"  {line}", markup=False)
     if report.tidied is not None:
         from aisquare.services import tidy
 

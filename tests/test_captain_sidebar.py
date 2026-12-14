@@ -17,6 +17,7 @@ import pytest
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.sidebar import Activatable, AgentRow, ProjectCard
 from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.cli.ui.views.agent import AgentView
@@ -128,7 +129,7 @@ def test_the_captain_row_keeps_its_session_figure_beside_its_persona(
         return ui_suite.on_screen(row_for(app, captain.agent.id)).strip()
 
     row = drive(body, headroom=ui_suite.session_use((1, 42.0)))
-    assert row.startswith("🤖 captain"), row
+    assert row.startswith(f"{icons.CUSTOM_ROLE_ICON} captain"), row
     assert "◦ #1·42% · ca" in row and "#1·42…" not in row, row
 
 
@@ -144,7 +145,7 @@ def test_with_no_captain_the_section_says_how_to_start_one(tmp_path: Path, scrip
         start = app.query_one("#captain-empty")
         # A Start captain line now (#33); under the pointer, what a click does, never the
         # command it stands for (R13).
-        assert shown(start) == "▶  Start captain"  # type: ignore[arg-type]
+        assert shown(start) == "▶ Start captain"  # type: ignore[arg-type]
         assert str(start.tooltip) == "No captain running — click to start one"
 
     drive(body)

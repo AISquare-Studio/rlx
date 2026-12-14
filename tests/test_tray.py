@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,12 +28,14 @@ from jeepney import DBusAddress, HeaderFields, MessageType, new_method_call
 from textual.pilot import Pilot
 from textual.widgets import Select, Switch, TabbedContent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
 from aisquare.core import paths, selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.services import service_host, service_tray, tray, tray_linux
+from aisquare.services import settings as settings_service
 from aisquare.services.service_tray import TrayPart, why_no_tray
 from aisquare.services.tray import (
     OPEN,
@@ -49,6 +52,7 @@ from aisquare.services.tray import (
     summary_of,
     terminal_argv,
 )
+from tests import toast_log
 from tests.test_ui_shell import drive, fleet_app, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -348,8 +352,9 @@ def test_the_suite_never_starts_a_real_tray_terminal_or_command() -> None:
         tray._spawn_rlx(["service", "stop"])
     with pytest.raises(RuntimeError, match="no_real_tray"):
         tray.backend_for("linux")
+    session = {"DISPLAY": ":0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/r/bus"}
     assert (
-        why_no_tray(platform="linux", enabled=True, env={"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/r"})
+        why_no_tray(platform="linux", enabled=True, env=session)
         == (service_tray.NO_TRAY_EXITS[service_tray.EXIT_NO_EXTRA])
     ), "the extra reads as missing: a test's service wants no tray"
 
@@ -472,21 +477,30 @@ class Spawner:
     def __init__(self) -> None:
         self.children: list[Child] = []
         self.argv: list[list[str]] = []
+        self.env: list[dict[str, str]] = []
 
-    def __call__(self, argv: Any) -> Any:
+    def __call__(self, argv: Any, env: Any = None) -> Any:
         self.argv.append(list(argv))
+        self.env.append(dict(env or {}))
         child = Child()
         self.children.append(child)
         return child
 
 
 def _part(spawner: Spawner, **kwargs: Any) -> TrayPart:
+    """The part, on macOS unless ``platform`` says otherwise, whatever OS runs the suite: the
+    session it reads, the bus it asks and its clock are the test's."""
     settings = kwargs.pop("settings", lambda: (True, "backslash", "default", ""))
     return TrayPart(
-        why_not=kwargs.pop("why_not", lambda: None),
+        why_not=kwargs.pop("why_not", lambda _session: None),
         spawn=spawner,
         agents=kwargs.pop("agents", lambda: list(AGENTS)),
         settings=settings,
+        session=kwargs.pop("session", lambda: {"PATH": "/usr/bin"}),
+        host_here=kwargs.pop("host_here", lambda _env: None),
+        shown=kwargs.pop("shown", lambda _pid: True),
+        platform=kwargs.pop("platform", "darwin"),
+        clock=kwargs.pop("clock", lambda: 0.0),
     )
 
 
@@ -548,6 +562,8 @@ def test_rlx_service_tray_says_why_there_is_no_tray(
     ids=["no-extra", "no-host", "not-here"],
 )
 def test_an_exit_that_means_no_tray_here_is_never_retried(code: int) -> None:
+    """On macOS, each of them; on Linux, all but no place for an icon, which a login may still
+    bring (SV3, ``tests/test_linux_tray_session.py``)."""
     spawner = Spawner()
     part = _part(spawner)
     part.tick_part()
@@ -581,7 +597,7 @@ def test_the_part_follows_the_switch_and_leaves_the_look_to_the_tray() -> None:
     spawner = Spawner()
     now = {"settings": (True, "backslash", "default", "")}
     off: dict[str, str | None] = {"why": None}
-    part = _part(spawner, settings=lambda: now["settings"], why_not=lambda: off["why"])
+    part = _part(spawner, settings=lambda: now["settings"], why_not=lambda _session: off["why"])
     part.tick_part()
     for changed in [
         (True, "mark", "default", ""),
@@ -609,7 +625,7 @@ def test_the_part_follows_the_switch_and_leaves_the_look_to_the_tray() -> None:
 
 def test_no_tray_wanted_starts_no_process() -> None:
     spawner = Spawner()
-    part = _part(spawner, why_not=lambda: "no desktop session here")
+    part = _part(spawner, why_not=lambda _session: "no desktop session here")
     assert part.tick_part().state == "off"
     assert spawner.children == []
 
@@ -637,13 +653,19 @@ def test_the_fleet_unreadable_is_a_tray_with_no_names() -> None:
         ("darwin", {}, False, False, "the tray needs rlx's tray extra, which is not installed"),
         (
             "linux",
-            {"WAYLAND_DISPLAY": "wayland-0", "XDG_RUNTIME_DIR": "/run/user/1"},
+            {"WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/r/bus"},
             False,
             True,
             None,
         ),
         ("linux", {"XDG_RUNTIME_DIR": "/run/user/1"}, False, True, "no desktop session here"),
-        ("linux", {"DISPLAY": ":0"}, False, True, "no session bus here"),
+        (
+            "linux",
+            {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/nowhere"},
+            False,
+            True,
+            "no session bus here",
+        ),
         (
             "linux",
             {"DISPLAY": ":0", "WSL_DISTRO_NAME": "Ubuntu"},
@@ -887,7 +909,15 @@ def test_the_terminal_choices_keep_the_one_the_file_names() -> None:
     assert terminal_options("tilix", "linux")[-1] == ("tilix", "tilix")
 
 
-def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() -> None:
+def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each switch is kept as it changes, said in a toast, and ctrl+z takes the last back.
+    The toasts are read as posted (``tests.toast_log``): seven actions outlast a 3 s "Undone"
+    and a 5 s "Saved" on a loaded runner, and reading the app's own list after them found the
+    colour's gone (Windows CI runs 47935602103, 47993688310 and 48266090622)."""
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)
         app.post_message(AppSettingsSelected())
@@ -920,7 +950,7 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
             toggle.query_one("#tray-icon", Select).value,
             toggle.query_one("#tray-colour", Select).value,
         )
-        seen["toasts"] = [n.message for n in app._notifications]
+        seen["toasts"] = list(posted)
         return seen
 
     seen = drive(go, notifications=True, size=(100, 40))
@@ -934,6 +964,42 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
     assert isinstance(toasts, list), toasts
     for what in ("the tray's icon", "the tray's colour"):
         assert any(what in str(t) for t in toasts), (what, toasts)
+
+
+def test_ctrl_z_of_a_tray_choice_unsets_a_first_one_and_keeps_one_the_file_held() -> None:
+    """CF1: the icon was set at its default before (the person's), the colour never was. Each
+    changed and taken back: the icon is put back and stays set, the colour is not set again."""
+    settings_service.set_value("tray.icon", "backslash")
+
+    async def go(pilot: Pilot[None]) -> tuple[dict[str, object], dict[str, object]]:
+        app = fleet_app(pilot)
+        app.post_message(AppSettingsSelected())
+        await settle(app)
+        app.query_one("#app-settings-tabs", TabbedContent).active = PREFERENCES_TAB
+        await settle(app)
+        toggle = app.query_one(TrayToggle)
+        icon = toggle.query_one("#tray-icon", Select)
+        icon.focus()
+        icon.value = "mark"
+        await settle(app)
+        toggle.query_one("#tray-colour", Select).value = "white"
+        await settle(app)
+        changed = dict(_tray_table())
+        for _ in range(2):
+            await pilot.press("ctrl+z")
+            await settle(app)
+        return changed, dict(_tray_table())
+
+    changed, undone = drive(go, size=(100, 40))
+    assert changed == {"icon": "mark", "colour": "white"}
+    assert undone == {"icon": "backslash"}
+
+
+def _tray_table() -> dict[str, object]:
+    """``[tray]`` as the file holds it: nothing, when it holds none."""
+    table = tomllib.loads(paths.config_path().read_text(encoding="utf-8")).get("tray", {})
+    assert isinstance(table, dict)
+    return table
 
 
 def test_the_part_follows_the_file(tmp_path: Path) -> None:

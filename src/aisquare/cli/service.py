@@ -9,6 +9,7 @@ that login item (S2, #33: ``services.service_login``). The tray is not here yet.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sys
@@ -151,6 +152,11 @@ def service_stop() -> None:
     """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start."""
     from aisquare.services import service_host
 
+    # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
+    # start someone asks for, an install's, an update's or the home's move's, or the next login;
+    # asq's start honours it (SV2). One that cannot be written stops the service all the same.
+    with contextlib.suppress(OSError):
+        service_host.mark_stopped_by_you()
     try:
         stopped = service_host.stop_service()
     except service_host.ServiceError as exc:
@@ -230,9 +236,13 @@ def service_install(
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_installed", detail=str(exc))
     line = at_login_line(done.state)
+    # It runs now, not only from the next login: where launchd could not load it in this session
+    # (no login at the Mac here, say), the service is started here, as the installers' step
+    # starts it (SV2). Said, never a failure.
+    started = None if done.loaded else _after_an_install(service_host)
     _say(
-        {"at_login": done.state.to_json(), "notes": list(done.notes)},
-        "\n".join((line, *(f"note: {note}" for note in done.notes))),
+        {"at_login": done.state.to_json(), "notes": list(done.notes), "service": started},
+        "\n".join((line, *(f"note: {note}" for note in done.notes), *filter(None, (started,)))),
     )
 
 
@@ -284,7 +294,26 @@ def service_refresh() -> None:
     refreshed = service_login.refresh_the_item()
     started = _after_an_install(service_host)
     item = "the login item was refreshed" if refreshed else "the login item was left as it is"
-    _say({"refreshed": refreshed, "service": started}, "\n".join(filter(None, (item, started))))
+    entry = (
+        _refresh_the_app_entry()
+    )  # said in words; the JSON stays the login item's and the service's
+    _say(
+        {"refreshed": refreshed, "service": started},
+        "\n".join(filter(None, (item, started, entry))),
+    )
+
+
+def _refresh_the_app_entry() -> str | None:
+    """rlx in the installed apps (AE1), written or refreshed by the install now in place: this
+    step is the one every upgrade runs on it, whichever release runs the upgrade (0.10.2.1's
+    included, which knows nothing of the entry). The default home's, unless the person removed
+    it. Never fails the step."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.write_if_wanted()
+    except Exception as exc:  # the login item and the service matter more; said, not raised
+        return f"rlx's app entry was not refreshed: {exc}"
 
 
 @app.command("uninstall")

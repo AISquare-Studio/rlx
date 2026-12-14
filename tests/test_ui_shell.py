@@ -62,6 +62,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui import app as app_mod
 from aisquare.cli.ui import app as ui_app
+from aisquare.cli.ui import icons
 from aisquare.cli.ui.app import (
     SIDEBAR_WIDTH_KEY,
     AccountsReader,
@@ -76,6 +77,7 @@ from aisquare.cli.ui.divider import WIDEST_ASK, Divider, cells
 from aisquare.cli.ui.groups import DropProject, GroupPicker
 from aisquare.cli.ui.remote_control import RemoteController
 from aisquare.cli.ui.sidebar import (
+    HOLDS_HIGHLIGHT,
     MENU_GLYPH,
     RESIZE_STEP,
     STATE_CHIP,
@@ -89,7 +91,6 @@ from aisquare.cli.ui.sidebar import (
     ProjectCard,
     ProjectSelected,
     ProjectTitle,
-    SectionLabel,
     SettingsRow,
     ordered_agents,
     short_path,
@@ -152,6 +153,10 @@ from tests.pane_harness import (
     socket_of,
 )
 from tests.ui_workers import released, settle_page, settle_until, settle_until_held, watch_until
+
+CODER_ICON = icons.ROLE_ICON["coder"]
+MANAGER_ICON = icons.ROLE_ICON["manager"]
+TESTER_ICON = icons.ROLE_ICON["tester"]
 
 T = TypeVar("T")
 SIZE = (140, 40)
@@ -503,7 +508,9 @@ def test_projects_render_as_alternating_cards(tmp_path: Path, script: Script) ->
     assert [c[1] for c in cards] == [True, False, True]
     assert [c[2] for c in cards] == [False, True, False]
     assert all(even != odd for _, even, odd, _ in cards)  # never both, never neither
-    assert [c[3].split()[1] for c in cards] == ["alpha", "beta", "gamma"]
+    assert [c[3].strip() for c in cards] == [
+        icons.with_icon(icons.PROJECT_ICON, name) for name in ("alpha", "beta", "gamma")
+    ]
 
 
 def test_agent_rows_show_role_icon_state_chip_and_exit_status(
@@ -525,11 +532,17 @@ def test_agent_rows_show_role_icon_state_chip_and_exit_status(
     rows, chips = drive(go)
     assert [r.split()[1] for r in rows] == ["manager", "coder-auth", "tester-1", "scout-1"]
     manager, coder, tester, scout = rows
-    assert manager.startswith("🧭") and manager.rstrip().endswith("◦")  # waiting (Q4)
-    assert coder.startswith("🔨") and coder.rstrip().endswith("▶")
-    assert tester.startswith("🧪") and tester.rstrip().endswith("💤 exited(3)")  # #138: the word
-    assert scout.startswith("🤖") and "●" in scout  # unknown role: the custom icon
-    assert "(3)" not in coder and "💤" not in coder and "exited" not in coder  # only on that row
+    assert manager.startswith(f"{MANAGER_ICON}") and manager.rstrip().endswith("◦")  # waiting (Q4)
+    assert coder.startswith(f"{CODER_ICON}") and coder.rstrip().endswith("▶")
+    assert tester.startswith(f"{TESTER_ICON}") and tester.rstrip().endswith(
+        f"{icons.EXITED_ICON} exited(3)"
+    )  # #138: the word
+    assert (
+        scout.startswith(f"{icons.CUSTOM_ROLE_ICON}") and "●" in scout
+    )  # unknown role: the custom icon
+    assert (
+        "(3)" not in coder and f"{icons.EXITED_ICON}" not in coder and "exited" not in coder
+    )  # only on that row
     assert "●" not in manager and "▶" not in manager
     # The card's chips: three alive (the exited one is not), and one needs-you mark for its two
     # needs, with no count (OA3): the scout on its prompt, and the tester, whose exit 3 nobody
@@ -586,13 +599,13 @@ def test_an_agent_row_gives_way_in_its_label_never_in_its_account_and_session_us
     width, rows = drive(go, headroom=session_use((1, 42.0), (3, 87.0)))
     assert width == 30
     manager, long, coder, scout, tester = (row.strip() for row in rows)
-    assert manager.startswith("🧭 manager") and manager.endswith("◦ #1·42%")
+    assert manager.startswith(f"{MANAGER_ICON} manager") and manager.endswith("◦ #1·42%")
     assert long.endswith("▶ #3·87%"), long  # the whole suffix…
     assert "…" in long and "coder-01k8zq7mab" not in long  # …and the label gave way
-    assert long.startswith("🔨 coder-01k8")
+    assert long.startswith(f"{CODER_ICON} coder-01k8")
     assert coder.endswith("▶ #4") and "%" not in coder  # no figure for slot 4: the slot alone
     assert "#" not in scout and scout.endswith("●")  # no slot: nothing
-    assert tester.endswith("💤 exited(3)") and "#" not in tester
+    assert tester.endswith(f"{icons.EXITED_ICON} exited(3)") and "#" not in tester
 
 
 def as_persona(row: FleetAgentStatus, persona: str) -> FleetAgentStatus:
@@ -626,9 +639,9 @@ def test_a_persona_badge_never_takes_the_session_figure_off_an_agent_row(
     width, rows = drive(go, headroom=session_use((1, 42.0), (3, 87.0)), size=size)
     assert width == 30
     manager, coder = (row.strip() for row in rows)
-    assert manager.startswith("🧭 manager") and "◦ #1·42% · sk" in manager, manager
+    assert manager.startswith(f"{MANAGER_ICON} manager") and "◦ #1·42% · sk" in manager, manager
     assert "#1·42…" not in manager
-    assert coder.startswith("🔨 coder-auth"), coder
+    assert coder.startswith(f"{CODER_ICON} coder-auth"), coder
     assert coder.endswith("▶ #3·87%") or "▶ #3·87% · " in coder, coder
     assert "a-very-long-persona-name" not in coder
 
@@ -785,14 +798,17 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     # About 38 cells as the owner measured, less the 2 R17's Pause takes (each button as wide
     # as its label, side by side): the design gave it 8.
     assert widths == {35}, seen
-    assert seen["agt_a_coder-01k8zq7m"][1] == "🔨 coder-01…  ▶ working  max · 42%…"
+    assert seen["agt_a_coder-01k8zq7m"][1] == f"{CODER_ICON} coder-01k…  ▶ working  max · 42%…"
     # Too narrow even at the label's floor: the floor, then the line cut at its end.
-    # The needs-you dot is one cell where the bell was two (OA3): one more of the line shows.
-    assert seen["agt_b_coder-01m5d34v"][1] == "🔨 coder-…  ● attention  work · 42…"
-    assert seen["agt_a_tester-01m5d34v"][1] == "🧪 tester…  ◦ waiting  account 4 ·…"
-    assert seen["agt_a_coder-01m5d34v"][1] == "🔨 coder-…  ▶ working  plain claud…"
+    # The needs-you dot is one cell where the bell was two (OA3), and the role icon one where
+    # its emoji was two (IC1): two more of the line show.
+    assert seen["agt_b_coder-01m5d34v"][1] == f"{CODER_ICON} coder-…  ● attention  work · 42%…"
+    assert seen["agt_a_tester-01m5d34v"][1] == f"{TESTER_ICON} tester…  ◦ waiting  account 4 · …"
+    assert seen["agt_a_coder-01m5d34v"][1] == f"{CODER_ICON} coder-…  ▶ working  plain claude…"
     width, wide = seen["wide"]
-    assert width > 60 and wide.startswith("🔨 coder-01k8zq7m  ▶ working  max · 42%  claude"), wide
+    assert width > 60 and wide.startswith(
+        f"{CODER_ICON} coder-01k8zq7m  ▶ working  max · 42%  claude"
+    ), wide
 
 
 def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_whole(
@@ -850,7 +866,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
     )
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
-    assert line[0].startswith("🧭 manager  ● attention  work · 42%  claude"), line
+    assert line[0].startswith(f"{MANAGER_ICON} manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
     assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
@@ -929,12 +945,14 @@ def test_the_headers_name_the_agent_only_beside_another_agents_accounts_and_afte
     # 37 cells before R17's Pause took 2: the account and its use whole all the same.
     assert (named, agent_width, manager_width) == (False, 35, 57)
     # 0.9.2's, less the pane id 0.10.2 took out of the headers (Q2): nothing left to cut.
-    assert agent_line == ["🧭 manager  ◦ waiting  work · 42%"], agent_line
-    assert manager_line == ["🧭 manager  ◦ waiting  work · 42%"], manager_line
+    assert agent_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%"], agent_line
+    assert manager_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%"], manager_line
     named, _, agent_line, _, manager_line = mixed
     assert named is True
-    assert agent_line == ["🧭 manager  ◦ waiting  work · 42% …"], agent_line
-    assert manager_line == ["🧭 manager  ◦ waiting  work · 42%  claude-code"], manager_line
+    assert agent_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  …"], agent_line
+    assert manager_line == [f"{MANAGER_ICON} manager  ◦ waiting  work · 42%  claude-code"], (
+        manager_line
+    )
     assert alone_again == alone
 
 
@@ -985,9 +1003,9 @@ def test_the_card_names_the_project_not_its_codename_and_a_path_tells_twins_apar
 
     cards = drive(go)
     assert [cards[pid][0] for pid in ("prj_w", "prj_o", "prj_u")] == [
-        "🗂 api",
-        "🗂 api",
-        "🗂 unique",
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "api"),
+        icons.with_icon(icons.PROJECT_ICON, "unique"),
     ]
     # The two `api` projects are told apart by their path alone: no codename on a card (Q3);
     # the unique one is not decorated. In the platform's own spelling: on Windows the suite's
@@ -1040,13 +1058,17 @@ def test_a_long_project_name_is_cut_with_an_ellipsis_not_wrapped_out_of_sight(
 
     held, long_row, short_row, selected, manager_row, chips = drive(go)
     assert selected
-    assert held == "🗂 AISquare-Explainability-SDK"  # the data, intact
-    assert long_row.startswith("🗂 AISquare-Explainab")  # the NAME reaches the row
+    assert held == icons.with_icon(
+        icons.PROJECT_ICON, "AISquare-Explainability-SDK"
+    )  # the data, intact
+    assert long_row.startswith(
+        icons.with_icon(icons.PROJECT_ICON, "AISquare-Explainab")
+    )  # the NAME reaches the row
     assert long_row.rstrip().endswith("…")  # and the cut is declared, not silent
     assert chips.strip() == "1", "the name is what is cut, never the chips after it"
     # Controls: a name that fits is shown whole and uncut; the agent row still renders.
-    assert short_row.rstrip() == "🗂 api"
-    assert manager_row.split()[:2] == ["🧭", "manager"]
+    assert short_row.rstrip() == icons.with_icon(icons.PROJECT_ICON, "api")
+    assert manager_row.split()[:2] == [f"{MANAGER_ICON}", "manager"]
 
 
 def test_disclosure_collapses_the_agent_rows_without_selecting(
@@ -1167,6 +1189,8 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
     monkeypatch.setattr(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
+    # the copy's toast, counted past the second gesture
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, str, int]:
         app = fleet_app(pilot)
@@ -1175,7 +1199,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, pane, (5, 1), button=1)
         await release(pilot, pane, (5, 1))
         await pilot.pause()
-        crossed, toasts = app.clipboard, len(app._notifications)
+        crossed, toasts = app.clipboard, len(posted)
         # The negative half: a gesture that touches no row of the pane must
         # leave both the clipboard and the toast count exactly as they were.
         app.screen.clear_selection()
@@ -1184,7 +1208,7 @@ def test_a_drag_from_the_agent_header_into_the_pane_copies_through_the_app(
         await move(pilot, header, (6, 0), button=1)
         await release(pilot, header, (6, 0))
         await pilot.pause()
-        return crossed, toasts, app.clipboard, len(app._notifications)
+        return crossed, toasts, app.clipboard, len(posted)
 
     crossed, toasts, after, toasts_after = drive(go, notifications=True)
     assert crossed == "red plain\nsecon", crossed
@@ -1255,6 +1279,9 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
 
     monkeypatch.setattr(Logger, "__call__", record)
 
+    # both crossings' toasts, the first kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[int, str, int, list[str], list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-two"))
@@ -1283,7 +1310,7 @@ def test_one_panes_failure_does_not_stop_the_others_being_told(
         monkeypatch.setattr(broken, "selection_gesture_ended", boom)
         logged.clear()
         await cross()
-        return len(panes), app.clipboard, len(app._notifications), quiet, list(logged)
+        return len(panes), app.clipboard, len(posted), quiet, list(logged)
 
     panes, clipboard, toasts, quiet, recorded = drive(go, notifications=True)
     assert panes >= 2
@@ -1370,6 +1397,9 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         tmux_core, "_tmux", scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     )
 
+    # the release's toast, kept past ctrl+c
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
+
     async def go(pilot: Pilot[None]) -> tuple[str, str, int, bool, bool]:
         app = fleet_app(pilot)
         pane, header = await _agent_pane(pilot)
@@ -1387,7 +1417,7 @@ def test_ctrl_c_from_the_sidebar_copies_what_the_drag_copied(
         return (
             dragged,
             app.clipboard,
-            len(app._notifications),
+            len(posted),
             in_sidebar,
             pane.text_selection is None,
         )
@@ -2776,7 +2806,7 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
     """Q10 (the UX audit): the help says what each mark on an agent means, a line per mark the
     sidebar draws (its own table, read, so a mark changed there is the one explained); and the
     agent's ⋯ menu has its line (0.10.1's exploratory test)."""
-    from aisquare.cli.ui.app import AGENT_STATE_WORDS
+    from aisquare.cli.ui.app import AGENT_STATE_WORDS, SUSPENDED_SAID
     from aisquare.cli.ui.sidebar import STATE_CHIP
 
     seed(tmp_path, ("prj_a", "alpha", None))
@@ -2792,6 +2822,9 @@ def test_help_explains_every_agent_mark_and_the_agent_menu(tmp_path: Path, scrip
         words = AGENT_STATE_WORDS.get(state, state)
         assert [line for line in lines if line.split() == [mark, *words.split()]], (state, mark)
     assert set(AGENT_STATE_WORDS) == set(STATE_CHIP), "a mark with no words, or words for none"
+    # And the mark of an agent stopped, which is no state (CZ1, tester's NIT on #914).
+    moon = [icons.SUSPENDED_ICON, *SUSPENDED_SAID.split()]
+    assert [line for line in lines if line.split() == moon], "the suspended mark unexplained"
     menu = [line for line in lines if "on an agent's row, its menu" in line]
     assert len(menu) == 1, menu
     for part in (". ⋯ r-click", "Pause", "Resume", "Stop", "Restart", "Rename"):
@@ -3857,7 +3890,12 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
     """Review of #240, "also confirmed": a refresh whose read of the project failed lists
     none of its agents (``refresh_data`` fails open, the cost on the card), and Stop on
     the agent's still-open view was then refused as "no longer listed" while the agent
-    ran. The dialog opens on the row the view shows; the service decides."""
+    ran. The dialog opens on the row the view shows; the service decides.
+
+    Each click's outcome is waited for, not a pause: the agent's view after the click on its
+    row, and the dialog or the refusal after the click on Stop. One pause after the row's click
+    read the view start opens, the project's, on windows-latest (IC1 CI 47914407418, shard 8):
+    the click had landed on the row and its view came up later."""
     seed(tmp_path, ("prj_a", "alpha", None))
     live = [status("prj_a", "coder-auth", "coder", "working")]
     failing: list[Exception] = []
@@ -3869,16 +3907,19 @@ def test_stop_from_an_agent_view_still_asks_after_its_projects_read_failed(
 
     list_agents_as(monkeypatch, fake)
 
+    def refused(app: FleetApp) -> bool:
+        return any("no longer listed" in str(n.message) for n in app._notifications)
+
     async def go(pilot: Pilot[None]) -> tuple[str, list[str]]:
         app = fleet_app(pilot)
         await pilot.click(row_for(app, "agt_a_coder-auth"))
-        await pilot.pause()
+        await settle_until(app, lambda: _viewing(app, "coder-auth"))
         view = app.current_view()
-        assert isinstance(view, AgentView)
+        assert isinstance(view, AgentView), f"the row opened {type(view).__name__}"
         failing.append(fleet_service.FleetUnavailable("database is locked"))
         await refreshed(app)
         await pilot.click(view.query_one("#agent-stop", Button))
-        await pilot.pause()
+        await settle_until(app, lambda: isinstance(app.screen, StopAgentScreen) or refused(app))
         said = [str(n.message) for n in app._notifications]
         return type(app.screen).__name__, said
 
@@ -5018,6 +5059,11 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
         def named(node: DOMNode) -> str:
             if isinstance(node, Activatable) and node.has_class("selected"):
                 return "highlighted row"
+            if node.has_class(HOLDS_HIGHLIGHT):
+                return "its line"
+            line = node.parent
+            if isinstance(node, Widget) and line is not None and line.has_class(HOLDS_HIGHLIGHT):
+                return f"its line's {type(node).__name__}"
             return f"{type(node).__name__} {getattr(node, 'variant', '')}".strip()
 
         return (
@@ -5029,10 +5075,16 @@ def test_a_focus_change_restyles_the_two_sides_and_nothing_under_them(
     assert sides == {"Sidebar", "ContentSwitcher", "Divider"}, "each flip restyles the sides"
     # And under them only the primary and error buttons, whose label under rlx is light on
     # the faded side (#139's RLX_CSS), and the sidebar's highlighted row, a coloured bar while
-    # the sidebar holds the keyboard (R16): a handful, where the rows are the fleet's size.
+    # the sidebar holds the keyboard (R16), with the card header it is drawn across and what
+    # that line draws beside the row, its ▾, chips and ⋯ (SB1): a handful, where the rows are
+    # the fleet's size.
     assert below, "Welcome's primary buttons are on the content side"
-    assert set(below) <= {"Button primary", "Button error", "highlighted row"}, "nothing else"
+    line = ["its line", *(f"its line's {kind}" for kind in ("Disclosure", "CardChips"))]
+    line.append("its line's CardMenuButton")
+    allowed = {"Button primary", "Button error", "highlighted row", *line}
+    assert set(below) <= allowed, "nothing else"
     assert below.count("highlighted row") == 3, "the row, once a flip, as the keyboard moves"
+    assert [below.count(name) for name in line] == [3] * 4, "and its line's own, once a flip"
 
 
 def _painted(widget: Widget) -> list[tuple[str, str, str]]:
@@ -5176,7 +5228,7 @@ def test_the_fade_is_painted_slight_and_reaches_the_agents_own_colours(
 
 
 def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The width's reader raised `AttributeError` on such a file from `on_mount` — the UI
     did not start — and its writer replaced the file wholesale, theme and pin included."""
@@ -5184,6 +5236,8 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
     body = '["was", "a", "list"]\n'
     path = _write_state(isolated_home, ["was", "a", "list"])
     assert path.read_text() == body
+    # every word of both drags, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)  # the launch itself is the first claim
@@ -5191,9 +5245,10 @@ def test_a_state_file_that_is_not_an_object_is_left_alone_and_said_so_once(
         await _settled(pilot)
         await _drag(pilot, 50, 60)
         await _settled(pilot)
+        await settle(app)
         return {
             "width": app.sidebar.outer_size.width,
-            "toasts": await _toast_list(app),
+            "toasts": list(posted),
             "file": path.read_text(),
             "leftovers": sorted(
                 p.name
@@ -5380,7 +5435,7 @@ def test_a_double_click_with_a_one_row_drift_is_still_a_double_click(
 
 
 def test_a_refused_theme_save_is_said_once(
-    tmp_path: Path, script: Script, isolated_home: Path
+    tmp_path: Path, script: Script, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The save's refusal was dropped at both call sites: the picker showed the theme applied,
     the file refused it, and nothing said so — while the width, saving to the same file in the
@@ -5388,6 +5443,8 @@ def test_a_refused_theme_save_is_said_once(
     seed(tmp_path, ("prj_a", "alpha", None))
     path = _write_state(isolated_home, ["was", "a", "list"])
     body = path.read_text()
+    # every word of both picks, the first's kept past the second
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[list[str], str]:
         app = fleet_app(pilot)
@@ -5395,7 +5452,8 @@ def test_a_refused_theme_save_is_said_once(
         await _settled(pilot)
         app.theme = "dracula"
         await _settled(pilot)
-        return await _toast_list(app), path.read_text()
+        await settle(app)
+        return list(posted), path.read_text()
 
     toasts, file = drive(go, notifications=True)
     assert len(toasts) == 1, "said once, not once per pick"
@@ -6511,8 +6569,6 @@ def _cards(app: FleetApp) -> list[str]:
             out.append(child.project.id)
         elif isinstance(child, GroupHeader):
             out.append(f"group:{child.group.name}")
-        elif isinstance(child, SectionLabel):
-            out.append("pinned")
     return out
 
 
@@ -6561,10 +6617,10 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
     # p moved it into the Pinned section; u put it back where it was.
     assert initial == ["group:tools", "prj_b", "prj_c", "prj_a"]
     assert moved == ["group:tools", "prj_c", "prj_b", "prj_a"]
-    assert pinned == ["pinned", "prj_c", "group:tools", "prj_b", "prj_a"]
+    assert pinned == ["prj_c", "group:tools", "prj_b", "prj_a"]
     assert undone == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert folded == ["group:tools", "prj_a"], "a folded group hides its members"
-    assert rollup.startswith("▸ 📁 tools"), rollup
+    assert rollup.startswith(f"▸ {icons.with_icon(icons.GROUP_ICON, 'tools')}"), rollup
     assert unfolded == ["group:tools", "prj_c", "prj_b", "prj_a"]
 
     async def relaunch(pilot: Pilot[None]) -> list[str]:
@@ -6589,8 +6645,10 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
         return shown(app.query_one(GroupHeader)), _cards(app)
 
     header, cards = drive(go)
-    assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
-    assert "📁 all" in header and header.rstrip().endswith("2 · ●"), header
+    assert cards == ["prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
+    assert icons.with_icon(icons.GROUP_ICON, "all") in header and header.rstrip().endswith(
+        "2 · ●"
+    ), header
 
 
 async def _as_the_terminal_sends(
@@ -6746,6 +6804,8 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
     script["prj_a"] = [status("prj_a", "coder-auth", "coder", "working")]
     tmux = scripted_pane(no_real_tmux, ["red plain", "second row", "third row"])
     monkeypatch.setattr(tmux_core, "_tmux", tmux)
+    # a copy toast at the release would count, however long ctrl+c took
+    posted = toast_log.record_from_start(monkeypatch, FleetApp)
 
     async def go(pilot: Pilot[None]) -> tuple[str, int, bool, list[tuple[str, ...]]]:
         app = fleet_app(pilot)
@@ -6760,7 +6820,7 @@ def test_a_card_released_over_an_agents_pane_copies_nothing_and_ctrl_c_still_int
         await pilot.pause()
         await pilot.press("ctrl+c")
         await settle(app)  # read once the key has reached the pane, or "no copy" tests nothing
-        return app.clipboard, len(app._notifications), standing, tmux.sent()
+        return app.clipboard, len(posted), standing, tmux.sent()
 
     clipboard, toasts, standing, sent = drive(go, notifications=True)
     assert clipboard == "" and toasts == 0, "a card let go over a pane copies nothing"
@@ -6991,7 +7051,7 @@ def test_a_group_named_like_markup_is_listed_as_typed_and_can_be_picked(
         return listed, shown(app.sidebar.query_one(GroupHeader)), _cards(app)
 
     listed, header, grouped = drive(go)
-    assert listed[0] == f"📁 {name}", listed
+    assert listed[0] == icons.with_icon(icons.GROUP_ICON, name), listed
     assert name in header
     assert grouped == [f"group:{name}", "prj_b", "prj_a"]
 
@@ -7074,10 +7134,10 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
         return seen, abandoned, moved.group_id if moved is not None else "gone"
 
     seen, abandoned, group_id = drive(go)
-    arranged = ["pinned", "prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
+    arranged = ["prj_c", "group:tools", "prj_b", "group:site", "prj_d", "prj_a"]
     assert seen[:4] == [arranged] * 4, seen
     assert abandoned == 0, "an abandoned drag is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
+    assert seen[4] == ["prj_c", "group:tools", "group:site", "prj_d", "prj_a", "prj_b"]
     assert group_id is None
 
 
@@ -7141,11 +7201,11 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
         return seen, lifted, depth, group_id, view.id if view is not None else None
 
     seen, lifted, depth, group_id, opened = drive(go)
-    arranged = ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
+    arranged = ["prj_b", "group:site", "prj_c", "group:tools", "prj_a", "prj_d"]
     assert seen[:4] == [arranged] * 4, seen
     assert not lifted, "a press on a pinned card is no drag"
     assert depth == 0, "a drag from a pinned row is no gesture to undo"
-    assert seen[4] == ["pinned", "prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
+    assert seen[4] == ["prj_b", "group:site", "prj_c", "group:tools", "prj_d", "prj_a"]
     assert group_id == tools.id, "the pinned member is still the group's"
     assert opened == "project-prj_b", "a click on a pinned title opens it"
 
@@ -7192,7 +7252,7 @@ def test_a_drag_dims_the_card_it_moves_and_marks_only_a_place(
     assert dimmed, "the card it moves dims"
     assert not own_mark, "a card is no place to drop itself"
     assert header_marked and rows == 1, (header_marked, rows)
-    assert "📁 tools" in name, name
+    assert icons.with_icon(icons.GROUP_ICON, "tools") in name, name
     assert not still_dimmed
     assert group_dimmed and not own_header_mark, "a header is no place to drop its group"
     assert cards == ["group:tools", "prj_b", "prj_c", "prj_a"], "dropped on the header: last"
@@ -7347,9 +7407,9 @@ def test_a_step_with_nowhere_to_go_leaves_nothing_to_undo(
         return stepped, depth, _cards(app)
 
     stepped, depth, undone = drive(go)
-    assert stepped == ["pinned", "prj_c", "prj_b", "prj_a"]
+    assert stepped == ["prj_c", "prj_b", "prj_a"]
     assert depth == 1
-    assert undone == ["pinned", "prj_c", "prj_a", "prj_b"], "u undid the real step"
+    assert undone == ["prj_c", "prj_a", "prj_b"], "u undid the real step"
 
 
 def test_a_handle_removed_mid_press_lets_the_mouse_go(

@@ -16,6 +16,7 @@ import typer
 from aisquare.cli import (
     accounts,
     agents,
+    app_entry,
     auth,
     brief,
     captain,
@@ -45,6 +46,8 @@ from aisquare.cli import config as config_cli
 from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
+from aisquare.cli import power_saver as power_saver_cli
+from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
 from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
@@ -378,10 +381,12 @@ command_reports.register(app)  # `exec` forwards everything after -- to the comm
 app.command("serve")(serve.serve)
 app.add_typer(remote.app, name="remote")
 app.add_typer(service.app, name="service")
+app.add_typer(app_entry.app, name="app-entry")
 app.add_typer(fleet.app, name="fleet")
 app.add_typer(watcher.app, name="watch")
 app.add_typer(code.app, name="code")
 app.add_typer(persona.app, name="persona")
+app.add_typer(power_saver_cli.app, name="power-saver")
 # Experimental, and off until turned on: not in the top-level --help (owner, 2026-11-17).
 # `rlx captain …` runs, and `rlx captain --help` prints, as before.
 app.add_typer(captain.app, name="captain", hidden=True)
@@ -392,6 +397,9 @@ app.add_typer(hook.app, name="hook", hidden=True)
 # `rlx upgrade` moves a home from before 0.10.2, in the new install, by this (#31). Not a
 # `home` group: "the rlx home" in prose would then read as a command (test_program_name).
 app.command("move-home", hidden=True)(home.migrate_home)
+# The GitHub star ask's state (ST1), for testers and the owner's sandbox: hidden, as `service
+# install --if-undecided` is, since nobody needs it to use rlx.
+app.add_typer(star_cli.app, name="star", hidden=True)
 # Visible: unlike the roadmap groups above, every leaf here does something on a
 # stock machine — `enable` is the one command that turns tracing on, and the
 # rest report or wire it. A surface an operator has to be told exists is not an

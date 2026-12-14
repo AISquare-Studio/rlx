@@ -9,6 +9,8 @@ A read now stands until something can have changed the item:
 
 - the app starts (a new process: nothing is kept);
 - the app gains focus (the person was elsewhere, maybe signing in), or the Accounts page opens;
+  focus keeps an answer the Keychain would not give (locked, refused): asked again, its unlock
+  dialog takes the focus, and Cancel gives it back (KC1);
 - *↻ Refresh usage*, and the home's move (``home_migration``);
 - rlx's own sign-in on a slot (its window reads that slot afresh), or its removal of the slot;
 - a token the item gave that cannot be used: one found expired (Claude Code may have renewed
@@ -35,6 +37,7 @@ from typing import Any
 
 import pytest
 from textual import events
+from textual.widgets import Button
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
@@ -599,7 +602,7 @@ def test_a_locked_keychain_is_not_asked_again_by_the_lapse(
     security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read the Keychain would not give (locked) is no failed login: it stands past the lapse
-    until something can have changed it (focus, the page opened, *↻ Refresh usage*), as
+    until the person says (the page opened, *↻ Refresh usage*: focus keeps it, below), as
     before. In a desktop session each ask of a locked Keychain puts its unlock dialog up (r24
     1), so a lapse would put it up every five minutes. Fifteen minutes of the service's ticks
     read account 2's item once."""
@@ -619,6 +622,106 @@ def test_a_locked_keychain_is_not_asked_again_by_the_lapse(
         part.tick_part()
 
     assert _reads(security, accounts) == {1: 1, 2: 1}
+
+
+# --------------------------------------------------------------------------- the focus, and a
+# Keychain that would not say (KC1)
+
+WOULD_NOT_SAY = {
+    "locked": (36, "User interaction is not allowed."),
+    "user canceled": (128, "User canceled the operation."),
+    "refused": (51, "The user name or passphrase you entered is not correct."),
+}
+"""``security``'s exit and words for each answer the store would not give: locked with no
+dialog to unlock it, the unlock dialog cancelled, Deny on the item's access prompt."""
+
+
+@pytest.mark.parametrize("answer", list(WOULD_NOT_SAY))
+def test_a_locked_or_refused_keychain_is_not_asked_again_on_focus_in(
+    answer: str, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RR1 (MAJOR 3): each ask of a locked Keychain puts its unlock dialog up, which takes the
+    focus; its Cancel gives it back. At rc 338eb545 each focus-in dropped every kept read,
+    refusals too, and asked again: the dialog came back at once, once per slot, for anyone
+    whose login Keychain stays locked. Account 2's item answers ``answer``: two rounds of the
+    focus going and coming back ask it nothing more, while account 1's login is read again on
+    each focus-in. The person's own word asks it again, once: the Accounts page opened, and
+    *↻ Refresh usage* (which its row says) once the Keychain is unlocked, whose next frame
+    shows account 2 signed in."""
+    _clock(monkeypatch)
+    accounts = _signed_in(security, 2)
+    two = accounts[1]
+    code, said = WOULD_NOT_SAY[answer]
+    security.put(core.keychain_service(two), exit=code, stderr=said)
+    _endpoint(monkeypatch, accounts)
+
+    async def run() -> list[Any]:
+        app = _app()
+        async with app.run_test(size=(240, 40)) as pilot:
+
+            async def focus_out_and_in() -> dict[int, int]:
+                app.post_message(events.AppBlur())  # the unlock dialog took the focus...
+                await pilot.pause()
+                app.post_message(events.AppFocus())  # ...and its Cancel gave it back
+                await pilot.pause()
+                await accounts_read(app)
+                await settle(app)
+                return _reads(security, accounts)
+
+            await settle(app)
+            start = _reads(security, accounts)
+            focused = [await focus_out_and_in(), await focus_out_and_in()]
+            view = await open_accounts(pilot)
+            opened = _reads(security, accounts)
+            on_page = await focus_out_and_in()
+            security.login(two, "sk-ant-oat01-2")  # unlocked, or let in, in Keychain Access
+            unlocked = await focus_out_and_in()
+            await pilot.click(view.query_one("#usage-refresh", Button))
+            await settle(app)
+            app.refresh_accounts()  # the next frame
+            await accounts_read(app)
+            await settle(app)
+            refreshed = _reads(security, accounts)
+            return [start, focused, opened, on_page, unlocked, refreshed, _signed_in_shown(app)]
+
+    start, focused, opened, on_page, unlocked, refreshed, shown = asyncio.run(run())
+
+    assert start == {1: 1, 2: 1}
+    assert focused == [{1: 2, 2: 1}, {1: 3, 2: 1}], "focus-in: account 1 read, account 2 not"
+    assert opened == {1: 4, 2: 2}, "the page opened: the person's word, one read each"
+    assert on_page == {1: 5, 2: 2}, "the page open, focus-in asks account 2 nothing either"
+    assert unlocked == {1: 6, 2: 2}, "its answer stands until the person says"
+    assert refreshed == {1: 7, 2: 3}, "↻ Refresh usage: one read each"
+    assert shown == {1: True, 2: True}
+
+
+@pytest.mark.parametrize("answer", list(WOULD_NOT_SAY))
+def test_a_refusal_read_as_the_focus_comes_back_stands_after_it(
+    answer: str, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dialog's Cancel gives the focus back while its read is in flight, so the focus-in's
+    forget can come before the answer is kept. A locked or refused answer is kept all the
+    same, or the frame the focus-in asks for put the dialog straight back up; a login read in
+    flight is not kept, so that frame reads the login again (as a forced refresh's forget
+    does, tests/test_claude_keychain.py)."""
+    one, two = _signed_in(security, 2)
+    code, said = WOULD_NOT_SAY[answer]
+    security.put(core.keychain_service(two), exit=code, stderr=said)
+    ask = core._ask_keychain
+
+    def focus_back_meanwhile(name: str, account: str) -> core.KeychainRead:
+        read = ask(name, account)
+        core.forget_keychain_logins()  # the focus came back as the dialog went
+        return read
+
+    monkeypatch.setattr(core, "_ask_keychain", focus_back_meanwhile)
+    first = core.stored_login(one), core.stored_login(two)
+    monkeypatch.setattr(core, "_ask_keychain", ask)
+    again = core.stored_login(one), core.stored_login(two)
+
+    assert first[1].unreadable is not None and first[1].problem == again[1].problem
+    assert again[0].credentials is not None
+    assert _reads(security, [one, two]) == {1: 2, 2: 1}
 
 
 @pytest.mark.parametrize("failed", FAILED)

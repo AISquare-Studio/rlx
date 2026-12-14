@@ -854,6 +854,9 @@ def test_a_variable_that_names_the_default_homes_own_path_is_the_default_home(
     monkeypatch.setattr(service_login, "_named_home", REAL_NAMED_HOME)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # The account's own home folder (the default home is ~/.rlx there, never under a scratch
+    # HOME: tests/test_the_service_runs_when_meant.py, SV2).
+    monkeypatch.setattr(service_login, "_account_home", lambda: tmp_path)
     monkeypatch.delenv("RLX_HOME", raising=False)
 
     monkeypatch.setenv("AISQUARE_HOME", str(tmp_path / ".rlx"))

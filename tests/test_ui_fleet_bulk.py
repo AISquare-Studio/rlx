@@ -25,7 +25,7 @@ from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui import sidebar
+from aisquare.cli.ui import icons, sidebar
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.click_guard import GuardedButton
 from aisquare.cli.ui.sidebar import SettingsRow, SettingsSelected
@@ -301,7 +301,7 @@ def test_each_dialog_lists_its_agents_by_project_with_cancel_focused(
             "beta",
             "  manager · manager · ▶ working",
             "  coder-1 · coder · ◦ waiting",
-            "  tester-1 · tester · 💤 exited — left: exited",
+            f"  tester-1 · tester · {icons.EXITED_ICON} exited — left: exited",
         ]
     else:
         # A restart brings each manager back after its team (#38), and leaves an agent that
@@ -313,7 +313,8 @@ def test_each_dialog_lists_its_agents_by_project_with_cancel_focused(
             "",
             "beta",
             "  coder-1 · coder · ◦ waiting",
-            f"  tester-1 · tester · 💤 exited — left: {fleet_service.ENDED_CLEANLY}",
+            f"  tester-1 · tester · {icons.EXITED_ICON} exited — left: "
+            f"{fleet_service.ENDED_CLEANLY}",
             "  manager · manager · ▶ working",
         ]
     assert (label, disabled) == (confirm, False)
@@ -414,7 +415,7 @@ def test_a_row_the_plan_leaves_has_no_checkbox(two_projects: Script) -> None:
 
     picks, left = drive(go)
     assert "agt_b_tester-1" not in picks and len(picks) == 4
-    assert left == ["tester-1 · tester · 💤 exited — left: exited"]
+    assert left == [f"tester-1 · tester · {icons.EXITED_ICON} exited — left: exited"]
 
 
 def test_the_confirm_button_is_as_wide_as_the_count_it_names(
@@ -677,7 +678,7 @@ def test_nothing_running_says_so_and_offers_nothing_to_confirm(
 
     listed, label, disabled = drive(go)
     assert listed[0] == "nothing to stop"
-    assert "  coder-1 · coder · 💤 exited — left: exited" in listed
+    assert f"  coder-1 · coder · {icons.EXITED_ICON} exited — left: exited" in listed
     assert (label, disabled) == ("Stop", True)
 
 
@@ -869,8 +870,11 @@ def test_restart_all_brings_back_an_agent_that_died_and_leaves_one_stopped_on_pu
         return listed, label
 
     listed, label = drive(go)
-    assert "  coder-2 · coder · 💤 exited (143) — will be started again" in listed
-    assert f"  coder-2 · coder · 💤 exited — left: {fleet_service.STOPPED_ON_PURPOSE}" in listed
+    assert f"  coder-2 · coder · {icons.EXITED_ICON} exited (143) — will be started again" in listed
+    assert (
+        f"  coder-2 · coder · {icons.EXITED_ICON} exited — left: {fleet_service.STOPPED_ON_PURPOSE}"
+        in listed
+    )
     assert label == "Restart 5 agents (4 running, 1 dead)"
     restarted = [agent_id for verb, _, agent_id in acted.calls if verb == "restart"]
     assert "agt_a_coder-2" in restarted, "the agent that died is started again"

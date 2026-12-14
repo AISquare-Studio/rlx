@@ -65,6 +65,7 @@ KimiAddScreen .kimi-label { height: 1; margin-top: 1; color: $text-muted; }
 KimiAddScreen .kimi-pins { height: auto; margin-top: 1; }
 KimiAddScreen .kimi-pins Select { width: 1fr; }
 KimiAddScreen #kimi-status { height: auto; }
+KimiAddScreen #kimi-status.-refused { color: $text-error; }
 KimiAddScreen .picker-buttons { height: auto; align-horizontal: right; padding: 1 0 0 0; }
 KimiAddScreen .picker-buttons Button { margin-left: 2; min-width: 10; }
 """
@@ -229,17 +230,17 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
             choice = self.query_one("#kimi-target", Select)
             target = choice.value
             if choice.is_blank():
-                self._say("Choose what this key is for first.", "bold red")
+                self._say("Choose what this key is for first.", refused=True)
                 return
             slot = None if target == ADD_ANOTHER else str(target)
         key = self.query_one("#kimi-key", Input).value
         if not key.strip():
-            self._say("Paste the key from the Kimi Code Console first.", "bold red")
+            self._say("Paste the key from the Kimi Code Console first.", refused=True)
             return
         region_pick = self.query_one("#kimi-region", Select).value
         region = None if region_pick in (FIND_REGION, Select.NULL) else str(region_pick)
         model = str(self.query_one("#kimi-model", Select).value)
-        self._say("Checking the key with Kimi…", "dim")
+        self._say("Checking the key with Kimi…")
         self.query_one("#kimi-add", Button).disabled = True
         self._adding = self.run_worker(
             lambda: kimi_slots.add(key, region=region, model=model, slot=slot, new=slot is None),
@@ -256,11 +257,15 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
             self.dismiss(event.worker.result)
         elif event.state in (WorkerState.ERROR, WorkerState.CANCELLED):
             self.query_one("#kimi-add", Button).disabled = False
-            self._say(f"✗ {failure_words(event.worker.error)}", "bold red")
+            self._say(f"✗ {failure_words(event.worker.error)}", refused=True)
 
-    def _say(self, text: str, style: str) -> None:
+    def _say(self, text: str, *, refused: bool = False) -> None:
+        """``text`` on the box's status line: a refusal in the theme's own error ink (its CSS's
+        ``$text-error``), anything else dim. Never a colour of its own, which no theme follows:
+        it was ``bold red`` on every one (K1R of #824, MINOR 7)."""
         status = self.query_one("#kimi-status", Static)
-        status.update(Text(text, style=style))
+        status.set_class(refused, "-refused")
+        status.update(Text(text, style="" if refused else "dim"))
         status.display = True
 
 

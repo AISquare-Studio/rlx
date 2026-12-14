@@ -27,6 +27,11 @@ once (:func:`take_press`), within :data:`PRESS_KEEPS` of the run's hand-over to 
 resumes its session when the transcript is on disk. Agents outlive asq on the fleet's tmux
 server, so normally every one is still there. Nothing else is ever restarted: an ordinary
 start reads no record.
+
+A reattached agent still runs as the release before started it. Every asq a person opens
+records the release it runs (:data:`STARTED_KEY`), and the first one after an update into
+:data:`FILES_IN_TREE_SINCE` says once that the agents running from before need a restart
+(:func:`restart_after_update`), whichever way the update came.
 """
 
 from __future__ import annotations
@@ -53,6 +58,15 @@ ANNOUNCED_KEY = "updates.announced"
 """``ui_state``: the release a toast last announced, so each is announced once."""
 PRESSED_KEY = "updates.pressed"
 """``ui_state``: what "Restart & update" recorded at the press (:func:`record_press`)."""
+STARTED_KEY = "updates.started"
+"""``ui_state``: the release the last asq a person opened ran (:func:`restart_after_update`).
+Releases before 0.10.3 write none."""
+
+FILES_IN_TREE_SINCE = "0.10.3.dev0"
+"""The first release whose board commands read a file an agent names (a task's detail file)
+only inside the tree its launch named (SEC2, #824). An agent an earlier release started was
+launched with no tree, and reads no file until it is restarted (RR1, MAJOR 1). Its dev and
+pre-releases have the rule too, so they count."""
 
 CHECK_EVERY = timedelta(hours=24)
 """How old the last answer is before the check asks PyPI again."""
@@ -598,3 +612,40 @@ def reattach_after_update() -> Reattached | None:
     and :func:`reattach_agents` its agents. ``None`` when there is no record to take."""
     press = take_press()
     return None if press is None else reattach_agents(press)
+
+
+# --- the first start after an update ----------------------------------------------------------
+
+
+def restart_after_update(alive: bool) -> bool:
+    """Whether the asq a person opens says, once, that the agents running from before an update
+    need a restart to read a file in a board command: this release has the rule
+    :data:`FILES_IN_TREE_SINCE` names, the last asq opened ran a release before it, and
+    ``alive``, agents run, which that release started.
+
+    Every start records the release it runs (:data:`STARTED_KEY`), with agents or none, so it
+    is said at the first start after the update and never again, however the update came (the
+    ⬆ row, Doctor's Update, the command line, an installer), and an update between two
+    releases that both have the rule says nothing. A home with no record had its last asq
+    opened by a release before 0.10.3, which records none, or by no release at all, its agents
+    started from the command line: said too, one note too many rather than one too few.
+    Never raises: a store that will not answer says nothing, and the next start asks again.
+    """
+    version = __version__
+    try:
+        with store_session() as store:
+            previous = store.ui_state(STARTED_KEY)
+            if previous is None or not install_route.same_version(previous, version):
+                store.set_ui_state(STARTED_KEY, version)
+    except Exception:
+        return False
+    return alive and _gains_the_rule(previous, version)
+
+
+def _gains_the_rule(previous: str | None, version: str) -> bool:
+    """Whether a move from ``previous`` (``None``: unrecorded, so before 0.10.3) to ``version``
+    crosses into :data:`FILES_IN_TREE_SINCE`. A release that cannot be read as one crosses
+    nothing."""
+    if install_route.is_newer(FILES_IN_TREE_SINCE, version) is not False:
+        return False  # this release reads a named file as every one before it did
+    return previous is None or install_route.is_newer(FILES_IN_TREE_SINCE, previous) is True

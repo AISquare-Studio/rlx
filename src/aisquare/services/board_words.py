@@ -186,12 +186,14 @@ PROGRAMS = ("rlx", "asq", "aisquare", "relax")
 """The names rlx is typed by (``views.doctor.PROGRAMS``, which a test holds this to)."""
 
 RLX_COMMANDS = (
-    "accounts", "agents", "auth", "board", "brief", "captain", "capture", "code", "config",
+    "accounts", "agents", "app-entry", "auth", "board", "brief", "captain", "capture", "code",
+    "config",
     "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
-    "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
-    "remote", "reports", "serve", "service", "status", "sync", "task", "team", "tidy", "ui",
-    "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
+    "move-home", "note", "open", "outcomes", "persona", "policy", "power-saver", "project",
+    "remember",
+    "remote", "reports", "serve", "service", "star", "status", "sync", "task", "team", "tidy",
+    "ui", "uninstall", "upgrade", "watch", "whoami", "why", "workspace",
 )  # fmt: skip
 """Every top-level command of rlx's CLI (``views.doctor.RLX_COMMANDS``, which a test holds
 this to): reading them off the CLI would load all of it here."""
@@ -202,14 +204,16 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "accounts list", "accounts move", "accounts order", "accounts remove", "accounts run",
     "accounts sessions", "accounts settings", "accounts share", "accounts statusline",
     "accounts trust", "accounts usage", "agents connect", "agents disconnect", "agents list",
-    "agents refresh-hooks", "agents scan", "agents status", "agents use", "auth status",
+    "agents refresh-hooks", "agents scan", "agents status", "agents use", "app-entry install",
+    "app-entry open", "app-entry remove", "app-entry status", "auth status",
     "auth token", "brief check", "brief create", "brief evidence", "brief finding", "brief link",
     "brief list", "brief show", "brief update", "captain actions", "captain attention",
     "captain bt", "captain chat", "captain log", "captain next", "captain resolve", "captain say",
     "captain serve", "captain since", "captain snooze", "captain uav", "captain voice",
     "captain wololo", "capture pause", "capture resume", "capture start", "capture status",
     "capture stop", "code find", "code index", "code refs", "code similar", "config get",
-    "config list", "config redaction", "config reset", "config set", "connectors add",
+    "config list", "config redaction", "config reset", "config set", "config unset",
+    "connectors add",
     "connectors list", "connectors remove", "connectors status", "context add", "context edit",
     "context export", "context import", "context list", "context preview", "context promote",
     "context remove", "context search", "context show", "ctx add", "ctx edit", "ctx export",
@@ -230,7 +234,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics ping",
     "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
     "persona edit", "persona export", "persona import", "persona list", "persona new",
-    "persona rm", "persona show", "persona validate", "policy list", "project forget",
+    "persona rm", "persona show", "persona validate", "policy list", "power-saver off",
+    "power-saver on", "power-saver status", "project forget",
     "project fresh", "project info", "project link", "project list", "project move",
     "project onboard", "project pin", "project prune", "project rename", "project reset",
     "project switch", "project unpin", "remote allow-write", "remote install-page", "remote needs",
@@ -238,7 +243,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "reports prune", "reports seal", "reports show", "reports stats", "service install",
     "service refresh", "service restart", "service run", "service start", "service status",
     "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
-    "share preview", "share reset-id", "share status", "task add", "task block", "task claim",
+    "share preview", "share reset-id", "share status", "star reset", "star status", "task add",
+    "task block", "task claim",
     "task done", "task drop", "task list", "task next", "task release", "task reopen",
     "task review", "task show", "team bind", "team focus", "team harness", "team log", "team on",
     "team prune", "team read-env-file", "team role", "team show", "team signal", "team signals",
@@ -254,8 +260,9 @@ only when both words make a real path, so English that shares a word does not. A
 this to the CLI (``tests/test_remote_board_words.py``)."""
 
 HYPHENATED_COMMANDS = (
-    "allow-write", "auto-stop", "before-limit", "compact-check", "hand-over", "install-page",
-    "manager-policy", "move-home", "post-root", "read-env-file", "refresh-hooks",
+    "allow-write", "app-entry", "auto-stop", "before-limit", "compact-check", "hand-over",
+    "install-page", "manager-policy", "move-home", "post-root", "power-saver", "read-env-file",
+    "refresh-hooks",
     "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
     "user-prompt-submit",
 )  # fmt: skip

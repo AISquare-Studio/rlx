@@ -66,6 +66,22 @@ def prompt_showing(agent: FleetAgent, lines: Sequence[str]) -> ScreenPrompt | No
     return read(strip_escapes(lines)) if read is not None else None
 
 
+def reads_background(agent: FleetAgent) -> bool:
+    """Whether ``agent``'s screen counts its background work (``AgentScreen.background_on_screen``,
+    AS1): where it does not, its process tree alone says what runs."""
+    screen = _screen(agent)
+    return screen is not None and screen.background_on_screen is not None
+
+
+def background_showing(agent: FleetAgent, lines: Sequence[str]) -> list[str] | None:
+    """What ``agent``'s pane (``lines``, as captured) counts running in the background, each as
+    it says it, ``[]`` for none; ``None`` where it cannot be read, or is not read at all
+    (:func:`reads_background`)."""
+    screen = _screen(agent)
+    read = screen.background_on_screen if screen is not None else None
+    return read(strip_escapes(lines)) if read is not None else None
+
+
 def ready(agent: FleetAgent, lines: Sequence[str]) -> bool:
     """Whether ``agent``'s pane shows its prompt drawn with no turn running at it, so a typed
     line lands as a prompt (``AgentScreen.ready``)."""
