@@ -175,7 +175,7 @@ class Service:
     def running(self) -> bool:
         return (paths.instances_dir() / f"{SERVICE_ID}.json").is_file()
 
-    def stop(self, *, timeout: float = 0) -> bool:
+    def stop(self, *, timeout: float = 0, rlxd: str = "end") -> bool:
         self.calls.append("stop")
         ran = self.running
         (paths.instances_dir() / f"{SERVICE_ID}.json").unlink(missing_ok=True)

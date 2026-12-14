@@ -186,6 +186,38 @@ def test_the_cleanup_leaves_a_real_rlxd_with_a_live_pty_and_stops_an_empty_one(
     assert rlxd_host.wind_down() == (False, None), "none runs: nothing to say"
 
 
+def test_a_quit_ends_the_terminals_it_named_on_real_rlxd_and_never_another(
+    rlxd: Rlxd,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#101, on rlxd's own answers: a quit that named one of two stops nothing, one that named
+    both ends them and rlxd, and the rlxd left by a plain stop's look runs on."""
+    from aisquare.services import service_host, service_rlxd
+
+    rlxd.start()
+    _asked_here(monkeypatch, rlxd.binary)
+    mine = upgrade_daemons.Rlxd((str(rlxd.binary),))
+    monkeypatch.setattr(service_rlxd, "find", lambda timeout=0.0: mine)
+    host = fleet_service.server_for(fleet_service.RLXD_SOCKET)
+    here = {"cwd": Path(tempfile.gettempdir()), "width": 80, "height": 24}
+    command = [sys.executable, "-c", AGENT]
+    one, two = (
+        host.spawn_window(rlxd_host.SESSION, name=name, command=command, **here).pane_id  # type: ignore[arg-type]
+        for name in ("coder-1", "coder-2")
+    )
+    assert {each.id for each in service_rlxd.live_in(mine)} == {one, two}
+    assert service_rlxd.stop_unless_held(mine) == "rlxd holds 2 live PTYs"
+
+    with pytest.raises(service_host.NotNamed, match="the terminal coder-2 runs in rlx too"):
+        service_host.stop_the_service(force=True, named=[one])
+    assert len(service_rlxd.live_in(mine)) == 2, "nothing was ended"
+
+    stopped = service_host.stop_the_service(force=True, named=[one, two])
+    assert stopped.rlxd_runs is False
+    assert set(stopped.ended) == {"the terminal coder-1", "the terminal coder-2"}
+    assert mine.daemon_status() is None
+
+
 @pytest.fixture
 def three_homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, Path]]:
     """A short temp HOME holding ``~/.rlx`` and ``~/.aisquare``, and a third home rlx reads

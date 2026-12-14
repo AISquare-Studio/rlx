@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import IO, TYPE_CHECKING, Any, NoReturn
+from typing import IO, TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from aisquare.core import daemons, selfcli
 from aisquare.core.version import PRODUCT_NAME
@@ -333,7 +333,7 @@ def parts(pipe: Pipe, rlxd_pid: int) -> list[Any]:
     with rlxd starting the tray (:meth:`Pipe.tray`), and start at login for rlxd's status
     (:class:`AutostartPart`)."""
     from aisquare.services.service_host import NudgePart, ShipPart, SweepPart, UsagePart
-    from aisquare.services.service_tray import TrayPart
+    from aisquare.services.service_tray import TrayPart, in_rlxd
 
     return [
         RegisteredRemote(),
@@ -342,7 +342,7 @@ def parts(pipe: Pipe, rlxd_pid: int) -> list[Any]:
         SweepPart(),
         ShipPart(),
         AutostartPart(pipe),
-        TrayPart(spawn=pipe.tray, service_pid=rlxd_pid, lifeline=True),
+        TrayPart(spawn=pipe.tray, service_pid=rlxd_pid, lifeline=True, in_rlxd=in_rlxd),
     ]
 
 
@@ -397,6 +397,93 @@ def stop(rlxd: Rlxd, *, wait: float = STOPPING_WAIT_SECONDS) -> None:
             if time.monotonic() >= deadline:
                 raise RlxdRefused(f"{exc}; it still answers after {wait:.0f} s more") from exc
             time.sleep(0.5)
+
+
+# --- what rlxd ends when it stops (#101) ---------------------------------------------------------
+
+
+class InRlxd(NamedTuple):
+    """A terminal that runs in rlxd, which ends when rlxd does."""
+
+    id: str
+    """Its PTY's, never given again."""
+    name: str
+    """The fleet agent in it, as the tray and the refusals name one (``coder-1 (rlx)``), else
+    the terminal's own label."""
+
+
+def live_in(rlxd: Rlxd) -> list[InRlxd]:
+    """Every terminal that runs in rlxd now, named. :class:`RlxdRefused` when it would not
+    say."""
+    from aisquare.services import lifecycle
+
+    try:
+        ptys = rlxd.call("pty.list").get("ptys")
+    except RlxdError as exc:
+        raise RlxdRefused(str(exc)) from exc
+    found = [p for p in ptys if isinstance(p, dict)] if isinstance(ptys, list) else []
+    live = [p for p in found if p.get("pty_id") and not p.get("exited")]
+    agents = lifecycle.agents_in_rlxd() if live else {}
+    return [
+        InRlxd(
+            str(p["pty_id"]),
+            agents.get(str(p["pty_id"])) or f"the terminal {p.get('label') or 'with no name'}",
+        )
+        for p in live
+    ]
+
+
+def end_service(rlxd: Rlxd) -> None:
+    """``service.stop``: the service's tray and child ended, rlxd and every agent in it left
+    running. :class:`RlxdRefused` when it was not done."""
+    _service_call(rlxd, "service.stop")
+
+
+def restart_in(rlxd: Rlxd) -> None:
+    """``service.restart``: the service's child ended and started again at once, as the rlx now
+    installed, in the same rlxd. :class:`RlxdRefused` when it was not done."""
+    _service_call(rlxd, "service.restart")
+
+
+def _service_call(rlxd: Rlxd, method: str) -> None:
+    try:
+        rlxd.call(method)
+    except RlxdError as exc:
+        if exc.code == "unknown_method":  # never a release's: the service came with these
+            raise RlxdRefused("an older rlxd runs the service, and can't stop it alone") from exc
+        raise RlxdRefused(str(exc)) from exc
+
+
+def end_terminal(rlxd: Rlxd, terminal: InRlxd) -> None:
+    """``pty.kill``; one that ended meanwhile is as killed."""
+    try:
+        rlxd.call("pty.kill", {"pty_id": terminal.id})
+    except RlxdError as exc:
+        if exc.code not in ("unknown_pty", "not_running"):
+            raise RlxdRefused(str(exc)) from exc
+
+
+def stop_unless_held(
+    rlxd: Rlxd, *, ptys_only: bool = False, wait: float = STOPPING_WAIT_SECONDS
+) -> str | None:
+    """rlxd stopped if it holds nothing (``stop_if_idle``: its look and its stop one step), and
+    waited for: ``None``, or what it holds, in its words. ``ptys_only``: a live terminal alone
+    keeps it, for a quit that named each one. :class:`RlxdRefused` when it would not say, or
+    was still there ``wait`` seconds after it agreed."""
+    try:
+        rlxd.call("stop_if_idle", {"ptys_only": True} if ptys_only else None)
+    except RlxdError as exc:
+        if exc.code == "not_idle":
+            return str(exc)
+        if exc.code == "not_running":
+            return None
+        raise RlxdRefused(str(exc)) from exc
+    deadline = time.monotonic() + wait
+    while rlxd.daemon_status() is not None:
+        if time.monotonic() >= deadline:
+            raise RlxdRefused(f"it agreed to stop, and still answers after {wait:.0f} s")
+        time.sleep(0.2)
+    return None
 
 
 def hand_over(*, at_login: bool) -> bool:

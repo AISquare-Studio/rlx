@@ -15,6 +15,8 @@ mod posix {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use rlxd_client::proto::{HelloParams, Role};
+    use rlxd_client::{Connection, Home};
     use serde_json::{Value, json};
 
     use super::common::{TestHome, alive, eventually, eventually_or, kill_hard, workspace};
@@ -176,6 +178,158 @@ mod posix {
         home.rlxd(&["call", "pty.kill", &json!({"pty_id": pty}).to_string()]);
         let stopped = home.rlxd(&["call", "stop_if_idle", &with_service]);
         assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+        home.wait_until_gone();
+    }
+
+    /// A PTY as an agent of the fleet is, and its id.
+    fn agent(home: &TestHome) -> String {
+        let params = json!({"argv": ["sleep", "60"], "cols": 80, "rows": 24}).to_string();
+        let spawned = home.rlxd(&["call", "pty.spawn", &params]);
+        spawned.data()["pty_id"].as_str().unwrap().to_owned()
+    }
+
+    fn lives(home: &TestHome, pty: &str) -> bool {
+        let listed = home.rlxd(&["call", "pty.list"]).data();
+        listed["ptys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["pty_id"] == pty && one["exited"] == false)
+    }
+
+    /// #101: `rlx service stop` ends the service and no agent: its tray and its child go, and
+    /// neither comes back until it is asked for.
+    #[test]
+    fn service_stop_ends_the_service_alone_until_it_is_asked_for_again() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        std::fs::write(home.root().join("fake-service-wants-tray"), "").unwrap();
+        home.start_with(&["--service"]);
+        eventually("the child and its tray run", || {
+            service(&home)["tray_pid"].is_u64()
+        });
+        let before = service(&home);
+        let (rlxd, pty) = (home.status()["pid"].clone(), agent(&home));
+
+        let stopped = home.rlxd(&["call", "service.stop"]);
+
+        assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+        assert_eq!(stopped.data()["wanted"], false, "{stopped:?}");
+        for pid in [&before["pid"], &before["tray_pid"]] {
+            let pid = pid.as_u64().unwrap();
+            assert!(!alive(pid), "{pid} still runs once the reply is made");
+        }
+        std::thread::sleep(Duration::from_millis(700)); // past the first backoff
+        assert!(service(&home)["pid"].is_null(), "it was started again");
+        assert_eq!(home.status()["pid"], rlxd, "rlxd runs on");
+        assert!(lives(&home, &pty), "the agent was ended");
+
+        assert_eq!(home.rlxd(&["call", "service.start"]).code(), Some(0));
+        eventually("it runs again", || service(&home)["pid"].is_u64());
+    }
+
+    /// #101: `rlx service restart` starts the new release's service, and ends no agent.
+    #[test]
+    fn service_restart_starts_another_child_at_once_in_the_same_rlxd() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start_with(&["--service"]);
+        eventually("the child runs", || service(&home)["pid"].is_u64());
+        let before = service(&home)["pid"].clone();
+        let (rlxd, pty) = (home.status()["pid"].clone(), agent(&home));
+
+        let again = home.rlxd(&["call", "service.restart"]);
+
+        assert_eq!(again.code(), Some(0), "{again:?}");
+        assert_eq!(again.data()["wanted"], true, "{again:?}");
+        eventually("another child runs", || {
+            let now = service(&home)["pid"].clone();
+            now.is_u64() && now != before
+        });
+        assert!(
+            service(&home)["error"].is_null(),
+            "asked for, so no failure"
+        );
+        assert_eq!(home.status()["pid"], rlxd);
+        assert!(lives(&home, &pty), "the agent was ended");
+    }
+
+    #[test]
+    fn service_restart_starts_a_service_nobody_wanted() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start();
+        assert_eq!(home.rlxd(&["call", "service.restart"]).code(), Some(0));
+        eventually("it runs", || service(&home)["pid"].is_u64());
+    }
+
+    /// A child that keeps dying is waited for, up to 30 s: a stop in that wait holds, and a
+    /// restart does not sit it out.
+    #[test]
+    fn a_stop_or_a_restart_between_two_children_takes_effect() {
+        let home = TestHome::new().with_rlx(fake_service("dies"));
+        home.start_with(&["--service"]);
+        eventually("it waits a second or more", || {
+            service(&home)["backoff_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms >= 1000)
+        });
+        let starts = service(&home)["restarts"].as_u64().unwrap();
+        assert_eq!(home.rlxd(&["call", "service.restart"]).code(), Some(0));
+        eventually("started at once, and its backoff over again", || {
+            let now = service(&home);
+            now["restarts"].as_u64().unwrap() > starts
+                && now["backoff_ms"].as_u64().is_some_and(|ms| ms < 1000)
+        });
+
+        assert_eq!(home.rlxd(&["call", "service.stop"]).code(), Some(0));
+        let starts = service(&home)["restarts"].clone();
+        std::thread::sleep(Duration::from_secs(2));
+        let now = service(&home);
+        assert_eq!(now["restarts"], starts, "started again: {now}");
+        assert!(now["pid"].is_null() && now["wanted"] == false, "{now}");
+    }
+
+    /// Wherever a stop finds the supervisor, about to start a child or just after, none is
+    /// left: the stop comes right behind the start, a little later each round.
+    #[test]
+    fn a_stop_right_behind_a_start_leaves_no_child() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start();
+        let mut starter = connect(&home);
+        let mut stopper = connect(&home);
+        for round in 0..20u64 {
+            let nothing = serde_json::Map::new;
+            assert!(starter.request("service.start", nothing()).unwrap().is_ok());
+            std::thread::sleep(Duration::from_micros(round * 150));
+            assert!(stopper.request("service.stop", nothing()).unwrap().is_ok());
+            eventually("no child", || service(&home)["pid"].is_null());
+            std::thread::sleep(Duration::from_millis(30));
+            let now = service(&home);
+            assert!(
+                now["pid"].is_null() && now["wanted"] == false,
+                "{round}: {now}"
+            );
+        }
+    }
+
+    fn connect(home: &TestHome) -> Connection {
+        let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+        let hello = HelloParams::new(home.token(), "service-test", "0", Role::Cli).unwrap();
+        assert!(connection.hello(&hello).unwrap().is_ok());
+        connection
+    }
+
+    /// Nothing of the service is left to hold rlxd: an idle one stops, a busy one does not.
+    #[test]
+    fn once_the_service_is_stopped_rlxd_is_idle_but_for_what_else_it_holds() {
+        let home = TestHome::new().with_rlx(fake_service("runs"));
+        home.start_with(&["--service"]);
+        eventually("the child runs", || service(&home)["pid"].is_u64());
+        let pty = agent(&home);
+        home.rlxd(&["call", "service.stop"]);
+        let held = home.rlxd(&["call", "stop_if_idle"]);
+        assert_eq!(held.error_code(), "not_idle", "{held:?}");
+        assert!(lives(&home, &pty));
+        home.rlxd(&["call", "pty.kill", &json!({"pty_id": pty}).to_string()]);
+        assert_eq!(home.rlxd(&["call", "stop_if_idle"]).code(), Some(0));
         home.wait_until_gone();
     }
 

@@ -67,6 +67,11 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   `{"with_service": true}` lets the rlx service end with rlxd rather than keep it: what taking
   the login item away asks (#19).
   `rlx` ends the host its fleet doesn't use this way (#88), never by looking and then stopping.
+  `{"ptys_only": true}` lets nothing but a live PTY keep it: a person's quit, once each agent in
+  rlxd was named to them and ended (#101).
+- **The service alone.** `rlxd call service.stop` ends the rlx service's tray and child, and
+  `service.restart` ends them and starts the child again at once (the `cli` role alone). rlxd
+  and every agent in it run on.
 - **Params on stdin.** `rlxd call <method> -` reads its params from stdin. Prefer it for typed
   text and environments: a command line shows in `ps` to every user, and Linux takes at most
   128 KiB in one argument.

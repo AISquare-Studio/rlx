@@ -23,6 +23,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
   its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
   end it, and the doctor names who each running host belongs to.
+- **Stopping the rlx service never ends an agent nobody was told of (#101).** The service runs in
+  rlxd, and so may the fleet's agents. `rlx service restart` now restarts the service alone.
+  `rlx service stop` stops it, and rlxd only when that holds nothing else; otherwise it says
+  which agents run on and that `rlxd stop` ends them. `--force` ends them too, each named first,
+  and `--json` says what rlxd still runs or what was ended, by name. The tray's *Quit rlx* says
+  which agents stop and which keep running in tmux; if another agent has started since, it stops
+  nothing, and its menu says so. An install's and an upgrade's restart of the service leave
+  every agent running.
 - **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
   keeping its label, task claim, worktree, account and session, and reads `paused`; the
   fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt

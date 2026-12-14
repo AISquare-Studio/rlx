@@ -20,12 +20,13 @@ import typer
 
 from aisquare.cli.common import expected_config_write_errors, fail
 from aisquare.core import paths
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
-    from aisquare.services.service_host import ServiceStatus
+    from aisquare.services.service_host import ServiceStatus, Stopped
     from aisquare.services.service_login import AtLogin
 
 app = typer.Typer(
@@ -181,25 +182,73 @@ def service_tray() -> None:
 
 
 @app.command("stop")
-def service_stop() -> None:
-    """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start."""
+def service_stop(
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Stop rlxd with it, and end every agent that runs in rlxd, each named first.",
+        ),
+    ] = False,
+    quit_naming: Annotated[
+        str | None,
+        typer.Option(
+            "--quit-naming",
+            hidden=True,
+            help="The tray's Quit: --force, for the terminals its question named (their ids, "
+            "by commas). Another in rlxd stops the quit, and is said in the tray's menu.",
+        ),
+    ] = None,
+) -> None:
+    """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start.
+
+    The rlxd that runs it stops too, unless it holds an agent of the fleet or anything else: it
+    then runs on, and what it holds is said. --force ends those as well."""
     from aisquare.services import service_host
 
+    def ending(name: str) -> None:
+        if not get_state().json_output:
+            stdout_console().print(f"ending {name}", markup=False, highlight=False)
+
+    named = None if quit_naming is None else [one for one in quit_naming.split(",") if one]
     # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
     # start someone asks for, an install's, an update's or the home's move's, or the next login;
     # asq's start honours it (SV2). One that cannot be written stops the service all the same.
+    before = service_host.stopped_by_you()
     with contextlib.suppress(OSError):
         service_host.mark_stopped_by_you()
     try:
-        stopped = service_host.stop_service()
+        stopped = service_host.stop_the_service(
+            force=force or quit_naming is not None, named=named, say=ending
+        )
+    except service_host.NotNamed as exc:  # nothing was stopped, so no stop is recorded
+        if not before:
+            service_host.forget_the_stop()
+        service_host.say_the_quit(exc)
+        fail(str(exc), error="agent_not_named", detail=str(exc))
     except service_host.ServiceError as exc:
         fail(str(exc), error="service_not_stopped", detail=str(exc))
-    _say({"stopped": stopped}, f"stopped the {SERVICE}" if stopped else f"no {SERVICE} runs")
+    _say(stopped.to_json(), "\n".join(stopped_lines(stopped)))
+
+
+def stopped_lines(stopped: Stopped) -> list[str]:
+    """What ``rlx service stop`` did, for a person: that rlxd runs on, why, and what ends it."""
+    lines = [f"stopped the {SERVICE}" if stopped.ran else f"no {SERVICE} runs"]
+    if stopped.ended:
+        lines.append(f"ended in rlxd: {', '.join(stopped.ended)}")
+    if stopped.rlxd_runs:
+        who = f" ({', '.join(stopped.agents)})" if stopped.agents else ""
+        lines.append(
+            f"rlxd runs on: {stopped.holds}{who}. `rlxd stop` ends it with everything in it, and "
+            f"so does `{prog.words('service', 'stop')} --force`"
+        )
+    return lines
 
 
 @app.command("restart")
 def service_restart() -> None:
-    """Stop the service if it runs, and start it again."""
+    """Stop the service if it runs, and start it again. The rlxd that runs it goes on, with every
+    agent in it."""
     from aisquare.services import service_host
 
     try:

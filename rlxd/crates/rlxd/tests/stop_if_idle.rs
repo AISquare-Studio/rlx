@@ -10,9 +10,14 @@ use rlxd_client::proto::{HelloParams, Role};
 use rlxd_client::{Connection, Home};
 use serde_json::{Value, json};
 
+/// A program that runs for a minute, by its own path on Windows: `cmd /c timeout /t 60` is
+/// GNU's `timeout` where Git's folder comes first on PATH, as in a runner's bash, and that one
+/// refuses `/t` and ends at once.
 fn waits() -> Value {
     if cfg!(windows) {
-        json!({"argv": ["cmd", "/c", "timeout /t 60"], "cols": 80, "rows": 24})
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let ping = format!(r"{root}\System32\PING.EXE");
+        json!({"argv": [ping, "-n", "61", "127.0.0.1"], "cols": 80, "rows": 24})
     } else {
         json!({"argv": ["sleep", "60"], "cols": 80, "rows": 24})
     }
@@ -20,6 +25,22 @@ fn waits() -> Value {
 
 fn call(home: &TestHome, method: &str, params: &Value) -> common::Run {
     home.rlxd(&["call", method, &params.to_string()])
+}
+
+/// What [`waits`] starts still runs after `ms`. A program that ends by itself leaves rlxd
+/// holding nothing, and the stop it then agrees to is right: no test of a stop that must be
+/// refused says anything without this.
+fn outlives(home: &TestHome, ms: u64) {
+    let spawned = call(home, "pty.spawn", &waits());
+    let id = spawned.data()["pty_id"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+    let listed = home.rlxd(&["call", "pty.list"]).data();
+    assert_eq!(
+        listed["ptys"][0]["exited"], false,
+        "the program ended by itself: {listed}"
+    );
+    let killed = call(home, "pty.kill", &json!({"pty_id": id}));
+    assert_eq!(killed.code(), Some(0), "{killed:?}");
 }
 
 /// What keeps rlxd up, as `stop_if_idle` says it. It must go on running.
@@ -145,6 +166,7 @@ fn only_a_cli_client_may_ask() {
 fn the_look_and_the_stop_are_one_step() {
     let home = TestHome::new().with_env("RLXD_TEST_STOP_IF_IDLE_MS", "600");
     home.start();
+    outlives(&home, 1500);
     let asked_during = |wait_ms: u64| {
         let mut agent = connect(&home, Role::Cli);
         let mut cleanup = connect(&home, Role::Cli);
@@ -237,17 +259,41 @@ fn call_reads_its_params_from_stdin() {
 }
 
 #[test]
-fn it_takes_with_service_and_nothing_else() {
+fn it_takes_its_two_params_and_nothing_else() {
     let home = TestHome::new();
     home.start();
     for (params, why) in [
         (json!({"with_service": "yes"}), "not a boolean"),
+        (json!({"ptys_only": "yes"}), "not a boolean"),
         (json!({"force": true}), "not one of its params"),
     ] {
         let refused = call(&home, "stop_if_idle", &params);
         assert_eq!(refused.error_code(), "invalid_params", "{why}: {refused:?}");
     }
     let stopped = call(&home, "stop_if_idle", &json!({"with_service": true}));
+    assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+    home.wait_until_gone();
+}
+
+/// A person's quit (#101): a job or an open client does not keep rlxd then, and a PTY still
+/// does, as an agent may have started since they were told which run.
+#[test]
+fn ptys_only_is_kept_by_a_pty_and_by_nothing_else() {
+    let home = TestHome::new();
+    home.start();
+    let _open = connect(&home, Role::Tui);
+    assert_eq!(kept(&home), "rlxd has a connected tui client");
+    let spawned = call(&home, "pty.spawn", &waits());
+    let ptys_only = json!({"ptys_only": true});
+    let held = call(&home, "stop_if_idle", &ptys_only);
+    assert_eq!(held.error_code(), "not_idle", "{held:?}");
+    assert_eq!(held.json()["error"]["message"], "rlxd holds 1 live PTY");
+
+    let id = spawned.data()["pty_id"].clone();
+    call(&home, "pty.kill", &json!({"pty_id": id}));
+    let wrong = call(&home, "stop_if_idle", &json!({"force": true}));
+    assert_eq!(wrong.error_code(), "invalid_params", "{wrong:?}");
+    let stopped = call(&home, "stop_if_idle", &ptys_only);
     assert_eq!(stopped.code(), Some(0), "{stopped:?}");
     home.wait_until_gone();
 }

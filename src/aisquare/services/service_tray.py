@@ -391,6 +391,15 @@ def _tray_shown(pid: int) -> bool:
     return False
 
 
+def in_rlxd() -> list[dict[str, str]]:
+    """Every terminal that runs in this home's rlxd, which a quit ends (#101): ``{id, name}`` each,
+    for the question that names them. Raises when rlxd would not say."""
+    from aisquare.services import service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STATUS_TIMEOUT_SECONDS)
+    return [] if rlxd is None else [one._asdict() for one in service_rlxd.live_in(rlxd)]
+
+
 def _running_agents() -> list[str]:
     from aisquare.services import lifecycle
 
@@ -427,6 +436,7 @@ class TrayPart:
         why_not: Callable[[Callable[[], Mapping[str, str]]], str | None] = _why_not_in,
         spawn: Callable[[Sequence[str], Mapping[str, str]], TrayChild] | None = None,
         agents: Callable[[], list[str]] = _running_agents,
+        in_rlxd: Callable[[], list[dict[str, str]]] | None = None,
         settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
         session: Callable[[], dict[str, str]] = session_env,
         host_here: Callable[[Mapping[str, str]], bool | None] = _host_here,
@@ -440,6 +450,9 @@ class TrayPart:
         """Why no tray, handed the session (read at most once a try, :meth:`_try`)."""
         self._spawn = spawn
         self._list_agents = agents
+        self._list_in_rlxd = in_rlxd
+        """Under rlxd (#101): what runs in it, which a quit ends, for the question to name."""
+        self._in_rlxd: list[dict[str, str]] = []
         self._agents: list[str] = []
         self._listed_at = 0.0
         """The running agents the menu names, and when they were listed: every
@@ -517,9 +530,12 @@ class TrayPart:
             self.every = SHOWN_LOOK_SECONDS  # the child's own wait: said soon after it ends
         if not soon or now - self._listed_at >= TRAY_SECONDS:  # the menu's names, every 30 s
             self._agents, self._listed_at = self._listed(), now
+            self._in_rlxd = self._listed_in_rlxd()
         agents = self._agents
         detail = f"the tray runs (pid {running.pid})"
         extra: dict[str, Any] = {"agents": agents[:AGENTS_KEPT], "agents_running": len(agents)}
+        if self._in_rlxd:
+            extra["in_rlxd"] = self._in_rlxd
         if self._linux:  # macOS's menu bar takes its icon as it starts: its status is as it was
             extra["shown"] = shown
         return PartHealth(
@@ -601,6 +617,17 @@ class TrayPart:
         # In the session as it is now (SV3): the tray's bus, and the display of the terminal
         # its Open rlx starts, are the desktop's, never the service's from before it.
         return spawn(selfcli.argv_for(args, module=TRAY_MODULE), session)
+
+    def _listed_in_rlxd(self) -> list[dict[str, str]]:
+        """What runs in rlxd now; none where it would not say: a quit then names none, and so
+        ends none (``service_host.stop_the_service``)."""
+        if self._list_in_rlxd is None:
+            return []
+        try:
+            return self._list_in_rlxd()
+        except Exception:
+            _log.warning("the tray part could not list what runs in rlxd", exc_info=True)
+            return []
 
     def _listed(self) -> list[str]:
         try:

@@ -124,9 +124,12 @@ pub mod methods {
     /// Stops rlxd: no params in, `{pid}` out. rlxd answers, then stops taking connections,
     /// cleans up and exits.
     pub const STOP: &str = "stop";
-    /// Stops rlxd only if it holds nothing (#88): `{with_service?}` in, `{pid}` out, then as
-    /// [`STOP`]. `with_service: true` ends the rlx service with it, where the service keeps
-    /// rlxd otherwise: for a login item being taken away. Refused with `not_idle`, its message naming what rlxd holds, while a PTY's
+    /// Stops rlxd only if it holds nothing (#88): `{with_service?, ptys_only?}` in, `{pid}`
+    /// out, then as [`STOP`]. `with_service: true` ends the rlx service with it, where the
+    /// service keeps rlxd otherwise: for a login item being taken away (#19). `ptys_only:
+    /// true` asks only whether a PTY's process runs or a sign-in is about to start one, and
+    /// ends the rest with it, the service too: a person's quit, once each agent in rlxd was
+    /// named to them and ended (#101). Refused with `not_idle`, its message naming what rlxd holds, while a PTY's
     /// process runs, a connector sign-in is going (its PTY there or not yet), a run is going
     /// or queued, a job is enabled, an app, TUI or Remote client is connected, or rlxd runs
     /// the rlx service; or while a request that starts one of those is being served. The look
@@ -140,6 +143,17 @@ pub mod methods {
     /// --under-rlxd`, and the tray it asks for, unless they run; on native Windows it
     /// starts nothing, and `error` says `service_unsupported`.
     pub const SERVICE_START: &str = "service.start";
+    /// Stops the rlx service and leaves rlxd running, with every agent in it (#101): no
+    /// params in, [`Service`](crate::Service) out once the service's tray and child are gone.
+    /// rlxd no longer wants the service, so it no longer keeps rlxd from being idle
+    /// ([`STOP_IF_IDLE`]). Only a `cli` client may call it; any other gets
+    /// `role_not_allowed`.
+    pub const SERVICE_STOP: &str = "service.stop";
+    /// Ends the rlx service's tray and child and starts the child again at once, rlxd
+    /// untouched (#101): no params in, [`Service`](crate::Service) out once the old child is
+    /// gone. One that was not wanted is started, as by [`SERVICE_START`]. Only a `cli` client
+    /// may call it; any other gets `role_not_allowed`.
+    pub const SERVICE_RESTART: &str = "service.restart";
     /// Reads start at login again (#19, SP2): no params in, [`Autostart`](crate::Autostart)
     /// (as `status.autostart`) out. rlxd runs `rlx --json service reconcile`, which writes
     /// the choice off when the OS took the item away, and keeps what it says; a failure is
