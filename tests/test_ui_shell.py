@@ -811,16 +811,15 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     ), wide
 
 
-def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_whole(
+def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_wraps_its_prose(
     tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's ruling on #267, in the real app in a 90-column terminal (a 57-cell header):
     the Manager tab's info line is cut on its one row with ``…``, as the Agent view's is — a
-    long detail (the folder-trust prompt's) used to wrap it over two to four rows — while the
-    dim hint under it shows whole. Under one nowrap rule for both, the hint was cut before
-    "F12 returns to the sidebar" (review of #267). With the manager gone, the prose that says
-    so wraps and nothing is cut. Acceptance (a), mounted: the Manager tab's line is the
-    manager's Agent view line, text and styles."""
+    long detail (the folder-trust prompt's) used to wrap it over two to four rows. With the
+    manager gone, the prose that says so wraps and nothing is cut: one nowrap rule for both
+    would cut it. Acceptance (a), mounted: the Manager tab's line is the manager's Agent view
+    line, text and styles."""
     seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
     row = on_slot(status("prj_a", "manager", "manager", "attention"), 2)
     session = TeamSession(
@@ -842,7 +841,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         lines = widget.render_lines(Region(0, 0, width, height))
         return [strip.text.strip() for strip in lines]
 
-    async def go(pilot: Pilot[None]) -> tuple[int, list[str], list[str], bool, list[str], bool]:
+    async def go(pilot: Pilot[None]) -> tuple[int, list[str], bool, list[str]]:
         app = fleet_app(pilot)
         await settle(app)
         await pilot.click(row_for(app, "agt_a_manager"))
@@ -853,26 +852,21 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
         app.refresh_data()
         await settle(app)
         header = app.query_one("#project-prj_a #manager-header", Static)
-        hint = app.query_one("#project-prj_a #manager-hint", Static)
         same = header.content == agent_header.content  # plain and spans alike
-        seen = header.content_size.width, rows(header), rows(hint), same
+        seen = header.content_size.width, rows(header), same
         script["prj_a"] = []
         app.refresh_data()
         await settle(app)
-        return *seen, rows(header), hint.display
+        return *seen, rows(header)
 
-    width, line, hint, same, gone, hint_after = drive(
-        go, headroom=session_use((2, 42.0)), size=(90, 30)
-    )
+    width, line, same, gone = drive(go, headroom=session_use((2, 42.0)), size=(90, 30))
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
     assert line[0].startswith(f"{MANAGER_ICON} manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
-    assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
-    assert " ".join(hint).startswith("type to the manager as you would to any Claude session")
     assert len(gone) > 2 and not any(r.endswith("…") for r in gone), gone  # prose wraps
-    assert "has no manager yet" in " ".join(gone) and hint_after is False
+    assert "has no manager yet" in " ".join(gone), gone
 
 
 def _accounts_frame(*agents: str) -> AccountsOverview:

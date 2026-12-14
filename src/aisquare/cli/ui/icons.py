@@ -43,8 +43,8 @@ class IconSet(NamedTuple):
     """What the owner calls it: *Solid*, *Outline*, *Symbols*, *Bar*."""
     roles: dict[str, str]
     """Each role's icon. Two roles share one where they share a job (a manager and a planner, a
-    tester and a runner), as they share an ink (``theme.ROLE_TONES``). In the sidebar's order:
-    the project view's team line lists roles by it."""
+    tester and a runner), as they share an ink (``theme.ROLE_TONES``). In the sidebar's
+    order."""
     custom: str
     """The icon of a role :attr:`roles` does not know (a ``team bind`` role, a debugger)."""
     group: str
