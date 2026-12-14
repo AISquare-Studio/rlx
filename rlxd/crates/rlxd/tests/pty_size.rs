@@ -4,6 +4,7 @@
 mod common;
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -332,6 +333,68 @@ fn rlxd_push_a_drag_of_twenty_sizes_sends_a_few_screens_and_the_last_is_the_fina
     assert!(drawn.len() as u128 <= most, "{drawn:?} in {took:?}");
     let later = stream.during(Duration::from_millis(400));
     assert_eq!(screens(&later), [], "the final size was the last");
+}
+
+/// A view opened while someone drags (the manager's check, 2026-12-14): it starts at the size
+/// as of its subscribe, and goes only forward from there.
+#[test]
+fn rlxd_push_a_stream_opened_in_the_middle_of_a_drag_never_shows_an_older_size() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    let id = echoes(&mut one);
+    // The widths asked for and answered so far, each wider than the one before it.
+    let (asked, answered) = (AtomicU16::new(80), AtomicU16::new(80));
+    let last = 480;
+    let streams = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for cols in 81..=last {
+                asked.store(cols, Ordering::SeqCst);
+                done(&mut one, "pty.resize", &size(cols, 24, &id));
+                answered.store(cols, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let mut streams = Vec::new();
+        while answered.load(Ordering::SeqCst) < last && streams.len() < 20 {
+            let before = answered.load(Ordering::SeqCst);
+            let mut stream = connect_as(&home, Role::Tui, "opens")
+                .subscribe_pty(&PtySubscribeParams::new(&id, true).unwrap())
+                .unwrap();
+            let Next::Event(first) = stream.next_frame().unwrap() else {
+                panic!("the stream ended");
+            };
+            let after = asked.load(Ordering::SeqCst);
+            let first: Value = serde_json::from_str(&first.line).unwrap();
+            let shown = u16::try_from(first["data"]["cols"].as_u64().unwrap()).unwrap();
+            assert!(
+                (before..=after).contains(&shown),
+                "opened at {shown}: {before} was answered before it, {after} asked after"
+            );
+            streams.push((stream, shown));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        streams
+    });
+    let opened: Vec<u16> = streams.iter().map(|(_, shown)| *shown).collect();
+    println!("opened at {opened:?}");
+    assert!(
+        opened.iter().filter(|&&at| at > 80 && at < last).count() > 3,
+        "none was opened in the middle: {opened:?}"
+    );
+    for (mut stream, opened) in streams {
+        let mut widths = vec![u64::from(opened)];
+        while widths.last() != Some(&u64::from(last)) {
+            let Next::Event(event) = stream.next_frame().unwrap() else {
+                panic!("the stream ended at {widths:?}");
+            };
+            let event: Value = serde_json::from_str(&event.line).unwrap();
+            if is_screen(&event) {
+                widths.push(event["data"]["cols"].as_u64().unwrap());
+            }
+        }
+        assert!(widths.is_sorted_by(|a, b| a < b), "{widths:?}");
+    }
 }
 
 /// rlx-app's third.
