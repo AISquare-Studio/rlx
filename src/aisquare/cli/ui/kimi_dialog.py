@@ -142,8 +142,8 @@ class KimiAddScreen(ProviderAddScreen):
 
 def failure_words(error: BaseException | None) -> str:
     """What the box says of a failed add (``provider_dialog.failure_words``): the service's own
-    words for what it knows (a key Kimi refused, Kimi out of reach, no Claude Code), the
-    error's for anything else."""
+    words for what it knows (a key Kimi refused, a plan without Kimi Code, Kimi out of reach,
+    no Claude Code), the error's for anything else."""
     return provider_dialog.failure_words(error)
 
 

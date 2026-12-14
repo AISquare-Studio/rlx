@@ -22,11 +22,13 @@ rlx accounts add --kimi
 ```
 
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
-It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
-couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the ▾
-beside *+ Add* on the Accounts page lists *Kimi Code* (Claude Code on a Kimi Code Console key),
-which does the same. Choose it once and the button itself reads *+ Add Kimi Code account*, until
-you choose another kind.
+It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or a key
+rlx couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). The check
+doesn't send a prompt, so an account whose plan lacks Kimi Code can still be added. If Kimi
+says so in its answer to the check, nothing is added. In the TUI, the ▾ beside *+ Add* on
+the Accounts page lists *Kimi Code* (Claude Code on a Kimi Code Console key), which does the
+same. Choose it once and the button itself reads *+ Add Kimi Code account*, until you choose
+another kind.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -282,13 +284,46 @@ managers first)") until it is restarted, and a manager passes its contracts by p
 
 ## Troubleshooting
 
-- **Kimi refused the key.** At the add, "Kimi refused the key" means the key isn't a Kimi
-  Code Console key (an Open Platform key isn't one), or was revoked or mistyped. Nothing was
-  added. On an account you have, `rlx accounts usage` shows "Kimi refused the slot's key (HTTP
-  401)", and `rlx doctor --live` shows the key ✗. Until you replace it, no automatic choice
-  takes the account. Make a new key in the Kimi Code Console and run
-  `rlx accounts add --kimi --slot <slot>`. Only a 401, or a 403 carrying Kimi's own
-  authentication error, counts as a refusal.
+- **Kimi refused the key.** "Kimi refused the key" is followed by what Kimi said, and the fix
+  depends on it. Nothing was added. Only a 401, or a 403 carrying Kimi's own authentication
+  error, counts as a refusal.
+  - *"The API Key appears to be invalid or may have expired."* The key is mistyped, revoked
+    or expired. Make a new key in the Kimi Code Console. If a brand-new key is refused too,
+    the refusal is on Kimi's side: ask Kimi support.
+  - *"Invalid Authentication."* This is usually a Kimi Open Platform key (platform.kimi.ai,
+    `api.moonshot.ai`), which doesn't work on Kimi Code. Use a key from the Kimi Code
+    Console.
+  - *"The account associated with these credentials was not found or is no longer active."*
+    Sign in to Kimi to check the account is still active, then make a new key.
+
+  On an account you have, `rlx accounts usage` shows "Kimi refused the slot's key (HTTP
+  401)" with Kimi's words, and `rlx doctor --live` shows the key ✗. Until you replace it, no
+  automatic choice takes the account. Make a new key in the Kimi Code Console and run
+  `rlx accounts add --kimi --slot <slot>`.
+- **The plan has no Kimi Code.** Kimi can take the key and still turn the account away with
+  "Your current subscription does not have access to Kimi Code right now…". It may take the
+  key at the add and answer its usage, and only refuse prompts. So the first sign may be a
+  session where every prompt fails with this message. When Kimi
+  gives this answer to one of rlx's own checks, rlx says "Kimi says the account's plan has
+  no Kimi Code access" with Kimi's words:
+  - at the add, nothing is added, and replacing a key with `--slot` leaves the account as
+    it was;
+  - on an account you have, `rlx accounts usage` and `rlx doctor --live` say the same, and
+    no automatic choice takes the account.
+
+  Either way, a new key won't help. Kimi Code starts at the Plus plan, and a Kimi Business
+  member needs a seat that includes Kimi Code, which the workspace's admin assigns. Move the
+  account to a plan, or a seat, that includes it. Once Kimi answers again, rlx uses the
+  account again, with the same key.
+- **Kimi's other 403s.** Kimi can say it's "unable to verify your membership benefits at
+  this time", or that the plan doesn't cover a model or a context length. None of these
+  means the key is wrong or the plan has no Kimi Code: Kimi took the key and wouldn't
+  answer. `rlx accounts usage` says "Kimi took the key and would not answer" with Kimi's
+  words, and the Accounts page shows "Kimi: could not be read", with Kimi's words when you
+  hover. `rlx doctor --live` shows the key ✓, then the account ✗ with Kimi's words. The next
+  read asks again. For the first one, Kimi's advice is to wait and retry. Nothing is held
+  against the account: automatic choice still takes it. At the add, rlx says the key could
+  not be checked, with Kimi's words, and adds nothing.
 - **An error from in front of Kimi.** A 403 from Kimi's edge (a Cloudflare block page)
   or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take. At
   the add, it says "the key could not be checked with Kimi (… HTTP 403) — nothing was added",

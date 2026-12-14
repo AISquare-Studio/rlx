@@ -29,7 +29,7 @@ from aisquare.cli.ui.kimi_dialog import (
     added_words,
     kimi_slots_listed,
 )
-from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import kimi_slots
@@ -134,6 +134,42 @@ def test_a_key_kimi_refuses_keeps_the_box_open_and_says_why(
 
     said, open_and_ready, answers = asyncio.run(run())
     assert "Kimi refused the key" in said and "Nothing was added" in said
+    assert FAKE_KEY not in said
+    assert open_and_ready and answers == []
+
+
+def test_a_plan_without_kimi_code_keeps_the_box_open_and_says_the_plan_never_a_new_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kimi took the key and said the plan has no Kimi Code (task #2, A3): the box says so in the
+    service's words, in the refusal's ink, with the plan's fix and never a new key's, and stays
+    open on what was typed."""
+    words = "Your current subscription does not have access to Kimi Code right now."
+    plan = f'{claude_kimi.PLAN_REFUSED} (api.kimi.ai): Kimi said "{words}" — {claude_kimi.PLAN_FIX}'
+
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        raise kimi_slots.NoKimiCode(plan)
+
+    monkeypatch.setattr(kimi_slots, "add", add)
+
+    async def run() -> tuple[str, bool, bool, list[object]]:
+        app = Host()
+        async with app.run_test() as pilot:
+            screen = app.screen
+            assert isinstance(screen, KimiAddScreen)
+            screen.query_one("#kimi-key", Input).value = FAKE_KEY
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            status = screen.query_one("#kimi-status", Static)
+            still = app.screen is screen
+            enabled = not screen.query_one("#kimi-add", Button).disabled
+            return _shown(status), status.has_class("-refused"), still and enabled, app.answers
+
+    said, refused_ink, open_and_ready, answers = asyncio.run(run())
+    assert said.endswith(f"{plan}. Nothing was added."), said
+    assert refused_ink
+    for wrong in ("refused the key", "re-add", "new key", "Replace key"):
+        assert wrong not in said, (wrong, said)
     assert FAKE_KEY not in said
     assert open_and_ready and answers == []
 

@@ -64,6 +64,11 @@ class KeyRejected(ProviderError):
     """The provider answered that the key is not one it takes."""
 
 
+class PlanRefused(ProviderError):
+    """The provider took the key and will not serve its account (Kimi: a plan, or a seat in a
+    Kimi Business workspace, without Kimi Code): a new key on the same plan fails alike."""
+
+
 class Unreachable(ProviderError):
     """The provider could not be asked: the network, TLS or the provider itself failed."""
 

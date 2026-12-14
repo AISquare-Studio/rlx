@@ -393,9 +393,9 @@ class ErgoAddScreen(ProviderAddScreen):
 
 def failure_words(error: BaseException | None) -> str:
     """What a box says of a failed add: the service's own words for what it knows (a key the
-    provider refused, the provider out of reach, no Claude Code, a bridge that would not
-    start), the error's for anything else."""
-    if isinstance(error, provider_slots.KeyRejected):
+    provider refused, or the plan it took the key on, the provider out of reach, no Claude
+    Code, a bridge that would not start), the error's for anything else."""
+    if isinstance(error, provider_slots.KeyRejected | provider_slots.PlanRefused):
         return f"{error}. Nothing was added."
     if isinstance(error, (accounts_service.AccountsError, provider_core.ModelRefused)):
         return str(error)
