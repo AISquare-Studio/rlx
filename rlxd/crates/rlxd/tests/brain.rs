@@ -261,8 +261,9 @@ fn a_brain_slow_at_its_first_request_is_left_to_finish_it() {
     let asked = Instant::now();
     let first = home.rlxd(&["call", "hook.ping"]);
     assert_eq!(first.error_code(), "timed_out", "{first:?}");
+    // Told at its 2 s, and not at the 6 its own margin for a kill would let it wait.
     assert!(
-        asked.elapsed() < Duration::from_secs(9),
+        asked.elapsed() < Duration::from_secs(5),
         "its caller waited no longer than before: {:?}",
         asked.elapsed()
     );
