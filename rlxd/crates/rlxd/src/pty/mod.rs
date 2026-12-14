@@ -42,14 +42,15 @@ use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rlxd_proto::{
-    MAX_PTY_SCROLLBACK, PtyCursor, PtyExited, PtyInfo, PtyInput, PtyKillParams, PtyList,
-    PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams,
-    PtySpawnParams, PtyWriteParams, VERSION, event_types, pty_errors, topics,
+    MAX_PTY_LABEL, MAX_PTY_SCROLLBACK, PtyClaimSizeParams, PtyCursor, PtyExited, PtyInfo, PtyInput,
+    PtyKillParams, PtyList, PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams,
+    PtyResized, PtyScreen, PtyScreenParams, PtySpawnParams, PtyWriteParams, VERSION, event_types,
+    pty_errors, topics,
 };
 
 use crate::bus::{Audience, Bus};
@@ -127,6 +128,8 @@ pub enum Refused {
     Busy(String),
     /// The PTY's screen model failed, and rlxd is ending it, or has.
     ScreenFailed(String),
+    /// Another connection owns the PTY's size: the PTY, and that client's name.
+    SizeOwned(String, String),
 }
 
 impl std::fmt::Display for Refused {
@@ -135,6 +138,7 @@ impl std::fmt::Display for Refused {
             Self::TooMany => write!(f, "the home holds {MAX_PTYS} ptys, the most it may"),
             Self::Unknown(id) => write!(f, "no pty {id}"),
             Self::Exited(id) => write!(f, "pty {id}'s process has ended"),
+            Self::SizeOwned(id, client) => write!(f, "{client} owns pty {id}'s size"),
             Self::SpawnFailed(why)
             | Self::Invalid(why)
             | Self::Busy(why)
@@ -150,6 +154,39 @@ struct Exit {
     signal: Option<u32>,
 }
 
+/// A connection, as it may own the size of a PTY ([`Host::claim_size`]). What it owns is
+/// its own only while this lives, so it must be dropped with the connection.
+pub struct Claimant {
+    client: String,
+    connected: Arc<()>,
+}
+
+impl Claimant {
+    /// A connection whose `hello` named `client`, which can be any text: the name is kept as
+    /// `pty.list` prints one, 1 to 128 characters and none of them a control character.
+    pub fn new(client: &str) -> Self {
+        let shown: String = client
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_PTY_LABEL)
+            .collect();
+        Self {
+            client: if shown.is_empty() {
+                "unnamed".to_owned()
+            } else {
+                shown
+            },
+            connected: Arc::new(()),
+        }
+    }
+}
+
+/// Who owns a PTY's size: gone with its connection, whatever ended that.
+struct SizeOwner {
+    client: String,
+    connection: Weak<()>,
+}
+
 /// What a PTY's threads share, under its lock.
 struct State {
     terminal: Terminal,
@@ -160,9 +197,18 @@ struct State {
     error: Option<&'static str>,
     /// When the program last printed (RFC 3339 UTC), for `pty.list` (#88).
     last_output_at: Option<String>,
+    /// Who claimed its size last, if any: [`State::size_owner`] says whether it still is.
+    claimed: Option<SizeOwner>,
 }
 
 impl State {
+    /// Who owns the size, while that connection lasts.
+    fn size_owner(&self) -> Option<&SizeOwner> {
+        self.claimed
+            .as_ref()
+            .filter(|owner| owner.connection.strong_count() > 0)
+    }
+
     /// Runs `work` on the screen model, which is `doing` it, for the PTY `id`.
     ///
     /// A panic there, a bug that a program's output found, stays this PTY's: the model,
@@ -273,6 +319,9 @@ impl Pty {
         };
         info.and_then(|info| info.with_error(state.error.map(str::to_owned)))
             .and_then(|info| info.with_last_output(state.last_output_at.clone()))
+            .and_then(|info| {
+                info.with_size_owner(state.size_owner().map(|owner| owner.client.clone()))
+            })
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 }
@@ -474,6 +523,7 @@ impl Host {
                 drained: false,
                 error: None,
                 last_output_at: None,
+                claimed: None,
             }),
             changed: Condvar::new(),
             master: Mutex::new(Some(pair.master)),
@@ -539,15 +589,57 @@ impl Host {
         PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// Resizes `params`' PTY, the program's terminal and the screen alike.
-    pub fn resize(&self, params: &PtyResizeParams) -> Result<PtyRef, Refused> {
+    /// Resizes `params`' PTY for the connection `by`: whoever owns its size, whose claim
+    /// stands, or with `unless_owned` only while no other connection does.
+    pub fn resize(&self, params: &PtyResizeParams, by: &Claimant) -> Result<PtyRef, Refused> {
         let pty = self.find(&params.pty_id)?;
-        let mut state = pty.state();
+        let state = pty.state();
+        if let Some(owner) = state.size_owner()
+            && params.unless_owned
+            && state.exit.is_none()
+            && !std::ptr::eq(owner.connection.as_ptr(), Arc::as_ptr(&by.connected))
+        {
+            return Err(Refused::SizeOwned(pty.id.clone(), owner.client.clone()));
+        }
+        self.set_size(&pty, state, params.cols, params.rows)
+            .and_then(|_| PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string())))
+    }
+
+    /// Resizes `params`' PTY and makes `by` the owner of its size, in whoever's place, until
+    /// that connection ends or another claims it.
+    pub fn claim_size(
+        &self,
+        params: &PtyClaimSizeParams,
+        by: &Claimant,
+    ) -> Result<PtyRef, Refused> {
+        let pty = self.find(&params.pty_id)?;
+        let mut state = self.set_size(&pty, pty.state(), params.cols, params.rows)?;
+        state.claimed = Some(SizeOwner {
+            client: by.client.clone(),
+            connection: Arc::downgrade(&by.connected),
+        });
+        PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
+    }
+
+    /// Gives `pty` its size, the program's terminal and the screen alike, and says so on the
+    /// `pty` topic, under the lock its output is published under: what came before it was
+    /// printed at the old size, and what comes after belongs to the new one. The size it has
+    /// already changes nothing and says nothing, as in tmux.
+    fn set_size<'a>(
+        &self,
+        pty: &'a Arc<Pty>,
+        mut state: MutexGuard<'a, State>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<MutexGuard<'a, State>, Refused> {
         if state.exit.is_some() {
             return Err(Refused::Exited(pty.id.clone()));
         }
         if state.error.is_some() {
             return Err(Refused::ScreenFailed(pty.id.clone()));
+        }
+        if state.terminal.size() == (cols, rows) {
+            return Ok(state);
         }
         if let Some(master) = pty
             .master
@@ -556,8 +648,8 @@ impl Host {
             .as_ref()
         {
             let size = PtySize {
-                rows: params.rows,
-                cols: params.cols,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             };
@@ -565,16 +657,22 @@ impl Host {
                 .resize(size)
                 .map_err(|e| Refused::Invalid(format!("cannot resize pty {}: {e}", pty.id)))?;
         }
-        let (cols, rows) = (params.cols, params.rows);
         if state
             .on_screen(&pty.id, "resizing", |terminal| terminal.resize(cols, rows))
             .is_none()
         {
             drop(state);
-            ending(&pty);
+            ending(pty);
             return Err(Refused::ScreenFailed(pty.id.clone()));
         }
-        PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
+        let published = PtyResized::new(&pty.id, cols, rows)
+            .and_then(|resized| resized.to_data())
+            .map_err(|e| e.to_string())
+            .and_then(|data| pty.publish(&self.bus, event_types::PTY_RESIZED, data));
+        if let Err(why) = published {
+            error!("pty {}: its new size was not published: {why}", pty.id);
+        }
+        Ok(state)
     }
 
     /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it, or `-e -p -N`
