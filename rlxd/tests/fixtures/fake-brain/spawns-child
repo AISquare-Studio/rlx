@@ -3,6 +3,7 @@
 # minutes, whose pid it writes to $RLX_HOME/fake-brain-child.pid, then waits for its
 # stdin to close. rlxd's stop must end that child too: it is in the brain's tree.
 # spawns-child.cmd is the same for Windows.
+[ "$1" = brain ] || exit 2 # another rlx command: a child of its own would outlive the test
 read -r hello
 sleep 300 </dev/null >/dev/null 2>&1 &
 echo $! > "${RLX_HOME:-$AISQUARE_HOME}/fake-brain-child.pid"
