@@ -271,8 +271,9 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
 
 def failure_words(error: BaseException | None) -> str:
     """What the box says of a failed add: the service's own words for what it knows (a key
-    Kimi refused, Kimi out of reach, no Claude Code), the error's for anything else."""
-    if isinstance(error, kimi_slots.KeyRejected):
+    Kimi refused, a plan without Kimi Code, Kimi out of reach, no Claude Code), the error's for
+    anything else."""
+    if isinstance(error, kimi_slots.KeyRejected | kimi_slots.NoKimiCode):
         return f"{error}. Nothing was added."
     if isinstance(error, accounts_service.AccountsError):
         return str(error)
