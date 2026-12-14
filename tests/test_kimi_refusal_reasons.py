@@ -42,6 +42,7 @@ from tests.test_kimi_accounts_usage import (
     EDGE_403,
     KIMI_AUTH_403,
     KIMI_PLAN_403,
+    KIMI_PLAN_403_OPENAI,
     PLAN_WORDS,
     _kimi_slot,
     _usages,
@@ -260,8 +261,11 @@ def test_a_refusal_beside_an_unreachable_region_still_says_kimis_words() -> None
 
 
 def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refused_key() -> None:
-    assert claude_kimi.KimiAnswer("u", *KIMI_PLAN_403).reading == "plan_refused"
-    assert not claude_kimi.key_refused(*KIMI_PLAN_403)
+    # Typed permission_error on the Anthropic path, permission_denied_error on the OpenAI one:
+    # the same words, the same reading (manager, board seq 16548).
+    for plan in (KIMI_PLAN_403, KIMI_PLAN_403_OPENAI):
+        assert claude_kimi.KimiAnswer("u", *plan).reading == "plan_refused", plan
+        assert not claude_kimi.key_refused(*plan), plan
     # The plan's words alone, whatever the type, are the plan's: every 403 in Kimi's reference.
     plan_words_only = _error(403, "Your current plan supports only k3.1-pro up to 256K context.")
     assert claude_kimi.plan_refused(*plan_words_only)
@@ -278,10 +282,13 @@ def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refus
     assert claude_kimi.KimiAnswer("u", *plan_401).reading == "refused"
 
 
+@pytest.mark.parametrize(
+    "plan", [KIMI_PLAN_403, KIMI_PLAN_403_OPENAI], ids=["anthropic-path", "openai-path"]
+)
 def test_the_add_says_a_plan_without_kimi_code_and_never_asks_for_a_new_key(
-    installed: Path, monkeypatch: pytest.MonkeyPatch
+    installed: Path, monkeypatch: pytest.MonkeyPatch, plan: tuple[int, bytes]
 ) -> None:
-    kimi = _serve(monkeypatch, Kimi({"models": KIMI_PLAN_403}))
+    kimi = _serve(monkeypatch, Kimi({"models": plan}))
 
     with pytest.raises(kimi_slots.NoKimiCode) as caught:
         kimi_slots.add(KEY)
@@ -298,11 +305,14 @@ def test_the_add_says_a_plan_without_kimi_code_and_never_asks_for_a_new_key(
     assert kimi.paths() == ["api.kimi.ai/models"]
 
 
+@pytest.mark.parametrize(
+    "plan", [KIMI_PLAN_403, KIMI_PLAN_403_OPENAI], ids=["anthropic-path", "openai-path"]
+)
 def test_accounts_usage_says_the_plan_has_no_kimi_code_with_its_fix_never_a_re_key(
-    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, plan: tuple[int, bytes]
 ) -> None:
     slot = _kimi_slot("plan")
-    _serve(monkeypatch, Kimi({"usages": KIMI_PLAN_403}))
+    _serve(monkeypatch, Kimi({"usages": plan}))
 
     reading = service.usage(slot, fetch=service.http_get)
     assert reading.cause is UsageCause.plan_refused, reading
@@ -321,11 +331,14 @@ def test_accounts_usage_says_the_plan_has_no_kimi_code_with_its_fix_never_a_re_k
     assert "re-add its key" not in text and "Kimi refused" not in text, text
 
 
+@pytest.mark.parametrize(
+    "plan", [KIMI_PLAN_403, KIMI_PLAN_403_OPENAI], ids=["anthropic-path", "openai-path"]
+)
 def test_doctor_live_says_the_key_is_taken_and_the_plan_has_no_kimi_code(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, plan: tuple[int, bytes]
 ) -> None:
     slot = _kimi_slot("plan")
-    _serve(monkeypatch, Kimi({"models": KIMI_PLAN_403}))
+    _serve(monkeypatch, Kimi({"models": plan}))
 
     (row,) = diagnostics._provider_slot_checks(live=True)
 

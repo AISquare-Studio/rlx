@@ -100,6 +100,12 @@ KIMI_PLAN_403 = (
         {"error": {"type": "permission_error", "message": PLAN_WORDS}, "type": "error"}
     ).encode(),
 )
+#: The same refusal on Kimi's OpenAI-compatible path (``/chat/completions``), as Kimi's own CLI got
+#: it (manager, board seq 16548, 2026-12-13): the same words, typed ``permission_denied_error``.
+KIMI_PLAN_403_OPENAI = (
+    403,
+    json.dumps({"error": {"type": "permission_denied_error", "message": PLAN_WORDS}}).encode(),
+)
 EDGE_403 = (403, b'{"cloudflare_error":true,"status":403,"title":"Attention Required!"}')
 EDGE_403_HTML = (403, b"<!DOCTYPE html><title>Attention Required! | Cloudflare</title>")
 #: The rest of that run's StopFailure payload, as it came (the error is ``rate_limit``).
