@@ -34,6 +34,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   questions, and its tokens per model, which count as included in the Kimi plan and are
   never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
   it, as it always does.
+  A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
+  coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
+  an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
+  default of it, or when a slot of its own is the only enabled Kimi account. With neither, the
+  launch is refused: it names your Kimi account that is out of automatic selection and the
+  command that enables it (`rlx accounts enable 2`), or, with none, both ways to add one. A
+  Kimi model is never run on an Anthropic or a Codex account, whether a flag, a role binding
+  or a default names it.
   Its accounts are slots of their own, each with its own Kimi Code home: `rlx accounts add
   --agent kimi` makes one, runs Kimi Code's device-code sign-in in it (the global region
   unless `--region china` names the other) and says who signed in. A new slot stays out of
@@ -45,14 +53,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reading shows a new month. The agent is handed to another enabled Kimi Code slot with room,
   starting fresh there with the hand-off brief, and to an account of another agent only once
   every Kimi Code slot is full and `[accounts] cross_agent_handover` is on.
-  A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
-  coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
-  an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
-  default of it, or when a slot of its own is the only enabled Kimi account. With neither, the
-  launch is refused: it names your Kimi account that is out of automatic selection and the
-  command that enables it (`rlx accounts enable 2`), or, with none, both ways to add one. A
-  Kimi model is never run on an Anthropic or a Codex account, whether a flag, a role binding
-  or a default names it.
 - **rlx reads Kimi Code's screen, and the Spawn dialog speaks its modes.** A Kimi Code agent
   reads as working while its spinner runs, as at its prompt when a turn is done, and as at a
   dialog of its own at its approval panel, its folder-trust question and its *Upgrade
