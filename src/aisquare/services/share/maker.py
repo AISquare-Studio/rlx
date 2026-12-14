@@ -39,6 +39,7 @@ import contextlib
 import json
 import os
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -72,8 +73,8 @@ DRAFT_MOST = 40_000
 GO_AHEAD_LASTS = timedelta(minutes=10)
 """How long after the person typed it a go-ahead holds."""
 
-PROMPT_NEAR = timedelta(seconds=90)
-"""How long after a turn's start its prompt's record may be written."""
+PROMPT_NEAR = timedelta(seconds=30)
+"""How long after a turn's start its own words may be written, on a machine with much to do."""
 
 AGENT_ENV = "AISQUARE_FLEET_AGENT"
 """The fleet's own mark on every process of an agent's window: its row's id."""
@@ -100,11 +101,15 @@ def given(week: Highlight, *, names: bool = False) -> list[tuple[str, str]]:
     found = [("The period", f"{week.label}, {week.this}")]
     found += [("Outcome", f"{one.figure} {one.what}") for one in words.outcomes_of(week)]
     if week.before is not None:
-        then = f"{words.hours_said(week.before.agent_hours)} of agent work"
+        then = []
+        if week.before.agent_hours > 0:
+            then.append(f"{words.hours_said(week.before.agent_hours)} of agent work")
         if week.before.tasks_done:
-            then += f", {words.count(week.before.tasks_done, 'task')} done"
-        found.append((f"The {week.period} before", then))
-    found.append(("Prompts you typed", f"{week.prompts:,}"))
+            then.append(f"{words.count(week.before.tasks_done, 'task')} done")
+        if then:
+            found.append((f"The {week.period} before", ", ".join(then)))
+    if week.agent_hours > 0:
+        found.append(("Prompts you typed", f"{week.prompts:,}"))
     if week.minutes_per_prompt is not None:
         found.append(("Work for each prompt", words.minutes_said(week.minutes_per_prompt)))
     if week.night_hours >= 1:
@@ -153,7 +158,7 @@ RULES
   person{unless}. Do not advertise rlx.
 
 TO HAND IT IN, write {draft} in this folder:
-{{"first_line": "hours", "line": "...", "sky": "dusk", "shape": "portrait",
+{{"first_line": "{first}", "line": "...", "sky": "dusk", "shape": "portrait",
  "versions": [{{"name": "...", "linkedin": "...", "x": "...", "story": "..."}}, ...]}}
 then run exactly: {program} share draft {draft}
 It says what to fix, if anything. Once it is taken, tell the person in two sentences what you made,
@@ -161,9 +166,9 @@ that it is in Your week, and that they can ask you for changes here. Then stop.
 
 YOU NEVER OPEN OR POST ANYTHING BY YOURSELF. Only when the person types an instruction to, on its
 own, like "post it on LinkedIn" or "open X with version 2", run: {program} share open linkedin (or
-x, or instagram), with --version 1, 2 or 3. If they do not say where, ask. It opens the page with
-the words in it; they paste the picture and they post. If it refuses, tell them what it said, and
-do not try another way.
+x, or instagram), with --version 1, 2 or 3. If they do not say where, it opens the place they last
+chose, or says to ask them. It opens the page with the words in it; they paste the picture and they
+post. If it refuses, tell them what it said, and do not try another way.
 """
 
 
@@ -174,6 +179,7 @@ def first_message(week: Highlight, *, names: bool = False) -> str:
         period=week.period,
         given="\n".join(f"- {label}: {value}" for label, value in given(week, names=names)),
         angles="\n".join(f"- {angle.key}: {angle.said}" for angle in words.angles(week)),
+        first=words.angles(week)[0].key,
         line_most=words.LINE_LIMIT,
         skies=skies,
         shapes=", ".join(card.SIZES),
@@ -278,7 +284,9 @@ def start(
     for name in (DRAFT_NAME,):
         (folder / name).unlink(missing_ok=True)
     made_path().unlink(missing_ok=True)
-    _write(_kept_path(), {"week": kept(week, choices.names), "choices": asdict(choices)})
+    told = list(week.projects[:3]) if choices.names else []
+    body = {"week": kept(week, choices.names), "choices": asdict(choices), "told": told}
+    _write(_kept_path(), body)
     return _start(message, size)
 
 
@@ -299,6 +307,44 @@ def _write(target: Path, body: Mapping[str, object]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     said = json.dumps(body, ensure_ascii=False, indent=1, default=str) + "\n"
     atomic.write_replacing(target, said, durable=False)
+
+
+_KEEPING = threading.Lock()
+
+
+def page_now(
+    week: Highlight, choices: CardChoices, *, place: Network | None = None, seen: str = ""
+) -> None:
+    """The page's choices for ``week`` as they are now: what the agent opens for the person goes by
+    these and not by those it was started with, so a tick taken off after *Start* holds on its way
+    out too. ``place``: the one they chose there, if they chose one. ``seen``: the draft
+    (:attr:`Made.at`) the page took its card from, whose look is then the page's. Nothing when no
+    card of this period is being made. Off the UI thread."""
+    with _KEEPING:
+        body = _read(_kept_path())
+        started_on = body.get("week")
+        there = week_from(started_on) if isinstance(started_on, dict) else None
+        if there is None or not isinstance(started_on, dict) or there.key != week.key:
+            return
+        _write(
+            _kept_path(),
+            {
+                **body,
+                "week": {**started_on, "projects": list(week.projects) if choices.names else []},
+                "choices": asdict(choices),
+                "place": place or body.get("place"),
+                "seen": seen,
+            },
+        )
+
+
+def choices_for(key: str) -> CardChoices | None:
+    """The page's choices as they were last, for the period a card is being made of."""
+    try:
+        week, choices = _making()
+    except MakerError:
+        return None
+    return choices if week.key == key else None
 
 
 def _read(source: Path) -> dict[str, Any]:
@@ -441,11 +487,12 @@ def counted_in(text: str) -> list[Counted]:
     """The numbers ``text`` says, each with what it counts. One in words counts only with that, or
     from ten up: ``one of us`` is no figure."""
     plain = re.sub(r"pull[ -]requests?", "prs", text.lower()).replace("-", " ")
+    plain = re.sub(r"\bweek (?=\d)", "weeknumber ", plain)  # week 50, and not ``last week: 14``
     tokens = _TOKEN.findall(plain)
     found: list[Counted] = []
     at = 0
     while at < len(tokens):
-        if at and tokens[at - 1] == "week" and tokens[at].isdigit():
+        if at and tokens[at - 1] == "weeknumber" and tokens[at].isdigit():
             found.append(Counted(tokens[at], "the week's number", f"week {tokens[at]}"))
             at += 1
             continue
@@ -640,7 +687,7 @@ class GoAhead:
     """What a person's message told it to open."""
 
     places: tuple[Network, ...] = ()
-    """The places it names; none: one, whichever the agent takes the words to."""
+    """The places it names; none: the one they last chose."""
     version: int | None = None
     """The version it names."""
 
@@ -653,9 +700,7 @@ def go_ahead_in(text: str) -> GoAhead | None:
     with version 2``. A message that says anything else besides is not, whatever words are in it:
     an edit (``make the post shorter``), a question (``is this ready to post?``), a condition, a
     no. What it costs is that they say it once more, on its own, with the last words seen."""
-    said = " ".join(text.lower().replace("\u2019", "'").split(" "))
-    if "?" in said:
-        return None
+    said = text.lower().replace("\u2019", "'")
     named: list[Network] = []
     version: int | None = None
     told = False
@@ -711,14 +756,19 @@ def go_ahead(
         if timedelta(0) <= prompt.created_at - turn.started_at <= PROMPT_NEAR
     ]
     if not kept_words:
-        raise NotAsked("rlx keeps no prompts here, so it cannot see one: they open it in Your week")
+        raise NotAsked("rlx kept no words of what they typed: they open it in Your week")
     told = go_ahead_in(min(kept_words, key=lambda prompt: prompt.created_at).text)
     if told is None or (told.places and network not in told.places):
         raise NotAsked(f"what they typed does not tell you to open {name}: {ask}")
+    if not told.places:
+        last = place_named(str(_read(_kept_path()).get("place") or ""))
+        if last is None:
+            raise NotAsked("they did not say where: ask them which, LinkedIn, X or Instagram")
+        if last != network:
+            raise NotAsked(f"they did not say where, and last chose {places.NETWORKS[last].name}")
     if told.version not in (None, version):
         raise NotAsked(f"they asked for version {told.version}: --version {told.version}")
-    # A message that names no place is a yes to one.
-    return f"{row.session_id}:{turn.started_at.isoformat()}:{network if told.places else 'one'}"
+    return f"{row.session_id}:{turn.started_at.isoformat()}:{network}"
 
 
 def _spent_path() -> Path:
@@ -755,12 +805,28 @@ def open_for_person(
         )
     if not 1 <= version <= len(made.versions):
         raise MakerError(f"--version is 1 to {len(made.versions)}")
-    _spend(key)
+    body = _read(_kept_path())
     shape = "story" if network == "instagram" else made.shape
-    picked = card_choices(made, choices)
-    png = card.draw_card(week, shape, picked)
+    # The look is the agent's until the page has shown it; from then on it is the page's.
+    seen = made.at and body.get("seen") == made.at
+    picked = choices if seen else card_choices(made, choices)
     text = made.versions[version - 1].text(network)
+    named = [] if picked.names else _named_in(f"{text}\n{picked.line}", body.get("told"))
+    if named:
+        raise MakerError(
+            f"version {version} names {', '.join(named)}, and Name my projects is off now: write "
+            "it without, hand it in, and ask them again"
+        )
+    _spend(key)
+    png = card.draw_card(week, shape, picked)
+    _write(_kept_path(), {**_read(_kept_path()), "place": network})
     return places.take_to(network, text, png, places.picture_name(week, shape))
+
+
+def _named_in(text: str, told: object) -> list[str]:
+    """The projects ``text`` names, of those the agent was told."""
+    known = [one for one in told if isinstance(one, str)] if isinstance(told, list) else []
+    return [one for one in known if re.search(rf"(?<!\w){re.escape(one)}(?!\w)", text, re.I)]
 
 
 def words_of(network: Network, version: int) -> str | None:

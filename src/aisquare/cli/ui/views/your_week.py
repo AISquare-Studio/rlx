@@ -37,6 +37,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.widget import Widget
@@ -60,6 +61,7 @@ REMEMBER_WORKER = "your-week-remember"
 SHOW_WORKER = "your-week-show"
 ACCOUNT_WORKER = "your-week-account"
 MAKER_WORKER = "your-week-maker"
+KEEP_WORKER = "your-week-keep"
 
 VIEW_ID = "your-week"
 
@@ -113,7 +115,7 @@ are a screen further down."""
 EDIT = "✎"
 """The mark of what is theirs to change."""
 EDIT_LINE = f"{EDIT} Yours: type over it, or pick another."
-EDIT_WORDS = f"{EDIT} These words are yours to change."
+EDIT_WORDS = f"{EDIT} A suggestion, yours to change: the words, and the tag if it has one."
 PICK = "Pick another from your week"
 NO_LINE = "none"
 """The dropdown's empty choice."""
@@ -289,6 +291,19 @@ def done_text(week: Highlight, roomy: bool) -> Text:
     return text
 
 
+class Keepsake(Container):
+    """The card and what is theirs of it. Docked beside the outcomes it is in nobody's height, so
+    it says its own, and the page keeps room for all of it."""
+
+    class Sized(Message):
+        def __init__(self, rows: int) -> None:
+            super().__init__()
+            self.rows = rows
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.post_message(self.Sized(event.size.height))
+
+
 class YourWeekView(VerticalScroll, can_focus=False):
     """The page. See the module's words."""
 
@@ -379,6 +394,12 @@ class YourWeekView(VerticalScroll, can_focus=False):
         """What they edited, by network and voice."""
         self._written = ""
         """The words the page last wrote into the box: any other text there is theirs."""
+        self._place: Network | None = None
+        """The place they chose here, if they chose one."""
+        self._seen = ""
+        """The draft of their agent's that the card here was taken from (``maker.Made.at``)."""
+        self._told: object = None
+        """The choices last kept for their agent (:meth:`_keep_for_the_agent`)."""
         self._asked = 0
         self.set_reactive(YourWeekView.when, when)
 
@@ -398,7 +419,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
                 yield Static("", id="week-done")
                 with Horizontal(classes="week-row"):
                     yield Button("Copy summary", id="week-summary", compact=True)
-            with Container(id="week-keepsake"):
+            with Keepsake(id="week-keepsake"):
                 with Vertical(id="week-picture"):
                     yield CardPreview(id="week-card")
                     yield Static(Text(KEY["week"]), id="week-key")
@@ -506,10 +527,18 @@ class YourWeekView(VerticalScroll, can_focus=False):
                 self.query_one(f"#week-{stem}", Button).label = said
         preview = self.query_one(CardPreview)
         preview.most_rows = max(12, min(26, event.size.height - 8))
-        # docked beside the rest, the card is in nobody's height: the page keeps room for it
-        body = self.query_one("#week-body")
-        body.styles.min_height = preview.most_rows + 14 if self.has_class("-wide") else None
+        self._keep_room(self.query_one(Keepsake).size.height)
         self._paint_outcomes()
+
+    @on(Keepsake.Sized)
+    def _keepsake_sized(self, event: Keepsake.Sized) -> None:
+        event.stop()
+        self._keep_room(event.rows)
+
+    def _keep_room(self, rows: int) -> None:
+        """The page is as long as what stands beside the outcomes, whatever it has grown to."""
+        body = self.query_one("#week-body")
+        body.styles.min_height = rows if self.has_class("-wide") else None
 
     def action_leave_box(self) -> None:
         """Escape in a box: the keyboard to the next button."""
@@ -542,7 +571,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
                         self._on_ui(self._week_not_loaded, asked, why)
                     return
                 there = _agent_there()
-                self._on_ui(self._week_loaded, asked, week, maker.made_for(week.key), there)
+                last = maker.choices_for(week.key) if there is not None else None
+                made = maker.made_for(week.key)
+                self._on_ui(self._week_loaded, asked, week, made, there, last)
                 if week.empty:
                     return
 
@@ -560,7 +591,12 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self._say_status(f"Your figures could not be read ({why}).")
 
     def _week_loaded(
-        self, asked: int, week: Highlight, made: maker.Made | None, agent: FleetAgent | None
+        self,
+        asked: int,
+        week: Highlight,
+        made: maker.Made | None,
+        agent: FleetAgent | None,
+        last: CardChoices | None = None,
     ) -> None:
         if asked != self._asked or not self.is_attached:
             return
@@ -577,8 +613,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
             self._own_line = False
             self.voice = "playful"
             self.saved = None
+            self._place, self._seen = None, ""
             self._say_saved("")
             self._say_next("")
+            if last is not None:
+                self._take_ticks(last)
         self.made = made
         self._say_status("")
         self.query_one("#week-body").display = True
@@ -590,6 +629,35 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._paint_outcomes()
         self._paint_versions()
         self._paint_week()
+
+    def _take_ticks(self, last: CardChoices) -> None:
+        """What the picture may show, as they left it while their agent makes a card of this
+        period: what the page shows and what the agent opens are one choice."""
+        self.choices = replace(self.choices, hours=last.hours, names=last.names, mark=last.mark)
+        with self.prevent(Checkbox.Changed):
+            for tick in HOURS_TICKS:
+                self.query_one(f"#week-{tick}", Checkbox).value = last.hours
+            self.query_one("#week-names", Checkbox).value = last.names
+            self.query_one("#week-mark", Checkbox).value = last.mark
+
+    def _keep_for_the_agent(self) -> None:
+        """The choices as they are now, kept where the agent's way out reads them
+        (``maker.page_now``), while there is one."""
+        week = self.week
+        now = (None if week is None else week.key, self.choices, self._place, self._seen)
+        if week is None or self.agent is None or now == self._told:
+            return
+        self._told = now
+
+        def keep_them() -> None:
+            if (
+                self.week is not None
+            ):  # as they are when it runs: the last one kept is the last made
+                maker.page_now(self.week, self.choices, place=self._place, seen=self._seen)
+
+        self.run_worker(
+            keep_them, name=KEEP_WORKER, group=KEEP_WORKER, thread=True, exit_on_error=False
+        )
 
     def _set_select(
         self, selector: str, options: list[tuple[str, str]], value: str | None = None
@@ -687,6 +755,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
                 box.load_text(self._written)
         self._paint_buttons()
         self._paint_count()
+        self._keep_for_the_agent()
 
     def _paint_buttons(self) -> None:
         for button in self.query(Button):
@@ -705,7 +774,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self.query_one("#week-helped-line").display = numbers
         self.query_one("#week-by").display = self.version() is not None
         key = self.query_one("#week-key", Static)
-        key.display = self.choices.hours
+        key.display = self.choices.hours and self.week is not None and self.week.agent_hours > 0
         key.update(Text(KEY["week" if self.week is None else self.week.period]))
         self.query_one("#week-make").display = self.agent is None
         self.query_one("#week-agent").display = self.agent is not None
@@ -822,6 +891,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         event.stop()
         wanted = (event.button.id or "").removeprefix("week-to-")
         self.network = next((one for one in NETWORK_IDS if one == wanted), self.network)
+        self._place = self.network
         self.shape = places.NETWORKS[self.network].shape
         if self.voice in words.VOICES and self.voice not in words.voices_for(self.network):
             self.voice = "playful"
@@ -842,6 +912,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
         if made is None or self.week is None:
             return
         self.choices = maker.card_choices(made, self.choices)
+        self._seen = made.at
         self._own_line = True
         self._write_line(made.line)
         if self.network != "instagram":
@@ -1097,9 +1168,10 @@ class MakeItYourOwnScreen(ModalScreen[FleetAgent | None]):
 
     def where(self, who: str) -> str:
         return (
-            f"It runs as {who}, with your own instructions file if you have one, in a folder rlx "
-            "keeps for it: Start marks that folder as trusted on that account. What it is given "
-            "goes to its provider, as any prompt does. It takes a few minutes and a little of "
+            f"It runs as {who}, with your own instructions file if you have one and what that "
+            "agent is told in every session (your system, its folder, the account's email), in a "
+            "folder rlx keeps for it: Start marks that folder as trusted on that account. All of "
+            "it goes to its provider, as any prompt does. It takes a few minutes and a little of "
             "that account's allowance."
         )
 

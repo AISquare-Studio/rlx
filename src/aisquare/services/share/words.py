@@ -37,8 +37,12 @@ LINK = "aisquare.studio/rlx"
 """Where a reader finds rlx, beside its mark on the card: the post itself sells nothing."""
 
 TAG = "#ThenRelax"
-"""The one tag a post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so they
-can be found together. It goes with rlx's mark: with the mark off the post has none."""
+"""The one tag a post may end on, rlx's own line (*Tell the manager the goal. Then relax.*), so
+they can be found together. It goes with rlx's mark, and where posts are found by their tags
+(:data:`TAGGED`); the page says it is a suggestion like the rest."""
+
+TAGGED: frozenset[Network] = frozenset(("x", "instagram", "tiktok"))
+"""The networks a post starts out with :data:`TAG` on."""
 
 SUGGESTIONS = 5
 """The most lines that are suggested."""
@@ -85,14 +89,15 @@ def minutes_said(minutes: float) -> str:
 
 
 def angles(week: Highlight) -> list[Angle]:
-    """The headlines ``week`` bears out, the one the card opens on first."""
+    """The headlines ``week`` bears out, the one the card opens on first: never none. Hours are
+    said only where some were measured: a week of tasks alone opens on its tasks."""
     found: list[Angle] = []
 
     def add(key: str, name: str, *lines: str) -> None:
         found.append(Angle(key, name, lines, " ".join(lines)))
 
-    hours = hours_said(week.agent_hours)
-    add("hours", "Hours worked", "My agents", f"worked {hours}.")
+    if week.agent_hours > 0:
+        add("hours", "Hours worked", "My agents", f"worked {hours_said(week.agent_hours)}.")
     if week.hands_off >= timedelta(hours=2):
         add(
             "hands-off", "Hands off", f"{stretch_said(week.hands_off)} without", "a prompt from me."
@@ -106,10 +111,12 @@ def angles(week: Highlight) -> list[Angle]:
             "One prompt.",
             f"{minutes_said(week.minutes_per_prompt)} of work.",
         )
-    if week.tasks_done >= 3:
+    if week.tasks_done >= (3 if found else 1):
         add("tasks", "Tasks done", "My agents finished", f"{count(week.tasks_done, 'task')}.")
-    if week.prs_merged is not None and week.prs_merged >= 2:
-        add("merged", "Merged", f"{week.prs_merged:,} pull requests", "merged.")
+    if week.prs_merged is not None and week.prs_merged >= (2 if found else 1):
+        add("merged", "Merged", count(week.prs_merged, "pull request"), "merged.")
+    if not found:
+        add("quiet", "A quiet one", f"A quiet {week.period}.")
     return found
 
 
@@ -170,7 +177,7 @@ def small_line(week: Highlight, angle: str = "hours") -> str:
         return f"1 prompt = {minutes_said(week.minutes_per_prompt)} of work"
     if angle != "tasks" and week.tasks_done:
         return f"{count(week.tasks_done, 'task')} done"
-    if angle != "hours":
+    if angle != "hours" and week.agent_hours > 0:
         return f"{hours_said(week.agent_hours)} of agent work"
     return f"{count(week.sessions, 'session')}" if week.sessions else ""
 
@@ -283,7 +290,7 @@ def alt_text(
     parts = [f"A card for {week.label}.", chosen.said]
     if line.strip():
         parts.append(second_line(line))
-    if hours:
+    if hours and week.agent_hours > 0:
         worked = sum(1 for day in week.hours for hour in day if hour.agents > 0.02)
         typed = sum(1 for day in week.hours for hour in day if hour.typed)
         shown = "the week" if week.period == "week" else "an average week of the month"
@@ -330,9 +337,14 @@ def post(
     """The post's text to start from. ``line``: the card's second, left out when it is empty.
     ``helped``: what helped most, for LinkedIn's *Numbers*. ``names``: say which projects (you
     turned it on). ``hours``: the picture shows your hours, so the words may say what its lights
-    are. ``mark``: the card has rlx's mark, so the post has :data:`TAG`."""
+    are. ``mark``: the card has rlx's mark, so the post may have :data:`TAG`."""
     mine = second_line(line)
-    tag = TAG if mark else ""
+    tag = TAG if mark and network in TAGGED else ""
+    where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
+    if not week.agent_hours > 0:
+        opening = f"{_got_done(week) or 'Not much'} {week.this}."
+        said = _sentences(opening, "" if mine.rstrip(".") in opening else mine)
+        return _paragraphs(said, where if network == "linkedin" else "", tag)
     worked = hours_said(week.agent_hours)
     typed = count(week.prompts, "prompt")
     if voice not in voices_for(network):
@@ -340,11 +352,10 @@ def post(
     if network in ("instagram", "tiktok"):
         if voice == "playful":
             there = "I was there for some of it." if week.prompts else ""
-            said = _sentences(f"{worked} of agent work {week.this}.", there, mine)
+            said = _sentences(f"{worked} of agent work {week.this}.", mine, there)
         elif hours:
-            said = _sentences(
-                "Every light is an hour my agents worked. The white ones are me.", mine
-            )
+            total = f"{worked} of work from my agents {week.this}."
+            said = _sentences(total, mine, "Every light is an hour of it. The white ones are me.")
         else:
             said = _sentences(f"My agents worked {worked} {week.this}.", mine)
         return _paragraphs(said, tag)
@@ -361,7 +372,6 @@ def post(
             tired = "We are both very tired." if mine else "They are not even tired."
             said = _sentences(f"My agents worked {worked} {week.this}.", mine, tired)
         return _paragraphs(said, tag)
-    where = f"On {', '.join(week.projects[:3])}." if names and week.projects else ""
     return _paragraphs(*_linkedin(week, voice, mine, helped, worked, typed), where, tag)
 
 
@@ -377,10 +387,14 @@ def _linkedin(
                 f"I typed {typed} {week.this}. My coding agents turned "
                 f"{'it' if week.prompts == 1 else 'them'} into {worked} of work."
             )
-        return opening, mine, _got_done(week, mine)
+        done = _got_done(week, less=mine)
+        return opening, mine, f"Also {week.this}: {done}." if done else ""
     if voice == "playful":
         openings = _playful(week, worked)
-        return openings[_turn_of(week) % len(openings)], mine
+        opening = openings[_turn_of(week) % len(openings)]
+        # Their line may be ``71 of them overnight``: it follows the hours it is part of.
+        total = "" if worked in opening else f"In all, they worked {worked}."
+        return opening, _sentences(total, mine)
     measured = f"{worked} of agent work{f', {typed} from me' if week.prompts else ''}."
     if week.minutes_per_prompt is not None:
         measured += f" That is {minutes_long(week.minutes_per_prompt)} of work per prompt"
@@ -398,7 +412,7 @@ def _linkedin(
 
 def _playful(week: Highlight, worked: str) -> list[str]:
     """Openings from this period's figures, one a week: dry, and of the person's own work alone."""
-    found = [f"My agents put in {worked} {week.this}. Nobody has asked about overtime."]
+    found = [f"My agents put in {worked} {week.this}, and none of them asked about overtime."]
     if week.hands_off >= timedelta(hours=2):
         long = stretch_said(week.hands_off)
         found.append(
@@ -414,15 +428,14 @@ def _playful(week: Highlight, worked: str) -> list[str]:
     return found
 
 
-def _got_done(week: Highlight, mine: str) -> str:
-    """What got done, plainly: less what the person's own line says already."""
+def _got_done(week: Highlight, *, less: str = "") -> str:
+    """``14 pull requests merged, 23 tasks done``, as measured: but for what ``less`` says."""
     done = []
     if week.prs_merged:
         done.append(count(week.prs_merged, "pull request") + " merged")
     if week.tasks_done:
         done.append(count(week.tasks_done, "task") + " done")
-    said = ", ".join(one for one in done if one not in mine)
-    return f"Also {week.this}: {said}." if said else ""
+    return ", ".join(one for one in done if one not in less)
 
 
 def _turn_of(week: Highlight) -> int:

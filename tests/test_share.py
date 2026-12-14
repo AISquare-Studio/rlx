@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -420,7 +421,8 @@ def test_every_post_fits_its_network_and_names_and_sells_nothing(
         found = week(period=period, **changed)
         text = words.post(found, network, voice, line=line, helped="smaller tasks")
         assert places.left(network, text) >= 0, text
-        assert text.endswith(f"\n\n{words.TAG}") and text.count("#") == 1
+        tagged = network in words.TAGGED
+        assert text.endswith(f"\n\n{words.TAG}") is tagged and text.count("#") == int(tagged)
         unmarked = words.post(found, network, voice, line=line, helped="smaller tasks", mark=False)
         assert unmarked == text.removesuffix(f"\n\n{words.TAG}"), "the tag goes with the mark"
         assert "atlas-api" not in text and words.LINK not in text
@@ -454,6 +456,18 @@ def test_the_playful_line_changes_from_week_to_week_and_is_always_their_figures(
     assert "96 hours" in words.post(week(), "instagram", "playful")
 
 
+def test_a_line_that_is_part_of_the_hours_follows_the_hours() -> None:
+    """``71 of them while I typed nothing.`` after a sentence on the night is 71 of nothing."""
+    line = words.suggestions(week())[0].line
+    assert line.startswith("71 of them")
+    for at in range(3):
+        found = week(since=MONDAY + timedelta(days=7 * at))
+        for network, voice in EVERY_POST:
+            before, there, _ = words.post(found, network, voice, line=line).partition(line)
+            if there:
+                assert "96 hours" in before.replace("\n\n", " ")[-90:], (network, voice, before)
+
+
 def test_no_post_asks_for_an_answer_or_says_who_was_replaced() -> None:
     for at in range(3):
         found = week(since=MONDAY + timedelta(days=7 * at))
@@ -461,6 +475,57 @@ def test_no_post_asks_for_an_answer_or_says_who_was_replaced() -> None:
             text = words.post(found, network, voice, line="I made ramen.").lower()
             assert "?" not in text
             assert not any(word in text for word in ("junior", "promoted", "replace", "team"))
+
+
+@pytest.mark.parametrize(("network", "voice"), EVERY_POST)
+@pytest.mark.parametrize("helped", ["", "smaller tasks"])
+def test_every_number_in_a_post_is_the_figure_it_is_said_to_be(
+    network: words.Network, voice: words.Voice, helped: str
+) -> None:
+    """By hand from the week's own fields: 96.4 hours, 123 prompts, 47 minutes each, and so on."""
+    measured = {
+        ("96", "hours"), ("71", "hours"), ("7", "hours"), ("22", "hours"), ("20", "hours"),
+        ("123", "prompts"), ("47", "minutes"), ("14", "pull requests"), ("23", "tasks"),
+        ("1", "prompts"),  # what each prompt bought
+    }  # fmt: skip
+    claims = 0
+    for at in range(3):
+        found = week(since=MONDAY + timedelta(days=7 * at))
+        for one in ("", *(suggested.line for suggested in words.suggestions(found))):
+            text = words.post(found, network, voice, line=one, helped=helped)
+            for counted in maker.counted_in(text):
+                value, unit = counted.value, counted.unit
+                assert (value, unit or "hours") in measured, (counted.said, text)
+                claims += 1
+    assert claims >= 3
+
+
+def test_a_week_of_tasks_and_no_agent_time_claims_no_time() -> None:
+    """Three tasks closed by hand. It read "My agents worked 1 minute." on the card and in the
+    post: zero was measured, so nothing of hours is said anywhere."""
+    for at, task in enumerate(("tsk_1", "tsk_2", "tsk_3"), start=9):
+        _event("prj_a", "task_done", task, _at(26, at))
+        _event("prj_a", "task_done", f"{task}_before", _at(20, at))
+    found = highlight.measure("week", now=NOW, tz=IST)
+    assert (found.agent_hours, found.tasks_done, found.empty) == (0.0, 3, False)
+    (angle,) = words.angles(found)
+    assert (angle.key, angle.said) == ("tasks", "My agents finished 3 tasks.")
+    said = [angle.said, words.small_line(found), words.small_line(found, "tasks")]
+    said += [words.alt_text(found), words.summary(found)]
+    said += [one.line for one in words.suggestions(found, angle.key)]
+    for network, voice in EVERY_POST:
+        text = words.post(found, network, voice)
+        assert text.startswith("3 tasks done this week."), text
+        said.append(text)
+    said += [f"{label}: {value}" for label, value in maker.given(found)]
+    assert "The week before: 3 tasks done" in said
+    brief = maker.first_message(found)
+    assert '"first_line": "tasks"' in brief
+    for text in said:
+        assert not re.search(r"hour|minute|worked|typed|prompt", text), text
+    assert "minute" not in brief.partition("THE CARD")[0]
+    done_alone = replace(found, tasks_done=1)
+    assert words.angles(done_alone)[0].said == "My agents finished 1 task."
 
 
 def test_the_calm_post_says_what_got_done_and_never_twice() -> None:

@@ -11,7 +11,7 @@ What lives here, none of it knowing Textual (the app's half is ``cli.ui.share_as
 - ``places``: where a post goes: the network's own composer opened with the words in it, the
   picture on the clipboard or in a folder;
 - ``state``: when rlx may offer it, and the answers that rest or end the offer;
-- ``brag``: an agent of your own that writes it instead.
+- ``maker``: *Make it your own*, an agent of yours that makes it instead.
 
 **What holds everywhere.** Nothing is posted by rlx, ever: it opens a composer, and you press the
 network's own button. Nothing leaves the machine before a click. No project, repository, branch,

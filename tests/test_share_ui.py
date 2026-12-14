@@ -37,7 +37,7 @@ from aisquare.core.config import PowerSaverSettings, load_config
 from aisquare.models import FleetAgent
 from aisquare.services.share import card, maker, places, state, words
 from aisquare.services.share.card import CardChoices
-from aisquare.services.share.highlight import Highlight, Period
+from aisquare.services.share.highlight import NO_HOURS, Highlight, Period
 from tests.share_weeks import week
 from tests.test_star_ask_ui import (
     START,
@@ -790,6 +790,52 @@ def test_every_button_is_whole_at_every_width(out: Out, size: tuple[int, int]) -
     _page(go, size=size)
 
 
+@pytest.mark.parametrize("size", [(129, 48), (160, 48), (200, 60), (140, 44), (110, 30), (69, 30)])
+@pytest.mark.parametrize(("when", "saves"), [("this-month", 1), ("this-week", 2)])
+def test_where_a_picture_went_can_always_be_reached(
+    monkeypatch: pytest.MonkeyPatch, out: Out, size: tuple[int, int], when: str, saves: int
+) -> None:
+    """Beside the outcomes the card is docked, so in no height of the page's: a month's longer key,
+    or a second save's longer name, put *Show in folder* past the last row there was."""
+    names = iter(["rlx-2026-W50-portrait.png", "rlx-2026-W50-portrait-2.png"])
+    monkeypatch.setattr(
+        places, "save_picture", lambda _png, _name: Path.home() / "Downloads" / next(names)
+    )
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        if when != "this-week":
+            await _press(app, f"#week-{when}")
+        for _ in range(saves):
+            await _press(app, "#week-save")
+        assert await until(pilot, lambda: laid_out(app))
+        button = view.query_one("#week-show", Button)
+        saved = view.query_one("#week-saved", Static)
+        for part in (saved, button):
+            view.scroll_to_widget(part, animate=False)
+            await settle_page(app)
+            room = view.scrollable_content_region
+            assert part.region.area and room.contains_region(part.region), (part, room)
+            for row in range(part.region.y, part.region.bottom):
+                found, _ = app.screen.get_widget_at(part.region.x, row)
+                assert found is part, (part, row)
+
+    _page(go, size=size, app=Shelf({("week", 0): week(), ("month", 0): week(period="month")}))
+
+
+def test_a_period_with_no_agent_time_shows_no_lights_and_no_key(out: Out) -> None:
+    quiet = week(
+        agent_hours=0.0, prompts=0, minutes_per_prompt=None, hours=NO_HOURS, notes=(),
+        night_hours=0.0, unattended_hours=0.0, hands_off=timedelta(0), busiest_day=None,
+    )  # fmt: skip
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert not view.query_one("#week-key").display
+        await _share(app, view)
+        assert "minute" not in _text(view) and "hour" not in _text(view)
+
+    _page(go, app=Shelf({("week", 0): quiet}))
+
+
 # --- Make it your own ---------------------------------------------------------------------------
 
 THEIRS = FleetAgent(
@@ -926,6 +972,48 @@ def test_what_it_made_shows_on_the_page_and_opens_nothing(
 
     _page(go)
     assert (out.opened, out.copied, out.pictures) == ([], [], [])
+
+
+@pytest.fixture
+def making(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A card of the page's week being made, its agent there: the spawn a stand-in."""
+    monkeypatch.setattr(maker, "_start", lambda _message, _size: None)
+    monkeypatch.setattr(page, "_agent_there", lambda: THEIRS)
+    maker.start(week(), CardChoices(hours=True, names=True))
+
+
+def test_what_is_ticked_on_the_page_is_what_its_agent_opens(out: Out, making: None) -> None:
+    """Both privacy ticks taken off after *Start*, with nothing else pressed."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert view.query_one("#week-names", Checkbox).value, "as it was started with"
+        view.query_one("#week-hours", Checkbox).value = False
+        view.query_one("#week-names", Checkbox).value = False
+        await settle_page(app)
+
+    _page(go)
+    kept = maker.choices_for("2026-W50")
+    assert kept is not None and (kept.hours, kept.names) == (False, False)
+    found, _ = maker._making()
+    assert found.projects == ()
+
+    async def again(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> tuple[bool, ...]:
+        ticks = ("hours", "hours-too", "names")
+        return tuple(view.query_one(f"#week-{tick}", Checkbox).value for tick in ticks)
+
+    assert _page(again) == (False, False, False), "and the page opens as they left it"
+
+
+def test_the_place_pressed_on_the_page_is_the_one_they_last_chose(out: Out, making: None) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert not maker._read(maker._kept_path()).get("place"), (
+            "LinkedIn is only where the page starts"
+        )
+        await _share(app, view)
+        await _press(app, "#week-to-x")
+
+    _page(go)
+    assert maker._read(maker._kept_path())["place"] == "x"
 
 
 def test_the_app_says_once_and_quietly_that_it_is_done(

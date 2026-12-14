@@ -34,6 +34,7 @@ from aisquare.services import fleet as fleet_service
 from aisquare.services import hooks
 from aisquare.services.share import card, maker, places
 from aisquare.services.share.card import CardChoices
+from aisquare.services.share.highlight import Highlight
 from tests.fsperms import can_symlink
 from tests.share_weeks import week
 
@@ -200,6 +201,7 @@ def test_it_is_spawned_held_to_two_commands_and_one_file(monkeypatch: pytest.Mon
     assert "--strict-mcp-config" in args
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["disableAllHooks"] is False, "on, where the person's settings turn hooks off"
+    assert settings["includeGitInstructions"] is False, "nothing of a repository around it"
     (every,) = settings["hooks"]["PreToolUse"]
     assert every["matcher"] == "*"
     asks = every["hooks"][0]["command"]
@@ -423,6 +425,7 @@ def test_a_number_the_figures_do_not_hold_is_pointed_out(monkeypatch: pytest.Mon
         ("14 tasks done.", ["14 tasks"]),
         ("Two hundred hours, a dozen agents.", ["two hundred hours", "dozen agents"]),
         ("In week 49.", ["week 49"]),
+        ("Last week: 14 pull requests. Last week, 50 tasks.", ["50 tasks"]),
         ("5 days, 50 of them good.", ["5 days", "50"]),
         ("10x", ["10"]),
     ],
@@ -679,13 +682,27 @@ def test_an_edit_that_says_post_opens_nothing_anywhere(ready: list[str]) -> None
     assert ready == []
 
 
-def test_a_go_ahead_that_names_no_place_opens_one(ready: list[str]) -> None:
+def test_a_go_ahead_that_names_no_place_opens_the_one_they_last_chose(ready: list[str]) -> None:
+    """Never all three, and never the agent's pick: with none chosen, it is told to ask."""
     _turn("post it")
-    maker.open_for_person("x", 1, environ=ENV)
-    for place in ("x", "linkedin", "instagram"):
-        with pytest.raises(maker.NotAsked, match="opened once already"):
+    for place in places.NETWORKS:
+        with pytest.raises(maker.NotAsked, match="did not say where: ask them which"):
             maker.open_for_person(place, 1, environ=ENV)
+    maker.page_now(week(), CardChoices(), place="x")  # pressed X on the page
+    for place in ("linkedin", "instagram"):
+        with pytest.raises(maker.NotAsked, match="did not say where, and last chose X"):
+            maker.open_for_person(place, 1, environ=ENV)
+    maker.open_for_person("x", 1, environ=ENV)
+    with pytest.raises(maker.NotAsked, match="opened once already"):
+        maker.open_for_person("x", 1, environ=ENV)
     assert len(ready) == 1
+    _turn("post it on linkedin")  # and a place they named is the last they chose
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    _turn("post it again")
+    with pytest.raises(maker.NotAsked, match="last chose LinkedIn"):
+        maker.open_for_person("x", 1, environ=ENV)
+    maker.open_for_person("linkedin", 2, environ=ENV)
+    assert len(ready) == 3
 
 
 def test_the_version_they_name_is_the_one_that_opens(ready: list[str]) -> None:
@@ -695,6 +712,22 @@ def test_the_version_they_name_is_the_one_that_opens(ready: list[str]) -> None:
     assert ready == []
     maker.open_for_person("x", 2, environ=ENV)
     assert ready == [places.composer_link("x", DRAFT["versions"][1]["x"])]
+
+
+def test_words_another_sent_are_not_the_next_turns(ready: list[str]) -> None:
+    """``post it on linkedin``, told to it by another agent; then a turn the person typed whose
+    words rlx did not keep, as it keeps none of a slash command's. The yes was nobody's."""
+    _turn("post it on linkedin", "agent:tell", ago=0.4, over=True)
+    with store_session() as store:
+        store.open_turn(
+            TurnMetric(
+                trace_id=new_trace_id(), project_id=maker.project().id, session_id=SESSION,
+                started_at=_now(), trigger="prompt_submit", origin="human:typed",
+            )
+        )  # fmt: skip
+    with pytest.raises(maker.NotAsked, match="kept no words"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
 
 
 def test_the_words_of_the_turn_before_are_not_this_ones(ready: list[str]) -> None:
@@ -707,7 +740,7 @@ def test_the_words_of_the_turn_before_are_not_this_ones(ready: list[str]) -> Non
                 started_at=_now(), trigger="prompt_submit", origin="human:typed",
             )
         )  # fmt: skip
-    with pytest.raises(maker.NotAsked, match="keeps no prompts"):
+    with pytest.raises(maker.NotAsked, match="kept no words"):
         maker.open_for_person("linkedin", 1, environ=ENV)
     assert ready == []
 
@@ -755,7 +788,7 @@ def test_where_rlx_keeps_no_prompts_it_opens_nothing(ready: list[str]) -> None:
                 started_at=_now(), trigger="prompt_submit", origin="human:typed",
             )
         )  # fmt: skip
-    with pytest.raises(maker.NotAsked, match="keeps no prompts"):
+    with pytest.raises(maker.NotAsked, match="kept no words"):
         maker.open_for_person("linkedin", 1, environ=ENV)
     assert ready == []
 
@@ -766,6 +799,91 @@ def test_a_stopped_agents_window_opens_nothing(ready: list[str]) -> None:
         store.end_fleet_agent(AGENT, ended_by="stopped")
     with pytest.raises(maker.NotAsked):
         maker.open_for_person("linkedin", 1, environ=ENV)
+
+
+# --- what it opens is the page's card as it is now --------------------------------------------
+
+
+@pytest.fixture
+def drawn(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[str, ...], CardChoices]]:
+    """Each card drawn for the way out: the projects it could name, and its choices."""
+    got: list[tuple[tuple[str, ...], CardChoices]] = []
+
+    def draw(found: Highlight, _shape: object, choices: CardChoices) -> bytes:
+        got.append((found.projects, choices))
+        return b"png"
+
+    monkeypatch.setattr(card, "draw_card", draw)
+    return got
+
+
+def test_a_tick_taken_off_after_start_holds_on_its_way_out(
+    monkeypatch: pytest.MonkeyPatch, out: list[str], drawn: list[Any]
+) -> None:
+    """Started with the hours shown and the projects named; both turned off on the page since."""
+    _start(monkeypatch, CardChoices(hours=True, names=True))
+    _there()
+    maker.hand_in(_write_draft())
+    maker.page_now(week(), CardChoices(hours=False, names=False))
+    _turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    ((projects, choices),) = drawn
+    assert (projects, choices.hours, choices.names) == ((), False, False)
+    assert (choices.angle, choices.line, choices.sky) == ("hands-off", "I was not missed.", "night")
+    maker.page_now(week(), CardChoices(hours=True, names=True))
+    _turn("post it on x")
+    maker.open_for_person("x", 1, environ=ENV)
+    projects, choices = drawn[-1]
+    assert (projects, choices.hours, choices.names) == (("atlas-api", "harbor-web"), True, True)
+    assert len(out) == 2
+
+
+def test_the_look_is_the_agents_until_the_page_has_shown_it(
+    monkeypatch: pytest.MonkeyPatch, out: list[str], drawn: list[Any]
+) -> None:
+    _start(monkeypatch)
+    _there()
+    made = maker.hand_in(_write_draft())
+    theirs = CardChoices(angle="merged", line="I made ramen.", sky="dawn")
+    maker.page_now(week(), theirs, seen=made.at)
+    _turn("post it on linkedin")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    assert drawn[-1][1] == theirs, "they have seen its card, and changed it"
+    maker.hand_in(_write_draft(line="Another."))
+    _turn("post it on linkedin again")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    assert drawn[-1][1].line == "Another.", "a newer draft, not shown yet"
+
+
+def test_words_that_name_a_project_stay_here_once_the_tick_is_off(
+    monkeypatch: pytest.MonkeyPatch, out: list[str]
+) -> None:
+    _start(monkeypatch, CardChoices(names=True))
+    _there()
+    rows = [dict(row) for row in DRAFT["versions"]]
+    rows[0]["x"] = "14 pull requests merged in Atlas-API."
+    maker.hand_in(_write_draft(versions=rows))
+    maker.page_now(week(), CardChoices(names=False))
+    _turn("post it on x")
+    with pytest.raises(maker.MakerError, match="version 1 names atlas-api, and Name my projects"):
+        maker.open_for_person("x", 1, environ=ENV)
+    assert out == []
+    maker.open_for_person("x", 2, environ=ENV)
+    assert len(out) == 1, "that yes was not spent on it"
+
+
+def test_only_the_period_it_makes_a_card_of_is_kept_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maker.page_now(week(), CardChoices(hours=False))
+    assert maker.choices_for("2026-W50") is None, "no card is being made"
+    _start(monkeypatch)
+    other = week(since=week().since - timedelta(days=7))
+    maker.page_now(other, CardChoices(hours=False))
+    assert maker.choices_for("2026-W50") == CardChoices()
+    assert maker.choices_for(other.key) is None
+    maker.page_now(week(), CardChoices(hours=False))
+    assert maker.choices_for("2026-W50") == CardChoices(hours=False)
 
 
 # --- the command ------------------------------------------------------------------------------

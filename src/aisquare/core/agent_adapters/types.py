@@ -2057,6 +2057,7 @@ class AgentAdapter(Protocol):
         command's first words, with plain words after them) and the reading and writing of
         ``files`` alone, with no MCP server of the operator's, for a session started so that what
         is not allowed is refused (``dontAsk``): *Your week*'s agent (``services.share.maker``).
+        Nor does the agent tell it of the repository its folder is in.
 
         Whatever the operator's own settings allow every session: the agent runs ``ask``, a command
         line of rlx's (``core.agents.held_command``), before each tool call, and that answers with

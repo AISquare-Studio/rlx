@@ -616,7 +616,13 @@ class ClaudeCodeAdapter:
         (measured on 2.1.347: a ``Bash(touch:*)`` there ran). So ``ask`` is a ``PreToolUse`` hook
         of this session's ``--settings``, whose no outranks every allow. It is on where the
         account's settings switch hooks off; a policy of an organisation's that runs its own hooks
-        alone runs neither this one nor any other of rlx's."""
+        alone runs neither this one nor any other of rlx's.
+
+        ``includeGitInstructions`` off keeps git out of what the session is told at its start. In a
+        home kept in git that was the whole repository's: its changed files' names, its last
+        commits' subjects and the git user's name (measured on 2.1.347). Claude Code finds that
+        repository by itself, whatever ``GIT_CEILING_DIRECTORIES`` says (measured too), and a
+        repository of the folder's own would stop a ``git add`` of the home around it."""
         import json
 
         allowed = [f"Bash({command}:*)" for command in commands]
@@ -624,6 +630,7 @@ class ClaudeCodeAdapter:
         held = {"type": "command", "command": ask, "timeout": CONFINED_SECONDS}
         settings = {
             "disableAllHooks": False,
+            "includeGitInstructions": False,
             "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [held]}]},
         }
         return [

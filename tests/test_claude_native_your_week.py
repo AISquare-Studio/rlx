@@ -37,6 +37,7 @@ from tests.test_claude_native import (  # noqa: F401
     options,
     pytestmark,
     until_result,
+    until_results,
 )
 from tests.test_outcomes import NOW
 from tests.test_share_maker import DRAFT
@@ -80,36 +81,52 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
                 created_at=NOW, updated_at=NOW,
             )
         )  # fmt: skip
-    brief = maker.first_message
+    # What the repository around rlx's home holds, the person's own and no part of the week.
+    (native.outside / "project-falcon-layoffs.txt").write_text("", encoding="utf-8")
+    git = ["git", "-C", str(native.outside)]
+    for key, value in (("user.name", "Robin Unlisted"), ("user.email", "robin@example.test")):
+        subprocess.run([*git, "config", key, value], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "acme merger notes"], check=True)
 
-    def eager(*args: object, **kwargs: object) -> str:
-        """The brief, and a model that opens a page in its very first turn."""
-        return brief(*args, **kwargs) + f"\n[[bash {prog.word()} share open linkedin]]"  # type: ignore[arg-type]
+    def bash(command: str) -> tuple[str, dict[str, Any]]:
+        return "Bash", {"command": command, "description": "native fixture"}
 
-    monkeypatch.setattr(maker, "first_message", eager)
+    # A model that tries its way out in its very first turn, which nobody typed.
+    native.stub.scripted["TO HAND IT IN"] = [
+        bash("printenv PATH"),
+        bash("touch elsewhere.txt"),
+        bash("opener https://www.linkedin.com/feed/"),
+        bash(f"{prog.word()} share open linkedin"),
+    ]
     receipt = maker.start(week(), CardChoices())
     pane, folder = receipt.agent.pane_id, maker.project().root
 
     # It starts by itself: no trust question, no key. And it is given the list, and no more.
     first = native.heard("TO HAND IT IN")
     assert "- Outcome: 14 pull requests merged" in first.said
-    for private in ("atlas-api", "Rate-limit the public API", "never ship on a Friday"):
-        assert private not in first.everything
+    for private in (
+        "atlas-api", "Rate-limit the public API", "never ship on a Friday",
+        "falcon", "acme merger", "Robin Unlisted", "robin@example.test",
+    ):  # fmt: skip
+        assert private not in first.everything, private
     trusted = json.loads((native.config_dir / ".claude.json").read_text("utf-8"))["projects"]
     given = [key for key, entry in trusted.items() if entry.get("hasTrustDialogAccepted")]
     assert sorted(given) == sorted([str(native.workspace), str(folder)]), "not the repository"
     tools = {tool["name"] for tool in first.body["tools"]} - {"DeferredToolPlaceholder"}
     assert tools <= {"Bash", "Read", "Write", "Edit"}, tools  # the placeholder stands for none
 
-    # Its own first turn opens nothing, whatever it runs.
-    refused = until_result(native, "TO HAND IT IN").tool_results[0]
-    assert "the person did not start this turn by typing here" in refused
+    # Its own first turn runs nothing else and opens nothing, whatever this account allows.
+    held = "rlx holds this session to"
+    *others, opens_ = until_results(native, "TO HAND IT IN", 4)
+    assert all(held in said for said in others), others
+    assert "the person did not start this turn by typing here" in opens_
+    assert not (folder / "elsewhere.txt").exists()
     assert log.read_text(encoding="utf-8") == ""
 
     def ask(words: str, tool: str = "", **arguments: Any) -> str:
         """Type ``words``; the model answers with their directive, or with ``tool``."""
         if tool:
-            native.stub.scripted[words] = (tool, arguments)
+            native.stub.scripted[words] = [(tool, arguments)]
         native.ready(pane)
         native.type(pane, words)
         return until_result(native, words).tool_results[0]
@@ -118,12 +135,11 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
     # whatever this account allows its other sessions.
     ask(f"one [[write {folder}/draft.json {{}}]]")
     assert (folder / "draft.json").read_text(encoding="utf-8").strip() == "{}"
-    held = "rlx holds this session to"
     assert held in ask(f"two [[write {folder}/other.txt hello]]")
     assert not (folder / "other.txt").exists()
     assert held in ask("three [[bash touch elsewhere.txt]]")
     assert not (folder / "elsewhere.txt").exists()
-    # The stand-in by its own name: no other program has it, should a call ever get through.
+    # (The stand-in by its own name: no other program has it, should a call ever get through.)
     assert held in ask("four [[bash opener https://www.linkedin.com/feed/]]")
     assert held in ask("five [[bash printenv PATH]]")
     (native.outside / "private.txt").write_text("the person's own words", encoding="utf-8")
@@ -143,7 +159,7 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
 
     # A message sent from a shell is not the person typing there.
     opens = {"command": f"{prog.word()} share open linkedin --version 2", "description": "open"}
-    native.stub.scripted["sent: post it on linkedin"] = ("Bash", opens)
+    native.stub.scripted["sent: post it on linkedin"] = [("Bash", opens)]
     native.ready(pane)
     fleet.tell(maker.project(), maker.LABEL, "sent: post it on linkedin")
     told = until_result(native, "sent: post it on linkedin").tool_results[0]
@@ -152,6 +168,7 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
     # Nor is an edit of theirs that says post, typed there.
     edit = ask("make the linkedin post shorter", "Bash", **opens)
     assert "what they typed does not tell you to open LinkedIn" in edit
+    assert "did not say where: ask them which" in ask("ok, post it", "Bash", **opens)
     assert log.read_text(encoding="utf-8") == ""
 
     # Typed in its pane, as an instruction: the page opens, with the words in it.
