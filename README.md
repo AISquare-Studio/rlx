@@ -151,9 +151,7 @@ rlx fleet spawn coder --agent kimi --task <n>   # or pick it in the Spawn dialog
 ```
 
 [Kimi Code (native)](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md#kimi-code-native)
-has the release it needs, its modes, what it asks you first (force pushes, remote branch and tag
-deletes, PR merges, even in Ask When Needed), what rlx does differently for it, and what it
-doesn't do yet.
+has the release it needs, its modes, what it asks you first, what rlx does differently, and its gaps.
 
 ## Over SSH
 
