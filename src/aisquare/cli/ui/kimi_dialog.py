@@ -1,4 +1,4 @@
-"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: *+ Add account*'s ▾, Kimi
+"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: the add button's ▾, Kimi
 Code, and a Kimi row's *Replace key* (#106; *+ Add Kimi account* before).
 
 A Claude Code account that runs on a Kimi Code subscription (``services.kimi_slots``): the

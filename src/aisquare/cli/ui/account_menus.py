@@ -1,11 +1,12 @@
 """The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
 
-- **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
-  of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
-  (Claude Code on a Kimi Code Console key) — and answers the one chosen. An agent that is not
-  installed stays listed, dim, with its install page (never a command: asq names none, R13):
-  the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
-  its button hid until it was installed).
+- **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
+  kind of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
+  (Claude Code on a Kimi Code Console key) — and answers the one chosen. The kind the button
+  itself adds carries a ✓ and has the cursor. An agent that is not installed stays listed, dim,
+  with its install page (never a command: asq names none, R13): the page says so when it is
+  chosen, and makes nothing (the owner asked where Codex was while its button hid until it was
+  installed).
 - **⋯** (:class:`AccountRowMenu`): a narrow table's row folds its action and its arranging
   buttons into one menu, so the names keep their whole column.
 
@@ -34,19 +35,23 @@ so not an agent's id."""
 
 class AccountKind(NamedTuple):
     """One entry of the add menu: what it adds (an agent's id, or :data:`KIMI`), its mark and
-    name, what it says beside them, and whether what it needs is installed."""
+    name, what it says beside them, whether what it needs is installed, and whether it is the
+    default: the kind the page's add button names and adds."""
 
     kind: str
     mark: Text
     name: str
     detail: str
     installed: bool
+    default: bool = False
 
 
 def kind_line(entry: AccountKind, *, name_width: int) -> Text:
-    """``✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
-    two cells wide, ``agent_marks``); dim as a whole where what it needs is not installed."""
+    """``✓ ✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
+    two cells wide, ``agent_marks``), the ✓ on the default alone and first, where a narrow
+    terminal never cuts it; dim as a whole where what it needs is not installed."""
     line = Text(no_wrap=True, overflow="ellipsis")
+    line.append("✓ " if entry.default else "  ", style="" if entry.installed else "dim")
     # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
     line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
     line.append(" ")
@@ -75,12 +80,16 @@ class _AnchoredMenu(ModalScreen[str | None]):
     OPTIONS_ID: ClassVar[str] = ""
     RIGHT: ClassVar[bool] = False
     """Whether the box ends under its button's right edge (a row's ⋯, at the line's end) or
-    starts under its left (*+ Add account*)."""
+    starts under its left (the add button's ▾)."""
 
-    def __init__(self, anchor: Region, options: Sequence[tuple[str, Text | str]]) -> None:
+    def __init__(
+        self, anchor: Region, options: Sequence[tuple[str, Text | str]], *, first: int = 0
+    ) -> None:
         super().__init__()
         self.near = anchor
         self.options = list(options)
+        self.first = first
+        """The option the cursor is on as the box opens."""
 
     def compose(self) -> ComposeResult:
         box = Vertical(classes="account-menu", id=self.BOX_ID)
@@ -106,7 +115,7 @@ class _AnchoredMenu(ModalScreen[str | None]):
             max(0, min(x, screen_width - width)),
             max(0, min(self.near.y + 1, rows - height)),
         )
-        options.highlighted = 0
+        options.highlighted = self.first
         options.focus()
 
     @on(OptionList.OptionSelected)
@@ -124,8 +133,8 @@ class _AnchoredMenu(ModalScreen[str | None]):
 
 
 class AddAccountMenu(_AnchoredMenu):
-    """The ▾ beside *+ Add account*: one entry per :class:`AccountKind`, Claude Code first.
-    Answers the chosen entry's ``kind``."""
+    """The ▾ beside the page's add button: one entry per :class:`AccountKind`, Claude Code first,
+    the cursor on the default. Answers the chosen entry's ``kind``."""
 
     TITLE = "Add an account"
     BOX_ID = "accounts-add-menu"
@@ -134,7 +143,9 @@ class AddAccountMenu(_AnchoredMenu):
     def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
         name_width = max((len(entry.name) for entry in kinds), default=0)
         super().__init__(
-            anchor, [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds]
+            anchor,
+            [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds],
+            first=next((index for index, entry in enumerate(kinds) if entry.default), 0),
         )
 
 

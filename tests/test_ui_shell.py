@@ -6614,7 +6614,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
     initial, moved, pinned, undone, rollup, folded, unfolded = drive(go)
     # The group first, then the loose project; shift+↑ stepped docs above cli;
-    # p moved it into the Pinned section; u put it back where it was.
+    # p moved it up among the pinned rows; u put it back where it was.
     assert initial == ["group:tools", "prj_b", "prj_c", "prj_a"]
     assert moved == ["group:tools", "prj_c", "prj_b", "prj_a"]
     assert pinned == ["prj_c", "group:tools", "prj_b", "prj_a"]
@@ -6631,7 +6631,7 @@ def test_the_sidebar_shows_groups_pins_and_manual_order_and_the_keys_move_them(
 
 
 def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Script) -> None:
-    """Every member counts, the pinned one too: it is listed under Pinned, not under the
+    """Every member counts, the pinned one too: it is listed with the pinned rows, not under the
     header, and it is still the group's — left out, the header hid its bell (review of #171)."""
     seed(tmp_path, ("prj_a", "api", None), ("prj_b", "cli", None))
     script["prj_a"] = [status("prj_a", "manager", "manager", "working")]
@@ -7146,9 +7146,9 @@ def test_a_pinned_row_is_not_dragged_as_it_is_not_stepped(
 ) -> None:
     """A pinned row's place is the pin order, which is ``p``'s: shift+↓ on it is "nothing
     to move", and a drag from it snaps back. Dragged, a pinned member dropped on the empty
-    space or on a loose card left its group while its card stayed under Pinned — nothing on
-    screen changed, and ``u`` had a step to undo (review of #171, round 1). A selection
-    drags only its unpinned cards; a click on a pinned title still opens it."""
+    space or on a loose card left its group while its card stayed with the pinned rows —
+    nothing on screen changed, and ``u`` had a step to undo (review of #171, round 1). A
+    selection drags only its unpinned cards; a click on a pinned title still opens it."""
     seed(
         tmp_path,
         ("prj_a", "api", None),

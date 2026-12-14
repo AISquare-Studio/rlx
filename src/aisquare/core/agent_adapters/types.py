@@ -105,8 +105,8 @@ class ScreenPrompt:
     question: str
     yes_key: str | None
     """The tmux key that answers yes; ``None`` where none may (``trust``, ``dialog``) or the
-    options hold no Yes (Claude Code's: none that answers only this one call,
-    ``claude_screen.ONE_CALL_YES``)."""
+    options hold no Yes (Claude Code's and Codex's: none that answers only this one call,
+    ``claude_screen.ONE_CALL_YES``, ``codex._ONE_CALL_YES``)."""
     no_key: str | None
     whole: str
     """Everything the prompt shows (what its question is about, the question, the options,
@@ -117,8 +117,8 @@ class ScreenPrompt:
     """Its first option that says Yes, in the words the screen draws it (Claude Code's
     trust dialog: ``Yes, I trust this folder``): what the owner is told to choose where the
     answer is theirs (``trust``), as 0.9.2's captain told it (R1 of #113's release). On Claude
-    Code's ``chooser``, its first Yes whether or not :attr:`yes_key` may press it (CC1): a
-    question asked of the person all the same."""
+    Code's ``chooser`` (CC1) and Codex's (CC2), its first Yes whether or not :attr:`yes_key`
+    may press it: a question asked of the person all the same."""
 
 
 #: The ``aisquare hook`` subcommand any adapter can install: ``event --agent <id> --event
@@ -669,6 +669,18 @@ class AgentScreen:
     :attr:`modal_on_screen` names as a need, one it does not know included
     (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
     dialog is a need."""
+    input_on_screen: Callable[[Sequence[str]], str | None] | None = None
+    """What the agent's own input holds, as typed, however tall it has grown (``""`` empty), or
+    ``None`` where none is read, off the rows as captured (escapes kept: an agent may draw its
+    own placeholder dim). Claude Code's box at any height (``claude_screen.input_text``), Codex's
+    composer holding text (``codex.input_text``). What the dialog guard asks right before the
+    Enter of a line it pasted (``services.captain.screen.typing_refused``, TL1): the input
+    holding THAT text (``services.delivery.holds``) is no dialog, where :meth:`drawn` reads a box
+    no taller than a few rows or an EMPTY composer, and the input's rows had the shape of a
+    highlighted menu (review of #940, round 2). Its shape alone counts for nothing: a dialog's
+    chosen option can have it (round 3). Never asked before a paste, and never :meth:`drawn`
+    itself: the captain's ``say`` and the hand-over's look read that, and a draft there is a
+    person's. ``None``: no input is read so."""
     suspended_on_screen: Callable[[Sequence[str]], bool] | None = None
     """Whether the agent's screen (its visible rows) says it suspended itself and waits to be
     continued (Claude Code's ``claude_screen.suspended_showing``, CZ1). A pane's first process

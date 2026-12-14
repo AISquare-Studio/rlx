@@ -406,20 +406,35 @@ def test_a_request_checks_the_file_once_for_its_gates_and_its_route(
     read (``remote_json``, the write gate): ``GET api/remote`` read and digested the file
     four times on the event loop, ``api/fleet`` and ``POST api/note`` three (review of
     #243, round 3). A write is checked once more, off the loop, in the thread that runs
-    it: what let it in may have changed while it waited for that thread (sweep 2 of #243)."""
+    it: what let it in may have changed while it waited for that thread (sweep 2 of #243).
+
+    Only this server's runtime is counted. A timer another test left running (Remote's
+    flusher, ``serve``'s auto-off, the needs rescan: each reads its own runtime's file) read
+    in the middle of the request on a windows-py3.12 runner, and was counted as the request's
+    third check, ``Thread-1617`` (FL2b). One such timer reads here, every run."""
     runtime.set_allow_write(True)
+    elsewhere = Runtime(remote_state_path(), remote_audit_path())
     where: list[str] = []
+    strays: list[str] = []
     read = Runtime._signature
 
     def counted(self: Runtime) -> bytes | None:
-        where.append(threading.current_thread().name)
+        if self is not runtime:
+            strays.append(threading.current_thread().name)
+        else:
+            if not where:  # mid-request: the gate is reading
+                stray = threading.Timer(0, elsewhere._signature)
+                stray.start()
+                stray.join(10)
+            where.append(threading.current_thread().name)
         return read(self)
 
     monkeypatch.setattr(Runtime, "_signature", counted)
     client.request(method, f"{base(runtime)}/api/{path}", json=body)
+    assert strays, "the premise: another runtime's timer read during the request"
     in_a_write = [name for name in where if name.startswith("asq-remote-write")]
-    assert len(where) - len(in_a_write) == 1, where
-    assert len(in_a_write) == (1 if path == "note" else 0), where
+    assert len(where) - len(in_a_write) == 1, (where, strays)
+    assert len(in_a_write) == (1 if path == "note" else 0), (where, strays)
 
 
 def test_a_socket_checks_the_file_once_a_tick(

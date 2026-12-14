@@ -121,6 +121,22 @@ def show(
     return card, got
 
 
+SHORT_S = 0.3
+"""The card's time in the tests of its running out, started once the card is on the screen."""
+
+
+def time_runs_from_now(card: StarCard, seconds: float = SHORT_S) -> None:
+    """``card``'s time started again, ``seconds`` from now.
+
+    A card's time runs from its show, laid out or not. Shown with a time this short, it could
+    run out before a loaded runner laid the card out: the card closed, and the test's wait for
+    it to be placed failed ("the card was never laid out": CI runs 48278628223, 48549260824
+    and 48889576402). So the card is shown with its full time, the test sees it placed, and
+    its time is started again, short, from there: ``StarCard._restart_card_timer``, which its
+    show and its outcome call too."""
+    card._restart_card_timer(seconds)
+
+
 async def placed(app: App[Any], pilot: Pilot[Any], card: StarCard) -> StarCard:
     def done() -> bool:
         return card.star_button.region.area > 0 and laid_out(app)
@@ -777,7 +793,7 @@ def test_not_now_escape_and_the_time_rest_the_ask_eight_days(
     monkeypatch: pytest.MonkeyPatch,
     way: str,
 ) -> None:
-    monkeypatch.setattr(star, "ASK_SECONDS", 0.4 if way == "time" else 30.0)
+    monkeypatch.setattr(star, "ASK_SECONDS", 30.0)
     _state()
 
     async def go(app: Typist, pilot: Pilot[None]) -> list[str]:
@@ -791,7 +807,9 @@ def test_not_now_escape_and_the_time_rest_the_ask_eight_days(
             await pilot.pause(0.05)
             await pilot.press("escape")
         else:
+            assert card.timeout == star.ASK_SECONDS, "the engine gives the card the ask's time"
             await pilot.hover("#rest", offset=(0, 0))
+            time_runs_from_now(card)  # once placed: then it runs out
         assert await until(pilot, lambda: card.gone and not asks(app))
         await settle_workers(app, group=star_ask.STAR_WORKER)
         return said(app)
@@ -802,19 +820,35 @@ def test_not_now_escape_and_the_time_rest_the_ask_eight_days(
     assert state.starred is False and state.opened_page_at is None
 
 
-def test_the_time_stops_while_the_pointer_is_over_the_card() -> None:
+def test_the_time_stops_while_the_pointer_is_over_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its time running out while the pointer is over it leaves it shown (and runs again,
+    ``toasts.RESUME_AT_LEAST``); with the pointer off it, the time runs out and it goes. The
+    test waits for the time to have run out under the pointer, not for a pause it guessed."""
+    ran_out: list[bool] = []
+    time_up = StarCard._card_time_up
+
+    def timed_out(card: StarCard) -> None:
+        ran_out.append(card.is_mouse_over)
+        time_up(card)
+
+    monkeypatch.setattr(StarCard, "_card_time_up", timed_out)
+
     async def go(app: Typist, pilot: Pilot[None]) -> tuple[bool, list[str]]:
-        card, got = show(app, timeout=0.3)
+        card, got = show(app)
         assert card is not None
         await placed(app, pilot, card)
         assert await pilot.hover(card, offset=(4, 1))
-        await pilot.pause(0.8)
+        time_runs_from_now(card)
+        assert await until(pilot, lambda: bool(ran_out)), "its time never ran out"
         held = not card.gone
         await pilot.hover("#rest", offset=(0, 0))
         assert await until(pilot, lambda: card.gone, seconds=8.0)
         return held, got
 
     held, got = drive(go)
+    assert ran_out[0] is True, "its time ran out with the pointer over it"
     assert held, "still shown under the pointer, past its time"
     assert got == ["closed"]
 

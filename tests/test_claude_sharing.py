@@ -9,12 +9,14 @@ and the rules are the ones measured on Claude Code 2.1.299 (the module docstring
 
 from __future__ import annotations
 
+import contextlib
 import json
 import ntpath
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -32,6 +34,11 @@ from aisquare.models import ClaudeAccount
 from aisquare.services import claude_accounts as service
 from tests import added_folder_screens as folder_screens
 from tests.fsperms import can_symlink
+from tests.test_the_marker_walk_never_asks_the_disk_of_rlx_s_own_home import (
+    ON_WINDOWS,
+    _junction,
+    _told_as_windows_tells_a_junction,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude_code"
 CURSOR = "\u276f"
@@ -1510,6 +1517,57 @@ def test_the_doctor_row_warns_on_a_part_a_slot_does_not_share_and_a_linked_proje
     assert row is not None and row.status.value == "warn"
     assert "slot 3 has no skills linked yet" in row.detail
     assert "slot 2's projects/ is a symlink" in row.detail
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("a junction", marks=ON_WINDOWS),
+        pytest.param(
+            "a symbolic link told as Windows tells a junction",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="a real junction is made there instead"
+            ),
+        ),
+    ],
+)
+def test_a_projects_folder_shared_by_a_junction_is_warned_of_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """JF2: on Windows, where a symlink needs a privilege, the share links a folder by a
+    junction (``test_on_windows_a_directory_is_a_junction_when_a_symlink_needs_a_privilege``),
+    and ``os.path.islink`` says a junction is none: a slot whose ``projects/`` was shared that
+    way had every auto-memory write ask for approval, and the warning said nothing of it. It
+    says so now, and names a junction. A plain ``projects/``, and none, still say nothing. A
+    real junction on Windows; elsewhere a symbolic link told as Windows tells a junction."""
+    from aisquare.core.agent_adapters.claude_shared import ClaudeSharedMemory
+
+    plain = tmp_path / "plain" / "projects"
+    plain.mkdir(parents=True)
+    config = tmp_path / "slot2"
+    config.mkdir()
+    account = ClaudeAccount(slot=2, config_dir=config, managed=True)
+    memory = ClaudeSharedMemory()
+    assert memory.warnings(account) == [], "no projects/: nothing to say"
+    (config / "projects").mkdir()
+    assert memory.warnings(account) == [], "its own projects/: nothing to say"
+    (config / "projects").rmdir()
+
+    link = config / "projects"
+    if kind == "a junction":
+        _junction(link, plain)
+        told: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    else:
+        link.symlink_to(plain, target_is_directory=True)
+        told = _told_as_windows_tells_a_junction(monkeypatch, link)
+    with told:
+        assert not os.path.islink(link), "the premise: islink says a junction is none"
+        warned = memory.warnings(account)
+
+    assert warned == [
+        "slot 2's projects/ is a junction: every auto-memory write asks for approval "
+        "(Claude Code 2.1.280+)"
+    ]
 
 
 # --- review of #360's minors -------------------------------------------------------------

@@ -57,6 +57,16 @@ class ProcInfo(NamedTuple):
     """The executable's path where the platform gives one, else its name. ``""``: unknown."""
 
 
+class Invocation(NamedTuple):
+    """What a process was started with, as the kernel keeps it: each argument and each variable
+    apart, so a space, or an argument that looks like a variable, never moves a boundary."""
+
+    argv: tuple[str, ...]
+    env: dict[str, str]
+    """Empty where the kernel shows none: macOS shows no one that of its own programs
+    (``/bin/bash``, ``/usr/bin/tail``)."""
+
+
 Inspect = Callable[[int], ProcInfo | None]
 
 
@@ -80,6 +90,57 @@ def inspect(pid: int) -> ProcInfo | None:
         return _inspect_ps(pid)
     except Exception:
         return None
+
+
+def invocation(pid: int) -> Invocation | None:
+    """What this user's process ``pid`` was started with; ``None`` when it cannot be told
+    (gone, another user's, Windows). Never an exception, and nothing is run to ask."""
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform == "darwin":
+            return parse_procargs(_procargs(pid))
+        if sys.platform.startswith("linux"):
+            words = (Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
+            environ = (Path("/proc") / str(pid) / "environ").read_bytes()
+            return _invocation(words.split(b"\0"), environ.split(b"\0"))
+    except Exception:
+        return None
+    return None
+
+
+def parse_procargs(data: bytes | None) -> Invocation | None:
+    """macOS's ``KERN_PROCARGS2``: the count of arguments, the program's path, then each
+    argument and each variable, all ended by a NUL; an empty one ends the variables, and the
+    kernel's own words for the process follow."""
+    if not data or len(data) < 4:
+        return None
+    count = int.from_bytes(data[:4], sys.byteorder)
+    _path, _, rest = data[4:].partition(b"\0")
+    words = rest.lstrip(b"\0").split(b"\0")
+    environ = words[count:]
+    return _invocation(words[:count], environ[: environ.index(b"")] if b"" in environ else environ)
+
+
+def _invocation(argv: list[bytes], environ: list[bytes]) -> Invocation:
+    pairs = (os.fsdecode(pair).partition("=") for pair in environ if b"=" in pair)
+    return Invocation(tuple(map(os.fsdecode, argv)), {name: value for name, _, value in pairs})
+
+
+def _procargs(pid: int) -> bytes | None:
+    """``sysctl kern.procargs2.<pid>``, which the kernel answers of this user's own processes."""
+    import ctypes  # here, not at module scope: every hook imports this module
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    name = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(name, 3, None, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    buffer = ctypes.create_string_buffer(size.value + 4096)  # it may have grown since
+    size.value = len(buffer)
+    if libc.sysctl(name, 3, buffer, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        return None
+    return buffer.raw[: size.value]
 
 
 _STILL_ACTIVE = 259

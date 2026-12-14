@@ -968,7 +968,7 @@ def group_cap(
 def pin(
     project: Annotated[str, typer.Argument(help="Project name, codename, id or path.")],
 ) -> None:
-    """Pin a project to the top of the list (the Pinned section)."""
+    """Pin a project to the top of the list, with a ★ after its name."""
     pid = _project_id(project)
     with store_session() as store:
         groups_service.pin(store, pid, True)

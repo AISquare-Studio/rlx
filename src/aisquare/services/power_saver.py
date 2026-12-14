@@ -93,7 +93,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from aisquare.core import atomic, locking, paths, process_table
+from aisquare.core import atomic, file_events, locking, paths, process_table
 from aisquare.core.config import PowerSaverSettings
 from aisquare.core.load import Signal
 from aisquare.core.memory import Pressure
@@ -134,6 +134,11 @@ ACTOR = "power-saver"
 """Who paused an agent, on the board."""
 PRESSURE_OVER: frozenset[Pressure] = frozenset({"warn", "critical"})
 """Memory pressure that counts as over the memory limit, on macOS."""
+FILE_EVENTS_EVERY_S = 60.0
+"""How often, at most, a tick under pressure reads what macOS's file-event service holds: it
+takes a ``ps`` and a ``top``, too much for every :data:`TICK_SECONDS` of a Mac short of memory."""
+_file_events_read: tuple[float, int | None] | None = None
+"""The last such reading, and when (``time.monotonic``)."""
 
 BEST_EFFORT = "Best effort: aimed for, not promised."
 """The design's note, one short line under the sliders (SU2: what stays inline is short). Why,
@@ -235,14 +240,31 @@ class Usage:
     """Agent trees found in the table."""
     processes: int = 0
     """Processes counted, every tree's, each once."""
+    file_events: int | None = None
+    """What macOS's file-event service holds, in bytes, read only while pressure is at warn or
+    worse (``core.file_events``, FS1); ``None``: unread."""
+
+    @property
+    def file_events_heavy(self) -> bool:
+        """Whether macOS's file-event service holds enough to be what the pressure is about:
+        memory that pausing an agent never brings back."""
+        return file_events.heavy(self.file_events)
+
+    def pressure_said(self) -> str:
+        """``memory pressure warn``, with the file-event service and its size when it is the
+        cause: ``memory pressure warn (fseventsd, macOS's file-event service, holds 63 GB)``."""
+        line = f"memory pressure {self.pressure}"
+        if self.file_events is not None and self.file_events_heavy:
+            line += f" ({file_events.holds_said(self.file_events)})"
+        return line
 
     def said(self) -> str:
-        """``18% CPU · 9% memory``, and ``memory pressure warn`` when it is."""
+        """``18% CPU · 9% memory``, and :meth:`pressure_said` when pressure is at warn."""
         cpu = _percent(self.cpu_percent)
         memory = _percent(self.memory_percent)
         line = f"{cpu} CPU · {memory} memory"
         if self.pressure in PRESSURE_OVER:
-            line += f" · memory pressure {self.pressure}"
+            line += f" · {self.pressure_said()}"
         return line
 
     def as_json(self) -> dict[str, Any]:
@@ -252,6 +274,7 @@ class Usage:
             "pressure": self.pressure,
             "agents": self.agents,
             "processes": self.processes,
+            "file_events": self.file_events,
         }
 
     @classmethod
@@ -265,6 +288,7 @@ class Usage:
             pressure if pressure in ("normal", "warn", "critical") else "unknown",
             _whole(data.get("agents")) or 0,
             _whole(data.get("processes")) or 0,
+            _whole(data.get("file_events")),
         )
 
 
@@ -354,7 +378,7 @@ class Verdict:
         if self.memory:
             parts.append(f"memory {_percent(usage.memory_percent)} over {settings.memory_percent}%")
         if self.pressure:
-            parts.append(f"memory pressure {usage.pressure}")
+            parts.append(usage.pressure_said())
         return "; ".join(parts) or "under both limits"
 
 
@@ -814,7 +838,7 @@ def note_on(settings: PowerSaverSettings, usage: Usage | None) -> str:
         else "not measured yet"
     )
     if usage is not None and usage.pressure in PRESSURE_OVER:
-        at += f", memory pressure {usage.pressure}"
+        at += f", {usage.pressure_said()}"
     return (
         f"Your person needs the machine right now (power saver: {settings.cpu_percent}% CPU / "
         f"{settings.memory_percent}% memory; rlx is at {at}). Don't start test suites or "
@@ -1127,6 +1151,16 @@ class Reading:
         )
 
 
+def file_events_held(clock: Callable[[], float] = time.monotonic) -> int | None:
+    """What macOS's file-event service holds, read at most every :data:`FILE_EVENTS_EVERY_S`."""
+    global _file_events_read
+    now = clock()
+    last = _file_events_read
+    if last is None or now - last[0] >= FILE_EVENTS_EVERY_S:
+        last = _file_events_read = (now, file_events.footprint_bytes())
+    return last[1]
+
+
 def read_fleet(seams: Seams) -> Reading:
     """The fleet now, with ONE ``ps``: rows, their panes' pids, and rlx's share."""
     rows = seams.rows()
@@ -1145,6 +1179,8 @@ def read_fleet(seams: Seams) -> Reading:
         pressure=pressure,
         singles=servers - {0, 1},
     )
+    if pressure in PRESSURE_OVER:  # read only then: the one time it is named
+        usage = replace(usage, file_events=file_events_held())
     return Reading(rows, roots, table, usage, read_at)
 
 
@@ -1308,13 +1344,15 @@ def _keep_to_it(seams: Seams, settings: PowerSaverSettings, state: State, now: d
             did.append(f"lowered {len(done)} new process(es)")
         sessions = _agent_sessions(seams, reading.lowered_roots(), started, state.sessions)
     # Step 4: memory over for PAUSE_AFTER, one agent with nothing of its own running at a
-    # time, PAUSE_EVERY apart, the largest (its own memory) first.
+    # time, PAUSE_EVERY apart, the largest (its own memory) first. Never for pressure macOS's
+    # file-event service causes (FS1): a pause would cost an agent and bring none of it back.
     over_since = (state.memory_over_since or now) if verdict.memory_over else None
     paused = list(state.paused)
     last_pause = state.last_pause_at
     spaced = last_pause is None or not timedelta(0) <= now - last_pause < PAUSE_EVERY
     if (
         over_since is not None
+        and (verdict.memory or usage is None or not usage.file_events_heavy)
         and now - over_since >= PAUSE_AFTER
         and spaced
         and reading.table is not None
@@ -1592,19 +1630,31 @@ def now_reading(
     at: datetime | None = None,
 ) -> Now:
     """Power saver now: the last tick's reading while it is fresh, else measured here with one
-    ``ps`` (no rlx is ticking), acting on nothing. Never raises."""
+    ``ps`` (no rlx is ticking), acting on nothing. Never raises.
+
+    With the last tick's reading stale, what turning off kept low (:attr:`State.kept_low`)
+    is what this ``ps`` still lists as those processes (:func:`still_ours`), not what the
+    file last said: after an off from the command line alone, with no rlx left to tick,
+    ``status`` said "Kept low" of processes that had ended, until the next tick (PS1 review,
+    NIT B). A fresh tick asked ``ps`` a moment ago. The file is left as it is: a tick
+    forgets them."""
     if settings is None:
         from aisquare.services.settings import power_saver_settings
 
         settings = power_saver_settings()
     state = read_state(state_file)
     when = at or _now()
-    usage: Usage | None = state.usage if state.fresh(when) else None
+    fresh = state.fresh(when)
+    usage: Usage | None = state.usage if fresh else None
     measured = False
     if usage is None:
         try:
-            usage = read_fleet(seams or default_seams()).usage
+            reading = read_fleet(seams or default_seams())
+            usage = reading.usage
             measured = True
+            if not fresh and state.kept_low and reading.table is not None:
+                kept = still_ours(state.kept_low, reading.started(when))
+                state = replace(state, kept_low=kept)
         except Exception:  # a store or tmux that will not answer: unread, so over nothing
             _log.info("power saver could not measure rlx", exc_info=True)
             usage = None

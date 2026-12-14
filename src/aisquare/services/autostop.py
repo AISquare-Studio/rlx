@@ -33,12 +33,15 @@ parked (``fleet.auto_parked``). ``fleet ls`` and the sidebar show it done, ``✓
 when told``, and it counts toward no limit. Something addressed to it wakes it
 (``fleet.wake_parked``: ``fleet restart``'s, its session resumed): a ``fleet tell``
 (``fleet.tell``), anything addressed to its label, a note to its role, or a task it held
-reopened (:func:`waiting_for`; :func:`wake_waiting`, from ``note``, ``task reopen`` and the
-watcher's tick). A wake that is refused (capacity, power saver, a spent account) leaves the
-message on the board, and the next tick tries again; while the owner's ``fleet pause`` holds
-its project, none is tried until the fleet resumes. One a person or a manager stopped or
-paused on purpose is never woken, nor one whose task has closed. ``fleet reap`` ends it, as it
-ended every stopped agent.
+reopened, on the board it reads (:func:`waiting_for`). The line's writer wakes it at once
+(:func:`wake_for`: ``note`` and ``task reopen``, from the CLI or the MCP server, and
+Remote's note), only the agents of its own board; anything else waits for the watcher's next
+tick (:func:`wake_waiting`, every ``[watch] interval_seconds`` while it runs): the captain's
+reopen, and a line whose writer's wake failed. A wake that is refused (capacity, power saver,
+a spent account) leaves the message on the board, and the next tick tries again; while the owner's
+``fleet pause`` holds its project, none is tried until the fleet resumes. One a person or a
+manager stopped or paused on purpose is never woken, nor one whose task has closed. ``fleet
+reap`` ends it, as it ended every stopped agent.
 
 Three triggers stop one, no daemon:
 
@@ -46,8 +49,10 @@ Three triggers stop one, no daemon:
   predicate holds bar the idle clause. It starts ``aisquare hook auto-stop`` detached, and
   the worker (:func:`check`) sleeps, asks again and stops it. Each Stop writes a new token
   (``autostop:<session>``), so a later turn supersedes an earlier worker.
-- **(b) ``aisquare fleet reap --finished``** (:func:`reap_finished`), which ``aisquare watch``
-  (W2) calls each tick; ``--dry-run`` lists the candidates and stops none.
+- **(b) The watcher's tick, or ``aisquare fleet reap --finished``** (:func:`reap_finished`):
+  ``aisquare watch`` (W2) calls it each tick, as it is, so it stops nothing while
+  ``auto_stop_finished`` is off; a person's ``reap --finished`` is ``asked``, and stops what has
+  finished with it off too. ``--dry-run`` lists the candidates and stops none.
 - **(c) A refused spawn.** With ``auto_stop_finished`` on, a spawn that ``max_agents_total``
   or the memory floor refuses stops the finished workers first and asks once more
   (``services.fleet.spawn``); one auto admission would hold (``capacity_busy``: the machine
@@ -81,6 +86,7 @@ from aisquare.models import (
     FleetAgent,
     FleetAgentStatus,
     ProjectInfo,
+    TeamEvent,
     TeamSession,
     TeamTask,
 )
@@ -105,6 +111,10 @@ _sleep: Callable[[float], None] = time.sleep
 _read_ps: process_table.Reader | None = None
 """How :func:`running_refusal` reads the process table: ``None`` is the one ``ps`` read
 (``process_table.ps_text``); a test's fake otherwise."""
+_clock: Callable[[], float] = time.monotonic
+LISTING_FOR = 5.0
+"""Seconds one pass's process listing (:class:`Listing`) answers for: a pass whose stops took
+longer reads the table again for the candidates after them."""
 
 
 def _now() -> datetime:
@@ -199,20 +209,27 @@ def finished(
                 return keep("the task it was spawned for is still open")
             return keep(f"its task #{own.number} is {own.status}")
     else:
-        wrote = [
-            e
-            for e in store.recent_events(session.project_id, limit=200)
-            if e.session_id == session.id
-            and e.kind == "result"
-            and e.created_at >= agent.created_at
-        ]
-        if not wrote:
+        # Its own newest result, however many lines the board took since (AS2): a look at the
+        # board's newest 200 lines missed one written before them, and kept it.
+        wrote = store.filtered_events(
+            session.project_id, session_id=session.id, kind="result", limit=1
+        )
+        if not wrote or wrote[-1].created_at < agent.created_at:
             return keep("it has written no result since it was spawned")
         reason = "it posted its result"
     names = {n.strip().lower() for n in (agent.label, agent.role, role) if n and n.strip()}
-    for event in store.events_since(session.project_id, session.cursor, limit=200):
-        if (event.to_role or "").strip().lower() in names:
-            return keep(f"a {event.kind} addressed to it is unread (#{event.seq})")
+    # Only the lines addressed to it, asked of the query itself (AS2), as :func:`waiting_for`
+    # asks for what wakes it: the oldest of them past its cursor, however far behind it sits.
+    # The oldest 200 lines past the cursor were read before: a line to it behind them was
+    # missed, and it was stopped with that line unread.
+    unread = store.events_since(
+        session.project_id,
+        session.cursor,
+        relevant=Relevance(names=tuple(sorted(names)), decisions=False),
+        limit=1,
+    )
+    if unread:
+        return keep(f"a {unread[0].kind} addressed to it is unread (#{unread[0].seq})")
     if agent.task_id is None and own is None and _queued(store, session.project_id, role):
         return keep(f"a task is queued that a {role} would take")
     return Verdict(agent, reason, None, tuple(dict.fromkeys(kept)))
@@ -229,6 +246,12 @@ def _handed_off(
         return f"its task #{task.number} is {task.status}"
     if task.status == "review" and task.claimed_by == session.id:
         return f"its task #{task.number} is in review, handed off by it"
+    # A verdict written before this row started is not one (AS2, NIT 5 of the AS1 review): a
+    # tester restarted, or woken by a note to it, keeps its seat until it gives its verdict
+    # again or its task closes. Deliberately: whatever reached it after its verdict (a delta
+    # to check, a question about what it found) is the work it was started for, and nothing
+    # here can tell that a turn answered it. Holding a seat is the safe side of that doubt;
+    # a stop on the other side would end a second check half-way.
     lines = store.filtered_events(
         session.project_id, session_id=session.id, task_id=task.id, limit=1
     )
@@ -285,19 +308,46 @@ def pane_refusal(agent: FleetAgent, lines: Sequence[str] | None = None) -> str |
     return None
 
 
-def running_refusal(agent: FleetAgent, lines: Sequence[str] | None) -> str | None:
+class Listing:
+    """The process table one pass asks of every candidate it looks at (AS2): read once, by the
+    first candidate that gets as far as :func:`running_refusal`, and shared by the rest. A
+    pass ran ``ps -A`` once per candidate.
+
+    Read again once it is older than :data:`LISTING_FOR`: each candidate's own clauses (its
+    state, its idle window, its footer's background count, its input box) are read as it is
+    looked at, and a stop of the candidate before it takes seconds, so the table is kept
+    within that bound of them. A read that failed is kept as long as one that worked: every
+    candidate it answers for is kept (fail closed), and ``ps`` is not run again for each."""
+
+    def __init__(self) -> None:
+        self._table: process_table.Table | None = None
+        self._read_at: float | None = None
+
+    def table(self) -> process_table.Table | None:
+        """The table as last read, or read now when there is none or it is too old."""
+        now = _clock()
+        if self._read_at is None or now - self._read_at > LISTING_FOR:
+            self._table = process_table.read(_read_ps)
+            self._read_at = now
+        return self._table
+
+
+def running_refusal(
+    agent: FleetAgent, lines: Sequence[str] | None, listing: Listing | None = None
+) -> str | None:
     """Why ``agent`` still has work of its own running, which its stop would kill, or ``None``
     (AS1): ``services.fleet_top.own_work_running``, the one predicate power saver asks too,
-    on ``lines`` (its pane as captured, ``None`` when it was not) and one ``ps`` read of its
-    pane's tree. Fail closed: a screen, a pane pid or a process table that cannot be read
-    keeps it, and says so."""
+    on ``lines`` (its pane as captured, ``None`` when it was not) and the process table, its
+    pane's tree in it. ``listing`` is the pass's one read of the table (:class:`Listing`);
+    ``None`` reads it here. Fail closed: a screen, a pane pid or a process table that cannot
+    be read keeps it, and says so."""
     from aisquare.services import fleet, fleet_top  # lazy: fleet imports this module
 
     try:
         root = fleet.server_of(agent).pane_pid(agent.pane_id)
     except (TmuxError, OSError):
         root = None
-    table = process_table.read(_read_ps)
+    table = (listing or Listing()).table()
     why = fleet_top.own_work_running(agent, root=root, table=table, lines=lines)
     return None if why is None else f"work of its own may be running: {why}"
 
@@ -332,10 +382,12 @@ def _stop(project: ProjectInfo, verdict: Verdict) -> bool:
     return True
 
 
-def _decide(status: FleetAgentStatus, settings: FleetSettings) -> Verdict:
+def _decide(
+    status: FleetAgentStatus, settings: FleetSettings, listing: Listing | None = None
+) -> Verdict:
     """:func:`finished`, then the pane's own clauses: its last output as old as the idle
-    window, an empty input box, and nothing of its own running (:func:`running_refusal`),
-    all from one capture of the pane."""
+    window, an empty input box, and nothing of its own running (:func:`running_refusal`, on
+    ``listing``, the pass's process table), all from one capture of the pane."""
     from aisquare.services import fleet
 
     with store_session() as store:
@@ -351,7 +403,7 @@ def _decide(status: FleetAgentStatus, settings: FleetSettings) -> Verdict:
         lines: list[str] = fleet.server_of(agent).capture(agent.pane_id).lines
     except (TmuxError, OSError) as exc:
         return Verdict(agent, None, f"tmux would not show its pane ({exc})")
-    why = pane_refusal(agent, lines) or running_refusal(agent, lines)
+    why = pane_refusal(agent, lines) or running_refusal(agent, lines, listing)
     if why is not None:
         return Verdict(agent, None, why)
     return verdict
@@ -440,13 +492,17 @@ def reap_finished(
     (AS1b): every automatic caller (the watcher's tick, a refused spawn, a busy project's
     count) calls it as it is, so the flag is read here, where a new caller cannot miss it.
     ``asked`` is a person's own ``fleet reap --finished``, which stops (or lists) what has
-    finished whatever the flag says, since they asked for it."""
+    finished whatever the flag says, since they asked for it.
+
+    The process table is read once for the pass (:class:`Listing`), by the first candidate
+    that gets that far, not once per candidate (AS2)."""
     from aisquare.services import fleet
 
     settings = _settings()
     if not (asked or settings.auto_stop_finished):
         return []
     out: list[Finished] = []
+    listing = Listing()
     for project in projects:
         with store_session() as store:
             agents = store.fleet_agents(project.id, live_only=True)
@@ -454,7 +510,7 @@ def reap_finished(
             if _role(agent) in _NEVER or _role(agent) not in settings.auto_stop_roles:
                 continue
             with contextlib.suppress(fleet.FleetError):
-                verdict = _decide(fleet.status_of(agent), settings)
+                verdict = _decide(fleet.status_of(agent), settings, listing)
                 stopped = verdict.finished and not dry_run and _stop(project, verdict)
                 out.append(Finished(verdict, stopped))
     return out
@@ -483,16 +539,50 @@ class Woken:
     refused: str | None = None
 
 
-def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
-    """What waits on the board for the agent auto-stop parked (``fleet.auto_parked``), or
-    ``None``: a line addressed to its label past its session's cursor (a note, a ``fleet
-    tell`` whose wake was refused), a note addressed to its role, or a reopen of a task it held
-    when it was parked (its coder's, a FAIL sending it back), written since the park. ``None``
-    for a row that is not parked.
+@dataclass(frozen=True)
+class _Ears:
+    """What wakes one agent auto-stop parked (:func:`waiting_for`): a line on the board its
+    session reads, past that session's cursor, addressed to its label, a note to its role, or
+    a reopen of a task it held when it was parked, written since the park."""
 
-    A parked agent's cursor does not move, so the board past it only grows: the query asks
-    for those lines alone (addressed to its label or role, or on a task it kept), and pages
-    to the end, so no number of other lines ever hides one."""
+    session: TeamSession
+    label: str
+    roles: frozenset[str]
+    kept: frozenset[str]
+    since: datetime
+
+    @property
+    def relevant(self) -> Relevance:
+        """The query's own filter: only lines to its label or role, or on a task it kept."""
+        return Relevance(
+            task_ids=tuple(sorted(self.kept)),
+            names=tuple(sorted(self.roles | {self.label})),
+            decisions=False,
+        )
+
+    def hears(self, event: TeamEvent) -> str | None:
+        """Why ``event`` wakes it, or ``None``. A line on another board, or one it read
+        before its park, is never one: :func:`wake_for` asks one line of every parked
+        agent's ears, whichever board each reads (AS2)."""
+        if event.project_id != self.session.project_id or event.seq <= self.session.cursor:
+            return None
+        to = (event.to_role or "").strip().lower()
+        # Anything to its label; to its role, a note only: a task added for the role is the
+        # manager's to hand out, and woke every parked agent of the role.
+        if to == self.label or (to in self.roles and event.kind == "note"):
+            return f"a {event.kind} addressed to it (#{event.seq})"
+        if (
+            event.kind == "task_reopened"
+            and event.task_id in self.kept
+            and event.created_at >= self.since
+        ):
+            return f"its task was reopened (#{event.seq})"
+        return None
+
+
+def _ears(store: ContextStore, agent: FleetAgent) -> _Ears | None:
+    """What wakes ``agent`` (:class:`_Ears`), or ``None`` for a row auto-stop did not park, or
+    one with no board session."""
     from aisquare.services import fleet
 
     park = fleet.auto_parked(store, agent)
@@ -505,43 +595,83 @@ def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
         since = datetime.fromisoformat(str(park.get("at")))
     except ValueError:
         since = agent.ended_at or agent.created_at
-    kept = {each for each in park.get("tasks") or () if isinstance(each, str)}
     role = _role(agent)
-    roles = {n.strip().lower() for n in (agent.role, role) if n and n.strip()}
-    label = agent.label.strip().lower()
-    relevant = Relevance(
-        task_ids=tuple(sorted(kept)), names=tuple(sorted(roles | {label})), decisions=False
+    return _Ears(
+        session=session,
+        label=agent.label.strip().lower(),
+        roles=frozenset(n.strip().lower() for n in (agent.role, role) if n and n.strip()),
+        kept=frozenset(each for each in park.get("tasks") or () if isinstance(each, str)),
+        since=since,
     )
-    cursor = session.cursor
+
+
+def waiting_for(store: ContextStore, agent: FleetAgent) -> str | None:
+    """What waits on the board for the agent auto-stop parked (``fleet.auto_parked``), or
+    ``None``: a line addressed to its label past its session's cursor (a note, a ``fleet
+    tell`` whose wake was refused), a note addressed to its role, or a reopen of a task it held
+    when it was parked (its coder's, a FAIL sending it back), written since the park
+    (:class:`_Ears`). ``None`` for a row that is not parked.
+
+    A parked agent's cursor does not move, so the board past it only grows: the query asks
+    for those lines alone (addressed to its label or role, or on a task it kept), and pages
+    to the end, so no number of other lines ever hides one."""
+    ears = _ears(store, agent)
+    if ears is None:
+        return None
+    cursor = ears.session.cursor
     while True:
-        page = store.events_since(session.project_id, cursor, relevant=relevant, limit=_WAKE_PAGE)
+        page = store.events_since(
+            ears.session.project_id, cursor, relevant=ears.relevant, limit=_WAKE_PAGE
+        )
         for event in page:
-            to = (event.to_role or "").strip().lower()
-            # Anything to its label; to its role, a note only: a task added for the role is
-            # the manager's to hand out, and woke every parked agent of the role.
-            if to == label or (to in roles and event.kind == "note"):
-                return f"a {event.kind} addressed to it (#{event.seq})"
-            if (
-                event.kind == "task_reopened"
-                and event.task_id in kept
-                and event.created_at >= since
-            ):
-                return f"its task was reopened (#{event.seq})"
+            why = ears.hears(event)
+            if why is not None:
+                return why
         if len(page) < _WAKE_PAGE:
             return None
         cursor = page[-1].seq
 
 
-def wake_waiting(
-    projects: Iterable[ProjectInfo] | None = None, *, spawned_by: str = ACTOR
-) -> list[Woken]:
+_Due = tuple[FleetAgent, str, ProjectInfo | None]
+
+
+def _wake(due: Iterable[_Due], *, spawned_by: str) -> list[Woken]:
+    """``fleet.wake_parked`` each of ``due``, the row, why and its project. A wake that fails,
+    refused or for any other reason (a store locked past its busy timeout), is reported with
+    why and costs the others nothing, as a tell of a parked agent reports it."""
+    from aisquare.services import fleet
+
+    out: list[Woken] = []
+    for row, why, project in due:
+        if project is None:
+            continue
+        try:
+            receipt = fleet.wake_parked(project, row.label, agent_id=row.id, spawned_by=spawned_by)
+        except Exception as exc:
+            out.append(Woken(row, why, refused=str(exc)))
+        else:
+            out.append(Woken(row, why, started=receipt.started))
+    return out
+
+
+def _may_wake(store: ContextStore, row: FleetAgent) -> bool:
+    """Neither closed (``fleet.wake_refusal``) nor held by the owner's ``fleet pause``
+    (``fleet.wake_held``)."""
+    from aisquare.services import fleet
+
+    return fleet.wake_refusal(store, row) is None and fleet.wake_held(store, row) is None
+
+
+def wake_waiting(projects: Iterable[ProjectInfo] | None = None) -> list[Woken]:
     """Wake each agent auto-stop parked that has something waiting for it (:func:`waiting_for`)
-    in ``projects``, or in every project: ``fleet.wake_parked``, its session resumed. What
-    ``note`` and ``task reopen`` ask once their line is on the board, and the watcher's tick
-    after its ``reap --finished``. A wake that is refused is reported with why; its message
-    stays on the board, and the next call tries again. Never one whose task has closed; none
-    while the owner's ``fleet pause`` holds its project (``fleet.wake_held``), which waits
-    unreported until the fleet resumes."""
+    in ``projects``, or in every project: ``fleet.wake_parked``, its session resumed. The
+    watcher's tick, after its ``reap --finished``, which so wakes an agent for a line whose
+    writer did not wake it at once (:func:`wake_for`: the captain's reopen, a refused wake's
+    note). Its wakes are auto-stop's own (``spawned_by`` :data:`ACTOR`): no line's writer asked
+    for them. A wake that is refused is reported with why; its message stays on the board, and
+    the next call tries again. Never one whose task has closed; none while the owner's ``fleet
+    pause`` holds its project (``fleet.wake_held``), which waits unreported until the fleet
+    resumes."""
     from aisquare.services import fleet
 
     with store_session() as store:
@@ -553,26 +683,52 @@ def wake_waiting(
         due = [
             (row, why, store.get_project(row.project_id))
             for row in rows
-            if fleet.wake_refusal(store, row) is None and fleet.wake_held(store, row) is None
+            if _may_wake(store, row)
             for why in [waiting_for(store, row)]
             if why is not None
         ]
-    out: list[Woken] = []
-    for row, why, project in due:
-        if project is None:
-            continue
-        try:
-            receipt = fleet.wake_parked(project, row.label, agent_id=row.id, spawned_by=spawned_by)
-        except fleet.FleetError as exc:
-            out.append(Woken(row, why, refused=str(exc)))
-        else:
-            out.append(Woken(row, why, started=receipt.started))
-    return out
+    return _wake(due, spawned_by=ACTOR)
+
+
+def wake_for(seq: int | None) -> list[Woken]:
+    """Wake at once the agents auto-stop parked that the board line ``seq``, just written,
+    addresses (AS2): a note to the label or the role of one, or a reopen of a task one kept
+    (:class:`_Ears`). What ``note`` and ``task reopen`` ask, from the CLI and from the MCP
+    server, and Remote's note, once their line is on the board.
+
+    Only the agents that read that line's board: it woke every parked agent of every project
+    that anything waited for, with the line's writer as each one's spawner. The writer is the
+    spawner (``spawned_by``) of these wakes, which its line asked for: its session, or ``user``
+    for a line no session wrote (the owner's shell, the phone). Anything else waiting is the
+    watcher's tick's (:func:`wake_waiting`). ``None`` (no line was written) wakes nothing.
+
+    Never raises: the line is on the board, and a wake that fails costs its writer nothing;
+    the watcher's next tick tries again."""
+    if seq is None:
+        return []
+    from aisquare.services import fleet
+
+    try:
+        with store_session() as store:
+            line = store.get_event_by_seq(seq)
+            if line is None or not (line.to_role or line.kind == "task_reopened"):
+                return []
+            due = [
+                (row, why, store.get_project(row.project_id))
+                for row in fleet.parked_rows(store)
+                for ears in [_ears(store, row)]
+                if ears is not None
+                for why in [ears.hears(line)]
+                if why is not None and _may_wake(store, row)
+            ]
+        return _wake(due, spawned_by=line.session_id or "user")
+    except Exception:
+        return []
 
 
 def woken_said(woken: Woken) -> str:
-    """One line for a wake :func:`wake_waiting` made or was refused, for ``note``, ``task
-    reopen`` and the watcher to print."""
+    """One line for a wake :func:`wake_for` or :func:`wake_waiting` made or was refused, for
+    ``note``, ``task reopen``, the MCP server and the watcher to print."""
     said = f"{woken.agent.label} had finished and was stopped; {woken.why}"
     if woken.refused is not None:
         return f"{said}, but restarting it was refused ({woken.refused}); it waits on the board"

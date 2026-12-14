@@ -88,21 +88,34 @@ to the call (``Yes, and always allow access to …``, ``Yes, and don't ask again
 auto-accept edits``, ``Yes, manually approve edits`` and ``Yes, clear context`` set how the
 session goes on; and its warning at a start in bypass permissions, ``Yes, I accept``, says
 nothing of the mode it accepts."""
+ONE_CALL_TARGET = re.compile(
+    r"yes, allow \w+ (?:from|to|in|into|on|at) ((?:[/\\~]|\.\.?[/\\]|[a-z]:[/\\])\S*)",
+    re.IGNORECASE,
+)
+"""The folder a one-call Yes names (``Yes, allow reading from <folder>``), group 1: the one
+word right after ``from``, ``to``… when it reads as a path, from ``/``, ``~``, ``./``, ``../``,
+``\\`` or a drive (``C:\\``). Its name is the person's, not the option's own words, so
+:data:`BEYOND_THIS_CALL` does not read it (CC2, from the review of CC1): a folder called
+``/tmp/always-on`` is a plain one-time Yes like any other. Nothing else is set aside: what a
+narrow pane wraps onto the next row after the folder (``during this session``), a folder's
+name past a space in it and a word that is no path (``everything``) are still read."""
 BEYOND_THIS_CALL = re.compile(
     r"\b(?:auto|bypass|accept|mode|edits|always|again|remember|future|default|session"
     r"|conversation|permanently|everything)\b|\bthis project\b|\bfrom now on\b",
     re.IGNORECASE,
 )
-"""Words that say an option answers more than this one call, read in its whole text, its rows a
-narrow pane wraps it onto joined (:func:`_option_text`), so a one-call Yes that goes on past
-the edge (``Yes, allow reading from <folder>`` over ``during this session``) is no yes: a mode
-(auto mode, ``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the
-mode names 2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no
-further prompts)``), a grant that lasts (``for this session``, ``for the rest of the
-session``, ``this conversation``, ``from this project``, ``always``, ``permanently``, ``from
-now on``, ``don't ask again``, ``remember``, ``all future``, ``as my default``), or one as wide
-as ``Yes, allow everything in /`` (the review of #924, NIT 3). Whole words, so a folder named
-with one reads as more too: the person answers it, the safe way round."""
+"""Words that say an option answers more than this one call, read in its own words: its whole
+text, its rows a narrow pane wraps it onto joined (:func:`_option_text`), and the folder it
+names set aside (:data:`ONE_CALL_TARGET`). So a one-call Yes that goes on past the edge (``Yes,
+allow reading from <folder>`` over ``during this session``) is no yes: a mode (auto mode,
+``auto-mode``, ``auto-accept``, bypass permissions, accept edits, plan mode, the mode names
+2.1.341 gives, ``auto (no routine prompts; …)`` and ``BYPASS PERMISSIONS (no further
+prompts)``), a grant that lasts (``for this session``, ``for the rest of the session``, ``this
+conversation``, ``from this project``, ``always``, ``permanently``, ``from now on``, ``don't
+ask again``, ``remember``, ``all future``, ``as my default``), or one as wide as ``Yes, allow
+everything in /`` (the review of #924, NIT 3). Whole words. A folder's name past a space in
+it, or broken onto the next row, is read as words: the person answers it, the safe way
+round."""
 API_KEY_QUESTION = re.compile(r"\bcustom API key\b|\buse this API key\b", re.IGNORECASE)
 """Claude Code's question at its start about an API key in its environment (``Detected a custom
 API key in your environment`` over ``Do you want to use this API key?``, 2.1.341's strings),
@@ -170,6 +183,22 @@ FIRST_RUN = re.compile(r"Let's get started|To change this later")
 started.``, ``To change this later, run /theme``): ``/theme``'s picker says neither (2.1.327,
 50x22 and 120x40). RECONSTRUCTED: no capture of the first run exists
 (``tests/captain_screens.FIRST_RUN_THEME_CHOICE``)."""
+ACCOUNT_PROMPT = re.compile(
+    r"\bbelongs to another account\b|^\s*(?:" + PROMPT_MARK + r"\s*)?(?:\d[.)]\s+)?"
+    r"Exit Claude Code\s*$",
+    re.IGNORECASE,
+)
+"""Claude Code's account prompt (2.1.339 on), read by its words: its title, ``This session
+belongs to another account``, or its option ``Exit Claude Code``, highlighted, numbered or
+neither. A resume under another login than the one that began the session stops there, its
+``Started as`` and ``Logged in as`` over Exit Claude Code (the highlighted answer), Change login
+and a copy under the new login (``ClaudeCode.account_move_env``, AW1). An Enter there picks
+Exit Claude Code: a tell typed into it and its Enter ended the agent. Captured from a real
+fleet pane on 2.1.34x (``tests/captain_screens.REAL_ACCOUNT_PROMPT``: its bottom rows, not
+numbered, its footer ``enter to confirm · esc to exit``, where Esc exits too). Read by its words
+alone, wherever its options and any footer sit, so a redraw that numbers them or moves the
+footer is the same prompt, and only with no input box drawn, below the last rule
+(:func:`account_prompt`)."""
 BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
 BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
 BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
@@ -366,6 +395,46 @@ def composer_text(lines: Sequence[str]) -> str | None:
     return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
 
 
+def input_text(lines: Sequence[str]) -> str | None:
+    """What sits in Claude Code's input box however tall it has grown, as typed
+    (``AgentScreen.input_on_screen``, TL1: the dialog guard asks whether it holds the text just
+    pasted), or ``None`` when no box is drawn: :func:`composer_text`,
+    and past it a box taller than :data:`BOX_BODY_LINES` or than :data:`TAIL_LINES` leaves room
+    for, read over the whole screen. A long message rlx pasted grows the box past both (a
+    400-character line at 50 columns takes nine rows), and read as no box its rows, the mark's
+    and the ones it wraps onto, had the shape of a highlighted menu: rlx's own text read as "a
+    menu of choices rlx can't name", and its Enter was held back (review of #940, round 2).
+
+    Read strictly past those bounds: the bottom rule within :data:`FOOTER_LINES` rows of the end,
+    the top rule the first one above it, the mark at the margin starting the row under that, as
+    in every capture of the box, and every row between them under it indented, as Claude Code
+    draws a wrapped input line. A dialog's chosen option has its mark indented (a space before it,
+    in every capture of one), and what :func:`modal_showing`, asked first, names."""
+    found = composer_text(lines)
+    if found is not None:
+        return found
+    raw = [line.rstrip() for line in lines]
+    shown = [row for row in raw if PANE_ESCAPES.sub("", row).strip()]
+    rows = [PANE_ESCAPES.sub("", row) for row in shown]
+    for footer in range(FOOTER_LINES + 1):
+        below = len(rows) - 1 - footer
+        if below < 2:
+            break
+        if not RULE.match(rows[below]):
+            continue
+        above = below - 1
+        while above >= 0 and not RULE.match(rows[above]):
+            above -= 1
+        if above < 0 or not rows[above + 1].startswith(PROMPT_MARK):
+            continue
+        if not all(row[:1].isspace() for row in rows[above + 2 : below]):
+            continue
+        body = [_undimmed(row) for row in shown[above + 1 : below]]
+        body[0] = INPUT_LINE.sub("", body[0], count=1)
+        return " ".join(" ".join(row.replace("\xa0", " ").split()) for row in body).strip()
+    return None
+
+
 _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 _CURSOR_ON_DIM = re.compile(r"\x1b\[7m([^\x1b])\x1b\[((?:[0-9:]*;)*2(?:;[0-9:]*)*)m")
 """The cursor, one reverse-video cell, on the first letter of a dim run that follows it at
@@ -406,13 +475,21 @@ def dialog_region(rows: Sequence[str]) -> list[str]:
     return shown[rules[-1] + 1 :] if rules else shown
 
 
+def _own_words(text: str) -> str:
+    """An option's ``text`` with the folder it names left out (:data:`ONE_CALL_TARGET`): the
+    words that say what it answers."""
+    named = ONE_CALL_TARGET.match(text)
+    return text if named is None else text[: named.start(1)] + text[named.end(1) :]
+
+
 def _one_call_yes(text: str) -> bool:
-    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) that
-    says nothing more (:data:`BEYOND_THIS_CALL`), and none cut short (:data:`CUT_OFF`)."""
+    """Whether an option's whole ``text`` is a plain one-time Yes (:data:`ONE_CALL_YES`) whose
+    own words say nothing more (:data:`BEYOND_THIS_CALL`, :func:`_own_words`), and none cut
+    short (:data:`CUT_OFF`)."""
     text = text.strip()
     return (
         bool(ONE_CALL_YES.fullmatch(text))
-        and not BEYOND_THIS_CALL.search(text)
+        and not BEYOND_THIS_CALL.search(_own_words(text))
         and not text.endswith(CUT_OFF)
     )
 
@@ -513,7 +590,9 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
     the mark (:func:`boxed_chooser`): a dialog rlx does not know is still no place to type.
     And Claude Code's own questions at its start, by their words (:func:`start_question`,
-    RA9b): the ``.mcp.json`` servers question and the first-run theme choice.
+    RA9b): the ``.mcp.json`` servers question and the first-run theme choice. And its account
+    prompt, by its words (:func:`account_prompt`, TL1), named before a chooser it may also read
+    as: its highlighted answer is Exit Claude Code, so it is no chooser to close with Esc.
     """
     rows = tail(lines)
     if not rows:
@@ -531,6 +610,8 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     asked = start_question(lines)
     if asked is not None:
         return asked
+    if account_prompt(lines):
+        return ACCOUNT_PROMPT_SAID
     prompt = prompt_showing(rows)
     if prompt is not None:
         if prompt.shape == "trust":
@@ -558,6 +639,10 @@ MCP_SERVERS_SAID = "the question about the servers in .mcp.json"
 """:func:`modal_showing`'s words for :data:`MCP_SERVERS_QUESTION`."""
 FIRST_RUN_THEME_SAID = "the first-run theme choice"
 """:func:`modal_showing`'s words for the first-run theme choice (:data:`FIRST_RUN_THEME`)."""
+ACCOUNT_PROMPT_SAID = "Claude Code's account prompt"
+""":func:`modal_showing`'s words for :data:`ACCOUNT_PROMPT`. Not one of :data:`RAISED_ITSELF`:
+it holds a resumed session, not one at work, and AW1's variable turns it off in every fleet
+window."""
 RAISED_ITSELF = frozenset(
     {TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID, MCP_SERVERS_SAID, FIRST_RUN_THEME_SAID}
 )
@@ -594,6 +679,21 @@ def start_question(lines: Sequence[str]) -> str | None:
     if FIRST_RUN_THEME.search(shown) and FIRST_RUN.search(shown):
         return FIRST_RUN_THEME_SAID
     return None
+
+
+def account_prompt(lines: Sequence[str]) -> bool:
+    """Whether the pane shows Claude Code's account prompt (:data:`ACCOUNT_PROMPT`): its title or
+    its Exit Claude Code option, read below the last rule or panel edge with no input box drawn,
+    as :func:`start_question` reads. The transcript above a box may quote either, and is never
+    read for it."""
+    rows = [row for row in strip_escapes(lines) if row.strip()]
+    if input_box_at(tail(rows)) is not None:
+        return False
+    while rows and (RULE.match(rows[-1]) or PANEL_EDGE.match(rows[-1])):
+        rows.pop()
+    edges = [at for at, row in enumerate(rows) if RULE.match(row) or PANEL_EDGE.match(row)]
+    shown = rows[edges[-1] + 1 :] if edges else rows
+    return any(ACCOUNT_PROMPT.search(row) for row in shown[-TAIL_LINES:])
 
 
 MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")

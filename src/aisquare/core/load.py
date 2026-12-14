@@ -11,7 +11,7 @@ reads busy (``services.fleet``):
   task waited for a CPU, busy at ``busy_cpu_psi``.
 - **Memory**: :func:`aisquare.core.memory.headroom`'s pressure, busy at ``busy_memory``.
   While it is at warn or worse on macOS, the reading also names the file-event service when
-  it holds 2 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
+  it holds 1 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
   owner's Mac that held 11 GB while every hold said only "memory pressure warn".
 - **Power saver** (PS1): while the person's power saver is on and rlx is over its CPU or
   memory limit (``services.power_saver``), read there and handed to :func:`evaluate` first
@@ -216,11 +216,11 @@ def read(thresholds: Thresholds) -> Reading:
 
 
 def file_events_held(head: memory.Headroom) -> int | None:
-    """fseventsd's resident size, read only while memory pressure is at warn or worse: the
-    one time a hold would name it, so a calm machine's every read costs no ``ps``."""
+    """fseventsd's footprint, read only while memory pressure is at warn or worse: the one
+    time a hold would name it, so a calm machine's every read costs no ``ps`` or ``top``."""
     if head.pressure not in ("warn", "critical"):
         return None
-    return file_events_core.resident_bytes()
+    return file_events_core.footprint_bytes()
 
 
 def evaluate(
@@ -234,7 +234,7 @@ def evaluate(
 ) -> Reading:
     """The readings against ``thresholds``: one signal each, in the order a hold names them.
     Linux's CPU pressure is listed only where the kernel has it. ``file_events``: fseventsd's
-    resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
+    footprint (:func:`aisquare.core.file_events.footprint_bytes`), which the memory
     signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92).
 
     ``first``: signals read elsewhere that go before the machine's own, so ``fleet capacity``
@@ -281,8 +281,7 @@ def _memory_signal(head: memory.Headroom, at: str, held: int | None = None) -> S
     if head.psi_some_avg10 is not None:
         value += f" (PSI some avg10 {head.psi_some_avg10:g})"
     if held is not None and file_events_core.heavy(held):
-        said = file_events_core.size_said(held)
-        value += f" ({file_events_core.SERVICE}, macOS's file-event service, holds {said})"
+        value += f" ({file_events_core.holds_said(held)})"
     if at == "off":
         return Signal("memory pressure", value, threshold, "off")
     if head.pressure == "unknown":
