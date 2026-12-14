@@ -88,6 +88,15 @@
           "maximum": 127,
           "minimum": 1
         },
+        "size_owner": {
+          "description": "The client that owns its size (`pty.claim_size`), by the name its `hello` gave, such\nas `rlx-tui`, for people to read. Absent while no connection owns it.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "not": {
+            "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+          }
+        },
         "started_at": {
           "description": "When it started, in RFC 3339 UTC.",
           "type": "string",

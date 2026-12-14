@@ -71,15 +71,17 @@ is refused, `no_versioned_form`, with exit 70. Without `--schema-version`, `--js
 | `gate-audit-reply.json` | `gate.audit`'s reply: `{records: [{time, type, data}], unreadable}`, the latest records of `<home>/rlxd/gate-audit.jsonl`, oldest first. Each is a `gate.paired`, `gate.pair_answered`, `gate.unpaired` or `gate.pair_undone`, with that type's data |
 | `settings-delete.json` | `settings.delete`'s params: `{key, expected_version?}`. The reply is the setting at version 0 |
 | `pty-spawn.json` | `pty.spawn`'s params (1.4): `{argv, cols, rows, cwd?, env?, label?}`. `env` sets a variable, or removes it with `null`. Sizes are 1 to 1000 cells |
-| `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |
+| `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize`, `pty.claim_size` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |
 | `pty-write.json` | `pty.write`'s params: `{pty_id}` and exactly one of `text`, `keys` (tmux's key names) and `paste` (a bracketed paste) |
-| `pty-resize.json` | `pty.resize`'s params: `{pty_id, cols, rows}` |
+| `pty-resize.json` | `pty.resize`'s params: `{pty_id, cols, rows, unless_owned?}` |
+| `pty-claim-size.json` | `pty.claim_size`'s params: `{pty_id, cols, rows}` |
 | `pty-screen.json` | `pty.screen`'s params: `{pty_id, scrollback?, keep_trailing_spaces?, include_modes?}`, at most 50,000 lines of history; `keep_trailing_spaces: true` prints as `capture-pane -N` does; `include_modes: true` adds the reply's `modes` and `main_screen` |
 | `pty-screen-reply.json` | `pty.screen`'s reply, and a `pty.snapshot`'s data: `{pty_id, text, cursor{x, y, visible}, cols, rows, alternate, history, exited, status?, signal?, error?, seq}`. `text` is byte for byte what `tmux capture-pane -e -p` prints, or `-e -p -N` when the call or stream asked to keep trailing spaces. `status` comes exactly when `exited`. With `include_modes`, and only then, `modes{scroll_region[top, bottom], wrap, insert, origin, cursor_keys_app, keypad_app, mouse{standard, button, any, sgr, utf8}, bracketed_paste, focus_events, extended_keys}` and `main_screen`: `{text, cursor{x, y} or null}` while `alternate`, null otherwise |
 | `pty-subscribe.json` | `pty.subscribe`'s params: `{pty_id, read_only, keep_trailing_spaces?, include_modes?}`; with either flag, every snapshot of that stream is printed so |
 | `pty-kill.json` | `pty.kill`'s params: `{pty_id}` |
-| `pty-list-reply.json` | `pty.list`'s reply: `{ptys: [{pty_id, label?, argv, cwd, pid, cols, rows, started_at, exited, status?, signal?, error?}]}`, in the order they started |
+| `pty-list-reply.json` | `pty.list`'s reply: `{ptys: [{pty_id, label?, argv, cwd, pid, cols, rows, started_at, exited, status?, signal?, error?, last_output_at?, size_owner?}]}`, in the order they started |
 | `pty-output.json` | `pty.output`'s data, on the `pty` topic: `{pty_id, bytes_b64}`, the process's bytes in standard base64 |
+| `pty-resized.json` | `pty.resized`'s data, on the `pty` topic: `{pty_id, cols, rows}`, a size the PTY did not have |
 | `pty-exited.json` | `pty.exited`'s data, on the `pty` topic: `{pty_id, status, signal?, error?}` |
 | `run-start.json` | `run.start`'s params (7.5): `{run_id, kind, prompt?, mount, needs_connectors?, connectors?, account?, output_schema?, persist_session?, space?, append_system_prompt?, partial?, timeout_s?, deadline_ms?, pinned_call?, needs_you_when?, job_id?}`. `run_id` is a lower-case UUID, Claude Code's session id; `space` follows the space name rule; each of `needs_connectors` and `connectors` is a connector's id (1 to 256 bytes, no control character); `account` is a slot, from 1 (task #15: `connectors` routes the run to an account holding them, `account` pins one) |
 | `run-ref.json` | One run by id, `{run_id}`: `run.start`'s reply, and `run.cancel`'s and `run.get`'s params |
@@ -307,8 +309,18 @@ every connection's `pty.list`.
   describes it, whose `seq` the stream goes on from. Every snapshot of a stream that
   asked to keep trailing spaces or to include the modes does so, and only that stream's.
   Then come the PTY's `pty.output` and `pty.exited` events. A client too slow to keep up
-  never holds the PTY back: what it missed is dropped, and it gets a new `pty.snapshot`.
+  never holds the PTY back: what it missed is dropped, and it gets a new `pty.snapshot`. It
+  gets one for each new size too, after the output before it, at most one every 100 ms while
+  the size goes on changing, the last the final size. A snapshot stands for everything up to
+  its `seq`, so one that says `exited` can be all a stream hears of the process's end.
   The reply, `{seq}`, ends the stream once the PTY is killed or rlxd stops.
+- **The size's owner.** `pty.claim_size` resizes the PTY and owns its size until its
+  connection ends or another claims it. `pty.resize` with `unless_owned: true` gets
+  `size_owned`, with `detail.client`, while another connection owns it; without it, a resize
+  is made whoever does, and the claim stands. `size_owner` in `pty.list` is the owner's
+  `hello` name, for people: its control characters dropped, and cut at 128 characters. An
+  rlxd from before these ignores `unless_owned`, and answers `pty.claim_size` with
+  `unknown_method`: send it a plain `pty.resize`.
 - **Output is kept apart.** rlxd keeps `pty.output` events in a budget of their own, so
   a busy PTY never pushes another topic's events out. A stream that asked for `pty` gets
   a `daemon.gap {from, to, topics: ["pty"]}` when output it hadn't read was dropped, and
@@ -317,14 +329,14 @@ every connection's `pty.list`.
   has it after a flood of output.
 - **Who may do what.**
 
-  | Role | `pty.list` | `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
+  | Role | `pty.list` | `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.claim_size`, `pty.kill`, `pty.subscribe {read_only: false}` |
   |---|---|---|---|---|
   | `cli`, `tui` | yes | yes | yes | yes |
   | `app` | yes | yes | no | no |
   | `remote` | yes | no | no | no |
 
   `remote` reads and writes no PTY in 0.11.0 (hub #4574, #4436), and no PTY's
-  `pty.output` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
+  `pty.output`, `pty.resized` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
   sign-in's PTY out for it. The fleet agents' panes come to `remote` with 1.8, through a
   dedicated, gated verb. Any other call gets `role_not_allowed`, with `detail.role` and
   `detail.method`. A connection subscribed to a PTY read-only gets `read_only` for its

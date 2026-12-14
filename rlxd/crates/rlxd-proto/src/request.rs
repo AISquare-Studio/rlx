@@ -231,6 +231,9 @@ pub mod methods {
     /// Resizes a PTY: [`PtyResizeParams`](crate::PtyResizeParams) in,
     /// [`PtyRef`](crate::PtyRef) out.
     pub const PTY_RESIZE: &str = "pty.resize";
+    /// Resizes a PTY and owns its size until the connection ends or another claims it:
+    /// [`PtyClaimSizeParams`](crate::PtyClaimSizeParams) in, [`PtyRef`](crate::PtyRef) out.
+    pub const PTY_CLAIM_SIZE: &str = "pty.claim_size";
     /// A PTY's screen, as `tmux capture-pane -e -p` prints it:
     /// [`PtyScreenParams`](crate::PtyScreenParams) in, [`PtyScreen`](crate::PtyScreen) out.
     pub const PTY_SCREEN: &str = "pty.screen";
