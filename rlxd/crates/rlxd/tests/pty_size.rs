@@ -556,6 +556,65 @@ fn a_pty_whose_process_outlives_its_kill_still_says_its_end_once() {
     assert_eq!(ends, 1);
 }
 
+/// A program that prints faster than its client reads leaves the stream with more to send for
+/// ever. What the client asks on that connection is read between batches all the same: a
+/// Ctrl-C into a flood is what ends it.
+#[test]
+fn rlxd_push_a_key_typed_into_a_flood_never_waits_for_the_stream_to_catch_up() {
+    let home = TestHome::new();
+    home.start();
+    let mut one = connect_as(&home, Role::Tui, "one");
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/q",
+            "/c",
+            "for /l %i in (0,0,1) do @echo a flood of words"
+        ])
+    } else {
+        json!(["sh", "-c", "exec yes 'a flood of words'"])
+    };
+    let id = spawn(&mut one, &argv);
+    let mut command = home.command(&["pipe", "--role", "tui"]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = launch(&mut command).expect("rlxd starts");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut ask = |frame: Value| {
+        std::io::Write::write_all(&mut stdin, format!("{frame}\n").as_bytes()).unwrap();
+    };
+    ask(json!({"id": 1, "method": "pty.subscribe",
+        "params": {"pty_id": id, "read_only": false}}));
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+    let (mut read, mut asked) = (0, None);
+    let mut took = None;
+    for line in lines {
+        read += 1;
+        if read % 10 == 0 {
+            std::thread::sleep(Duration::from_millis(10)); // a client busy with other things
+        }
+        if read == 300 {
+            ask(json!({"id": 2, "method": "pty.write",
+                "params": {"pty_id": id, "keys": ["C-c"]}}));
+            asked = Some(Instant::now());
+        }
+        let Some(since) = asked else { continue };
+        if serde_json::from_str::<Value>(&line.unwrap()).unwrap()["id"] == 2 {
+            took = Some(since.elapsed());
+            break;
+        }
+        if since.elapsed() > LIMIT {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let took = took.expect("the key was never read");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    eventually("the Ctrl-C ended the flood", || {
+        listed(&mut one, &id)["exited"] == true
+    });
+}
+
 /// A client that reads nothing while its PTY ends, and while so much else happens that the
 /// bus drops that end, is told it all the same.
 #[test]
@@ -629,6 +688,8 @@ fn a_claim_sizes_the_pty_and_keeps_a_view_that_only_looks_from_resizing_it() {
     let now = listed(&mut other, &id);
     assert_eq!((&now["cols"], &now["rows"]), (&json!(100), &json!(30)));
     assert_eq!(now["size_owner"], "rlx-tui");
+    let screen = done(&mut other, "pty.screen", &json!({"pty_id": id}));
+    assert_eq!(screen["size_owner"], "rlx-tui", "a screen says it too");
     let error = refused(&mut other, "pty.resize", &looks(90));
     assert_eq!(error["code"], "size_owned", "{error}");
     assert_eq!(error["detail"], json!({"client": "rlx-tui"}), "{error}");
@@ -670,14 +731,14 @@ fn a_claim_ends_with_its_connection_however_that_ends() {
     nobodys(&mut one, "a closed connection owns nothing");
 
     // A client that is killed (SIGKILL; TerminateProcess on Windows) says nothing.
-    let mut command = home.command(&["pipe"]);
+    let mut command = home.command(&["pipe", "--client", "rlx-tui:1:ssh"]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = launch(&mut command).expect("rlxd starts");
     let claim = json!({"id": 1, "method": "pty.claim_size", "params": size(110, 30, &id)});
     let mut stdin = child.stdin.take().unwrap();
     std::io::Write::write_all(&mut stdin, format!("{claim}\n").as_bytes()).unwrap();
     eventually("it owns the size", || {
-        listed(&mut one, &id)["size_owner"] == "rlxd-pipe"
+        listed(&mut one, &id)["size_owner"] == "rlx-tui:1:ssh"
     });
     child.kill().unwrap();
     child.wait().unwrap();

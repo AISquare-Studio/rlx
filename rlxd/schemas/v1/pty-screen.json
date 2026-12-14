@@ -12,6 +12,13 @@
       "description": "Keeps each line's trailing spaces, as `capture-pane -N` does: every line is\nprinted to the width tmux allocated it, so a coloured cell at a line's end keeps\nits space. Absent or false, they are dropped, as `capture-pane -e -p` drops them.\nAn rlxd from before this field ignores it, whatever its value, and drops them.",
       "type": "boolean"
     },
+    "limit": {
+      "description": "Prints only the first `limit` rows of what it would print, history included, 1 to\n1000: a view scrolled far back shows one screen of it. Absent is all of them. An rlxd\nfrom before this field ignores it and prints them all.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 1
+    },
     "pty_id": {
       "description": "The PTY.",
       "type": "string",

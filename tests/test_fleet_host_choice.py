@@ -718,9 +718,9 @@ def test_a_setting_flip_leaves_a_running_agent_where_it_runs(
     assert tmux.spawned == []
 
 
-def test_the_tuis_view_of_an_agent_on_rlxd_types_and_sizes_nothing() -> None:
-    """Q6's v1: a read-only ``pty.screen`` view; keys reach the agent through
-    ``fleet attach --label``."""
+def test_the_tuis_view_of_an_agent_on_rlxd_does_nothing_by_process() -> None:
+    """By process, on the UI's thread, the view of an agent on rlxd does nothing: what a person
+    types goes through the pane's own connection (tests/test_rlxd_pane.py, #89)."""
     asked: list[str] = []
 
     def call(method: str, params: dict[str, Any]) -> dict[str, Any]:

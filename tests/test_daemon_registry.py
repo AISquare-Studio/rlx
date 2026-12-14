@@ -113,6 +113,40 @@ from tests.test_home_move_stops_rlxd import (  # noqa: E402, F401 - the rows and
     with_rlxd,
 )
 
+# tests/test_rlxd_pane.py's real-rlxd rows (#89: a PTY in the TUI, live and typed into; on
+# Windows its only live pane), imported for the same reason, with their fixture.
+from tests.test_rlxd_pane import (  # noqa: E402, F401 - the rows and fixture, by name
+    ptys,
+    test_a_click_lands_on_the_row_it_was_made_on_in_a_pty_taller_than_the_pane,
+    test_a_click_the_program_is_sent_takes_the_size_back,
+    test_a_connection_that_takes_long_to_open_never_leaves_the_pane_read_only,
+    test_a_copy_the_program_makes_after_a_drag_reaches_the_clipboard_and_no_other,
+    test_a_hidden_pane_has_no_connection_and_owns_no_size,
+    test_a_killed_connection_comes_back_and_types_again,
+    test_a_pane_left_with_a_button_down_tells_the_program_it_came_up,
+    test_a_pane_opened_on_a_pty_another_client_sizes_leaves_it_and_says_whose_it_is,
+    test_a_pane_scrolled_far_back_fetches_one_screen_of_it,
+    test_a_pane_that_leaves_a_stuck_rlxd_holds_nothing_up_and_leaves_nothing_behind,
+    test_a_pty_taller_than_the_pane_shows_the_rows_in_use,
+    test_a_shift_click_and_a_double_click_are_the_tuis_own_and_leave_a_fit,
+    test_a_stuck_rlxd_never_holds_the_ui_up,
+    test_a_terminal_resized_behind_another_tab_sizes_the_pty_when_its_tab_is_back,
+    test_a_text_longer_than_one_write_arrives_whole_and_before_what_is_typed_after_it,
+    test_an_ended_program_and_a_pty_that_went_say_so_and_the_pane_goes_on,
+    test_every_key_paste_and_mouse_gesture_reaches_the_program_as_on_tmux,
+    test_input_that_went_with_its_connection_is_told_and_never_sent_again,
+    test_opening_a_pane_and_typing_size_the_pty_and_another_s_fit_stands_until_a_key,
+    test_resizing_the_terminal_sizes_the_pty_but_not_one_another_types_in,
+    test_rlxd_push_a_frame_reaches_the_tui_within_100_ms_of_output,
+    test_rlxd_push_a_key_is_on_screen_at_once_and_starts_no_process,
+    test_rlxd_push_ctrl_c_stops_a_flood_though_the_pane_reads_slowly,
+    test_the_agents_view_shows_it_live_and_types_into_it,
+    test_the_tuis_own_keys_and_tabs_leave_a_fit_and_a_key_into_the_pane_takes_it_back,
+    test_what_is_typed_and_pasted_reaches_the_program,
+    test_with_pane_clipboard_off_a_programs_copy_is_not_taken_and_its_person_is_told_once,
+    test_without_a_connection_the_pane_shows_the_agent_and_says_it_is_read_only,
+)
+
 # tests/test_rlxd_pipe.py's real-rlxd rows (#89: the TUI's kept connection, whose pipe on
 # Windows no other OS stands in for), imported for the same reason, with their fixture.
 from tests.test_rlxd_pipe import (  # noqa: E402, F401 - the rows and fixture, by name

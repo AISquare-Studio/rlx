@@ -48,8 +48,11 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -71,6 +74,7 @@ from aisquare.core.tmux import (
     WindowInfo,
     check_key_names,
     framed,
+    pane_clipboard_on,
 )
 
 _log = logging.getLogger(__name__)
@@ -99,6 +103,10 @@ more, and answers only then (``rlxd/crates/rlxd/src/serve.rs``)."""
 START_SECONDS = 60.0
 """How long :func:`ensure_running` goes on while an rlxd that is stopping holds the home's lock
 (up to about 30 s), or one that is starting has yet to answer."""
+COPIES = 5
+"""How many of a program's copies a view keeps (:class:`RlxdView`)."""
+NOT_TAKEN = "not-taken"
+"""What a kept copy is named after when ``[fleet] pane_clipboard`` is off: it has no text."""
 WRITE_BYTES = 120 * 1024
 """The most text one ``pty.write`` is given, under rlxd's 128 KiB."""
 
@@ -418,7 +426,7 @@ def _refuse(argv: Sequence[str], stdin: bytes | None) -> Completed:
     raise RlxdUnreachable(f"rlxd runs no tmux command ({' '.join(argv[1:3])})")
 
 
-def _parts(text: str) -> list[str]:
+def text_parts(text: str) -> list[str]:
     """``text`` in pieces of at most :data:`WRITE_BYTES` of UTF-8, none cut inside a character."""
     data, pieces, start = text.encode("utf-8"), [], 0
     while len(data) - start > WRITE_BYTES:
@@ -429,6 +437,43 @@ def _parts(text: str) -> list[str]:
         start = end
     tail = data[start:].decode("utf-8")
     return [*pieces, tail] if tail else pieces
+
+
+def screen_facts(pty_id: str, screen: Mapping[str, Any]) -> PaneFacts:
+    """What one ``pty.screen`` says of its PTY, as a tmux pane's facts; what only a listing
+    knows (the program's name, when it last printed) is left out. ``size_owner`` is the name of
+    the client that owns the size (``services.rlxd_control.tui_name``), not a tmux claim."""
+    cursor, modes = screen.get("cursor"), screen.get("modes")
+    at: Mapping[str, Any] = cursor if isinstance(cursor, dict) else {}
+    mouse = modes.get("mouse") if isinstance(modes, dict) else None
+    asked: Mapping[str, Any] = mouse if isinstance(mouse, dict) else {}
+    return PaneFacts(
+        pane_id=pty_id,
+        width=int(screen.get("cols") or 0),
+        height=int(screen.get("rows") or 0),
+        cursor_x=int(at.get("x") or 0),
+        cursor_y=int(at.get("y") or 0),
+        cursor_visible=bool(at.get("visible", True)),
+        alternate_on=bool(screen.get("alternate")),
+        history_size=int(screen.get("history") or 0),
+        dead=bool(screen.get("exited")),
+        dead_status=_pty_exit_code(screen),
+        in_mode=False,
+        current_command="",
+        title="",
+        mouse_on=any(asked.get(how) for how in ("standard", "button", "any")),
+        mouse_sgr=bool(asked.get("sgr")),
+        mouse_drag=any(asked.get(how) for how in ("button", "any")),
+        size_owner=str(screen.get("size_owner") or ""),
+    )
+
+
+def frame_of(screen: Mapping[str, Any], params: Mapping[str, Any]) -> Capture:
+    """``pty.screen``'s reply to ``params`` as a frame: a newline after every row, the last
+    one's too."""
+    rows = str(screen.get("text") or "").split("\n")[:-1]
+    scrollback = int(params.get("scrollback") or 0)
+    return framed(rows, None, screen_facts(str(params["pty_id"]), screen), scrollback)
 
 
 def _label(name: str) -> str:
@@ -624,22 +669,9 @@ class RlxdHost(TmuxServer):
     def _facts(self, pty_id: str, screen: Mapping[str, Any]) -> PaneFacts:
         info = self._info(pty_id) or {}
         names = self._names_of([info]) if info and not screen.get("exited") else {}
-        cursor = screen.get("cursor")
-        at: Mapping[str, Any] = cursor if isinstance(cursor, dict) else {}
-        return PaneFacts(
-            pane_id=pty_id,
-            width=int(screen.get("cols") or 0),
-            height=int(screen.get("rows") or 0),
-            cursor_x=int(at.get("x") or 0),
-            cursor_y=int(at.get("y") or 0),
-            cursor_visible=bool(at.get("visible", True)),
-            alternate_on=bool(screen.get("alternate")),
-            history_size=int(screen.get("history") or 0),
-            dead=bool(screen.get("exited")),
-            dead_status=_pty_exit_code(screen),
-            in_mode=False,
+        return replace(
+            screen_facts(pty_id, screen),
             current_command=self._command(info, names),
-            title="",
             last_output=_when(info.get("last_output_at")),
         )
 
@@ -704,7 +736,7 @@ class RlxdHost(TmuxServer):
         (:data:`WRITE_BYTES`). One after the first that fails is :class:`TmuxPartlyTyped`: the
         ones before it are in."""
         size, sent = len(text.encode("utf-8")), 0
-        for part in _parts(text):
+        for part in text_parts(text):
             try:
                 self._call("pty.write", {"pty_id": pane_id, kind: part})
             except RlxdUnreachable as exc:
@@ -793,12 +825,42 @@ class RlxdHost(TmuxServer):
 
 
 class RlxdView(RlxdHost):
-    """A PTY of rlxd's to look at and not type into: the TUI's view of an agent on rlxd (#88,
-    Q6's v1), its screen read off ``pty.screen`` as :class:`RlxdHost` reads it. Keys, pastes and
-    resizes go nowhere; ``rlx fleet attach --label`` is how keys reach the agent."""
+    """The PTY one pane of the TUI shows (#89): live, and typed into, through that pane's own
+    client (``services.rlxd_control.RlxdControl``), never through this handle. What the pane
+    would do by process, on the UI's thread, does nothing here: without a connection the pane is
+    read-only, and says so.
+
+    ``copies`` is the text the program copied lately, as a terminal's OSC 52: a pane looks for a
+    copy where it looks for one of tmux's, in its server's paste buffers."""
+
+    def __init__(self, socket: str, call: Call | None = None, names: Names | None = None) -> None:
+        super().__init__(socket, call, names)
+        self._control = True
+        self.copies: deque[tuple[str, str]] = deque(maxlen=COPIES)
+        self._copied = 0
+        self._copying = threading.Lock()
+        """``copies`` is added to on the connection's thread, and read on the UI's."""
+
+    def copied(self, text: str) -> None:
+        """The program copied ``text``: a new buffer each time, as tmux makes one, so the same
+        words copied again are seen to be. With ``[fleet] pane_clipboard`` off, read at each
+        copy, the text is dropped here, and the buffer says only that (:data:`NOT_TAKEN`)."""
+        taken = pane_clipboard_on()
+        with self._copying:
+            self._copied += 1
+            name = "copy" if taken else NOT_TAKEN
+            self.copies.append((f"{name}-{self._copied}", text if taken else ""))
+
+    def list_buffers(self) -> list[str]:
+        with self._copying:
+            return [name for name, _ in reversed(self.copies)]
+
+    def show_buffer(self, name: str) -> str | None:
+        with self._copying:
+            return next((text for known, text in self.copies if known == name), None)
 
     def send_keys(self, pane_id: str, *keys: str) -> None:
-        """Nothing: a view of an agent on rlxd types into it through ``fleet attach`` alone."""
+        """Nothing, by process: a pane with no connection types nothing."""
 
     def send_literal(self, pane_id: str, text: str) -> None:
         """Nothing, as :meth:`send_keys`."""
@@ -810,13 +872,13 @@ class RlxdView(RlxdHost):
         """Nothing, as :meth:`send_keys`."""
 
     def resize(self, pane_id: str, width: int, height: int) -> None:
-        """Nothing: the PTY keeps the size its spawn or its attached terminal gave it."""
+        """Nothing, as :meth:`send_keys`."""
 
     def resize_unless_owned(
         self, pane_id: str, width: int, height: int, *, owner_pid: int, gone: str | None = None
     ) -> str | None:
-        """``None``, sized as far as a view goes: it sizes nothing (:meth:`resize`)."""
+        """Nothing, as :meth:`send_keys`: ``None``, as for a size nobody refused."""
         return None
 
     def claim_size(self, pane_id: str, owner: Any, width: int, height: int) -> None:
-        """Nothing, as :meth:`resize`."""
+        """Nothing, as :meth:`send_keys`."""

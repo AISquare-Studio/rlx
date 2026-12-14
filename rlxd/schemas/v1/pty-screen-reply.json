@@ -76,6 +76,15 @@
       "maximum": 127,
       "minimum": 1
     },
+    "size_owner": {
+      "description": "The client that owns the PTY's size, as `pty.list` names it ([`PtyInfo`]), so a view\nthat draws the screen says who sizes it without asking again. Absent while no\nconnection owns it.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "not": {
+        "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+      }
+    },
     "status": {
       "description": "Its exit status, once it has ended: its exit code, or 128 plus the signal that\nended it, as a shell reports one.",
       "type": "integer",

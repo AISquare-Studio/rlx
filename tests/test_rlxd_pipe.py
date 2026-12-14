@@ -39,6 +39,12 @@ if how == "refused":
 if how == "no-hello":
     sys.stdin.read()
 say(id=0, ok=True, data={})
+if how == "reads-nothing":
+    time.sleep(600)
+if how == "floods":
+    while True:
+        say(type="pty.output", data={})
+        time.sleep(0.02)
 kept = []
 for line in sys.stdin:
     asked = json.loads(line)
@@ -115,7 +121,7 @@ def test_nothing_is_opened_but_for_a_live_pty_or_a_screen(fake: Fake) -> None:
     assert fake.starts() == []
     fake.kept.heard_by_process("pty.screen", {"exited": True}, command)
     assert fake.kept.pipe is not None, "a screen is read to be shown, its program's end too"
-    _until("one was started", lambda: fake.starts() == ["pipe --role cli"])
+    _until("one was started", lambda: fake.starts() == ["pipe --role cli --client rlx"])
 
 
 def test_only_one_is_open_however_often_there_is_something_to_show(fake: Fake) -> None:
@@ -132,9 +138,9 @@ def test_two_threads_that_see_one_at_once_open_one(
     """The TUI's tick reads in a thread, while a pane on screen reads in the UI's."""
     spawn = rlxd_pipe._spawn_pipe
 
-    def slowly(command: tuple[str, ...]) -> subprocess.Popen[bytes]:
+    def slowly(command: tuple[str, ...], client: str) -> subprocess.Popen[bytes]:
         time.sleep(0.3)
-        return spawn(command)
+        return spawn(command, client)
 
     monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", slowly)
     command = fake.command("answers")
@@ -165,7 +171,7 @@ def test_a_process_that_keeps_none_asks_as_it_always_did(monkeypatch: pytest.Mon
             return LIVE
 
     monkeypatch.setattr(upgrade_daemons, "find_rlxd", One)
-    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", lambda command: pytest.fail("one was opened"))
+    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", lambda *a: pytest.fail("one was opened"))
     assert rlxd_host._call_rlxd("pty.list", {}) == LIVE
     assert asked == ["pty.list"]
 
@@ -283,6 +289,89 @@ def test_a_refusal_is_the_same_refusal_either_way(fake: Fake) -> None:
     assert refused.value.code == rlxd_host.UNKNOWN_PTY
     assert refused.value.said == "none"
     assert fake.kept.pipe is not None, "a refusal is an answer"
+
+
+def test_one_that_finishes_is_answered_first_and_takes_nothing_more(fake: Fake) -> None:
+    """A pane that leaves the screen: what was typed into it last still arrives."""
+    answers: list[Any] = []
+    ended: list[bool] = []
+    pipe = rlxd_pipe.RlxdPipe(fake.command("answers"), on_end=lambda: ended.append(True))
+    for n in range(50):  # some still to be written as it finishes
+        assert pipe.ask_on_pipe("status", {"n": n}, answers.append)
+    pipe.finish()
+    assert not pipe.ask_on_pipe("status", {}, answers.append), "it took one more"
+    _until("its process ended", lambda: _gone(pipe) and ended == [True])
+    assert [a and a["data"]["asked"]["params"]["n"] for a in answers] == list(range(50))
+
+
+def test_one_that_finishes_waits_a_second_for_its_answers_and_no_longer(fake: Fake) -> None:
+    answers: list[Any] = []
+    pipe = rlxd_pipe.RlxdPipe(fake.command("silent"))
+    _until("hello is answered", lambda: pipe.ready)
+    pipe.ask_on_pipe("status", {}, answers.append)
+    asked = time.monotonic()
+    pipe.finish()
+    assert time.monotonic() - asked < 0.5, "it held who lets go of it up"
+    assert answers == []
+    _until("its process ended", lambda: _gone(pipe))
+    assert 0.8 < time.monotonic() - asked < 5
+    assert answers == [None]
+
+
+def test_one_that_delivers_a_flood_is_not_silent_though_an_answer_is_behind(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = rlxd_pipe.RlxdPipe(fake.command("floods"), on_event=lambda _: None)
+    quiet = rlxd_pipe.RlxdPipe(fake.command("silent"))
+    _until("both are let in", lambda: pipe.ready and quiet.ready)
+    assert not quiet.silent_for(0.0), "nothing was asked of it"
+    for one in (pipe, quiet):
+        one.ask_on_pipe("pty.write", {}, lambda _: None)
+    time.sleep(0.6)
+    assert quiet.silent_for(0.5) and not pipe.silent_for(0.5)
+    monkeypatch.setattr(rlxd_pipe, "BEHIND_SECONDS", 0.5)
+    assert pipe.silent_for(0.5), "an answer that never comes is waited for without end"
+    pipe.let_go()
+    quiet.let_go()
+
+
+def test_one_whose_process_reads_nothing_holds_nobody_up_and_is_ended(fake: Fake) -> None:
+    """Its writer is stuck in a write, where no time limit of its own is looked at."""
+    answers: list[Any] = []
+    pipe = rlxd_pipe.RlxdPipe(fake.command("reads-nothing"))
+    _until("hello is answered", lambda: pipe.ready)
+    for _ in range(4):
+        pipe.ask_on_pipe("status", {"long": "x" * 1_000_000}, answers.append)
+    threads = [t for t in threading.enumerate() if t.name.startswith("rlxd-pipe")]
+    asked = time.monotonic()
+    pipe.finish()
+    assert time.monotonic() - asked < 0.1, "it held who lets go of it up"
+    rlxd_pipe.stop_keeping()
+    assert time.monotonic() - asked < 1.0, "the TUI's end waits a moment, and no longer"
+    _until("its process ended", lambda: _gone(pipe))
+    assert time.monotonic() - asked < rlxd_pipe.ENDED_SECONDS + 3
+    _until("its threads ended", lambda: not any(t.is_alive() for t in threads))
+    assert answers == [None] * 4 and pipe not in rlxd_pipe._FINISHING
+
+
+def test_the_tuis_end_waits_for_what_is_still_to_be_written_and_not_for_its_answer(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key typed as the TUI quits: the process that carries it outlives this one, its writer
+    does not."""
+    monkeypatch.setattr(rlxd_pipe, "WRITTEN_SECONDS", 20.0)
+    monkeypatch.setattr(rlxd_pipe, "ANSWER_SECONDS", 20.0)
+    monkeypatch.setattr(rlxd_pipe, "ENDED_SECONDS", 30.0)
+    answers: list[Any] = []
+    pipe = rlxd_pipe.RlxdPipe(fake.command("silent"))
+    _until("hello is answered", lambda: pipe.ready)
+    for _ in range(1000):
+        pipe.ask_on_pipe("pty.write", {"text": "x" * 30_000}, answers.append)
+    pipe.finish()
+    assert not pipe._written.is_set(), "there was nothing to wait for"
+    rlxd_pipe.stop_keeping()
+    assert pipe._written.is_set() and answers == [], "it waited for too little, or too much"
+    pipe.let_go()
 
 
 def test_the_tuis_end_ends_it_for_good(fake: Fake) -> None:
@@ -406,7 +495,7 @@ def test_the_tui_keeps_one_from_its_start_to_its_end_and_opens_none_by_itself(
     """A home whose agents all run on tmux, or that has none, never starts a process for it."""
     from aisquare.cli.ui.app import FleetApp
 
-    def none(command: object) -> subprocess.Popen[bytes]:
+    def none(command: object, client: str) -> subprocess.Popen[bytes]:
         pytest.fail(f"a tmux-only home opened one: {command}")
 
     monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", none)

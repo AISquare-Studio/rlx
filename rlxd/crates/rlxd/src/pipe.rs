@@ -31,19 +31,16 @@ use tokio::io::{self, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, Buf
 use crate::cli::{self, AskError};
 use crate::out;
 
-/// The `client` its `hello` names.
-const CLIENT: &str = "rlxd-pipe";
-
 /// `hello`'s id, which the caller's own requests leave alone.
 const HELLO_ID: u32 = 0;
 
-/// `rlxd pipe --role <role>`.
-pub fn pipe(role: &str) -> ExitCode {
+/// `rlxd pipe --role <role> --client <client>`.
+pub fn pipe(role: &str, client: &str) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
         Err(e) => return cli::report(AskError::NotRunning(e.to_string())),
     };
-    let hello = match hello(&home, role) {
+    let hello = match hello(&home, role, client) {
         Ok(hello) => hello,
         Err(error) => return cli::report(error),
     };
@@ -66,9 +63,9 @@ pub fn pipe(role: &str) -> ExitCode {
 }
 
 /// `hello`'s frame, with its newline.
-fn hello(home: &Home, role: &str) -> Result<String, AskError> {
+fn hello(home: &Home, role: &str, client: &str) -> Result<String, AskError> {
     let token = cli::token_for(home, &cli::Target::default())?;
-    let params = cli::hello_params(&token, &json!(PROTOCOL_VERSION), CLIENT, role);
+    let params = cli::hello_params(&token, &json!(PROTOCOL_VERSION), client, role);
     let failed = |e: &dyn std::fmt::Display| AskError::Failed(e.to_string());
     let request =
         Request::new(RequestId::from(HELLO_ID), methods::HELLO, params).map_err(|e| failed(&e))?;

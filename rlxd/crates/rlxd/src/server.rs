@@ -2696,6 +2696,27 @@ where
             if send_lines(writer, &lines).await.is_err() {
                 return end_watch(session, Flow::Close);
             }
+            // Between batches too: a program that prints faster than its client reads leaves
+            // more to send for ever, and a Ctrl-C into it, or the app's drop from the gate,
+            // would wait for the end of that.
+            tokio::select! {
+                biased;
+                () = kicked(session) => {
+                    drain_before_drop(daemon, &mut subscription, writer).await;
+                    return end_watch(session, Flow::Dropped);
+                }
+                frame = watch.next_line(frames), if !ending => {
+                    if let Some(flow) =
+                        answer_in_stream(daemon, session, frames, writer, watch, frame).await
+                    {
+                        if matches!(flow, Flow::Dropped) {
+                            drain_before_drop(daemon, &mut subscription, writer).await;
+                        }
+                        return end_watch(session, flow);
+                    }
+                }
+                () = std::future::ready(()) => {}
+            }
         }
         if ending || subscription.cursor.is_done() {
             // Its PTY's end is the last thing a stream says, whatever it missed: the bus may

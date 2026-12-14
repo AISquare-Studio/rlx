@@ -549,7 +549,8 @@ def test_the_control_mode_client_is_made_only_for_a_pane_a_view_attached() -> No
     ``TerminalPane`` on screen (``cli/ui/terminal.py``, ``_Control``), and is asked only
     about that pane and the panes that join it on that server (``watch_pane``): each one a
     view attached (``shown_pane``: a listed status's, placed by the resolver), or a sign-in
-    window the Accounts view made itself. A client made anywhere else fails here."""
+    window the Accounts view made itself. rlxd's (``services.rlxd_control.RlxdControl``, #89)
+    is made beside it, for the one PTY on screen. A client made anywhere else fails here."""
     made = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -560,7 +561,12 @@ def test_the_control_mode_client_is_made_only_for_a_pane_a_view_attached() -> No
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == "ControlClient"
+                    and node.func.id in ("ControlClient", "RlxdControl")
                 ):
-                    made.append(f"{path.relative_to(SRC).as_posix()}:{owner.name}")
-    assert sorted(set(made)) == ["cli/ui/terminal.py:_Control", "cli/ui/terminal.py:__init__"], made
+                    made.append(f"{path.relative_to(SRC).as_posix()}:{owner.name}:{node.func.id}")
+    assert sorted(set(made)) == [
+        "cli/ui/terminal.py:_Control:ControlClient",
+        "cli/ui/terminal.py:_Control:RlxdControl",
+        "cli/ui/terminal.py:on_rlxd:RlxdControl",
+        "cli/ui/terminal.py:started_for:ControlClient",
+    ], made

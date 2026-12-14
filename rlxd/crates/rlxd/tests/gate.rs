@@ -1144,6 +1144,48 @@ fn an_app_connection_carrying_an_event_stream_is_dropped_from_the_gate_too() {
     assert!(App::connect(&home, &c3).is_ok());
 }
 
+/// A PTY that prints faster than the app reads leaves its stream more to send for ever: the
+/// drop is seen between batches, not after the last.
+#[test]
+fn an_app_is_dropped_from_the_gate_in_the_middle_of_a_flood() {
+    let home = TestHome::new();
+    home.start_dev();
+    let credential = pair_test_client(&home);
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/q",
+            "/c",
+            "for /l %i in (0,0,1) do @echo a flood of words"
+        ])
+    } else {
+        json!(["sh", "-c", "exec yes 'a flood of words'"])
+    };
+    let spawn = json!({"argv": argv, "cols": 80, "rows": 24}).to_string();
+    let run = home.rlxd(&["call", "pty.spawn", &spawn]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let mut app = App::connect(&home, &credential).unwrap();
+    let params = json!({"pty_id": run.data()["pty_id"], "read_only": true});
+    let params = params.as_object().unwrap().clone();
+    app.connection.send("pty.subscribe", params).unwrap();
+    let mut next = || {
+        std::thread::sleep(std::time::Duration::from_millis(1)); // an app busy with other things
+        match app.connection.read_incoming().unwrap() {
+            Incoming::Reply(reply) => Some(serde_json::from_str::<Value>(&reply.line).unwrap()),
+            Incoming::Event(_) => None,
+        }
+    };
+    for _ in 0..300 {
+        assert!(next().is_none(), "the flood ended");
+    }
+    let run = home.rlxd(&["gate", "unpair"]);
+    assert_eq!(run.data()["dropped"], 1, "{run:?}");
+    // What was on its way to it, some batches, and no more.
+    let last = (0..3_000).find_map(|_| next());
+    let last = last.expect("an unpaired app went on being sent the PTY's output");
+    assert_eq!(last["error"]["code"], "not_gate", "{last}");
+}
+
 #[test]
 fn combining_letters_and_fillers_cannot_dodge_the_revoked_name_rule() {
     // Review #2068, r3 minor 2: "laptop" and a combining Latin letter compared apart from
