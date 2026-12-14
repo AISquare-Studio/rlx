@@ -603,7 +603,11 @@ impl TestHome {
         self.log()
             .lines()
             .filter(|line| line.contains(&of))
-            .filter_map(|line| line.rsplit_once("; starting it again in ")?.1.strip_suffix(" ms"))
+            .filter_map(|line| {
+                line.rsplit_once("; starting it again in ")?
+                    .1
+                    .strip_suffix(" ms")
+            })
             .filter_map(|ms| ms.parse().ok())
             .collect()
     }

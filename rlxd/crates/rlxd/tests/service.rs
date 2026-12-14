@@ -248,7 +248,11 @@ mod posix {
         eventually_or(
             "started at once, and its backoff over again",
             || {
-                let first = home.waits("service").iter().filter(|ms| **ms == 250).count();
+                let first = home
+                    .waits("service")
+                    .iter()
+                    .filter(|ms| **ms == 250)
+                    .count();
                 service(&home)["restarts"].as_u64().unwrap() > starts && first == 2
             },
             || home.log(),
