@@ -57,7 +57,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_kimi, get_adapter
-from aisquare.core.agent_adapters.types import AgentScreen
+from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, TeamTask
@@ -118,15 +118,6 @@ class Waiting:
 
 
 WAITING: dict[str, Waiting] = {
-    "#117": Waiting(
-        "the spawn's receipt says its kickoff was read back off Kimi Code's input box and "
-        "acknowledged (#856, part 1), under load as at rest",
-        lambda: hasattr(AgentScreen, "composer_on_screen"),
-    ),
-    "#855": Waiting(
-        "`fleet` and Remote read Kimi Code's approval panel off its pane (KB3's screen reader)",
-        lambda: get_adapter(AGENT).screen is not None,
-    ),
     "#119": Waiting(
         "the hand-over resumes the same Kimi Code session on the other slot (KB4's carry), "
         "where step 7 sees a fresh brief",
@@ -325,6 +316,9 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
 
         with step(run, "kickoff"):
             kit.until(lambda: kit.row(label).first_prompt == "acked", 120, "its kickoff", pane)
+            # #117 (#856 part 1): the kickoff waited for Kimi Code's prompt, was read back off its
+            # input box, and was acknowledged; the receipt says so.
+            assert (receipt.prompt_typed, receipt.prompt_acked) == ("yes", True), receipt.notes
             sid = kit.until(lambda: kit.row(label).session_id, 60, "its session", pane)
             first = kit.until(lambda: kit.turns() or None, 60, "the kickoff's turn", pane)[0]
             assert task.id in first.said and TITLE in first.said, first.said
@@ -354,6 +348,19 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             card = kit.until(permission, 30, "its card on Remote's page", pane)
             assert [card["kind"] for card in page.cards(label)] == ["permission"]
             assert f"rm -rf {canary}" in f"{card['reason']} {card['excerpt']}", card
+            # #855 (KB3's screen reader): rlx reads Kimi Code's approval panel off its pane, as
+            # a dialog no line goes into, whose yes is its own Approve once.
+            reader = screen_of(get_adapter(AGENT))
+            panel = kit.until(
+                lambda: reader.modal(kit.screen(pane).splitlines()),
+                30,
+                "its approval panel read off its pane",
+                pane,
+            )
+            assert "Run this command?" in panel, panel
+            assert reader.screen_prompt is not None
+            prompt = reader.screen_prompt(kit.screen(pane).splitlines())
+            assert prompt is not None and (prompt.shape, prompt.yes_key) == ("chooser", "1"), prompt
 
         with step(run, "approve"):
             approve = next(answer["keys"] for answer in card["answers"] if answer["label"] == "1")
@@ -454,7 +461,7 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
                     "the slot's managed:kimi-code provider names a host that is not Kimi's: "
                     "nothing was sent"
                 ), read
-            asked = [path for path in stub.asked if path.endswith(("/usages", "/me"))]
+            asked = [path for path in stub.gets if path.endswith(("/usages", "/me"))]
             assert not asked, asked
 
         fleet.stop(kit.project, label)

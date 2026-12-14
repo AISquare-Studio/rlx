@@ -249,8 +249,9 @@ class Stub(ThreadingHTTPServer):
         self.script: Callable[[Turn], str | None] | None = None
         """A model's reading of a prompt that carries no directive: the directive it answers
         with (``[[bash …]]``), or ``None`` for its plain words. Not asked of a tool's result."""
-        self.asked: list[str] = []
-        """Every path asked with a ``GET``, in order."""
+        self.gets: list[str] = []
+        """Every path asked with a ``GET``, in order. Not ``asked``: the Kimi suite's
+        ``KimiService`` keeps the configs it is asked for there when a test gives it one."""
         self.refuse_next = threading.Event()
         """Set: the next main-loop request is refused with Kimi's quota 429 (``[[quota]]``)."""
 
@@ -299,7 +300,7 @@ class _Messages(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         with self.server.lock:
-            self.server.asked.append(self.path.split("?", 1)[0])
+            self.server.gets.append(self.path.split("?", 1)[0])
         self._send(404, b"{}")
 
     def do_POST(self) -> None:
