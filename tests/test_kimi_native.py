@@ -34,7 +34,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, selfcli
+from aisquare.core import agents, kimi_asks, selfcli
 from aisquare.core.agent_adapters import kimi, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
@@ -301,7 +301,11 @@ def test_a_kimi_coder_spawns_on_a_task_joins_runs_a_tool_stops_and_resumes_its_s
         # Its hooks and the board's MCP server are in its home before it starts.
         config = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
         hooked = {table["event"] for table in config["hooks"] if " hook event " in table["command"]}
-        assert hooked == {spec.event for spec in _adapter().capabilities.hooks}
+        assert hooked == {spec.event for spec in _adapter().capabilities.hooks} - {"PreToolUse"}
+        # Beside them, its guard (task #7): a PreToolUse on Bash and the ask rule it needs.
+        guards = [t for t in config["hooks"] if f" hook {kimi_asks.HOOK} " in t["command"] + " "]
+        assert [(t["event"], t["matcher"]) for t in guards] == [("PreToolUse", kimi_asks.MATCHER)]
+        assert [r for r in config["permission"]["rules"] if kimi_asks.is_ask_rule(r)]
         assert config["disable_feedback_survey"] is True
         servers = json.loads((kit.home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         assert "aisquare" in servers
@@ -568,6 +572,65 @@ def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
             ("default_permission_mode", "manual")
         ]
         assert len(settings["hooks"]) == len(_adapter().capabilities.hooks), "its hooks kept"
+        fleet.stop(kit.project, row.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )
+
+
+@pytest.mark.parametrize("intent", ["workspace:auto", "full:never"])
+def test_a_force_push_is_asked_in_ask_when_needed_and_refused_in_never_ask(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch, intent: str
+) -> None:
+    """Task #7 on Kimi Code 2.9.0 itself: a told force push, which its Ask When Needed
+    (``--yolo``) would run as routine, is asked for (rlx's hook marks it, rlx's ask rule makes
+    Kimi Code ask) and, declined, never runs; in Never Ask (``--auto``), where Kimi Code would
+    approve that ask itself, the hook refuses it and the model reads why. Both prove what unit
+    tests cannot: Kimi Code honours the mark's ``updatedInput`` and the rule's glob, and
+    journals the launch's mode where the hook reads it."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        written = kit.home.parent / f"pushed-{intent.replace(':', '-')}.txt"
+        task, _ = team.add_task("native fixture task: push", role="coder")
+        receipt = fleet.spawn(
+            kit.project, "coder", agent=AGENT, permission_mode=intent, task_id=task.id
+        )
+        row = receipt.agent
+        pane = row.pane_id
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+
+        told = f"[[bash touch {written} && git push --force origin HEAD]]"
+        fleet.tell(kit.project, row.label, told)
+
+        if intent == "workspace:auto":
+            kit.until(
+                lambda: kit.state(sid) == "attention" or written.exists(),
+                120,
+                "its approval asked",
+                pane,
+            )
+            assert not written.exists(), f"run unasked:\n{kit.screen(pane)}"
+            assert "Run this command?" in kit.screen(pane)
+            kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
+            kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+        else:
+            refused = f"rlx asks a person before {kimi_asks.FORCE}"
+            kit.until(
+                lambda: (
+                    any(refused in "".join(t.tool_results) for t in kit.turns()) or written.exists()
+                ),
+                120,
+                "the hook's refusal, read by the model",
+                pane,
+            )
+            said = "".join("".join(t.tool_results) for t in kit.turns())
+            assert "Never Ask (--auto)" in said, said
+            kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", pane)
+        assert not written.exists(), "never run"
         fleet.stop(kit.project, row.label)
         kit.until(
             lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
