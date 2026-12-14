@@ -44,6 +44,7 @@ port, so it is held for them. Also when its slot's config is gone (the slot was 
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import hmac
 import json
@@ -82,6 +83,14 @@ PORT_RANGE: Final = (20_000, 32_000)
 32768, macOS and Windows from 49152), so an outgoing connection is never handed it while the
 bridge is down and the slot's base URL keeps working when it comes back."""
 PORT_TRIES: Final = 20
+MAX_CONNECTIONS: Final = 64
+"""How many connections the bridge answers at once, each on its own thread: Claude Code keeps
+a handful (a turn, its side requests, a few subagents). One more is answered at once with a
+503 that Claude Code retries, on the accepting thread, so no client (one that opens connection
+after connection, or never sends its request) can make the bridge start threads without end."""
+WORKER_JOIN_S: Final = 5.0
+"""How long a request waits for its upstream worker once Bedrock's request was cut: the cut
+ends the worker's read at once, so it is gone well within this."""
 
 WATCH_EVERY_S: Final = 5.0
 """How often the bridge looks whether it is idle or its slot is gone."""
@@ -102,6 +111,13 @@ HEALTH: Final = "/_bridge/health"
 STOP: Final = "/_bridge/stop"
 PROOF: Final = "/_bridge/proof"
 SESSIONS: Final = "sessions"
+SESSION_SLACK_S: Final = 120.0
+"""How much later than its session says it began the process holding a session file's pid may
+have started and still count as that session: two minutes, for the clock stepping between the
+two readings. A pid recycled since started later than that. Counting a stranger's pid only
+keeps an idle bridge alive a while; missing a live session would lose the slot's port."""
+PLATFORM: Final = sys.platform
+"""The system ``core.procs``' start tokens are read for (a test names another)."""
 """Where Claude Code keeps one ``<pid>.json`` per session running in a config dir."""
 
 
@@ -117,13 +133,41 @@ def nonce_ok(nonce: str) -> bool:
     return 16 <= len(nonce) <= 128 and all(ch in "0123456789abcdef" for ch in nonce)
 
 
+TURN_AWAY_S: Final = 0.25
+"""How long the accepting thread lingers on a connection it turned away, reading what the
+client sends, so the close that follows is a clean one and never a reset that would throw away
+the 503 before the client read it. A flood past the cap is accepted no faster than this."""
+
+
+def _turn_away(sock: Any) -> None:
+    """Answer a connection past :data:`MAX_CONNECTIONS` with a 503 Claude Code retries, without
+    handling its request: a short write, the bridge's side closed, and what the client sends for
+    :data:`TURN_AWAY_S` read and dropped."""
+    body = json.dumps(
+        error_body(503, "the bridge is answering as many connections as it takes; retry")
+    ).encode()
+    head = (
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\n"
+        f"content-length: {len(body)}\r\nx-should-retry: true\r\nretry-after: 1\r\n"
+        "connection: close\r\n\r\n"
+    ).encode()
+    with contextlib.suppress(OSError, ValueError):
+        sock.settimeout(TURN_AWAY_S)
+        sock.sendall(head + body)
+        sock.shutdown(socket.SHUT_WR)
+        until = time.monotonic() + TURN_AWAY_S
+        while (left := until - time.monotonic()) > 0:
+            sock.settimeout(left)
+            if not sock.recv(65536):
+                break
+
+
 def sessions_running(config_dir: Path) -> list[int]:
     """The pids of the Claude Code sessions running on the slot now. Each keeps
     ``sessions/<pid>.json`` in its config dir while it runs (2.1.318 and later). One whose
     process is gone (killed, so its file stayed) is not counted, nor one whose pid another
-    process has now: its ``procStart`` names another start than :func:`procs.inspect` gives,
-    where the two are of one kind (macOS: both ``ps``'s start time). A name that is no pid is
-    skipped; nothing in a file can raise."""
+    process has now (:func:`_same_session`). A name that is no pid is skipped; nothing in a
+    file can raise."""
     try:
         entries = list((config_dir / SESSIONS).iterdir())
     except OSError:
@@ -140,27 +184,155 @@ def sessions_running(config_dir: Path) -> list[int]:
 
 
 def _same_session(entry: Path, pid: int) -> bool:
-    """Whether the session file's process is still ``pid``'s: true unless its ``procStart``
-    and the process's start token are of one kind and differ."""
+    """Whether ``pid`` may still be the session's process: the process that holds it now did
+    not start clearly later (:data:`SESSION_SLACK_S`) than the session says it began
+    (:func:`session_began`), both in seconds since the epoch (:func:`started_epoch`). A
+    process alive since before the session began held the pid then, so it is the session's; a
+    pid recycled since started after. Where either side cannot be told (a file being written,
+    no start in it, a process the system will not describe, a Linux without its boot time),
+    the session counts: holding the port a while longer is the cheap mistake, idling out
+    under a running session the dear one."""
     try:
         said: Any = json.loads(entry.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return True  # being written, or unreadable: the live pid decides
-    start = said.get("procStart") if isinstance(said, dict) else None
-    if not isinstance(start, str) or not start.strip():
+        return True
+    began = session_began(said)
+    if began is None:
         return True
     now = procs.inspect(pid)
-    if now is None or not now.started:
+    started = started_epoch(now.started, PLATFORM) if now is not None and now.started else None
+    if started is None:
         return True
-    written, token = " ".join(start.split()), " ".join(now.started.split())
-    one_kind = written.isdigit() == token.isdigit() and len(written.split()) == len(token.split())
-    return written == token or not one_kind
+    return started <= began + SESSION_SLACK_S
+
+
+def session_began(said: object, platform: str | None = None) -> float | None:
+    """When the session a ``sessions/<pid>.json`` describes began, in seconds since the epoch:
+    its ``startedAt`` (milliseconds since the epoch: 2.1.346 on macOS wrote 1797197919562 with
+    ``procStart`` ``Sun Dec 13 21:38:39 2026``, the same second). Without it, ``procStart``
+    on macOS only, the one system whose form has been seen (``ps``'s start time, which Claude
+    Code asks in UTC, as rlx does; read as the machine's own time too, and the later taken);
+    elsewhere its form is unknown and it is not read. ``None`` when nothing can be told."""
+    if not isinstance(said, dict):
+        return None
+    at = said.get("startedAt")
+    if isinstance(at, int | float) and not isinstance(at, bool) and 0 < at < 10**14:
+        return float(at) / 1000
+    start = said.get("procStart")
+    if (platform or PLATFORM) != "darwin" or not isinstance(start, str):
+        return None
+    as_utc = lstart_epoch(start)
+    if as_utc is None:
+        return None
+    # written in UTC (2.1.346), or in the machine's own time by a build that asks ps without
+    # TZ=UTC: the later of the two, so a live session is counted either way
+    return max(as_utc, as_utc - _utc_offset_s(as_utc))
+
+
+_MONTHS: Final = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+_FILETIME_EPOCH_S: Final = 11_644_473_600
+"""Seconds from Windows' FILETIME origin (1601-01-01) to the Unix epoch."""
+
+
+def lstart_epoch(text: str) -> float | None:
+    """``ps``'s ``lstart`` (``Wed Dec  9 17:38:25 2026``) read as UTC, which is how rlx's
+    ``core.procs`` and Claude Code both have ``ps`` write it, as seconds since the epoch;
+    ``None`` when it is not that."""
+    words = text.split()
+    if len(words) != 5 or words[1] not in _MONTHS:
+        return None
+    day, clock, year = words[2], words[3].split(":"), words[4]
+    if not (day.isascii() and day.isdigit() and year.isascii() and year.isdigit()):
+        return None
+    if len(clock) != 3 or not all(part.isascii() and part.isdigit() for part in clock):
+        return None
+    hour, minute, second = (int(part) for part in clock)
+    if not (1 <= int(day) <= 31 and hour < 24 and minute < 60 and second < 61):
+        return None
+    if not 1970 <= int(year) < 3000:
+        return None
+    month = _MONTHS.index(words[1]) + 1
+    return float(calendar.timegm((int(year), month, int(day), hour, minute, second, 0, 0, 0)))
+
+
+def started_epoch(token: str, platform: str | None = None) -> float | None:
+    """When the process whose ``core.procs`` start token is ``token`` began, in seconds since
+    the epoch, read the way ``core.procs`` writes it on ``platform``; ``None`` where it cannot
+    be told:
+
+    - Windows: the creation time, a ``FILETIME`` (100 ns since 1601);
+    - Linux: ``<boot id>.<starttime>``, clock ticks since this boot, added to the boot's own
+      time (``btime`` in ``/proc/stat``);
+    - macOS and the BSDs: ``ps``'s ``lstart`` in UTC (:func:`lstart_epoch`)."""
+    platform = platform or PLATFORM
+    if platform == "win32":
+        if not (token.isascii() and token.isdigit()):
+            return None
+        return int(token) / 10_000_000 - _FILETIME_EPOCH_S
+    if platform.startswith("linux"):
+        _, dot, ticks = token.rpartition(".")
+        if not dot or not (ticks.isascii() and ticks.isdigit()):
+            return None
+        boot, per_second = _boot_epoch(), _ticks_per_second()
+        if boot is None or not per_second:
+            return None
+        return boot + int(ticks) / per_second
+    return lstart_epoch(token)
+
+
+def _utc_offset_s(at: float) -> float:
+    """How far this machine's own time is ahead of UTC at ``at``, in seconds (0 when the
+    system cannot say)."""
+    try:
+        return float(time.localtime(at).tm_gmtoff)
+    except (OverflowError, OSError, ValueError):
+        return 0.0
+
+
+def _boot_epoch() -> float | None:
+    """When this Linux booted, in seconds since the epoch (``btime`` in ``/proc/stat``)."""
+    try:
+        lines = Path("/proc/stat").read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        name, _, value = line.partition(" ")
+        if name == "btime" and value.strip().isdigit():
+            return float(value.strip())
+    return None
+
+
+def _ticks_per_second() -> int | None:
+    """Linux's clock ticks a second (``starttime``'s unit)."""
+    sysconf = getattr(os, "sysconf", None)
+    try:
+        found = sysconf("SC_CLK_TCK") if sysconf is not None else None
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, int) and found > 0 else None
 
 
 class BridgeServer(ThreadingHTTPServer):
     """One slot's bridge: its config, its token, and what it last did."""
 
     daemon_threads = True
+    request_queue_size = MAX_CONNECTIONS
+    """Connections the system holds while the bridge has yet to take them (``socketserver``'s
+    own is 5): a burst of Claude Code's (subagents starting together, or a turn while the bridge
+    turns another away) waits for it, where past the queue macOS would reset it."""
     allow_reuse_address = sys.platform != "win32"
     """POSIX: rebind the slot's port while old connections linger in TIME_WAIT. Windows'
     SO_REUSEADDR would let another socket bind the same port, so it gets
@@ -175,7 +347,29 @@ class BridgeServer(ThreadingHTTPServer):
         self.ended = threading.Event()
         self._config_signature: tuple[int, int] | None = None
         self._config: slot_files.Config | None = None
+        self._handlers = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.turned_away = 0
         super().__init__((HOST, port), Handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """A thread for the connection while fewer than :data:`MAX_CONNECTIONS` have one;
+        past that a 503 to retry, written here, and the connection closed."""
+        if not self._handlers.acquire(blocking=False):
+            self.turned_away += 1
+            _turn_away(request)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._handlers.release()  # no thread was started to give it back
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handlers.release()
 
     def server_bind(self) -> None:
         """Bind as ``socketserver`` does, and no more: ``HTTPServer.server_bind`` then asks the
@@ -701,6 +895,7 @@ class Handler(BaseHTTPRequestHandler):
                 kind, item = self._awaited(inbox, worker, wait)
         finally:
             cancel.cut()  # Bedrock's request ends at once: Claude Code hung up, or it is done
+            worker.join(WORKER_JOIN_S)  # and so does the thread reading it
             if translator is not None:
                 self._said = (
                     f" pings={stats.pings} gap={stats.longest_gap:.1f}s {translator.described()}"

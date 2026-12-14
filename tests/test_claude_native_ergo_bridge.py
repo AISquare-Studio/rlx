@@ -18,8 +18,9 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,9 +29,16 @@ import pytest
 
 from aisquare.core import procs
 from aisquare.services import bedrock_bridge
-from aisquare.services.bedrock_bridge import lifecycle, slot_files, upstream
+from aisquare.services.bedrock_bridge import lifecycle, server, slot_files, upstream
+from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Received, Reply, stream_reply
 from tests.test_claude_native import QUIET_ENV, claude_json, installed_claude
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
+
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("AISQUARE_TEST_CLAUDE") != "1", reason="opt-in native Claude Code test"
@@ -51,10 +59,12 @@ class Script:
     Claude Code's own side requests (a title, a topic check: no tools offered) get a short
     text; the conversation's requests (the ones offering Read and Edit) get the next step by
     how many tool results their history holds. ``throttle`` answers the conversation's first
-    request with a ThrottlingException."""
+    request with a ThrottlingException. ``look`` runs once, at the conversation's first
+    request, while Claude Code waits on the answer."""
 
     target: Path
     throttle: bool = False
+    look: Callable[[], None] | None = None
     turns: list[Received] = field(default_factory=list)
     throttled: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -73,6 +83,9 @@ class Script:
                     error={"message": "Too many requests, please wait before trying again."},
                 )
             self.turns.append(received)
+            look, self.look = self.look, None
+        if look is not None:
+            look()
         results = [
             block
             for turn in received.body["messages"]
@@ -288,3 +301,43 @@ def test_a_bridge_the_key_helper_starts_again_sends_only_to_the_fake(ergo_slot: 
     assert started is not None, "the bridge's argv and env cannot be read"
     assert started.env.get(upstream.TEST_ENDPOINT_ENV) == ergo_slot.fake.url
     assert started.env.get("PYTEST_CURRENT_TEST")
+
+
+def test_the_running_claude_codes_session_file_holds_the_slots_port(
+    ergo_slot: ErgoSlot, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Claude Code's own ``sessions/<pid>.json``, read while it runs: the bridge counts it (the
+    port is held under a live session), and its start fields are printed beside rlx's start
+    token, so each CI leg shows the form Claude Code writes there. The ``.key`` files beside
+    it are never read."""
+    seen: dict[str, Any] = {}
+
+    def look() -> None:
+        for entry in sorted((ergo_slot.config_dir / server.SESSIONS).glob("*.json")):
+            if not (entry.stem.isascii() and entry.stem.isdigit()):
+                continue
+            said = json.loads(entry.read_text(encoding="utf-8"))
+            now = procs.inspect(int(entry.stem))
+            seen.update(
+                pid=int(entry.stem),
+                procStart=said.get("procStart"),
+                startedAt=said.get("startedAt"),
+                version=said.get("version"),
+                token=now.started if now is not None else None,
+                counted=server.sessions_running(ergo_slot.config_dir),
+            )
+
+    target = ergo_slot.workspace / "greeting.py"
+    ergo_slot.fake.answer = Script(target, look=look)
+
+    result = _result(ergo_slot.run_claude(PROMPT))
+
+    with capsys.disabled():
+        print(
+            f"\nclaude-native session file on {sys.platform}: version={seen.get('version')!r} "
+            f"procStart={seen.get('procStart')!r} startedAt={seen.get('startedAt')!r}; "
+            f"core.procs start token={seen.get('token')!r}; counted={seen.get('counted')!r}"
+        )
+    assert result.get("result") == ANSWER
+    assert seen, "Claude Code wrote no session file while its turn ran"
+    assert seen["counted"] == [seen["pid"]], "the bridge did not count the live session"

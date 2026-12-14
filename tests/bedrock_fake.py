@@ -27,7 +27,7 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -182,9 +182,15 @@ def exception_frame(kind: str, payload: dict[str, Any]) -> bytes:
 
 
 class FakeBedrock(ThreadingHTTPServer):
+    """Bedrock on loopback. It answers at most :data:`MAX_HANDLERS` requests at once and closes
+    the next unanswered (``turned_away``); it never opens a connection of its own."""
+
     daemon_threads = True
+    MAX_HANDLERS = 32
 
     def __init__(self, answer: Callable[[Received], Reply] | list[Reply] | None = None) -> None:
+        self.turned_away = 0
+        self._handlers = threading.BoundedSemaphore(self.MAX_HANDLERS)
         super().__init__(("127.0.0.1", 0), _Handler)
         self.received: list[Received] = []
         self.lock = threading.Lock()
@@ -196,6 +202,23 @@ class FakeBedrock(ThreadingHTTPServer):
         """Each answer's ``x-amzn-requestid``, in order."""
         self.hung_up = threading.Event()
         """Set when the bridge closed a stalled request's connection (``Reply.stall_after``)."""
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._handlers.acquire(blocking=False):
+            self.turned_away += 1
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._handlers.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handlers.release()
 
     @property
     def url(self) -> str:
@@ -324,3 +347,41 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 break
         self.server.hung_up.set()
+
+
+THREADS_LEFT_AT_MOST = 25
+"""How many more threads than it found a bridge test may leave once its teardown settled:
+the bridge's and the fakes' handler threads end as their clients' sockets close. A listener
+that relays to itself, or a thread a retry starts and never joins, leaves thousands."""
+THREAD_LIMIT = 200
+"""No bridge test runs more threads than this at once: one more is refused where it starts."""
+
+
+def threads_given_back(wait_s: float = 15.0) -> Iterator[None]:
+    """For each bridge test module's autouse fixture. While the test runs, a thread that
+    would make more than :data:`THREAD_LIMIT` is refused where it starts (RuntimeError), so a
+    runaway stops at once instead of taking the machine with it, and the test fails. At
+    teardown the test must have given back what it started."""
+    before = threading.active_count()
+    start, refused = threading.Thread.start, []
+
+    def guarded(thread: threading.Thread) -> None:
+        running = threading.active_count()
+        if running >= THREAD_LIMIT:
+            refused.append(running)
+            raise RuntimeError(f"bridge test thread guard: {running} threads already run")
+        start(thread)
+
+    threading.Thread.start = guarded  # type: ignore[method-assign, assignment]
+    try:
+        yield
+    finally:
+        threading.Thread.start = start  # type: ignore[method-assign]
+    assert not refused, f"the test went past {THREAD_LIMIT} threads ({len(refused)} refused)"
+    deadline = time.monotonic() + wait_s
+    while threading.active_count() > before + THREADS_LEFT_AT_MOST:
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"the test left {threading.active_count() - before} threads running"
+            )
+        time.sleep(0.05)

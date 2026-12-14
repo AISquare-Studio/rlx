@@ -13,7 +13,14 @@ from collections.abc import Iterator
 import pytest
 
 from aisquare.services.bedrock_bridge import KeyCheck, check_key, keycheck, upstream
+from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Reply, stream_reply
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
+
 
 PROFILE = "global.amazon.ergo-1.0"
 

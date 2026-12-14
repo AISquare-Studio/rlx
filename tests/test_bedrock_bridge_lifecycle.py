@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,7 +27,13 @@ from aisquare.core import procs
 from aisquare.core.agent_adapters.claude_provider import BASE_URL_VAR
 from aisquare.services import bedrock_bridge
 from aisquare.services.bedrock_bridge import doctor, lifecycle, slot_files, upstream
+from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
 
 
 @pytest.fixture
@@ -308,14 +315,36 @@ def test_a_throttle_is_said_in_the_doctor_row_but_does_not_fail_it(tmp_path: Pat
 
 
 class Recorder(ThreadingHTTPServer):
-    """Another program on loopback: answers every request with 200 and keeps what it was sent."""
+    """Another program on loopback: answers every request with 200 and keeps what it was sent.
+    At most :data:`MAX_HANDLERS` requests are answered at once; one more is closed unanswered
+    and counted in ``turned_away``, so no test listener can pile up threads."""
 
     daemon_threads = True
+    MAX_HANDLERS = 16
 
     def __init__(self, port: int = 0, handler: type[BaseHTTPRequestHandler] | None = None) -> None:
         self.seen: list[tuple[str, str, dict[str, str]]] = []
+        self.turned_away = 0
+        self._handlers = threading.BoundedSemaphore(self.MAX_HANDLERS)
         super().__init__(("127.0.0.1", port), handler or _Recording)
         self.thread = threading.Thread(target=self.serve_forever, args=(0.05,), daemon=True)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._handlers.acquire(blocking=False):
+            self.turned_away += 1
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._handlers.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handlers.release()
 
     def __enter__(self) -> Recorder:
         self.thread.start()
@@ -896,10 +925,32 @@ class Forger(Recorder):
     which no real listener has, so that only the binding under test refuses them. It keeps
     every request it was sent."""
 
+    RELAYED = "x-test-relayed"
+    """Marks the relay's own request: one that comes back to the forger is never relayed."""
+    MAX_RELAYS = 50
+    RELAY_DEADLINE_S = 120.0
+
     def __init__(self, how: str, config_dir: Path) -> None:
+        import time
+
         self.how, self.config_dir = how, config_dir
         self.relay_to = 0
+        self.relayed: list[int] = []
+        self.not_relayed = 0
+        self.began = time.monotonic()
         super().__init__(handler=_Forging)
+
+    def may_relay(self, target: int, relayed_here: bool) -> bool:
+        """Never to its own port or the port 0, never a request it relayed itself, and no
+        more than :data:`MAX_RELAYS` relays nor past :data:`RELAY_DEADLINE_S`."""
+        import time
+
+        return (
+            target not in (0, self.port)
+            and not relayed_here
+            and len(self.relayed) < self.MAX_RELAYS
+            and time.monotonic() - self.began < self.RELAY_DEADLINE_S
+        )
 
 
 class _Forging(_Recording):
@@ -911,9 +962,14 @@ class _Forging(_Recording):
         if self.server.how == "relay":
             import http.client
 
-            asked = http.client.HTTPConnection("127.0.0.1", self.server.relay_to, timeout=5)
-            try:
-                asked.request("GET", self.path)  # Host 127.0.0.1, as rlx itself asks
+            target = self.server.relay_to
+            if not self.server.may_relay(target, bool(self.headers.get(Forger.RELAYED))):
+                self.server.not_relayed += 1  # never to itself: that would never end
+                return ""
+            self.server.relayed.append(target)
+            asked = http.client.HTTPConnection("127.0.0.1", target, timeout=5)
+            try:  # Host 127.0.0.1, as rlx itself asks
+                asked.request("GET", self.path, headers={Forger.RELAYED: "1"})
                 return str(json.loads(asked.getresponse().read()).get("proof", ""))
             except (OSError, ValueError):
                 return ""
@@ -946,13 +1002,11 @@ class _Forging(_Recording):
     do_GET = do_POST = _answer
 
 
-def _named_at(config_dir: Path, port: int) -> int:
-    """Point the slot's state at ``port``, keeping the live bridge's pid and start token; the
-    bridge's own port, for the relay."""
+def _named_at(config_dir: Path, port: int) -> None:
+    """Point the slot's state at ``port``, keeping the live bridge's pid and start token."""
     state = slot_files.read_state(config_dir)
     assert state is not None and state.proc_start
     slot_files.write_state(config_dir, replace(state, port=port))
-    return state.port
 
 
 @pytest.mark.parametrize("how", ["echo", "relay", "other_pid", "old_nonce", "anything"])
@@ -963,25 +1017,32 @@ def test_no_forged_proof_gets_the_token_from_status_stop_a_start_or_the_helper(
     config_dir = lifecycle.real(slot.config_dir)
     tokens: set[str] = set()
 
-    def started() -> None:
-        bedrock_bridge.ensure_running(slot)
+    def started() -> lifecycle.Running:
+        running = bedrock_bridge.ensure_running(slot)
         tokens.add(slot_files.read_token(config_dir) or "")
+        return running
 
     forger = Forger(how, config_dir)
     with forger:
-        started()
-        forger.relay_to = _named_at(config_dir, forger.port)
+        live = started()
+        forger.relay_to = live.port  # the relay asks the real bridge, from the bridge's port
+        assert forger.relay_to not in (0, forger.port)
+        _named_at(config_dir, forger.port)
         assert bedrock_bridge.status(config_dir).state == "unresponsive"
-
-        forger.relay_to = _named_at(config_dir, forger.port)
+        assert forger.relay_to not in (0, forger.port)
         assert bedrock_bridge.stop(config_dir) is True  # by its start token, not by the port
 
-        started()
-        forger.relay_to = _named_at(config_dir, forger.port)
-        assert bedrock_bridge.ensure_running(slot).port != forger.port
+        live = started()
+        forger.relay_to = live.port
+        assert forger.relay_to not in (0, forger.port)
+        _named_at(config_dir, forger.port)
+        replaced = bedrock_bridge.ensure_running(slot)  # ends the live one, by its start token
+        assert replaced.port != forger.port and replaced.pid != live.pid
         tokens.add(slot_files.read_token(config_dir) or "")
 
-        forger.relay_to = _named_at(config_dir, forger.port)
+        forger.relay_to = replaced.port
+        assert forger.relay_to not in (0, forger.port)
+        _named_at(config_dir, forger.port)
         code, out, _ = lifecycle.helper_token(
             config_dir, {BASE_URL_VAR: f"http://127.0.0.1:{forger.port}"}
         )
@@ -994,6 +1055,103 @@ def test_no_forged_proof_gets_the_token_from_status_stop_a_start_or_the_helper(
         asked = sorted({(method, path.partition("?")[0]) for method, path, _ in forger.seen})
         assert asked == [("GET", "/_bridge/proof")], asked
         assert not forger.carried(*tokens)
+        assert forger.turned_away == 0 and forger.not_relayed == 0
+        if how == "relay":  # each of status, stop, the start and the helper got a relayed proof
+            assert len(forger.relayed) >= 4 and forger.port not in forger.relayed
+
+
+def test_the_forgers_relay_never_asks_itself(tmp_path: Path) -> None:
+    import http.client
+
+    forger = Forger("relay", tmp_path)
+    with forger:
+        forger.relay_to = forger.port  # what an earlier version of the test above did
+        asked = http.client.HTTPConnection("127.0.0.1", forger.port, timeout=5)
+        try:
+            asked.request("GET", "/_bridge/proof?nonce=" + "ab" * 16)
+            said = json.loads(asked.getresponse().read())
+        finally:
+            asked.close()
+    assert said["proof"] == "" and forger.relayed == [] and forger.not_relayed == 1
+    assert len(forger.seen) == 1
+
+
+def test_the_forger_relays_at_most_its_cap_and_before_its_deadline(tmp_path: Path) -> None:
+    forger = Forger("relay", tmp_path)
+    assert forger.may_relay(forger.port + 1, False)
+    assert not forger.may_relay(forger.port + 1, True)  # a request it relayed itself
+    forger.relayed = [1] * Forger.MAX_RELAYS
+    assert not forger.may_relay(forger.port + 1, False)
+    forger.relayed, forger.began = [], forger.began - Forger.RELAY_DEADLINE_S - 1
+    assert not forger.may_relay(forger.port + 1, False)
+    forger.server_close()
+
+
+def test_each_answer_asked_leaves_no_timer_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    class Lingering(threading.Timer):  # a timer slow to end once cancelled
+        def run(self) -> None:
+            super().run()
+            time.sleep(0.3)
+
+    monkeypatch.setattr(threading, "Timer", Lingering)
+    with _Answers(_http(json.dumps({"ok": True}).encode())) as listener:
+        for _ in range(5):
+            assert lifecycle._get(listener.port, "/_bridge/health") == {"ok": True}
+            assert not [each for each in threading.enumerate() if isinstance(each, Lingering)]
+
+
+def test_the_test_thread_guard_refuses_a_thread_past_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import bedrock_fake
+
+    monkeypatch.setattr(bedrock_fake, "THREAD_LIMIT", threading.active_count() + 2)
+    guard = bedrock_fake.threads_given_back(wait_s=1.0)
+    next(guard)
+    release = threading.Event()
+    started: list[threading.Thread] = []
+    try:
+        for _ in range(2):
+            thread = threading.Thread(target=release.wait, args=(10,), daemon=True)
+            thread.start()
+            started.append(thread)
+        with pytest.raises(RuntimeError, match="thread guard"):
+            threading.Thread(target=release.wait, args=(10,), daemon=True).start()
+    finally:
+        release.set()
+        for thread in started:
+            thread.join(5)
+    with pytest.raises(AssertionError, match="went past"):
+        next(guard)
+
+
+def test_a_test_listener_answers_a_bounded_number_of_requests_at_once() -> None:
+    import socket
+
+    held = threading.Event()
+
+    class _Held(_Recording):
+        def _answer(self) -> None:
+            held.wait(10)
+            super()._answer()
+
+        do_GET = do_POST = _answer
+
+    with Recorder(handler=_Held) as listener:
+        clients = []
+        try:
+            for _ in range(Recorder.MAX_HANDLERS + 4):
+                client = socket.create_connection(("127.0.0.1", listener.port), timeout=5)
+                client.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                clients.append(client)
+            _until(lambda: listener.turned_away == 4, "the listener to turn 4 away")
+            assert threading.active_count() < 100
+        finally:
+            held.set()
+            for client in clients:
+                client.close()
 
 
 # N29: a state naming another slot's bridge never ends it

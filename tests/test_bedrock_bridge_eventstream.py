@@ -9,10 +9,17 @@ from __future__ import annotations
 
 import io
 import struct
+from collections.abc import Iterator
 
 import pytest
 
 from aisquare.services.bedrock_bridge import eventstream
+from tests import bedrock_fake
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
 
 
 def _one(headers: dict[str, eventstream.HeaderValue], payload: bytes = b"{}") -> bytes:

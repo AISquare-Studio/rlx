@@ -266,6 +266,7 @@ def _get(port: int, path: str, token: str | None = None) -> dict[str, Any] | Non
     finally:
         if deadline is not None:
             deadline.cancel()
+            deadline.join(1.0)  # one timer a call, gone with it
         connection.close()
 
 

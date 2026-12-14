@@ -8,6 +8,7 @@ the slot's Bedrock key is never in a reply, an error, the log or the state file.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -24,6 +25,11 @@ import pytest
 from aisquare.services.bedrock_bridge import eventstream, server, slot_files, upstream
 from tests import bedrock_fake
 from tests.bedrock_fake import FAKE_KEY, FakeBedrock, Reply
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
 
 
 @dataclass
@@ -1106,16 +1112,21 @@ def test_each_answer_from_bedrock_is_its_own_message_to_claude_code(bridge: Brid
 # --- tester-eg1's surviving mutants and repros (seq 11509): each test below failed on them ---
 
 
+def _other(ch: str) -> str:
+    """A token character that is not ``ch``."""
+    return "A" if ch != "A" else "B"
+
+
 def test_a_token_one_character_off_is_refused_however_it_differs(bridge: Bridge) -> None:
-    last = bridge.token[-1]
-    other = "A" if last != "A" else "B"
+    token = bridge.token
     for near in (
-        bridge.token[:-1],
-        bridge.token[:-1] + other,
-        bridge.token + "x",
-        other + bridge.token[1:],
-        bridge.token[:8],
+        token[:-1],
+        token[:-1] + _other(token[-1]),
+        token + "x",
+        _other(token[0]) + token[1:],
+        token[:8],
     ):
+        assert near != token, "the test's own change left the token as it was"
         for bearer in (False, True):
             response = bridge.call("POST", "/v1/messages", _ask(), token=near, bearer=bearer)
             assert response.status == 401, (near, bearer)
@@ -1333,32 +1344,6 @@ def test_a_hang_up_before_bedrocks_head_comes_is_seen_at_once(bridge: Bridge) ->
 # 11: session files are trusted by pid AND start, and nothing in them stops the watcher
 
 
-def test_a_session_file_whose_pid_another_process_has_now_does_not_hold_the_port(
-    tmp_path: Path,
-) -> None:
-    import subprocess
-    import sys
-
-    from aisquare.core import procs
-
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        sessions = tmp_path / "sessions"
-        sessions.mkdir()
-        written = sessions / f"{other.pid}.json"
-        written.write_text(json.dumps({"procStart": "Thu Jan  1 00:00:00 2026"}), "utf-8")
-        assert server.sessions_running(tmp_path) == []  # the file's start is another process's
-        now = procs.inspect(other.pid)
-        assert now is not None
-        written.write_text(json.dumps({"procStart": now.started}), "utf-8")
-        assert server.sessions_running(tmp_path) == [other.pid]
-        written.write_text("{}", encoding="utf-8")  # no start written: the live pid decides
-        assert server.sessions_running(tmp_path) == [other.pid]
-    finally:
-        other.kill()
-        other.wait(timeout=10)
-
-
 def test_session_file_names_that_are_no_pid_are_skipped(tmp_path: Path) -> None:
     sessions = tmp_path / "sessions"
     sessions.mkdir()
@@ -1550,3 +1535,299 @@ def test_a_proof_asked_with_a_nonce_rlx_never_sends_is_refused(bridge: Bridge, n
     response = bridge.call("GET", f"{server.PROOF}?nonce={nonce}", token=None)
     assert response.status == 400
     assert "proof" not in json.loads(response.read())
+
+
+def test_the_one_character_change_differs_whatever_the_token_begins_or_ends_with() -> None:
+    for ch in ("A", "B", "z", "-", "_", "8"):
+        assert _other(ch) != ch
+
+
+# round 4: a session's start against the process now holding its pid, one form on every OS
+
+
+def _lstart(when: float) -> str:
+    """``ps``'s lstart words for ``when``, in UTC, as Claude Code writes ``procStart``."""
+    parts = time.gmtime(when)
+    days = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    return (
+        f"{days[parts.tm_wday]} {server._MONTHS[parts.tm_mon - 1]} {parts.tm_mday:2d} "
+        f"{parts.tm_hour:02d}:{parts.tm_min:02d}:{parts.tm_sec:02d} {parts.tm_year}"
+    )
+
+
+def test_each_platforms_start_token_reads_as_seconds_since_the_epoch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import calendar
+
+    at = 1_800_000_000
+    monkeypatch.setattr(server, "_boot_epoch", lambda: float(at))
+    monkeypatch.setattr(server, "_ticks_per_second", lambda: 100)
+    assert server.started_epoch("Wed Dec 9 17:38:25 2026", "darwin") == calendar.timegm(
+        (2026, 12, 9, 17, 38, 25, 0, 0, 0)
+    )
+    assert server.started_epoch("Wed Dec  9 17:38:25 2026", "freebsd14") == calendar.timegm(
+        (2026, 12, 9, 17, 38, 25, 0, 0, 0)
+    )
+    assert server.started_epoch("3f2a9c1b.4567", "linux") == pytest.approx(at + 45.67)
+    assert server.started_epoch(".4567", "linux") == pytest.approx(at + 45.67)  # no boot id
+    filetime = str((at + 11_644_473_600) * 10_000_000)
+    assert server.started_epoch(filetime, "win32") == at
+    for token, platform in (
+        ("", "darwin"),
+        ("Wed Dec 40 17:38:25 2026", "darwin"),
+        ("Wed Foo 9 17:38:25 2026", "darwin"),
+        ("Wed Dec 9 25:38:25 2026", "darwin"),
+        ("1797197919", "darwin"),
+        ("3f2a9c1b", "linux"),
+        ("3f2a9c1b.x", "linux"),
+        ("3f2a9c1b.\u00b2", "linux"),
+        ("-5", "win32"),
+        ("Wed Dec 9 17:38:25 2026", "win32"),
+    ):
+        assert server.started_epoch(token, platform) is None, (token, platform)
+
+
+def test_a_linux_without_its_boot_time_cannot_tell_a_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "_boot_epoch", lambda: None)
+    assert server.started_epoch("3f2a9c1b.4567", "linux") is None
+    monkeypatch.setattr(server, "_boot_epoch", lambda: 1.0)
+    monkeypatch.setattr(server, "_ticks_per_second", lambda: None)
+    assert server.started_epoch("3f2a9c1b.4567", "linux") is None
+
+
+def test_a_session_files_start_is_its_started_at_else_its_proc_start_on_macos_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import calendar
+
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: 0.0)  # a machine on UTC
+
+    # 2.1.346's own record on macOS (round 3): startedAt is milliseconds since the epoch, and
+    # procStart ps's words in UTC for the same second
+    real = {"startedAt": 1797197919562, "procStart": "Sun Dec 13 21:38:39 2026"}
+    proc_start = calendar.timegm((2026, 12, 13, 21, 38, 39, 0, 0, 0))
+    for platform in ("darwin", "linux", "win32"):
+        assert server.session_began(real, platform) == pytest.approx(1797197919.562)
+    assert abs(proc_start - 1797197919.562) < 1  # the unit is milliseconds, the zone UTC
+    only_proc_start = {"procStart": real["procStart"]}
+    assert server.session_began(only_proc_start, "darwin") == proc_start
+    for platform in ("linux", "win32", "freebsd14"):  # a form nobody has seen there: unread
+        assert server.session_began(only_proc_start, platform) is None
+    assert server.session_began({"startedAt": True, **only_proc_start}, "darwin") == proc_start
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: -5 * 3600.0)  # five hours behind
+    assert server.session_began(only_proc_start, "darwin") == proc_start + 5 * 3600
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: 3 * 3600.0)  # three ahead
+    assert server.session_began(only_proc_start, "darwin") == proc_start  # the later reading
+    odd: list[object] = [
+        {},
+        [],
+        "x",
+        {"startedAt": "1797197919562"},
+        {"startedAt": -1},
+        {"procStart": 5},
+    ]
+    for said in odd:
+        assert server.session_began(said, "darwin") is None, said
+
+
+_STARTED = 1_800_000_000.0  # when the process holding the pid started, in the fakes below
+
+
+def _token_for(platform: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """``core.procs``' start token for a process started at ``_STARTED``, as ``platform``
+    writes it."""
+    if platform == "win32":
+        return str(int((_STARTED + 11_644_473_600) * 10_000_000))
+    if platform == "linux":
+        monkeypatch.setattr(server, "_boot_epoch", lambda: _STARTED - 1000)
+        monkeypatch.setattr(server, "_ticks_per_second", lambda: 100)
+        return "3f2a9c1b.100000"  # 1000 s after boot
+    return _lstart(_STARTED)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_each_platform_counts_a_session_by_when_its_process_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    from aisquare.core import procs
+
+    token = _token_for(platform, monkeypatch)
+    monkeypatch.setattr(server, "PLATFORM", platform)
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: 0.0)  # a machine on UTC
+    monkeypatch.setattr(procs, "alive", lambda pid: True)
+    monkeypatch.setattr(procs, "inspect", lambda pid: procs.ProcInfo(1, token, "claude"))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    written = sessions / "4242.json"
+    slack = server.SESSION_SLACK_S
+    for said, counted in (
+        ({"startedAt": (_STARTED - 3600) * 1000}, False),  # began an hour before: recycled
+        ({"startedAt": (_STARTED - slack - 5) * 1000}, False),
+        ({"startedAt": (_STARTED - slack + 5) * 1000}, True),  # within the clocks' slack
+        ({"startedAt": (_STARTED + 1) * 1000}, True),  # began just after its process
+        ({"procStart": _lstart(_STARTED - 3600)}, platform != "darwin"),  # macOS alone reads it
+        ({"procStart": _lstart(_STARTED)}, True),
+        ({}, True),  # nothing written: the session counts
+        ({"startedAt": "soon"}, True),
+    ):
+        written.write_text(json.dumps(said), encoding="utf-8")
+        assert server.sessions_running(tmp_path) == ([4242] if counted else []), said
+
+
+def test_a_session_file_whose_pid_another_process_has_now_does_not_hold_the_port(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+    import sys
+
+    before = time.time()
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        written = sessions / f"{other.pid}.json"
+        for said, counted in (
+            ({"startedAt": int((before - 3600) * 1000)}, False),  # a session of an hour ago
+            ({"startedAt": int((before - 60) * 1000)}, True),  # within the slack
+            ({"startedAt": int((time.time() + 3) * 1000)}, True),  # began after it started
+            ({}, True),
+        ):
+            written.write_text(json.dumps(said), encoding="utf-8")
+            assert server.sessions_running(tmp_path) == ([other.pid] if counted else []), said
+    finally:
+        other.kill()
+        other.wait(timeout=10)
+
+
+def test_a_process_the_system_will_not_describe_keeps_its_session_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import procs
+
+    monkeypatch.setattr(procs, "inspect", lambda pid: None)
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / f"{os.getppid()}.json").write_text(
+        json.dumps({"startedAt": 1000}), encoding="utf-8"
+    )
+    assert server.sessions_running(tmp_path) == [os.getppid()]
+
+
+def test_a_proc_start_in_the_machines_own_time_still_counts_its_live_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.core import procs
+
+    monkeypatch.setattr(server, "_utc_offset_s", lambda at: -5 * 3600.0)  # five hours behind
+    token = _token_for("darwin", monkeypatch)  # rlx's own token: ps in UTC
+    monkeypatch.setattr(server, "PLATFORM", "darwin")
+    monkeypatch.setattr(procs, "alive", lambda pid: True)
+    monkeypatch.setattr(procs, "inspect", lambda pid: procs.ProcInfo(1, token, "claude"))
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    written = sessions / "4242.json"
+    for said, counted in (
+        ({"procStart": _lstart(_STARTED - 5 * 3600)}, True),  # the machine's own time
+        ({"procStart": _lstart(_STARTED)}, True),  # UTC, as 2.1.346 writes it
+        ({"procStart": _lstart(_STARTED - 7 * 3600)}, False),  # before, read either way
+    ):
+        written.write_text(json.dumps(said), encoding="utf-8")
+        assert server.sessions_running(tmp_path) == ([4242] if counted else []), said
+
+
+# round 4, item 3: the bridge's threads are bounded and given back
+
+
+def _drained(sock: Any) -> bytes:
+    sock.settimeout(5)
+    got = b""
+    with contextlib.suppress(OSError):
+        while chunk := sock.recv(65536):
+            got += chunk
+    return got
+
+
+def test_a_flood_of_connections_slow_clients_and_hang_ups_keeps_the_bridges_threads_bounded(
+    bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    pump = server._pump_upstream
+
+    def lingering(*args: Any) -> None:  # a worker slow to end once its read was cut
+        try:
+            pump(*args)
+        finally:
+            time.sleep(0.3)
+
+    monkeypatch.setattr(server, "_pump_upstream", lingering)
+
+    before, peak = threading.active_count(), threading.active_count()
+    slow: list[socket.socket] = []
+    try:
+        for _ in range(server.MAX_CONNECTIONS + 20):  # each sends half a request, then nothing
+            sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+            sock.sendall(b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            slow.append(sock)
+            peak = max(peak, threading.active_count())
+        deadline = time.monotonic() + 10
+        while bridge.srv.turned_away < 20 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert bridge.srv.turned_away == 20
+        for sock in slow[-20:]:  # past the cap: a 503 to retry, at once, and the close
+            said = _drained(sock)
+            assert said.startswith(b"HTTP/1.1 503 "), said[:60]
+            assert b"x-should-retry: true" in said
+        turned = bridge.call("POST", "/v1/messages", _ask())  # Claude Code too, while it lasts
+        assert turned.status == 503 and turned.getheader("x-should-retry") == "true"
+        turned.read()
+        peak = max(peak, threading.active_count())
+        assert peak <= before + server.MAX_CONNECTIONS + 5, (before, peak)
+        assert server.BridgeServer.request_queue_size >= server.MAX_CONNECTIONS
+        assert bridge.fake.received == []
+    finally:
+        for sock in slow:
+            sock.close()
+    deadline = time.monotonic() + 15
+    while threading.active_count() > before + 5 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert threading.active_count() <= before + 5  # every handler thread given back
+
+    held = threading.Event()  # hang-ups while Bedrock holds its answer: workers joined
+    try:
+        for _ in range(10):
+            reply = bedrock_fake.stream_reply(text="held")
+            reply.hold = held
+            bridge.fake.queue.append(reply)
+        hung: list[socket.socket] = []
+        body = json.dumps(_ask()).encode()
+        for _ in range(10):
+            sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+            sock.sendall(
+                b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                + f"x-api-key: {bridge.token}\r\ncontent-length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+            hung.append(sock)
+        deadline = time.monotonic() + 10
+        while len(bridge.fake.received) < 10 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(bridge.fake.received) == 10
+        for sock in hung:
+            sock.close()  # Esc, ten times
+
+        def workers() -> list[threading.Thread]:
+            return [
+                each for each in threading.enumerate() if each.name == "bedrock-bridge-upstream"
+            ]
+
+        deadline = time.monotonic() + 15
+        while bridge.srv.inflight and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert bridge.srv.inflight == 0
+        assert workers() == []  # each request ended only once its worker had
+    finally:
+        held.set()
+    bridge.fake.queue.append(bedrock_fake.stream_reply(text="still answering"))
+    assert _events(bridge.call("POST", "/v1/messages", _ask()))[-1][0] == "message_stop"

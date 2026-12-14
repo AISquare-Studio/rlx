@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -18,6 +19,12 @@ import pytest
 from aisquare.services.bedrock_bridge import converse, eventstream
 from aisquare.services.bedrock_bridge.eventstream import Message
 from tests import bedrock_fake
+
+
+@pytest.fixture(autouse=True)
+def _threads_given_back() -> Iterator[None]:
+    yield from bedrock_fake.threads_given_back()
+
 
 FIXTURES = (
     "stream_reasoning_text",
