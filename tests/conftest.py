@@ -2555,6 +2555,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 @pytest.fixture(autouse=True)
+def a_confirm_stays_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A button that asks in place (``cli.ui.confirm_button``) stays armed until its second
+    press, however long a runner takes to get there.
+
+    It disarms after ``ARMED_FOR``, 3 s. A test that lets the app go quiet between its two
+    presses can outlast that on a loaded runner, and its second press then only armed the
+    button again: a Clear cleared nothing (CI 49200958071), and *Reset all* reset nothing (CI
+    49228409680). With the time cut to 0.01 s, 37 tests in 10 files failed that way. The lapse
+    itself is ``tests/test_confirm_button.py``'s, which sets its own time.
+
+    Where no test imports the UI, nothing is imported for this.
+    """
+    if "textual" in sys.modules:
+        from aisquare.cli.ui import confirm_button
+
+        monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
+
+
+@pytest.fixture(autouse=True)
 def captain_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite runs with the experimental captain ON (``AISQUARE_EXPERIMENTAL_CAPTAIN=1``),
     unless the run is the captain-OFF one (:data:`SUITE_CAPTAIN_OFF`).
