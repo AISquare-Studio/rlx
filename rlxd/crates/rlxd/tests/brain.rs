@@ -283,6 +283,12 @@ fn a_brain_slow_at_its_first_request_is_left_to_finish_it() {
     );
 }
 
+/// rlxd ends a brain first and logs why after, so its pid can be gone before the line is
+/// there.
+fn logged_once_ended(home: &TestHome, why: &str) {
+    common::eventually_or(why, || home.log().contains(why), || home.log());
+}
+
 /// The first is given 10 s, no more: one that hangs on it is killed as ever.
 #[test]
 fn a_brain_that_hangs_on_its_first_request_is_still_started_again() {
@@ -300,11 +306,7 @@ fn a_brain_that_hangs_on_its_first_request_is_still_started_again() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(asked.elapsed() >= Duration::from_secs(9), "{asked:?}");
-    assert!(
-        home.log().contains("its first ping ran past 10 s"),
-        "{}",
-        home.log()
-    );
+    logged_once_ended(&home, "its first ping ran past 10 s");
     eventually("the brain is started again", || {
         let now = brain(&home);
         now["restarts"] == 1 && now["pid"].as_u64().is_some_and(|now| now != pid)
@@ -326,11 +328,7 @@ fn a_brain_that_overruns_a_later_request_is_started_again_at_once() {
         assert!(Instant::now() < limit, "it was given a first one's time");
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        home.log().contains("a request ran past its deadline"),
-        "{}",
-        home.log()
-    );
+    logged_once_ended(&home, "a request ran past its deadline");
 }
 
 /// The other side of the accept wait: an `accepted` the brain wrote, still unread in the

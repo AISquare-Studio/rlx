@@ -13,15 +13,15 @@ use rlxd_proto::{
     ErrorBody, Event, GatePairData, GateRoute, GateTrust, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST,
     HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply,
     InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths,
-    PreferredAccount, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyMainScreen,
-    PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams,
-    PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy, RoutePreference,
-    RunAccount, RunScope, SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams,
-    SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams, StatusData,
-    SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys,
-    event_types, hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of,
-    routing, schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_known,
-    setting_is_protected, setting_keys, topics,
+    PreferredAccount, PtyClaimSizeParams, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList,
+    PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyResized, PtyScreen,
+    PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role,
+    RouteBy, RoutePreference, RunAccount, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
+    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
+    StatusData, SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output,
+    env_keys, event_types, hook_codes, hook_env_forwarded, hook_event_type, methods,
+    protocol_version_of, routing, schema_version_of, schemas, send_safety_lowers,
+    send_safety_modes, setting_is_known, setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -2981,6 +2981,25 @@ fn pty_documents_validate_and_print_back_as_themselves() {
         agrees::<PtyResizeParams>("pty-resize.json", &resize),
         resize
     );
+    assert_eq!(
+        agrees::<PtyClaimSizeParams>("pty-claim-size.json", &resize),
+        resize
+    );
+    assert_eq!(agrees::<PtyResized>("pty-resized.json", &resize), resize);
+    // unless_owned is printed only when true: false is absent's (#89).
+    for (unless_owned, printed) in [
+        (
+            true,
+            json!({"pty_id": PTY, "cols": 1000, "rows": 1, "unless_owned": true}),
+        ),
+        (false, resize.clone()),
+    ] {
+        let given = json!({"pty_id": PTY, "cols": 1000, "rows": 1, "unless_owned": unless_owned});
+        assert_eq!(
+            agrees::<PtyResizeParams>("pty-resize.json", &given),
+            printed
+        );
+    }
     let screen = json!({"pty_id": PTY, "scrollback": 50_000});
     assert_eq!(
         agrees::<PtyScreenParams>("pty-screen.json", &screen),
@@ -3304,6 +3323,29 @@ fn pty_documents_refuse_their_wrong_shapes() {
     ] {
         both_refuse::<PtyExited>("pty-exited.json", wrong);
     }
+    // A size's owner is a name for people, as a label is, and never null.
+    for owner in [
+        json!(""),
+        json!("a\nb"),
+        json!("x".repeat(129)),
+        json!(null),
+    ] {
+        both_refuse::<PtyList>("pty-list-reply.json", info(json!({ "size_owner": owner })));
+    }
+    for wrong in [
+        json!({"pty_id": PTY, "cols": 80}),
+        json!({"pty_id": PTY, "cols": 0, "rows": 24}),
+        json!({"pty_id": PTY, "cols": 80, "rows": 1001}),
+        json!({"pty_id": "x", "cols": 80, "rows": 24}),
+    ] {
+        both_refuse::<PtyClaimSizeParams>("pty-claim-size.json", wrong.clone());
+        both_refuse::<PtyResized>("pty-resized.json", wrong.clone());
+        both_refuse::<PtyResizeParams>("pty-resize.json", wrong);
+    }
+    both_refuse::<PtyResizeParams>(
+        "pty-resize.json",
+        json!({"pty_id": PTY, "cols": 80, "rows": 24, "unless_owned": null}),
+    );
 }
 
 #[test]
@@ -3450,6 +3492,12 @@ fn pty_builders_print_what_their_schemas_accept_and_refuse_the_rest() {
     assert_valid("pty-exited.json", &Value::Object(exited));
     assert!(PtyExited::new(PTY, 1, Some(128)).is_err());
     assert!(PtyResizeParams::new(PTY, 1001, 24).is_err());
+    let resized = PtyResized::new(PTY, 100, 30).unwrap().to_data().unwrap();
+    assert_valid("pty-resized.json", &Value::Object(resized));
+    assert!(PtyResized::new(PTY, 0, 24).is_err());
+    assert!(PtyClaimSizeParams::new(PTY, 80, 0).is_err());
+    let looks = PtyResizeParams::new(PTY, 80, 24).unwrap().unless_owned();
+    assert_valid("pty-resize.json", &serde_json::to_value(&looks).unwrap());
     assert!(
         PtyScreenParams::new(PTY)
             .unwrap()

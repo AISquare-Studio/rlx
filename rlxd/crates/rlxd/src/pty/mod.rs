@@ -42,17 +42,18 @@ use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rlxd_proto::{
-    MAX_PTY_SCROLLBACK, PtyCursor, PtyExited, PtyInfo, PtyInput, PtyKillParams, PtyList,
-    PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams,
-    PtySpawnParams, PtyWriteParams, VERSION, event_types, pty_errors, topics,
+    MAX_PTY_LABEL, MAX_PTY_SCROLLBACK, PtyClaimSizeParams, PtyCursor, PtyExited, PtyInfo, PtyInput,
+    PtyKillParams, PtyList, PtyMainScreen, PtyModes, PtyOutput, PtyRef, PtyResizeParams,
+    PtyResized, PtyScreen, PtyScreenParams, PtySpawnParams, PtyWriteParams, VERSION, event_types,
+    pty_errors, topics,
 };
 
-use crate::bus::{Audience, Bus};
+use crate::bus::{Audience, Bus, Line};
 use crate::clock;
 use crate::log::{error, info, warning};
 use crate::vt::{self, Terminal};
@@ -95,6 +96,19 @@ fn test_max_ptys() -> Option<String> {
     None
 }
 
+/// Test builds only: with `RLXD_TEST_PTY_OUTLIVES_KILL` set, `pty.kill` ends no process, as
+/// for one that outlives it, until it closes the terminal.
+#[cfg(feature = "debug-methods")]
+fn outlives_kill() -> bool {
+    std::env::var_os("RLXD_TEST_PTY_OUTLIVES_KILL").is_some()
+}
+
+/// A release build ends what it kills.
+#[cfg(not(feature = "debug-methods"))]
+fn outlives_kill() -> bool {
+    false
+}
+
 /// The lines of history each PTY keeps, as the fleet's tmux does (`history-limit`).
 pub const SCROLLBACK: u32 = MAX_PTY_SCROLLBACK;
 
@@ -127,6 +141,8 @@ pub enum Refused {
     Busy(String),
     /// The PTY's screen model failed, and rlxd is ending it, or has.
     ScreenFailed(String),
+    /// Another connection owns the PTY's size: the PTY, and that client's name.
+    SizeOwned(String, String),
 }
 
 impl std::fmt::Display for Refused {
@@ -135,6 +151,7 @@ impl std::fmt::Display for Refused {
             Self::TooMany => write!(f, "the home holds {MAX_PTYS} ptys, the most it may"),
             Self::Unknown(id) => write!(f, "no pty {id}"),
             Self::Exited(id) => write!(f, "pty {id}'s process has ended"),
+            Self::SizeOwned(id, client) => write!(f, "{client} owns pty {id}'s size"),
             Self::SpawnFailed(why)
             | Self::Invalid(why)
             | Self::Busy(why)
@@ -150,6 +167,39 @@ struct Exit {
     signal: Option<u32>,
 }
 
+/// A connection, as it may own the size of a PTY ([`Host::claim_size`]). What it owns is
+/// its own only while this lives, so it must be dropped with the connection.
+pub struct Claimant {
+    client: String,
+    connected: Arc<()>,
+}
+
+impl Claimant {
+    /// A connection whose `hello` named `client`, which can be any text: the name is kept as
+    /// `pty.list` prints one, 1 to 128 characters and none of them a control character.
+    pub fn new(client: &str) -> Self {
+        let shown: String = client
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_PTY_LABEL)
+            .collect();
+        Self {
+            client: if shown.is_empty() {
+                "unnamed".to_owned()
+            } else {
+                shown
+            },
+            connected: Arc::new(()),
+        }
+    }
+}
+
+/// Who owns a PTY's size: gone with its connection, whatever ended that.
+struct SizeOwner {
+    client: String,
+    connection: Weak<()>,
+}
+
 /// What a PTY's threads share, under its lock.
 struct State {
     terminal: Terminal,
@@ -160,9 +210,18 @@ struct State {
     error: Option<&'static str>,
     /// When the program last printed (RFC 3339 UTC), for `pty.list` (#88).
     last_output_at: Option<String>,
+    /// Who claimed its size last, if any: [`State::size_owner`] says whether it still is.
+    claimed: Option<SizeOwner>,
 }
 
 impl State {
+    /// Who owns the size, while that connection lasts.
+    fn size_owner(&self) -> Option<&SizeOwner> {
+        self.claimed
+            .as_ref()
+            .filter(|owner| owner.connection.strong_count() > 0)
+    }
+
     /// Runs `work` on the screen model, which is `doing` it, for the PTY `id`.
     ///
     /// A panic there, a bug that a program's output found, stays this PTY's: the model,
@@ -218,6 +277,11 @@ struct Pty {
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
     job: windows::Job,
+    /// Its own first process, the shim, which is in no job as it starts.
+    #[cfg(windows)]
+    shim: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
+    /// Its `pty.exited`, once published: what a stream of it says last.
+    end: Arc<OnceLock<Line>>,
 }
 
 impl Pty {
@@ -273,6 +337,9 @@ impl Pty {
         };
         info.and_then(|info| info.with_error(state.error.map(str::to_owned)))
             .and_then(|info| info.with_last_output(state.last_output_at.clone()))
+            .and_then(|info| {
+                info.with_size_owner(state.size_owner().map(|owner| owner.client.clone()))
+            })
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 }
@@ -303,6 +370,12 @@ impl Host {
     /// Whether the PTY `id` is still the home's.
     pub fn exists(&self, id: &str) -> bool {
         self.ptys().iter().any(|pty| pty.id == id)
+    }
+
+    /// Where the PTY `id`'s `pty.exited` is once it is published, for a stream of it to
+    /// keep past the PTY itself.
+    pub fn end_of(&self, id: &str) -> Result<Arc<OnceLock<Line>>, Refused> {
+        Ok(Arc::clone(&self.find(id)?.end))
     }
 
     /// How many PTYs' processes run, whoever sees them: a sign-in's too.
@@ -474,6 +547,7 @@ impl Host {
                 drained: false,
                 error: None,
                 last_output_at: None,
+                claimed: None,
             }),
             changed: Condvar::new(),
             master: Mutex::new(Some(pair.master)),
@@ -484,6 +558,9 @@ impl Host {
             audience,
             #[cfg(windows)]
             job,
+            #[cfg(windows)]
+            shim: Mutex::new(child.clone_killer()),
+            end: Arc::default(),
         });
         let short = &id[..8];
         let threads = [
@@ -539,15 +616,57 @@ impl Host {
         PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// Resizes `params`' PTY, the program's terminal and the screen alike.
-    pub fn resize(&self, params: &PtyResizeParams) -> Result<PtyRef, Refused> {
+    /// Resizes `params`' PTY for the connection `by`: whoever owns its size, whose claim
+    /// stands, or with `unless_owned` only while no other connection does.
+    pub fn resize(&self, params: &PtyResizeParams, by: &Claimant) -> Result<PtyRef, Refused> {
         let pty = self.find(&params.pty_id)?;
-        let mut state = pty.state();
+        let state = pty.state();
+        if let Some(owner) = state.size_owner()
+            && params.unless_owned
+            && state.exit.is_none()
+            && !std::ptr::eq(owner.connection.as_ptr(), Arc::as_ptr(&by.connected))
+        {
+            return Err(Refused::SizeOwned(pty.id.clone(), owner.client.clone()));
+        }
+        self.set_size(&pty, state, params.cols, params.rows)
+            .and_then(|_| PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string())))
+    }
+
+    /// Resizes `params`' PTY and makes `by` the owner of its size, in whoever's place, until
+    /// that connection ends or another claims it.
+    pub fn claim_size(
+        &self,
+        params: &PtyClaimSizeParams,
+        by: &Claimant,
+    ) -> Result<PtyRef, Refused> {
+        let pty = self.find(&params.pty_id)?;
+        let mut state = self.set_size(&pty, pty.state(), params.cols, params.rows)?;
+        state.claimed = Some(SizeOwner {
+            client: by.client.clone(),
+            connection: Arc::downgrade(&by.connected),
+        });
+        PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
+    }
+
+    /// Gives `pty` its size, the program's terminal and the screen alike, and says so on the
+    /// `pty` topic, under the lock its output is published under: what came before it was
+    /// printed at the old size, and what comes after belongs to the new one. The size it has
+    /// already changes nothing and says nothing, as in tmux.
+    fn set_size<'a>(
+        &self,
+        pty: &'a Arc<Pty>,
+        mut state: MutexGuard<'a, State>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<MutexGuard<'a, State>, Refused> {
         if state.exit.is_some() {
             return Err(Refused::Exited(pty.id.clone()));
         }
         if state.error.is_some() {
             return Err(Refused::ScreenFailed(pty.id.clone()));
+        }
+        if state.terminal.size() == (cols, rows) {
+            return Ok(state);
         }
         if let Some(master) = pty
             .master
@@ -556,8 +675,8 @@ impl Host {
             .as_ref()
         {
             let size = PtySize {
-                rows: params.rows,
-                cols: params.cols,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             };
@@ -565,16 +684,22 @@ impl Host {
                 .resize(size)
                 .map_err(|e| Refused::Invalid(format!("cannot resize pty {}: {e}", pty.id)))?;
         }
-        let (cols, rows) = (params.cols, params.rows);
         if state
             .on_screen(&pty.id, "resizing", |terminal| terminal.resize(cols, rows))
             .is_none()
         {
             drop(state);
-            ending(&pty);
+            ending(pty);
             return Err(Refused::ScreenFailed(pty.id.clone()));
         }
-        PtyRef::new(&pty.id).map_err(|e| Refused::Invalid(e.to_string()))
+        let published = PtyResized::new(&pty.id, cols, rows)
+            .and_then(|resized| resized.to_data())
+            .map_err(|e| e.to_string())
+            .and_then(|data| pty.publish(&self.bus, event_types::PTY_RESIZED, data));
+        if let Err(why) = published {
+            error!("pty {}: its new size was not published: {why}", pty.id);
+        }
+        Ok(state)
     }
 
     /// `params`' PTY's screen, as tmux's `capture-pane -e -p` prints it, or `-e -p -N`
@@ -648,6 +773,8 @@ impl Host {
         // The process ends first, so its pty.exited reaches a stream before the stream
         // ends with the PTY.
         end(&pty);
+        let_go(&pty, &self.bus);
+        close(&pty);
         self.ptys().retain(|held| !Arc::ptr_eq(held, &pty));
         free(&pty);
         self.gone.send_modify(|n| *n += 1);
@@ -673,8 +800,11 @@ impl Host {
         let handles: Vec<_> = ptys
             .into_iter()
             .map(|pty| {
+                let bus = Arc::clone(&self.bus);
                 std::thread::spawn(move || {
                     end(&pty);
+                    let_go(&pty, &bus);
+                    close(&pty);
                     free(&pty);
                 })
             })
@@ -686,7 +816,7 @@ impl Host {
     }
 }
 
-/// Ends `pty`'s process and its group, then closes the terminal.
+/// Ends `pty`'s process and its group, and waits for its `pty.exited`: [`close`] comes next.
 ///
 /// It takes none of the PTY's locks before the signals: the reader can hold the state's
 /// a while on a heavy write, and `ending` makes it let go within 64 bytes. On macOS and
@@ -695,7 +825,7 @@ impl Host {
 fn end(pty: &Pty) {
     pty.ending.store(true, Ordering::Release);
     #[cfg(unix)]
-    {
+    if !outlives_kill() {
         if !pty.exited.load(Ordering::Acquire) {
             unix::signal_group(pty.pid, unix::SIGHUP);
             unix::signal_group(pty.pid, unix::SIGTERM);
@@ -707,12 +837,22 @@ fn end(pty: &Pty) {
         wait_for(KILL_GRACE, || pty.exited.load(Ordering::Acquire));
     }
     #[cfg(windows)]
-    {
-        // Every process of the job at once, the shim and the program among them.
-        if let Err(e) = pty.job.terminate(1) {
-            warning!("pty {}: cannot end its job: {e}", pty.id);
-        }
+    if !outlives_kill() {
+        // The shim by itself, for a PTY killed as it starts: ConPTY holds its first process
+        // until the terminal says where the cursor is, which nobody answers for a PTY that
+        // is ending, so the shim may never get to join the job. portable-pty's result says
+        // the opposite of what happened, so it is not read.
+        let _ = pty.shim.lock().unwrap_or_else(|p| p.into_inner()).kill();
+        // Then every process of the job at once; and again once the shim has ended, for a
+        // program it was just starting.
+        let end_job = || {
+            if let Err(e) = pty.job.terminate(1) {
+                warning!("pty {}: cannot end its job: {e}", pty.id);
+            }
+        };
+        end_job();
         wait_for(KILL_GRACE, || pty.exited.load(Ordering::Acquire));
+        end_job();
         let deadline = Instant::now() + KILL_GRACE;
         while pty.job.active().is_ok_and(|n| n > 0) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -721,8 +861,11 @@ fn end(pty: &Pty) {
             warning!("pty {}: processes of its job still run", pty.id);
         }
     }
-    // pty.exited is published before the PTY goes.
     wait_until(pty, KILL_GRACE, |state| state.exit.is_some());
+}
+
+/// Closes `pty`'s terminal, once [`end`] ended its process, and reaps that.
+fn close(pty: &Pty) {
     pty.input.lock().unwrap_or_else(|p| p.into_inner()).take();
     pty.master.lock().unwrap_or_else(|p| p.into_inner()).take();
     #[cfg(unix)]
@@ -749,12 +892,28 @@ fn end(pty: &Pty) {
 /// workers, which must not wait. The caller holds none of `pty`'s locks.
 fn ending(pty: &Arc<Pty>) {
     let held = Arc::clone(pty);
-    if let Err(e) = spawn_thread(format!("pty-{}-end", &pty.id[..8]), move || end(&held)) {
+    if let Err(e) = spawn_thread(format!("pty-{}-end", &pty.id[..8]), move || {
+        end(&held);
+        close(&held);
+    }) {
         error!(
             "pty {}: no thread to end it on ({e}): ending it here",
             pty.id
         );
         end(pty);
+        close(pty);
+    }
+}
+
+/// Says that `pty` ended, as rlxd lets go of it, if its process has not ended yet for all
+/// [`end`] did: no stream may end with its PTY and never say so.
+fn let_go(pty: &Pty, bus: &Bus) {
+    if conclude(pty, UNENDED, bus) {
+        warning!(
+            "pty {}: pid {} had not ended when rlxd let the pty go",
+            pty.id,
+            pty.pid
+        );
     }
 }
 
@@ -869,20 +1028,8 @@ fn wait_for_end(pty: &Pty, child: Box<dyn portable_pty::Child + Send + Sync>, bu
     pty.exited.store(true, Ordering::Release);
     // The last output can still be on its way: let it reach the screen first.
     wait_until(pty, DRAIN, |state| state.drained);
-    let mut state = pty.state();
-    state.exit = Some(exit);
-    // Published under the lock, as output is: a snapshot either shows the end, or comes
-    // before its event.
-    let data = PtyExited::new(&pty.id, exit.status, exit.signal)
-        .and_then(|e| e.with_error(state.error.map(str::to_owned)))
-        .and_then(|e| e.to_data());
-    let error = state.error;
-    let published = match data {
-        Ok(data) => pty.publish(bus, event_types::PTY_EXITED, data).map(|_| ()),
-        Err(e) => Err(e.to_string()),
-    };
-    drop(state);
-    pty.changed.notify_all();
+    let error = pty.state().error;
+    conclude(pty, exit, bus);
     info!(
         "pty {}: pid {} ended, status {}{}{}",
         pty.id,
@@ -895,9 +1042,48 @@ fn wait_for_end(pty: &Pty, child: Box<dyn portable_pty::Child + Send + Sync>, bu
             .map(|e| format!(", ended by rlxd: {e}"))
             .unwrap_or_default()
     );
-    if let Err(why) = published {
-        error!("pty {}: pty.exited was not published: {why}", pty.id);
+}
+
+/// What a PTY's end says of a process that outlived everything [`end`] did to it: the last
+/// thing that was.
+const UNENDED: Exit = if cfg!(windows) {
+    Exit {
+        status: 1,
+        signal: None,
     }
+} else {
+    Exit {
+        status: 128 + 9,
+        signal: Some(9),
+    }
+};
+
+/// Keeps how `pty` ended and publishes its `pty.exited`, unless that was done before:
+/// whether this did it.
+fn conclude(pty: &Pty, exit: Exit, bus: &Bus) -> bool {
+    let mut state = pty.state();
+    if state.exit.is_some() {
+        return false;
+    }
+    state.exit = Some(exit);
+    // Published under the lock, as output is: a snapshot either shows the end, or comes
+    // before its event.
+    let data = PtyExited::new(&pty.id, exit.status, exit.signal)
+        .and_then(|e| e.with_error(state.error.map(str::to_owned)))
+        .and_then(|e| e.to_data());
+    let published = data.map_err(|e| e.to_string()).and_then(|data| {
+        bus.publish_line_to(EVENTS, topics::PTY, event_types::PTY_EXITED, data)
+            .map_err(|e| e.to_string())
+    });
+    match published {
+        Ok((_, line)) => {
+            let _ = pty.end.set(line);
+        }
+        Err(why) => error!("pty {}: pty.exited was not published: {why}", pty.id),
+    }
+    drop(state);
+    pty.changed.notify_all();
+    true
 }
 
 #[cfg(unix)]

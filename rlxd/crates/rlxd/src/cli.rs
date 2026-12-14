@@ -189,16 +189,21 @@ impl Target {
 /// A connection to `target`, else `home`'s rlxd, that has said `hello` with its token: as
 /// `cli`, or with `as_app` as `app`, with the test gate credential when there is one.
 pub fn open(home: &Home, as_app: bool, target: &Target) -> Result<Connection, AskError> {
-    open_as(home, if as_app { "app" } else { "cli" }, target)
+    open_as(home, if as_app { "app" } else { "cli" }, CLIENT, target)
 }
 
-/// A connection to `target`, else `home`'s rlxd, that has said `hello` as `role` with its
-/// token, and with the test gate credential when the role is `app` and there is one.
-pub fn open_as(home: &Home, role: &str, target: &Target) -> Result<Connection, AskError> {
+/// A connection to `target`, else `home`'s rlxd, that has said `hello` as `role`, named
+/// `client`, with its token, and with the test gate credential when the role is `app` and there is one.
+pub fn open_as(
+    home: &Home,
+    role: &str,
+    client: &str,
+    target: &Target,
+) -> Result<Connection, AskError> {
     let as_app = role == "app";
     let token = token_for(home, target)?;
     let mut connection = connect(home, target.socket.as_deref())?;
-    let mut hello = hello_params(&token, &json!(PROTOCOL_VERSION), CLIENT, role);
+    let mut hello = hello_params(&token, &json!(PROTOCOL_VERSION), client, role);
     let kept = as_app.then(|| target.credential_file(home)).flatten();
     if let Some(credential) = kept.as_deref().and_then(read_credential) {
         hello.insert("gate_credential".to_owned(), Value::String(credential));

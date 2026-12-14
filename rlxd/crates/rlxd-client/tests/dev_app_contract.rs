@@ -369,6 +369,60 @@ fn pty_write_and_resize() {
     }
 }
 
+/// What rlx.app agreed for the size of a PTY that rlx's TUI shows too (#89, 2026-12-14): its
+/// *Fit*, a plain `pty.resize`, always works and is never `size_owned`; the view it has open
+/// is told a new size, whoever gave it, by a fresh `pty.snapshot`; and `pty.list` names who
+/// sizes it, beside Fit.
+#[test]
+fn a_ptys_size_and_who_owns_it() {
+    let home = started();
+    let mut app = app(&home);
+    let id = pty(&mut app, &echoes());
+    let mut view = self::app(&home)
+        .subscribe_pty(&subscribe_params(&id))
+        .unwrap();
+    let mut shown = || loop {
+        match view.next_frame().unwrap() {
+            Next::Event(event) => {
+                let event: Value = serde_json::from_str(&event.line).unwrap();
+                if event["type"] == "pty.snapshot" {
+                    let screen: PtyScreen = serde_json::from_value(event["data"].clone()).unwrap();
+                    assert!(screen.modes.is_some(), "as the view asked: {event:#}");
+                    return (screen.cols, screen.rows);
+                }
+            }
+            Next::End(reply) => panic!("the view ended: {}", reply.line),
+        }
+    };
+    assert_eq!(shown(), (80, 24));
+    let owner = |app: &mut Connection| {
+        let list = data(app, "pty.list", &json!({}));
+        let info: PtyInfo = serde_json::from_value(list["ptys"][0].clone()).unwrap();
+        info.size_owner
+    };
+    assert_eq!(owner(&mut app), None);
+
+    // rlx's TUI opens the agent: it claims the size, and the app's view follows.
+    let mut tui = Connection::open(&Home::at(home.root())).unwrap();
+    let hello = HelloParams::new(home.token(), "rlx-tui", "0.11.0", Role::Tui).unwrap();
+    assert!(tui.hello(&hello).unwrap().is_ok());
+    let size = |cols: u16, rows: u16| json!({"pty_id": id, "cols": cols, "rows": rows});
+    data(&mut tui, "pty.claim_size", &size(120, 40));
+    assert_eq!(shown(), (120, 40));
+    assert_eq!(owner(&mut app).as_deref(), Some("rlx-tui"));
+
+    // Fit: made all the same, told to every view, and the TUI's claim stands.
+    let fit = serde_json::to_value(PtyResizeParams::new(&id, 100, 30).unwrap()).unwrap();
+    assert_eq!(fit, size(100, 30));
+    data(&mut app, "pty.resize", &fit);
+    assert_eq!(shown(), (100, 30));
+    assert_eq!(owner(&mut app).as_deref(), Some("rlx-tui"));
+    drop(tui);
+    eventually("a TUI that closed owns nothing", || {
+        owner(&mut app).is_none()
+    });
+}
+
 #[test]
 fn the_codes_a_view_handles() {
     let home = started();

@@ -267,7 +267,7 @@ class KeptConnection:
         pipe = self._pipe
         if pipe is None:
             return None
-        late = not pipe.answered and time.monotonic() - pipe.opened_at > HELLO_SECONDS
+        late = not pipe.answered and time.monotonic() - pipe.opened_at >= HELLO_SECONDS
         if not pipe.ended and not late:
             return pipe
         self._give_up(pipe)

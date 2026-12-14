@@ -341,8 +341,11 @@ pub mod codes {
     pub const UNKNOWN_PTY: &str = "unknown_pty";
     /// `pty.write`: this connection subscribed to the PTY read-only.
     pub const READ_ONLY: &str = "read_only";
-    /// `pty.write` or `pty.resize`: the PTY's process has ended. Its screen stays until
-    /// `pty.kill`.
+    /// `pty.resize` with `unless_owned`: another connection owns the PTY's size, the client
+    /// `detail.client` names.
+    pub const SIZE_OWNED: &str = "size_owned";
+    /// `pty.write`, `pty.resize` or `pty.claim_size`: the PTY's process has ended. Its
+    /// screen stays until `pty.kill`.
     pub const PTY_EXITED: &str = "pty_exited";
     /// `pty.spawn`: the process could not be started, such as a program that isn't there
     /// or a `cwd` that isn't a directory. The message says why.

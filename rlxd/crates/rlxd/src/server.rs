@@ -41,7 +41,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use rlxd_client::Home;
@@ -50,12 +50,12 @@ use rlxd_proto::{
     EnvRefusal, EnvRequest, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
     GatePairData, GatePairPending, HelloData, HelloParams, JobListParams, JobPutParams, JobRef,
     NotGateDetail, NotGateReason, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths,
-    PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
-    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
-    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods,
-    routing::keys as routing_keys, setting_keys, topics,
+    PtyClaimSizeParams, PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams,
+    PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount,
+    RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams,
+    SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
+    SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
+    event_types, methods, routing::keys as routing_keys, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -152,6 +152,9 @@ struct Session {
     _counted: Option<Counted>,
     /// The PTY this connection's stream watches, and whether read-only, while it does.
     watching: Mutex<Option<(String, bool)>>,
+    /// This connection as the owner of PTYs' sizes (`pty.claim_size`): dropped with it, so
+    /// what it owns is nobody's once it is closed, however it closed.
+    claimant: pty::Claimant,
     /// This connection, among every connection rlxd served: a pairing request it made is
     /// never confirmed from it (#57 part 3).
     id: u64,
@@ -244,6 +247,38 @@ struct PtyWatch {
     /// included (#95). Its own choice, which no other stream of the PTY shares.
     screen: PtyScreenParams,
     snapshot: Line,
+    /// The PTY has a size this stream was not shown yet: its next line is the screen at that
+    /// size, at [`PtyWatch::redraw_due`], and nothing is read until then.
+    resized: bool,
+    /// When the last such screen was sent.
+    redrawn_at: Option<tokio::time::Instant>,
+    /// The PTY's `pty.exited`, once there is one.
+    end: Arc<OnceLock<Line>>,
+    /// The stream said that the PTY's process ended, by that or by a screen that says so.
+    end_said: bool,
+}
+
+/// A PTY's screen, as a `pty.snapshot` line.
+struct Snapshot {
+    line: Line,
+    /// The last event it takes in.
+    seq: u64,
+    /// It says that the process ended.
+    exited: bool,
+}
+
+/// The least time between two screens sent for a new size: a person dragging a window's edge
+/// changes it at every step, and the last one is what they end up looking at.
+const REDRAW_GAP: Duration = Duration::from_millis(100);
+
+impl PtyWatch {
+    /// When the screen at the PTY's new size is due, now or later, while it is still to be
+    /// sent.
+    fn redraw_due(&self) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        self.resized
+            .then(|| self.redrawn_at.map_or(now, |at| at + REDRAW_GAP))
+    }
 }
 
 /// What the connection does once a stream has ended.
@@ -658,6 +693,7 @@ impl Daemon {
         let session = Session {
             protocol_version: hello.protocol_version,
             role: hello.role,
+            claimant: pty::Claimant::new(&hello.client),
             client: hello.client,
             peer,
             app,
@@ -900,6 +936,7 @@ impl Daemon {
             methods::PTY_SPAWN
             | methods::PTY_WRITE
             | methods::PTY_RESIZE
+            | methods::PTY_CLAIM_SIZE
             | methods::PTY_SCREEN
             | methods::PTY_KILL
             | methods::PTY_LIST => self.pty_call(session, &request.method, request.params),
@@ -1146,7 +1183,14 @@ impl Daemon {
             methods::PTY_RESIZE => {
                 let params = params_of::<PtyResizeParams>(method, params)?;
                 self.pty_seen(session.role, method, &params.pty_id)?;
-                printed(&off_worker(|| self.ptys.resize(&params)).map_err(pty_refused)?)
+                let resized = off_worker(|| self.ptys.resize(&params, &session.claimant));
+                printed(&resized.map_err(pty_refused)?)
+            }
+            methods::PTY_CLAIM_SIZE => {
+                let params = params_of::<PtyClaimSizeParams>(method, params)?;
+                self.pty_seen(session.role, method, &params.pty_id)?;
+                let claimed = off_worker(|| self.ptys.claim_size(&params, &session.claimant));
+                printed(&claimed.map_err(pty_refused)?)
             }
             methods::PTY_SCREEN => {
                 let params = params_of::<PtyScreenParams>(method, params)?;
@@ -1211,7 +1255,9 @@ impl Daemon {
             .map_err(|e| error(codes::INVALID_PARAMS, &e.to_string()))?
             .with_keep_trailing_spaces(params.keep_trailing_spaces)
             .with_include_modes(params.include_modes);
-        let (snapshot, seq) = off_worker(|| self.pty_snapshot(&screen))?;
+        let end = self.ptys.end_of(&params.pty_id).map_err(pty_refused)?;
+        let snapshot = off_worker(|| self.pty_snapshot(&screen))?;
+        let seq = snapshot.seq;
         let topics = Topics::of([topics::PTY]).expect("the bus carries pty events");
         let cursor = self
             .bus
@@ -1225,14 +1271,18 @@ impl Daemon {
             pty: Some(PtyWatch {
                 id: params.pty_id,
                 screen,
-                snapshot,
+                snapshot: snapshot.line,
+                resized: false,
+                redrawn_at: None,
+                end,
+                end_said: snapshot.exited,
             }),
         })
     }
 
     /// The screen `params` ask for as a `pty.snapshot` event's line, and the seq it is
     /// pinned to: printed as the stream asked.
-    fn pty_snapshot(&self, params: &PtyScreenParams) -> Result<(Line, u64), ErrorBody> {
+    fn pty_snapshot(&self, params: &PtyScreenParams) -> Result<Snapshot, ErrorBody> {
         let screen = self.ptys.screen(params).map_err(pty_refused)?;
         let data = screen
             .to_data()
@@ -1251,7 +1301,11 @@ impl Daemon {
             return Err(screen_too_long(line.len()));
         }
         line.push(b'\n');
-        Ok((Line::from(line), screen.seq))
+        Ok(Snapshot {
+            line: Line::from(line),
+            seq: screen.seq,
+            exited: screen.exited,
+        })
     }
 
     /// `debug.emit {count}`: `count` events, `daemon.debug {index, count}`, published one
@@ -2603,17 +2657,39 @@ where
         return end_watch(session, Flow::Close);
     }
     loop {
+        let pty_gone = subscription
+            .pty
+            .as_ref()
+            .is_some_and(|pty| !daemon.ptys.exists(&pty.id));
+        let ending = stopping || pty_gone;
         loop {
+            if let Some(pty) = &mut subscription.pty
+                && let Some(due) = pty.redraw_due()
+            {
+                // A stream that is ending waits for nothing: what it has left is its PTY's end.
+                if due > tokio::time::Instant::now() && !ending {
+                    break;
+                }
+                // With no screen to be had, as once the PTY has gone, the stream goes on.
+                if let Ok(redrawn) = redraw(daemon, &mut subscription.cursor, pty)
+                    && send_lines(writer, &[redrawn]).await.is_err()
+                {
+                    return end_watch(session, Flow::Close);
+                }
+            }
             let lines = daemon
                 .bus
                 .read(&mut subscription.cursor, bus::BATCH, bus::BATCH_BYTES);
             if lines.is_empty() {
                 break;
             }
-            let lines = match &subscription.pty {
+            let lines = match &mut subscription.pty {
                 None => lines,
                 Some(pty) => match pty_lines(daemon, &mut subscription.cursor, pty, lines) {
-                    Ok(lines) => lines,
+                    Ok(lines) => {
+                        pty.end_said |= lines.iter().any(is_end);
+                        lines
+                    }
                     Err(()) => break,
                 },
             };
@@ -2621,11 +2697,16 @@ where
                 return end_watch(session, Flow::Close);
             }
         }
-        let pty_gone = subscription
-            .pty
-            .as_ref()
-            .is_some_and(|pty| !daemon.ptys.exists(&pty.id));
-        if stopping || subscription.cursor.is_done() || pty_gone {
+        if ending || subscription.cursor.is_done() {
+            // Its PTY's end is the last thing a stream says, whatever it missed: the bus may
+            // have dropped it while the client read nothing.
+            if let Some(pty) = &subscription.pty
+                && !pty.end_said
+                && let Some(end) = pty.end.get()
+                && send_lines(writer, std::slice::from_ref(end)).await.is_err()
+            {
+                return end_watch(session, Flow::Close);
+            }
             let data = object(&SubscribeData::new(subscription.cursor.after()));
             let reply = Envelope::ok(data).with_id(subscription.id);
             if send(writer, &reply).await.is_err() {
@@ -2634,10 +2715,13 @@ where
             return end_watch(session, if stopping { Flow::Linger } else { Flow::GoOn });
         }
         let after = subscription.cursor.after();
+        // Held for a redraw, the stream reads nothing, so new events would wake it for nothing.
+        let held = subscription.pty.as_ref().and_then(PtyWatch::redraw_due);
         tokio::select! {
-            moved = async { head.wait_for(|&seq| seq > after).await.map(|_| ()) } => {
+            moved = async { head.wait_for(|&seq| seq > after).await.map(|_| ()) }, if held.is_none() => {
                 stopping = moved.is_err();
             }
+            () = tokio::time::sleep_until(held.unwrap_or_else(tokio::time::Instant::now)), if held.is_some() => {}
             _ = gone.changed(), if subscription.pty.is_some() => {}
             () = daemon.stopped() => stopping = true,
             () = kicked(session) => {
@@ -2705,32 +2789,55 @@ fn watching_read_only(session: &Session, pty_id: &str) -> bool {
 /// A gap means output it had not read was dropped: it gets a fresh snapshot instead, and
 /// its cursor goes on from that. `Err` when the snapshot can't be taken, as when the PTY
 /// has just gone.
+///
+/// A new size ends the lines: the output before it, then [`PtyWatch::resized`] for the caller
+/// to send the screen ([`redraw`]), which stands for what came after it.
 fn pty_lines(
     daemon: &Daemon,
     cursor: &mut Cursor,
-    pty: &PtyWatch,
+    pty: &mut PtyWatch,
     lines: Vec<Line>,
 ) -> Result<Vec<Line>, ()> {
     let id = format!("\"pty_id\":\"{}\"", pty.id);
-    let mut kept = Vec::with_capacity(lines.len());
+    let mut kept: Vec<Line> = Vec::with_capacity(lines.len());
     for line in lines {
         if contains(&line, b"\"type\":\"daemon.gap\"") {
-            // As the stream asked for its first snapshot: its own choice of how.
-            let (snapshot, seq) =
-                off_worker(|| daemon.pty_snapshot(&pty.screen)).map_err(|_| ())?;
-            // Its topics and its reach, the connection's role's, as before the gap.
-            daemon.bus.resync(cursor, seq).map_err(|_| ())?;
+            let snapshot = redraw(daemon, cursor, pty)?;
             // The snapshot stands for the output before it, not for the PTY's end: a
             // pty.exited of this PTY's already read goes before it (#2641 minor 5).
-            kept.retain(|kept: &Line| contains(kept, b"\"type\":\"pty.exited\""));
+            kept.retain(is_end);
             kept.push(snapshot);
             return Ok(kept);
         }
-        if contains(&line, id.as_bytes()) {
+        if !contains(&line, id.as_bytes()) {
+            continue;
+        }
+        if contains(&line, b"\"type\":\"pty.resized\"") {
+            pty.resized = true;
+        } else if !pty.resized || is_end(&line) {
             kept.push(line);
         }
     }
     Ok(kept)
+}
+
+/// The PTY's screen as it is now, printed as the stream asked for its first one, for the
+/// stream to go on from: its cursor goes past everything the screen takes in, with its topics
+/// and its reach, the connection's role's, as before. Whether or not there is one to send, a
+/// new size is dealt with.
+fn redraw(daemon: &Daemon, cursor: &mut Cursor, pty: &mut PtyWatch) -> Result<Line, ()> {
+    if std::mem::take(&mut pty.resized) {
+        pty.redrawn_at = Some(tokio::time::Instant::now());
+    }
+    let snapshot = off_worker(|| daemon.pty_snapshot(&pty.screen)).map_err(|_| ())?;
+    daemon.bus.resync(cursor, snapshot.seq).map_err(|_| ())?;
+    pty.end_said |= snapshot.exited;
+    Ok(snapshot.line)
+}
+
+/// Whether `line`, an event of a stream's own PTY, says how that ended.
+fn is_end(line: &Line) -> bool {
+    contains(line, b"\"type\":\"pty.exited\"")
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -3334,6 +3441,17 @@ fn pty_refused(refused: pty::Refused) -> ErrorBody {
             error(codes::PTY_EXITED, &format!("pty {id}'s process has ended"))
                 .with_hint("Its screen stays until pty.kill.")
         }
+        pty::Refused::SizeOwned(id, client) => {
+            let mut detail = Data::new();
+            detail.insert("client".to_owned(), Value::from(client.clone()));
+            error(
+                codes::SIZE_OWNED,
+                &format!("{client} owns pty {id}'s size"),
+            )
+            .with_hint("pty.claim_size takes it over; pty.resize without unless_owned resizes it all the same.")
+            .with_detail(detail)
+            .expect("size_owned's detail is an object")
+        }
         pty::Refused::SpawnFailed(why) => error(codes::SPAWN_FAILED, &why),
         pty::Refused::Invalid(why) => error(codes::INVALID_PARAMS, &why),
         pty::Refused::Busy(why) => error(codes::PTY_BUSY, &why)
@@ -3499,6 +3617,7 @@ fn served() -> Vec<&'static str> {
         methods::PTY_SPAWN,
         methods::PTY_WRITE,
         methods::PTY_RESIZE,
+        methods::PTY_CLAIM_SIZE,
         methods::PTY_SCREEN,
         methods::PTY_SUBSCRIBE,
         methods::PTY_KILL,
