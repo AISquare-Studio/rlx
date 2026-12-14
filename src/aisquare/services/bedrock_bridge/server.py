@@ -47,6 +47,7 @@ from __future__ import annotations
 import calendar
 import contextlib
 import hmac
+import io
 import json
 import os
 import queue
@@ -102,13 +103,13 @@ KEPT_FOR_RLX: Final = 4
 """Places kept past :data:`MAX_CONNECTIONS` for rlx's own calls (``/_bridge/``: the proof,
 health and stop that the key helper, every start and the doctor make), so a full bridge still
 answers them and is never taken for one that does not. A connection on a kept place has
-:data:`KEPT_READ_S` to send its request's head and is answered once; any other request there
-gets the 503."""
+:data:`KEPT_READ_S` to send its request, all of it however slowly it comes, and is answered
+once; any other request there gets the 503 (and counts as turned away)."""
 KEPT_READ_S: Final = 3.0
 BRIDGE_PATHS: Final = "/_bridge/"
 TURN_AWAY_QUEUE: Final = 64
-"""Turned-away connections the bridge lingers on at once (:data:`TURN_AWAY_S`); past that one
-is closed as soon as its 503 is written."""
+"""Turned-away connections the bridge holds at once, lingering (:data:`TURN_AWAY_S`) or about
+to; past that one is closed as soon as its 503 is written, however fast more come."""
 FILES_WANTED: Final = 4096
 """The open-file limit the bridge raises its own soft limit to, where the hard limit allows:
 a bridge started from a shell gets macOS's 256, which its places would outgrow."""
@@ -186,19 +187,23 @@ class _Closer:
     """One thread that lingers on the connections a full bridge turned away (their 503
     written, the bridge's side shut), all at once: what each client sends is read and dropped
     until it closes or :data:`TURN_AWAY_S` passes, then the socket is closed. The accepting
-    thread hands a socket over and goes back to accepting at once. It also says, once a
-    :data:`FULL_NOTE_EVERY_S`, that the bridge is turning connections away."""
+    thread hands a socket over and goes back to accepting at once. Each pass takes every socket
+    handed over, reads for at most :data:`CLOSER_PASS_S` and closes those whose time is up, so
+    sockets are closed however fast more come; it holds :data:`TURN_AWAY_QUEUE` at most. It
+    also writes the bridge's note that it is turning connections away, when told to."""
 
     def __init__(self, server: BridgeServer) -> None:
         self._server = server
-        self._inbox: queue.Queue[Any] = queue.Queue(maxsize=TURN_AWAY_QUEUE)
+        self._inbox: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._ended = False
-        self._noted_at: float | None = None
+        self.held = 0
+        """Turned-away sockets the closer holds now, lingering or about to."""
 
-    def linger_on(self, sock: Any) -> bool:
-        """Whether ``sock`` was taken; ``False`` when the closer holds as many as it takes."""
+    def linger_on(self, sock: Any, *, note: bool = False) -> bool:
+        """Whether ``sock`` was taken; ``False`` when the closer holds as many as it takes, or
+        has ended. ``note``: write the bridge's note too (:meth:`BridgeServer.note_full`)."""
         with self._lock:
             if self._ended:
                 return False
@@ -207,63 +212,84 @@ class _Closer:
                     target=self._run, daemon=True, name="bedrock-bridge-closer"
                 )
                 self._thread.start()
-        try:
-            self._inbox.put_nowait(sock)
-        except queue.Full:
-            return False
+            if note:
+                self._inbox.put(_NOTE)
+            if self.held >= TURN_AWAY_QUEUE:
+                return False
+            self.held += 1
+        self._inbox.put(sock)
         return True
 
     def close_lingering(self) -> None:
         with self._lock:
             self._ended, thread = True, self._thread
         if thread is not None:
-            with contextlib.suppress(queue.Full):
-                self._inbox.put_nowait(None)
+            self._inbox.put(None)
             thread.join(2 * TURN_AWAY_S + 1)
         while True:
             try:
                 left = self._inbox.get_nowait()
             except queue.Empty:
                 return
-            if left is not None:
-                _closed(left)
+            if left is not None and left is not _NOTE:
+                self._let_go(left)
 
     def _run(self) -> None:
         import selectors
 
         lingering: dict[Any, float] = {}
         with selectors.DefaultSelector() as watch:
-            while True:
-                try:
-                    sock = self._inbox.get(timeout=0.05 if lingering else 1.0)
-                except queue.Empty:
-                    sock = False
-                if sock is None:
-                    break
-                if sock is not False:
+            ended = False
+            while not ended:
+                taken: list[Any] = []
+                if not lingering:
+                    with contextlib.suppress(queue.Empty):
+                        taken.append(self._inbox.get(timeout=1.0))
+                while True:  # every socket handed over, without waiting for more
                     try:
-                        watch.register(sock, selectors.EVENT_READ)
-                        lingering[sock] = time.monotonic() + TURN_AWAY_S
-                    except (OSError, ValueError):
-                        _closed(sock)
-                    self._note()
-                    continue  # take every waiting socket before reading any
-                for key, _ in watch.select(0) if lingering else ():
-                    if not _drained(key.fileobj):
-                        _forget(watch, lingering, key.fileobj)
+                        taken.append(self._inbox.get_nowait())
+                    except queue.Empty:
+                        break
+                for sock in taken:
+                    if sock is None:
+                        ended = True
+                    elif sock is _NOTE:
+                        with contextlib.suppress(Exception):  # a note never stops the closing
+                            self._server.note_full()
+                    else:
+                        try:
+                            watch.register(sock, selectors.EVENT_READ)
+                            lingering[sock] = time.monotonic() + TURN_AWAY_S
+                        except (OSError, ValueError):
+                            self._let_go(sock)
+                if lingering:
+                    soonest = min(lingering.values()) - time.monotonic()
+                    for key, _ in watch.select(max(0.0, min(CLOSER_PASS_S, soonest))):
+                        if not _drained(key.fileobj):
+                            self._forget(watch, lingering, key.fileobj)
                 now = time.monotonic()
                 for each in [each for each, until in lingering.items() if until <= now]:
-                    _forget(watch, lingering, each)
+                    self._forget(watch, lingering, each)
             for each in list(lingering):
-                _forget(watch, lingering, each)
+                self._forget(watch, lingering, each)
 
-    def _note(self) -> None:
-        now = time.monotonic()
-        if self._noted_at is not None and now - self._noted_at < FULL_NOTE_EVERY_S:
-            return
-        self._noted_at = now
-        with contextlib.suppress(Exception):  # a note never stops the closing
-            self._server.note_full()
+    def _forget(self, watch: Any, lingering: dict[Any, float], sock: Any) -> None:
+        with contextlib.suppress(KeyError, OSError, ValueError):
+            watch.unregister(sock)
+        lingering.pop(sock, None)
+        self._let_go(sock)
+
+    def _let_go(self, sock: Any) -> None:
+        _closed(sock)
+        with self._lock:
+            self.held -= 1
+
+
+_NOTE: Final = object()
+"""Handed to the closer: write the bridge's note that it is turning connections away."""
+CLOSER_PASS_S: Final = 0.05
+"""How long, at most, one pass of the closer reads before it closes the sockets whose time is
+up and takes those handed over since."""
 
 
 def _drained(sock: Any) -> bool:
@@ -276,16 +302,42 @@ def _drained(sock: Any) -> bool:
         return False
 
 
-def _forget(watch: Any, lingering: dict[Any, float], sock: Any) -> None:
-    with contextlib.suppress(KeyError, OSError, ValueError):
-        watch.unregister(sock)
-    lingering.pop(sock, None)
-    _closed(sock)
-
-
 def _closed(sock: Any) -> None:
     with contextlib.suppress(OSError, ValueError):
         sock.close()
+
+
+class _ReadsBy(io.RawIOBase):
+    """A kept place's reads from ``sock``, all of them done by ``until`` (``time.monotonic``):
+    each waits only what is left, and past it the next one raises ``TimeoutError``, which ends
+    the request (``BaseHTTPRequestHandler``), so a client sending one byte at a time holds the
+    place no longer. Holds ``held`` (the handler's own reader) to close it with this one."""
+
+    def __init__(self, held: Any, sock: socket.socket, until: float) -> None:
+        super().__init__()
+        self._held, self._sock, self._until = held, sock, until
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def readinto(self, buffer: Any) -> int:
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("a kept place's request took longer than it gives")
+        self._sock.settimeout(left)
+        try:
+            return self._sock.recv_into(buffer)
+        finally:
+            with contextlib.suppress(OSError):
+                self._sock.settimeout(KEPT_READ_S)  # its answer is written as before
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self._held.close()
+        super().close()
 
 
 def sessions_running(config_dir: Path) -> list[int]:
@@ -507,6 +559,7 @@ class BridgeServer(ThreadingHTTPServer):
         self._kept = threading.BoundedSemaphore(KEPT_FOR_RLX)
         self._on_kept = threading.local()
         self._closer = _Closer(self)
+        self._noted_at: float | None = None
         self.connections = 0
         self.most_connections = 0
         self.turned_away = 0
@@ -522,12 +575,12 @@ class BridgeServer(ThreadingHTTPServer):
         elif self._kept.acquire(blocking=False):
             self._threaded(request, client_address, self._kept, kept=True)
         else:
-            self.turned_away += 1
+            note = self.counted_away()
             with contextlib.suppress(OSError, ValueError):
                 request.setblocking(False)
                 request.send(_full_answer())  # a new socket's buffer takes it whole
                 request.shutdown(socket.SHUT_WR)
-            if not self._closer.linger_on(request):
+            if not self._closer.linger_on(request, note=note):
                 _closed(request)
 
     def _threaded(self, request: Any, client_address: Any, place: Any, *, kept: bool) -> None:
@@ -557,6 +610,17 @@ class BridgeServer(ThreadingHTTPServer):
     def on_kept_place(self) -> bool:
         """Whether this thread answers a connection on a place kept for rlx's own calls."""
         return bool(getattr(self._on_kept, "kept", False))
+
+    def counted_away(self) -> bool:
+        """Count one connection or turn turned away with the 503; whether the bridge should say
+        so now (:meth:`note_full`): the first time, then once a :data:`FULL_NOTE_EVERY_S`."""
+        with self.lock:
+            self.turned_away += 1
+            now = time.monotonic()
+            if self._noted_at is not None and now - self._noted_at < FULL_NOTE_EVERY_S:
+                return False
+            self._noted_at = now
+            return True
 
     def note_full(self) -> None:
         """Say that the bridge is turning connections away: a log line, and the state file's
@@ -714,6 +778,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
+        if self.server.on_kept_place():  # the whole request in KEPT_READ_S, not each read
+            until = time.monotonic() + KEPT_READ_S
+            self.rfile = io.BufferedReader(_ReadsBy(self.rfile, self.connection, until))
         self._wait_for_reads()
 
     def _wait_for_reads(self) -> None:
@@ -745,6 +812,9 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         if self.path.startswith(BRIDGE_PATHS):
             return True
+        if self.server.counted_away():
+            with contextlib.suppress(Exception):  # a note never stops the answer
+                self.server.note_full()
         with contextlib.suppress(OSError, ValueError):
             self.connection.sendall(_full_answer())
             self.connection.shutdown(socket.SHUT_WR)

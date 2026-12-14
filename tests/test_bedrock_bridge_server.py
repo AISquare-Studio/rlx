@@ -1947,18 +1947,21 @@ def test_turning_connections_away_never_holds_the_places_kept_for_rlx(
 
 
 def test_a_full_bridge_says_so_once_in_its_log_and_state_for_the_doctor(
-    small_bridge: Bridge,
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bridge = small_bridge
+    written = slot_files.write_state
+
+    def slow_write(*args: Any, **kwargs: Any) -> None:
+        time.sleep(0.3)  # the state lands well after the log line, as on a busy runner
+        written(*args, **kwargs)
+
+    monkeypatch.setattr(slot_files, "write_state", slow_write)
     held = _held_open(bridge.srv.port, SMALL + server.KEPT_FOR_RLX)
     past = _held_open(bridge.srv.port, 10, half=False)
     try:
         _until_turned_away(bridge.srv, 10)
-        path = slot_files.folder(bridge.slot) / slot_files.LOG
-        deadline = time.monotonic() + 5
-        while "full:" not in path.read_text(encoding="utf-8") and time.monotonic() < deadline:
-            time.sleep(0.02)
-        log = path.read_text(encoding="utf-8")
+        log = _until_noted(bridge)
         assert log.count("full:") == 1  # once a minute at most, not once a connection
         assert f"full: {SMALL} connections answered at once" in log
         state = slot_files.read_state(bridge.slot)
@@ -1967,6 +1970,205 @@ def test_a_full_bridge_says_so_once_in_its_log_and_state_for_the_doctor(
     finally:
         for sock in held + past:
             sock.close()
+
+
+def _until_noted(bridge: Bridge) -> str:
+    """The bridge's log once both halves of its note are there, the log line and the state's
+    ``full_at``, in one bounded wait; the log's text."""
+    path = slot_files.folder(bridge.slot) / slot_files.LOG
+
+    def log() -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""  # nothing logged yet
+
+    def noted() -> bool:
+        state = slot_files.read_state(bridge.slot)
+        return "full:" in log() and bool(state and state.full_at)
+
+    deadline = time.monotonic() + 10
+    while not noted() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return log()
+
+
+def _until_connections(srv: server.BridgeServer, count: int) -> None:
+    deadline = time.monotonic() + 10
+    while srv.connections < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert srv.connections >= count, srv.connections
+
+
+def _answered_503(sock: Any) -> bool:
+    """Whether the bridge wrote ``sock`` its 503 and shut its side (the client cannot tell
+    from that whether the bridge still holds the socket: :func:`_open_files` can)."""
+    sock.setblocking(False)
+    said = b""
+    try:
+        while chunk := sock.recv(65536):
+            said += chunk
+    except BlockingIOError:
+        return False
+    except OSError:
+        pass
+    return said.startswith(b"HTTP/1.1 503 ")
+
+
+def _open_files() -> int | None:
+    """How many files this process holds open (the bridge runs in it); ``None`` where the
+    system does not list them (Windows)."""
+    for where in ("/dev/fd", "/proc/self/fd"):
+        try:
+            return len(os.listdir(where))
+        except OSError:
+            continue
+    return None
+
+
+def test_turned_away_connections_are_closed_however_fast_more_come(small_bridge: Bridge) -> None:
+    import collections
+    import socket
+
+    bridge = small_bridge
+    held = _held_open(bridge.srv.port, SMALL + server.KEPT_FOR_RLX)
+    waiting: collections.deque[tuple[float, Any]] = collections.deque()
+    answered: list[bool] = []
+    most_held = most_kept_open = 0
+    try:
+        _until_connections(bridge.srv, SMALL + server.KEPT_FOR_RLX)
+        base = _open_files()
+        began = time.monotonic()
+        while time.monotonic() - began < 2.5:  # 60 a second, each faster than a closer's pass
+            sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+            waiting.append((time.monotonic(), sock))
+            while waiting and time.monotonic() - waiting[0][0] > server.TURN_AWAY_S + 0.75:
+                _, old = waiting.popleft()
+                answered.append(_answered_503(old))
+                old.close()
+            files = _open_files()
+            if files is not None and base is not None:  # the bridge's side: all but the clients
+                most_kept_open = max(most_kept_open, files - base - len(waiting))
+            most_held = max(most_held, getattr(bridge.srv._closer, "held", 0))
+            time.sleep(1 / 60)
+        assert len(answered) >= 60 and all(answered)
+        # each lingers TURN_AWAY_S and a pass: some 20 at 60 a second, not one more each time
+        assert most_kept_open <= 35, f"the bridge kept {most_kept_open} turned-away sockets open"
+        assert most_held <= server.TURN_AWAY_QUEUE
+        deadline = time.monotonic() + server.TURN_AWAY_S + 2
+        while getattr(bridge.srv._closer, "held", 0) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert getattr(bridge.srv._closer, "held", None) == 0  # each place given back
+    finally:
+        for sock in held + [sock for _, sock in waiting]:
+            sock.close()
+
+
+def test_the_closer_holds_no_more_than_its_cap_however_long_each_lingers(
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = small_bridge
+    monkeypatch.setattr(server, "TURN_AWAY_QUEUE", 5)
+    monkeypatch.setattr(server, "TURN_AWAY_S", 3.0)
+    held = _held_open(bridge.srv.port, SMALL + server.KEPT_FOR_RLX)
+    past: list[Any] = []
+    try:
+        _until_connections(bridge.srv, SMALL + server.KEPT_FOR_RLX)
+        base = _open_files()
+        past = _held_open(bridge.srv.port, 20, half=False)
+        _until_turned_away(bridge.srv, 20)
+        time.sleep(0.5)  # well within the 3 s each may linger
+        assert all(_answered_503(sock) for sock in past)
+        files = _open_files()
+        if files is not None and base is not None:  # the bridge's side: all but the 20 clients
+            assert files - base - 20 <= 5 + 3, "the bridge lingers on more than its cap"
+        assert getattr(bridge.srv._closer, "held", None) == 5
+    finally:
+        for sock in held + past:
+            sock.close()
+
+
+def test_a_kept_place_that_falls_silent_waits_only_what_is_left_of_its_time(
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import select
+    import socket
+
+    bridge = small_bridge
+    monkeypatch.setattr(server, "KEPT_READ_S", 1.0)
+    held = _held_open(bridge.srv.port, SMALL)
+    sock = None
+    try:
+        _until_connections(bridge.srv, SMALL)
+        sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+        began = time.monotonic()
+        sock.sendall(f"GET {server.HEALTH} HTTP/1.1\r\n".encode())
+        time.sleep(0.8)
+        sock.sendall(b"Host: 127.0.0.1\r\n")  # then nothing: 0.2 s of its time are left
+        closed = select.select([sock], [], [], 5.0)[0] and not sock.recv(1024)
+        assert closed
+        assert time.monotonic() - began < 1.0 + 0.5  # not a whole KEPT_READ_S from the last read
+    finally:
+        if sock is not None:
+            sock.close()
+        for each in held:
+            each.close()
+
+
+def test_a_turn_turned_away_on_a_kept_place_is_counted_and_noted(small_bridge: Bridge) -> None:
+    bridge = small_bridge
+    held = _held_open(bridge.srv.port, SMALL)  # every place a turn can have; the kept ones free
+    try:
+        _until_connections(bridge.srv, SMALL)
+        for _ in range(3):  # the first refusals a fleet meets: exactly full, one after another
+            turn = bridge.call("POST", "/v1/messages", _ask())
+            assert turn.status == 503
+            turn.read()
+        assert bridge.srv.turned_away == 3
+        log = _until_noted(bridge)
+        assert log.count("full:") == 1
+        state = slot_files.read_state(bridge.slot)
+        assert state is not None and state.full_at is not None
+        assert bridge.fake.received == []
+    finally:
+        for sock in held:
+            sock.close()
+
+
+def test_a_kept_place_gives_the_whole_request_its_time_not_each_read(
+    small_bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import select
+    import socket
+
+    bridge = small_bridge
+    monkeypatch.setattr(server, "KEPT_READ_S", 1.0)
+    held = _held_open(bridge.srv.port, SMALL)
+    sock = None
+    try:
+        _until_connections(bridge.srv, SMALL)
+        sock = socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=5)
+        head = f"GET {server.HEALTH} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-api-key: ".encode()
+        began = time.monotonic()
+        closed_after = None
+        for byte in head:  # one byte every 0.3 s: each read comes well within KEPT_READ_S
+            if time.monotonic() - began > 4.0:
+                break
+            try:
+                sock.sendall(bytes([byte]))
+                if select.select([sock], [], [], 0.3)[0] and not sock.recv(1024):
+                    closed_after = time.monotonic() - began
+                    break
+            except OSError:
+                closed_after = time.monotonic() - began
+                break
+        assert closed_after is not None, "a kept place was held past its time, a byte at a time"
+        assert closed_after < 1.0 + 1.0
+    finally:
+        if sock is not None:
+            sock.close()
+        for each in held:
+            each.close()
 
 
 def test_a_cut_ends_a_read_on_bedrock_that_the_system_does_not_wake(
