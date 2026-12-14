@@ -810,7 +810,9 @@ CENSUS = {
     # 2026-11-16 at 15 when it presented rlx: every command written `rlx …`, and an
     # accounts block of four beside the memory and plain-command blocks. Re-measured 2026-12-13
     # at 24 when it gained Amazon Ergo's block of two (EG2); it had read 22 before that.
-    "README.md": (24, 2),
+    # Re-measured 2026-12-14 at 23: the Ergo block kept one command (`accounts add --ergo`), its
+    # `accounts enable` left to the docs page when the README was trimmed (EG2 round 2).
+    "README.md": (23, 2),
     # 2026-10-30 (#20): `aisquare instances` and its `--json`, in one block.
     "docs/multi-instance.md": (2, 0),
     # Measured 2026-10-14 on the day the page was written: three fenced commands

@@ -433,6 +433,12 @@ def limit_reset(window: str, *, now: datetime) -> datetime | None:
 _OTHER_REGION = re.compile(r"scoped to a valid region", re.IGNORECASE)
 _NOT_FOUND = re.compile(r"ResourceNotFoundException", re.IGNORECASE)
 
+IAM_ACTIONS: Final = "bedrock:InvokeModelWithResponseStream and bedrock:CallWithBearerToken"
+"""What a Bedrock API key's IAM user needs for Ergo through the bridge: its streamed call
+(ConverseStream is authorised as ``InvokeModelWithResponseStream``) and the use of an API key
+itself (``CallWithBearerToken``, the action AWS names in the usual API-key 403). EG1's Doctor
+names the same two (``bedrock_bridge.converse.IAM``); the add says them where it says IAM."""
+
 SHORT_TERM_PREFIX: Final = "bedrock-api-key-"
 """How a short-term Bedrock API key starts (one minted from an AWS session, valid 12 hours at
 most); a long-term one, made in the Bedrock console, starts ``ABSK``."""
@@ -495,14 +501,13 @@ def key_check_words(
     if key_refused is False and status == 403:
         return (
             f"Amazon Bedrock took the key but refused the call ({aws}) — its IAM user may not "
-            f"call {profile_id}: give it access to Ergo (bedrock:InvokeModel and "
-            "bedrock:InvokeModelWithResponseStream on the profile)"
+            f"call {profile_id}: give it access to Ergo ({IAM_ACTIONS})"
         )
     if status in (401, 403) or _DENIED.search(aws):
         return (
             f"Amazon Bedrock refused the key ({aws}) — it is wrong, expired or revoked, or its "
             f"IAM user may not call {profile_id}: use a long-term Bedrock API key made in "
-            f"{region} (Bedrock console, API keys) with access to Ergo"
+            f"{region} (Bedrock console, API keys) with access to Ergo ({IAM_ACTIONS})"
         )
     if status == 404 or _NOT_FOUND.search(aws):
         return (
@@ -525,30 +530,33 @@ def key_check_words(
 class BridgeState:
     """The bridge of one Ergo slot as the doctor reads it (``services.bedrock_bridge.status``):
     ``running``, ``stopped``, ``never`` (not started since the slot was made) or
-    ``unresponsive``, and its port. Its last Bedrock error is the bridge's own row's
-    (``bedrock_bridge.doctor``), never said twice."""
+    ``unresponsive``, and its port. All but ``never`` are the bridge's own row's to say
+    (``bedrock_bridge.doctor``, ``ergo-bridge-slot-<n>``), with its port and last Bedrock error:
+    never said twice."""
 
     state: str
     port: int | None = None
 
 
-BRIDGE_WORDS: Mapping[str, str] = {
-    "running": "running{port}",
-    "stopped": "stopped: it starts with the slot's next agent",
-    "never": "not started yet: it starts with the slot's first agent",
-    "unresponsive": "alive but not answering{port} (its own row says what to do)",
-}
-"""The bridge's state as the slot's row says it: each one ok, as a stopped bridge is no
-problem and an unresponsive one is the bridge's own row's to fail."""
+NOT_STARTED: Final = "not started yet: it starts with the slot's first agent"
+"""The slot's row on a bridge never started (``never``): the one state the bridge's own row
+leaves unsaid, having no row for a slot that has had no bridge. Ok: no problem."""
+
+UNASKED: Final = "rlx's Bedrock bridge could not be asked"
+"""The slot's row on a bridge whose status could not be read: not ok, and said here, as the
+bridge's own row is left out then."""
 
 
 def checks(
     provider: SlotProvider, *, bridge: BridgeState | None, slot: int | None = None
 ) -> list[Any]:
     """The doctor's checks of one Ergo slot, in order: the key file there and owner-only (the
-    Kimi slot's own check, ``claude_kimi.key_file_checks``), the route (AWS Region and
-    inference profile), and the bridge's state. ``bridge`` ``None``: it could not be asked.
-    Never says the key, and makes no request."""
+    Kimi slot's own check, ``claude_kimi.key_file_checks``) and the route (AWS Region and
+    inference profile). The bridge's running, stopped or unresponsive state is its own row's
+    (``bedrock_bridge.doctor``), so the Doctor says it once (round 2, nit 6); this row says the
+    bridge only where that row is silent: never started (:data:`NOT_STARTED`), or not to be
+    asked (``bridge`` ``None``, :data:`UNASKED`, not ok). Never says the key, and makes no
+    request."""
     from aisquare.core.agent_adapters import claude_kimi
 
     found, ok = claude_kimi.key_file_checks(
@@ -562,11 +570,9 @@ def checks(
         )
     )
     if bridge is None:
-        found.append(claude_kimi.Check("bridge", False, "rlx's Bedrock bridge could not be asked"))
-        return found
-    port = f" on 127.0.0.1:{bridge.port}" if bridge.port is not None else ""
-    words = BRIDGE_WORDS.get(bridge.state, bridge.state)
-    found.append(claude_kimi.Check("bridge", True, words.format(port=port)))
+        found.append(claude_kimi.Check("bridge", False, UNASKED))
+    elif bridge.state == "never":
+        found.append(claude_kimi.Check("bridge", True, NOT_STARTED))
     return found
 
 

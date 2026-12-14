@@ -170,16 +170,22 @@ def _forget_provider(account: ClaudeAccount) -> None:
     """What a new slot that failed holds of its provider, let go before the slot is discarded:
     its bridge stopped and forgotten (a bridged provider's: Ergo's), then its key file deleted.
     The discard's ``rmtree`` ignores errors, so on Windows a file the bridge still held open
-    could have kept the folder, the key in it (EG2 review, nit 13). Best effort: the add's own
-    error is what is raised."""
-    found = provider_core.provider_of(account)
+    could have kept the folder, the key in it (EG2 review, nit 13). Best effort, whatever goes
+    wrong here: the key file is still deleted when the bridge's forget fails, the slot is still
+    discarded after, and the add's own error is what is raised (round 2, nit 3: an error forget
+    raised past ``OSError`` skipped the discard and left the new slot's key file)."""
+    try:
+        found = provider_core.provider_of(account)
+    except Exception:  # an unreadable marker: the discard's rmtree takes the folder as it is
+        return
     if found is None:  # no marker yet: nothing of a provider was written
         return
     if found.spec.bridged:
         from aisquare.services import provider_bridge
 
-        provider_bridge.forget(account)
-    with contextlib.suppress(OSError):
+        with contextlib.suppress(Exception):
+            provider_bridge.forget(account)
+    with contextlib.suppress(Exception):
         provider_core.forget_key(account)
 
 

@@ -47,7 +47,7 @@ from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard ever
     row,
     settle,
 )
-from tests.ui_workers import settle_page, settle_until
+from tests.ui_workers import settle_until
 
 FAKE_KEY = "ABSKZmFrZS11aS1lcmdvLWtleQ=="
 GLOBAL_ID = "global.amazon.ergo-1.0"
@@ -122,7 +122,13 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
     async def run() -> tuple[list[object], bool, object, object, bool]:
         app = Host()
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.pause()
+            await settle_until(
+                app,
+                lambda: (
+                    isinstance(app.screen, ErgoAddScreen)
+                    and app.focused is app.screen.query_one("#ergo-key", Input)
+                ),
+            )
             screen = app.screen
             assert isinstance(screen, ErgoAddScreen)
             key = screen.query_one("#ergo-key", Input)
@@ -140,7 +146,7 @@ def test_a_key_bedrock_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Mo
             key.value = FAKE_KEY
             screen.query_one("#ergo-region", Input).value = "eu-central-1"
             await pilot.click("#ergo-add")
-            await settle_page(app)
+            await settle_until(app, lambda: app.answers)
             return app.answers, key.password and focused, region, profile, in_view
 
     answers, hidden_and_focused, region, profile, in_view = asyncio.run(run())
@@ -162,8 +168,12 @@ def test_a_refused_key_keeps_the_box_open_and_says_why(monkeypatch: pytest.Monke
             screen = app.screen
             screen.query_one("#ergo-key", Input).value = FAKE_KEY
             await pilot.click("#ergo-add")
-            await settle_page(app)
-            said = _shown(screen.query_one("#ergo-status", Static))
+            status = screen.query_one("#ergo-status", Static)
+            await settle_until(
+                app,
+                lambda: _shown(status) and not screen.query_one("#ergo-add", Button).disabled,
+            )
+            said = _shown(status)
             ready = app.screen is screen and not screen.query_one("#ergo-add", Button).disabled
             return said, ready, app.answers
 
@@ -188,31 +198,50 @@ def test_a_long_refusal_at_80x24_keeps_add_and_its_whole_words_in_view(
     )
     _recording(monkeypatch, ergo_slots.KeyRejected(said))
 
-    async def run() -> tuple[bool, bool, bool, str, int]:
+    async def run() -> tuple[bool, bool, bool, str, int, tuple[float, float]]:
         app = Host()
         async with app.run_test(size=(80, 24)) as pilot:
             screen = app.screen
             screen.query_one("#ergo-key", Input).value = FAKE_KEY
             await pilot.click("#ergo-add")
-            await settle_page(app)
             box = screen.query_one(Vertical)
-            inside = box.region.shrink(box.styles.gutter)
             status = screen.query_one("#ergo-status", Static)
+
+            def seen() -> tuple[bool, bool, bool]:
+                inside = box.region.shrink(box.styles.gutter)
+                return (
+                    screen.region.contains_region(box.region),
+                    inside.contains_region(status.region),
+                    all(
+                        inside.contains_region(screen.query_one(f"#ergo-{part}", Button).region)
+                        for part in ("add", "cancel")
+                    ),
+                )
+
+            # The box scrolls in a callback after the refresh that lays the words out, which no
+            # settle waits for: CI read the regions in between (round 2, MAJOR 1). So wait,
+            # bounded, for the fact itself: the words shown and the box at its end, in view.
+            await settle_until(
+                app,
+                lambda: (
+                    _shown(status).startswith("✗ ")
+                    and box.scroll_y == box.max_scroll_y
+                    and all(seen())
+                ),
+            )
             label = screen.query_one("#ergo-profile").query_one("#label", Static)
             return (
-                screen.region.contains_region(box.region),
-                inside.contains_region(status.region),
-                all(
-                    inside.contains_region(screen.query_one(f"#ergo-{part}", Button).region)
-                    for part in ("add", "cancel")
-                ),
+                *seen(),
                 _shown(status),
                 label.region.height,
+                (box.scroll_y, box.max_scroll_y),
             )
 
-    whole, words, buttons, shown, label_rows = asyncio.run(run())
+    whole, words, buttons, shown, label_rows, scrolled = asyncio.run(run())
     assert shown.startswith("✗ Amazon Bedrock refused the key") and len(shown) > 3 * 72
-    assert whole and words and buttons, (whole, words, buttons)
+    assert whole and words and buttons, (whole, words, buttons, scrolled)
+    # It took a scroll: the box runs past an 80x24 screen, and ended at its end.
+    assert scrolled[1] > 0 and scrolled[0] == scrolled[1], scrolled
     # The box's scrollbar takes two columns: the profile's label stays one line, not
     # "Profile: global (any" over "Region)" (N3).
     assert label_rows == 1
@@ -231,8 +260,9 @@ def test_a_us_profile_outside_the_us_is_refused_in_the_box_with_no_request(
             screen.query_one("#ergo-region", Input).value = "eu-west-1"
             screen.query_one("#ergo-profile", Select).value = "us"
             await pilot.click("#ergo-add")
-            await settle_page(app)
-            return _shown(screen.query_one("#ergo-status", Static))
+            status = screen.query_one("#ergo-status", Static)
+            await settle_until(app, lambda: _shown(status))
+            return _shown(status)
 
     said = asyncio.run(run())
     assert said.startswith("✗ ") and "eu-west-1" in said
@@ -253,7 +283,13 @@ def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sen
     async def run() -> tuple[list[str], object, object, object, bool]:
         app = Host(TWO, replacing=9)
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.pause()
+            await settle_until(
+                app,
+                lambda: (
+                    isinstance(app.screen, ErgoAddScreen)
+                    and app.focused is app.screen.query_one("#ergo-key", Input)
+                ),
+            )
             screen = app.screen
             target = screen.query_one("#ergo-target", Select)
             offered = [str(prompt) for prompt, value in target._options if value != Select.NULL]
@@ -268,7 +304,7 @@ def test_with_ergo_accounts_the_box_asks_what_the_key_is_for_and_replace_key_sen
             in_view = screen.query_one("#ergo-add", Button).region.bottom <= app.size.height
             key.value = FAKE_KEY
             await pilot.click("#ergo-add")
-            await settle_page(app)
+            await settle_until(app, lambda: calls and app.answers)
             return (offered, *chosen, focused and in_view)
 
     offered, target, region, profile, focused = asyncio.run(run())
@@ -343,7 +379,14 @@ def test_the_add_menus_ergo_entry_and_an_ergo_rows_replace_key_open_the_ergo_box
         await settle(app)
         await settle_until(app, lambda: painted(view, 9))
         view.act_on_row(row(view, 9), "login")
-        await settle(app)
+        await settle_until(
+            app,
+            lambda: (
+                isinstance(app.screen, ErgoAddScreen)
+                and isinstance(app.focused, Input)
+                and app.focused.id == "ergo-key"
+            ),
+        )
         screen = app.screen
         assert isinstance(screen, ErgoAddScreen)
         return from_menu, screen.query_one("#ergo-target", Select).value, app.focused
@@ -364,7 +407,10 @@ def test_the_add_menu_at_80x24_without_claude_code_fits_the_screen() -> None:
         await pilot.resize_terminal(80, 24)
         await open_accounts(pilot)
         await pilot.click("#accounts-add-kinds")
-        await settle_page(app)
+        await settle_until(
+            app,
+            lambda: app.screen.query(".account-menu") and isinstance(app.focused, OptionList),
+        )
         box = app.screen.query_one(".account-menu")
         shown = app.screen.query_one(OptionList)
         return box.region.bottom, app.size.height, shown.option_count

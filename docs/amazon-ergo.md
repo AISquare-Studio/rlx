@@ -39,7 +39,7 @@ what it means:
 | --- | --- |
 | `UnrecognizedClientException` | The key is wrong, expired or revoked. |
 | "Credential should be scoped to a valid region" | The key was made in another Region. Name that one with `--region`. |
-| `AccessDeniedException` | The key's IAM user may not call Ergo, or the model is not enabled for the account. |
+| `AccessDeniedException` | The key's IAM user may not call Ergo: it needs `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. Or the model is not enabled for the account. |
 | `ResourceNotFoundException` | The profile is not served in that Region. |
 | `ThrottlingException` | The key is fine; the per-minute quota is spent right now. The account is added. |
 
@@ -82,8 +82,9 @@ between two Ergo accounts on different Regions or profiles.
 
 ## Doctor
 
-`rlx doctor` has a row for each Ergo account: its key file, its Region and profile, and its
-bridge's state. The bridge's own row says the last error Bedrock answered with.
+`rlx doctor` has a row for each Ergo account: its key file, and its Region and profile. Once
+the account's bridge has started, the bridge has a row of its own: running or stopped, its port,
+and the last error Bedrock answered with.
 
 ## Removing it
 

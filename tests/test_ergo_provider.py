@@ -970,15 +970,16 @@ def test_a_reading_with_no_spend_serialises_as_it_always_did() -> None:
 # --------------------------------------------------------------------- the doctor
 
 
-def test_the_doctor_has_an_ergo_row_with_its_key_route_and_bridge(
-    fake_home: Path, bridge: Bridge
-) -> None:
+def test_the_doctor_has_an_ergo_row_with_its_key_and_route(fake_home: Path, bridge: Bridge) -> None:
+    """The slot's row: its key file and its route. A running bridge is the bridge's own row's
+    to say, with its port and pid (``bedrock_bridge.doctor``): said once (round 2, nit 6)."""
     account = _slot("us-east-1", US_ID)
     rows = {row.name: row for row in diagnostics._provider_slot_checks(live=False)}
     row = rows[f"ergo-slot-{account.slot}"]
     assert row.status == "ok", row
-    for said in ("key file", "us-east-1", "us profile", US_ID, "running on 127.0.0.1:53211"):
+    for said in ("key file", "us-east-1", "us profile", US_ID):
         assert said in row.detail, (said, row.detail)
+    assert "bridge" not in row.detail and "53211" not in row.detail, row.detail
     assert ERGO_KEY not in row.detail
 
     (account.config_dir / provider.ERGO_KEY_FILE).unlink()
@@ -987,15 +988,48 @@ def test_the_doctor_has_an_ergo_row_with_its_key_route_and_bridge(
     assert broken.status != "ok" and "--ergo --slot" in (broken.fix or "")
 
 
-def test_a_stopped_bridge_is_no_problem_on_the_slots_row(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("state", ["running", "stopped", "unresponsive", "never"])
+def test_the_slots_row_says_the_bridge_only_where_its_own_row_is_silent(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    stopped = Bridge(state="stopped")
-    monkeypatch.setattr(provider_bridge, "bridge", lambda: stopped)
+    """Round 2, nit 6: the bridge's own row (EG1's ``ergo-bridge-slot-<n>``) says a running,
+    stopped or unresponsive bridge, and fails the unresponsive one. It has no row for a slot
+    that has had no bridge (``never``): only then does the slot's row say it, "not started
+    yet", which is no problem."""
+    found = Bridge(state=state)
+    monkeypatch.setattr(provider_bridge, "bridge", lambda: found)
     account = _slot()
     rows = {row.name: row for row in diagnostics._provider_slot_checks(live=False)}
     row = rows[f"ergo-slot-{account.slot}"]
-    assert row.status == "ok" and "starts with the slot's next agent" in row.detail
+    assert row.status == "ok", row
+    if state == "never":
+        assert f"bridge ✓ {claude_ergo.NOT_STARTED}" in row.detail
+    else:
+        assert "bridge" not in row.detail, row.detail
+
+
+def test_on_the_merge_the_doctor_says_a_running_bridge_once(
+    fake_home: Path, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 2, nit 6, with EG1 in the tree: the Doctor had the bridge's state in two rows,
+    ``ergo-slot-<n>`` (bridge running on 127.0.0.1:<port>) and EG1's ``ergo-bridge-slot-<n>``
+    (running on 127.0.0.1:<port> (pid ...)). The bridge's row keeps it; the slot's row keeps
+    the key and the route. Runs once EG1 is in the tree."""
+    bridge_doctor = pytest.importorskip("aisquare.services.bedrock_bridge.doctor")
+    account = _slot()
+    running = "running on 127.0.0.1:53211"
+
+    def row(config_dir: Path, slot: int | None) -> Any:
+        if config_dir != account.config_dir:
+            return None
+        detail = f"slot {slot} · Amazon Ergo bridge · global in us-west-2: {running} (pid 4242)"
+        return bridge_doctor.Row(bridge_doctor.NAME.format(slot=slot), True, detail)
+
+    monkeypatch.setattr(bridge_doctor, "row", row)
+    rows = diagnostics._provider_slot_checks(live=False)
+    saying = [found.name for found in rows if running in found.detail]
+    assert saying == [f"ergo-bridge-slot-{account.slot}"], [(r.name, r.detail) for r in rows]
+    assert f"ergo-slot-{account.slot}" in {found.name for found in rows}
 
 
 def test_a_bridge_that_could_not_be_asked_fails_the_slots_row(
@@ -1012,7 +1046,8 @@ def test_a_bridge_that_could_not_be_asked_fails_the_slots_row(
     monkeypatch.setattr(bridge, "status", unreadable)
     rows = {row.name: row for row in diagnostics._provider_slot_checks(live=False)}
     row = rows[f"ergo-slot-{account.slot}"]
-    assert row.status != "ok" and "bridge ✗ rlx's Bedrock bridge could not be asked" in row.detail
+    assert row.status != "ok" and f"bridge ✗ {claude_ergo.UNASKED}" in row.detail
+    assert claude_ergo.UNASKED == "rlx's Bedrock bridge could not be asked"
 
 
 def test_removing_a_live_ergo_slot_names_amazon_ergo_not_kimi(

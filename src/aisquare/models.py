@@ -902,9 +902,10 @@ class ClaudeAccountStatus(BaseModel):
     detail: str = ""
     usage: ClaudeUsage | None = None
     provider: AccountProvider | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
-    ``None`` for every other slot, which a dump leaves out: an account's JSON on a machine with
-    no Kimi slot is 0.10.3's, byte for byte (``tests/test_shown_usage_is_each_accounts_own.py``)."""
+    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed or an Amazon
+    Ergo slot); ``None`` for every other slot, which a dump leaves out: an account's JSON on a
+    machine with no provider slot is 0.10.3's, byte for byte
+    (``tests/test_shown_usage_is_each_accounts_own.py``)."""
 
 
 class ClaudeInstall(BaseModel):
@@ -2242,10 +2243,13 @@ class LaunchSpec(BaseModel):
     switch included; ``False`` on a spec recorded before it."""
     provider: str | None = None
     """The model provider its session runs on, as the spawn found it
-    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot,
-    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers is judged
-    from it (``account_provider.crosses``), so a session whose slot was removed since still
-    reads as what wrote it. ``None`` for an agent no provider backs, and on a spec recorded
+    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot; the provider
+    with its route on an Amazon Ergo slot, ``ergo@<region>/<profile>`` (``ergo@us-west-2/global``:
+    a re-key that moves the slot leaves its sessions on the route that wrote them);
+    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers, or between
+    two routes of one, is judged from it (``account_provider.crosses``), so a session whose slot
+    was removed or moved since still reads as what wrote it (``claude_provider.provider_named``
+    reads the name back). ``None`` for an agent no provider backs, and on a spec recorded
     before it, whose slot answers."""
     worktree: bool = False
     command: list[str] = Field(default_factory=list)
@@ -2321,8 +2325,9 @@ class FleetAgent(BaseModel):
         self, spec: LaunchSpec | None, handler: SerializerFunctionWrapHandler
     ) -> Any:
         """The spec in an agent's JSON (``fleet ls --json``, which Remote gets as it is, and
-        every receipt): its ``provider`` only when it is another provider's (``kimi``), so a
-        machine with no Kimi slot prints 0.10.3's JSON byte for byte. The store writes the
+        every receipt): its ``provider`` only when it is another provider's, as recorded
+        (``kimi``; an Amazon Ergo session's with its route, ``ergo@us-west-2/global``), so a
+        machine with no provider slot prints 0.10.3's JSON byte for byte. The store writes the
         spec on its own (``core.store``), with its provider: a hand-over still reads what the
         session ran on (``account_provider.ran_on``)."""
         shown = handler(spec)

@@ -252,7 +252,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_live_only(live, _claude_account_headroom_check),
             # One row per slot whose model provider is not Anthropic: a Kimi-backed slot's key
             # file offline, its endpoint, key and model --live (one GET of /models); an Ergo
-            # slot's key file, Region, profile and bridge, offline.
+            # slot's key file, Region and profile, offline (its bridge has a row of its own).
             *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
@@ -431,8 +431,9 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
     doctor_row``): key file present and 0600, and with ``live`` the endpoint reachable, the key
     accepted and the pinned model listed by its ``/models``. An Amazon Ergo slot's
     (``agent_adapters.claude_ergo.doctor_row``): key file present and 0600, its Region and
-    profile, and its Bedrock bridge's state and last Bedrock error (``services.provider_bridge.
-    state``, no request). Nothing for a machine with none; never the key."""
+    profile; its Bedrock bridge only where the bridge's own row (``ergo-bridge-slot-<n>``) is
+    silent: never started, or its status not to be read (``services.provider_bridge.state``, no
+    request). Nothing for a machine with none; never the key."""
     from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
 
     try:

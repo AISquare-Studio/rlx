@@ -161,6 +161,32 @@ def test_a_new_slot_that_fails_after_its_bridge_started_forgets_bridge_and_key(
     assert not key.exists() and core.managed_accounts() == []
 
 
+def test_a_failed_add_whose_bridge_forget_raises_still_drops_the_key_and_the_slot(
+    fake_home: Path, bedrock: Bedrock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 2, nit 3: the clean-up is best effort whatever the bridge's forget raises. A
+    ``RuntimeError`` there (not the ``OSError`` it was ready for) was raised in place of the
+    add's own error, the slot was never discarded, and the new slot's key file stayed."""
+    kept: list[Path] = []
+
+    def refused(account: Any) -> Any:
+        kept.append(account.config_dir / provider.ERGO_KEY_FILE)
+        raise OSError("the sign-in could not be completed")
+
+    def forget(config_dir: Path) -> None:
+        bedrock.forgotten.append(config_dir)
+        raise RuntimeError("the bridge's state could not be read")
+
+    monkeypatch.setattr(accounts_service, "complete_sign_in", refused)
+    monkeypatch.setattr(bedrock, "forget", forget)
+    with pytest.raises(OSError, match="sign-in"):  # the add's own error, not forget's
+        ergo_slots.add(ERGO_KEY)
+    [key] = kept
+    assert bedrock.forgotten == [key.parent]
+    assert not key.exists() and not key.parent.exists()
+    assert core.managed_accounts() == []
+
+
 @pytest.mark.parametrize(
     ("answer", "says", "never"),
     [
@@ -202,6 +228,38 @@ def test_the_bridge_telling_key_from_iam_says_the_one_fix(
     with pytest.raises(ergo_slots.KeyRejected) as refused:
         ergo_slots.add(ERGO_KEY)
     assert says in str(refused.value) and never not in str(refused.value)
+    assert core.managed_accounts() == []
+
+
+@pytest.mark.parametrize(
+    "key_refused", [False, None], ids=["the-bridge-read-iam", "a-bridge-that-cannot-tell"]
+)
+def test_the_usual_api_key_403_names_the_permissions_aws_named_and_the_call_needs(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, key_refused: bool | None
+) -> None:
+    """Round 2, MINOR 2: an API key whose IAM user lacks ``bedrock:CallWithBearerToken`` is the
+    usual 403. The advice named ``InvokeModel`` (never called: the bridge streams) and left out
+    the permission AWS had just named. It says both the call needs, as EG1's Doctor does, whether
+    the bridge read the 403 as IAM or could not tell."""
+    _use(
+        monkeypatch,
+        Bedrock(
+            _refusal(
+                403,
+                "AccessDeniedException",
+                "User is not authorized to perform: bedrock:CallWithBearerToken",
+                key_refused=key_refused,
+            )
+        ),
+    )
+    with pytest.raises(ergo_slots.KeyRejected) as refused:
+        ergo_slots.add(ERGO_KEY)
+    said = str(refused.value)
+    advice = said.split(" — ", 1)[1]  # what follows AWS's own words
+    assert "bedrock:CallWithBearerToken" in advice
+    assert "bedrock:InvokeModelWithResponseStream" in advice
+    assert "bedrock:InvokeModel " not in advice and "bedrock:InvokeModel)" not in advice
+    assert claude_ergo.IAM_ACTIONS in advice
     assert core.managed_accounts() == []
 
 
