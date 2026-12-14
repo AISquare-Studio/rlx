@@ -195,8 +195,8 @@ def says_suspended(status: FleetAgentStatus) -> bool:
     nor an end says something else first. Never for a program it runs stopped
     (``program_stopped``): that agent still reads its keys, and its own state, needs-you first,
     is what its row says (review of #914). The one test the row's mark (:func:`row_mark`), the
-    row's word (:func:`agent_row_text`), the agent's header (``views.agent.info_line``) and the
-    Manager tab's team strip all read, so no two of them disagree."""
+    row's word (:func:`agent_row_text`) and the agent's header (``views.agent.info_line``) all
+    read, so no two of them disagree."""
     return status.suspended and not status.handover_failed and status.state not in END_WORDS
 
 

@@ -578,7 +578,6 @@ def test_the_board_the_manager_tab_and_the_agent_view_draw_no_mark_in_silence(
         await settle(app)
         app.query_one("#project-prj_alpha", TabbedContent).active = "tab-manager"
         await settle(app)
-        seen["strip"] = shown(app.query_one("#project-prj_alpha").query_one("#team-strip", Static))
         await pilot.click(row_for(app, CODER))
         await settle(app)
         seen["info"] = shown(app.query_one(f"#agent-{CODER} #agent-header", Static))
@@ -594,7 +593,7 @@ def test_the_board_the_manager_tab_and_the_agent_view_draw_no_mark_in_silence(
         assert any("staging or prod first?" in line for line in seen["stream"]), seen["stream"]
         for where in ("lane", "stream"):
             assert not any(MARK in row for row in seen[where]), (where, seen[where])
-        for where in ("team", "select", "strip", "info"):
+        for where in ("team", "select", "info"):
             assert MARK not in seen[where], (where, seen[where])
         assert "NEEDS YOU" not in seen["team"], seen["team"]
         chip = " needs you  Claude needs your permission"  # the Stream's kind chip, its words
@@ -606,7 +605,7 @@ def test_the_board_the_manager_tab_and_the_agent_view_draw_no_mark_in_silence(
         chip = f"{MARK} needs you  Claude needs your permission"
         assert any(chip in line for line in seen["stream"]), seen["stream"]
         assert f"{MARK} {needs}" in seen["select"], seen["select"]
-        assert f"1{MARK}" in seen["strip"] and MARK in seen["info"], seen
+        assert MARK in seen["info"], seen
         assert seen["rung"] == ["FleetApp"], seen["rung"]
 
 
