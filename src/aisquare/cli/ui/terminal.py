@@ -1935,7 +1935,7 @@ class TerminalPane(Widget, can_focus=True):
             self._clear_own_selection()
         if self._on_rlxd:
             self._drop_link()  # its connection is this pane's alone, and its size claim with it
-            self._claiming = self._sizing = False
+            self._sizing = False  # its answer is for a connection this pane let go of
         else:
             self._unwatch()
         self._clear_render_cache()
@@ -4376,9 +4376,9 @@ class TerminalPane(Widget, can_focus=True):
         Only for what the person did: they opened the agent (:meth:`attach`) or resized the
         terminal (:meth:`on_resize`), behind another tab too (:meth:`on_show`). Never in answer to
         a size or an owner a frame shows, nor to the TUI's own keys and tabs: rlx.app's *Fit*
-        would be undone with nothing typed at the agent (rlx-app's condition, #89). So a pane does not
-        size the PTY when another owner lets go either, where one on tmux does. One that could not be sent is sent once it can
-        (:meth:`_rlxd_frame_shown`)."""
+        would be undone with nothing typed at the agent (rlx-app's condition, #89). So a pane does
+        not size the PTY when another owner lets go either, where one on tmux does. One that could
+        not be sent is sent once it can (:meth:`_rlxd_frame_shown`)."""
         link = self._control_link()
         if link is None or link.rlxd is None:
             return  # off screen: shown, it is sized

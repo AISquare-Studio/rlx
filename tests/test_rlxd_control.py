@@ -11,10 +11,12 @@ from typing import Any, ClassVar
 
 import pytest
 
+from aisquare.cli.ui.terminal import TerminalPane
 from aisquare.core.tmux import Capture, TmuxError
 from aisquare.core.tmux_control import Reply
 from aisquare.services import rlxd_control, rlxd_host, rlxd_pipe, upgrade_daemons
 from aisquare.services.rlxd_control import Lost, RlxdControl, other_tui, tui_name
+from tests.test_terminal_pane import Host, run, wait_until
 
 PTY = "a" * 32
 
@@ -258,6 +260,90 @@ def test_an_old_mouse_report_that_is_no_text_is_dropped_and_the_next_input_goes(
     control.send_keys(PTY, "x")
     assert _last().writes() == ["\x1b[M \x20\x21", ["x"]]
     assert said == [True]
+
+
+# --- a pane over it, each answer given by hand ----------------------------------------------
+
+
+def _screen(cols: int, rows: int, owner: str | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {"pty_id": PTY, "text": "\n" * rows, "cols": cols, "rows": rows}
+    data["cursor"] = {"x": 0, "y": 0, "visible": True}
+    return data if owner is None else {**data, "size_owner": owner}
+
+
+def test_a_frame_asked_before_the_claim_is_not_taken_for_one_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key claims the size while a frame is on its way. That frame shows the size and the owner
+    the claim replaces: believed, the next key would claim again."""
+    Pipe.made = []
+    monkeypatch.setattr(rlxd_pipe, "RlxdPipe", Pipe)
+    monkeypatch.setattr(upgrade_daemons, "find_rlxd", lambda *a: upgrade_daemons.Rlxd(("rlxd",)))
+
+    async def drive() -> None:
+        app = Host(rlxd_host.RlxdView("rlxd/pty"), PTY)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane, pipe = app.pane, _last()
+            pane.focus()
+
+            def asked(method: str) -> int:
+                return sum(1 for m, _, _ in pipe.asked if m == method)
+
+            async def answer(method: str, **reply: Any) -> None:
+                await wait_until(pilot, lambda: asked(method) > 0)
+                pipe.answer(method, **reply)
+                await pilot.pause(0.05)
+
+            await answer("pty.resize")
+            await answer("pty.screen", data=_screen(50, 12))  # another's size: a Fit
+            pane._request_frame(urgent=True)
+            assert asked("pty.screen") == 1, "one is on its way as the key is typed"
+            await pilot.press("a")
+            assert asked("pty.claim_size") == 1
+            await answer("pty.claim_size")
+            await answer("pty.screen", data=_screen(50, 12))  # the one from before the claim
+            assert pane.facts is not None and pane._claiming, "it was taken for a later one"
+            await pilot.press("b", "c")
+            assert pane._claims == 1
+            link = pane._link
+            assert link is not None and link.rlxd is not None
+            await answer("pty.screen", data=_screen(80, 20, link.rlxd.name))
+            assert not pane._claiming
+            await pilot.press("d")
+            assert pane._claims == 1 and asked("pty.claim_size") == 0
+
+    run(drive())
+
+
+def test_a_pane_hidden_as_it_sizes_the_pty_still_says_it_was_resized_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer to that resize is for a connection the pane let go of: waited for, the corner
+    would say nothing of a *Fit* for as long as the pane lives."""
+    Pipe.made = []
+    monkeypatch.setattr(rlxd_pipe, "RlxdPipe", Pipe)
+    monkeypatch.setattr(upgrade_daemons, "find_rlxd", lambda *a: upgrade_daemons.Rlxd(("rlxd",)))
+    monkeypatch.setattr(TerminalPane, "MISFIT_SAID", 0.0)
+
+    async def drive() -> None:
+        app = Host(rlxd_host.RlxdView("rlxd/pty"), PTY)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane = app.pane
+            assert "pty.resize" in [method for method, _, _ in _last().asked]
+            pane.display = False
+            await wait_until(pilot, lambda: pane._link is None)
+            pane.display = True
+            await wait_until(pilot, lambda: len(Pipe.made) == 2 and pane._link is not None)
+            assert "pty.resize" not in [method for method, _, _ in _last().asked]
+            for _ in range(3):
+                await wait_until(
+                    pilot, lambda: "pty.screen" in [method for method, _, _ in _last().asked]
+                )
+                _last().answer("pty.screen", data=_screen(50, 12))
+                await pilot.pause(0.05)
+            assert pane._marker is not None and "type to fit it here" in pane._marker.text
+
+    run(drive())
 
 
 # --- copies -------------------------------------------------------------------------------
