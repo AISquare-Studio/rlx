@@ -161,7 +161,7 @@ class RlxdPipe:
         """Something is there to show: the connection stays as long again."""
         self._kept_until = time.monotonic() + self._lasts
 
-    def send_frame(
+    def ask_on_pipe(
         self, method: str, params: Mapping[str, Any], answer: Answer, *, stream: bool = False
     ) -> bool:
         """Asks, ``hello`` answered yet or not: rlxd takes what is sent in order, so nothing
@@ -181,7 +181,7 @@ class RlxdPipe:
         if not self.ready:
             return None
         answer: Future[Envelope | None] = Future()
-        if not self.send_frame(method, params, answer.set_result):
+        if not self.ask_on_pipe(method, params, answer.set_result):
             return None
         try:
             return answer.result(seconds)
@@ -346,7 +346,7 @@ class KeptConnection:
         pipe = self._pipe
         if pipe is None:
             return None
-        late = not pipe.answered and time.monotonic() - pipe.opened_at > HELLO_SECONDS
+        late = not pipe.answered and time.monotonic() - pipe.opened_at >= HELLO_SECONDS
         if not pipe.ended and not late:
             return pipe
         self._give_up(pipe)

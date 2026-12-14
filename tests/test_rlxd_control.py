@@ -41,7 +41,7 @@ class Pipe:
         self.silent = self.gone = self.finished = False
         Pipe.made.append(self)
 
-    def send_frame(
+    def ask_on_pipe(
         self,
         method: str,
         params: Mapping[str, Any],

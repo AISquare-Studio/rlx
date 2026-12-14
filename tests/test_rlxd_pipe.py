@@ -291,9 +291,9 @@ def test_one_that_finishes_is_answered_first_and_takes_nothing_more(fake: Fake) 
     ended: list[bool] = []
     pipe = rlxd_pipe.RlxdPipe(fake.command("answers"), on_end=lambda: ended.append(True))
     for n in range(50):  # some still to be written as it finishes
-        assert pipe.send_frame("status", {"n": n}, answers.append)
+        assert pipe.ask_on_pipe("status", {"n": n}, answers.append)
     pipe.finish()
-    assert not pipe.send_frame("status", {}, answers.append), "it took one more"
+    assert not pipe.ask_on_pipe("status", {}, answers.append), "it took one more"
     _until("its process ended", lambda: _gone(pipe) and ended == [True])
     assert [a and a["data"]["asked"]["params"]["n"] for a in answers] == list(range(50))
 
@@ -302,7 +302,7 @@ def test_one_that_finishes_waits_a_second_for_its_answers_and_no_longer(fake: Fa
     answers: list[Any] = []
     pipe = rlxd_pipe.RlxdPipe(fake.command("silent"))
     _until("hello is answered", lambda: pipe.ready)
-    pipe.send_frame("status", {}, answers.append)
+    pipe.ask_on_pipe("status", {}, answers.append)
     asked = time.monotonic()
     pipe.finish()
     assert time.monotonic() - asked < 0.5, "it held who lets go of it up"

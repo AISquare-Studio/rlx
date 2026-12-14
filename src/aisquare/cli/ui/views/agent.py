@@ -80,6 +80,7 @@ from aisquare.services import account_provider
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
+from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 from aisquare.services.claude_accounts import AccountKey
 
@@ -728,12 +729,16 @@ def suspended_screen(status: FleetAgentStatus | None) -> Callable[[Sequence[str]
 
 def tell_pane(pane: TerminalPane, status: FleetAgentStatus | None) -> None:
     """What an agent's pane takes from the row it shows, at each status: its agent's key
-    spellings and undo key, how its screen says it is suspended, and whether the listing
+    spellings and undo key, how its screen says it is suspended, the command that opens it
+    in a terminal of its own, and whether the listing
     found it, or a program it runs, stopped (CZ1). The Agent view's pane and the manager's
     alike."""
     pane.key_spellings = key_spellings(status)
     pane.undo_key = undo_key(status)
     pane.suspended_screen = suspended_screen(status)
+    if status is not None:
+        agent = status.agent
+        pane.attach_command = project_service.agent_attach_command(agent.project_id, agent.label)
     pane.show_listed_stopped(
         agent=status is not None and status.suspended,
         program=status is not None and status.program_stopped,

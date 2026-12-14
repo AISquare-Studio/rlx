@@ -267,6 +267,12 @@ def fleet_command(verb: str, project: ProjectInfo, *words: str, word: str | None
     return command_line([word, "fleet", verb, "--project", ref, *words])
 
 
+def agent_attach_command(project_id: str, label: str) -> str:
+    """``rlx fleet attach --project <id> --label <label>``: one agent in a terminal of its own,
+    for a fleet row, which knows its project by id alone (:func:`fleet_command`'s rule)."""
+    return prog.words("fleet", "attach", "--project", project_id, "--label", label)
+
+
 class Frees(NamedTuple):
     """The commands that free a hub of one reader (:meth:`BoardReader.frees`), in order."""
 

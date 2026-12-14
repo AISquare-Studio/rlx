@@ -203,7 +203,7 @@ class RlxdControl:
         self._pipe = pipe
         self._copying = None
         # Its reply ends the stream: the PTY has gone, or this connection, and a frame says so.
-        pipe.send_frame(
+        pipe.ask_on_pipe(
             "pty.subscribe",
             {"pty_id": self._pty_id, "read_only": False},
             partial(self._deliver_reply, lambda _: self._wake_pane()),
@@ -298,7 +298,7 @@ class RlxdControl:
             if height:
                 params["limit"] = height  # one screen of it, however far back
         answered = partial(self._frame_answered, params, done)
-        if self._pipe is None or not self._pipe.send_frame(
+        if self._pipe is None or not self._pipe.ask_on_pipe(
             "pty.screen", params, partial(self._deliver_reply, answered)
         ):
             self._frame_by_process(params, done)
@@ -399,7 +399,7 @@ class RlxdControl:
             if not self._parting:
                 self._inputs.popleft()
             pipe = self._pipe
-            if pipe is None or not pipe.send_frame(
+            if pipe is None or not pipe.ask_on_pipe(
                 "pty.write",
                 params,
                 partial(self._deliver_reply, partial(self._typed, one, self._parting, pipe)),
@@ -452,7 +452,7 @@ class RlxdControl:
         def answered(reply: Mapping[str, Any] | None) -> None:
             done(_lost(ran=False) if reply is None else _reply_of(reply))
 
-        if self._pipe is None or not self._pipe.send_frame(
+        if self._pipe is None or not self._pipe.ask_on_pipe(
             method, {**params, **more}, partial(self._deliver_reply, answered)
         ):
             self._deliver(partial(answered, None))

@@ -98,6 +98,16 @@ class Ptys:
         """rlx.app's *Fit*: a plain resize, from another connection."""
         self.host.resize(pty_id, cols, rows)
 
+    def claimed(self, pty_id: str, name: str, cols: int, rows: int) -> rlxd_pipe.RlxdPipe:
+        """Another client, ``name``, that took the size as its person typed: until it is let
+        go."""
+        pipe = rlxd_pipe.RlxdPipe((str(self.daemon.binary),), client=name)
+        params = {"pty_id": pty_id, "cols": cols, "rows": rows}
+        _until("it is let in", lambda: pipe.ready)
+        reply = pipe.ask_rlxd("pty.claim_size", params, LIMIT)
+        assert reply is not None and reply["ok"], reply
+        return pipe
+
 
 @pytest.fixture
 def ptys(rlxd: Rlxd, monkeypatch: pytest.MonkeyPatch) -> Iterator[Ptys]:  # noqa: F811
@@ -654,15 +664,15 @@ def test_without_a_connection_the_pane_shows_the_agent_and_says_it_is_read_only(
         app = _pane_on(pty_id)
         async with app.run_test(size=(90, 12)) as pilot:
             pane = app.pane
-            pane.label = "coder-1"
+            pane.attach_command = attach = "rlx fleet attach --project prj_1 --label coder-1"
             pane.focus()
             await _shown(pilot, pane, "ready")
             await _until_so(pilot, lambda: pane._marker is not None)
             assert pane._marker is not None
-            assert "fleet attach --label coder-1" in pane._marker.text, pane._marker
+            assert attach in pane._marker.text, pane._marker
             await pilot.press(*"typed")
             [said] = app.notices
-            assert "nothing was typed" in said and "fleet attach --label coder-1" in said
+            assert "nothing was typed" in said and f"`{attach}`" in said
             assert 50 < _client(pane)._again_at - time.monotonic() <= 60
             # The agent prints on, and the pane follows it.
             await asyncio.to_thread(ptys.host.send_literal, pty_id, "from elsewhere\r")
@@ -781,6 +791,7 @@ def test_a_terminal_resized_behind_another_tab_sizes_the_pty_when_its_tab_is_bac
             tabs.current = "first"
             await _until_so(pilot, lambda: ptys.size(one)[:2] == (66, 18))
             await _until_so(pilot, _live(pane))
+            assert ptys.size(one)[2] is None, "it claimed a size nobody typed for"
 
     run(drive())
 
@@ -816,16 +827,8 @@ def test_a_pane_opened_on_a_pty_another_client_sizes_leaves_it_and_says_whose_it
         "rlxd-attach": "[sized by rlxd-attach]",
     }
 
-    def claims(name: str, cols: int) -> rlxd_pipe.RlxdPipe:
-        pipe = rlxd_pipe.RlxdPipe((str(ptys.daemon.binary),), client=name)
-        params = {"pty_id": pty_id, "cols": cols, "rows": 20}
-        _until("it is let in", lambda: pipe.ready)
-        reply = pipe.ask_rlxd("pty.claim_size", params, LIMIT)
-        assert reply is not None and reply["ok"], reply
-        return pipe
-
     async def drive(name: str, corner: str, cols: int) -> None:
-        other = await asyncio.to_thread(claims, name, cols)
+        other = await asyncio.to_thread(ptys.claimed, pty_id, name, cols, 20)
         app = _pane_on(pty_id)
         async with app.run_test(size=(90, 20)) as pilot:
             pane = app.pane
@@ -861,6 +864,11 @@ def test_resizing_the_terminal_sizes_the_pty_but_not_one_another_types_in(ptys: 
             await _until_so(pilot, lambda: pane.facts is not None and pane.facts.width == 50)
             await pilot.resize_terminal(80, 18)
             await _until_so(pilot, lambda: ptys.size(pty_id) == (80, 18, None))
+            other = await asyncio.to_thread(ptys.claimed, pty_id, "rlxd-attach", 40, 10)
+            await pilot.resize_terminal(70, 16)
+            await _never(pilot, 0.6, lambda: ptys.size(pty_id) == (40, 10, "rlxd-attach"))
+            other.let_go()
+            assert pane.content_size.width == 70
 
     run(drive())
 
@@ -942,5 +950,6 @@ def test_the_agents_view_shows_it_live_and_types_into_it(ptys: Ptys) -> None:
             pane.focus()
             await pilot.press(*"hi", "enter")
             await _shown(pilot, pane, "got:hi")
+            assert pane.attach_command.endswith("fleet attach --project prj_v --label coder-1")
 
     run(drive())

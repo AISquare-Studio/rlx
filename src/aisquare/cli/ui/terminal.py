@@ -234,7 +234,6 @@ from textual.widget import Widget
 from aisquare.cli.ui import toasts
 from aisquare.cli.ui.clipboard import ClipboardApp, characters, copy_and_tell
 from aisquare.core import instances, procs
-from aisquare.core import program as prog
 from aisquare.core.clipboard import in_wsl
 from aisquare.core.keys import (
     EXTENDED_MINIMUM,
@@ -1532,6 +1531,10 @@ class TerminalPane(Widget, can_focus=True):
         self.label = label
         """What the pane shows, as a person names it — the agent's label — for what it says
         about it (:meth:`_give_up_recovery`); the pane id when ``None``."""
+        self.attach_command = ""
+        """The command that opens the shown agent in a terminal of its own, for a pane that
+        cannot type into it (:meth:`_say_read_only`). Set by the view as :attr:`key_spellings`
+        is."""
         self.server = server
         self.escape_key = escape_key
         self.key_spellings: Mapping[str, str] = key_spellings or {}
@@ -4455,8 +4458,8 @@ class TerminalPane(Widget, can_focus=True):
         if link is None or link.rlxd is None or facts.dead:
             return None
         if link.rlxd.read_only:
-            text = RLXD_READ_ONLY.format(attach=self._attach_command())
-            wide = cell_len(text) < self.content_size.width
+            text = RLXD_READ_ONLY.format(attach=self.attach_command)
+            wide = self.attach_command and cell_len(text) < self.content_size.width
             return Corner(text if wide else RLXD_READ_ONLY_SHORT, NOTICE)
         since = self._misfit_since
         if since is None or time.monotonic() - since < self.MISFIT_SAID:
@@ -4469,17 +4472,14 @@ class TerminalPane(Widget, can_focus=True):
             return Corner(RLXD_SIZED_BY.format(owner=owner), NOTICE)
         return Corner(SIZED_ELSEWHERE.format(where=_WHERE.get(where, "")), NOTICE)
 
-    def _attach_command(self) -> str:
-        """The command that puts this agent in a terminal of its own."""
-        return f"{prog.word()} fleet attach --label {self.label or self.pane_id}"
-
     def _say_read_only(self) -> None:
         """A key, with nowhere to go: said once for this attach, as the corner goes on saying
         it."""
+        instead = self.attach_command
         self._warn_once(
             f"read-only:{self._generation}",
-            f"rlxd is not taking input from this pane just now, so nothing was typed. "
-            f"`{self._attach_command()}` types into it from a terminal",
+            "rlxd is not taking input from this pane just now, so nothing was typed"
+            + (f". `{instead}` types into it from a terminal" if instead else ""),
         )
 
     def _rlxd_frame_failed(self, error: TmuxError) -> None:
