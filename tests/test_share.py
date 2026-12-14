@@ -21,16 +21,16 @@ import pytest
 from aisquare.core import clipboard, drawing, folders, paths
 from aisquare.core.ids import new_task_id
 from aisquare.core.store import store_session
-from aisquare.models import TeamTask
+from aisquare.models import FleetAgent, TeamSession, TeamTask
 from aisquare.services import star
-from aisquare.services.share import card, highlight, places, state, words
+from aisquare.services.share import card, highlight, maker, places, state, words
 from aisquare.services.share.card import CardChoices
 from aisquare.services.share.highlight import Before, Highlight, Hour, Worked
 from tests.share_weeks import MONDAY, week
 from tests.test_drawing import read_png
-from tests.test_outcomes import _at, _event, _turn
+from tests.test_outcomes import _at, _event, _turn, _user_text
 from tests.test_ui_shell import seed
-from tests.usage_stats_support import IST
+from tests.usage_stats_support import IST, write
 
 NOW = datetime(2026, 10, 29, 15, 0, tzinfo=IST)
 """Thursday of 2026-W44."""
@@ -72,6 +72,25 @@ def test_a_week_is_measured_from_the_turns_and_the_tasks() -> None:
     assert tuesday[23] == Hour(1.0, True)
     assert wednesday[0] == Hour(1.0, False), "past midnight is the next day's"
     assert found.hours[4] == (Hour(),) * 24
+
+
+def test_the_agent_that_makes_the_card_is_not_in_its_figures(tmp_path: Path) -> None:
+    """*Make it your own* works, and is typed to, in a week it then writes about."""
+    _turn("s1", "prj_a", _at(26, 10), _at(26, 11), origin="human:typed")
+    alone = highlight.measure("week", now=NOW, tz=IST)
+    own = maker.project()
+    with store_session() as store:
+        store.ensure_project(own)
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_yourweek", project_id=own.id, label=maker.LABEL, role="agent",
+                pane_id="%9", session_id="s9", cwd=own.root, created_at=_at(27, 9),
+            )
+        )  # fmt: skip
+    _turn("s9", own.id, _at(27, 9), _at(27, 13), origin="human:typed")
+    assert highlight.measure("week", now=NOW, tz=IST) == alone
+    with store_session() as store:
+        assert highlight.OnRecord(store, NOW, IST).least_before(NOW) == 1.0
 
 
 def test_the_hours_they_worked_while_you_typed_nothing() -> None:
@@ -136,14 +155,68 @@ def test_records_and_firsts_are_said_only_when_they_are_so() -> None:
     assert earlier.notes == (), "8 hours, above two weeks of 5 and 6: not three to beat, nor 10 h"
 
 
+def test_a_record_is_held_against_what_each_weeks_own_page_says() -> None:
+    """Five weeks alike, each with a turn the person interrupted (no Stop: it ran until their next
+    one). The earlier weeks were once timed by their ended turns alone, and every week was the
+    biggest on record."""
+    for back in range(5):
+        monday = _at(26, 9) - timedelta(days=7 * back)
+        for at in range(3):
+            _turn(f"w{back}s{at}", "prj_a", monday, None, origin="human:typed")
+            later = monday + timedelta(hours=1)
+            _turn(f"w{back}s{at}", "prj_a", later, later + timedelta(hours=4), origin="human:typed")
+    for back in range(5):
+        found = highlight.measure("week", back=back, now=NOW, tz=IST)
+        assert found.agent_hours == 15.0
+        assert not any("biggest" in note for note in found.notes), back
+        assert not any(one.key == "record" for one in words.suggestions(found))
+    assert state.milestone(now=NOW, tz=IST) is None
+
+
+def test_a_smaller_week_is_never_the_biggest_yet() -> None:
+    """Three weeks of 20 hours on their own pages, 16 of them in turns with no Stop; this one 12."""
+    for back in (1, 2, 3):
+        tuesday = _at(27, 1) - timedelta(days=7 * back)
+        _turn(f"s{back}", "prj_a", tuesday, None, origin="agent:wake")
+        ended = tuesday + timedelta(hours=16)
+        _turn(f"s{back}", "prj_a", ended, ended + timedelta(hours=4), origin="agent:wake")
+    _weeks_of(12)
+    assert highlight.measure("week", back=1, now=NOW, tz=IST).agent_hours == 20.0
+    assert highlight.measure("week", now=NOW, tz=IST).notes == ()
+    assert state.milestone(now=NOW, tz=IST) is None
+
+
+def test_an_interrupt_a_transcript_shows_ends_its_turn_in_a_past_week_too(tmp_path: Path) -> None:
+    """The hours a week is remembered by are the page's, whatever they were read from."""
+    log = tmp_path / "s9.jsonl"
+    tuesday = _at(27, 1) - timedelta(days=7)
+    stopped = tuesday + timedelta(hours=2)
+    write(log, _user_text(stopped, cwd=tmp_path, text="[Request interrupted by user]"))
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id="s9", agent="claude-code", project_id="prj_a", started_at=tuesday,
+                last_seen_at=tuesday, transcript_path=str(log),
+            )
+        )  # fmt: skip
+    _turn("s9", "prj_a", tuesday, None, origin="human:typed")
+    _turn("s9", "prj_a", _at(23, 1), _at(23, 2), origin="human:typed")  # its Friday
+    page = highlight.measure("week", back=1, now=NOW, tz=IST)
+    assert page.agent_hours == 3.0, "to the interrupt, not to Friday"
+    with store_session() as store:
+        record = highlight.OnRecord(store, NOW, IST)
+        since, until = highlight.window("week", now=NOW, tz=IST, back=1)
+        assert (record.least(since, until), record.hours(since, until)) == (1.0, 3.0)
+
+
 def test_a_round_number_is_noted_in_the_period_that_passed_it() -> None:
     _weeks_of(60, 41)
     assert (
-        "Your agents passed 100 hours of work in all."
+        "Your agents have now worked 100 hours in all."
         in highlight.measure("week", now=NOW, tz=IST).notes
     )
     assert not any(
-        "passed" in note for note in highlight.measure("week", back=1, now=NOW, tz=IST).notes
+        "in all" in note for note in highlight.measure("week", back=1, now=NOW, tz=IST).notes
     )
 
 

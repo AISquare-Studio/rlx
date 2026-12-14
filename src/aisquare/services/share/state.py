@@ -2,13 +2,16 @@
 
 **A milestone, never a weekday** (:func:`milestone`). Only a moment with something true to say:
 
-- a **record**: the most agent-hours of any week on record, with :data:`WEEKS_FOR_RECORD` before
-  it to beat and :data:`RECORD_HOURS` at least;
-- a **round number** of agent-hours in all (:data:`ROUND_HOURS`), once each;
-- the **first full week**: the week just over, with :data:`RECORD_HOURS` of agent work and at
+- a **record**: the most agent-hours of any week on record, with ``WEEKS_FOR_RECORD`` before
+  it to beat and ``RECORD_HOURS`` at least;
+- a **round number** of agent-hours in all (``ROUND_HOURS``), once each;
+- the **first full week**: the week just over, with ``RECORD_HOURS`` of agent work and at
   most the part of one before it, once ever;
 - a **month** just over, in its successor's first :data:`MONTH_DAYS` days, with
   :data:`MONTH_HOURS` of agent work in it.
+
+Each is said with the figure the page it opens on shows, and held against earlier weeks as their
+own pages say them (``highlight.OnRecord``).
 
 The week's highlight itself is always a click away in the app; it is only never announced.
 
@@ -43,10 +46,9 @@ from aisquare.services.share.highlight import (
     MONTHS,
     RECORD_HOURS,
     ROUND_HOURS,
-    WEEKS_FOR_RECORD,
-    WEEKS_READ,
+    OnRecord,
     Period,
-    turns_on_record,
+    is_biggest,
     window,
 )
 
@@ -71,7 +73,8 @@ FIRST_ASK_AFTER = timedelta(days=7)
 """How long after rlx first saw this home it may be offered at all."""
 
 LOOK_EVERY = timedelta(hours=6)
-"""How often a good moment looks for a milestone, at most: the look reads every turn's times."""
+"""How often a good moment looks for a milestone, at most: the look reads every turn's times, and
+the transcripts of the few that have no end on record."""
 
 MONTH_HOURS = 20.0
 MONTH_DAYS = 5
@@ -172,17 +175,6 @@ def save_state(state: ShareState, path: Path | None = None) -> bool:
 # --- the milestones -------------------------------------------------------------------------
 
 
-def _turn_hours(store: ContextStore, now: datetime) -> list[tuple[datetime, float]]:
-    """Every closed turn's start and length, in hours: the rows alone, no transcript read."""
-    return [(turn.start, turn.seconds / 3600) for turn in turns_on_record(store, now)]
-
-
-def _hours_between(
-    turns: Sequence[tuple[datetime, float]], since: datetime, until: datetime
-) -> float:
-    return sum(hours for at, hours in turns if since <= at < until)
-
-
 def milestone(
     *,
     now: datetime | None = None,
@@ -191,45 +183,35 @@ def milestone(
     asked: Sequence[str] = (),
 ) -> Milestone | None:
     """The milestone of now not offered yet (``asked``), the month's first; ``None`` when there
-    is none. Reads the store alone, off the UI thread."""
+    is none. Off the UI thread only."""
     when = now or _now()
-    if store is not None:
-        turns = _turn_hours(store, when)
-    else:
+    if store is None:
         with store_session() as owned:
-            turns = _turn_hours(owned, when)
-    looks = (
-        _month_over(turns, when, tz),
-        _round(turns, asked),
-        _record(turns, when, tz),
-        _first_week(turns, when, tz),
-    )
-    for found in looks:
-        if found is not None and found.key not in asked:
+            return milestone(now=when, tz=tz, store=owned, asked=asked)
+    record = OnRecord(store, when, tz)
+    for look in (_month_over, _round, _record, _first_week):
+        found = look(record, tz, asked)
+        if found is not None:
             return found
     return None
 
 
-def _month_over(
-    turns: Sequence[tuple[datetime, float]], now: datetime, tz: tzinfo | None
-) -> Milestone | None:
-    start, _ = window("month", now=now, tz=tz)
-    if now - start >= timedelta(days=MONTH_DAYS):
+def _month_over(record: OnRecord, tz: tzinfo | None, asked: Sequence[str]) -> Milestone | None:
+    start, _ = window("month", now=record.now, tz=tz)
+    since, until = window("month", now=record.now, tz=tz, back=1)
+    key = f"month:{since.year}-{since.month:02d}"
+    if key in asked or record.now - start >= timedelta(days=MONTH_DAYS):
         return None
-    since, until = window("month", now=now, tz=tz, back=1)
-    hours = _hours_between(turns, since, until)
+    hours = record.hours(since, until)
     if hours < MONTH_HOURS:
         return None
-    name = MONTHS[since.month - 1]
-    return Milestone(
-        "month", f"month:{since.year}-{since.month:02d}",
-        f"{name} is over: your agents worked {int(hours):,} hours.", "month", 1,
-    )  # fmt: skip
+    said = f"{MONTHS[since.month - 1]} is over: your agents worked {int(hours):,} hours."
+    return Milestone("month", key, said, "month", 1)
 
 
-def _round(turns: Sequence[tuple[datetime, float]], asked: Sequence[str]) -> Milestone | None:
+def _round(record: OnRecord, tz: tzinfo | None, asked: Sequence[str]) -> Milestone | None:
     """The highest round number passed, unless it or a higher one was offered."""
-    total = sum(hours for _, hours in turns)
+    total = record.least_before(record.now)
     passed = [number for number in ROUND_HOURS if total >= number]
     offered = [int(key.partition(":")[2]) for key in asked if key.startswith("round:")]
     if not passed or (offered and max(offered) >= passed[-1]):
@@ -239,40 +221,33 @@ def _round(turns: Sequence[tuple[datetime, float]], asked: Sequence[str]) -> Mil
     )
 
 
-def _first_week(
-    turns: Sequence[tuple[datetime, float]], now: datetime, tz: tzinfo | None
-) -> Milestone | None:
-    since, until = window("week", now=now, tz=tz, back=1)
-    hours = _hours_between(turns, since, until)
-    earlier = {window("week", now=at, tz=tz)[0] for at, _ in turns if at < since}
-    before = _hours_between(turns, datetime.min.replace(tzinfo=UTC), since)
-    if hours < RECORD_HOURS or len(earlier) > 1 or before >= RECORD_HOURS:
+def _first_week(record: OnRecord, tz: tzinfo | None, asked: Sequence[str]) -> Milestone | None:
+    since, until = window("week", now=record.now, tz=tz, back=1)
+    earlier = [week for week in record.weeks_before(since) if record.least(*week) > 0]
+    if "first" in asked or len(earlier) > 1 or record.least_before(since) >= RECORD_HOURS:
+        return None
+    hours = record.hours(since, until)
+    if hours < RECORD_HOURS or sum(record.hours(*week) for week in earlier) >= RECORD_HOURS:
         return None
     return Milestone(
         "first", "first", f"Your first full week: your agents worked {int(hours):,} hours.", back=1
     )
 
 
-def _record(
-    turns: Sequence[tuple[datetime, float]], now: datetime, tz: tzinfo | None
-) -> Milestone | None:
+def _record(record: OnRecord, tz: tzinfo | None, asked: Sequence[str]) -> Milestone | None:
     """This week's hours, or in the week's first days last week's, above every week before."""
-    weeks = [window("week", now=now, tz=tz, back=back) for back in range(WEEKS_READ)]
-    hours = [_hours_between(turns, since, until) for since, until in weeks]
     for back in (0, 1):
-        before = [value for value in hours[back + 1 :] if value > 0]
-        if back == 1 and now - weeks[0][0] >= timedelta(days=3):
+        since, until = window("week", now=record.now, tz=tz, back=back)
+        if back == 1 and record.now - until >= timedelta(days=3):
             break
-        if (
-            len(before) >= WEEKS_FOR_RECORD
-            and hours[back] >= RECORD_HOURS
-            and hours[back] > max(before)
-        ):
-            year, number, _ = weeks[back][0].isocalendar()
-            return Milestone(
-                "record", f"record:{year}-W{number:02d}",
-                f"Your agents' biggest week yet: {int(hours[back]):,} hours.", "week", back,
-            )  # fmt: skip
+        year, number, _ = since.isocalendar()
+        key = f"record:{year}-W{number:02d}"
+        if key in asked:
+            return None
+        hours = record.hours(since, min(until, record.now))
+        if is_biggest(record, hours, since):
+            said = f"Your agents' biggest week yet: {int(hours):,} hours."
+            return Milestone("record", key, said, "week", back)
     return None
 
 
