@@ -280,6 +280,8 @@ def command_path(ctx: typer.Context) -> str | None:
         rest = rest[rest.index(words[0]) + 1 :]
         command = child
     path = "cli." + ".".join(names)
+    if path == "cli.doctor" and any(word.partition("=")[0] == "--only" for word in rest):
+        return None  # rlx.app's own look at the fleet's hosts, which writes nothing (#103)
     return _COMMAND_ALIASES.get(path, path)
 
 

@@ -82,6 +82,7 @@ from tests.test_app_contract import (  # noqa: E402, F401 - the rows and their f
 # tests/test_fleet_on_real_rlxd.py's real-rlxd rows (#88: an agent on rlxd, and the home the
 # rlxd a spawn starts serves), imported for the same reason, with their fixture.
 from tests.test_fleet_on_real_rlxd import (  # noqa: E402, F401 - the rows and fixture, by name
+    test_a_quit_ends_the_terminals_it_named_on_real_rlxd_and_never_another,
     test_a_text_longer_than_one_argument_reaches_the_agent_whole,
     test_an_agent_on_real_rlxd_is_spawned_read_typed_into_and_killed,
     test_the_cleanup_leaves_a_real_rlxd_with_a_live_pty_and_stops_an_empty_one,

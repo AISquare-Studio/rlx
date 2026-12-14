@@ -38,9 +38,10 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Any, Protocol
 
@@ -68,6 +69,11 @@ NAMED_AT_MOST = 3
 """Agents the question names before it counts the rest (``coder-1, coder-2, reviewer and 4
 more``): a menu or an alert line, not a list."""
 
+QUIT_SAID_NAME = "quit-said.json"
+"""``service_host.QUIT_SAID_NAME``, built here too, as this process loads no service."""
+QUIT_SAID_FOR = 600.0
+"""How long the menu says why the last quit stopped nothing."""
+
 COMMAND_FILE = "open-rlx.command"
 """On macOS, the script *Open rlx* opens (in the service's folder, ``0700``): the person's
 terminal app runs it (``core.terminal_app.mac_open_argv``), or the app the Mac opens a
@@ -92,6 +98,9 @@ class Summary:
     accounts: int | None = None
     running_count: int | None = None
     """How many run, all of them (``agents_running``): more than :attr:`agents` names."""
+    in_rlxd: tuple[tuple[str, str], ...] = ()
+    """Each terminal in rlxd, ``(id, name)``: a quit ends these, where one in tmux runs on (#101).
+    All of them, as a quit ends none it did not name."""
 
     @property
     def count(self) -> int:
@@ -112,25 +121,33 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
     room = usage.get("room") if isinstance(usage, Mapping) else None
     accounts = usage.get("accounts") if isinstance(usage, Mapping) else None
     total = tray.get("agents_running") if isinstance(tray, Mapping) else None
+    ends = tray.get("in_rlxd") if isinstance(tray, Mapping) else None
     return Summary(
         running=True,
         agents=names,
         room=_whole(room),
         accounts=_whole(accounts),
         running_count=_whole(total),
+        in_rlxd=_terminals(ends),
     )
+
+
+def _terminals(said: object) -> tuple[tuple[str, str], ...]:
+    """``[{"id", "name"}]`` as the service writes it; anything else is none."""
+    found = [one for one in said if isinstance(one, Mapping)] if isinstance(said, list) else []
+    return tuple((str(one["id"]), str(one.get("name") or "")) for one in found if one.get("id"))
 
 
 def _whole(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def named(agents: Sequence[str], count: int | None = None) -> str:
+def named(agents: Sequence[str], count: int | None = None, *, at_most: int = NAMED_AT_MOST) -> str:
     """``agents`` as one phrase: ``coder-1``, ``coder-1 and reviewer``, ``a, b, c and 2 more``;
     ``count`` the whole number when it is more than the names (the service keeps 20)."""
     if not agents:
         return ""
-    shown = list(agents[:NAMED_AT_MOST])
+    shown = list(agents[:at_most])
     rest = max(count or 0, len(agents)) - len(shown)
     if rest:
         return f"{', '.join(shown)} and {rest} more"
@@ -152,18 +169,31 @@ def status_lines(summary: Summary) -> list[str]:
     return lines
 
 
-def quit_question(agents: Sequence[str], count: int | None = None) -> tuple[str, str]:
-    """*Quit rlx*'s question: its title and what quitting costs. Quitting stops the service
-    only (the ruling on #34, Q1): agents run on in tmux, without what it did for them.
-    ``count``: how many run, when more than ``agents`` names."""
+def quit_question(
+    agents: Sequence[str], count: int | None = None, in_rlxd: Sequence[str] = ()
+) -> tuple[str, str]:
+    """*Quit rlx*'s question: its title and what quitting costs. Agents in tmux run on, without
+    what the service did for them (the ruling on #34, Q1). Those ``in_rlxd`` end, as rlxd stops
+    with the service (#101): every one is named, however many, as a quit ends none it did not
+    name. ``count``: how many run, when more than ``agents`` names."""
     title = f"Quit {PRODUCT_NAME}?"
-    if not agents:
-        return title, "Remote and the usage reads stop until rlx starts again."
-    verb = "keeps" if max(count or 0, len(agents)) == 1 else "keep"
-    return title, (
-        f"{named(agents, count)} {verb} running in tmux, without rlx: no handovers at their "
-        "limits, and no Remote."
-    )
+    stays = [name for name in agents if name not in in_rlxd]
+    staying = max(count or 0, len(agents)) - sum(name in agents for name in in_rlxd)
+    said: list[str] = []
+    if in_rlxd:
+        verb, they = ("stops", "it runs") if len(in_rlxd) == 1 else ("stop", "they run")
+        said.append(
+            f"{named(in_rlxd, at_most=len(in_rlxd))} {verb} too: {they} inside {PRODUCT_NAME}."
+        )
+    if stays:
+        verb = "keeps" if staying == 1 else "keep"
+        said.append(
+            f"{named(stays, staying)} {verb} running in tmux, without rlx: no handovers at their "
+            "limits, and no Remote."
+        )
+    else:
+        said.append("Remote and the usage reads stop until rlx starts again.")
+    return title, " ".join(said)
 
 
 # --- what App settings says: [tray] -----------------------------------------------------------
@@ -265,7 +295,9 @@ def menu_items(
         MenuItem(f"Restart {PRODUCT_NAME}", RESTART),
     ]
     if ask_in_menu:
-        _, detail = quit_question(summary.agents, summary.count)
+        _, detail = quit_question(
+            summary.agents, summary.count, [name for _, name in summary.in_rlxd]
+        )
         rows.append(
             MenuItem(
                 f"Quit {PRODUCT_NAME}…",
@@ -432,6 +464,9 @@ class Tray:
     """The ``config.toml`` the service reads (``--config``), which :meth:`follow_config` reads:
     ``None``, the look and the terminal stay as passed."""
     error: str | None = field(default=None)
+    asked_about: tuple[str, ...] = ()
+    """The ids of the terminals in rlxd that the question last named: what *Quit rlx now* may
+    end (#101)."""
 
     def say_shown(self, up: bool) -> None:
         """Whether the icon is on the desktop's panel now, for the service to say (SV3): this
@@ -472,10 +507,26 @@ class Tray:
 
     def summary(self) -> Summary:
         try:
-            return summary_of(self._read())
+            found = summary_of(self._read())
         except Exception:  # an unreadable status is a menu that says so, never a dead tray
             _log.warning("the tray could not read the service's status", exc_info=True)
             return Summary(running=False)
+        refused = self._quit_said()
+        # What the quit that was refused saw in rlxd is newer than the service's own reading,
+        # which is up to half a minute old: the next question names it.
+        return found if refused is None else replace(found, in_rlxd=refused[1])
+
+    def _quit_said(self) -> tuple[str, tuple[tuple[str, str], ...]] | None:
+        """Why the last *Quit rlx now* stopped nothing, and what was in rlxd then
+        (``service_host.say_the_quit``): for :data:`QUIT_SAID_FOR` seconds."""
+        if self.folder is None:
+            return None
+        try:
+            data = json.loads((self.folder / QUIT_SAID_NAME).read_text(encoding="utf-8"))
+            fresh = 0 <= time.time() - float(data["at"]) < QUIT_SAID_FOR
+            return (str(data["said"]), _terminals(data.get("in_rlxd"))) if fresh else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def _read(self) -> Mapping[str, Any] | None:
         if self.read_status is not None:
@@ -491,9 +542,11 @@ class Tray:
         return service_host.read_status()
 
     def items(self) -> list[MenuItem]:
+        summary, refused = self.summary(), self._quit_said()
+        self.asked_about = tuple(one for one, _ in summary.in_rlxd)
         return menu_items(
-            self.summary(),
-            error=self.error,
+            summary,
+            error=self.error or (refused[0] if refused else None),
             ask_in_menu=self.platform != "darwin",
             power_saver=self.power_saver(),
         )
@@ -512,7 +565,8 @@ class Tray:
     def question(self) -> tuple[str, str]:
         """What macOS's alert asks before :data:`QUIT_NOW`."""
         summary = self.summary()
-        return quit_question(summary.agents, summary.count)
+        self.asked_about = tuple(one for one, _ in summary.in_rlxd)
+        return quit_question(summary.agents, summary.count, [name for _, name in summary.in_rlxd])
 
     def act(self, action: str) -> None:
         """Do what a row's ``action`` names; what went wrong is the menu's next line."""
@@ -523,7 +577,8 @@ class Tray:
             elif action == RESTART:
                 _spawn_rlx(["service", "restart"])
             elif action == QUIT_NOW:
-                _spawn_rlx(["service", "stop"])
+                self._forget_the_refusal()
+                _spawn_rlx(["service", "stop", f"--quit-naming={','.join(self.asked_about)}"])
             elif action == POWER_SAVER:
                 on = self.power_saver()
                 if on is None:
@@ -534,6 +589,11 @@ class Tray:
         except (OSError, TrayError, ValueError) as exc:  # ValueError: a quote left open
             _log.warning("the tray's %s failed: %s", action, exc)
             self.error = f"Could not {action.replace('-', ' ')}: {exc}"
+
+    def _forget_the_refusal(self) -> None:
+        if self.folder is not None:
+            with contextlib.suppress(OSError):
+                (self.folder / QUIT_SAID_NAME).unlink(missing_ok=True)
 
     def open_rlx(self) -> None:
         open_rlx_in_terminal(

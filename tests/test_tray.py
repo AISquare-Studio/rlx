@@ -270,7 +270,7 @@ def test_restart_and_quit_hand_their_command_to_a_detached_rlx(
     item.act(RESTART)
     item.act(QUIT)  # the backend's to ask: nothing yet
     item.act(QUIT_NOW)
-    assert spawned["rlx"] == [["service", "restart"], ["service", "stop"]]
+    assert spawned["rlx"] == [["service", "restart"], ["service", "stop", "--quit-naming="]]
     assert item.error is None
 
 
