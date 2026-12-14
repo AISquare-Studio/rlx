@@ -41,7 +41,14 @@ from typing import Any
 from aisquare.core.agent_adapters import kimi
 from aisquare.core.tmux import BUNDLED_CONF
 from tests.test_claude_native import Stub, _turn, tool_reply
-from tests.test_kimi_native import DEAD_PROXY, PROXY_VARS, KimiService, model_env, upgrade_skipped
+from tests.test_kimi_native import (
+    DEAD_PROXY,
+    PROXY_VARS,
+    KimiService,
+    env_model,
+    model_env,
+    upgrade_skipped,
+)
 
 WIDTH, HEIGHT = 120, 40
 SHOWN_WORKSPACE = "/work/repo"
@@ -224,7 +231,7 @@ def capture() -> dict[str, Any]:
             stub.RequestHandlerClass = _Configs
             stub.minimum = None  # type: ignore[attr-defined]
             stub.limited = 0  # type: ignore[attr-defined]
-            model = model_env(stub)
+            model = {**model_env(stub), **env_model(stub)}  # `kimi` run here, not by rlx
             fleet_env = dict(kimi.LAUNCH_ENV)
 
             # A person's terminal: the folder not trusted yet, Always Ask.
