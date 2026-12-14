@@ -205,9 +205,9 @@ class ClaudeNotInstalled(AccountsError):
 
 
 class HeldOut(NoSuchAccount):
-    """No account a launch may take by itself, while a Kimi-backed slot the owner has not opted
-    into automatic selection could run it. A :class:`NoSuchAccount`, so every caller that stops
-    a launch on a missing account stops this one the same way.
+    """No account a launch may take by itself, while a provider-backed slot (Kimi's, Ergo's) the
+    owner has not opted into automatic selection could run it. A :class:`NoSuchAccount`, so
+    every caller that stops a launch on a missing account stops this one the same way.
 
     Its message is a launch's, whose surface takes ``--account`` (``rlx launch``, ``fleet
     spawn``; asq's Account field). :meth:`for_role` is a surface's with no such flag, whose
@@ -230,8 +230,14 @@ class HeldOut(NoSuchAccount):
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
         one = len(self.held) == 1
+        labels = [
+            found.label
+            for account in self.held
+            if (found := claude_provider.provider_of(account)) is not None
+        ]
+        label = " / ".join(dict.fromkeys(labels)) or claude_provider.LABEL
         return (
-            f"no account to run on by itself: {claude_provider.LABEL} "
+            f"no account to run on by itself: {label} "
             f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
             "selection until opted in"
         )
@@ -366,7 +372,8 @@ def describe_all(
 
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
-    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
+    """A provider-backed slot's provider (Kimi's, Ergo's), as a listing shows it
+    (``claude_provider``), with whether
     an automatic pick may take it (``core.auto_selectable``); ``None`` for every other slot,
     which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
@@ -1444,20 +1451,26 @@ def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
     choice (headroom, the order's rank 1, a hand-over, ``fleet switch`` without ``--to``) asks
     this. Left out, as a disabled one is, while a flag, a binding or a default still run it:
 
-    - a Kimi-backed slot the owner has not opted in (``core.auto_selectable``);
-    - a Kimi-backed slot whose key Kimi refused (:func:`key_refused`): every request on it
-      would fail, so it is never room, until its key is re-added."""
+    - a provider-backed slot (Kimi's, Ergo's) the owner has not opted in
+      (``core.auto_selectable``);
+    - a provider-backed slot whose key its provider refused, or whose plan (a Kimi plan without
+      Kimi Code; :func:`key_refused`): every request on it would fail, so it is never room,
+      until its key is re-added or its provider answers it again."""
     allowed = [account for account in accounts if core.auto_selectable(account)]
-    if not any(claude_provider.is_kimi(account) for account in allowed):
-        return allowed  # no store read for a machine with no Kimi slot
+    if not any(claude_provider.is_provided(account) for account in allowed):
+        return allowed  # no store read for a machine with no provider-backed slot
     refused = refused_keys()
     return [account for account in allowed if not key_refused(account, refused)]
 
 
+REFUSED_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.plan_refused})
+"""The readings of a provider-backed slot every request on which would fail: its key refused,
+or its plan (a Kimi plan without Kimi Code). Never room, and out of every automatic choice."""
+
 KEY_REFUSED_PREFIX = "provider_key_refused:"
 """Store meta ``provider_key_refused:<slot>``: a provider-backed slot whose key its provider
-refused (``UsageCause.key_refused``, recorded by :func:`read_usage`), holding that key's
-fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
+refused, or whose plan (:data:`REFUSED_CAUSES`, recorded by :func:`read_usage`), holding that
+key's fingerprint (``core.provider_fingerprint``, never the key). Kept across processes, so the
 hook that asks :func:`somewhere_to_hand_over` without a request knows it too. A re-added key
 has another fingerprint and is judged afresh; an answer the provider gives the key clears
 it."""
@@ -1479,8 +1492,9 @@ def refused_keys() -> dict[int, str]:
 
 
 def key_refused(account: ClaudeAccount, refused: Mapping[int, str] | None = None) -> bool:
-    """Whether ``account``'s provider refused the key it holds now (``refused``: a read of
-    :func:`refused_keys` to share, else one is made)."""
+    """Whether ``account``'s provider refused the key it holds now, or the plan it is on
+    (:data:`REFUSED_CAUSES`; ``refused``: a read of :func:`refused_keys` to share, else one is
+    made)."""
     found = refused_keys() if refused is None else refused
     digest = found.get(account.slot)
     return digest is not None and digest == core.provider_fingerprint(account)
@@ -1499,7 +1513,7 @@ def _remember_refusals(
         if digest is None:
             continue
         name = f"{KEY_REFUSED_PREFIX}{account.slot}"
-        if reading.cause is UsageCause.key_refused:
+        if reading.cause in REFUSED_CAUSES:
             store.set_meta(name, digest)
         elif reading.available or reading.cause is UsageCause.not_reported:
             store.delete_meta(name)  # the key it holds now was answered: no refusal stands
@@ -2016,15 +2030,40 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
     UsageCause.read_failed: None,
     # Kimi keeps its figures to its own CLI: limits come from the errors a session hits.
     UsageCause.not_reported: None,
-    # Kimi refused the slot's key: revoked or wrong, so only a new one brings it back.
+    # Kimi refused the slot's key: revoked or wrong, so only a new one brings it back. Another
+    # provider's slot's re-add is its own (KEY_REFUSED_FIXES).
     UsageCause.key_refused: (
         "re-add its key: {program} accounts add --kimi --slot {slot} (until then no "
         "automatic choice takes it)"
     ),
+    # Kimi took the key and refused the plan: only a plan or seat with Kimi Code mends it, and
+    # the next read that Kimi answers brings the slot back. Never a new key.
+    UsageCause.plan_refused: (
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it"
+    ),
+    # Kimi took the key and said why it would not answer (its words are the reason): the next
+    # read asks again, and nothing done here makes Kimi answer sooner.
+    UsageCause.turned_away: None,
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
 ``core.program.word``) filled in by :func:`usage_fix`; ``None``
 where nothing done on this machine helps, which :data:`NO_FIX` says."""
+
+KEY_REFUSED_FIXES: dict[str, str] = {
+    # Bedrock refused an Ergo slot's key (expired, revoked, or its IAM user lost Bedrock):
+    # only a new one brings it back, made in the Bedrock console.
+    claude_provider.ERGO: (
+        "re-add its key: {program} accounts add --ergo --slot {slot} (until then no "
+        "automatic choice takes it)"
+    ),
+}
+"""A key slot's re-add by its provider (``claude_provider.PROVIDERS``' names), for a provider
+other than Kimi, whose is :data:`USAGE_FIXES`' own: :func:`usage_fix` takes it for
+``key_refused`` on that provider's slot."""
+
+_KEY_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.token_missing, UsageCause.key_refused})
+"""The causes whose fix on a key slot is a new key, worded by the slot's provider."""
 
 TLS_BUNDLE_REASON = core.TLS_BUNDLE_REASON
 """Why there is no reading when ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` will not load (#403)."""
@@ -2041,13 +2080,16 @@ def usage_fix(
     slot: int | None = None,
     until: datetime | None = None,
     agent: str | None = None,
+    provider: str | None = None,
 ) -> str | None:
     """What to do about ``cause`` on slot ``slot`` (:data:`USAGE_FIXES`): ``until`` is a rate
     limit's end, ``reads resume at 14:32 by themselves``, or a stale token's retry. A
     sign-in's or a token's fix is the slot's agent's own (``agent``, Claude Code's when
-    ``None``: :data:`_SIGN_IN_FIXES`)."""
+    ``None``: :data:`_SIGN_IN_FIXES`); a key's is its ``provider``'s (``kimi``, ``ergo``)."""
     own = _SIGN_IN_FIXES.get(cause)
     fix = own(agent) if own is not None and agent is not None else USAGE_FIXES[cause]
+    if cause is UsageCause.key_refused and provider is not None:
+        fix = KEY_REFUSED_FIXES.get(provider, fix)
     if fix is None:
         return None
     at = f"at {until.astimezone().strftime('%H:%M')} " if until is not None else ""
@@ -2098,6 +2140,7 @@ def unreadable_usage(
     slot: int | None = None,
     agent: str | None = None,
     fix_of: UsageCause | None = None,
+    provider: str | None = None,
     **fields: Any,
 ) -> ClaudeUsage:
     """A reading with nothing to show: ``reason`` says what is wrong, and ``cause`` and its
@@ -2110,7 +2153,7 @@ def unreadable_usage(
         available=False,
         reason=reason,
         cause=cause,
-        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent),
+        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent, provider=provider),
         **fields,
     )
 
@@ -2203,13 +2246,13 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
 
 def no_key_reason(account: ClaudeAccount) -> str:
     """Why a key slot (``claude_provider.provider_of``) has no key to send, in the one set of
-    words every surface says it in (``claude_kimi.key_file_reason``): its usage, its rows,
-    ``accounts list``'s cell and ``doctor``'s row, so a file that is there but not one key
-    never reads as a key missing (the tester's verdict on #785)."""
-    from aisquare.core.agent_adapters import claude_kimi
+    words every surface says it in (its provider's: ``claude_provided.key_file_reason``): its
+    usage, its rows, ``accounts list``'s cell and ``doctor``'s row, so a file that is there but
+    not one key never reads as a key missing (the tester's verdict on #785)."""
+    from aisquare.core.agent_adapters import claude_kimi, claude_provided
 
     found = claude_provider.provider_of(account)
-    return claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+    return claude_provided.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
 
 
 def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
@@ -2222,6 +2265,7 @@ def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
         slot=status.account.slot,
         agent=status.account.agent,
         fix_of=UsageCause.key_refused,
+        provider=status.provider.name if status.provider is not None else None,
     )
 
 
@@ -2265,13 +2309,15 @@ def usage(
         # to send needs a new key, as its rows say (:func:`_no_key`), never Claude Code's
         # sign-in: the cause is asked first, so no other reading reads the slot's marker.
         fix_of = reading.cause
-        if fix_of is UsageCause.token_missing and claude_provider.is_kimi(account):
+        provided = claude_provider.provider_of(account) if fix_of in _KEY_CAUSES else None
+        if fix_of is UsageCause.token_missing and provided is not None:
             fix_of = UsageCause.key_refused
         fix = usage_fix(
             fix_of,
             slot=account.slot,
             until=reading.rate_limited_until or reading.refresh_retry_at,
             agent=account.agent,
+            provider=provided.name if provided is not None else None,
         )
         reading = reading.model_copy(update={"fix": fix})
     return reading
@@ -2548,8 +2594,9 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     ``None`` with none to send (no credentials, or, given ``now``, a token already expired
     at ``now``); for another agent whose usage leaves the machine (``network_usage``), the
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``). ``None``
-    for an agent whose usage is read from its own home (Codex's): read on every call, it
-    is never served from the cache.
+    for an agent whose usage is read from its own home (Codex's), and for a pay-per-token
+    slot (Amazon Ergo's, ``claude_provider.Provider.priced``), whose reading is a local scan:
+    read on every call, it is never served from the cache.
 
     Read when the reading is recorded, a few milliseconds after the fetch sent it: a
     token swapped in between is a race no surface could act on.
@@ -2559,6 +2606,13 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
         return None
     provided = core.provider_fingerprint(account)
     if provided is not None:
+        found = claude_provider.provider_of(account)
+        if found is not None and found.spec.priced:
+            # An Amazon Ergo slot's reading is its spend, a scan of its own transcripts (each
+            # file memoised by size and mtime) that sends no request: read every call. Kept,
+            # the sample holds windows alone, so a cached read lost the dollars and a launch
+            # pick passed the slot over as unread (EG2 review, finding 1).
+            return None
         return provided  # a Kimi-backed slot's key: no token, no expiry
     creds = core.credentials(account)
     if creds is not None:
@@ -3675,7 +3729,7 @@ def read_usage(
         readings[slot] = held.reading(moment)
     # A provider-backed slot (Kimi's): its refused key is remembered and its monthly limit
     # lifted by what this round read, in the same store session.
-    provided = [account for account in asked if claude_provider.is_kimi(account)]
+    provided = [account for account in asked if claude_provider.is_provided(account)]
     if answered or started or cleared or settled or provided:
         with contextlib.suppress(sqlite3.Error), store_session() as store:
             for slot, (claim, becomes) in settled.items():  # only the claim this round made
@@ -4540,10 +4594,10 @@ def summary_sentence(
 
 def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
     """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
-    list --usage`` and ``accounts usage`` alike, #106): once one of them is a Kimi-backed slot,
-    whose plan has a monthly quota. Every row then shows one, ``—`` where its plan has none. A
-    machine with no Kimi account shows the columns it always did, as the agent marks show only
-    when the table lists more than one agent."""
+    list --usage`` and ``accounts usage`` alike, #106): once one of them is another provider's
+    slot, a Kimi plan's monthly quota or an Ergo slot's dollars this month. Every row then shows
+    one, ``—`` where its plan has none. A machine with no such account shows the columns it
+    always did, as the agent marks show only when the table lists more than one agent."""
     return any(status.provider is not None for status in statuses)
 
 
@@ -4562,12 +4616,20 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
     ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
     (another is disabled, and the figures leave it out), ``1 Kimi account``. An account the
     figures leave out (:func:`counts_in_fleet`) is left out here too: a disabled one, and a Kimi
-    slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1). A
-    Kimi-backed slot is named for Kimi, not for the Claude Code it runs, as its row is: by its
-    listed provider (``ClaudeAccountStatus.provider``)."""
+    or Ergo slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1).
+    A provider-backed slot is named for its provider (Kimi, Ergo), not for the Claude Code it
+    runs, as its row is: by its listed provider (``ClaudeAccountStatus.provider``).
+
+    A pay-per-token slot (an Ergo one: ``claude_provider.Provider.priced``) has no allowance to
+    read, so ``read`` (the accounts whose share left is in the figures) never counts it: the line
+    says so, ``All 3 accounts, 1 pay per token``, not ``2 read``, which said that one went
+    unread."""
     enabled = [status for status in counted if counts_in_fleet(status.account)]
+    priced = sum(1 for status in enabled if _pay_per_token(status))
     kinds = {
-        "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
+        status.provider.short
+        if status.provider is not None
+        else core.agent_label(status.account.agent)
         for status in enabled
     }
     kind = f"{next(iter(kinds))} " if len(kinds) == 1 else ""
@@ -4579,7 +4641,18 @@ def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
         words = f"{many} enabled {kind}{noun}"
     else:
         words = f"All {many} {kind}{noun}"
-    return words if read >= many else f"{words}, {read} read"
+    if priced:
+        words = f"{words}, {priced} pay per token"
+    return words if read >= many - priced else f"{words}, {read} read"
+
+
+def _pay_per_token(status: ClaudeAccountStatus) -> bool:
+    """Whether ``status`` is a slot billed per token (its provider's row ``priced``): no
+    allowance, nothing for the fleet line's share left to read."""
+    if status.provider is None:
+        return False
+    found = claude_provider.provider_row(status.provider.name)
+    return found is not None and found.priced
 
 
 def _months_left(
@@ -5056,15 +5129,23 @@ def provider_limit_notice(
     (#824's review, NIT 12), which :func:`core.parse_limit_notice` reads as it always did. So a
     Kimi session whose slot is gone gets no reset at all, where it got the window's bound: the
     trade, as its message cannot be told from an Anthropic slot's. A store that cannot be read
-    costs the reading: the reset is then the window's bound."""
-    from aisquare.core.agent_adapters import claude_kimi
+    costs the reading: the reset is then the window's bound.
 
-    if claude_kimi.limit_window(message) is None:
+    An Amazon Ergo slot's throttle (Bedrock's ``ThrottlingException``) is a notice of its
+    per-minute window, lifting a minute on (``core.ergo_limit_notice``), on that slot alone."""
+    from aisquare.core.agent_adapters import claude_ergo, claude_kimi, claude_provider
+
+    kimi = claude_kimi.limit_window(message) is not None
+    if not kimi and claude_ergo.limit_window(message) is None:
         return None
     account = core.find_account(slot) if slot is not None else None
     if account is None or core.provider_fingerprint(account) is None:
         return None
     moment = now or _now()
+    if not kimi:
+        if not claude_provider.is_ergo(account):
+            return None
+        return core.ergo_limit_notice(message, now=moment)
     reading: ClaudeUsage | None = None
     with contextlib.suppress(sqlite3.Error, OSError):
         reading = _on_record([account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment).get(
@@ -5117,6 +5198,7 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
         UsageCause.not_reported,
         UsageCause.unreachable,
         UsageCause.http_error,
+        UsageCause.turned_away,
         UsageCause.bad_answer,
         UsageCause.read_failed,
         UsageCause.rate_limited,
@@ -5125,8 +5207,9 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
     }
 )
 """A Kimi-backed slot's readings with no figures that still leave it room when it has no limit
-mark (:func:`headroom_decision`): nothing said of its key or its quota. Not ``key_refused``
-(every request on it would fail) nor ``token_missing`` (no key file)."""
+mark (:func:`headroom_decision`): nothing said of its key or its quota, nor held against it
+(``turned_away``: Kimi took the key and said why it would not answer). Not ``key_refused`` or
+``plan_refused`` (every request on it would fail) nor ``token_missing`` (no key file)."""
 
 PICK_MAX_AGE_SECONDS = 60.0
 """How old a reading a LAUNCH's headroom pick may use (:func:`choose`): one minute.
@@ -5454,7 +5537,17 @@ def headroom_decision(
                     f"{describe_age(recorded, now=moment)} is over the {switch_at}%-used line "
                     f"{_floor_words(reading, family, moment)}, so it counts as full"
                 )
-        elif reading.cause in _UNREAD_ROOM and claude_provider.is_kimi(account):
+        elif reading.available and reading.spend is not None:
+            # A pay-per-token slot (an Amazon Ergo slot on Bedrock): no window to fill, only a
+            # bill. Its throttles and a refused key come as limit marks and a refused key, an
+            # account with either in force passed over above, so it has room, unmeasured, in
+            # its place in the order.
+            measured.append((account, None))
+            notes.append(
+                f"headroom: {core.label(account)} — pay per token ({reading.spend.said}), and "
+                "no limit mark: counted as having room"
+            )
+        elif reading.cause in _UNREAD_ROOM and claude_provider.is_provided(account):
             # A Kimi-backed slot with no figures now: none reported for its key (a 404, no
             # window), or none taken (an edge's 403, a 5xx, a timeout, no network). Its limits
             # come from the errors its sessions hit, and an account with one in force was
@@ -6295,7 +6388,7 @@ def choose_for_handover(
             account
             for account in own
             if (seen := decision.readings.get(account_key(account))) is None
-            or seen.cause is not UsageCause.key_refused
+            or seen.cause not in REFUSED_CAUSES
         ]
         first = preferred_account(_unmarked(answered), skip, walked)
         fallback = AccountChoice(first, "preferred" if first is not None else None, walked)
@@ -7038,16 +7131,17 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     ``notes`` collects what happened to role bindings that named the slot by
     number (see :func:`_retarget_bindings`), for the caller to show.
 
-    A Kimi Code-backed slot that fleet agents still run on is refused (:class:`LiveOnSlot`)
-    unless ``force``: the removal deletes its key, which their next request reads
-    (``apiKeyHelper``). Forced, ``notes`` names them. Any other slot is removed as before.
+    A provider-backed slot (Kimi Code's, Amazon Ergo's) that fleet agents still run on is
+    refused (:class:`LiveOnSlot`), named for its own provider, unless ``force``: the removal
+    deletes its key, which their next request reads (``apiKeyHelper``, or Ergo's bridge).
+    Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
             f"slot {account.slot} is the {core.label(account)} of this machine, not an "
             f"account rlx added — sign out of it {core.kind(account.agent).sign_out} instead"
         )
-    live = _live_on(account) if claude_provider.is_kimi(account) else []
+    live = _live_on(account) if claude_provider.is_provided(account) else []
     if live:
         who = ", ".join(row.label for row in live)
         one = len(live) == 1
@@ -7055,8 +7149,10 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
         # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
         their, them = ("its", "it") if one else ("their", "them")
         if not force:
+            found = claude_provider.provider_of(account)
+            runs_on = found.spec.label if found is not None else claude_provider.LABEL
             raise LiveOnSlot(
-                f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
+                f"{core.label(account)} (slot {account.slot}) runs on {runs_on} "
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
                 f"{their} next request fails — stop {them} first, or reap {them} if {their} "
                 "window is gone"
@@ -7080,14 +7176,17 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     # The directory is leaving either way; a settings.json we cannot parse is not a stop.
     with contextlib.suppress(Exception):
         agents_service.disconnect(account.agent, core.agent_config_dir(account))
-    # Read before the key goes: a key-signed slot (Kimi Code) is no "slot that had no login".
+    # Read before the key goes: a key-signed slot (Kimi Code, Amazon Ergo) is no "slot that
+    # had no login".
     provider = claude_provider.provider_of(account)
     signed_by = f"a {provider.label} key account" if provider is not None else None
-    if claude_provider.forget_key(account) and notes is not None:
-        notes.append(
-            "its Kimi Code key file was deleted (the key itself stays valid in the "
-            "Kimi Code Console until you revoke it there)"
-        )
+    if provider is not None and provider.spec.bridged:
+        # Its bridge stops and its token goes before the key file and the directory do.
+        from aisquare.services import provider_bridge
+
+        provider_bridge.forget(account)
+    if claude_provider.forget_key(account) and notes is not None and provider is not None:
+        notes.append(_key_deleted(provider))
     moved = core.remove_account(account)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
@@ -7097,6 +7196,20 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     email = identity.email if identity is not None and "@" in identity.email else None
     _retarget_bindings(account.slot, alias, email, notes, signed_by=signed_by)
     return moved
+
+
+def _key_deleted(provider: claude_provider.SlotProvider) -> str:
+    """What a removal says of a provider-backed slot's key file: deleted here, still valid at
+    its provider until revoked there."""
+    if provider.name == claude_provider.KIMI:
+        return (
+            "its Kimi Code key file was deleted (the key itself stays valid in the "
+            "Kimi Code Console until you revoke it there)"
+        )
+    return (
+        f"its {provider.spec.key_noun} file was deleted (the key itself stays valid in "
+        f"{provider.spec.key_source} until you revoke it there)"
+    )
 
 
 def _retarget_bindings(

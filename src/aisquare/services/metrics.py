@@ -543,16 +543,20 @@ def _price_lists(models: Iterable[str]) -> list[dict[str, str]]:
 def price_lists_with_cost(costs: Mapping[str, float]) -> list[tuple[dict[str, str], float]]:
     """:func:`_price_lists` of ``costs``' models (each model's list-price dollars), each list
     with the dollars of the models its table prices: ``metrics stats`` dates its cost by the
-    list that priced the most of it."""
+    list that priced the most of it. A model its table prices off another list (an Amazon
+    Ergo profile at Bedrock's, ``PriceTable.own_list``) is that list's, never the agent's."""
     from aisquare.core.agent_adapters import adapters
 
-    lists: list[tuple[dict[str, str], float]] = []
+    lists: dict[tuple[str, str, str], float] = {}
     for adapter in adapters():
         table = adapter.price_table
         if table is None:
             continue
-        mine = [cost for name, cost in costs.items() if table.canonical(name) in table.prices]
-        if mine:
-            listed = {"agent": adapter.label, "as_of": table.as_of, "source": table.source}
-            lists.append((listed, sum(mine)))
-    return lists
+        for name, cost in costs.items():
+            if table.canonical(name) in table.prices:
+                listed = table.list_of(name, adapter.label)
+                lists[listed] = lists.get(listed, 0.0) + cost
+    return [
+        ({"agent": agent, "as_of": as_of, "source": source}, total)
+        for (agent, as_of, source), total in lists.items()
+    ]

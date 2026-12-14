@@ -20,7 +20,7 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Select, Static
 
-from aisquare.cli.ui.account_menus import KIMI
+from aisquare.cli.ui.account_menus import ERGO, KIMI
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView
 from aisquare.core import claude_accounts as core
@@ -218,7 +218,8 @@ def _reset(after: timedelta) -> str:
 MENU = """\
 ✓ ✻  Claude Code  2.1.266 · /opt/bin/claude · the default
   >_ Codex        0.162.1 · /opt/bin/codex
-  ✻  Kimi Code    Claude Code on a Kimi Code Console key"""
+  ✻  Kimi Code    Claude Code on a Kimi Code Console key
+  ✻  Amazon Ergo  Claude Code on an Amazon Bedrock API key"""
 """The add button's ▾ on every machine here: each kind, whatever the accounts are."""
 
 
@@ -519,10 +520,12 @@ def test_without_claude_code_its_entry_and_kimis_say_how_to_install_it() -> None
     install = "install it from https://code.claude.com/docs/en/setup"
     missing = AccountsOverview(claude=ClaudeInstall(installed=False), installs={})
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(missing)}
-    assert list(kinds) == [core.AGENT, CODEX, KIMI]
+    assert list(kinds) == [core.AGENT, CODEX, KIMI, ERGO]
     assert not kinds[core.AGENT].installed and not kinds[KIMI].installed
+    assert not kinds[ERGO].installed
     assert kinds[core.AGENT].detail == f"not installed · {install}"
     assert kinds[KIMI].detail == f"needs Claude Code · {install}"
+    assert kinds[ERGO].detail == f"needs Claude Code · {install}"
 
     async def go(pilot: Pilot[None]) -> list[tuple[str, object, object]]:
         app = fleet_app(pilot)

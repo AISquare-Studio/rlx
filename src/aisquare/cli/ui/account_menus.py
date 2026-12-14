@@ -1,8 +1,9 @@
 """The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
 
 - **+ Add … account ▾** (:class:`AddAccountMenu`): the ▾ beside the page's add button lists every
-  kind of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
-  (Claude Code on a Kimi Code Console key) — and answers the one chosen. The kind the button
+  kind of account rlx makes — Claude Code, each other agent with account slots (Codex), Kimi
+  (Claude Code on a Kimi Code Console key) and Amazon Ergo (Claude Code on an Amazon Bedrock API
+  key) — and answers the one chosen. The kind the button
   itself adds carries a ✓ and has the cursor. An agent that is not installed stays listed, dim,
   with its install page (never a command: asq names none, R13): the page says so when it is
   chosen, and makes nothing (the owner asked where Codex was while its button hid until it was
@@ -32,9 +33,18 @@ KIMI = "kimi"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
 so not an agent's id."""
 
+ERGO = "ergo"
+"""The add menu's entry for a Claude Code account on Amazon Ergo, from an Amazon Bedrock API
+key: not an agent of its own either."""
+
+KEY_KINDS: frozenset[str] = frozenset({KIMI, ERGO})
+"""The entries that add a Claude Code account on another provider's key (a box, no sign-in
+window): each a ``claude_provider.PROVIDERS`` name."""
+
 
 class AccountKind(NamedTuple):
-    """One entry of the add menu: what it adds (an agent's id, or :data:`KIMI`), its mark and
+    """One entry of the add menu: what it adds (an agent's id, or one of :data:`KEY_KINDS`), its
+    mark and
     name, what it says beside them, whether what it needs is installed, and whether it is the
     default: the kind the page's add button names and adds."""
 
@@ -108,7 +118,7 @@ class _AnchoredMenu(ModalScreen[str | None]):
             for _, words in self.options
         )
         width = min(screen_width, max(widest, len(self.TITLE) + 2) + 4)
-        height = options.option_count + 2
+        height = self._lines(width - 2) + 2  # inside its round border, and the border
         x = self.near.right - width if self.RIGHT else self.near.x
         box.styles.width = width
         box.styles.offset = (
@@ -117,6 +127,21 @@ class _AnchoredMenu(ModalScreen[str | None]):
         )
         options.highlighted = self.first
         options.focus()
+
+    def _lines(self, width: int) -> int:
+        """How many lines the options take ``width`` cells wide: one each, and more for one
+        that wraps (an install link at 80 columns), so the box is placed to fit whole and
+        never runs off the bottom of the screen (EG2 review, finding 9)."""
+        console = self.app.console
+        return sum(
+            # The OptionList wraps a prompt whatever its own no_wrap says: count it so too.
+            len(
+                (Text(words) if isinstance(words, str) else words).wrap(
+                    console, max(1, width), no_wrap=False, overflow="fold"
+                )
+            )
+            for _, words in self.options
+        )
 
     @on(OptionList.OptionSelected)
     def _chosen(self, event: OptionList.OptionSelected) -> None:

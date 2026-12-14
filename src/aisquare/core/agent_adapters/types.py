@@ -1565,6 +1565,16 @@ class PriceTable:
     """For a model whose tokens a plan includes rather than prices (a Kimi Code model on a
     Kimi-backed Claude Code slot), what its cost reads (``included in the Kimi plan``);
     ``None`` for every other. Such a model is never priced, by this table or any other."""
+    own_list: Callable[[str], tuple[str, str, str] | None] | None = None
+    """For a model the table prices off another list than :attr:`source` (an Amazon Ergo
+    profile on a Claude Code slot, at Bedrock's list), that list's ``(name, as_of, source)``,
+    so a summary cites the list that priced it; ``None`` for a model of the table's own."""
+
+    def list_of(self, model: str, label: str) -> tuple[str, str, str]:
+        """The price list ``model`` is priced off, as ``(name, as_of, source)``: its own
+        (:attr:`own_list`) or this table's, named for its agent (``label``)."""
+        own = self.own_list(model) if self.own_list is not None else None
+        return own if own is not None else (label, self.as_of, self.source)
 
     def included_note(self, model: str) -> str | None:
         """What ``model``'s cost reads when a plan includes it (:attr:`included`), else

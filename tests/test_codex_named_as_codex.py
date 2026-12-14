@@ -5,10 +5,9 @@ as Codex, never as Claude, and Claude's text stays byte-identical.
   had a reading, so before its first session ``account 4`` signed in as Claude account 2's
   email read as a third Claude account (the owner: "both are the same account"). Every row
   of an agent other than Claude Code now names its agent, read or not.
-- F1: the Manager tab told a Codex manager to "type to the manager as you would to any Claude
-  session". The hint names the manager's own agent (``agent_noun``). So does the line a
-  resumed agent is typed after a switch ("moved to another Claude account"), the one other
-  Claude-only wording found that a Codex agent reads.
+- F1: the line a resumed agent is typed after a switch said "moved to another Claude account"
+  to a Codex agent too. It names the agent's own (``agent_noun``). (The Manager tab's hint,
+  which told a Codex manager to type as to "any Claude session", is gone since MH1.)
 """
 
 from __future__ import annotations
@@ -18,32 +17,20 @@ import re
 from pathlib import Path
 
 import pytest
-from textual.geometry import Region
-from textual.pilot import Pilot
-from textual.widget import Widget
-from textual.widgets import Static
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.sidebar import ProjectTitle
-from aisquare.cli.ui.views.project import MANAGER_HINT, manager_hint
 from aisquare.core import claude_accounts as core
 from aisquare.models import FleetAgent
 from aisquare.services import claude_accounts as service
 from aisquare.services import fleet as fleet_service
 from tests import test_ui_shell as ui_suite
 from tests.test_codex_accounts import _codex_slot, _installed
-from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_slot, seed, settle
+from tests.test_ui_shell import seed
 from tests.test_usage_aware_accounts import _payload, _slot, _Usage
 
-# The tmux guard and the scripted listing of the UI suite (``no_real_tmux`` is autouse there:
-# every tmux call is held to a private socket).
+# The tmux guard of the UI suite, autouse: every tmux call is held to a private socket.
 no_real_tmux = ui_suite.no_real_tmux
-script = ui_suite.script
-
-CLAUDE_HINT = "type to the manager as you would to any Claude session · F12 returns to the sidebar"
-"""0.9.2's line, word for word: what a Claude Code manager's tab still says."""
-CODEX_HINT = "type to the manager as you would to any Codex session · F12 returns to the sidebar"
 
 
 def _usage_rows(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
@@ -152,54 +139,6 @@ def test_a_claude_only_machine_prints_no_agent_words_and_json_gains_no_key(
 
 
 # --------------------------------------------------------------------------- F1
-
-
-def test_the_manager_hint_names_the_managers_own_agent() -> None:
-    assert manager_hint("claude-code") == manager_hint(None) == CLAUDE_HINT
-    assert manager_hint("codex") == CODEX_HINT and "Claude" not in manager_hint("codex")
-    assert "any gemini-x session" in manager_hint("gemini-x")  # unknown here: by its id
-    assert "{agent}" in MANAGER_HINT and "Claude" not in MANAGER_HINT  # no agent literal
-
-
-@pytest.mark.parametrize("width", [38, 45, 60, 90, 200])
-def test_the_manager_tab_says_each_managers_agent_at_every_width(
-    tmp_path: Path, script: Script, width: int
-) -> None:
-    """Mounted, as the live run read it: a Claude Code manager's hint is its 0.9.2 line at every
-    width the owner uses (shown whole, wrapped where it must be), a Codex manager's names
-    Codex, and switching the tab's manager from one to the other repaints it."""
-    seed(tmp_path, ("prj_a", "alpha", "amber-otter"))
-    claude = on_slot(ui_suite.status("prj_a", "manager", "manager", "waiting"), 2)
-    codex = claude.model_copy(
-        update={"agent": claude.agent.model_copy(update={"agent": "codex", "binary": "codex"})}
-    )
-
-    def rows(widget: Widget) -> str:
-        w, h = widget.outer_size
-        return " ".join(s.text.strip() for s in widget.render_lines(Region(0, 0, w, h)))
-
-    async def go(pilot: Pilot[None]) -> tuple[str, str, str]:
-        app = fleet_app(pilot)
-        await settle(app)
-        await ui_suite.to_the_sidebar(app)  # below 70 columns, the side the card is on (L2)
-        await pilot.click(card_for(app, "prj_a").query_one(ProjectTitle))
-        await settle(app)
-        hint = app.query_one("#project-prj_a #manager-hint", Static)
-        seen = [rows(hint)]
-        for row in (codex, claude):
-            script["prj_a"] = [row]
-            app.refresh_data()
-            await settle(app)
-            seen.append(rows(hint))
-        return seen[0], seen[1], seen[2]
-
-    script["prj_a"] = [claude]
-    first, as_codex, back = drive(go, size=(width, 40))
-
-    squeeze = re.compile(r"\s+")
-    assert squeeze.sub(" ", first).strip() == CLAUDE_HINT, first
-    assert squeeze.sub(" ", as_codex).strip() == CODEX_HINT, as_codex
-    assert back == first, "the Claude manager's hint, as it was"
 
 
 def test_a_resumed_agent_is_told_its_own_agents_account() -> None:

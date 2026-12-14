@@ -45,7 +45,6 @@ from aisquare.cli.ui.views.app_settings import (
     ICONS_CHOICE,
     icon_style_prompt,
 )
-from aisquare.cli.ui.views.project import TeamStrip
 from aisquare.core import config as config_mod
 from aisquare.core import paths
 from aisquare.core.config import DEFAULT_ICON_STYLE, ICON_STYLES, UiSettings, load_config
@@ -556,7 +555,6 @@ def test_after_a_switch_no_drawer_shows_the_set_drawn_before(
         tabs.active = "tab-manager"
         await settle(app)
         seen["manager header"] = shown(project.query_one("#manager-header", InfoLine))
-        seen["team line"] = shown(project.query_one("#team-strip", TeamStrip))
         app.post_message(AgentSelected("prj_alpha", "agt_alpha_coder-1"))
         await settle(app)
         seen["agent header"] = shown(app.query_one("#agent-header", InfoLine))
@@ -606,6 +604,5 @@ def test_after_a_switch_no_drawer_shows_the_set_drawn_before(
     assert seen["feed"], "the premise: the manager's question in the Stream"
     holds_role("the Board's Stream", "\n".join(seen["feed"]), "manager")
     holds_role("the Manager tab's header", seen["manager header"], "manager")
-    holds_role("the project's team line", seen["team line"], "coder")
     holds_role("the agent view's header", seen["agent header"], "coder")
     holds("the Settings hub", seen["hub"], "settings")

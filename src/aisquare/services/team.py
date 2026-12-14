@@ -4967,10 +4967,13 @@ def _limited_text(
     if notice is None:
         head = f"{label} is rate limited: {message}"
     else:
-        from aisquare.core.agent_adapters import claude_kimi
+        from aisquare.core.agent_adapters import claude_ergo, claude_kimi
 
         head = f"{label} hit its {notice.window} limit"
-        if notice.window == claude_kimi.MONTHLY:
+        if notice.window == claude_ergo.THROTTLED:
+            # An Ergo slot's Bedrock throttle: busy, or a per-minute quota, never a plan spent.
+            head = f"{label} is throttled: {claude_ergo.BUSY}"
+        elif notice.window == claude_kimi.MONTHLY:
             # A Kimi plan's month, which ends with its billing cycle: Kimi's message names no
             # date, so the line says the cycle, then the latest it can be (a reading's reset,
             # else the bound the limit mark keeps: `claude_kimi.WINDOW_BOUNDS`).

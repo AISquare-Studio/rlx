@@ -95,6 +95,20 @@ again. The captain's yes answers a Codex approval only with a plain one-time Yes
   It no longer makes an agent's temp folder through one, copies what one leads to into a
   persona or a shared folder, or follows one when it cleans up, and the Doctor warns of an
   account's `projects/` folder shared by a junction, as it does of a symlink.
+- **When Kimi turns down a Kimi Code account, rlx says what Kimi said, and the fix that fits.**
+  A key Kimi calls "invalid or may have expired" now gets the fix for that: make a new key in
+  the Kimi Code Console, and if a brand-new key is refused too, ask Kimi support. rlx no longer
+  calls it an Open Platform key; that hint is now kept for Kimi's "Invalid Authentication". When
+  Kimi answers one of rlx's checks with "does not have access to Kimi Code", rlx now says the
+  plan has no Kimi Code, at the add, in `rlx accounts usage` and in `rlx doctor --live`. It used
+  to call that a refused key and send you to re-add it. Kimi may only send that answer to
+  prompts, so a session can show it first. Kimi's other 403s, such as membership it couldn't
+  verify just then, no longer count as a refused key either. rlx says Kimi took the key and
+  wouldn't answer, in Kimi's words: the Accounts page reads "Kimi: could not be read", and
+  `rlx doctor --live` shows the key ✓. Automatic choice still takes the account. Kimi's words
+  are shortened to 200 characters and can't change your terminal. They never include your key:
+  if 12 characters of it in a row are still there after redaction, rlx shows none of Kimi's
+  words.
 
 ### For contributors
 
