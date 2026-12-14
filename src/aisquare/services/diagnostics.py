@@ -447,6 +447,29 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
             # The words are claude_kimi's, read where they are set (tests/test_asq_names_no_command)
             ui_fix = _capitalized(row.ui_fix) if row.ui_fix else None
             rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=ui_fix))
+    rows.extend(_bedrock_bridge_checks(accounts))
+    return rows
+
+
+def _bedrock_bridge_checks(accounts: Sequence[ClaudeAccount]) -> list[DoctorCheck]:
+    """An Amazon Ergo slot's bridge (``services.bedrock_bridge.doctor``): running or not, its
+    port, and Bedrock's last error. Only for a slot that has had a bridge; never the key."""
+    from aisquare.services.bedrock_bridge import doctor as bridge_doctor
+
+    rows: list[DoctorCheck] = []
+    for account in accounts:
+        try:
+            row = bridge_doctor.row(account.config_dir, account.slot)
+        except OSError:
+            continue
+        if row is None:
+            continue
+        if row.ok:
+            rows.append(_ok(row.name, row.detail))
+        else:
+            # Plain words, no command: asq's Doctor shows the same fix (R13).
+            fix = row.fix or "see the detail"
+            rows.append(_fail(row.name, row.detail, fix, ui_fix=_capitalized(fix)))
     return rows
 
 

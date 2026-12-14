@@ -56,6 +56,10 @@ otherwise inherit a live identity:
     our own. A background worker of ours is not an agent session and has no
     business wearing one's identity; it also outlives the pane whose hook
     started it, which is the whole point of detaching it.
+  * ``services/bedrock_bridge/lifecycle.py::_spawn`` — an Amazon Ergo slot's
+    local bridge to Bedrock, detached. It talks to a model on Claude Code's
+    behalf but is no session: one bridge serves every agent on the slot and
+    outlives each, so it wears no agent's identity.
   * ``services/claude_accounts.py::_run_token_refresh`` — ``claude mcp get``
     of a server no one has, on an account whose token went stale: Claude
     Code's own startup refreshes the token. No model request; a chore on the
@@ -377,6 +381,12 @@ SEAMS: dict[str, Seam] = {
         "a detached `aisquare hook hand-over` of ours (#146; review of #205, finding 1) — the "
         "worker that moves a limited agent is not an agent session, and it outlives the pane "
         "whose hook started it",
+        strips_identity=True,
+    ),
+    "aisquare/services/bedrock_bridge/lifecycle.py::_spawn": Seam(
+        EXCLUDED,
+        "an Amazon Ergo slot's detached bridge to Bedrock (EG1): it serves every agent on the "
+        "slot and outlives each, so it is no session and wears no agent's identity",
         strips_identity=True,
     ),
     "aisquare/services/explainability.py::_start_root_worker": Seam(

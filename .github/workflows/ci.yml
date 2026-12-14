@@ -63,8 +63,9 @@ permissions:
 #            and by hand.
 #   claude   Claude Code's native suite on the pinned CLI, ubuntu and macOS
 #            (tests/run_claude_native.py): launch, every hook, the fleet, accounts,
-#            transcript and screen, on a loopback Messages stub. claude-latest runs it on
-#            the newest release, nightly and by hand.
+#            transcript and screen, on a loopback Messages stub; and an Amazon Ergo slot's
+#            turn through rlx's Bedrock bridge to a loopback fake Bedrock. claude-latest
+#            runs it on the newest release, nightly and by hand.
 #   outbox-windows  the outbox's Windows error handling and durable retry receipts,
 #            on the one test file (tests/test_outbox_portability.py).
 #   ci-ok    passes only when every job above did: the one check for branch
@@ -682,7 +683,9 @@ jobs:
     # Claude Code's native suite (tests/run_claude_native.py): the real `claude`, pinned to
     # the version the owner runs, through the adapter seam exactly as a user drives it, on
     # both OSes users run it on. A loopback Messages stub answers its turns (tool calls, a
-    # held turn, an API error, /compact): no account, network or model spend.
+    # held turn, an API error, /compact), and a loopback fake Bedrock answers an Ergo slot's
+    # through rlx's bridge (tests/test_claude_native_ergo_bridge.py: read, edit, answer, a
+    # throttle retried): no account, network or model spend.
     name: Claude Code native integration (2.1.318, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -710,7 +713,7 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux; fi
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.318
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
-      - name: Launch, hooks, fleet, accounts, transcript and screen on the real claude
+      - name: Launch, hooks, fleet, accounts, transcript, screen and the Ergo bridge on the real claude
         run: |
           # The runner asserts the pinned version, and that every module ran a test that
           # passed, none failed and none skipped.

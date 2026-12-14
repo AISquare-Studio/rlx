@@ -1,0 +1,13 @@
+{
+  "about": "Converse (not streamed), Amazon Ergo: reasoning with a signature, text, one tool call with its whole input, stopReason tool_use.",
+  "converse": {
+    "output": {"message": {"role": "assistant", "content": [
+      {"reasoningContent": {"reasoningText": {"text": "Need the file.", "signature": "RXJnb1NpZ25hdHVyZS1maXh0dXJlLTAwMw=="}}},
+      {"text": "Reading it."},
+      {"toolUse": {"toolUseId": "tooluse_ergo_fixture_c", "name": "Read", "input": {"file_path": "/work/c.py"}}}
+    ]}},
+    "stopReason": "tool_use",
+    "usage": {"inputTokens": 900, "outputTokens": 30, "totalTokens": 2954, "cacheReadInputTokens": 1024, "cacheWriteInputTokens": 1000},
+    "metrics": {"latencyMs": 1500}
+  }
+}
