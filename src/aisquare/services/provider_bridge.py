@@ -95,8 +95,8 @@ def ensure(account: ClaudeAccount, provider: SlotProvider) -> bool:
     target = sharing.settings_path(account)
     if target.is_symlink():
         raise OSError(
-            "it is a link, not a file of the slot's own; rlx writes no bridge through it "
-            "(replace the slot's key to give it one)"
+            "it is a link, not a file of the slot's own, and rlx writes no bridge through it: "
+            "replacing the slot's key gives it one"
         )
     found = bridge_settings(account, provider)
     try:

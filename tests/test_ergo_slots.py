@@ -193,7 +193,7 @@ def test_a_failed_add_whose_bridge_forget_raises_still_drops_the_key_and_the_slo
         (
             _refusal(403, "AccessDeniedException", "Authentication failed", key_refused=True),
             "make another long-term Bedrock API key",
-            "IAM",
+            ("IAM",),
         ),
         (
             _refusal(
@@ -203,12 +203,14 @@ def test_a_failed_add_whose_bridge_forget_raises_still_drops_the_key_and_the_slo
                 key_refused=False,
             ),
             "its IAM user may not call",
-            "make another",
+            # The IAM fix alone, never the key-or-IAM words a bridge that cannot tell gets
+            # (the tester's T4 on #146: mutant KR3 dropped this branch and every test passed).
+            ("make another", "wrong, expired or revoked"),
         ),
         (  # Bedrock refuses a malformed or expired key under 400 too (the tester's EG1 list)
             _refusal(400, "ValidationException", "Invalid API Key format", key_refused=True),
             "make another long-term Bedrock API key",
-            "does not serve Ergo",
+            ("does not serve Ergo",),
         ),
     ],
     ids=["the-key-itself", "its-iam-user", "the-key-under-400"],
@@ -218,7 +220,7 @@ def test_the_bridge_telling_key_from_iam_says_the_one_fix(
     monkeypatch: pytest.MonkeyPatch,
     answer: SimpleNamespace,
     says: str,
-    never: str,
+    never: tuple[str, ...],
 ) -> None:
     """EG1's ``KeyCheck.key_refused`` (review 8): a key Bedrock refused itself needs another
     key, whatever the status it came under (a 400 included: a :class:`KeyRejected`, never the
@@ -227,7 +229,8 @@ def test_the_bridge_telling_key_from_iam_says_the_one_fix(
     _use(monkeypatch, Bedrock(answer))
     with pytest.raises(ergo_slots.KeyRejected) as refused:
         ergo_slots.add(ERGO_KEY)
-    assert says in str(refused.value) and never not in str(refused.value)
+    said = str(refused.value)
+    assert says in said and not [words for words in never if words in said], said
     assert core.managed_accounts() == []
 
 
@@ -260,6 +263,8 @@ def test_the_usual_api_key_403_names_the_permissions_aws_named_and_the_call_need
     assert "bedrock:InvokeModelWithResponseStream" in advice
     assert "bedrock:InvokeModel " not in advice and "bedrock:InvokeModel)" not in advice
     assert claude_ergo.IAM_ACTIONS in advice
+    if key_refused is False:  # read as IAM: the key itself is not in doubt
+        assert "wrong, expired or revoked" not in advice, advice
     assert core.managed_accounts() == []
 
 
@@ -384,6 +389,43 @@ def test_a_build_whose_bridge_cannot_check_a_key_adds_nothing(
     with pytest.raises(provider_bridge.BridgeDown, match="cannot check a key"):
         ergo_slots.add(ERGO_KEY)
     assert core.managed_accounts() == []
+
+
+def test_an_ergo_slot_starts_at_medium_effort_and_keeps_one_a_person_set(
+    fake_home: Path, bedrock: Bedrock
+) -> None:
+    """The tester's T1 on #146 (round 2): with nothing naming an effort, Claude Code asks for
+    high on every turn of an Ergo slot (``CLAUDE_CODE_ALWAYS_ENABLE_EFFORT``), so every turn
+    thought, and billed its thinking, at high. The slot's settings.json starts at medium,
+    written only where the file names none: one a person set there holds through a re-key and
+    every launch. Nothing in its env pins one, so ``/effort`` and ``--effort`` still change it.
+    A Kimi slot's settings get none: its effort is pinned in its env, as before."""
+    account = ergo_slots.add(ERGO_KEY).status.account
+    path = sharing.settings_path(account)
+    settings = json.loads(path.read_text())
+    assert settings[provider.EFFORT_SETTING] == provider.ERGO_EFFORT == "medium"
+    assert provider.EFFORT_VAR not in settings["env"]
+    settings[provider.EFFORT_SETTING] = "low"  # a person's own
+    path.write_text(json.dumps(settings))
+
+    ergo_slots.add(NEW_KEY)  # re-keyed in place
+    found = provider.provider_of(account)
+    assert found is not None
+    bedrock.port = 53299  # the bridge came back on another port: a launch writes the file
+    assert provider_bridge.ensure(account, found)
+    settings = json.loads(path.read_text())
+    assert settings[provider.EFFORT_SETTING] == "low"
+    assert settings["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:53299"
+
+    kimi = core.create_account(core.AGENT)
+    provider_slots.write_slot(
+        kimi,
+        "sk-kimi-test-0000-fake",
+        provider=provider.KIMI,
+        region="global",
+        model=provider.DEFAULT_MODEL,
+    )
+    assert provider.EFFORT_SETTING not in json.loads(sharing.settings_path(kimi).read_text())
 
 
 # --------------------------------------------------------------------- the re-key

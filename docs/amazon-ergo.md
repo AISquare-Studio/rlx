@@ -54,8 +54,10 @@ it with `--slot`, or add another with `--new`. A row's **Replace key** does the 
 Every model a launch names (`opus`, `sonnet`, a full id) runs as Ergo's inference profile: Ergo
 is the only model the account has. A model of another provider (a Kimi or GPT id) is refused
 before anything starts. `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`, the same five
-as Claude Code. No effort is pinned, so `/effort` in a session still works; Ergo's own default
-is `medium`.
+as Claude Code. The account starts at `medium`: with no effort named, Claude Code asks for
+`high` on every turn, so rlx writes `"effortLevel": "medium"` into the account's settings
+when they name none, and keeps one already there. Nothing is pinned, so `/effort` in a
+session and `--effort` at a launch still change it.
 
 The account's settings tell Claude Code a context window of 1,000,000 tokens and an output limit
 of 32,000. Claude Code's web search is denied: it is a tool only Anthropic's API runs.

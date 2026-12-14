@@ -448,9 +448,10 @@ def test_settings_that_cannot_name_the_bridge_stop_the_launch_and_a_link_is_left
     shared.write_text('{"hooks": {"Stop": []}}\n')
     settings.unlink()
     settings.symlink_to(shared)
-    with pytest.raises(provider.ModelRefused, match="a link"):
+    with pytest.raises(provider.ModelRefused, match="a link") as linked:
         account_provider.allow_board(routed)
     assert settings.is_symlink() and shared.read_text() == '{"hooks": {"Stop": []}}\n'
+    assert not _nested(str(linked.value)), str(linked.value)
 
 
 # --------------------------------------------------------------------- refusals
@@ -585,6 +586,17 @@ def test_a_launch_onto_an_ergo_slot_drops_the_shells_anthropic_login(
 # --------------------------------------------------------------------- crossing
 
 
+def _nested(words: str) -> bool:
+    """Whether ``words`` hold a parenthesis inside another, or two side by side: ``(Bedrock)
+    (account 2)`` (the tester's T5 on #146)."""
+    depth = 0
+    for char in words:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth > 1:
+            return True
+    return ") (" in words
+
+
 def test_a_session_never_moves_between_kimi_ergo_or_two_ergo_routes(
     fake_home: Path, bridge: Bridge
 ) -> None:
@@ -636,12 +648,14 @@ def test_a_refusal_between_two_routes_of_one_provider_names_both_routes(
         assert refused is not None and "between model providers" not in refused, refused
         assert f"runs on {source}" in refused and f"runs on {target}" in refused, refused
         assert f"another account on {source}" in refused, refused
+        assert not _nested(refused), refused
     note = account_provider.crossing_note(agent, west.slot, west_us)
     assert "between model providers" not in note
     assert routes["ergo"][0] in note and routes["ergo"][1] in note
     # Two providers still read as two providers.
     across = account_provider.crossing(agent, west.slot, kimi)
     assert across is not None and "between model providers" in across
+    assert f"it runs on Amazon Ergo (account {west.slot}) and" in across, across
 
 
 def test_a_session_keeps_the_route_it_ran_on_after_a_rekey_moves_its_slot(
@@ -662,6 +676,41 @@ def test_a_session_keeps_the_route_it_ran_on_after_a_rekey_moves_its_slot(
     )  # re-keyed in place: the slot now calls us-east-1
     assert account_provider.crossing(agent, west.slot, east, ran_on=ran) is not None
     assert account_provider.crossing(agent, west.slot, east) is None  # a session from now on
+
+
+def test_a_slot_re_keyed_to_another_route_since_is_said_re_keyed_not_removed(
+    fake_home: Path, bridge: Bridge
+) -> None:
+    """The tester's T2 on #146 (round 2): a session recorded on its slot's route, the slot
+    re-keyed to another Region since, was refused as on "slot 2, since removed", and the slot
+    is there. Each refusal says the slot was re-keyed and to which route, with no parenthesis
+    inside or beside another (T5). A restart's note onto that slot says its account was
+    re-keyed; onto another account, where that one runs."""
+    agent = core.AGENT
+    west, east = _slot("us-west-2"), _slot("us-east-1")
+    ran = account_provider.recorded(agent, account_provider.of_account(west))
+    provider_slots.write_slot(
+        west, ERGO_KEY, provider=provider.ERGO, region="us-east-1", model=GLOBAL_ID
+    )
+    west_route = "Amazon Ergo · us-west-2 · global profile (Bedrock)"
+    east_route = "Amazon Ergo · us-east-1 · global profile (Bedrock)"
+    rekeyed = f"account {west.slot}, re-keyed since to {east_route}"
+    said = {
+        "one-provider": account_provider.crossing(agent, west.slot, east, ran_on=ran),
+        "two-providers": account_provider.crossing(agent, west.slot, _kimi_slot(), ran_on=ran),
+    }
+    for refused in said.values():
+        assert refused is not None and rekeyed in refused, refused
+        assert "since removed" not in refused and not _nested(refused), refused
+    assert f"it runs on {west_route}, through {rekeyed}, and account {east.slot} runs on " in str(
+        said["one-provider"]
+    )
+    assert f"it runs on Amazon Ergo, through {rekeyed}, and account" in str(said["two-providers"])
+
+    restart = account_provider.crossing_note(agent, west.slot, west, ran_on=ran)
+    assert f"ran on {west_route} and its account was re-keyed since to {east_route}:" in restart
+    onto = account_provider.crossing_note(agent, west.slot, east, ran_on=ran)
+    assert f"ran on {west_route} and the account it moves to runs on {east_route}:" in onto
 
 
 # --------------------------------------------------------------------- limits

@@ -221,11 +221,18 @@ ERGO_CONTEXT_WINDOWS: Mapping[str, int] = MappingProxyType(
 
 ERGO_EFFORT: Final = "medium"
 """An Ergo slot's default effort: medium, Ergo's own (Bedrock's ``reasoning_config`` default,
-and AWS's sample setting), reached by pinning none. Ergo always reasons (effort none is
-refused) and takes low, medium, high, xhigh and max, Claude Code's five one for one. A pinned
-``CLAUDE_CODE_EFFORT_LEVEL`` would override ``/effort`` and take the choice from the person, and
-every level above medium bills more output tokens at Ergo's output price on every turn, so
-medium until a person or a launch's ``--effort`` says otherwise."""
+and AWS's sample setting). Ergo always reasons (effort none is refused) and takes low, medium,
+high, xhigh and max, Claude Code's five one for one, and every level above medium bills more
+output tokens at Ergo's output price on every turn. Pinning none is not enough: Claude Code
+names an effort on every request (:data:`ALWAYS_EFFORT_VAR`), ``high`` when nothing names one
+(measured on 2.1.346, the tester's T1 on #146). So the slot's ``settings.json`` starts at
+medium (:attr:`Provider.default_effort`), written only where the file names none. Never the
+env's ``CLAUDE_CODE_EFFORT_LEVEL``, which would override ``/effort`` and take the choice from
+the person: ``/effort`` and a launch's ``--effort`` still change it."""
+
+EFFORT_SETTING: Final = "effortLevel"
+"""The ``settings.json`` key Claude Code reads a session's effort from when neither a launch's
+``--effort`` nor :data:`EFFORT_VAR` names one."""
 
 ALWAYS_EFFORT_VAR: Final = "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT"
 """Claude Code sends an effort for a model id it does not know only with this set (its env
@@ -322,9 +329,9 @@ class Provider:
     """The models a slot may pin, with the context window of each."""
     default_model: str
     effort: str | None
-    """The effort a slot's settings pin Claude Code at (``CLAUDE_CODE_EFFORT_LEVEL``); ``None``
-    pins none, so the provider's own default holds until ``/effort`` or ``--effort`` says
-    another (Ergo's: :data:`ERGO_EFFORT`)."""
+    """The effort a slot's settings pin Claude Code at (``CLAUDE_CODE_EFFORT_LEVEL``, which
+    ``/effort`` cannot change); ``None`` pins none (Ergo's: its slot starts at
+    :attr:`default_effort`)."""
     extra_env: Mapping[str, str]
     """What else the slot's settings ``env`` carries for this provider."""
     denied: tuple[str, ...]
@@ -346,6 +353,11 @@ class Provider:
     ``LaunchSpec.provider``), so a session written on one Region or profile stays that route's
     after a re-key moves its slot. Kimi's records its bare name, as every Kimi spec on disk
     says it; its sessions are read at their slot's place while the slot is Kimi's."""
+    default_effort: str | None = None
+    """The effort a slot's ``settings.json`` starts at (:data:`EFFORT_SETTING`), written only
+    where the file names none, so one a person set there holds through every later launch and
+    re-key; ``None`` writes none (Kimi's, whose effort is pinned). It pins nothing: ``/effort``
+    and a launch's ``--effort`` still change it (Ergo's: :data:`ERGO_EFFORT`)."""
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
@@ -405,6 +417,7 @@ ERGO_ROW: Final = Provider(
     short="Ergo",
     key_noun="Bedrock key",
     records_place=True,
+    default_effort=ERGO_EFFORT,
 )
 
 PROVIDERS: Mapping[str, Provider] = MappingProxyType({KIMI: KIMI_ROW, ERGO: ERGO_ROW})
@@ -846,10 +859,11 @@ def apply_settings(
     bridge: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``settings`` (a slot's parsed ``settings.json``) with the provider's keys set over it:
-    the key helper and :func:`settings_env`, and rlx's board commands added to its own
-    ``permissions.allow`` (:func:`board_rules`) where it lacks them; everything else (rlx's
-    hooks among it, its other rules) kept. A ``permissions`` or ``allow`` that is not what
-    Claude Code reads is left as it is.
+    the key helper and :func:`settings_env`, rlx's board commands added to its own
+    ``permissions.allow`` (:func:`board_rules`) where it lacks them, and the provider's starting
+    effort where it names none (:attr:`Provider.default_effort`); everything else (rlx's hooks
+    among it, its other rules, an effort a person set) kept. A ``permissions`` or ``allow``
+    that is not what Claude Code reads is left as it is.
 
     A bridged provider's (Ergo's) base URL and key helper are the bridge's: ``bridge`` is what
     the running bridge says the slot's settings hold (``services.bedrock_bridge.settings_for``:
@@ -881,6 +895,8 @@ def apply_settings(
             **settings_env(provider.model, provider.base_url, provider=spec.name),
         }
         merged[KEY_HELPER] = key_helper(provider.key_path)
+    if spec.default_effort is not None and EFFORT_SETTING not in merged:
+        merged[EFFORT_SETTING] = spec.default_effort
     from aisquare.core.claude_sharing import with_allowed
 
     return _denying(with_allowed(merged, board_rules(), retired=retired_board_rules()), spec)

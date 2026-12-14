@@ -561,22 +561,21 @@ def crossing(
     target_key = _provider_key(of_account(target))
     label = _label(source_key)
     source = of_slot(agent, leaving)
-    still = source is not None and _same_route(_provider_key(source), source_key)
     target_name = accounts_core.label(target)
     if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
         # One provider, two routes (the tester's N1 on #146): never "between providers".
         route = _route(source_key)
         return (
-            f"it runs on {route} ({source.name if still and source else _gone(leaving)}) and "
-            f"{target_name} runs on {_route(target_key)}: a session stays on the route it "
-            "started on — its thinking is signed by the deployment that wrote it, and each "
-            f"of {label}'s routes is its own. Switch it to another account on {route}, or stop "
-            f"it and spawn a new agent on {target_name} for its task"
+            f"{_runs_on(route, source, source_key, leaving)} and {target_name} runs on "
+            f"{_route(target_key)}: a session stays on the route it started on — its thinking "
+            f"is signed by the deployment that wrote it, and each of {label}'s routes is its "
+            f"own. Switch it to another account on {route}, or stop it and spawn a new agent on "
+            f"{target_name} for its task"
         )
     if source_key == OWN_KEY:
         on = f"it runs on an {AGENT_OWN_PROVIDER} account"
     else:
-        on = f"it runs on {label} ({source.name if still and source else _gone(leaving)})"
+        on = _runs_on(label, source, source_key, leaving)
     return (
         f"{on} and {target_name} is {_article(provider_name(of_account(target)))} account: a "
         "session cannot move between model providers — its thinking is signed by the provider "
@@ -599,10 +598,13 @@ def crossing_note(
     source_key = _source_key(agent, leaving, ran_on)
     target_key = _provider_key(of_account(target))
     if _name(source_key) == _name(target_key) and source_key != OWN_KEY:
+        # Its own slot, re-keyed to another route since (the tester's T2 on #146), moves nowhere.
+        rekeyed = target is not None and target.agent == agent and target.slot == leaving
+        onto = "its account was re-keyed since to" if rekeyed else "the account it moves to runs on"
         return (
-            f"the session ran on {_route(source_key)} and the account it moves to runs on "
-            f"{_route(target_key)}: a session stays on the route it started on — {who} starts "
-            "fresh with a hand-off prompt"
+            f"the session ran on {_route(source_key)} and {onto} {_route(target_key)}: a "
+            f"session stays on the route it started on — {who} starts fresh with a hand-off "
+            "prompt"
         )
     source = _label(source_key)
     destination = provider_name(of_account(target))
@@ -668,6 +670,26 @@ def _route(key: str) -> str:
 
 def _gone(slot: int | None) -> str:
     return f"slot {slot}, since removed" if slot is not None else "a slot since removed"
+
+
+def _runs_on(on: str, source: Routed | None, source_key: str, leaving: int | None) -> str:
+    """``it runs on Kimi Code (account 2)``: what a session keyed ``source_key`` runs on, and
+    its account (``source``, slot ``leaving`` now): that account, or its slot since removed, or
+    since re-keyed to another route of the same provider (the tester's T2 on #146: an Ergo
+    session keeps the route it started on after a re-key moves its slot, so the slot is there
+    but no longer the session's). Never a parenthesis inside or beside another (T5): when
+    ``on`` or the account's words hold one (a route's ``(Bedrock)``), the account follows
+    after a comma."""
+    now = None if source is None else _provider_key(source)
+    if source is not None and now is not None and _same_route(now, source_key):
+        where = source.name
+    elif source is not None and now is not None and _name(now) == _name(source_key):
+        where = f"{source.name}, re-keyed since to {_route(now)}"
+    else:
+        where = _gone(leaving)
+    if "(" in on or "(" in where:
+        return f"it runs on {on}, through {where},"
+    return f"it runs on {on} ({where})"
 
 
 def _article(word: str) -> str:
