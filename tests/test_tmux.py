@@ -757,9 +757,13 @@ def test_spawn_window_refuses_a_cwd_tmux_would_replace_with_home(
 def test_list_windows_parses_each_pane_and_skips_a_malformed_line(
     fake_bin: Path, conf: Path
 ) -> None:
-    live = _SEP.join(["@0", "manager", "%0", "0", "", "claude", "1", "1760346007", "4242"])
-    dead = _SEP.join(["@1", "coder-1", "%1", "1", "3", "sh", "0", "1760346007", "4243"])
-    old = _SEP.join(["@3", "coder-2", "%3", "0", "", "sh", "0", "", ""])  # a tmux without it
+    live = _SEP.join(
+        ["@0", "manager", "%0", "0", "", "claude", "1", "1760346007", "4242", "120", "40"]
+    )
+    dead = _SEP.join(["@1", "coder-1", "%1", "1", "3", "sh", "0", "1760346007", "4243", "80", "24"])
+    old = _SEP.join(
+        ["@3", "coder-2", "%3", "0", "", "sh", "0", "", "", "", ""]
+    )  # a tmux without them
     broken = _SEP.join(["@2", "only-two-fields"])
     fake = FakeTmux(Completed(0, f"{live}\n{dead}\n{old}\n{broken}\n", ""))
     windows = _server(fake, fake_bin, conf).list_windows("asq-amber-fox")
@@ -768,7 +772,8 @@ def test_list_windows_parses_each_pane_and_skips_a_malformed_line(
     ]
     # When the server started comes in the same answer, so a listing says which server's
     # lifetime its pane ids belong to without a second process (review of #259, round 3);
-    # so does each pane's pid, a stopped agent's tree's root (CZ1).
+    # so does each pane's pid, a stopped agent's tree's root (CZ1), and its size, which lays
+    # its screen out (#104).
     started = datetime.fromtimestamp(1760346007, tz=UTC)
     assert windows == [
         WindowInfo(
@@ -783,9 +788,21 @@ def test_list_windows_parses_each_pane_and_skips_a_malformed_line(
             None,
             started,
             pid=4242,
+            size=(120, 40),
         ),
         WindowInfo(
-            "asq-amber-fox", "@1", "coder-1", "%1", True, 3, "sh", False, None, started, pid=4243
+            "asq-amber-fox",
+            "@1",
+            "coder-1",
+            "%1",
+            True,
+            3,
+            "sh",
+            False,
+            None,
+            started,
+            pid=4243,
+            size=(80, 24),
         ),
         WindowInfo("asq-amber-fox", "@3", "coder-2", "%3", False, None, "sh", False),
     ]
