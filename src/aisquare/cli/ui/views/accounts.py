@@ -1770,7 +1770,9 @@ class AccountRow(Vertical, can_focus=True):
         why = problem_tooltip(self.status, self.usage)
         problem = self.cell(PROBLEM_COLUMN.key)
         problem.update(cells[SESSION_WINDOW] if why is not None else Text())
-        problem.tooltip = why
+        # A Text, never markup: a Kimi Code CLI login's refusal names its workspace, whose name
+        # its admin chooses (plan_tooltip).
+        problem.tooltip = None if why is None else Text(why)
         problem.display = why is not None
         self.query_one(f"#account-problem-{self.key}", Horizontal).display = why is not None
         for key in WINDOWS:

@@ -79,6 +79,11 @@ WRONG = _native(
     5, "dev@example.test", "Free", "Personal", PlanRefusal(short="no Kimi Code", why=WHY, fix=FIX)
 )
 RIGHT = _native(6, "seat@example.test", "Ultra", WIDE)
+BRACKETED = "[Research] Acme [/dev]"
+"""A workspace name its admin chose with square brackets. Read as markup, ``[Research]`` is a
+style that vanishes and ``[/dev]`` closes no tag: ``MarkupError``, and the page is gone."""
+ODD_WHY = f'Kimi said its plan "does not have access to Kimi Code" on {BRACKETED}'
+ODD_FIX = f"ask the admin of {BRACKETED} for a seat that includes Kimi Code"
 READINGS: dict[tuple[str, int], ClaudeUsage] = {
     (core.AGENT, 1): _reading(_window("session", 0.12, timedelta(hours=3))),
     (KIMI, 5): ClaudeUsage(
@@ -90,21 +95,29 @@ READINGS: dict[tuple[str, int], ClaudeUsage] = {
     ),
     (KIMI, 6): _reading(_window("session", 0.2, timedelta(hours=2))),
     (KIMI, 7): _reading(_window("session", 0.3, timedelta(hours=1))),
+    (KIMI, 8): ClaudeUsage(
+        available=False,
+        reason=f"no Kimi Code: {ODD_WHY}",
+        cause=UsageCause.plan_refused,
+        fix=ODD_FIX,
+        fetched_at=NOW,
+    ),
 }
-BRACKETED = "[Research] Acme [/dev]"
-"""A workspace name its admin chose with square brackets. Read as markup, ``[Research]`` is a
-style that vanishes and ``[/dev]`` closes no tag: ``MarkupError``, and the page is gone."""
 ODD = _native(
     7,
     "odd@example.test",
     "Ultra",
     BRACKETED,
-    PlanRefusal(
-        short="no Kimi Code",
-        why=f'Kimi said its plan "does not have access to Kimi Code" on {BRACKETED}',
-        fix=f"ask the admin of {BRACKETED} for a seat that includes Kimi Code",
-    ),
+    PlanRefusal(short="no Kimi Code", why=ODD_WHY, fix=ODD_FIX),
 )
+REFUSED_ODD = _native(
+    8,
+    "refused@example.test",
+    "Ultra",
+    BRACKETED,
+    PlanRefusal(short="no Kimi Code", why=ODD_WHY, fix=ODD_FIX),
+)
+"""The same login, its usage refused too: the problem cell says why across the usage cells."""
 OVERVIEW = AccountsOverview(
     claude=INSTALLS[core.AGENT],
     accounts=[_status(1, "me@example.com"), WRONG, RIGHT],
@@ -174,13 +187,14 @@ def test_the_page_draws_each_logins_tier_and_workspace_and_says_which_has_no_kim
 
 
 def test_a_workspace_named_in_square_brackets_is_said_whole_on_hover() -> None:
-    """The plan cell's and the name's hovers say the workspace as its admin named it, square
-    brackets and all: each is handed to the screen's ``Tooltip`` as hovering does, and what it
-    renders is the name whole, never markup (a ``str`` raised ``MarkupError`` on ``[/dev]``).
-    The row reads its usage, so no problem cell is in it (#8 has that one)."""
+    """The plan cell's, the name's and the problem cell's hovers say the workspace as its admin
+    named it, square brackets and all: each is handed to the screen's ``Tooltip`` as hovering
+    does, and what it renders is the name whole, never markup (a ``str`` raised
+    ``MarkupError`` on ``[/dev]``). Slot 7 reads its usage; slot 8's is refused, so its usage
+    cells give way to the problem cell, whose hover has the refusal and its fix."""
     overview = AccountsOverview(
         claude=OVERVIEW.claude,
-        accounts=[_status(1, "me@example.com"), ODD],
+        accounts=[_status(1, "me@example.com"), ODD, REFUSED_ODD],
         installs=OVERVIEW.installs,
     )
 
@@ -189,8 +203,10 @@ def test_a_workspace_named_in_square_brackets_is_said_whole_on_hover() -> None:
         async with app.run_test(size=(140, 44)) as pilot:
             await settle(app)
             view = await open_accounts(pilot)
-            await settle_until(app, lambda: painted(view, 1, 7))
-            return {key: row(view, 7).cell(key).tooltip for key in ("plan", "name")}
+            await settle_until(app, lambda: painted(view, 1, 7, 8))
+            tips = {key: row(view, 7).cell(key).tooltip for key in ("plan", "name")}
+            tips["problem"] = row(view, 8).cell(accounts_view.PROBLEM_COLUMN.key).tooltip
+            return tips
 
     class Host(App[None]):
         def compose(self) -> ComposeResult:
@@ -215,3 +231,5 @@ def test_a_workspace_named_in_square_brackets_is_said_whole_on_hover() -> None:
     ), said
     assert f" · Ultra · workspace {BRACKETED}\nno Kimi Code: " in said["name"], said
     assert said["name"].count(BRACKETED) == 3, said  # the workspace, in the why and in the fix
+    assert said["problem"].count(BRACKETED) == 2, said  # in Kimi's refusal and in its fix
+    assert "no Kimi Code" in said["problem"] and ODD_FIX in said["problem"], said
