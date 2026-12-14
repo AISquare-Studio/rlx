@@ -335,13 +335,13 @@ def test_a_pane_hidden_as_it_sizes_the_pty_still_says_it_was_resized_later(
             pane.display = True
             await wait_until(pilot, lambda: len(Pipe.made) == 2 and pane._link is not None)
             assert "pty.resize" not in [method for method, _, _ in _last().asked]
-            for _ in range(3):
-                await wait_until(
-                    pilot, lambda: "pty.screen" in [method for method, _, _ in _last().asked]
-                )
-                _last().answer("pty.screen", data=_screen(50, 12))
-                await pilot.pause(0.05)
-            assert pane._marker is not None and "type to fit it here" in pane._marker.text
+
+            def said() -> bool:
+                if "pty.screen" in [method for method, _, _ in _last().asked]:
+                    _last().answer("pty.screen", data=_screen(50, 12))
+                return pane._marker is not None and "type to fit it here" in pane._marker.text
+
+            await wait_until(pilot, said, timeout=10.0)
 
     run(drive())
 

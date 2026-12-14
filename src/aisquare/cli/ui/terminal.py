@@ -1900,11 +1900,8 @@ class TerminalPane(Widget, can_focus=True):
 
     def on_show(self) -> None:
         """A hidden tab came back: pick the pane up at the fast cadence (and the control
-        client follows it, :meth:`_control_link`)."""
-        if self._on_rlxd:
-            # Only when this pane's own size changed while it was hidden. A size that another
-            # client gave meanwhile stands: a tab switched to is no key typed at the agent.
-            self._sync_size()
+        client follows it, :meth:`_control_link`). Nothing is sized for that: a terminal resized
+        meanwhile is a ``Resize`` of its own."""
         self._frame_now()
         self._schedule(self.FAST_INTERVAL)
 
@@ -4374,7 +4371,7 @@ class TerminalPane(Widget, can_focus=True):
         runs it.
 
         Only for what the person did: they opened the agent (:meth:`attach`) or resized the
-        terminal (:meth:`on_resize`), behind another tab too (:meth:`on_show`). Never in answer to
+        terminal (:meth:`on_resize`), behind another tab too. Never in answer to
         a size or an owner a frame shows, nor to the TUI's own keys and tabs: rlx.app's *Fit*
         would be undone with nothing typed at the agent (rlx-app's condition, #89). So a pane does
         not size the PTY when another owner lets go either, where one on tmux does. One that could

@@ -134,6 +134,19 @@ def _newest_shows(frames: list[tuple[float, str]], word: str) -> bool:
     return bool(frames) and word in frames[-1][1]
 
 
+def _stop(pid: int) -> None:
+    """rlxd answers nothing more, and everything it holds stands, until :func:`_go_on`."""
+    if sys.platform == "win32":
+        raise AssertionError("no process is stopped on Windows: the test is Unix's")
+    os.kill(pid, signal.SIGSTOP)
+
+
+def _go_on(pid: int) -> None:
+    if sys.platform == "win32":
+        raise AssertionError("as _stop")
+    os.kill(pid, signal.SIGCONT)
+
+
 async def _shown(pilot: Pilot[None], pane: TerminalPane, text: str) -> None:
     await wait_until(pilot, lambda: text in "\n".join(screen_text(pane)), timeout=LIMIT)
 
@@ -561,7 +574,7 @@ def test_input_that_went_with_its_connection_is_told_and_never_sent_again(
             pane.label = "coder-1"
             pane.focus()
             await _until_so(pilot, _live(pane))
-            os.kill(rlxd_pid, signal.SIGSTOP)
+            _stop(rlxd_pid)
             try:
                 for _ in range(3):
                     pane._forward("text", "k")
@@ -571,7 +584,7 @@ def test_input_that_went_with_its_connection_is_told_and_never_sent_again(
                 pipe._process.kill()
                 await _until_so(pilot, lambda: bool(app.notices))
             finally:
-                os.kill(rlxd_pid, signal.SIGCONT)
+                _go_on(rlxd_pid)
             [said] = app.notices
             assert "3 inputs sent to coder-1" in said and "not sent again" in said, said
             assert pane._inflight == []
@@ -597,7 +610,7 @@ def test_a_stuck_rlxd_never_holds_the_ui_up(ptys: Ptys) -> None:
             pane = app.pane
             pane.focus()
             await _until_so(pilot, _live(pane))
-            os.kill(rlxd_pid, signal.SIGSTOP)
+            _stop(rlxd_pid)
             try:
                 last = time.monotonic()
                 ends = last + 4.0
@@ -610,7 +623,7 @@ def test_a_stuck_rlxd_never_holds_the_ui_up(ptys: Ptys) -> None:
                 assert _client(pane).read_only, "a silent connection was kept"
                 assert pane._marker is not None and "read-only" in pane._marker.text
             finally:
-                os.kill(rlxd_pid, signal.SIGCONT)
+                _go_on(rlxd_pid)
             _client(pane)._again_at = 0.0
             await _until_so(pilot, lambda: not _client(pane).read_only)
             await pilot.press("enter")
