@@ -44,8 +44,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from aisquare.core import harness, kimi_accounts, kimi_asks
-from aisquare.core.agent_adapters import claude_kimi, kimi_config, kimi_screen
+from aisquare.core import harness, kimi_accounts
+from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -104,8 +104,9 @@ MCP = "mcp.json"
 #: ``StopFailure`` ends a turn its model call failed (no ``Stop`` follows), ``Interrupt`` one
 #: the human cut short. Not installed: ``PostToolUse`` (a process on every tool call),
 #: ``Notification`` (its background tasks' news, never a need of the human's). Its
-#: ``PreToolUse`` on ``Bash`` is :mod:`aisquare.core.kimi_asks`' own (:data:`ASKS_HOOK`), not
-#: an event: a force push, a remote delete or a PR merge asked of a person first.
+#: ``PreToolUse`` on ``Bash`` is :mod:`aisquare.core.agent_adapters.kimi_asks`' own
+#: (:data:`ASKS_HOOK`), not an event: a force push, a remote delete or a merge asked of a
+#: person first.
 EVENTS: Mapping[str, EventKind] = MappingProxyType(
     {
         "SessionStart": "session_start",

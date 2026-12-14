@@ -42,12 +42,13 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import claude_sharing, harness, kimi_asks, paths
+from aisquare.core import claude_sharing, harness, paths
 from aisquare.core.agent_adapters import (
     adapter_for_binary,
     adapters,
     codex_config,
     get_adapter,
+    kimi_asks,
     register,
     unregister,
 )
@@ -505,8 +506,8 @@ def test_an_installed_hook_command_reaches_its_adapter(
 
 def test_every_installed_event_decodes_from_its_recorded_payload(adapter: AgentAdapter) -> None:
     events = _fixture(adapter)["events"]
-    # Kimi Code's ``kimi-asks`` is a guard, not an event: ``core.kimi_asks`` answers it, never
-    # ``decode_event`` (tests/test_kimi_asks.py drives it).
+    # Kimi Code's ``kimi-asks`` is a guard, not an event: ``core.agent_adapters.kimi_asks``
+    # answers it, never ``decode_event`` (tests/test_kimi_asks.py drives it).
     installed = {
         spec.event for spec in adapter.capabilities.hooks if spec.command != kimi_asks.HOOK
     }

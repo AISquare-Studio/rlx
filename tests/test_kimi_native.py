@@ -34,8 +34,8 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core import agents, kimi_asks, selfcli
-from aisquare.core.agent_adapters import kimi, kimi_config
+from aisquare.core import agents, selfcli
+from aisquare.core.agent_adapters import kimi, kimi_asks, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer

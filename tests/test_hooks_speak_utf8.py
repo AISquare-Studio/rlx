@@ -58,8 +58,9 @@ _ARGS: dict[str, list[str]] = {
     "compact-check": ["sid", "--cursor", "0", "--token", "t"],
     "kimi-asks": [],
 }
-#: The guards, which answer a tool call alone (``core.kimi_asks``): a payload with none gets
-#: no reply. tests/test_kimi_asks.py runs it on a cp1252 pipe with a command to refuse.
+#: The guards, which answer a tool call alone (``core.agent_adapters.kimi_asks``): a payload
+#: with none gets no reply. tests/test_kimi_asks.py runs it on a cp1252 pipe with a command
+#: to refuse.
 _GUARDS = {"kimi-asks"}
 #: The detached workers, by the service each runs: they print nothing on stdout, and a
 #: refusal is a line on stderr.

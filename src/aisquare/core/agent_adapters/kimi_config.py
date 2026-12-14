@@ -8,7 +8,8 @@ and ``config.toml`` take the switches a launch sets where the operator set none
 (:func:`with_defaults`), and its ``mcp.json`` the servers it starts (:func:`with_servers`).
 A slot rlx made has its ``default_permission_mode`` set to ask (:func:`with_value`) before
 a launch that asks. Beside rlx's ``kimi-asks`` hook, its ``[[permission.rules]]`` hold the ask
-rule that hook's mark needs (:func:`with_ask_rule`, ``core.kimi_asks``), and lose it with it.
+rule that hook's mark needs (:func:`with_ask_rule`, ``core.agent_adapters.kimi_asks``), and
+lose it with it.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 
 import tomli_w
 
-from aisquare.core import kimi_asks
+from aisquare.core.agent_adapters import kimi_asks
 
 #: A ``[[hooks]]`` header line, and any table header at all (what ends one).
 _HOOKS_HEADER = re.compile(r"^\s*\[\[\s*hooks\s*\]\]\s*(#.*)?$")

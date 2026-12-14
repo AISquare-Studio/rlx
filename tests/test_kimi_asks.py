@@ -1,6 +1,7 @@
 """A native Kimi Code agent asks a person before a force push, a remote branch or tag deleted
-and a PR merged, or is refused where nobody answers (``core.kimi_asks``), in every mode rlx
-runs it in; and no Kimi credential reaches the commands it runs (``tool_child_secrets``).
+and a PR merged (and a repository deleted, branches merged through the API), or is refused
+where nobody answers (``core.agent_adapters.kimi_asks``), in every mode rlx runs it in; and
+no Kimi credential reaches the commands it runs (``tool_child_secrets``).
 
 Kimi Code's own halves, read on its source: its ``PreToolUse`` hook may deny or replace a
 call's input, never ask; its ``[[permission.rules]]`` ask on a picomatch glob of the whole
@@ -24,8 +25,8 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agents, kimi_asks
-from aisquare.core.agent_adapters import get_adapter, kimi, kimi_config
+from aisquare.core import agents
+from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
 from aisquare.core.agent_adapters.types import held_secrets
 from aisquare.models import ClaudeInstall
 from aisquare.services import agent_launch
@@ -34,6 +35,7 @@ KIMI = get_adapter("kimi")
 SESSION = "session-1"
 
 FORCE, DELETE, MERGE = kimi_asks.FORCE, kimi_asks.DELETE, kimi_asks.MERGE
+REPO_DELETE, BRANCH_MERGE = kimi_asks.REPO_DELETE, kimi_asks.BRANCH_MERGE
 
 #: A1's commands, plain and in the spellings that hide them (A2).
 ASKED = {
@@ -126,6 +128,27 @@ ASKED = {
     "git send-pack --force origin main": FORCE,
     "git push origin feature#12 --force": FORCE,
     "echo hi # a comment's backslash joins nothing \\\ngit push -f": FORCE,
+    # a program at a path under a variable is that program (``$VENV/bin/git``)
+    "$VENV/bin/git push -f": FORCE,
+}
+
+#: The manager's scope add-on (seq 16910): a repository deleted, branches merged through the
+#: API, as destructive as a force push, asked first the same way.
+BEYOND = {
+    "gh repo delete o/r --yes": REPO_DELETE,
+    "gh api -X DELETE repos/o/r": REPO_DELETE,
+    "gh api --method DELETE /repos/o/r/": REPO_DELETE,
+    'gh api graphql -f query=\'mutation { deleteRepository(input: {repositoryId: "R"}) '
+    "{ clientMutationId } }'": REPO_DELETE,
+    "curl -X DELETE https://api.github.com/repos/o/r": REPO_DELETE,
+    "http DELETE https://api.github.com/repos/o/r": REPO_DELETE,
+    "if true; then gh repo delete o/r --yes; fi": REPO_DELETE,
+    "gh api repos/o/r/merges -f base=main -f head=topic": BRANCH_MERGE,  # POST: it sends fields
+    "gh api -X POST repos/o/r/merges --input body.json": BRANCH_MERGE,
+    "gh api -X POST repos/o/r/merge-upstream -f branch=main": BRANCH_MERGE,
+    'gh api graphql -f query=\'mutation { mergeBranch(input: {repositoryId: "R", '
+    'base: "main", head: "x"}) { clientMutationId } }\'': BRANCH_MERGE,
+    'curl https://api.github.com/repos/o/r/merges -d \'{"base": "main"}\'': BRANCH_MERGE,
 }
 
 #: C2: a backslash-newline continues the command (outside single quotes), in any position.
@@ -215,6 +238,16 @@ LET_THROUGH = [
     "git remote add origin git@example.test:o/r.git",
     ". venv/bin/activate && git push origin main",
     "find . -name '*.py' | xargs sh -c 'ruff check \"$@\"' _",
+    # the scope add-on's look-alikes: reads, and deletes of what is no repository
+    "gh api repos/o/r",
+    "gh api repos/o/r/merges",
+    "gh repo view o/r",
+    "gh api -X DELETE repos/o/r/issues/comments/1",
+    "curl https://api.github.com/repos/o/r",
+    # a program at a path under a variable, beside a plain push (review of round 4)
+    '"$VENV/bin/python" -m pytest && git push origin main',
+    "$HOME/bin/lint && git push origin main",
+    "${VENV}/bin/ruff check && git push origin main",
 ]
 
 
@@ -226,6 +259,16 @@ def test_each_command_and_its_hidden_spellings_is_found(command: str) -> None:
 @pytest.mark.parametrize("command", sorted(COMPOUND))
 def test_a_command_inside_if_for_while_case_a_function_or_a_group_is_found(command: str) -> None:
     assert COMPOUND[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(BEYOND))
+def test_a_repository_delete_or_a_branch_merge_through_the_api_is_asked_or_refused(
+    tmp_path: Path, command: str
+) -> None:
+    assert BEYOND[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {BEYOND[command]}")
 
 
 @pytest.mark.parametrize("command", sorted(CONTINUED))

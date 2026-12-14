@@ -5,7 +5,10 @@ refspec, ``--mirror``, ``gh api -X PATCH …/git/refs/… -F force=true``, Graph
 ``updateRef`` with ``force``), a remote branch or tag deleted (``--delete``, ``-d``, a ``:``
 refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh api -X DELETE …/git/refs/…``,
 GraphQL's ``deleteRef``) and a pull request merged (``gh pr merge``, ``gh api -X PUT
-…/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and ``enablePullRequestAutoMerge``).
+…/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and ``enablePullRequestAutoMerge``); and,
+as destructive, a repository deleted (``gh repo delete``, ``gh api -X DELETE repos/<o>/<r>``,
+GraphQL's ``deleteRepository``) and branches merged through the API (a POST to ``…/merges``
+or ``…/merge-upstream``, GraphQL's ``mergeBranch``).
 ``git push``'s long options count by git's own rule, any prefix (``--del``, ``--mirr``),
 ``git-push`` is ``git push``, and the API's forms count through ``curl``, ``wget``, ``http``
 and ``xh`` to GitHub's API (:func:`_http`) as through ``gh api``. Each is one a person cannot
@@ -91,12 +94,14 @@ ASK_PATTERN = "Bash(" + MARK + r"*([\s\S]))"
 ASK_RULE: Mapping[str, str] = {
     "decision": "ask",
     "pattern": ASK_PATTERN,
-    "reason": "rlx: a person says yes before a force push, a remote delete or a PR merge",
+    "reason": "rlx: a person says yes before a force push, a remote delete or a merge",
 }
 
 FORCE = "a force push"
 DELETE = "a remote branch or tag delete"
 MERGE = "a pull request merge"
+REPO_DELETE = "a repository delete"
+BRANCH_MERGE = "a branch merge on the remote"
 UNREAD = "a git push or gh command rlx could not read"
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
@@ -218,9 +223,19 @@ _PUSH_LONG: Mapping[str, frozenset[str]] = {
 _GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge)\b")
 _GRAPHQL_DELETE = re.compile(r"\bdeleteRefs?\b")
 _GRAPHQL_UPDATE = re.compile(r"\bupdateRefs?\b")
+_GRAPHQL_REPO_DELETE = re.compile(r"\bdeleteRepository\b")
+_GRAPHQL_BRANCH_MERGE = re.compile(r"\bmergeBranch\b")
+#: A REST path that is a repository itself (``repos/<o>/<r>``), and one that merges branches.
+_REPO_PATH = re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/?(?:[?#]\S*)?$")
+_MERGES_PATH = re.compile(
+    r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/(?:merges|merge-upstream)/?(?:[?#]\S*)?$"
+)
 _RISKY_WORD = re.compile(
     r"mergePullRequest|enablePullRequestAutoMerge|deleteRef|updateRef|pulls/[^/\s]+/merge"
+    r"|deleteRepository|mergeBranch|/merges\b|/merge-upstream\b"
 )
+#: A program named by a path under a variable (``"$VENV/bin/python"``): a path, as ``./bin/x``.
+_VARIABLE_PATH = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/[^$`]*")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _SUBSTITUTION = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|<\(([^()]*)\)")
 #: A command shlex cannot split mentions one of these: asked about, as unread.
@@ -235,7 +250,9 @@ def findings(command: str) -> tuple[str, ...]:
     would do, each once, in that order; ``()`` for none."""
     found: set[str] = set()
     _scan(command, found, 0)
-    return tuple(what for what in (FORCE, DELETE, MERGE, UNREAD) if what in found)
+    return tuple(
+        what for what in (FORCE, DELETE, MERGE, REPO_DELETE, BRANCH_MERGE, UNREAD) if what in found
+    )
 
 
 def _scan(source: str, found: set[str], depth: int) -> None:
@@ -278,22 +295,23 @@ def _risky(words: Sequence[str]) -> bool:
     wherever it stands in its simple command: ``push`` (or ``git-push``) and after it a force,
     delete, mirror or prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge``; a
     GraphQL mutation that merges or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
-    pushed = pr = refs = rewrite = False
+    pushed = pr = repo = refs = rewrite = False
     for word in words:
         if _separates(word):
             if refs and rewrite:
                 return True
-            pushed = pr = refs = rewrite = False  # each simple command apart
+            pushed = pr = repo = refs = rewrite = False  # each simple command apart
             continue
         if word == "push" or os.path.basename(word) in {"git-push", "git-push.exe"}:
             pushed = True
             continue
         if pushed and _risky_push_word(word):
             return True
-        if _RISKY_WORD.search(word) or (pr and word == "merge"):
+        if _RISKY_WORD.search(word) or (pr and word == "merge") or (repo and word == "delete"):
             return True
         pr = pr or word == "pr"
-        refs = refs or "git/refs" in word
+        repo = repo or word == "repo"
+        refs = refs or "git/refs" in word or _REPO_PATH.search(word) is not None
         rewrite = rewrite or word.upper().endswith(("DELETE", "PATCH"))
     return refs and rewrite
 
@@ -386,7 +404,7 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
     name = os.path.basename(words[0])
     rest = words[1:]
     rough = _ROUGH.search(source) is not None
-    if _unknowable(words[0]) and rough:
+    if _unknowable(words[0]) and not _VARIABLE_PATH.fullmatch(words[0]) and rough:
         found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
     if name in _SHELLS:
         script = _shell_script(rest)
@@ -593,15 +611,16 @@ def _http(args: Sequence[str], found: set[str]) -> None:
             method = word.split("=", 1)[1].upper()
         elif word.startswith("-X") and len(word) > 2:
             method = word[2:].upper()
-        elif word in {"DELETE", "PATCH", "PUT"}:  # httpie's and xh's method word
+        elif word in {"DELETE", "PATCH", "PUT", "POST"}:  # httpie's and xh's method word
             method = word
+    body = re.search(r"(?:^|\s)(?:-d|--data\S*|--json|-F|--form|--post-data|--post-file)\b", said)
+    sent = method or ("POST" if body else "GET")
+    if any(_REPO_PATH.search(word) for word in args) and method == "DELETE":
+        found.add(REPO_DELETE)
+    if any(_MERGES_PATH.search(word) for word in args) and sent == "POST":
+        found.add(BRANCH_MERGE)
     if "graphql" in said:
-        if _GRAPHQL_MERGE.search(said):
-            found.add(MERGE)
-        if _GRAPHQL_DELETE.search(said):
-            found.add(DELETE)
-        if _GRAPHQL_UPDATE.search(said) and "force" in said.lower():
-            found.add(FORCE)
+        _graphql(said, found)
         if re.search(r"(?:^|\s)(?:-d|--data\S*|-T|--upload-file|-F)\s*@|--post-file", said):
             found.add(UNREAD)  # the query in a file rlx never reads
     if "git/refs/" in said and method == "DELETE":
@@ -610,6 +629,22 @@ def _http(args: Sequence[str], found: set[str]) -> None:
         found.add(FORCE)
     elif method == "PUT" and re.search(r"pulls/[^/\s]+/merge\b", said):
         found.add(MERGE)
+
+
+def _graphql(said: str, found: set[str]) -> None:
+    """What a GraphQL request's text does: a PR merged (``mergePullRequest``,
+    ``enablePullRequestAutoMerge``), a ref deleted or forced (``deleteRef``, ``updateRef`` with
+    ``force``), a repository deleted (``deleteRepository``), branches merged (``mergeBranch``)."""
+    if _GRAPHQL_MERGE.search(said):
+        found.add(MERGE)
+    if _GRAPHQL_DELETE.search(said):
+        found.add(DELETE)
+    if _GRAPHQL_UPDATE.search(said) and "force" in said.lower():
+        found.add(FORCE)
+    if _GRAPHQL_REPO_DELETE.search(said):
+        found.add(REPO_DELETE)
+    if _GRAPHQL_BRANCH_MERGE.search(said):
+        found.add(BRANCH_MERGE)
 
 
 def _unknowable(word: str) -> bool:
@@ -713,20 +748,23 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
         found.add(MERGE)
     elif plain[:2] == ["release", "delete"] and "--cleanup-tag" in args:
         found.add(DELETE)
+    elif plain[:2] == ["repo", "delete"]:
+        found.add(REPO_DELETE)
     elif plain[:1] == ["api"] and len(plain) > 1:
         endpoint = plain[1]
         said = "\n".join(fields)
+        # gh api's own default: POST when it sends fields or a body, else GET
+        sent = method or ("POST" if fields or from_file else "GET")
         if endpoint.strip("/") == "graphql":
             if from_file or any(
                 field.startswith("query=") and field[6:7] in {"$", "@", "`"} for field in fields
             ):
                 found.add(UNREAD)  # a query from a file, stdin or a variable: never read
-            if _GRAPHQL_MERGE.search(said):
-                found.add(MERGE)
-            if _GRAPHQL_DELETE.search(said):
-                found.add(DELETE)
-            if _GRAPHQL_UPDATE.search(said) and "force" in said.lower():
-                found.add(FORCE)
+            _graphql(said, found)
+        elif method == "DELETE" and _REPO_PATH.search(endpoint):
+            found.add(REPO_DELETE)
+        elif sent == "POST" and _MERGES_PATH.search(endpoint):
+            found.add(BRANCH_MERGE)
         elif method == "DELETE" and "git/refs/" in endpoint:
             found.add(DELETE)
         elif method == "PATCH" and "git/refs/" in endpoint:
@@ -875,7 +913,7 @@ def decide(payload: Mapping[str, Any], home: Path | None) -> dict[str, Any] | No
     if missing is not None:
         return _refuse(
             what,
-            f"Kimi Code would not ask: {missing}. `rlx agents connect kimi` writes the rule",
+            f"Kimi Code would not ask: {missing}. Connecting rlx to Kimi Code again writes it",
         )
     if command.startswith(MARK):
         return None  # marked already: the rule asks

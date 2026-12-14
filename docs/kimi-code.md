@@ -415,7 +415,11 @@ Needed (`--yolo`) included:
   `gh release delete --cleanup-tag`, `gh api -X DELETE` on a `git/refs/` path, or GraphQL's
   `deleteRef`;
 - merging a pull request: `gh pr merge`, `gh api -X PUT` on a `pulls/<n>/merge` path, or
-  GraphQL's `mergePullRequest` or `enablePullRequestAutoMerge`.
+  GraphQL's `mergePullRequest` or `enablePullRequestAutoMerge`;
+- deleting a whole repository: `gh repo delete`, `gh api -X DELETE repos/<owner>/<repo>`, or
+  GraphQL's `deleteRepository`;
+- merging branches on the remote through the API: a POST to `repos/<owner>/<repo>/merges`
+  or `…/merge-upstream`, or GraphQL's `mergeBranch`.
 
 `git push`'s long options count however far they're abbreviated, as git takes them (`--del`,
 `--mirr`), and `git-push` counts as `git push`. The API forms count through `curl`, `wget`,
@@ -459,7 +463,8 @@ harmless command, but never lets a destructive one it can see through:
   push is refused, and the agent is told to write the branch, or `HEAD`, instead;
 - code only the shell has, where the text names `git push` or `gh pr merge`/`delete`/`api`:
   `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, a shell fed by
-  `xargs`;
+  `xargs`. A program at a path under a variable, such as `"$VENV/bin/python"`, counts as
+  that program, as `./bin/python` would;
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
   to a shell on stdin, a GraphQL query read from a file or a variable;
 - a setting that makes a later plain push rewrite or delete: an alias that pushes, a
