@@ -224,8 +224,21 @@ def doctor(
         bool,
         typer.Option("--yes", "-y", help="Accepted and ignored: --fix asks nothing."),
     ] = False,
+    only: Annotated[
+        diagnostics_service.DoctorOnly | None,
+        typer.Option(
+            "--only",
+            help="Run these checks alone, reading no account and running no agent: the rows "
+            "of the fleet's hosts that run. Not with --live or --fix.",
+        ),
+    ] = None,
 ) -> None:
     """Run diagnostics and suggest fixes for common problems."""
+    if only is not None and (live or fix):
+        raise typer.BadParameter(
+            f"{'--live' if live else '--fix'} is the whole doctor's: --only runs its checks alone",
+            param_hint="--only",
+        )
     # --fix creates the aisquare home when it is missing (looking never does), then checks
     # again. It asks nothing, so --yes changes nothing; it stays because the fleet UI's
     # one-click fix (services.onboarding.KNOWN_FIXES), scripts and the runbooks pass it.
@@ -239,7 +252,11 @@ def doctor(
                 fixes.append(action)
             else:
                 typer.echo(f"fix: {action}")
-    checks = diagnostics_service.doctor(live=live)
+    checks = (
+        diagnostics_service.doctor(live=live)
+        if only is None
+        else diagnostics_service.doctor_only(only)
+    )
     emit_doctor(checks, fixes=fixes)
     # Under --schema-version 1 the exit follows ok (#7): the diagnosis ran, and its failing
     # checks are data. Bare --json and the human form keep exit 1 for one, as always.

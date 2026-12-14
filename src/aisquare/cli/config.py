@@ -68,8 +68,8 @@ def set_(
         fail(f"unknown config key: {key}", error="unknown_key", ref=key)
     except settings_service.NotTheOwners as exc:  # power saver's, from an agent (PS1)
         fail(str(exc), error="owner_only", ref=key, detail=str(exc))
-    except ValueError as exc:
-        fail(str(exc), error="invalid_value", ref=key)
+    except ValueError as exc:  # rlx.app shows the detail as it is (#102)
+        fail(str(exc), error="invalid_value", ref=key, detail=str(exc))
     emit_config_value(key, stored)
     note = settings_service.what_it_changes(key, stored)
     if note and not get_state().json_output:
