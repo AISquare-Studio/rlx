@@ -131,7 +131,7 @@ def refusal_fix(words: str | None) -> str:
     if words and _OPEN_PLATFORM.search(words):
         return (
             f"use a key from {CONSOLE}; a Kimi Open Platform key or base URL (platform.kimi.ai, "
-            "platform.moonshot) does not work here"
+            "api.moonshot.ai) does not work here"
         )
     if words and _INACTIVE.search(words):
         return (
@@ -157,8 +157,9 @@ def check_key(
     reads it (``KimiAnswer.reading``). :class:`KeyRejected` when every region asked refuses
     the key itself (a 401, or a 403 that is Kimi's own authentication error), in Kimi's words
     with the fix they call for (:func:`refusal_fix`); :class:`NoKimiCode` as soon as one takes
-    the key and refuses the plan (a 403 that is Kimi's permission error);
-    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx. The key is
+    the key and says the plan has no Kimi Code (``claude_kimi.plan_refused``);
+    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, Kimi's other 403s
+    (membership it could not verify just then: try again), a 5xx. The key is
     sent and never said: no message here quotes it, Kimi's words redacted of it
     (``claude_kimi.kimi_words``)."""
     get = fetch or accounts_service.http_get
@@ -187,7 +188,7 @@ def check_key(
         elif answer.error is not None:  # the network, a timeout, TLS: Kimi was not asked
             failed.append(f"{answer.host}: {_reason(answer.error)}")
         else:
-            failed.append(f"{answer.host}: HTTP {answer.status}")
+            failed.append(f"{answer.host}: HTTP {answer.status}{claude_kimi.quoted(words)}")
     if refused and not failed:
         where = " and ".join(host for host, _ in refused)
         fix = refusal_fix(next((words for _, words in refused if words), None))

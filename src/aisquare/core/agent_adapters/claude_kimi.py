@@ -11,10 +11,11 @@ Console key too: measured 2026-12-03 with the owner's dev key (global region), H
 ``reset_time``), no ``limit_7d`` on that plan, beside a ``limits`` list this reader leaves alone.
 So a valid key is read: a 401, or a 403 whose body is Kimi's own authentication error, is a key
 Kimi refuses (:data:`KEY_REFUSED`, cause ``key_refused``): revoked or wrong, re-added to fix, and
-never room. A 403 that is Kimi's permission error says the key is good and the account's plan has
-no Kimi Code (:data:`PLAN_REFUSED`, cause ``plan_refused``: measured 2026-12-13 on a Kimi Business
-account's ``POST /v1/messages``), which no new key mends. Either way Kimi's own words go
-with it (:func:`kimi_words`: capped, cleaned, the key never in them). A 403 from the edge in
+never room. A 403 in which Kimi says the subscription "does not have access to Kimi Code" says
+the key is good and the account's plan has no Kimi Code (:data:`PLAN_REFUSED`, cause
+``plan_refused``: measured 2026-12-13 on a Kimi Business account's ``POST /v1/messages``), which
+no new key mends. Kimi's other permission 403s are readings not taken. Kimi's own words go
+with each (:func:`kimi_words`: capped, cleaned, the key never in them). A 403 from the edge in
 front of Kimi (Cloudflare answers one to a request with no ``User-Agent``, measured 2026-12-03:
 every request here sends one), a 5xx, a timeout or no network is a reading not taken now; an
 opted-in slot with no limit mark in force then counts as having room
@@ -137,23 +138,22 @@ _AUTH_ERRORS: frozenset[str] = frozenset(
     {
         "invalid_authentication_error",  # a wrong key's 401 (measured 2026-12-03)
         "authentication_error",
-        "permission_denied_error",
         "invalid_api_key",
     }
 )
 """The ``error.type`` words of Kimi's (and the Anthropic-compatible) authentication refusals.
-Not ``permission_error``: Kimi's word for a plan without Kimi Code (:func:`plan_refused`)."""
+Never a permission error's (``permission_error`` on Kimi's Anthropic path,
+``permission_denied_error`` on its OpenAI path, board seq 16548): a 403 so typed comes after
+Kimi took the key, and is the plan's (:func:`plan_refused`) or a reading not taken."""
 
-_PLAN_ERRORS: frozenset[str] = frozenset({"permission_error"})
-"""The ``error.type`` of the 403 Kimi answers a good key whose plan has no Kimi Code (measured
+_NO_KIMI_CODE = re.compile(r"\bdoes\s+not\s+have\s+access\s+to\s+kimi\s+code\b", re.IGNORECASE)
+"""The words of the 403 Kimi answers a good key whose plan has no Kimi Code (measured
 2026-12-13, ``POST /v1/messages`` on a Kimi Business account): "Your current subscription
-does not have access to Kimi Code right now. …"."""
-
-_PLAN_WORDS = re.compile(r"\b(?:subscription|membership|plans?)\b", re.IGNORECASE)
-"""A 403's message that names the account's plan: every 403 Kimi's error reference lists says
-"Your current subscription does not have access to …", "Your current plan supports only …" or
-"… your membership benefits …" (https://www.kimi.com/code/docs/en/kimi-code/error-reference.html,
-read 2026-12-13): identity verified, the plan short of what was asked."""
+does not have access to Kimi Code right now. …", typed ``permission_error`` there and
+``permission_denied_error`` on the OpenAI path. Only these words: Kimi's other 403s
+(https://www.kimi.com/code/docs/en/kimi-code/error-reference.html, read 2026-12-13) say a
+model or a context length is not on the plan, which has Kimi Code, or that Kimi is "unable to
+verify your membership benefits at this time", which it asks to retry."""
 
 
 def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
@@ -179,23 +179,20 @@ def kimi_error(body: Any) -> tuple[str | None, str | None] | None:
 
 def plan_refused(status: int, body: Any) -> bool:
     """Whether a Kimi answer ``status``/``body`` says the account's plan has no Kimi Code: a 403
-    that is Kimi's own (not the edge's) whose message names the plan (:data:`_PLAN_WORDS`) or
-    whose ``error.type`` is :data:`_PLAN_ERRORS`'. The key was taken; a new one on the same plan
-    fails alike."""
+    that is Kimi's own (not the edge's) in the words Kimi says it with (:data:`_NO_KIMI_CODE`),
+    whichever path typed it. The key was taken; a new one on the same plan fails alike."""
     if status != 403:
         return False
     found = kimi_error(body)
-    if found is None:
-        return False
-    kind, message = found
-    return kind in _PLAN_ERRORS or bool(message and _PLAN_WORDS.search(message))
+    return found is not None and bool(found[1] and _NO_KIMI_CODE.search(found[1]))
 
 
 def key_refused(status: int, body: Any) -> bool:
     """Whether a Kimi answer ``status``/``body`` refuses the key itself: any 401, and a 403 whose
-    body is Kimi's own authentication error and no plan's (:func:`plan_refused`). A 403 from the
-    edge in front of it (Cloudflare's ``cloudflare_error``, an HTML page) says nothing of the
-    key."""
+    body is Kimi's own authentication error (:data:`_AUTH_ERRORS`) and no plan's
+    (:func:`plan_refused`). A permission 403 comes after the key was taken, and a 403 from the
+    edge in front of Kimi (Cloudflare's ``cloudflare_error``, an HTML page) says nothing of the
+    key: neither is a refusal."""
     if status == 401:
         return True
     if status != 403 or plan_refused(status, body):
@@ -214,14 +211,29 @@ _KEYLIKE = re.compile(r"sk-[A-Za-z0-9._-]{12,}")
 """A token spelled like a Kimi key (``sk-kimi-…``), redacted wherever Kimi's words carry one,
 whether or not it is the key sent."""
 
+KEY_PIECE: Final = 12
+"""The shortest run of the key's characters that Kimi's words may not carry in any form
+(:func:`_carries_key`)."""
+
+
+def _carries_key(text: str, key: str) -> bool:
+    """Whether ``text`` still holds :data:`KEY_PIECE` characters of ``key`` in a row once its
+    whitespace is gone and case is folded: an echo split by a line break, or upper-cased, that
+    neither redaction matched whole."""
+    flat, folded = "".join(text.split()).casefold(), key.casefold()
+    size = min(KEY_PIECE, len(folded))
+    return any(folded[at : at + size] in flat for at in range(len(folded) - size + 1))
+
 
 def kimi_words(body: Any, key: str | None = None) -> str | None:
     """Kimi's own message in ``body`` (:func:`kimi_error`) as rlx may say it: control and format
     characters dropped, ``key`` (and any token spelled like a key) redacted to :data:`REDACTED`,
     whitespace folded, capped at :data:`WORDS_CAP` characters. ``None`` when Kimi said nothing
-    readable: an edge's page is never relayed. The characters go first, so none hidden inside
-    an echoed key keeps it from being matched, and the cap last, so no cut leaves a piece of the
-    key a redaction would have caught whole."""
+    readable (an edge's page is never relayed), and when a piece of ``key`` survives both
+    redactions, split by whitespace or in another case (:func:`_carries_key`): then nothing of
+    Kimi's is said. The characters go first, so no format character hidden inside an echoed key
+    keeps it from being matched, and the cap last, so no cut leaves a piece of the key a
+    redaction would have caught whole."""
     import unicodedata
 
     found = kimi_error(body)
@@ -238,7 +250,7 @@ def kimi_words(body: Any, key: str | None = None) -> str | None:
     if key:
         text = text.replace(key, REDACTED)
     text = " ".join(_KEYLIKE.sub(REDACTED, text).split())
-    if not text:
+    if not text or (key and _carries_key(text, key)):
         return None
     return text if len(text) <= WORDS_CAP else text[: WORDS_CAP - 1].rstrip() + "…"
 
@@ -297,10 +309,11 @@ class KimiAnswer:
         usage read, the doctor and the add command's key check: ``answered`` (2xx);
         ``refused``, the key itself (:func:`key_refused`: a 401, or a 403 that is Kimi's own
         authentication error); ``plan_refused``, the key taken and the account's plan without
-        Kimi Code (:func:`plan_refused`: a 403 that is Kimi's permission error); ``not_there``
-        (404: nothing kept at that path for this key);
-        ``rate_limited`` (429); and ``unreadable`` for everything else, nothing said of the
-        key: no answer (no network, a timeout, TLS), an edge's 403, a 5xx."""
+        Kimi Code (:func:`plan_refused`: a 403 in Kimi's words for that); ``not_there`` (404:
+        nothing kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
+        everything else, nothing said of the key: no answer (no network, a timeout, TLS), an
+        edge's 403, Kimi's other permission 403s (a model not on the plan, membership it could
+        not verify just then), a 5xx."""
         status = self.status
         if status is None:
             return "unreadable"
@@ -450,7 +463,8 @@ def usage(
     :data:`PLAN_REFUSED` (cause ``plan_refused``), each with Kimi's words (:func:`kimi_words`);
     a 404, or an answer with no window, is
     :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
-    an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
+    an edge's 403, Kimi's other 403s, a 5xx or no answer is a reading not taken now, said as
+    what it is (with Kimi's words when it gave some)."""
     key = read_key(provider)
     if key is None:
         said = key_file_reason(provider)
@@ -483,9 +497,11 @@ def usage(
             fetched_at=now,
         )
     if status != 200:
-        # An edge's 403 (no word of Kimi's on the key), a 5xx: no reading now, the next read
-        # asks again.
-        return _unread(UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint", now)
+        # An edge's 403 (no word of Kimi's on the key), Kimi's other 403s, a 5xx: no reading
+        # now, the next read asks again. Kimi's words, when it gave some, say why.
+        return _unread(
+            UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint{words}", now
+        )
     try:
         payload = json.loads(answer.body)
     except ValueError:
@@ -1125,8 +1141,11 @@ def checks(
         found.append(Check("plan", False, f"{PLAN_REFUSED} (HTTP {status}){words}", PLAN_FIX))
         return found
     if status != 200:
-        # An edge's 403 or a 5xx: nothing said of the key, which the next --live asks again.
-        found.append(Check("key", False, f"HTTP {status} from {url}, nothing said of the key"))
+        # An edge's 403, Kimi's other 403s, a 5xx: nothing said of the key, which the next
+        # --live asks again.
+        found.append(
+            Check("key", False, f"HTTP {status} from {url}, nothing said of the key{words}")
+        )
         return found
     found.append(Check("key", True, "accepted"))
     listed = listed_models(body)

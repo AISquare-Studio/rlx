@@ -451,9 +451,10 @@ class UsageCause(StrEnum):
     # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
     # automatic choice until the key is re-added
     key_refused = "key_refused"
-    # the provider took the key and refused the account's plan (a Kimi-backed slot's 403 that
-    # is Kimi's permission error: ``agent_adapters.claude_kimi.plan_refused``, a plan or seat
-    # without Kimi Code): out of every automatic choice until Kimi answers it again
+    # the provider took the key and refused the account's plan (a Kimi-backed slot's 403 in
+    # which Kimi says it "does not have access to Kimi Code":
+    # ``agent_adapters.claude_kimi.plan_refused``, a plan or seat without Kimi Code): out of
+    # every automatic choice until Kimi answers it again
     plan_refused = "plan_refused"
 
 

@@ -87,7 +87,9 @@ KIMI_MONTH = (
 #: key got from /usages (2026-12-03); the Cloudflare body is the shape a request with no
 #: User-Agent got there (hard reviewer, board seq 31307: ``cloudflare_error: true``).
 KIMI_401 = (401, b'{"error":{"type":"invalid_authentication_error","message":"Invalid Auth"}}')
-KIMI_AUTH_403 = (403, b'{"error":{"type":"permission_denied_error","message":"key revoked"}}')
+#: A 403 that is Kimi's own authentication error. Never a permission error's type: Kimi sends
+#: ``permission_denied_error`` once it has taken the key (manager, board seq 16548).
+KIMI_AUTH_403 = (403, b'{"error":{"type":"authentication_error","message":"key revoked"}}')
 #: Kimi's 403 to a good key on a plan without Kimi Code, as ``POST /v1/messages`` answered a Kimi
 #: Business account (2026-12-13): the key taken, the plan refused.
 PLAN_WORDS = (
@@ -279,7 +281,8 @@ def test_an_edge_403_or_a_5xx_is_no_reading_now_nothing_said_of_the_key(
     fake_home: Path, answer: tuple[int, bytes]
 ) -> None:
     """R1's B2, refined (manager, board seq 31309): a 403 from the edge in front of Kimi, or a
-    5xx, says nothing of the key: usage not readable now, the next read asks again."""
+    5xx, says nothing of the key: usage not readable now, the next read asks again. Kimi's own
+    words, when it gave some, say why; an edge's page says none."""
     provider = claude_provider.provider_of(_kimi_slot("a"))
     assert provider is not None
     kimi = _Kimi({"sk-kimi-test-a": answer})
@@ -287,7 +290,8 @@ def test_an_edge_403_or_a_5xx_is_no_reading_now_nothing_said_of_the_key(
     reading = claude_kimi.usage(provider, now=NOW, fetch=kimi)
 
     assert reading.cause is UsageCause.http_error, reading
-    assert reading.reason == f"HTTP {answer[0]} from Kimi's usage endpoint"
+    said = ': Kimi said "overloaded"' if answer[0] == 503 else ""
+    assert reading.reason == f"HTTP {answer[0]} from Kimi's usage endpoint{said}"
     # Every request carries a User-Agent: without one, Cloudflare answers 403 itself.
     assert kimi.agents and all(agent and agent.startswith("aisquare-cli/") for agent in kimi.agents)
 

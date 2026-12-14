@@ -22,9 +22,10 @@ rlx accounts add --kimi
 ```
 
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
-It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, a plan
-Kimi says has no Kimi Code, or a key rlx couldn't check, adds nothing (see
-[Troubleshooting](#troubleshooting)). In the TUI, the
+It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or a key
+rlx couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). The check
+doesn't send a prompt, so an account whose plan lacks Kimi Code can still be added. If Kimi
+says so in its answer to the check, nothing is added. In the TUI, the
 Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
 which does the same.
 
@@ -299,15 +300,27 @@ managers first)") until it is restarted, and a manager passes its contracts by p
   401)" with Kimi's words, and `rlx doctor --live` shows the key ✗. Until you replace it, no
   automatic choice takes the account. Make a new key in the Kimi Code Console and run
   `rlx accounts add --kimi --slot <slot>`.
-- **The plan has no Kimi Code.** When Kimi takes the key but answers "Your current
-  subscription does not have access to Kimi Code right now…", rlx says "Kimi says the
-  account's plan has no Kimi Code access" with Kimi's words. Kimi Code starts at the Plus
-  plan, and a Kimi Business member needs a seat that includes Kimi Code, which the
-  workspace's admin assigns. At the add, nothing was added, and replacing a key with `--slot`
-  leaves the account as it was. On an account you have, `rlx accounts usage` and
-  `rlx doctor --live` say the same, and no automatic choice takes the account. A new key won't
-  help: move the account to a plan, or a seat, that includes Kimi Code. Once Kimi answers
-  again, rlx uses the account again, with the same key.
+- **The plan has no Kimi Code.** Kimi can take the key and still turn the account away with
+  "Your current subscription does not have access to Kimi Code right now…". It may take the
+  key at the add and answer its usage, and only refuse prompts. It did that on 2026-12-13.
+  So the first sign may be a session where every prompt fails with this message. When Kimi
+  gives this answer to one of rlx's own checks, rlx says "Kimi says the account's plan has
+  no Kimi Code access" with Kimi's words:
+  - at the add, nothing is added, and replacing a key with `--slot` leaves the account as
+    it was;
+  - on an account you have, `rlx accounts usage` and `rlx doctor --live` say the same, and
+    no automatic choice takes the account.
+
+  Either way, a new key won't help. Kimi Code starts at the Plus plan, and a Kimi Business
+  member needs a seat that includes Kimi Code, which the workspace's admin assigns. Move the
+  account to a plan, or a seat, that includes it. Once Kimi answers again, rlx uses the
+  account again, with the same key.
+- **Kimi's other 403s.** Kimi can say it's "unable to verify your membership benefits at
+  this time", or that the plan doesn't cover a model or a context length. None of these
+  means the key is wrong or the plan has no Kimi Code. rlx shows Kimi's words as an answer
+  it couldn't read, and the next read asks again. For the first one, Kimi's advice is to wait
+  and retry. Nothing is held against the account: automatic choice still takes it. At the
+  add, rlx says the key could not be checked, with Kimi's words, and adds nothing.
 - **An error from in front of Kimi.** A 403 from Kimi's edge (a Cloudflare block page)
   or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take. At
   the add, it says "the key could not be checked with Kimi (… HTTP 403) — nothing was added",

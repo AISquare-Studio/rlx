@@ -10,8 +10,12 @@ access to Kimi Code" on every prompt. So these cases, each said as itself:
 - **a key Kimi refuses** (401): Kimi's words, and the fix those words call for. "Invalid or may
   have expired" is a new Console key on a plan with Kimi Code, never an Open Platform hint; that
   hint is "Invalid Authentication"'s, the case Kimi's error reference gives it for;
-- **a plan without Kimi Code** (Kimi's 403 permission error): its own reading, never "refused the
-  key", at the add, in ``accounts usage`` and in ``doctor --live``, with the plan's fix.
+- **a plan without Kimi Code** (Kimi's 403 that says the subscription "does not have access to
+  Kimi Code", typed either way): its own reading, never "refused the key", at the add, in
+  ``accounts usage`` and in ``doctor --live``, with the plan's fix;
+- **Kimi's other permission 403s** (membership it could not verify just then, a model or a
+  context length not on the plan): a reading not taken, with Kimi's words, never a refused key
+  nor "no Kimi Code", recording nothing against the slot.
 
 The add never asks ``/me`` and never refuses on the tier it names (A4, withdrawn by the manager
 on 2026-12-13): the owner's premium seats were assigned while ``/me`` said ``Free``, so that tier
@@ -74,6 +78,16 @@ ME_FREE = {
 }
 ME_ULTRA = {"id": "u-1111-made-up", "user_level": 30, "user_level_name": "Ultra"}
 MODELS = {"data": [{"id": "k3.1-pro"}, {"id": "k3"}]}
+
+#: Kimi's other permission 403s, as its error reference words them (2026-12-13): membership it
+#: could not verify just then (its fix: wait and retry), and a model or context length the plan
+#: lacks (the plan has Kimi Code).
+UNVERIFIED = (
+    "We're unable to verify your membership benefits at this time. Please ensure your membership "
+    "is active."
+)
+NO_MODEL = "Your current subscription does not have access to k3.1-pro."
+NO_CONTEXT = "Your current plan supports only k3.1-pro up to 256K context."
 
 Answer = tuple[int, bytes] | BaseException
 
@@ -266,9 +280,11 @@ def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refus
     for plan in (KIMI_PLAN_403, KIMI_PLAN_403_OPENAI):
         assert claude_kimi.KimiAnswer("u", *plan).reading == "plan_refused", plan
         assert not claude_kimi.key_refused(*plan), plan
-    # The plan's words alone, whatever the type, are the plan's: every 403 in Kimi's reference.
-    plan_words_only = _error(403, "Your current plan supports only k3.1-pro up to 256K context.")
-    assert claude_kimi.plan_refused(*plan_words_only)
+    # Kimi's words are the plan's whatever the type, or none.
+    for kind in ("permission_error", "something_else"):
+        assert claude_kimi.plan_refused(*_error(403, PLAN_WORDS, kind)), kind
+    untyped = (403, json.dumps({"error": {"message": PLAN_WORDS}}).encode())
+    assert claude_kimi.KimiAnswer("u", *untyped).reading == "plan_refused"
     # A 403 that is Kimi's own authentication error is still a refused key.
     assert claude_kimi.KimiAnswer("u", *KIMI_AUTH_403).reading == "refused"
     auth_403 = _error(403, "Invalid Authentication", "authentication_error")
@@ -280,6 +296,71 @@ def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refus
     # And a 401 is a refused key, whatever words it carries.
     plan_401 = _error(401, PLAN_WORDS, "permission_error")
     assert claude_kimi.KimiAnswer("u", *plan_401).reading == "refused"
+
+
+@pytest.mark.parametrize("kind", ["permission_error", "permission_denied_error"])
+@pytest.mark.parametrize(
+    "message",
+    [UNVERIFIED, NO_MODEL, NO_CONTEXT, "您当前的订阅无权访问 Kimi Code", None],
+    ids=["membership-unverified", "model", "context", "localised", "no-words"],
+)
+def test_kimis_other_permission_403s_are_a_reading_not_taken_never_a_refused_key(
+    kind: str, message: str | None
+) -> None:
+    """Reviewer's MAJOR 1 and 2 on #958: a permission 403 comes after Kimi took the key, so it is
+    never a refused key, whichever path typed it; and only Kimi's words for "no Kimi Code" are the
+    plan's. The rest are readings not taken: Kimi asks to retry the first, and a plan short of a
+    model or a context length has Kimi Code."""
+    error = {"type": kind, **({"message": message} if message else {})}
+    body = json.dumps({"error": error}).encode()
+
+    assert claude_kimi.KimiAnswer("u", 403, body).reading == "unreadable"
+    assert not claude_kimi.key_refused(403, body)
+    assert not claude_kimi.plan_refused(403, body)
+
+
+@pytest.mark.parametrize("kind", ["permission_error", "permission_denied_error"])
+@pytest.mark.parametrize(
+    "message", [UNVERIFIED, NO_MODEL, NO_CONTEXT], ids=["membership-unverified", "model", "context"]
+)
+def test_kimis_other_403s_record_nothing_keep_the_slot_choosable_and_say_kimis_words(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kind: str, message: str
+) -> None:
+    slot = _kimi_slot("wait", auto=True)
+    kimi = _serve(monkeypatch, Kimi({"usages": _error(403, message, kind)}))
+    kimi.answers["models"] = kimi.answers["usages"]
+
+    reading = service.usage(slot, fetch=kimi)
+    service.read_usage([slot], fetch=kimi)
+    (row,) = diagnostics._provider_slot_checks(live=True)
+
+    assert reading.cause is UsageCause.http_error, reading
+    assert reading.reason == f'HTTP 403 from Kimi\'s usage endpoint: Kimi said "{message}"'
+    assert not service.key_refused(slot)
+    assert [a.slot for a in service.auto_pickable([slot])] == [slot.slot]
+    assert f'nothing said of the key: Kimi said "{message}"' in row.detail, row.detail
+    for text in (reading.reason or "", row.detail, reading.fix or "", row.fix or ""):
+        for wrong in (claude_kimi.PLAN_REFUSED, "plan ✗", "Kimi refused", "re-add"):
+            assert wrong not in text, (wrong, text)
+
+
+def test_the_add_says_kimi_could_not_verify_the_membership_just_then_and_adds_nothing(
+    installed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi's fix for it is to wait and retry: the add says the key could not be checked, in
+    Kimi's words, as for any answer it could not read. Not a plan without Kimi Code, not a
+    refused key."""
+    _serve(monkeypatch, Kimi({"models": _error(403, UNVERIFIED, "permission_denied_error")}))
+
+    with pytest.raises(kimi_slots.KimiUnreachable) as caught:
+        kimi_slots.add(KEY)
+
+    assert not isinstance(caught.value, kimi_slots.NoKimiCode | kimi_slots.KeyRejected)
+    said = str(caught.value)
+    assert f'api.kimi.ai: HTTP 403: Kimi said "{UNVERIFIED}"' in said, said
+    assert said.endswith("nothing was added"), said
+    assert claude_kimi.PLAN_REFUSED not in said and "refused the key" not in said, said
+    _nothing_added(installed, KEY)
 
 
 @pytest.mark.parametrize(
@@ -469,6 +550,40 @@ def test_a_token_spelled_like_a_key_is_redacted_even_when_it_is_not_the_key_sent
     # With no key to hand, a key-shaped token is still redacted.
     alone = claude_kimi.kimi_words(json.dumps({"message": "bad sk-kimi-abcdef123456 here"}))
     assert alone == f"bad {claude_kimi.REDACTED} here", alone
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        KEY[:15] + "\n" + KEY[15:],
+        KEY[:15] + " \t " + KEY[15:],
+        KEY.upper(),
+        KEY[4:],
+        KEY[-12:],
+    ],
+    ids=["line-break", "spaces", "upper-case", "no-sk-head", "a-12-char-tail"],
+)
+def test_a_key_echoed_split_or_recased_leaves_nothing_of_kimis_words(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, echo: str
+) -> None:
+    """Reviewer's MINOR 4 on #958: neither redaction matches an echo with whitespace inside or in
+    another case, so its tail survived. Now, with any piece of the key still there, nothing of
+    Kimi's is said at all."""
+    body = json.dumps({"error": {"message": f"bad key {echo} here"}})
+    assert claude_kimi.kimi_words(body, KEY) is None
+
+    slot, key = _kimi_slot("split"), "sk-kimi-test-split"  # the slot's own fake key
+    message = f"key {key[:9]}\n{key[9:]} refused"
+    _serve(monkeypatch, Kimi({"usages": _error(401, message)}))
+    reading = service.usage(slot, fetch=service.http_get)
+    assert reading.reason == claude_kimi.KEY_REFUSED + " (HTTP 401)", reading.reason
+    _key_said_nowhere(reading.reason or "", key)
+
+
+def test_words_sharing_less_than_a_key_piece_with_the_key_are_still_said() -> None:
+    message = f"Console keys start with {KEY[:8]} and {KEY[-8:]} is not one"
+    words = claude_kimi.kimi_words(json.dumps({"error": {"message": message}}), KEY)
+    assert words == message, words
 
 
 @pytest.mark.parametrize(
