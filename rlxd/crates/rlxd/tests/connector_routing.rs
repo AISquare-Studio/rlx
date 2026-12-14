@@ -925,9 +925,9 @@ fn a_queued_run_keeps_the_account_it_was_routed_to() {
     on_slot_2(&starts_of(&home, &id)[0], &accounts);
 }
 
-#[test]
-fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
-    let Some(rlx) = real_rlx() else { return };
+/// A home whose brain is the real one that `rlx` starts, with slot 2 as rlx makes one, signed
+/// in, Slack connected there alone, and the map read.
+fn slack_on_slot_2(rlx: PathBuf) -> TestHome {
     let root = TestHome::new().with_rlx(rlx);
     // Slot 2, a managed slot as rlx makes one, signed in, Slack connected there alone.
     let slot = root.root().join("claude-accounts").join("2");
@@ -979,12 +979,17 @@ fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
     }
     read_map(&home);
     std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
-    // Warm the brain first (#59). The first `usage` in a new home makes rlx's store there
-    // (`context.db`): 0.3 s on CI's Windows runner, against 6 ms warm. Under this suite's
-    // load that can pass the 2 s rlxd gives it, which ends that brain
-    // (`brain_unresponsive`); the one rlxd starts again finds the store made. So routed
-    // runs start until one's usage comes from the brain in time, and the runs below are
-    // answered warm.
+    home
+}
+
+#[test]
+fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
+    let Some(rlx) = real_rlx() else { return };
+    let home = slack_on_slot_2(rlx);
+    // Warm the brain first (#59). The first `usage` in a new home makes rlx's store there:
+    // 0.3 s on CI's Windows runner, against 6 ms warm, and under this suite's load it can pass
+    // the 2 s its caller waits. The brain is left to finish it (#99), so routed runs start
+    // until one's usage comes in time, and the runs below are answered warm.
     let warmed = (0..5).any(|_| {
         let id = run_id();
         let during = logged_during(&home, || {
@@ -1043,6 +1048,69 @@ fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
     assert_eq!(code, "connector_account_limited");
     assert_eq!(detail["account"], 2);
     assert_eq!(detail["resets_at"], until.as_str());
+}
+
+/// The real rlx, but that the first `usage` each of its processes is asked for takes 3 s, as on
+/// a loaded machine: more than a run's start waits (2 s), and as cold in a brain started again.
+#[cfg(unix)]
+fn cold_rlx(at: &Path, rlx: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let python = rlx.with_file_name("python");
+    let script = format!(
+        r#"#!/bin/sh
+exec "{}" -P -c '
+import sys, time
+from aisquare.services import brain
+real, cold = brain.METHODS["usage"], [True]
+def usage(params):
+    if cold:
+        cold.clear()
+        time.sleep(3)
+    return real(params)
+brain.METHODS["usage"] = usage
+sys.argv[0] = "rlx"
+from aisquare.cli.app import main
+main()
+' "$@"
+"#,
+        python.display()
+    );
+    let path = at.join("cold-rlx");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// #99, what failed on a loaded Windows runner: a brain killed for a first `usage` that was
+/// late was replaced by one as cold, five times over. The brain is asked for `accounts` first
+/// here, as in life, so `usage` is not its first request, only its first of that kind.
+#[cfg(unix)]
+#[test]
+fn a_brain_whose_first_usage_is_late_routes_the_next_run_and_is_never_started_again() {
+    let Some(rlx) = real_rlx() else { return };
+    let beside = TestHome::new();
+    let home = slack_on_slot_2(cold_rlx(beside.root(), &rlx));
+    let brain = home.status()["brain"].clone();
+    let routed = || {
+        let id = run_id();
+        logged_during(&home, || {
+            assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+            ended(&home, &id, "done");
+        })
+    };
+    let during = routed();
+    assert!(
+        during.contains("route: no usage: the brain did not answer in time"),
+        "the premise, and its run starts all the same: {during}"
+    );
+    common::eventually("the brain finishes it", || {
+        home.log().contains("its first usage answered late")
+    });
+    let during = routed();
+    assert!(!during.contains("route: no usage"), "{during}");
+    let now = home.status()["brain"].clone();
+    assert_eq!(now["pid"], brain["pid"], "one brain throughout: {now}");
+    assert_eq!(now["restarts"], brain["restarts"], "{now}");
 }
 
 /// #4291's setup: slot 1 (the plain account) and slot 3 (B) without Slack, slot 2 (A)
