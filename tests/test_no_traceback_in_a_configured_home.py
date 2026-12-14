@@ -111,7 +111,10 @@ def configured_home(isolated_home: Path, runner: CliRunner) -> Path:
 #: held to nothing but argument parsing while the file read as though it held
 #: ninety-seven to the property — a test narrower than the property it is named
 #: for, in the file written to close that class.
-USAGE_ONLY: set[str] = set()
+#:
+#: ``hook held`` is here for its exit code alone. Its body runs: 2 is a hook's no, and that is
+#: its whole answer for an agent called ``sample`` (``tests/test_share_maker.py`` has the rest).
+USAGE_ONLY: set[str] = {"hook held"}
 
 
 def _usage_only_expected() -> set[str]:

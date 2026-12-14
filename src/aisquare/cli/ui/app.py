@@ -6123,6 +6123,7 @@ def _writing_workers() -> dict[str, str]:
         ANSWER_WORKER: "Your week's answer",
         your_week.REMEMBER_WORKER: "Your week's count",
         your_week.MAKER_WORKER: "the start of your agent",
+        your_week.KEEP_WORKER: "your card's choices",
         SERVICE_START_WORKER: "the start of rlx's service",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",

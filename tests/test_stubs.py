@@ -124,6 +124,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("watch", "show"),
     ("hook", "compact-check"),
     ("hook", "before-limit"),
+    ("hook", "held"),
     ("hook", "session-end"),
     ("hook", "stop"),
     ("hook", "notification"),
