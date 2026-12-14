@@ -2976,6 +2976,13 @@ fn pty_documents_validate_and_print_back_as_themselves() {
     ] {
         assert_eq!(agrees::<PtyWriteParams>("pty-write.json", &write), write);
     }
+    for limit in [1, 1000] {
+        let far = json!({"pty_id": PTY, "scrollback": 20_000, "limit": limit});
+        assert_eq!(agrees::<PtyScreenParams>("pty-screen.json", &far), far);
+    }
+    for limit in [json!(0), json!(1001), json!(null), json!("1")] {
+        both_refuse::<PtyScreenParams>("pty-screen.json", json!({"pty_id": PTY, "limit": limit}));
+    }
     let resize = json!({"pty_id": PTY, "cols": 1000, "rows": 1});
     assert_eq!(
         agrees::<PtyResizeParams>("pty-resize.json", &resize),
@@ -3331,6 +3338,10 @@ fn pty_documents_refuse_their_wrong_shapes() {
         json!(null),
     ] {
         both_refuse::<PtyList>("pty-list-reply.json", info(json!({ "size_owner": owner })));
+        both_refuse::<PtyScreen>(
+            "pty-screen-reply.json",
+            screen(json!({ "size_owner": owner })),
+        );
     }
     for wrong in [
         json!({"pty_id": PTY, "cols": 80}),

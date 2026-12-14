@@ -36,7 +36,7 @@ rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json> | -]
           # --as-app, --gate-credential-file: gate dev mode builds only
-rlxd pipe [--role cli|tui|remote]
+rlxd pipe [--role cli|tui|remote] [--client NAME]
                         # keep one connection open for the program that started it
 rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]
             [--limit N] [--timeout S] [--socket PATH] [--token T | --token-file F]
@@ -78,7 +78,9 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   `tui` or `remote`, which `stop_if_idle` counts as a client that keeps rlxd up. It ends at
   once when stdin ends (a reply still on its way is dropped) and when rlxd does. It exits 0
   for stdin's end, 1 when `hello` was refused or rlxd ended it, and 3 when no rlxd runs. rlx's
-  TUI holds one while it shows agents on rlxd (#89).
+  TUI holds one while it shows agents on rlxd, and one for each pane of them on screen (#89).
+  `--client` names it, as `pty.list` then says of a size it owns: a TUI's is
+  `rlx-tui:<pid>:<where>`, `where` being `ssh`, `mac` or `local`.
 - **Params on stdin.** `rlxd call <method> -` reads its params from stdin. Prefer it for typed
   text and environments: a command line shows in `ps` to every user, and Linux takes at most
   128 KiB in one argument.
@@ -730,7 +732,7 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
   {pty_id, text | keys | paste}`, `pty.resize {pty_id, cols, rows, unless_owned?}`,
-  `pty.claim_size {pty_id, cols, rows}`, `pty.screen {pty_id, scrollback?,
+  `pty.claim_size {pty_id, cols, rows}`, `pty.screen {pty_id, scrollback?, limit?,
   keep_trailing_spaces?, include_modes?}`, `pty.subscribe {pty_id, read_only,
   keep_trailing_spaces?, include_modes?}`, `pty.kill` and `pty.list`, each through
   `rlxd call` but the stream. Their shapes are in `schemas/v1/README.md`.
@@ -749,8 +751,8 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   `pty.claim_size` resizes the PTY and owns its size until that connection ends, however it
   ends, or another claims it. `pty.resize` with `unless_owned: true`, for a view that only
   shows the PTY, gets `size_owned` while another connection owns it, `detail.client` naming
-  it. A plain `pty.resize` always works and leaves the claim standing. `pty.list` names the
-  owner in `size_owner`. Claim only for something a person did, never in answer to a size
+  it. A plain `pty.resize` always works and leaves the claim standing. `pty.list` and a screen
+  name the owner in `size_owner`. Claim only for something a person did, never in answer to a size
   seen to change: that takes it straight back from whoever changed it. `rlxd attach` claims
   when it starts and when its terminal is resized.
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
@@ -768,6 +770,9 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   PTY print as they asked. Without it, or `false`, the text is `-e -p`'s as before.
   `tests/vt_tmux.rs` checks both against tmux on every screen. An rlxd from before the
   field ignores it, whatever its value, and answers with the trimmed text: no error.
+- **One screen of a long history** (#89). `limit: N` prints only the first N rows of what
+  `pty.screen` would print, so a view scrolled 20,000 lines back asks for `scrollback: 20000,
+  limit: 40` and not for 20,040 rows. An rlxd from before the field prints them all.
 - **The modes and the main screen, on request** (task #95). A terminal that shows a
   screen a program has been drawing must also take on the modes it set, or mouse
   tracking, a scroll region or the keypad behave wrong until the program redraws. With

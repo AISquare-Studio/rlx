@@ -209,6 +209,11 @@ impl State {
             .filter(|owner| owner.connection.strong_count() > 0)
     }
 
+    /// Its name, as a list and a screen say it.
+    fn owner_name(&self) -> Option<String> {
+        self.size_owner().map(|owner| owner.client.clone())
+    }
+
     /// Runs `work` on the screen model, which is `doing` it, for the PTY `id`.
     ///
     /// A panic there, a bug that a program's output found, stays this PTY's: the model,
@@ -319,9 +324,7 @@ impl Pty {
         };
         info.and_then(|info| info.with_error(state.error.map(str::to_owned)))
             .and_then(|info| info.with_last_output(state.last_output_at.clone()))
-            .and_then(|info| {
-                info.with_size_owner(state.size_owner().map(|owner| owner.client.clone()))
-            })
+            .and_then(|info| info.with_size_owner(state.owner_name()))
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 }
@@ -683,8 +686,9 @@ impl Host {
         let scrollback = params.scrollback.unwrap_or(0);
         let keep_trailing_spaces = params.keep_trailing_spaces;
         let include_modes = params.include_modes;
+        let limit = params.limit;
         let print = |terminal: &mut Terminal| {
-            let text = terminal.capture_with(scrollback, keep_trailing_spaces);
+            let text = terminal.capture_first(scrollback, keep_trailing_spaces, limit);
             let (cols, rows) = terminal.size();
             let state = (terminal.alternate(), terminal.history());
             let modes = include_modes
@@ -718,7 +722,9 @@ impl Host {
             Some(exit) => screen.and_then(|screen| screen.with_exit(exit.status, exit.signal)),
             None => screen,
         };
-        let screen = screen.and_then(|screen| screen.with_error(state.error.map(str::to_owned)));
+        let screen = screen
+            .and_then(|screen| screen.with_error(state.error.map(str::to_owned)))
+            .and_then(|screen| screen.with_size_owner(state.owner_name()));
         let screen = match modes {
             Some((modes, main)) => {
                 screen.and_then(|screen| screen.with_modes(pty_modes(&modes), main_screen(main)))

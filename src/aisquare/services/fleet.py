@@ -1049,9 +1049,9 @@ def view_server(
 ) -> TmuxServer:
     """The server a view shows ``agent``'s screen from, for an agent a listing placed
     (``FleetAgentStatus.agent``, its socket and path its record's; ``socket_at``, the listing's):
-    its tmux server where its spawn said it listened, or for an agent on rlxd a view of its PTY
-    that types nothing (``rlxd_host.RlxdView``: Q6's v1 of #88, keys through ``fleet attach
-    --label``). ``tmux`` makes a tmux server: the view's own ``TmuxServer``, which its tests
+    its tmux server where its spawn said it listened, or for an agent on rlxd its PTY, live and
+    typed into through the pane's own connection (``rlxd_host.RlxdView``, #89).
+    ``tmux`` makes a tmux server: the view's own ``TmuxServer``, which its tests
     stand in for."""
     if agent.host == "rlxd":
         return rlxd_host.RlxdView(RLXD_SOCKET)

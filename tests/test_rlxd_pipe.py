@@ -115,7 +115,7 @@ def test_nothing_is_opened_but_for_a_live_pty_or_a_screen(fake: Fake) -> None:
     assert fake.starts() == []
     fake.kept.heard_by_process("pty.screen", {"exited": True}, command)
     assert fake.kept.pipe is not None, "a screen is read to be shown, its program's end too"
-    _until("one was started", lambda: fake.starts() == ["pipe --role cli"])
+    _until("one was started", lambda: fake.starts() == ["pipe --role cli --client rlx"])
 
 
 def test_only_one_is_open_however_often_there_is_something_to_show(fake: Fake) -> None:
@@ -132,9 +132,9 @@ def test_two_threads_that_see_one_at_once_open_one(
     """The TUI's tick reads in a thread, while a pane on screen reads in the UI's."""
     spawn = rlxd_pipe._spawn_pipe
 
-    def slowly(command: tuple[str, ...]) -> subprocess.Popen[bytes]:
+    def slowly(command: tuple[str, ...], client: str) -> subprocess.Popen[bytes]:
         time.sleep(0.3)
-        return spawn(command)
+        return spawn(command, client)
 
     monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", slowly)
     command = fake.command("answers")
@@ -165,7 +165,7 @@ def test_a_process_that_keeps_none_asks_as_it_always_did(monkeypatch: pytest.Mon
             return LIVE
 
     monkeypatch.setattr(upgrade_daemons, "find_rlxd", One)
-    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", lambda command: pytest.fail("one was opened"))
+    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", lambda *a: pytest.fail("one was opened"))
     assert rlxd_host._call_rlxd("pty.list", {}) == LIVE
     assert asked == ["pty.list"]
 
@@ -406,7 +406,7 @@ def test_the_tui_keeps_one_from_its_start_to_its_end_and_opens_none_by_itself(
     """A home whose agents all run on tmux, or that has none, never starts a process for it."""
     from aisquare.cli.ui.app import FleetApp
 
-    def none(command: object) -> subprocess.Popen[bytes]:
+    def none(command: object, client: str) -> subprocess.Popen[bytes]:
         pytest.fail(f"a tmux-only home opened one: {command}")
 
     monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", none)

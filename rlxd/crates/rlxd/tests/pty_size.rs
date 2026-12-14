@@ -465,6 +465,8 @@ fn a_claim_sizes_the_pty_and_keeps_a_view_that_only_looks_from_resizing_it() {
     let now = listed(&mut other, &id);
     assert_eq!((&now["cols"], &now["rows"]), (&json!(100), &json!(30)));
     assert_eq!(now["size_owner"], "rlx-tui");
+    let screen = done(&mut other, "pty.screen", &json!({"pty_id": id}));
+    assert_eq!(screen["size_owner"], "rlx-tui", "a screen says it too");
     let error = refused(&mut other, "pty.resize", &looks(90));
     assert_eq!(error["code"], "size_owned", "{error}");
     assert_eq!(error["detail"], json!({"client": "rlx-tui"}), "{error}");
@@ -506,14 +508,14 @@ fn a_claim_ends_with_its_connection_however_that_ends() {
     nobodys(&mut one, "a closed connection owns nothing");
 
     // A client that is killed (SIGKILL; TerminateProcess on Windows) says nothing.
-    let mut command = home.command(&["pipe"]);
+    let mut command = home.command(&["pipe", "--client", "rlx-tui:1:ssh"]);
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = launch(&mut command).expect("rlxd starts");
     let claim = json!({"id": 1, "method": "pty.claim_size", "params": size(110, 30, &id)});
     let mut stdin = child.stdin.take().unwrap();
     std::io::Write::write_all(&mut stdin, format!("{claim}\n").as_bytes()).unwrap();
     eventually("it owns the size", || {
-        listed(&mut one, &id)["size_owner"] == "rlxd-pipe"
+        listed(&mut one, &id)["size_owner"] == "rlx-tui:1:ssh"
     });
     child.kill().unwrap();
     child.wait().unwrap();

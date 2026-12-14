@@ -234,6 +234,7 @@ from textual.widget import Widget
 from aisquare.cli.ui import toasts
 from aisquare.cli.ui.clipboard import ClipboardApp, characters, copy_and_tell
 from aisquare.core import instances, procs
+from aisquare.core import program as prog
 from aisquare.core.clipboard import in_wsl
 from aisquare.core.keys import (
     EXTENDED_MINIMUM,
@@ -261,6 +262,8 @@ from aisquare.core.tmux_control import (
 )
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
+from aisquare.services.rlxd_control import Lost, RlxdControl, other_tui, tui_name
+from aisquare.services.rlxd_host import NOT_RUNNING, UNKNOWN_PTY, RlxdUnreachable, RlxdView
 
 CURSOR = Style(reverse=True)
 UNFOCUSED_CURSOR = Style(underline=True)
@@ -292,6 +295,17 @@ SIZED_ELSEWHERE = "[sized by the other rlx{where}]"
 """Row 0's corner while another asq sizes the window and its size is not this widget's
 (the module's "Size between two asq"); ``where`` names that asq's terminal when known."""
 _WHERE = {"ssh": " (ssh)", "mac": " (Mac)"}
+RLXD_SIZED_BY = "[sized by {owner}]"
+"""Row 0's corner of a PTY on rlxd whose size another client owns, that is no TUI."""
+RLXD_RESIZED = "[resized elsewhere: type to fit it here]"
+"""Row 0's corner of a PTY on rlxd that nobody else owns and another client gave its size, such
+as rlx.app's *Fit*: it stands until something is typed here."""
+RLXD_READ_ONLY = "[read-only: {attach}]"
+RLXD_READ_ONLY_SHORT = "[read-only]"
+"""Row 0's corner of a PTY on rlxd this pane has no connection for: it shows it, and types
+nothing. The short one where the command does not fit."""
+RLXD_SILENT = "(rlxd is not answering)"
+RLXD_UNAVAILABLE = "(rlxd is not installed)"
 
 
 def sized_elsewhere(owner: SizeOwner) -> str:
@@ -554,6 +568,14 @@ def _server_key(server: TmuxServer) -> _ServerKey:
     return server.socket, server.path
 
 
+def _control_key(pane: TerminalPane) -> _ControlKey:
+    """The client that serves ``pane``: its server's on tmux, where one client carries every
+    pane, and its own on rlxd, for the PTY it shows now."""
+    assert pane.server is not None
+    key: _ControlKey = _server_key(pane.server)
+    return (*key, pane.pane_id, id(pane)) if isinstance(pane.server, RlxdView) else key
+
+
 _SERVER_VERSIONS: dict[_ServerKey, tuple[int, int]] = {}
 """The servers' own versions, by server — see :meth:`TerminalPane._server_version`."""
 
@@ -603,9 +625,12 @@ def _next_stamp() -> int:
     return _LAST_STAMP[0]
 
 
-_CONTROLS: dict[_ServerKey, _Control] = {}
-"""The live control client of each server, with the panes it serves."""
-_CONTROL_RETRY_AT: dict[_ServerKey, float] = {}
+_ControlKey = tuple[object, ...]
+"""What one control client serves: :data:`_ServerKey`'s server on tmux, one pane on rlxd."""
+
+_CONTROLS: dict[_ControlKey, _Control] = {}
+"""The live control client of each server, with the panes it serves; each rlxd pane's own."""
+_CONTROL_RETRY_AT: dict[_ControlKey, float] = {}
 """When a server whose control client ended may be offered a new one."""
 
 
@@ -621,13 +646,39 @@ class _Control:
     pane back to polling (:meth:`TerminalPane._control_lost`).
     """
 
-    def __init__(self, key: _ServerKey, app: App[Any], server: TmuxServer) -> None:
+    def __init__(
+        self,
+        key: _ControlKey,
+        app: App[Any],
+        client: Callable[[_Control], ControlClient | RlxdControl],
+    ) -> None:
         self.key = key
         self.app = app
         self.panes: weakref.WeakSet[TerminalPane] = weakref.WeakSet()
-        self.client = ControlClient(
-            server, deliver=app.call_later, on_output=self._output, on_exit=self._exited
+        self.client = client(self)
+
+    @property
+    def rlxd(self) -> RlxdControl | None:
+        """The client, when it shows a PTY of rlxd's (:meth:`on_rlxd`)."""
+        return self.client if isinstance(self.client, RlxdControl) else None
+
+    @classmethod
+    def on_rlxd(cls, pane: TerminalPane, server: RlxdView, pane_id: str) -> _Control:
+        """A client for ``pane``'s PTY on rlxd, started now and ``pane``'s alone: it costs rlxd a
+        connection, opens on no server that must be seen to run first, and replaces its own
+        connection when that goes (``services.rlxd_control``)."""
+        where = _claim(pane.owner_pid).where
+        client = RlxdControl(
+            server,
+            tui_name(where, pane.owner_pid),
+            deliver=pane.app.call_later,
+            on_output=lambda pane_ids: link._output(pane_ids),
         )
+        link = cls(_control_key(pane), pane.app, lambda _: client)
+        link.panes.add(pane)
+        _CONTROLS[link.key] = link
+        client.start_client(pane_id)
+        return link
 
     @classmethod
     def serving(cls, pane: TerminalPane) -> _Control | None:
@@ -635,7 +686,7 @@ class _Control:
         is none. Never starts one: :meth:`started_for` does, from the frame timer alone."""
         if pane.server is None:
             return None
-        link = _CONTROLS.get(_server_key(pane.server))
+        link = _CONTROLS.get(_control_key(pane))
         if link is not None and (link.app is not pane.app or not link.client.alive):
             link.close()
             link = None
@@ -658,10 +709,19 @@ class _Control:
         server, pane_id = pane.server, pane.pane_id
         if server is None or pane_id is None or pane.facts is None:
             return None
-        key = _server_key(server)
+        key = _control_key(pane)
         if key in _CONTROLS or time.monotonic() < _CONTROL_RETRY_AT.get(key, 0.0):
             return None
-        link = cls(key, pane.app, server)
+        link = cls(
+            key,
+            pane.app,
+            lambda link: ControlClient(
+                server,
+                deliver=link.app.call_later,
+                on_output=link._output,
+                on_exit=link._exited,
+            ),
+        )
         try:
             link.client.start_client(pane_id)
         except TmuxError as error:
@@ -713,11 +773,13 @@ class _Control:
         on screen stopped), when the next tick may start a client at once."""
         if _CONTROLS.get(self.key) is self:
             del _CONTROLS[self.key]
-        if self.client.detached and self.client.answered:
+        client = self.client
+        assert isinstance(client, ControlClient), "rlxd's never ends by itself"
+        if client.detached and client.answered:
             wait = 0.0
             self.app.log.info(f"tmux control client on {self.key[0]} detached: its session ended")
         else:
-            wait = CONTROL_RESTART if self.client.answered else CONTROL_RETRY
+            wait = CONTROL_RESTART if client.answered else CONTROL_RETRY
             self.app.log.warning(f"tmux control client on {self.key[0]} ended: {reason}")
         # The longer rest stands: a wedge recorded its own before this end arrived.
         rest = max(_CONTROL_RETRY_AT.get(self.key, 0.0), time.monotonic() + wait)
@@ -1395,6 +1457,9 @@ class TerminalPane(Widget, can_focus=True):
     """Seconds before a FAILED ``resize-window`` is tried again (then doubling)."""
     RESIZE_RETRY_MAX: float = 8.0
     """Where the resize backoff stops, so an unreachable pane costs ~1 process / 8 s."""
+    MISFIT_SAID: float = 0.5
+    """How long a PTY of rlxd's shows at another size before the corner says why: a resize sent
+    from here is on screen long before."""
     CLAIM_GAP: float = 1.0
     """Seconds before input claims a window's size again while the frames still show the
     owner the last claim replaced — that claim failed: it is made again, but not at every
@@ -1585,6 +1650,17 @@ class TerminalPane(Widget, can_focus=True):
         self._claims = 0
         """Counts this pane's size claims: a control frame asked before the latest one names
         the owner that claim replaced, and is not believed about it (:meth:`_captured`)."""
+        self._sizing = False
+        """A resize or a claim is on its way to rlxd."""
+        self._claiming = False
+        """A claim is, or no frame asked after it has come: the next key claims nothing."""
+        self._size_due = False
+        """A size the person asked for went with its connection: sent once there is another."""
+        self._misfit_since: float | None = None
+        """Since when the frames show a PTY of rlxd's at a size that is not this widget's."""
+        self._lost_inputs: tuple[int, bool] = (0, False)
+        """Inputs that went with rlxd's connection and are still to be said: how many, and
+        whether any may have run."""
         self._claimed: tuple[_ServerKey, str, float, str] | None = None
         """The window size last claimed: server, pane, when (``time.monotonic``), and the
         owner it replaced, as the frame then said it."""
@@ -1745,6 +1821,8 @@ class TerminalPane(Widget, can_focus=True):
         self._cursor = None
         self._synced = None
         self._sized_by = None
+        self._claiming = self._sizing = self._size_due = False
+        self._misfit_since = None
         self._resize_retry = self.RESIZE_RETRY
         self._reported_gone = False
         self._marker = None
@@ -1784,10 +1862,8 @@ class TerminalPane(Widget, can_focus=True):
         if pane_id is not None and self.server is None:
             # The fleet's server from config — a default like any other (§3.10).
             self.server = fleet_service.server()
-        if self._link is not None and (
-            self.server is None or _server_key(self.server) != self._link.key
-        ):
-            self._drop_link()  # ``ManagerTab`` moved this pane to another server
+        if self._link is not None and (self.server is None or _control_key(self) != self._link.key):
+            self._drop_link()  # ``ManagerTab`` moved this pane to another server, or PTY
         if self.is_mounted:
             self._sync_size()
             self._frame_now()
@@ -1825,6 +1901,8 @@ class TerminalPane(Widget, can_focus=True):
     def on_show(self) -> None:
         """A hidden tab came back: pick the pane up at the fast cadence (and the control
         client follows it, :meth:`_control_link`)."""
+        if self._on_rlxd:
+            self._size_anew()  # the person opened it, and its claim went as it was hidden
         self._frame_now()
         self._schedule(self.FAST_INTERVAL)
 
@@ -1853,7 +1931,10 @@ class TerminalPane(Widget, can_focus=True):
         self._interrupt_gesture()
         if self.text_selection is not None:
             self._clear_own_selection()
-        self._unwatch()
+        if self._on_rlxd:
+            self._drop_link()  # its connection is this pane's alone, and its size claim with it
+        else:
+            self._unwatch()
         self._clear_render_cache()
 
     # --- the render cache (#42) ------------------------------------------------------------
@@ -1936,8 +2017,8 @@ class TerminalPane(Widget, can_focus=True):
         returns takes; with a control client up, frames come through
         :meth:`_request_frame` instead.
         """
-        if self.pane_id is None or self.server is None:
-            return False
+        if self.pane_id is None or self.server is None or self._on_rlxd:
+            return False  # rlxd's frames come through its client, by process too
         width, height = self.content_size
         if width <= 0 or height <= 0:
             return False
@@ -1973,9 +2054,11 @@ class TerminalPane(Widget, can_focus=True):
         # A pane taller than the widget shows its LAST rows — the prompt lives
         # at the bottom — until the debounced resize brings the two in line.
         offset = max(0, len(capture.lines) - height)
-        lines = capture.lines[offset:]
+        if self._on_rlxd and offset and self.scrollback == 0:
+            offset = min(offset, self._rows_unused_below(capture, height))
+        lines = capture.lines[offset : offset + height]
         lines += [""] * (height - len(lines))
-        wrapped = (capture.wrapped or [])[offset:]
+        wrapped = (capture.wrapped or [])[offset : offset + height]
         wrapped += [False] * (height - len(wrapped))
         cursor: tuple[int, int] | None = None
         if facts.cursor_visible and self.scrollback == 0 and not facts.dead:
@@ -2012,6 +2095,8 @@ class TerminalPane(Widget, can_focus=True):
         # another asq sizes the window comes or goes. Decided HERE, once, rather
         # than at every site that touches ``scrollback``.
         self._follow_size_owner(facts)
+        if self._on_rlxd:
+            self._rlxd_frame_shown(facts)
         marker = self._corner(facts)
         if marker != self._marker:
             dirty.add(0)
@@ -2109,6 +2194,8 @@ class TerminalPane(Widget, can_focus=True):
             if not self._may_control():
                 return None
             link = _Control.serving(self)
+            if link is None and isinstance(self.server, RlxdView) and self.pane_id is not None:
+                link = _Control.on_rlxd(self, self.server, self.pane_id)
             if link is None:
                 return None
             self._link = link
@@ -2162,7 +2249,7 @@ class TerminalPane(Widget, can_focus=True):
         self._capturing = False
         if link is not None:
             link.release(self)
-            if not link.client.alive and self.is_mounted:
+            if not link.client.alive and self.is_mounted and link.rlxd is None:
                 self._begin_recovery()
 
     def _frame_now(self) -> None:
@@ -2256,12 +2343,17 @@ class TerminalPane(Widget, can_focus=True):
         if not self.is_mounted:
             return
         if isinstance(result, TmuxError):
-            if link.client.alive:
+            if link.rlxd is not None:
+                self._rlxd_frame_failed(result)
+            elif link.client.alive:
                 self._control_failed(f"capture: {result}")
             return  # an ended client sends every pane back to polling itself
         if generation != self._generation or scrollback != self.scrollback:
             # Asked for another pane, or another offset: ask again for this one.
             self._request_frame(urgent=True)
+            return
+        if link.rlxd is not None and claims != self._claims:
+            self._request_frame(urgent=True)  # asked before this pane took the size
             return
         if claims != self._claims and self.facts is not None:
             owner = self.facts.size_owner
@@ -2903,6 +2995,8 @@ class TerminalPane(Widget, can_focus=True):
                 scrollback=self.scrollback, history=facts.history_size
             )
             return Corner(text, SCROLL_MARKER)
+        if self._on_rlxd:
+            return self._rlxd_corner(facts)
         owner = self._sized_by
         if owner is None or (facts.width, facts.height) == tuple(self.content_size):
             return None
@@ -3100,6 +3194,9 @@ class TerminalPane(Widget, can_focus=True):
         if self._held is not None:
             self._held.append(_Input(0, server, pane_id, kind, value))
             return True
+        if self._on_rlxd and (link is None or link.rlxd is None or link.rlxd.read_only):
+            self._say_read_only()
+            return False
         if link is not None:
             item = _Input(_next_stamp(), server, pane_id, kind, value)
             try:
@@ -3184,6 +3281,9 @@ class TerminalPane(Widget, can_focus=True):
         """tmux answered an input sent down the pipe: it is no longer in flight. A refusal
         ends control for this attach. A failure because the client ENDED says nothing about
         whether tmux ran it, so it stays in flight for :meth:`_recover_input` to ask."""
+        if link.rlxd is not None:
+            self._rlxd_input_answered(stamp, reply)
+            return
         if not reply.ok and not link.client.alive:
             return
         self._inflight = [item for item in self._inflight if item.stamp != stamp]
@@ -4204,6 +4304,9 @@ class TerminalPane(Widget, can_focus=True):
         wanted = (self.pane_id, width, height)
         if wanted == self._synced:
             return
+        if self._on_rlxd:
+            self._size_on_rlxd(wanted)
+            return
         facts = self.facts
         if facts is not None and self._other_owner(facts.size_owner) is not None:
             # The last frame names another asq that runs: nothing is sent, not even the
@@ -4251,6 +4354,184 @@ class TerminalPane(Widget, can_focus=True):
         )
         self._resize_retry = min(self._resize_retry * 2, self.RESIZE_RETRY_MAX)
 
+    # --- a PTY of rlxd's (#89) -----------------------------------------------------------
+
+    @property
+    def _on_rlxd(self) -> bool:
+        """Whether this pane shows a PTY of rlxd's: through a client of its own
+        (``services.rlxd_control``), never by a process on this thread."""
+        return isinstance(self.server, RlxdView)
+
+    def _size_anew(self) -> None:
+        """Have the next :meth:`_sync_size` size the PTY, whatever was sent before."""
+        self._synced = None
+        self._sync_size()
+
+    def _size_on_rlxd(self, wanted: tuple[str, int, int]) -> None:
+        """Size the PTY to this widget, unless another client owns its size: rlxd decides as it
+        runs it.
+
+        Only for what the person did: they opened the pane (:meth:`attach`, :meth:`on_show`) or
+        resized the terminal (:meth:`on_resize`). Never in answer to a size or an owner a frame
+        shows, as rlx.app's *Fit* would then be undone at once, with nobody having acted
+        (rlx-app's condition, #89). So a pane does not size the PTY when another owner lets go
+        either, where one on tmux does. One that could not be sent is sent once it can
+        (:meth:`_rlxd_frame_shown`)."""
+        link = self._control_link()
+        if link is None or link.rlxd is None:
+            return  # off screen: shown, it is sized
+        self._synced = wanted
+        self._sizing = True
+        _, width, height = wanted
+        link.rlxd.resize_unless_owned(
+            width, height, partial(self._rlxd_sized, link, wanted, self._generation)
+        )
+
+    def _claim_on_rlxd(self, wanted: tuple[str, int, int]) -> None:
+        """Input reached the PTY from here: its size is this TUI's while the pane is on screen,
+        and the size it is typed at. Nothing while that holds already, so a key after *Fit* takes
+        the size back once, and the keys after it cost nothing. A claim on its way is waited
+        for: the frames until then still show what it replaces."""
+        link, facts = self._serving(), self.facts
+        if link is None or link.rlxd is None or link.rlxd.read_only or self._claiming:
+            return
+        _, width, height = wanted
+        now = None if facts is None else (facts.size_owner, facts.width, facts.height)
+        if now == (link.rlxd.name, width, height):
+            return
+        if self._resize_timer is not None:
+            self._resize_timer.stop()
+            self._resize_timer = None
+        self._claims += 1
+        self._synced = wanted
+        self._claiming = self._sizing = True
+        link.rlxd.take_size(
+            width, height, partial(self._rlxd_sized, link, wanted, self._generation)
+        )
+
+    def _rlxd_sized(
+        self, link: _Control, wanted: tuple[str, int, int], generation: int, reply: Reply
+    ) -> None:
+        """rlxd answered a resize or a claim. One that another's ownership refused stands: the
+        corner says whose it is. One that went with its connection is due."""
+        if link is not self._link or generation != self._generation:
+            return
+        self._sizing = False
+        if not reply.ok:
+            self._claiming = False
+            if self._synced == wanted:
+                self._synced = None
+                self._size_due = isinstance(reply, Lost)
+
+    @staticmethod
+    def _rows_unused_below(capture: Capture, height: int) -> int:
+        """The first row to show of a PTY taller than this widget, so that the last one shown is
+        the last in use: the lower of its last text and its cursor. A pane on tmux shows the last
+        rows there are, until its resize lands 100 ms on. One on rlxd can stay this size, sized by
+        another client, read-only or ended, and an agent that has printed little would show as a
+        blank pane."""
+        rows = capture.lines
+        text = next((y for y in range(len(rows) - 1, -1, -1) if rows[y].strip()), 0)
+        cursor = 0 if capture.facts.dead else capture.facts.cursor_y
+        return max(0, min(max(text, cursor), len(rows) - 1) + 1 - height)
+
+    def _rlxd_frame_shown(self, facts: PaneFacts) -> None:
+        """A frame came, asked after the last claim (:meth:`_captured`): that claim shows in it,
+        what could not be sent before is, and the corner's hint is timed."""
+        self._claiming = False
+        link = self._link
+        if self._size_due and link is not None and link.rlxd and not link.rlxd.read_only:
+            self._size_due = False
+            self._sync_size()
+        fits = (facts.width, facts.height) == tuple(self.content_size)
+        if fits or self._sizing or self._resize_timer is not None:
+            self._misfit_since = None
+        elif self._misfit_since is None:
+            self._misfit_since = time.monotonic()
+
+    def _rlxd_corner(self, facts: PaneFacts) -> Corner | None:
+        """What row 0's corner says of a PTY on rlxd: that nothing can be typed, and where it
+        can; or that it is not this widget's size, and whose size it is."""
+        link = self._link
+        if link is None or link.rlxd is None or facts.dead:
+            return None
+        if link.rlxd.read_only:
+            text = RLXD_READ_ONLY.format(attach=self._attach_command())
+            wide = cell_len(text) < self.content_size.width
+            return Corner(text if wide else RLXD_READ_ONLY_SHORT, NOTICE)
+        since = self._misfit_since
+        if since is None or time.monotonic() - since < self.MISFIT_SAID:
+            return None  # its size, or on its way there
+        owner = facts.size_owner
+        if not owner or owner == link.rlxd.name:
+            return Corner(RLXD_RESIZED, NOTICE)
+        where = other_tui(owner)
+        if where is None:
+            return Corner(RLXD_SIZED_BY.format(owner=owner), NOTICE)
+        return Corner(SIZED_ELSEWHERE.format(where=_WHERE.get(where, "")), NOTICE)
+
+    def _attach_command(self) -> str:
+        """The command that puts this agent in a terminal of its own."""
+        return f"{prog.word()} fleet attach --label {self.label or self.pane_id}"
+
+    def _say_read_only(self) -> None:
+        """A key, with nowhere to go: said once for this attach, as the corner goes on saying
+        it."""
+        self._warn_once(
+            f"read-only:{self._generation}",
+            f"rlxd is not taking input from this pane just now, so nothing was typed. "
+            f"`{self._attach_command()}` types into it from a terminal",
+        )
+
+    def _rlxd_frame_failed(self, error: TmuxError) -> None:
+        """No frame: the PTY has gone, or rlxd did not say. The client goes on asking, and the
+        corner still says what can be typed."""
+        marker = None if self.facts is None else self._corner(self.facts)
+        if marker != self._marker:
+            self._marker = marker
+            self._repaint_rows({0})
+        if isinstance(error, TmuxUnavailable):
+            self._fail(RLXD_UNAVAILABLE)
+        elif isinstance(error, RlxdUnreachable) and error.code in (UNKNOWN_PTY, NOT_RUNNING):
+            self._fail(PANE_GONE)
+        else:
+            self.log.warning(f"{self.pane_id}: no frame from rlxd: {error}")
+            self._fail(RLXD_SILENT, toast=False)
+
+    def _rlxd_input_answered(self, stamp: int, reply: Reply) -> None:
+        """rlxd answered an input, or its connection went with it. What went is never sent
+        again: rlxd can't be asked whether it ran it, and for an agent twice is worse than not
+        at all. Its person is told, once for all that went together."""
+        self._inflight = [item for item in self._inflight if item.stamp != stamp]
+        if reply.ok or not self.is_mounted:
+            return
+        name = self.label or self.pane_id
+        if isinstance(reply, Lost):
+            self._lost_inputs = (self._lost_inputs[0] + 1, self._lost_inputs[1] or reply.ran)
+            if self._lost_inputs[0] == 1:
+                # What went together is answered together, each in a message of its own.
+                self.set_timer(0.1, partial(self._say_lost_input, name), name="lost-input")
+            return
+        self.log.warning(f"{self.pane_id}: rlxd refused input: {reply.failure()}")
+        if not (self.facts is not None and self.facts.dead):
+            self._warn_once(
+                f"refused:{self._generation}:{reply.failure()}",
+                f"rlxd did not type into {name}: {reply.failure()}",
+            )
+
+    def _say_lost_input(self, name: str | None) -> None:
+        (count, ran), self._lost_inputs = self._lost_inputs, (0, False)
+        inputs, it = (f"{count} inputs", "they") if count != 1 else ("1 input", "it")
+        were = "were" if count != 1 else "was"
+        what = (
+            f"rlxd did not say whether {inputs} sent to {name} reached it: {it} {were} not sent "
+            "again — check the pane and type again what is missing"
+            if ran
+            else f"{inputs} to {name} {were} not sent: the connection to rlxd went"
+        )
+        self._unconfirmed = ran
+        self.notify(what, severity="warning", markup=False, timeout=12)
+
     # --- size between two asq ------------------------------------------------------------
 
     def _ended_claim(self, held: str) -> str | None:
@@ -4274,7 +4555,10 @@ class TerminalPane(Widget, can_focus=True):
     def _follow_size_owner(self, facts: PaneFacts) -> None:
         """Each frame: which asq sizes the window now. When the one this pane left it to lets
         go — it ended, its claim was unset, or this asq took it — the pane sizes it again,
-        after the debounce, as a resize would."""
+        after the debounce, as a resize would. Not a PTY of rlxd's, which is sized for what its
+        person does alone (:meth:`_size_on_rlxd`)."""
+        if self._on_rlxd:
+            return
         owner = self._other_owner(facts.size_owner)
         let_go = self._sized_by is not None and owner is None
         self._sized_by = owner
@@ -4297,6 +4581,9 @@ class TerminalPane(Widget, can_focus=True):
         server, pane_id = self.server, self.pane_id
         width, height = self.content_size
         if server is None or pane_id is None or width <= 0 or height <= 0:
+            return
+        if self._on_rlxd:
+            self._claim_on_rlxd((pane_id, width, height))
             return
         facts = self.facts
         held = SizeOwner.parse(facts.size_owner) if facts is not None else None
@@ -4321,7 +4608,7 @@ class TerminalPane(Widget, can_focus=True):
         self._resize_retry = self.RESIZE_RETRY
         link = self._serving()
         try:
-            if link is not None:
+            if link is not None and isinstance(link.client, ControlClient):
                 done = partial(self._claim_answered, wanted)
                 link.client.claim_size(pane_id, owner, width, height, done=done)
             else:
