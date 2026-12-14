@@ -104,6 +104,7 @@ from aisquare.models import (
     FleetAgent,
     HeadroomLevel,
     HeadroomSummary,
+    PlanRefusal,
     ProjectInfo,
     StatuslineSession,
     StatuslineSite,
@@ -373,9 +374,24 @@ def describe_all(
                 hooks_installed=_hooks_installed(account),
                 detail=" ".join(filter(None, [detail, *context.notes])),
                 provider=_provider_shown(account),
+                workspace=kind.profile.workspace(account) if kind.profile is not None else None,
+                refused=_refused(account, accounts),
             )
         )
     return statuses
+
+
+def _refused(
+    account: ClaudeAccount, accounts: Iterable[ClaudeAccount] | None = None
+) -> PlanRefusal | None:
+    """Whether the slot's login is on a plan or workspace its agent's service will not serve it
+    on (``SlotProfile.refused``: a Kimi Code CLI login whose workspace has no Kimi Code), its
+    fix naming the slot as a command does among ``accounts``; ``None`` for an agent that keeps
+    no profile."""
+    kept = core.kind(account.agent).profile
+    if kept is None:
+        return None
+    return kept.refused(account, program=prog.word(), ref=ref_for(account, accounts))
 
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
@@ -1491,12 +1507,23 @@ def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
 
     - a Kimi-backed slot the owner has not opted in (``core.auto_selectable``);
     - a Kimi-backed slot whose key Kimi refused (:func:`key_refused`): every request on it
-      would fail, so it is never room, until its key is re-added."""
-    allowed = [account for account in accounts if core.auto_selectable(account)]
+      would fail, so it is never room, until its key is re-added;
+    - a Kimi Code CLI slot whose login is on a workspace with no Kimi Code (:func:`_refused`),
+      until the login is switched, signed in again or Kimi answers its usage."""
+    allowed = [
+        account
+        for account in accounts
+        if core.auto_selectable(account) and _refused(account, accounts) is None
+    ]
     if not any(claude_provider.is_kimi(account) for account in allowed):
         return allowed  # no store read for a machine with no Kimi slot
     refused = refused_keys()
     return [account for account in allowed if not key_refused(account, refused)]
+
+
+REFUSED_CAUSES: frozenset[UsageCause] = frozenset({UsageCause.key_refused, UsageCause.plan_refused})
+"""The readings of a provider-backed slot every request on which would fail: its key refused,
+or its plan (a Kimi plan without Kimi Code). Never room, and out of every automatic choice."""
 
 
 KEY_REFUSED_PREFIX = "provider_key_refused:"
@@ -1544,7 +1571,7 @@ def _remember_refusals(
         if digest is None:
             continue
         name = f"{KEY_REFUSED_PREFIX}{account.slot}"
-        if reading.cause is UsageCause.key_refused:
+        if reading.cause in REFUSED_CAUSES:
             store.set_meta(name, digest)
         elif reading.available or reading.cause is UsageCause.not_reported:
             store.delete_meta(name)  # the key it holds now was answered: no refusal stands
@@ -2065,6 +2092,13 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
     UsageCause.key_refused: (
         "re-add its key: {program} accounts add --kimi --slot {slot} (until then no "
         "automatic choice takes it)"
+    ),
+    # Kimi took the key and refused the plan: only a plan or seat with Kimi Code mends it, and
+    # the next read that Kimi answers brings the slot back. Never a new key. (A Kimi Code CLI
+    # login's reading carries its own fix, the workspace switch where one is listed.)
+    UsageCause.plan_refused: (
+        "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
+        "a seat that includes it); until Kimi answers it again no automatic choice takes it"
     ),
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
@@ -6399,7 +6433,7 @@ def choose_for_handover(
             account
             for account in own
             if (seen := decision.readings.get(account_key(account))) is None
-            or seen.cause is not UsageCause.key_refused
+            or seen.cause not in REFUSED_CAUSES
         ]
         first = preferred_account(_unmarked(answered), skip, walked)
         fallback = AccountChoice(first, "preferred" if first is not None else None, walked)
@@ -7038,18 +7072,21 @@ def shared_login_note(account: ClaudeAccount) -> str:
     )
 
 
-def refresh_profile(account: ClaudeAccount, *, fetch: Fetch | None = None) -> None:
+def refresh_profile(
+    account: ClaudeAccount, *, fetch: Fetch | None = None, force: bool = False
+) -> None:
     """Ask who ``account``'s login is, for an agent whose login names nobody (``AgentAccounts.
     profile``: Kimi Code's ``/me``, through ``fetch``, :func:`http_get` unless given), when its
     profile is missing, old or another login's: what a sign-in that landed runs before
     :func:`complete_sign_in` (the add command, the Accounts page), so the slot names the login
-    that landed rather than nobody until its next usage read. Nothing for every other agent.
-    Best effort: a failure leaves the profile as it was."""
+    that landed rather than nobody until its next usage read. ``force`` asks however fresh it
+    is: the person just switched the login's workspace in the agent. Nothing for every other
+    agent. Best effort: a failure leaves the profile as it was."""
     kept = core.kind(account.agent).profile
     if kept is None:
         return
     with contextlib.suppress(Exception):
-        kept.refresh(account, now=_now(), fetch=fetch or http_get)
+        kept.refresh(account, now=_now(), fetch=fetch or http_get, force=force)
 
 
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:

@@ -548,6 +548,7 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.read_failed: "usage read failed",
     UsageCause.not_reported: "Kimi: no usage figures",
     UsageCause.key_refused: "Kimi refused the key",
+    UsageCause.plan_refused: "Kimi: plan lacks Kimi Code",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -953,7 +954,10 @@ def account_cells(
     cells["slot"] = Text(str(account.slot), style="bold", justify="right")
     cells["agent"] = agent_mark(account.agent, dark)  # the theme's darkness picks its colour
     cells["name"] = name_text(status)
-    if status.identity is not None and status.subscription:
+    if status.identity is not None and status.workspace is not None:
+        # A Kimi Code CLI login's tier on the workspace it is on, that workspace under it (#5).
+        cells["plan"] = Text(f"{status.subscription or '—'}\n{status.workspace}", style="dim")
+    elif status.identity is not None and status.subscription:
         cells["plan"] = plan_cell(status.subscription)
     problem = accounts_service.usage_problem(status, usage) is not None
     if status.identity is not None and not problem:
@@ -1801,6 +1805,11 @@ class AccountRow(Vertical, can_focus=True):
             name = text.plain.split("\n", 1)[0]  # its first line: the second says disabled
             said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
+            if self.status.workspace is not None:
+                plan += f" · workspace {self.status.workspace}"
+            refused = self.status.refused
+            if refused is not None:
+                plan += f"\n{refused.short}: {refused.why}\nfix: {refused.fix}"
             provider = self.status.provider
             model = f" · {provider.model}" if provider is not None else ""
             return f"{said}\nslot {self.ref}{plan}{model}"

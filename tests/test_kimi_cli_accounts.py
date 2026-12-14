@@ -241,7 +241,10 @@ def test_add_signs_a_new_slot_in_to_the_region_it_names_and_holds_it_out(
     assert result.exit_code == 0, result.output
     [slot] = core.managed_accounts("kimi")
     assert (slot.config_dir / "stub-saw-region").read_text(encoding="utf-8") == "mainland-cn\n"
-    assert api.calls == [(f"{CHINA_API}/me", "kimi-test-access-stub")]
+    assert api.calls == [  # who it is, and the workspace it is on (#5)
+        (f"{CHINA_API}/me", "kimi-test-access-stub"),
+        (f"{CHINA_API}/workspaces", "kimi-test-access-stub"),
+    ]
     assert f"Added Kimi Code account {slot.slot}: owner@example.com" in result.stderr
     assert f"out of automatic selection until you opt in: rlx accounts enable {slot.slot}" in (
         " ".join(result.stderr.split())
@@ -310,10 +313,12 @@ def test_usages_reads_its_windows_and_me_names_the_slot_once_a_day(fake_home: Pa
 
     assert reading.available and [w.name for w in reading.windows] == ["session", "month"]
     assert reading.window("month").used_percent == pytest.approx(60.0)  # type: ignore[union-attr]
-    # The token went to Kimi's host alone, as the bearer, for /usages and then /me.
+    # The token went to Kimi's host alone, as the bearer, for /usages, then /me and the
+    # workspaces the login may be on (#5).
     assert api.calls == [
         (f"{GLOBAL_API}/usages", "kimi-test-access-one"),
         (f"{GLOBAL_API}/me", "kimi-test-access-one"),
+        (f"{GLOBAL_API}/workspaces", "kimi-test-access-one"),
     ]
     who = accounts.identity(account)
     assert who is not None and (who.email, who.account_uuid) == ("owner@example.com", None)
@@ -364,7 +369,10 @@ def test_a_new_login_never_reads_as_the_last_and_its_landing_asks_who_it_is(
 
     service.refresh_profile(account, fetch=api)
 
-    assert api.calls[-1] == (f"{GLOBAL_API}/me", "kimi-test-access-two")
+    assert api.calls[-2:] == [
+        (f"{GLOBAL_API}/me", "kimi-test-access-two"),
+        (f"{GLOBAL_API}/workspaces", "kimi-test-access-two"),
+    ]
     assert _named(account) == ("second@example.com", "Moderato")
 
 

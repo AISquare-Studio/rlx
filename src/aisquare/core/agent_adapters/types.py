@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from aisquare.core.pricing import Price, RequestTokens
     from aisquare.core.process_table import PaneProcesses
     from aisquare.core.usage import Usage
-    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage
+    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal
 
 
 @dataclass(frozen=True)
@@ -2910,12 +2910,32 @@ class SlotProfile(Protocol):
     files: tuple[str, ...]
     """The files it is kept in, by their names in the slot's home."""
 
-    def refresh(self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch) -> None:
+    def refresh(
+        self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch, force: bool = False
+    ) -> None:
         """Ask the agent's service who ``account``'s login is, when the profile is missing, old
-        or another login's, and keep the answer: what a sign-in that landed runs
+        or another login's (or ``force``: the person just changed the login in the agent), and
+        keep the answer: what a sign-in that landed runs
         (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
         once. Best effort: a refusal, the network or a file that cannot be written leave the
         profile as it was."""
+        ...
+
+    def workspace(self, account: ClaudeAccount) -> str | None:
+        """The name of the workspace ``account``'s login is on (Kimi Code's personal one or a
+        Kimi Business one), for display; ``None`` while unread."""
+        ...
+
+    def refused(self, account: ClaudeAccount, *, program: str, ref: str) -> PlanRefusal | None:
+        """Whether ``account``'s login is on a plan or workspace the agent's service refuses
+        to serve it on (Kimi Code's: no Kimi Code), with the fix, which names ``ref`` in
+        ``program``'s commands; ``None`` otherwise. Such a login is out of every automatic
+        choice (``services.claude_accounts.auto_pickable``)."""
+        ...
+
+    def note_failure(self, account: ClaudeAccount, message: str | None, *, now: datetime) -> bool:
+        """A turn on ``account`` failed with ``message``: keep it when it is the service's
+        refusal of the plan (:meth:`refused` reads it after). Whether it was."""
         ...
 
 

@@ -376,6 +376,80 @@ Kimi Code keeps its login and settings in one folder: `KIMI_CODE_HOME` when your
 it, `~/.kimi-code` otherwise. In this beta, rlx runs Kimi Code on that folder: it doesn't
 keep Kimi Code account slots yet, read their usage, or move an agent between them at a limit.
 
+### On a Kimi Business seat
+
+Kimi refuses Kimi Business console keys: every client gets a 401 "The API Key appears to be
+invalid or may have expired" (measured 2026-12-14, Claude Code included). A Business seat
+works through Kimi Code CLI's own sign-in, so on a Business seat run Kimi Code natively.
+
+A Kimi Code sign-in is for one **workspace**: your personal one, or a Kimi Business workspace
+your account is a member of. A login on the wrong one looks exactly like a seat without Kimi
+Code: Kimi names its plan Free, reports no usage, and answers every prompt with a 403, "Your
+current subscription does not have access to Kimi Code right now".
+
+1. **Sign in** with the Kimi account the seat is for, in a slot rlx keeps or in Kimi Code's
+   own home:
+
+   ```sh
+   rlx accounts add --agent kimi        # a slot of its own: `kimi login` runs in it
+   kimi login                           # or your own home: KIMI_CODE_HOME, else ~/.kimi-code
+   ```
+
+2. **See which workspace and plan the login is on.** `rlx accounts list` shows it in the plan
+   column (`Ultra · Acme Studio`, or `Free · Personal`), the Accounts page shows the workspace
+   under the plan, and `rlx accounts workspace <slot> --list` lists every workspace the login
+   can switch to (`●` marks the one it is on). `<slot>` is the login's number in `rlx accounts
+   list`. Your own home is `-3` there, once `rlx agents connect kimi` has connected it.
+
+3. **Switch it if it's on the wrong one**, with Kimi Code's own `/workspace`:
+
+   ```sh
+   rlx accounts workspace <slot>
+   ```
+
+   rlx opens Kimi Code in that login's home and says the step: type `/workspace`, pick your
+   Business workspace, then leave with `/exit`. rlx then reads the workspace and plan again
+   and says what they are now. For your own home, run `kimi` and type `/workspace` there.
+   rlx never switches a login itself. The switch exchanges the login's token at Kimi's
+   sign-in service, and only Kimi Code CLI does that.
+
+4. **Opt the slot in** to automatic choice when you want agents to land on it without naming
+   it: `rlx accounts enable <slot>`.
+
+**How rlx tells a login has no Kimi Code.** Either Kimi refused one of its sessions in those
+words, or the login is on its personal workspace and Kimi names its plan Free. Then
+`rlx accounts list`, `rlx accounts usage`, the Accounts page and `rlx doctor` (a
+`kimi-account-<slot>-plan` warning) say "no Kimi Code" with the fix. The fix is the switch
+when the login lists a Business workspace it isn't on. Otherwise it is the plan: ask the
+Business workspace's admin for a seat that includes Kimi Code, or move a personal account to a
+plan that includes it. An agent that hit this is shown as "has no Kimi Code", not as a failed
+turn to retry. No automatic choice takes the login until it is switched, signed in again,
+or Kimi reports usage for it. On a Business workspace, Kimi's plan name alone decides
+nothing: Free there is not proven to mean the seat lacks Kimi Code, so only Kimi's refusal
+of a session counts.
+
+rlx reads three things for a Kimi Code CLI login, with your login's token and rlx's own
+User-Agent: `/me` (the name and plan it shows), `/workspaces` (the workspace names, never
+their ids) and `/usages`. It never calls Kimi's sign-in or token endpoints, and never sends
+Kimi Code CLI's client id or identity headers.
+
+#### A one-minute live check
+
+On a machine with Kimi Code CLI and a Business seat. Keep the output to yourself: it names
+your account and your workspace.
+
+```sh
+rlx accounts add --agent kimi              # sign in with the account the seat is for
+rlx accounts workspace <slot> --list       # ● on your Business workspace?
+rlx accounts workspace <slot>              # if not: /workspace, pick it, /exit
+rlx accounts list --usage                  # plan · workspace, and usage, not "no Kimi Code"
+rlx accounts run <slot> -p "Reply with OK" # Kimi Code answers on the seat
+```
+
+A reply means the seat has Kimi Code. If the reply is the 403 "does not have access to Kimi
+Code" while the login is on your Business workspace, the seat has no Kimi Code: ask the
+workspace's admin.
+
 ### Use it for agents
 
 ```sh
