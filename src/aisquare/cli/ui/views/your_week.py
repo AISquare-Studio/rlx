@@ -92,8 +92,24 @@ NARROW_UNDER = 60
 
 TITLE = "Your week"
 EMPTY = "No agent worked in this period. Pick another, or come back when one has."
-WHITE_IS = "White is the hours you typed."
-"""Under the preview, while the picture shows them."""
+KEY = {
+    "week": (
+        "Each dash is an hour. Lit: agents worked, brighter for more. White: you typed. "
+        "Dark: quiet. Rows are days, Monday at the horizon."
+    ),
+    "month": (
+        "Each dash is an hour. Lit: agents worked, brighter for more. White: you usually typed. "
+        "Dark: quiet. Rows are weekdays, averaged over the month, Monday at the horizon."
+    ),
+}
+"""What the lights are, by period, under the preview while the picture shows them. It is the page's
+alone: the picture that is saved, copied or shared never carries it."""
+HOURS_LABEL = "Show when I worked"
+HOURS_SAYS = "Off: plain water, your hours are not shown."
+"""Beside each of the switch's two places, so nobody shares their hours without seeing it."""
+HOURS_TICKS = ("hours", "hours-too")
+"""The switch by *Save picture*, and the same one by the share buttons, which on a small terminal
+are a screen further down."""
 EDIT = "✎"
 """The mark of what is theirs to change."""
 EDIT_LINE = f"{EDIT} Yours: type over it, or pick another."
@@ -295,15 +311,21 @@ class YourWeekView(VerticalScroll, can_focus=False):
     YourWeekView #week-keepsake { layout: grid; grid-size: 2; grid-columns: 38 1fr;
                                   grid-rows: auto; margin-bottom: 1; }
     YourWeekView #week-keepsake > * { height: auto; }
-    YourWeekView #week-keep { layout: vertical; }
+    YourWeekView #week-keep { height: auto; layout: vertical; }
+    YourWeekView #week-save { margin: 0 1 1 0; }
     YourWeekView.-narrow #week-keep, YourWeekView.-wide #week-keep { layout: horizontal; }
+    YourWeekView.-narrow #week-save, YourWeekView.-wide #week-save { margin-bottom: 0; }
+    YourWeekView .week-hours-says { height: auto; color: $text-muted; margin-bottom: 1; }
+    YourWeekView #week-hours-line { height: auto; }
+    YourWeekView #week-hours-line .week-hours-says { width: 1fr; }
+    YourWeekView.-narrow #week-hours-line { layout: vertical; }
+    YourWeekView.-narrow #week-hours-line .week-hours-says { width: 100%; }
     YourWeekView.-narrow #week-keepsake { layout: vertical; }
     YourWeekView.-wide #week-keepsake { layout: vertical; dock: right; width: 46; margin-left: 3; }
     YourWeekView #week-picture { padding-bottom: 1; }
-    YourWeekView #week-white { height: 1; color: $text-muted; }
+    YourWeekView #week-key { height: auto; color: $text-muted; }
     YourWeekView #week-line { margin-bottom: 1; }
     YourWeekView #week-suggest { width: 100%; margin-bottom: 1; }
-    YourWeekView #week-hours { margin-bottom: 1; }
     YourWeekView #week-saved { height: auto; color: $text-muted; }
     YourWeekView #week-share { border-top: none; padding: 0; margin-bottom: 1; }
     YourWeekView #week-share > Contents { padding: 1 0 0 2; }
@@ -379,7 +401,7 @@ class YourWeekView(VerticalScroll, can_focus=False):
             with Container(id="week-keepsake"):
                 with Vertical(id="week-picture"):
                     yield CardPreview(id="week-card")
-                    yield Static(Text(WHITE_IS), id="week-white")
+                    yield Static(Text(KEY["week"]), id="week-key")
                 with Vertical(id="week-yours"):
                     yield from self._compose_yours()
             with Collapsible(title=SHARE_TITLE, id="week-share"):
@@ -394,11 +416,12 @@ class YourWeekView(VerticalScroll, can_focus=False):
             compact=True,
         )
         yield Select[str]([], prompt=PICK, id="week-suggest", compact=True)
-        yield Checkbox("Show when I worked", True, id="week-hours", compact=True)
-        with Horizontal(id="week-keep", classes="week-row"):
+        with Horizontal(id="week-keep"):
             yield Button("Save picture", id="week-save", compact=True)
-            yield Button("Show in folder", id="week-show", compact=True)
+            yield Checkbox(HOURS_LABEL, True, id="week-hours", compact=True)
+        yield Static(Text(HOURS_SAYS), classes="week-hours-says")
         yield Static("", id="week-saved")
+        yield Button("Show in folder", id="week-show", compact=True)
 
     def _compose_share(self) -> ComposeResult:
         with Horizontal(classes="week-row"):
@@ -426,6 +449,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
         yield TextArea("", id="week-post", soft_wrap=True, show_line_numbers=False)
         yield Static("", id="week-count")
         yield Static("", id="week-how")
+        with Horizontal(id="week-hours-line"):
+            yield Checkbox(HOURS_LABEL, True, id="week-hours-too", compact=True)
+            yield Static(Text(HOURS_SAYS), classes="week-hours-says")
         with Horizontal(classes="week-row"):
             yield Button("Open LinkedIn", id="week-open", compact=True)
             yield Button("Copy picture", id="week-copy-picture", compact=True)
@@ -459,7 +485,6 @@ class YourWeekView(VerticalScroll, can_focus=False):
     def on_mount(self) -> None:
         for selector, tip in (
             ("copy-alt", "The card in words, for people who hear it: the picture's alt text."),
-            ("hours", "The lights are your own hours. Off, the water is only water."),
             ("names", "Only if you may share them."),
             ("summary", "This page as plain text, with your projects and tasks by name."),
         ):
@@ -678,7 +703,9 @@ class YourWeekView(VerticalScroll, can_focus=False):
         numbers = self.network == "linkedin" and self.voice == "numbers"
         self.query_one("#week-helped-line").display = numbers
         self.query_one("#week-by").display = self.version() is not None
-        self.query_one("#week-white").display = self.choices.hours
+        key = self.query_one("#week-key", Static)
+        key.display = self.choices.hours
+        key.update(Text(KEY["week" if self.week is None else self.week.period]))
         self.query_one("#week-make").display = self.agent is None
         self.query_one("#week-agent").display = self.agent is not None
 
@@ -778,8 +805,11 @@ class YourWeekView(VerticalScroll, can_focus=False):
     def _ticked(self, event: Checkbox.Changed) -> None:
         event.stop()
         field = (event.checkbox.id or "").removeprefix("week-")
-        if field == "hours":
+        if field in HOURS_TICKS:
             self.choices = replace(self.choices, hours=event.value)
+            with self.prevent(Checkbox.Changed):
+                for tick in HOURS_TICKS:
+                    self.query_one(f"#week-{tick}", Checkbox).value = event.value
         elif field == "names":
             self.choices = replace(self.choices, names=event.value)
         elif field == "mark":

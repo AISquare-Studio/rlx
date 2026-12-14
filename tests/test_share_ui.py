@@ -12,6 +12,7 @@ stand-in, and every figure is made up (``tests/share_weeks.py``).
 from __future__ import annotations
 
 import asyncio
+import textwrap
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -53,6 +54,7 @@ from tests.test_ui_shell import Script, no_real_tmux, script, seed  # noqa: F401
 from tests.ui_workers import laid_out, settle_page
 
 T = TypeVar("T")
+REAL_DRAW = card.draw_card
 FOUND = state.Milestone("record", "record:2026-W50", "Your agents' biggest week yet: 96 hours.")
 
 
@@ -305,6 +307,8 @@ class Out:
         self.copied: list[str] = []
         self.pictures: list[str] = []
         self.saved: list[str] = []
+        self.pngs: list[bytes] = []
+        """Each picture's bytes, copied or saved, in turn."""
         self.shown: list[Path] = []
         self.browser = True
         self.clipboard = True
@@ -318,11 +322,13 @@ def out(monkeypatch: pytest.MonkeyPatch) -> Out:
         got.opened.append(url)
         return got.browser
 
-    def copy(_png: bytes, name: str) -> bool:
+    def copy(png: bytes, name: str) -> bool:
+        got.pngs.append(png)
         got.pictures.append(name)
         return got.clipboard
 
-    def save(_png: bytes, name: str) -> Path:
+    def save(png: bytes, name: str) -> Path:
+        got.pngs.append(png)
         got.saved.append(name)
         return Path.home() / "Downloads" / name
 
@@ -521,23 +527,88 @@ def test_a_picture_that_cannot_be_saved_says_why(out: Out, monkeypatch: pytest.M
     _page(go)
 
 
-@pytest.mark.parametrize("size", [(49, 20), (69, 26), (129, 44)])
-def test_the_hours_are_said_under_the_picture_while_they_show(
-    out: Out, size: tuple[int, int]
+SIZES = [(49, 20), (69, 26), (129, 44)]
+
+
+@pytest.mark.parametrize("period", ["week", "month"])
+@pytest.mark.parametrize("size", SIZES)
+def test_a_key_under_the_preview_says_what_the_lights_are(
+    out: Out, size: tuple[int, int], period: Period
 ) -> None:
-    """It says the one private thing the picture shows: never cut, at any width."""
+    """Whole at any width, while the picture shows them; a month's rows are its weekdays."""
+    shelf = Shelf({("week", 0): week(), ("month", 0): week(period="month")})
 
     async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
-        line = view.query_one("#week-white", Static)
+        if period == "month":
+            await _press(app, "#week-this-month")
+        key = view.query_one("#week-key", Static)
         assert await until(pilot, lambda: laid_out(app))
-        assert str(line.render()) == page.WHITE_IS and line.display
-        assert view.query_one("#week-picture").content_region.contains_region(line.region)
-        assert line.region.height == 1
+        said = str(key.render())
+        assert said == page.KEY[period] and key.display
+        assert ("averaged over the month" in said) == (period == "month")
+        assert view.query_one("#week-picture").content_region.contains_region(key.region)
+        assert key.region.height >= len(textwrap.wrap(said, key.content_region.width)), (
+            "all of it shows"
+        )
         view.query_one("#week-hours", Checkbox).value = False
         await settle_page(app)
-        assert not line.display
+        assert not key.display, "plain water has no lights to explain"
+
+    _page(go, size=size, app=shelf)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_the_switch_for_the_hours_is_in_plain_view_by_save_and_by_share(
+    out: Out, size: tuple[int, int]
+) -> None:
+    """Never in a fold of its own, each saying what off does, and the two are one switch."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        by_save, by_share = (
+            view.query_one(f"#week-{tick}", Checkbox) for tick in ("hours", "hours-too")
+        )
+        for tick, button in ((by_save, "#week-save"), (by_share, "#week-open")):
+            assert not any(fold.id == "week-change" for fold in tick.ancestors)
+            assert tick.region.width >= len(page.HOURS_LABEL), "its words are whole"
+            assert abs(tick.region.y - view.query_one(button).region.y) <= 4, "on the same screen"
+        says = list(view.query(".week-hours-says").results(Static))
+        assert says[0].region.y == by_save.region.bottom, "what off does, right under its switch"
+        assert [str(one.render()) for one in says] == [page.HOURS_SAYS] * 2
+        for one in says:
+            assert one.region.height >= len(
+                textwrap.wrap(page.HOURS_SAYS, one.content_region.width)
+            )
+        for turned, other, value in ((by_share, by_save, False), (by_save, by_share, True)):
+            turned.value = value
+            await settle_page(app)
+            assert other.value is value and view.choices.hours is value
 
     _page(go, size=size)
+
+
+@pytest.mark.parametrize("hours", [True, False])
+def test_what_leaves_the_page_is_the_card_alone_never_its_key(
+    out: Out, monkeypatch: pytest.MonkeyPatch, hours: bool
+) -> None:
+    """Saved, copied, or taken to a place: the very bytes ``card.draw_card`` draws, which knows
+    nothing of the page. ``test_share.py`` pins every word that is on it."""
+    monkeypatch.setattr(card, "draw_card", REAL_DRAW)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        view.query_one("#week-hours-too", Checkbox).value = hours
+        await settle_page(app)
+        choices = view.choices
+        assert choices.hours is hours and view.shape == "portrait"
+        for button in ("#week-save", "#week-copy-picture", "#week-open"):
+            await _press(app, button)
+        await _press(app, "#week-to-instagram")
+        await _press(app, "#week-open")
+        portrait = REAL_DRAW(week(), "portrait", choices)
+        assert out.pngs == [portrait] * 3 + [REAL_DRAW(week(), "story", choices)]
+
+    _page(go)
 
 
 # --- sharing, once they open it -----------------------------------------------------------------

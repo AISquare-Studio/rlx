@@ -8,6 +8,7 @@ rule, that nothing of the work is named unless the person turned it on, is check
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -33,6 +34,15 @@ from tests.usage_stats_support import IST
 
 NOW = datetime(2026, 10, 29, 15, 0, tzinfo=IST)
 """Thursday of 2026-W44."""
+
+APPROVED: dict[card.Shape, str] = {
+    "wide": "0bfc7413838534ca",
+    "square": "2d92acbf5780a28a",
+    "portrait": "5a77d9ffddd3cf2f",
+    "story": "82c55d0d24df5b73",
+}
+"""The card's pixels at each shape, as commit c8701d0d6 drew the tests' week: the look that was
+approved, taken from that commit's own code."""
 
 
 # --- the figures ------------------------------------------------------------------------------
@@ -430,6 +440,45 @@ def test_no_word_is_ever_set_on_the_sun(shape: card.Shape, sky: card.Sky) -> Non
     bare = sun("")
     for line in ("80 of them while I typed nothing.", "Wgjpqy " * 12):
         assert sun(line) == bare, line
+
+
+@pytest.mark.parametrize("shape", list(card.SIZES))
+@pytest.mark.parametrize("period", ["week", "month"])
+def test_every_word_on_the_card_is_one_of_these(
+    monkeypatch: pytest.MonkeyPatch, shape: card.Shape, period: highlight.Period
+) -> None:
+    """What the lights are in full is the page's to say (``views.your_week.KEY``): the card keeps
+    its own few words, and no axis or label is drawn beside the lights."""
+    drawn: list[str] = []
+    text = drawing.Canvas.text
+
+    def note(self: drawing.Canvas, x: float, y: float, words: str, *args: Any, **kw: Any) -> None:
+        drawn.append(words)
+        text(self, x, y, words, *args, **kw)
+
+    monkeypatch.setattr(drawing.Canvas, "text", note)
+    found = week(period=period)
+    card.draw_card(found, shape, CardChoices(line="I made ramen."))
+    days = "Mon to Sun" if period == "week" else "a typical week"
+    assert drawn == [
+        "aisquare.studio/rlx",
+        card.period_line(found),
+        "1 prompt = 47 min of work",
+        "My agents",
+        "worked 96 hours.",
+        "I made ramen.",
+        f"{days}, hour by hour. lit: agents, white: me",
+        "Relax",
+        "How do you relax at work?",
+    ]
+
+
+@pytest.mark.parametrize(("shape", "pixels"), APPROVED.items())
+def test_the_card_is_the_picture_that_was_approved(shape: card.Shape, pixels: str) -> None:
+    """Pixel for pixel (its file may be packed otherwise): a change to the page, or to how a longer
+    line is set, leaves it as it was. Redraw these only for a change of the card that is meant."""
+    rows = read_png(card.draw_card(week(), shape, CardChoices(line="I made ramen.")))[2]
+    assert hashlib.sha256(b"".join(rows)).hexdigest()[:16] == pixels
 
 
 def test_the_same_week_is_the_same_picture_and_another_is_not() -> None:
