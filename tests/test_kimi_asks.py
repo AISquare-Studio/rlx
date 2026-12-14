@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -496,25 +497,105 @@ def test_what_it_does_not_ask_about_runs_as_it_is(tmp_path: Path) -> None:
     assert kimi_asks.decide(_payload("git push -f", tool="Read"), home) is None
 
 
-def test_the_mark_is_a_no_op_the_command_runs_as_it_was(tmp_path: Path) -> None:
-    """The marked command, as Kimi Code's Bash tool runs it (``cd <cwd> && <command>``):
-    the same output and exit status as the command alone."""
-    command = "echo one\necho two; exit 3"
-    marked = f"{kimi_asks.MARK}, {FORCE} &&\n{command}"
-    for script in (command, marked):
-        ran = subprocess.run(
-            ["sh", "-c", f"cd {tmp_path} && {script}"], capture_output=True, text=True
-        )
-        assert (ran.stdout, ran.returncode) == ("one\ntwo\n", 3)
-    # A compound command behind it is still one: if/for/case, a function, a group.
-    compound = (
+def _kimi_shells() -> list[str]:
+    """Every shell Kimi Code 2.9.0's Bash tool could run a command in here, found as it finds
+    them (``probeHostEnvironment``): the first of ``/bin/bash``, ``/usr/bin/bash`` and
+    ``/usr/local/bin/bash``, and ``/bin/sh`` where none is; on Windows, Git Bash, the
+    ``bash.exe`` of the Git whose ``git.exe`` is on ``PATH`` (``<root>/bin`` or
+    ``<root>/usr/bin``)."""
+    if sys.platform == "win32":
+        git = shutil.which("git")
+        if not git:
+            return []
+        roots = list(Path(git).resolve().parents[1:3])
+        exec_path = subprocess.run([git, "--exec-path"], capture_output=True, text=True).stdout
+        if exec_path.strip():  # <root>/mingw64/libexec/git-core, as its `readGitExecPath`
+            roots += list(Path(exec_path.strip()).parents[2:3])
+        found = [
+            str(root / where / "bash.exe")
+            for root in roots
+            for where in ("bin", "usr/bin")
+            if (root / where / "bash.exe").is_file()
+        ]
+        return found[:1]
+    bash = [p for p in ("/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash") if Path(p).is_file()]
+    return bash[:1] + (["/bin/sh"] if Path("/bin/sh").is_file() else [])
+
+
+def _as_kimi_runs(shell: str, cwd: Path, command: str) -> tuple[bytes, int]:
+    """``command`` as Kimi Code's Bash tool runs it: ``<shell> -c "cd '<cwd>' && <command>"``,
+    the folder single-quoted (its ``shellQuote``; Git Bash reads ``C:/…``). Bytes: no new line
+    is translated on the way back."""
+    quoted = "'" + cwd.as_posix().replace("'", "'\\''") + "'"
+    ran = subprocess.run([shell, "-c", f"cd {quoted} && {command}"], capture_output=True)
+    return ran.stdout, ran.returncode
+
+
+NO_OP: list[tuple[str, tuple[bytes, int] | None]] = [
+    ("echo one\necho two; exit 3", (b"one\ntwo\n", 3)),
+    (
         "if true; then echo a; fi; for x in b; do echo $x; done; case c in c) echo c;; esac\n"
-        "f() { echo d; }; f; { echo e; }; (echo f)"
-    )
-    for script in (compound, f"{kimi_asks.MARK}, {FORCE} &&\n{compound}"):
-        ran = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
-        assert (ran.stdout, ran.returncode) == ("a\nb\nc\nd\ne\nf\n", 0), ran.stderr
+        "f() { echo d; }; f; { echo e; }; (echo f)",
+        (b"a\nb\nc\nd\ne\nf\n", 0),
+    ),
+    ("# a note first\necho one", (b"one\n", 0)),
+    ("\n\necho after blank lines", (b"after blank lines\n", 0)),
+    ("false || echo two", (b"two\n", 0)),
+    ("echo a | tr a b", (b"b\n", 0)),
+    ("X=5\necho $X", (b"5\n", 0)),
+    ("! false", (b"", 0)),
+    ("cat <<EOF\nhere\nEOF", (b"here\n", 0)),
+    ("echo bg & wait; echo done", (b"bg\ndone\n", 0)),
+    ('cd sub\nbasename "$PWD"', (b"sub\n", 0)),
+    ("cd missing 2>/dev/null && echo no\necho yes", (b"yes\n", 0)),
+    ("echo one\r\necho two\r\n", None),  # CRLF: whatever the shell makes of it, the same
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), NO_OP, ids=[c[:24] for c, _ in NO_OP])
+def test_the_mark_is_a_no_op_the_command_runs_as_it_was(
+    tmp_path: Path, command: str, expected: tuple[bytes, int] | None
+) -> None:
+    """The marked command, as Kimi Code's Bash tool runs it, in every shell it could run it in
+    here: the same output and exit status as the command alone. Its line is the mark's words
+    and ``&&`` alone: no CR, whatever the command's own lines end with."""
+    shells = _kimi_shells()
+    if not shells:
+        assert not os.environ.get("CI"), "CI's runners have Git Bash: the check must run"
+        pytest.skip("no Git Bash: Kimi Code runs no Bash command here")
+    (tmp_path / "sub").mkdir()
+    reply = _marked(kimi_asks.decide(_payload(f"git push -f\n{command}"), _home(tmp_path, "yolo")))
+    head, _, rest = reply["command"].partition("\n")
+    assert head == f"{kimi_asks.MARK}, {FORCE} &&" and rest == f"git push -f\n{command}"
+    marked = f"{head}\n{command}"
+    for shell in shells:
+        alone = _as_kimi_runs(shell, tmp_path, command)
+        assert _as_kimi_runs(shell, tmp_path, marked) == alone, shell
+        if expected is not None:
+            assert alone == expected, shell
     assert f"Bash({kimi_asks.MARK}*([\\s\\S]))" == kimi_asks.ASK_PATTERN
+
+
+def test_where_the_shell_may_be_no_posix_shell_it_refuses(tmp_path: Path) -> None:
+    """On Windows, Kimi Code runs a Bash command in ``KIMI_SHELL_PATH``'s program unchecked:
+    one that names no bash or sh is refused, since the mark is a no-op only in a POSIX shell.
+    Git Bash, a bash or sh named there, and every other platform (which reads no
+    ``KIMI_SHELL_PATH``) are asked as before; a command with nothing to ask runs."""
+    home = _home(tmp_path, "yolo")
+    pwsh = {"KIMI_SHELL_PATH": r"C:\Program Files\PowerShell\7\pwsh.exe"}
+    said = _refused(kimi_asks.decide(_payload("git push -f"), home, environ=pwsh, platform="win32"))
+    assert "KIMI_SHELL_PATH" in said and "pwsh.exe" in said, said
+    for environ, platform in [
+        ({}, "win32"),
+        ({"KIMI_SHELL_PATH": "  "}, "win32"),
+        ({"KIMI_SHELL_PATH": r"D:\Git\bin\bash.exe"}, "win32"),
+        ({"KIMI_SHELL_PATH": "C:/msys64/usr/bin/SH.EXE"}, "win32"),
+        (pwsh, "linux"),
+        (pwsh, "darwin"),
+    ]:
+        reply = kimi_asks.decide(_payload("git push -f"), home, environ=environ, platform=platform)
+        assert _marked(reply)["command"].startswith(kimi_asks.MARK), (environ, platform)
+    assert kimi_asks.decide(_payload("git status"), home, environ=pwsh, platform="win32") is None
 
 
 def test_the_hook_runs_lean_before_the_cli(tmp_path: Path) -> None:
