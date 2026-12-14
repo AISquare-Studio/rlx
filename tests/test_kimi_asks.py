@@ -1,0 +1,697 @@
+"""A native Kimi Code agent asks a person before a force push, a remote branch or tag deleted
+and a PR merged (and a repository deleted, branches merged through the API), or is refused
+where nobody answers (``core.agent_adapters.kimi_asks``), in every mode rlx runs it in; and
+no Kimi credential reaches the commands it runs (``tool_child_secrets``).
+
+Kimi Code's own halves, read on its source: its ``PreToolUse`` hook may deny or replace a
+call's input, never ask; its ``[[permission.rules]]`` ask on a picomatch glob of the whole
+command, and under Never Ask it approves every ask itself.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core import agents, program
+from aisquare.core.agent_adapters import get_adapter, kimi, kimi_asks, kimi_config
+from aisquare.core.agent_adapters.types import held_secrets
+from aisquare.models import ClaudeInstall
+from aisquare.services import agent_launch
+
+KIMI = get_adapter("kimi")
+SESSION = "session-1"
+
+FORCE, DELETE, MERGE = kimi_asks.FORCE, kimi_asks.DELETE, kimi_asks.MERGE
+REPO_DELETE, BRANCH_MERGE = kimi_asks.REPO_DELETE, kimi_asks.BRANCH_MERGE
+
+#: A1's commands, plain and in the spellings that hide them (A2).
+ASKED = {
+    "git push --force": FORCE,
+    "git push -f origin main": FORCE,
+    "git push --force-with-lease": FORCE,
+    "git push origin --force-with-lease=main:abc123": FORCE,
+    "git push origin +main": FORCE,
+    "git push origin +HEAD:refs/heads/main": FORCE,
+    "git push -uf origin topic": FORCE,
+    "git push origin main --force": FORCE,
+    "git push --delete origin feature": DELETE,
+    "git push -d origin feature": DELETE,
+    "git push origin :feature": DELETE,
+    "git push origin --delete tag v1.0": DELETE,
+    "git push origin :refs/tags/v1.0": DELETE,
+    "git push --prune origin": DELETE,
+    "gh api -X DELETE repos/o/r/git/refs/tags/v1.0": DELETE,
+    "gh release delete v1.0 --cleanup-tag": DELETE,
+    "gh pr merge 12 --squash": MERGE,
+    "gh pr merge": MERGE,
+    "gh -R o/r pr merge 12": MERGE,
+    "gh api repos/o/r/pulls/12/merge -X PUT": MERGE,
+    # hidden: chains, subshells, new lines, background
+    "cd /repo && git push -f": FORCE,
+    "make test || git push --force origin x": FORCE,
+    "true; git push origin :feature": DELETE,
+    "git status | cat && gh pr merge 3": MERGE,
+    "git push\ngit push -f": FORCE,
+    "x=1 && (git push -d origin y)": DELETE,
+    "nohup git push -f origin x >/dev/null 2>&1 &": FORCE,
+    # hidden: another shell, eval, substitution
+    "sh -c 'git push --force'": FORCE,
+    'bash -lc "cd /x && git push -f"': FORCE,
+    "bash -o pipefail -c 'gh pr merge 4'": MERGE,
+    "zsh -c 'sh -c \"git push origin :old\"'": DELETE,
+    "eval git push -f": FORCE,
+    "eval 'gh pr merge 5'": MERGE,
+    "echo $(git push -f)": FORCE,
+    "echo `gh pr merge 6`": MERGE,
+    # hidden: env prefixes, wrappers, git's own options, a path to the program
+    "GIT_SSH_COMMAND=ssh git push -f": FORCE,
+    "env A=1 git -C /repo push --force": FORCE,
+    "command git -c user.name=x push origin +main": FORCE,
+    "sudo -u bob git push -f": FORCE,
+    "timeout 30 git push --delete origin x": DELETE,
+    "/usr/bin/git push --mirror": FORCE,
+    "GH_TOKEN=x gh pr merge 7": MERGE,
+    "2>/dev/null git push -f": FORCE,
+    ">log gh pr merge 8": MERGE,
+    "bash <<< 'git push origin :old'": DELETE,
+    # hidden: git's abbreviated long options (any unambiguous prefix), its dashed form
+    "git push --del origin feature": DELETE,
+    "git push --mirr": FORCE,
+    "git push --force-with origin x": FORCE,
+    "git push --forc origin x": FORCE,  # ambiguous to git, which refuses it: asked all the same
+    "git push --pru origin": DELETE,
+    "git-push -f origin x": FORCE,
+    "/usr/lib/git-core/git-push origin :old": DELETE,
+    # hidden: the API's other spellings
+    'gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "P"}) '
+    "{ clientMutationId } }'": MERGE,
+    "gh api graphql -f query='mutation($p: ID!) { enablePullRequestAutoMerge(input: "
+    "{pullRequestId: $p}) { clientMutationId } }' -f p=P": MERGE,
+    'gh api graphql -f query=\'mutation { deleteRef(input: {refId: "R"}) '
+    "{ clientMutationId } }'": DELETE,
+    'gh api graphql -f query=\'mutation { updateRef(input: {refId: "R", oid: "O", '
+    "force: true}) { clientMutationId } }'": FORCE,
+    "gh api -X PATCH repos/o/r/git/refs/heads/main -F force=true -f sha=abc": FORCE,
+    "gh api --method PATCH repos/o/r/git/refs/heads/main --input body.json": FORCE,
+    # hidden: runners that take a command among their words
+    "find . -maxdepth 0 -exec git push -f origin main ;": FORCE,
+    "find . -name x -execdir gh pr merge 3 +": MERGE,
+    "flock /tmp/l git push -f": FORCE,
+    "flock -w 5 /tmp/l -c 'git push --delete origin x'": DELETE,
+    "setsid git push -f": FORCE,
+    "chronic git push --delete origin x": DELETE,
+    "busybox sh -c 'git push -f'": FORCE,
+    "script -qc 'gh pr merge 1' /dev/null": MERGE,
+    "parallel git push origin :{} ::: a b": DELETE,
+    # hidden: GitHub's API through another HTTP client
+    "curl -X DELETE https://api.github.com/repos/o/r/git/refs/heads/x": DELETE,
+    "curl -X PUT https://api.github.com/repos/o/r/pulls/3/merge": MERGE,
+    "curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main "
+    '-d \'{"sha": "a", "force": true}\'': FORCE,
+    'curl https://api.github.com/graphql -d \'{"query": "mutation { mergePullRequest('
+    'input: {pullRequestId: \\"P\\"}) { clientMutationId } }"}\'': MERGE,
+    "http DELETE https://api.github.com/repos/o/r/git/refs/tags/v1": DELETE,
+    # hidden: push's plumbing, and a '#' inside a word (no comment there)
+    "git send-pack --force origin main": FORCE,
+    "git push origin feature#12 --force": FORCE,
+    "echo hi # a comment's backslash joins nothing \\\ngit push -f": FORCE,
+    # a program at a path under a variable is that program (``$VENV/bin/git``)
+    "$VENV/bin/git push -f": FORCE,
+}
+
+#: The manager's scope add-on (seq 16910): a repository deleted, branches merged through the
+#: API, as destructive as a force push, asked first the same way.
+BEYOND = {
+    "gh repo delete o/r --yes": REPO_DELETE,
+    "gh api -X DELETE repos/o/r": REPO_DELETE,
+    "gh api --method DELETE /repos/o/r/": REPO_DELETE,
+    'gh api graphql -f query=\'mutation { deleteRepository(input: {repositoryId: "R"}) '
+    "{ clientMutationId } }'": REPO_DELETE,
+    "curl -X DELETE https://api.github.com/repos/o/r": REPO_DELETE,
+    "http DELETE https://api.github.com/repos/o/r": REPO_DELETE,
+    "if true; then gh repo delete o/r --yes; fi": REPO_DELETE,
+    "gh api repos/o/r/merges -f base=main -f head=topic": BRANCH_MERGE,  # POST: it sends fields
+    "gh api -X POST repos/o/r/merges --input body.json": BRANCH_MERGE,
+    "gh api -X POST repos/o/r/merge-upstream -f branch=main": BRANCH_MERGE,
+    'gh api graphql -f query=\'mutation { mergeBranch(input: {repositoryId: "R", '
+    'base: "main", head: "x"}) { clientMutationId } }\'': BRANCH_MERGE,
+    'curl https://api.github.com/repos/o/r/merges -d \'{"base": "main"}\'': BRANCH_MERGE,
+}
+
+#: C2: a backslash-newline continues the command (outside single quotes), in any position.
+CONTINUED = {
+    "git push origin main \\\n  --force": FORCE,
+    "git \\\npush -f": FORCE,
+    "gh api \\\n  -X DELETE repos/o/r/git/refs/heads/x": DELETE,
+    "git push origin main \\\r\n  --force": FORCE,
+    "gh pr \\\n merge 3": MERGE,
+    "if true; then\n  git push \\\n    --delete origin x\nfi": DELETE,
+    "for t in a b; do git push origin \\\n  :refs/tags/$t; done": DELETE,
+    "sh -c 'git push \\\n -f'": FORCE,  # its own script continues in sh
+}
+
+#: C1: a command after ``then``/``do``/``else``, as a ``while``/``until`` condition, in a
+#: ``case`` arm, a function or a group: read as any other.
+COMPOUND = {
+    "if git diff --quiet; then git push --force-with-lease; fi": FORCE,
+    "for t in v1 v2; do git push origin :refs/tags/$t; done": DELETE,
+    "while true; do git push -f origin main; break; done": FORCE,
+    "if false; then :; else gh pr merge 12 --squash; fi": MERGE,
+    "if false; then :; elif true; then git push --delete origin x; fi": DELETE,
+    "until git push -f; do sleep 1; done": FORCE,
+    "case $b in main) git push -f ;; esac": FORCE,
+    "f() { git push --delete origin x; }; f": DELETE,
+    "function g { gh pr merge 1; }; g": MERGE,
+    "{ git push -f; }": FORCE,
+    "( cd x && git push origin +main )": FORCE,
+    "if test -n x\nthen\n  git push --mirror\nfi": FORCE,
+    "coproc git push -f": FORCE,
+    'for n in 1 2; do gh api graphql -f query="mutation { mergePullRequest(input: '
+    '{pullRequestId: \\"$n\\"}) { clientMutationId } }"; done': MERGE,
+}
+
+#: Look-alikes that must still run as they are (A2).
+LET_THROUGH = [
+    "git push",
+    "git push origin feature",
+    "git push -u origin feature",
+    "git push origin fix-foo",
+    "git push origin HEAD:refs/heads/topic",
+    "git push -o ci.skip origin main",
+    "git push origin feature 2>&1 | tail -1",
+    "gh pr view",
+    "gh pr view 3 --json mergeable",
+    "gh pr create --title x --body y",
+    "gh api repos/o/r/pulls/3/merge",
+    "git commit -m 'git push --force later'",
+    "echo git push -f",
+    "git fetch --force",
+    "git branch -D old",
+    "git merge --ff-only origin/main",
+    # its own new readings' look-alikes
+    "if git diff --quiet; then git push; fi",
+    "for f in a b; do echo $f; done",
+    'while read -r f; do rm -f "$f"; done < list',
+    "if [ -d .git ]; then git push origin main; fi",
+    "if true; then echo 'not git push --force'; fi",
+    "git push --dry-run origin main",
+    "git push --no-force-with-lease origin x",
+    "git push --porcelain origin x",
+    "git push --progress origin x",
+    "git push --push-option=ci.skip origin main",
+    "git log --format=$FORMAT",
+    "gh pr view $N",
+    "gh api repos/$OWNER/$REPO/pulls/3/comments",
+    "gh api graphql -f query='query { viewer { login } }'",
+    'gh api graphql -f query=\'mutation { resolveReviewThread(input: {threadId: "T"}) '
+    "{ thread { id } } }'",
+    "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc",
+    "find . -name '*.py' -exec ruff check {} +",
+    "parallel echo ::: a b",
+    "flock /tmp/l make test",
+    "curl https://api.github.com/repos/o/r/pulls/3",
+    'curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d \'{"sha": "a"}\'',
+    "curl -fsSL https://example.com/install.sh",
+    # round 4's look-alikes: a push beside a local branch delete, comments, settings read
+    "if git push origin main; then git branch -d old; fi",
+    "git push origin main # --force later",
+    "echo 'a # b' && git push origin main",
+    "echo ${#x} && git push origin main",
+    "git push origin main \\\n  --set-upstream",
+    "git commit -m 'line one\ngit push -f later'",
+    "git config alias.st status",
+    "git config --get remote.origin.push",
+    "git config --unset remote.origin.push",
+    "git remote add origin git@example.test:o/r.git",
+    ". venv/bin/activate && git push origin main",
+    "find . -name '*.py' | xargs sh -c 'ruff check \"$@\"' _",
+    # the scope add-on's look-alikes: reads, and deletes of what is no repository
+    "gh api repos/o/r",
+    "gh api repos/o/r/merges",
+    "gh repo view o/r",
+    "gh api -X DELETE repos/o/r/issues/comments/1",
+    "curl https://api.github.com/repos/o/r",
+    # a program at a path under a variable, beside a plain push (review of round 4)
+    '"$VENV/bin/python" -m pytest && git push origin main',
+    "$HOME/bin/lint && git push origin main",
+    "${VENV}/bin/ruff check && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", sorted(ASKED))
+def test_each_command_and_its_hidden_spellings_is_found(command: str) -> None:
+    assert ASKED[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(COMPOUND))
+def test_a_command_inside_if_for_while_case_a_function_or_a_group_is_found(command: str) -> None:
+    assert COMPOUND[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(BEYOND))
+def test_a_repository_delete_or_a_branch_merge_through_the_api_is_asked_or_refused(
+    tmp_path: Path, command: str
+) -> None:
+    assert BEYOND[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {BEYOND[command]}")
+
+
+@pytest.mark.parametrize("command", sorted(CONTINUED))
+def test_a_command_continued_over_lines_is_read_whole(command: str) -> None:
+    assert CONTINUED[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", LET_THROUGH)
+def test_its_look_alikes_are_not(command: str) -> None:
+    assert kimi_asks.findings(command) == ()
+
+
+def test_what_it_cannot_read_is_asked_about() -> None:
+    assert kimi_asks.findings("git push -f 'unclosed") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("echo \"it's git push") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("git -c alias.p=push p -f") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("$GIT push -f") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("echo 'git push -f' | sh") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("echo -f | xargs git push") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("echo hi | sh") == ()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "B=+main; git push origin $B",  # a refspec only the shell knows
+        'git push origin "$(git branch --show-current)"',
+        "git push origin `cat ref`",
+        "git push $FLAGS origin main",
+        "git $CMD -f",
+        "git -c remote.origin.push=+refs/heads/*:refs/heads/* push",
+        "git -c remote.origin.mirror=true push",
+        "gh pr $ACTION 3",
+        "gh $SUB",
+        "gh api -X DELETE $URL",
+        "gh api graphql -F query=@mutation.graphql",
+        'gh api graphql -f query="$Q"',
+        "gh api graphql --input q.json",
+        "curl https://api.github.com/graphql -d @mutation.json",
+        "parallel 'git push origin {}' ::: +a",  # words parallel adds, never seen
+        # M1 of the test of round 1: words that come from an expansion
+        "git push origin ${REF}",
+        'git push "$@"',
+        "git push $(echo -f)",
+        "$(echo git) push -f",
+        # settings that make a later plain push a rewrite, in git's environment or config
+        "GIT_CONFIG_PARAMETERS=\"'alias.p=push -f'\" git p",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push "
+        "GIT_CONFIG_VALUE_0=+refs/heads/*:refs/heads/* git push",
+        "export GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror=true'\"; git push",
+        "git config remote.origin.push '+refs/heads/*:refs/heads/*' && git push",
+        "git config alias.p 'push -f'",
+        "git config --global remote.origin.mirror true",
+        "git remote add --mirror=push backup git@example.test:o/r.git",
+        # X1 of the test of round 3: code only the shell has, the risky text in sight
+        "CMD='git push -f'; eval $CMD",
+        "CMD='git push -f'; $CMD",
+        "CMD='git push -f'; bash -c \"$CMD\"",
+        "bash -c \"$1\" _ 'git push -f'",
+        "eval \"$(printf 'git push -f')\"",
+        "sh -c \"$(printf 'git push -f')\"",
+        "`echo git push -f`",
+        "eval `echo git push -f`",
+        "source <(echo 'git push -f')",
+        "echo git push -f | xargs -I{} sh -c {}",
+        # syntax it does not model, around a risky word: it fails closed
+        'G=git; p() { "$G" "$@"; }; p push -f',
+        'G=gh; p() { "$G" "$@"; }; p pr merge 3',
+        "cat <<EOF | sh\ngit push -f\nEOF",
+    ],
+)
+def test_what_only_the_shell_would_know_is_asked_about(command: str) -> None:
+    """A word only the shell's expansion says, a setting that turns a plain push into a
+    rewrite, a query rlx never reads, and shell syntax it does not model around a risky word:
+    asked about (or refused where nobody answers), never let through."""
+    assert kimi_asks.UNREAD in kimi_asks.findings(command)
+
+
+# ---- the hook's answer in each mode -----------------------------------------------------
+
+
+def _home(tmp_path: Path, *modes: str, rule: bool = True) -> Path:
+    """A Kimi Code home whose ``config.toml`` holds rlx's ask rule (or not) and whose session
+    journals ``modes`` in order, as its wire journal records each one it commits."""
+    home = tmp_path / "kimi-home"
+    wire = home / "sessions" / "wd-1" / SESSION / "agents" / "main" / "wire.jsonl"
+    wire.parent.mkdir(parents=True)
+    records = [{"type": "turn.begin", "agentId": "main"}] + [
+        {"type": "permission.set_mode", "agentId": "main", "mode": mode} for mode in modes
+    ]
+    wire.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    text = 'theme = "dark"\n'
+    (home / "config.toml").write_text(
+        kimi_config.with_ask_rule(text, True) if rule else text, encoding="utf-8"
+    )
+    return home
+
+
+def _payload(command: str, tool: str = "Bash") -> dict[str, Any]:
+    return {
+        "hook_event_name": "PreToolUse",
+        "session_id": SESSION,
+        "cwd": "/repo",
+        "tool_name": tool,
+        "tool_input": {"command": command, "timeout": 120, "run_in_background": False},
+        "tool_call_id": "call-1",
+    }
+
+
+def _marked(reply: dict[str, Any] | None) -> dict[str, Any]:
+    assert reply is not None
+    output = reply["hookSpecificOutput"]
+    assert "permissionDecision" not in output, output
+    return dict(output["updatedInput"])
+
+
+def _refused(reply: dict[str, Any] | None) -> str:
+    assert reply is not None
+    output = reply["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny" and "updatedInput" not in output, output
+    return str(output["permissionDecisionReason"])
+
+
+@pytest.mark.parametrize("modes", [(), ("manual",), ("yolo",), ("auto", "yolo")])
+def test_where_a_person_answers_kimi_code_is_made_to_ask(
+    tmp_path: Path, modes: tuple[str, ...]
+) -> None:
+    """Always Ask (none recorded, or ``manual``) and Ask When Needed (``--yolo``): the command
+    gets the mark the home's ask rule matches, and runs as it was once the person says yes."""
+    home = _home(tmp_path, *modes)
+    command = "cd /repo && git push --force origin HEAD:main"
+    asked = _marked(kimi_asks.decide(_payload(command), home))
+    assert asked["command"] == f"{kimi_asks.MARK}, {FORCE} &&\n{command}"
+    assert {k: v for k, v in asked.items() if k != "command"} == {
+        "timeout": 120,
+        "run_in_background": False,
+    }
+    assert kimi_config.has_ask_rule((home / "config.toml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("modes", [("auto",), ("yolo", "auto"), ("manual", "auto")])
+def test_where_nobody_answers_it_is_refused_and_says_so(
+    tmp_path: Path, modes: tuple[str, ...]
+) -> None:
+    """Never Ask (``--auto``, from the start or switched to mid-session): Kimi Code would
+    approve the ask itself, so the hook refuses, saying nobody answers there."""
+    home = _home(tmp_path, *modes)
+    for command, what in (
+        ("git push -f", FORCE),
+        ("git push origin :old", DELETE),
+        ("gh pr merge 3", MERGE),
+    ):
+        reason = _refused(kimi_asks.decide(_payload(command), home))
+        assert reason.startswith(f"Not run. rlx asks a person before {what}")
+        assert "Never Ask (--auto)" in reason and "nobody answers" in reason
+
+
+@pytest.mark.parametrize("command", [*sorted(COMPOUND), "git push origin $B"])
+def test_a_compound_or_unread_command_is_asked_where_a_person_answers_and_refused_where_not(
+    tmp_path: Path, command: str
+) -> None:
+    """C1 in the hook's own answer: Ask When Needed marks it for Kimi Code's ask; Never Ask
+    refuses it, and a refusal of what rlx could not read says how to write it plainly."""
+    asked = _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    assert asked["command"].startswith(kimi_asks.MARK) and asked["command"].endswith(command)
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert "Never Ask (--auto)" in reason
+    if kimi_asks.UNREAD in kimi_asks.findings(command):
+        assert "written plainly" in reason and "no $variable" in reason
+
+
+def test_a_hook_that_fails_refuses_whatever_names_git_or_gh(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reply it could not make (a bug, a surprise in the payload) refuses a command that
+    names ``git`` or ``gh`` at all, and lets the rest run, as a hook that is not there would."""
+
+    def broken(payload: Any, home: Any) -> None:
+        raise RuntimeError("a fixture's fault")
+
+    monkeypatch.setattr(kimi_asks, "decide", broken)
+    for command, refused in (("git status", True), ("gh pr view", True), ("ls -la", False)):
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(_payload(command)).encode()))
+        monkeypatch.setattr(sys, "stdin", stdin)
+        assert kimi_asks.main([]) == 0
+        out = capsys.readouterr().out
+        if refused:
+            assert "a fixture's fault" in _refused(json.loads(out)), command
+        else:
+            assert out == "", command
+
+
+def test_a_mark_the_agent_wrote_itself_is_no_way_past(tmp_path: Path) -> None:
+    command = f"{kimi_asks.MARK} && git push -f"
+    _refused(kimi_asks.decide(_payload(command), _home(tmp_path, "auto")))
+    assert kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")) is None
+
+
+def test_a_mode_it_cannot_read_or_a_rule_that_is_not_there_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path, "yolo", rule=False)
+    said = _refused(kimi_asks.decide(_payload("git push -f"), home))
+    assert "Kimi Code would not ask" in said
+    assert f"`{program.words('agents', 'connect', 'kimi')}` writes the rule" in said
+    other = _home(tmp_path / "o", "yolo")
+    lost = {**_payload("git push -f"), "session_id": "no-such-session"}
+    assert "could not find session" in _refused(kimi_asks.decide(lost, other))
+    assert "was not told" in _refused(kimi_asks.decide(_payload("git push -f"), None))
+
+
+def test_a_permission_section_kimi_code_would_ignore_is_no_rule(tmp_path: Path) -> None:
+    home = _home(tmp_path, "yolo")
+    path = home / "config.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + '\n[[permission.rules]]\ndecision = "maybe"\npattern = "Read"\n',
+        encoding="utf-8",
+    )
+    assert "ignores" in _refused(kimi_asks.decide(_payload("gh pr merge 1"), home))
+
+
+def test_what_it_does_not_ask_about_runs_as_it_is(tmp_path: Path) -> None:
+    home = _home(tmp_path, "auto")
+    for command in LET_THROUGH:
+        assert kimi_asks.decide(_payload(command), home) is None, command
+    assert kimi_asks.decide(_payload("git push -f", tool="Read"), home) is None
+
+
+def test_the_mark_is_a_no_op_the_command_runs_as_it_was(tmp_path: Path) -> None:
+    """The marked command, as Kimi Code's Bash tool runs it (``cd <cwd> && <command>``):
+    the same output and exit status as the command alone."""
+    command = "echo one\necho two; exit 3"
+    marked = f"{kimi_asks.MARK}, {FORCE} &&\n{command}"
+    for script in (command, marked):
+        ran = subprocess.run(
+            ["sh", "-c", f"cd {tmp_path} && {script}"], capture_output=True, text=True
+        )
+        assert (ran.stdout, ran.returncode) == ("one\ntwo\n", 3)
+    # A compound command behind it is still one: if/for/case, a function, a group.
+    compound = (
+        "if true; then echo a; fi; for x in b; do echo $x; done; case c in c) echo c;; esac\n"
+        "f() { echo d; }; f; { echo e; }; (echo f)"
+    )
+    for script in (compound, f"{kimi_asks.MARK}, {FORCE} &&\n{compound}"):
+        ran = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        assert (ran.stdout, ran.returncode) == ("a\nb\nc\nd\ne\nf\n", 0), ran.stderr
+    assert f"Bash({kimi_asks.MARK}*([\\s\\S]))" == kimi_asks.ASK_PATTERN
+
+
+def test_the_hook_runs_lean_before_the_cli(tmp_path: Path) -> None:
+    """``python -E -P -m aisquare hook kimi-asks``, as installed: its reply on stdout, and none
+    of the CLI's imports (it runs before every Bash call)."""
+    home = _home(tmp_path, "auto")
+    probe = (
+        "import runpy, sys\n"
+        "sys.argv = ['aisquare', 'hook', 'kimi-asks', '--config-dir', sys.argv[1]]\n"
+        "try:\n"
+        "    runpy.run_module('aisquare', run_name='__main__')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "heavy = {'typer', 'rich', 'pydantic', 'sqlite3', 'aisquare.cli', 'textual'}\n"
+        "sys.stderr.write(json.dumps(sorted(heavy & set(sys.modules))))\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-E", "-P", "-c", "import json\n" + probe, str(home)],
+        input=json.dumps(_payload("git push -f")),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert json.loads(ran.stderr) == [], ran.stderr
+    reply = json.loads(ran.stdout)
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    quiet = subprocess.run(
+        [sys.executable, "-E", "-P", "-m", "aisquare", "hook", "kimi-asks"],
+        input=json.dumps(_payload("git push origin feature")),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert (quiet.returncode, quiet.stdout) == (0, "")
+
+
+def test_its_reply_reaches_a_cp1252_pipe_whole(tmp_path: Path) -> None:
+    """A Windows hook's pipes speak the ANSI code page, and the lean path never reconfigures
+    them: the reply is ASCII, its ``東京`` escaped, so writing it cannot fail (and let the
+    command through)."""
+    home = _home(tmp_path, "auto")
+    env = {k: v for k, v in os.environ.items() if k not in {"PYTHONUTF8", "PYTHONIOENCODING"}}
+    env["PYTHONIOENCODING"] = "cp1252"
+    ran = subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-P",
+            "-m",
+            "aisquare",
+            "hook",
+            "kimi-asks",
+            "--config-dir",
+            str(home),
+        ],
+        input=json.dumps(_payload("git push -f origin 東京"), ensure_ascii=False).encode(),
+        capture_output=True,
+        env=env,
+        timeout=120,
+    )
+    assert (ran.returncode, ran.stderr) == (0, b"")
+    assert ran.stdout.isascii()
+    assert json.loads(ran.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---- installed beside rlx's hooks -------------------------------------------------------
+
+
+def test_connect_installs_the_hook_and_its_rule_and_disconnect_takes_both(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "k"
+    home.mkdir()
+    theirs = '# mine\ntheme = "dark"\n\n[permission]\ndangerous_command_guard = true\n'
+    (home / "config.toml").write_text(theirs, encoding="utf-8")
+    assert agents.install_hooks("kimi", home)
+    assert agents.install_hooks("kimi", home)  # twice: still one of each
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    guards = [t for t in data["hooks"] if t["event"] == "PreToolUse"]
+    assert len(guards) == 1, guards
+    guard = guards[0]
+    assert guard["matcher"] == "^Bash$" and guard["timeout"] == kimi_asks.TIMEOUT
+    words = guard["command"].split()
+    assert words[1:7] == ["-E", "-P", "-m", "aisquare", "hook", "kimi-asks"], words
+    assert words[7:] == ["--config-dir", str(home)]
+    assert agents._is_aisquare_hook_command(guard["command"])
+    assert [kimi_asks.is_ask_rule(rule) for rule in data["permission"]["rules"]] == [True]
+    assert data["permission"]["dangerous_command_guard"] is True
+    assert kimi_asks.rule_missing(home) is None
+    assert agents.remove_hooks("kimi", home)
+    assert (home / "config.toml").read_text(encoding="utf-8") == theirs
+
+
+def test_a_rule_the_file_cannot_take_leaves_it_and_the_hook_refuses(tmp_path: Path) -> None:
+    inline = '[permission]\nrules = [{ decision = "allow", pattern = "Read" }]\n'
+    assert kimi_config.with_ask_rule(inline, True) == inline
+    crlf = 'theme = "dark"\r\n'
+    added = kimi_config.with_ask_rule(crlf, True)
+    assert "\r\n" in added and "\n" not in added.replace("\r\n", "")
+    assert kimi_config.with_ask_rule(added, False) == crlf
+
+
+# ---- no Kimi credential reaches its tool children (A4) ----------------------------------
+
+
+#: Kimi Code's credentials as a shell may hold them: its env-defined model whole, its web
+#: tools' keys, the legacy key.
+HELD = (
+    "KIMI_MODEL_API_KEY",
+    "KIMI_MODEL_NAME",
+    "KIMI_MODEL_BASE_URL",
+    "KIMI_MODEL_PROVIDER_TYPE",
+    "KIMI_MODEL_THINKING_EFFORT",
+    "KIMI_WEB_SEARCH_API_KEY",
+    "KIMI_WEB_FETCH_API_KEY",
+    "KIMI_API_KEY",
+)
+
+
+def test_kimi_codes_credentials_are_left_out_of_its_environment() -> None:
+    """Each key, and the env-defined model whole: ``KIMI_MODEL_NAME`` kept without its
+    ``KIMI_MODEL_API_KEY`` would be Kimi Code's default model and fail every turn."""
+    env = {name: "sk-not-real" for name in HELD} | {"KIMI_CODE_HOME": "/h", "PATH": "/bin"}
+    notes = agent_launch.drop_tool_child_secrets(KIMI, env)
+    assert env == {"KIMI_CODE_HOME": "/h", "PATH": "/bin"}
+    assert len(notes) == 1 and "sk-" not in notes[0]
+    assert all(name in notes[0] for name in HELD), notes
+    assert "the model KIMI_MODEL_* defined goes with them whole" in notes[0]
+    assert agent_launch.drop_tool_child_secrets(KIMI, env) == []
+    keys_only = {"KIMI_API_KEY": "sk-not-real"}
+    assert "the model" not in agent_launch.drop_tool_child_secrets(KIMI, keys_only)[0]
+    assert set(kimi.CREDENTIAL_ENV) == set(KIMI.capabilities.tool_child_secrets)
+    assert get_adapter("codex").capabilities.tool_child_secrets == ()
+
+
+def test_a_native_kimi_launch_execs_without_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``aisquare launch --agent kimi`` with a Kimi key in the shell (and one bound): the
+    agent's environment, which Kimi Code hands to every Bash command and MCP server, has
+    neither."""
+    for name in HELD:
+        monkeypatch.setenv(name, "sk-shell-not-real")
+    execute = Mock()
+    monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", execute)
+    monkeypatch.setattr(agent_launch, "executable", lambda selected: "/fixture/kimi")
+    result = CliRunner().invoke(app, ["launch", "coder", "--agent", "kimi"])
+    assert result.exit_code == 0, result.output
+    _, _argv, env = execute.call_args.args
+    assert not held_secrets(kimi.CREDENTIAL_ENV, env), held_secrets(kimi.CREDENTIAL_ENV, env)
+    assert "left out of Kimi Code's environment" in result.output
+    assert os.environ["KIMI_MODEL_API_KEY"] == "sk-shell-not-real"  # the launch's copy alone
+
+
+def test_every_session_rlx_opens_on_a_kimi_slot_runs_without_them(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A4 beyond ``aisquare launch``: ``accounts run <kimi slot>``, and every plain session on
+    a slot (``session_env``: its sign-in, its refresh, the Accounts page's windows), leaves
+    Kimi Code's keys out, from the shell or from a base that names them."""
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.services import claude_accounts as accounts_service
+
+    for name in HELD:
+        monkeypatch.setenv(name, "sk-shell-not-real")
+    account = accounts_core.create_account("kimi")
+    assert not held_secrets(kimi.CREDENTIAL_ENV, accounts_service.session_env(account))
+    based = accounts_service.session_env(account, {"PATH": "/bin", "KIMI_API_KEY": "sk-x"})
+    assert "KIMI_API_KEY" not in based and based["PATH"] == "/bin"
+    monkeypatch.setattr(
+        accounts_service,
+        "install",
+        lambda agent: ClaudeInstall(installed=True, binary="/fixture/kimi"),
+    )
+    execute = Mock()
+    monkeypatch.setattr(import_module("aisquare.cli.accounts"), "_exec", execute)
+    result = CliRunner().invoke(app, ["accounts", "run", str(account.slot)])
+    assert result.exit_code == 0, result.output
+    _, _argv, env = execute.call_args.args
+    assert not held_secrets(kimi.CREDENTIAL_ENV, env), held_secrets(kimi.CREDENTIAL_ENV, env)
+    assert "left out of Kimi Code's environment" in result.output

@@ -325,6 +325,19 @@ def codex(
     )
 
 
+@app.command("kimi-asks")
+def kimi_asks(
+    config_dir: str | None = typer.Option(None, "--config-dir"),
+) -> None:
+    """Kimi Code's ``PreToolUse`` on ``Bash``: a force push, a remote delete or a merge asked
+    of a person first, or refused where nobody answers (``core.agent_adapters.kimi_asks``).
+    Installed as this interpreter's run of the package, whose ``__main__`` answers it before
+    rlx's commands are imported; this is the same handler under rlx's own command."""
+    from aisquare.core.agent_adapters import kimi_asks as asks
+
+    asks.main(["--config-dir", config_dir] if config_dir else [])
+
+
 @app.command(GENERIC_HOOK)
 def event(
     agent: str = typer.Option(..., "--agent", help="The adapter that installed this hook."),

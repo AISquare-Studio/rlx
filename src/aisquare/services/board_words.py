@@ -230,8 +230,9 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "gate lock", "gate status", "gate unlock", "group add", "group cap", "group create",
     "group delete", "group list", "group move", "group parent", "group remove", "group rename",
     "group route", "hook auto-stop", "hook before-limit", "hook codex", "hook compact-check",
-    "hook event", "hook hand-over", "hook notification", "hook session-end", "hook session-start",
-    "hook stop", "hook stop-failure", "hook user-prompt-submit", "key clear", "key set",
+    "hook event", "hook hand-over", "hook kimi-asks", "hook notification", "hook session-end",
+    "hook session-start", "hook stop", "hook stop-failure", "hook user-prompt-submit", "key clear",
+    "key set",
     "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics ping",
     "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
     "persona edit", "persona export", "persona import", "persona list", "persona new",
@@ -262,8 +263,8 @@ this to the CLI (``tests/test_remote_board_words.py``)."""
 
 HYPHENATED_COMMANDS = (
     "allow-write", "app-entry", "auto-stop", "before-limit", "compact-check", "hand-over",
-    "install-page", "manager-policy", "move-home", "post-root", "power-saver", "read-env-file",
-    "refresh-hooks",
+    "install-page", "kimi-asks", "manager-policy", "move-home", "post-root", "power-saver",
+    "read-env-file", "refresh-hooks",
     "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
     "user-prompt-submit",
 )  # fmt: skip

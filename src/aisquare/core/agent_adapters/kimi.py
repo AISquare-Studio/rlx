@@ -45,7 +45,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, kimi_accounts
-from aisquare.core.agent_adapters import claude_kimi, kimi_config, kimi_screen
+from aisquare.core.agent_adapters import claude_kimi, kimi_asks, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -102,8 +102,11 @@ MCP = "mcp.json"
 #: The hook events it installs, each the kind it decodes to. Its ``PermissionRequest`` fires
 #: as it puts an approval to the human, and its ``PermissionResult`` once they answer;
 #: ``StopFailure`` ends a turn its model call failed (no ``Stop`` follows), ``Interrupt`` one
-#: the human cut short. Not installed: ``PreToolUse``/``PostToolUse`` (a process on every
-#: tool call), ``Notification`` (its background tasks' news, never a need of the human's).
+#: the human cut short. Not installed: ``PostToolUse`` (a process on every tool call),
+#: ``Notification`` (its background tasks' news, never a need of the human's). Its
+#: ``PreToolUse`` on ``Bash`` is :mod:`aisquare.core.agent_adapters.kimi_asks`' own
+#: (:data:`ASKS_HOOK`), not an event: a force push, a remote delete or a merge asked of a
+#: person first.
 EVENTS: Mapping[str, EventKind] = MappingProxyType(
     {
         "SessionStart": "session_start",
@@ -115,6 +118,22 @@ EVENTS: Mapping[str, EventKind] = MappingProxyType(
         "PermissionRequest": "attention",
         "PermissionResult": "tool_done",
     }
+)
+#: The hook that has it ask a person before a force push, a remote delete or a PR merge,
+#: run as ``python -E -P -m aisquare hook kimi-asks`` (:meth:`KimiAdapter.hook_entry`).
+ASKS_HOOK = HookSpec("PreToolUse", kimi_asks.HOOK, kimi_asks.TIMEOUT, kimi_asks.MATCHER)
+#: The credentials it reads from its environment (its env-defined model, every ``KIMI_MODEL_*``
+#: variable: the key and the rest go together, as ``KIMI_MODEL_NAME`` without its
+#: ``KIMI_MODEL_API_KEY`` fails every turn; its web tools' keys; the legacy ``kimi-cli``'s): a
+#: session rlx starts leaves each out, inherited or bound. It hands its whole environment to
+#: every Bash command, MCP server and hook it starts (read on its source: ``buildEnv`` spreads
+#: ``process.env`` under each child's own), so one let in reaches every command its agent
+#: runs. rlx's native agents run on their home's sign-in and model.
+CREDENTIAL_ENV = (
+    "KIMI_MODEL_*",
+    "KIMI_WEB_SEARCH_API_KEY",
+    "KIMI_WEB_FETCH_API_KEY",
+    "KIMI_API_KEY",
 )
 _OWN_AGENT = "main"
 """The session's own agent, as its hooks name it (``agent_id``) and its wire journal's folder
@@ -405,9 +424,12 @@ class KimiAdapter:
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
     capabilities = AgentCapabilities(
-        hooks=tuple(
-            HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
-            for event, kind in EVENTS.items()
+        hooks=(
+            *(
+                HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
+                for event, kind in EVENTS.items()
+            ),
+            ASKS_HOOK,
         ),
         hook_names_home=True,
         least_version=LEAST_VERSION,
@@ -419,6 +441,7 @@ class KimiAdapter:
         command_prefixes=("/", "!"),
         tool_shell_env="KIMI_CODE_SESSION_ID",
         tool_shell_vars=("KIMI_CODE_WORKSPACE_ID",),
+        tool_child_secrets=CREDENTIAL_ENV,
         launch_inputs=(HOME,),
         switch_options=frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"}),
         value_options=frozenset({"-m", "--model", "--add-dir", "--skills-dir", "--agent"}),
@@ -445,7 +468,13 @@ class KimiAdapter:
 
     def hook_entry(self, spec: HookSpec, command: str) -> dict[str, Any]:
         """``{"type": "command", "command", "timeout"}``, seconds: one ``[[hooks]]`` table
-        once :mod:`kimi_config` writes it."""
+        once :mod:`kimi_config` writes it. :data:`ASKS_HOOK`'s command is this interpreter's
+        ``-E -P -m aisquare`` (:func:`selfcli.isolated_argv_for`), never the console script:
+        ``aisquare.__main__`` runs it before the CLI is imported, as it runs before every
+        Bash call, and ``-E`` keeps a ``PYTHONPATH`` the agent's work sets from naming
+        another ``aisquare`` for it."""
+        if spec.command == kimi_asks.HOOK:
+            command = _lean_hook(command)
         return command_entry(spec, command)
 
     def lasting_installs(self, home: Path) -> tuple[LastingInstall, ...]:
@@ -806,6 +835,19 @@ class KimiAdapter:
 
     def headless_answer(self, stdout: str, out: Path) -> object | None:
         return None
+
+
+def _lean_hook(command: str) -> str:
+    """``command`` (``<aisquare> hook kimi-asks …``) with its program this interpreter's
+    ``-E -P -m aisquare``; as it was where it names no ``hook kimi-asks``."""
+    from aisquare.core import selfcli
+    from aisquare.core.agents import quote_hook_word
+
+    head, said, tail = command.rpartition(f" hook {kimi_asks.HOOK}")
+    if not said or not head:
+        return command
+    program = " ".join(quote_hook_word(word) for word in selfcli.isolated_argv_for([]))
+    return program + said + tail
 
 
 def _failure(payload: Mapping[str, Any]) -> str | None:

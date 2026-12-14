@@ -43,7 +43,7 @@ from aisquare.core.agent_adapters.kimi_transcript import TRANSCRIPT, last_failur
 from aisquare.services import fleet, remote_needs, team
 from aisquare.services.remote_server import _live_transcript as live_transcript
 from tests.test_claude_native import DONE, Stub
-from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit, model_env
+from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, env_model, kimi_kit, model_env
 
 pytestmark = [
     pytest.mark.skipif(
@@ -160,6 +160,7 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Iterator[Recorded]:
                 if not key.startswith(("KIMI_", "ANTHROPIC_"))
             }
             env.update(model_env(stub))
+            env.update(env_model(stub))  # `kimi -p` run here, not by rlx: its own variables
             env.update(KIMI_CODE_HOME=str(home), KIMI_MODEL_NAME=MODEL)
             runs: list[subprocess.CompletedProcess[str]] = []
             session_id: str | None = None
