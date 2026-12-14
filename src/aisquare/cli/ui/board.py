@@ -1370,8 +1370,8 @@ class BoardPanel(Vertical):
         costs: a hidden panel's data is stale, so :meth:`on_show` re-reads the
         moment the tab comes back (as ``TerminalPane`` does for its frames).
 
-        Where the store wakes the board (:attr:`_follower`), nothing is read while nobody wrote to
-        it: the ages shown go on, from what the panel holds.
+        Where the store wakes the board (:attr:`_follower`), nothing is read while nobody writes to
+        it, for ``store_wake.QUIET`` at most: the ages shown go on, from what the panel holds.
         """
         if not self.is_on_screen:
             if self._follower is not None:

@@ -106,8 +106,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The TUI shows what an agent or a command did at once, not up to 2 seconds later (#89).** An
   agent that starts to wait, a task that is claimed or done, a project renamed in another
-  terminal: each is on screen in about a quarter of a second. The board reads nothing while
-  nobody writes to it, and its reads no longer hold the screen up.
+  terminal: each is on screen in about a quarter of a second. While nobody writes to the store
+  the board reads it once in 30 seconds instead of every 2, and its reads no longer hold the
+  screen up.
 - **A terminal rlxd holds tells every view of it when its size changes, and one client owns the
   size (#89).** Two programs showing one agent no longer disagree on its width: each gets the
   screen again at the new size, at most ten times a second while someone drags a window.

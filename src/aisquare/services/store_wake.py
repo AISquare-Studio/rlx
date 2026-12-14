@@ -42,6 +42,9 @@ POLL = 0.25
 """Seconds between the questions whether anybody committed."""
 COALESCE = 0.5
 """The fewest seconds between two looks, and so between two wakes of a view."""
+QUIET = 30.0
+"""The most seconds a view may go without a read of a store nobody writes to
+(:attr:`Follower.quiet`)."""
 
 MASKED: Mapping[str, frozenset[str]] = {
     "team_session": frozenset({"last_seen_at", "cursor"}),
@@ -203,7 +206,11 @@ class Follower:
         self.reads = 0
         """How many reads run now."""
         self.pending = True
-        """Somebody committed since :attr:`seen`, or may have."""
+        """Somebody committed since the last look, or may have."""
+        self.news = True
+        """Somebody committed since the view's last read began, whatever a look made of it."""
+        self.read_at = 0.0
+        """When that read began, on the wake's clock."""
 
     def rest(self) -> None:
         """The view is off screen: nothing is looked at for it until its next read."""
@@ -214,9 +221,16 @@ class Follower:
 
     @property
     def quiet(self) -> bool:
-        """Nobody committed since the view's last read began: it has nothing new to read. A store
-        that can't be watched is never quiet."""
-        return self._wake.watching and self.seen is not None and not self.pending
+        """Nobody committed since the view's last read began: it has nothing new to read. Not so
+        after a commit a look saw nothing in: what is masked is the tick's to read. Nor for longer
+        than :data:`QUIET`, for what a read judges by the time. A store that can't be watched is
+        never quiet."""
+        return (
+            self._wake.watching
+            and self.seen is not None
+            and not self.news
+            and self._wake.clock() - self.read_at < QUIET
+        )
 
     def stop(self) -> None:
         self._wake.unfollow(self)
@@ -279,7 +293,7 @@ class StoreWake:
         self._file = _file_at(database)
         self._watch = StoreWatch(database)
         self._looker = Looker(database, recent)
-        self._clock = clock
+        self.clock = clock
         self._followers: list[Follower] = []
         self._lock = threading.Lock()
         self._over = threading.Event()
@@ -330,16 +344,16 @@ class StoreWake:
             self._file, self._watch = file, StoreWatch(self._database)
             with self._lock:
                 for follower in self._followers:
-                    follower.pending = True
+                    follower.pending = follower.news = True
         with self._lock:
             followers = list(self._followers)
             if self._watch.changed():
                 for follower in followers:
-                    follower.pending = True
+                    follower.pending = follower.news = True
             due = [f for f in followers if f.pending and not f.reads and f.seen is not None]
-        if not due or self._clock() - self._looked_at < COALESCE:
+        if not due or self.clock() - self._looked_at < COALESCE:
             return
-        self._looked_at = self._clock()
+        self._looked_at = self.clock()
         for follower in due:
             self._look(follower)
 
@@ -375,7 +389,8 @@ class StoreWake:
             if not self._watch.readable:
                 self._watch.changed()  # its first look: a commit after this read began counts
             follower.reads += 1
-            follower.pending = False
+            follower.pending = follower.news = False
+            follower.read_at = self.clock()
             follower.wrote = frozenset()
         seen = self._seen(follower.look)  # before the read: what lands between is looked at twice
         with self._lock:

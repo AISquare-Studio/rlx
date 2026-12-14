@@ -152,6 +152,20 @@ def test_a_heartbeat_wakes_nobody_though_it_commits(home: Home) -> None:
     assert home.wakes(_do("set_meta", "usage:other", "x")) == []
 
 
+def test_a_heartbeat_wakes_nobody_and_still_leaves_the_tick_something_to_read(home: Home) -> None:
+    """Taken for a quiet store, a busy one would leave a board's "seen" times where they were. And
+    what a read judges by the time is judged again, though nobody writes."""
+    assert home.fleet.quiet
+    assert home.wakes(_do("touch_session", "ses_0000")) == []
+    assert not home.fleet.quiet and not home.fleet.pending
+    with home.fleet.reading():
+        pass
+    home.settle()
+    assert home.fleet.quiet
+    home.now += store_wake.QUIET
+    assert not home.fleet.quiet
+
+
 def test_however_many_commit_the_views_are_woken_twice_a_second_at_most(home: Home) -> None:
     """A fleet that starts: a row every 50 ms for two seconds, asked about every 250."""
     home.woken.clear()
@@ -163,7 +177,7 @@ def test_however_many_commit_the_views_are_woken_twice_a_second_at_most(home: Ho
             home.wake.poll()
     assert 3 <= len(home.woken) <= 4 and home.wake.looks - looks <= 4
     home.settle()
-    assert home.fleet.quiet, "the last of them was not looked at"
+    assert not home.fleet.pending, "the last of them was not looked at"
 
 
 def test_a_board_is_woken_by_its_own_lines_and_tasks_and_no_other_boards(home: Home) -> None:
@@ -414,6 +428,8 @@ def test_a_store_replaced_by_another_file_is_watched_again(home: Home) -> None:
         pass
     home.settle()
     assert home.wakes(_do("touch_session", "ses_0000", state="waiting")) == ["fleet"]
+    with home.fleet.reading():
+        pass
     home.settle()
     assert home.fleet.quiet
 
@@ -579,6 +595,9 @@ def test_a_board_reads_in_a_worker_when_it_is_woken_and_not_at_all_while_nobody_
             assert panel.reads[0], "the first is on screen as it opens"
             await asyncio.sleep(1.0)  # ten ticks
             assert len(panel.reads) == first, "it read a store nobody wrote to"
+            before = panel._sessions["ses_0001"].last_seen_at
+            await asyncio.to_thread(_do("touch_session", "ses_0001"))
+            await _until(lambda: panel._sessions["ses_0001"].last_seen_at > before)
             await asyncio.to_thread(_line, home, "a new line")
             await _until(lambda: any(e.text == "a new line" for e in panel._events_by_id.values()))
             assert not any(panel.reads[first:]), "a tick's read held the UI's thread up"
