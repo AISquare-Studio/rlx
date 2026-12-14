@@ -11,6 +11,7 @@ import asyncio
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -122,6 +123,32 @@ def test_only_one_is_open_however_often_there_is_something_to_show(fake: Fake) -
     for _ in range(5):
         fake.kept.heard_by_process("pty.list", LIVE, fake.command("answers"))
     assert fake.kept.pipe is first
+    assert len(fake.starts()) == 1
+
+
+def test_two_threads_that_see_one_at_once_open_one(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The TUI's tick reads in a thread, while a pane on screen reads in the UI's."""
+    spawn = rlxd_pipe._spawn_pipe
+
+    def slowly(command: tuple[str, ...]) -> subprocess.Popen[bytes]:
+        time.sleep(0.3)
+        return spawn(command)
+
+    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", slowly)
+    command = fake.command("answers")
+    threads = [
+        threading.Thread(target=fake.kept.heard_by_process, args=("pty.list", LIVE, command))
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    pipe = fake.kept.pipe
+    assert pipe is not None
+    _until("it said hello", lambda: pipe.ready)
     assert len(fake.starts()) == 1
 
 
