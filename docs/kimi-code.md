@@ -287,9 +287,8 @@ managers first)") until it is restarted, and a manager passes its contracts by p
   depends on it. Nothing was added. Only a 401, or a 403 carrying Kimi's own authentication
   error, counts as a refusal.
   - *"The API Key appears to be invalid or may have expired."* The key is mistyped, revoked
-    or expired, or the account's plan doesn't include Kimi Code. Make a new key in the Kimi
-    Code Console, and check that the plan includes Kimi Code. In a Kimi Business workspace,
-    that means your seat has to include Kimi Code.
+    or expired. Make a new key in the Kimi Code Console. If a brand-new key is refused too,
+    the refusal is on Kimi's side: ask Kimi support.
   - *"Invalid Authentication."* This is usually a Kimi Open Platform key (platform.kimi.ai,
     `api.moonshot.ai`), which doesn't work on Kimi Code. Use a key from the Kimi Code
     Console.
@@ -302,8 +301,8 @@ managers first)") until it is restarted, and a manager passes its contracts by p
   `rlx accounts add --kimi --slot <slot>`.
 - **The plan has no Kimi Code.** Kimi can take the key and still turn the account away with
   "Your current subscription does not have access to Kimi Code right now…". It may take the
-  key at the add and answer its usage, and only refuse prompts. It did that on 2026-12-13.
-  So the first sign may be a session where every prompt fails with this message. When Kimi
+  key at the add and answer its usage, and only refuse prompts. So the first sign may be a
+  session where every prompt fails with this message. When Kimi
   gives this answer to one of rlx's own checks, rlx says "Kimi says the account's plan has
   no Kimi Code access" with Kimi's words:
   - at the add, nothing is added, and replacing a key with `--slot` leaves the account as
@@ -317,10 +316,13 @@ managers first)") until it is restarted, and a manager passes its contracts by p
   account again, with the same key.
 - **Kimi's other 403s.** Kimi can say it's "unable to verify your membership benefits at
   this time", or that the plan doesn't cover a model or a context length. None of these
-  means the key is wrong or the plan has no Kimi Code. rlx shows Kimi's words as an answer
-  it couldn't read, and the next read asks again. For the first one, Kimi's advice is to wait
-  and retry. Nothing is held against the account: automatic choice still takes it. At the
-  add, rlx says the key could not be checked, with Kimi's words, and adds nothing.
+  means the key is wrong or the plan has no Kimi Code: Kimi took the key and wouldn't
+  answer. `rlx accounts usage` says "Kimi took the key and would not answer" with Kimi's
+  words, and the Accounts page shows "Kimi: could not be read", with Kimi's words when you
+  hover. `rlx doctor --live` shows the key ✓, then the account ✗ with Kimi's words. The next
+  read asks again. For the first one, Kimi's advice is to wait and retry. Nothing is held
+  against the account: automatic choice still takes it. At the add, rlx says the key could
+  not be checked, with Kimi's words, and adds nothing.
 - **An error from in front of Kimi.** A 403 from Kimi's edge (a Cloudflare block page)
   or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take. At
   the add, it says "the key could not be checked with Kimi (… HTTP 403) — nothing was added",

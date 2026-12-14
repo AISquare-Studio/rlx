@@ -2033,6 +2033,9 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
         "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
         "a seat that includes it); until Kimi answers it again no automatic choice takes it"
     ),
+    # Kimi took the key and said why it would not answer (its words are the reason): the next
+    # read asks again, and nothing done here makes Kimi answer sooner.
+    UsageCause.turned_away: None,
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
 ``core.program.word``) filled in by :func:`usage_fix`; ``None``
@@ -5129,6 +5132,7 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
         UsageCause.not_reported,
         UsageCause.unreachable,
         UsageCause.http_error,
+        UsageCause.turned_away,
         UsageCause.bad_answer,
         UsageCause.read_failed,
         UsageCause.rate_limited,
@@ -5137,8 +5141,9 @@ _UNREAD_ROOM: frozenset[UsageCause] = frozenset(
     }
 )
 """A Kimi-backed slot's readings with no figures that still leave it room when it has no limit
-mark (:func:`headroom_decision`): nothing said of its key or its quota. Not ``key_refused``
-(every request on it would fail) nor ``token_missing`` (no key file)."""
+mark (:func:`headroom_decision`): nothing said of its key or its quota, nor held against it
+(``turned_away``: Kimi took the key and said why it would not answer). Not ``key_refused`` or
+``plan_refused`` (every request on it would fail) nor ``token_missing`` (no key file)."""
 
 PICK_MAX_AGE_SECONDS = 60.0
 """How old a reading a LAUNCH's headroom pick may use (:func:`choose`): one minute.

@@ -90,6 +90,13 @@ KIMI_401 = (401, b'{"error":{"type":"invalid_authentication_error","message":"In
 #: A 403 that is Kimi's own authentication error. Never a permission error's type: Kimi sends
 #: ``permission_denied_error`` once it has taken the key (manager, board seq 16548).
 KIMI_AUTH_403 = (403, b'{"error":{"type":"authentication_error","message":"key revoked"}}')
+#: Kimi's other 403: it took the key and would not answer (its error reference's words for
+#: membership it could not verify just then, which it asks to retry). Held against nothing.
+KIMI_TURNED_AWAY_403 = (
+    403,
+    b'{"error":{"type":"permission_denied_error","message":"We\'re unable to verify your '
+    b'membership benefits at this time."}}',
+)
 #: Kimi's 403 to a good key on a plan without Kimi Code, as ``POST /v1/messages`` answered a Kimi
 #: Business account (2026-12-13): the key taken, the plan refused.
 PLAN_WORDS = (
@@ -796,8 +803,8 @@ def _park(
 
 @pytest.mark.parametrize(
     "answer",
-    [(404, b"{}"), EDGE_403, (503, b""), OSError("timed out")],
-    ids=["not-reported-404", "edge-403", "503", "timeout"],
+    [(404, b"{}"), EDGE_403, (503, b""), OSError("timed out"), KIMI_TURNED_AWAY_403],
+    ids=["not-reported-404", "edge-403", "503", "timeout", "turned-away-403"],
 )
 @pytest.mark.parametrize("message", [KIMI_5H, KIMI_WEEK, KIMI_MONTH], ids=["5h", "week", "month"])
 def test_with_no_kimi_figures_an_unmarked_opted_in_kimi_slot_has_room(
@@ -810,7 +817,8 @@ def test_with_no_kimi_figures_an_unmarked_opted_in_kimi_slot_has_room(
 ) -> None:
     """The tester's blocker 2 (board seq 31235), with R1's B2 refinement (seq 31309): /usages
     gives no figures for either Kimi key (none reported, or none readable now: an edge's 403, a
-    5xx, a timeout), so Kimi's limits come from its errors alone. A Kimi row's automatic
+    5xx, a timeout; or Kimi took the key and would not answer, task #2), so Kimi's limits come
+    from its errors alone. A Kimi row's automatic
     hand-over and a switch by hand with no --to both take the other opted-in Kimi slot, which
     has no limit mark, never the whole order's Anthropic rank 1; once that slot is marked by
     any of Kimi's three limits, neither moves it and the hook starts no hand-over that could

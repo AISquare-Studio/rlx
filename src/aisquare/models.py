@@ -456,6 +456,10 @@ class UsageCause(StrEnum):
     # ``agent_adapters.claude_kimi.plan_refused``, a plan or seat without Kimi Code): out of
     # every automatic choice until Kimi answers it again
     plan_refused = "plan_refused"
+    # the provider took the key and would not answer (a Kimi-backed slot's other 403: membership
+    # it could not verify just then, a model the plan lacks:
+    # ``agent_adapters.claude_kimi.turned_away``): a reading not taken, held against nothing
+    turned_away = "turned_away"
 
 
 class ClaudeUsage(BaseModel):

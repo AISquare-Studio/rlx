@@ -38,7 +38,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from aisquare.core import atomic
 from aisquare.core import claude_accounts as core
@@ -118,16 +118,18 @@ _INACTIVE = re.compile(r"\bnot found or is no longer active\b", re.IGNORECASE)
 """Kimi's 401 for an account that is gone or disabled (the same reference)."""
 
 
+KIMI_SIDE: Final = "if a brand-new key is refused too, it is on Kimi's side: ask Kimi support"
+"""The last word on a refused key: Kimi Business Console keys got Kimi's 401 "invalid or may
+have expired" from every client, Claude Code itself included (board seq 16733, 2026-12-14), so
+past a new key nothing here, nor the plan, mends it."""
+
+
 def refusal_fix(words: str | None) -> str:
     """What to do about a key Kimi refused, by Kimi's ``words``: an Open Platform key's fix only
     where Kimi says "Invalid Authentication", the case its reference gives it for; an account
-    to check where Kimi says it is gone; else (the key "invalid or may have expired", or words
-    rlx does not know) a new Console key on a plan that includes Kimi Code. With no words at
-    all, both of the likely causes."""
-    plan = (
-        "check that the account's plan includes Kimi Code (a Kimi Business member needs a seat "
-        "that includes it)"
-    )
+    to check where Kimi says it is gone; else (the key "invalid or may have expired", words rlx
+    does not know, or none) a new Console key, then Kimi's support (:data:`KIMI_SIDE`). Never
+    the plan: a plan without Kimi Code is Kimi's 403 (:class:`NoKimiCode`), not a refused key."""
     if words and _OPEN_PLATFORM.search(words):
         return (
             f"use a key from {CONSOLE}; a Kimi Open Platform key or base URL (platform.kimi.ai, "
@@ -139,8 +141,8 @@ def refusal_fix(words: str | None) -> str:
             f"key in {CONSOLE}"
         )
     if words:
-        return f"make a new key in {CONSOLE}, and {plan}"
-    return f"use a key from {CONSOLE} (a Kimi Open Platform key does not work here), and {plan}"
+        return f"make a new key in {CONSOLE}; {KIMI_SIDE}"
+    return f"use a key from {CONSOLE} (a Kimi Open Platform key does not work here); {KIMI_SIDE}"
 
 
 def check_key(
@@ -158,8 +160,9 @@ def check_key(
     the key itself (a 401, or a 403 that is Kimi's own authentication error), in Kimi's words
     with the fix they call for (:func:`refusal_fix`); :class:`NoKimiCode` as soon as one takes
     the key and says the plan has no Kimi Code (``claude_kimi.plan_refused``);
-    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, Kimi's other 403s
-    (membership it could not verify just then: try again), a 5xx. The key is
+    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx, or Kimi's
+    other 403s, which take the key and answer nothing (``claude_kimi.turned_away``: membership
+    it could not verify just then, which Kimi asks to retry). The key is
     sent and never said: no message here quotes it, Kimi's words redacted of it
     (``claude_kimi.kimi_words``)."""
     get = fetch or accounts_service.http_get

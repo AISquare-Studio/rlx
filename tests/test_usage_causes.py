@@ -104,6 +104,12 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
         "move the Kimi account to a plan that includes Kimi Code (a Kimi Business member needs "
         "a seat that includes it); until Kimi answers it again no automatic choice takes it",
     ),
+    # A Kimi-backed slot whose key Kimi took, and whose read it would not answer: its words why.
+    UsageCause.turned_away: (
+        "Kimi took the key and would not answer (HTTP 403): Kimi said \"We're unable to verify "
+        'your membership benefits at this time."',
+        None,
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -165,6 +171,11 @@ def _reading(
         _kimi_backed(account)
         said = "Your current subscription does not have access to Kimi Code right now."
         body = {"error": {"type": "permission_error", "message": said}, "type": "error"}
+        return read((403, json.dumps(body).encode()))
+    if cause is UsageCause.turned_away:  # a Kimi-backed slot whose read Kimi would not answer
+        _kimi_backed(account)
+        said = "We're unable to verify your membership benefits at this time."
+        body = {"error": {"type": "permission_denied_error", "message": said}}
         return read((403, json.dumps(body).encode()))
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))

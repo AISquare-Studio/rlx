@@ -8,14 +8,16 @@ naming its plan ``Free`` and a 403 ``permission_error`` "Your current subscripti
 access to Kimi Code" on every prompt. So these cases, each said as itself:
 
 - **a key Kimi refuses** (401): Kimi's words, and the fix those words call for. "Invalid or may
-  have expired" is a new Console key on a plan with Kimi Code, never an Open Platform hint; that
-  hint is "Invalid Authentication"'s, the case Kimi's error reference gives it for;
+  have expired" is a new Console key, then Kimi's support if a brand-new key is refused too
+  (Business keys got it from every client, Claude Code's own included: board seq 16733); never
+  an Open Platform hint, which is "Invalid Authentication"'s, the case Kimi's error reference
+  gives it for, nor the plan, which is the 403's;
 - **a plan without Kimi Code** (Kimi's 403 that says the subscription "does not have access to
   Kimi Code", typed either way): its own reading, never "refused the key", at the add, in
   ``accounts usage`` and in ``doctor --live``, with the plan's fix;
 - **Kimi's other permission 403s** (membership it could not verify just then, a model or a
-  context length not on the plan): a reading not taken, with Kimi's words, never a refused key
-  nor "no Kimi Code", recording nothing against the slot.
+  context length not on the plan): the key taken and nothing answered (``turned_away``), in
+  Kimi's words, never a refused key nor "no Kimi Code", recording nothing against the slot.
 
 The add never asks ``/me`` and never refuses on the tier it names (A4, withdrawn by the manager
 on 2026-12-13): the owner's premium seats were assigned while ``/me`` said ``Free``, so that tier
@@ -36,6 +38,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
+from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider
@@ -180,10 +183,18 @@ def test_a_key_kimi_says_is_invalid_or_expired_quotes_kimi_and_never_blames_the_
     assert f'Kimi said "{EXPIRED}"' in said, "Kimi's words, once: both regions said the same"
     assert said.count(EXPIRED) == 1, said
     assert "make a new key in the Kimi Code Console" in said, said
-    assert "check that the account's plan includes Kimi Code" in said, said
-    assert "a Kimi Business member needs a seat that includes it" in said, said
-    # It WAS a Console key: nothing says or implies it is an Open Platform one.
-    for wrong in ("Open Platform", "platform.moonshot", "platform.kimi", "moonshot"):
+    assert said.endswith(kimi_slots.KIMI_SIDE), said
+    # It WAS a Console key: nothing says or implies it is an Open Platform one. Nor the plan
+    # (round 2 of #958, board seq 16758): Business keys got this 401 from every client, so a
+    # Business member sent to their admin for a seat would ask for one they have.
+    for wrong in (
+        "Open Platform",
+        "platform.moonshot",
+        "platform.kimi",
+        "moonshot",
+        "plan",
+        "seat",
+    ):
         assert wrong not in said, (wrong, said)
     _key_said_nowhere(said)
     _nothing_added(installed, KEY)
@@ -230,7 +241,7 @@ def test_invalid_authentication_keeps_the_open_platform_hint_beside_kimis_words(
     ("words", "fix", "not_said"),
     [
         (EXPIRED, "make a new key in the Kimi Code Console", "Open Platform"),
-        (INVALID_AUTH, "a Kimi Open Platform key or base URL", "plan includes"),
+        (INVALID_AUTH, "a Kimi Open Platform key or base URL", "Kimi support"),
         (INACTIVE, "check that the Kimi account is still active", "Open Platform"),
         ("Something Kimi has not said before", "make a new key", "Open Platform"),
         (None, "a Kimi Open Platform key does not work here", "still active"),
@@ -242,8 +253,10 @@ def test_each_of_kimis_401s_gets_the_fix_its_own_words_call_for(
 ) -> None:
     said = kimi_slots.refusal_fix(words)
     assert fix in said and not_said not in said, said
-    if words is None:  # no words at all: both likely causes, the plan's among them
-        assert "plan includes Kimi Code" in said, said
+    # The plan is the 403's (NoKimiCode), never a refused key's, whatever Kimi's words.
+    assert "plan" not in said and "seat" not in said, said
+    if words is None or words in (EXPIRED, "Something Kimi has not said before"):
+        assert said.endswith(kimi_slots.KIMI_SIDE), said
 
 
 def test_two_regions_that_refuse_in_different_words_are_each_quoted() -> None:
@@ -304,19 +317,23 @@ def test_kimis_403_for_a_plan_without_kimi_code_is_its_own_reading_never_a_refus
     [UNVERIFIED, NO_MODEL, NO_CONTEXT, "您当前的订阅无权访问 Kimi Code", None],
     ids=["membership-unverified", "model", "context", "localised", "no-words"],
 )
-def test_kimis_other_permission_403s_are_a_reading_not_taken_never_a_refused_key(
+def test_kimis_other_permission_403s_took_the_key_and_answered_nothing_never_a_refused_key(
     kind: str, message: str | None
 ) -> None:
     """Reviewer's MAJOR 1 and 2 on #958: a permission 403 comes after Kimi took the key, so it is
     never a refused key, whichever path typed it; and only Kimi's words for "no Kimi Code" are the
-    plan's. The rest are readings not taken: Kimi asks to retry the first, and a plan short of a
-    model or a context length has Kimi Code."""
+    plan's. The rest took the key and answered nothing (round 2: never "key ✗"): Kimi asks to
+    retry the first, and a plan short of a model or a context length has Kimi Code."""
     error = {"type": kind, **({"message": message} if message else {})}
     body = json.dumps({"error": error}).encode()
 
-    assert claude_kimi.KimiAnswer("u", 403, body).reading == "unreadable"
+    assert claude_kimi.KimiAnswer("u", 403, body).reading == "turned_away"
+    assert claude_kimi.turned_away(403, body)
     assert not claude_kimi.key_refused(403, body)
     assert not claude_kimi.plan_refused(403, body)
+    # Never the edge's 403, a refused key's, the plan's, or another status.
+    for other in (EDGE_403, KIMI_AUTH_403, KIMI_PLAN_403, (401, body), (500, body)):
+        assert not claude_kimi.turned_away(*other), other
 
 
 @pytest.mark.parametrize("kind", ["permission_error", "permission_denied_error"])
@@ -333,15 +350,42 @@ def test_kimis_other_403s_record_nothing_keep_the_slot_choosable_and_say_kimis_w
     reading = service.usage(slot, fetch=kimi)
     service.read_usage([slot], fetch=kimi)
     (row,) = diagnostics._provider_slot_checks(live=True)
+    status = service.describe(slot)
+    cell = accounts_view.problem_words(status, reading).plain
+    tooltip = accounts_view.problem_tooltip(status, reading) or ""
 
-    assert reading.cause is UsageCause.http_error, reading
-    assert reading.reason == f'HTTP 403 from Kimi\'s usage endpoint: Kimi said "{message}"'
+    said = f'{claude_kimi.TURNED_AWAY} (HTTP 403): Kimi said "{message}"'
+    assert reading.cause is UsageCause.turned_away, reading
+    assert reading.reason == said, reading.reason
     assert not service.key_refused(slot)
     assert [a.slot for a in service.auto_pickable([slot])] == [slot.slot]
-    assert f'nothing said of the key: Kimi said "{message}"' in row.detail, row.detail
-    for text in (reading.reason or "", row.detail, reading.fix or "", row.fix or ""):
-        for wrong in (claude_kimi.PLAN_REFUSED, "plan ✗", "Kimi refused", "re-add"):
+    # The doctor (round 2, board seq 16758): the key taken, and what Kimi said; never "key ✗".
+    assert "key ✓ accepted" in row.detail and f"account ✗ {said}" in row.detail, row.detail
+    # The Accounts page's cell: never a "server error"; Kimi's words on hover.
+    assert cell == f"! {accounts_view.PROBLEM_WORDS[UsageCause.turned_away]}", cell
+    assert "server error" not in cell and said in tooltip, (cell, tooltip)
+    for text in (reading.reason or "", row.detail, reading.fix or "", row.fix or "", tooltip):
+        for wrong in (claude_kimi.PLAN_REFUSED, "plan ✗", "key ✗", "Kimi refused", "re-add"):
             assert wrong not in text, (wrong, text)
+
+
+def test_the_doctor_says_kimis_words_for_a_5xx_and_none_for_the_edges_403(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither says anything of the key (the next --live asks again); Kimi's own words, when it
+    gave some, say why, and an edge's page says none."""
+    _kimi_slot("five")
+    kimi = _serve(monkeypatch, Kimi({"models": (503, b'{"error":"overloaded"}')}))
+
+    (row,) = diagnostics._provider_slot_checks(live=True)
+    url = "https://api.kimi.ai/coding/v1/models"
+    said = f'key ✗ HTTP 503 from {url}, nothing said of the key: Kimi said "overloaded"'
+    assert said in row.detail, row.detail
+
+    kimi.answers["models"] = EDGE_403
+    (row,) = diagnostics._provider_slot_checks(live=True)
+    assert f"key ✗ HTTP 403 from {url}, nothing said of the key" in row.detail, row.detail
+    assert "Kimi said" not in row.detail and "account ✗" not in row.detail, row.detail
 
 
 def test_the_add_says_kimi_could_not_verify_the_membership_just_then_and_adds_nothing(

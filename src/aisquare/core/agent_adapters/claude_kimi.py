@@ -14,7 +14,8 @@ Kimi refuses (:data:`KEY_REFUSED`, cause ``key_refused``): revoked or wrong, re-
 never room. A 403 in which Kimi says the subscription "does not have access to Kimi Code" says
 the key is good and the account's plan has no Kimi Code (:data:`PLAN_REFUSED`, cause
 ``plan_refused``: measured 2026-12-13 on a Kimi Business account's ``POST /v1/messages``), which
-no new key mends. Kimi's other permission 403s are readings not taken. Kimi's own words go
+no new key mends. Kimi's other 403s took the key and answered nothing (:data:`TURNED_AWAY`,
+cause ``turned_away``): readings not taken, held against nothing. Kimi's own words go
 with each (:func:`kimi_words`: capped, cleaned, the key never in them). A 403 from the edge in
 front of Kimi (Cloudflare answers one to a request with no ``User-Agent``, measured 2026-12-03:
 every request here sends one), a 5xx, a timeout or no network is a reading not taken now; an
@@ -113,6 +114,12 @@ PLAN_REFUSED: Final = "Kimi says the account's plan has no Kimi Code access"
 figures: the key is good, the plan is not, so every request on it fails the same way until the
 plan changes. Never "refused the key": a new key on the same plan fails alike."""
 
+TURNED_AWAY: Final = "Kimi took the key and would not answer"
+"""Why a slot has no figures, or the doctor no model list, when Kimi answers a 403 of its own
+that neither refuses the key nor says the plan has no Kimi Code (:func:`turned_away`):
+membership it could not verify just then, a model or context length the plan lacks. Kimi's
+words say which; nothing is held against the key or the slot."""
+
 PLAN_FIX: Final = (
     "move the Kimi account to a plan that includes Kimi Code (from Plus up; a Kimi Business "
     "member needs a seat that includes it, which the workspace's admin assigns)"
@@ -201,6 +208,16 @@ def key_refused(status: int, body: Any) -> bool:
     return found is not None and found[0] in _AUTH_ERRORS
 
 
+def turned_away(status: int, body: Any) -> bool:
+    """Whether a Kimi answer ``status``/``body`` is Kimi's own 403 that is neither a refused key
+    (:func:`key_refused`) nor a plan without Kimi Code (:func:`plan_refused`): Kimi's other
+    permission errors, which come after it took the key. Never the edge's 403 (Cloudflare's
+    JSON, an HTML page), which says nothing of the key."""
+    if status != 403 or kimi_error(body) is None:
+        return False
+    return not plan_refused(status, body) and not key_refused(status, body)
+
+
 WORDS_CAP: Final = 200
 """The most of Kimi's own words rlx relays (:func:`kimi_words`)."""
 
@@ -260,7 +277,9 @@ def quoted(words: str | None) -> str:
     return f': Kimi said "{words}"' if words else ""
 
 
-Reading = Literal["answered", "refused", "plan_refused", "not_there", "rate_limited", "unreadable"]
+Reading = Literal[
+    "answered", "refused", "plan_refused", "turned_away", "not_there", "rate_limited", "unreadable"
+]
 """What one answer from Kimi says (:attr:`KimiAnswer.reading`)."""
 
 
@@ -309,11 +328,12 @@ class KimiAnswer:
         usage read, the doctor and the add command's key check: ``answered`` (2xx);
         ``refused``, the key itself (:func:`key_refused`: a 401, or a 403 that is Kimi's own
         authentication error); ``plan_refused``, the key taken and the account's plan without
-        Kimi Code (:func:`plan_refused`: a 403 in Kimi's words for that); ``not_there`` (404:
-        nothing kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
+        Kimi Code (:func:`plan_refused`: a 403 in Kimi's words for that); ``turned_away``, the
+        key taken and the request not answered (:func:`turned_away`: Kimi's other 403s, a model
+        not on the plan, membership it could not verify just then); ``not_there`` (404: nothing
+        kept at that path for this key); ``rate_limited`` (429); and ``unreadable`` for
         everything else, nothing said of the key: no answer (no network, a timeout, TLS), an
-        edge's 403, Kimi's other permission 403s (a model not on the plan, membership it could
-        not verify just then), a 5xx."""
+        edge's 403, a 5xx."""
         status = self.status
         if status is None:
             return "unreadable"
@@ -323,6 +343,8 @@ class KimiAnswer:
             return "plan_refused"
         if key_refused(status, self.body):
             return "refused"
+        if turned_away(status, self.body):
+            return "turned_away"
         if status == _NOT_THERE:
             return "not_there"
         if status == 429:
@@ -463,8 +485,9 @@ def usage(
     :data:`PLAN_REFUSED` (cause ``plan_refused``), each with Kimi's words (:func:`kimi_words`);
     a 404, or an answer with no window, is
     :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
-    an edge's 403, Kimi's other 403s, a 5xx or no answer is a reading not taken now, said as
-    what it is (with Kimi's words when it gave some)."""
+    Kimi's other 403s (:data:`TURNED_AWAY`, cause ``turned_away``), an edge's 403, a 5xx or no
+    answer is a reading not taken now, said as what it is (with Kimi's words when it gave
+    some)."""
     key = read_key(provider)
     if key is None:
         said = key_file_reason(provider)
@@ -486,6 +509,8 @@ def usage(
         return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status}){words}", now)
     if reading == "plan_refused":
         return _unread(UsageCause.plan_refused, f"{PLAN_REFUSED} (HTTP {status}){words}", now)
+    if reading == "turned_away":
+        return _unread(UsageCause.turned_away, f"{TURNED_AWAY} (HTTP {status}){words}", now)
     if reading == "not_there":
         return _unread(UsageCause.not_reported, NOT_REPORTED, now)
     if reading == "rate_limited":
@@ -497,8 +522,8 @@ def usage(
             fetched_at=now,
         )
     if status != 200:
-        # An edge's 403 (no word of Kimi's on the key), Kimi's other 403s, a 5xx: no reading
-        # now, the next read asks again. Kimi's words, when it gave some, say why.
+        # An edge's 403 (no word of Kimi's on the key), a 5xx: no reading now, the next read
+        # asks again. Kimi's words, when it gave some, say why.
         return _unread(
             UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint{words}", now
         )
@@ -1055,7 +1080,8 @@ def checks(
     """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
     the key file there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``);
     the endpoint answering; the key accepted (:func:`key_refused`) and the plan serving Kimi
-    Code (:func:`plan_refused`); the pinned model in ``{api_base}/models``. ``fetch`` ``None``
+    Code (:func:`plan_refused`), or what Kimi said when it took the key and answered nothing
+    (:func:`turned_away`); the pinned model in ``{api_base}/models``. ``fetch`` ``None``
     (a doctor that stays on this machine) stops after the key file. Every fix that needs a new
     key names the one command (:func:`rekey_fix`) for ``slot``; a plan's names the plan
     (:data:`PLAN_FIX`). Never says the key."""
@@ -1140,9 +1166,13 @@ def checks(
         found.append(Check("key", True, "accepted"))
         found.append(Check("plan", False, f"{PLAN_REFUSED} (HTTP {status}){words}", PLAN_FIX))
         return found
+    if answer.reading == "turned_away":
+        # The key was taken too: what Kimi said, never a bad key. The next --live asks again.
+        found.append(Check("key", True, "accepted"))
+        found.append(Check("account", False, f"{TURNED_AWAY} (HTTP {status}){words}"))
+        return found
     if status != 200:
-        # An edge's 403, Kimi's other 403s, a 5xx: nothing said of the key, which the next
-        # --live asks again.
+        # An edge's 403, a 5xx: nothing said of the key, which the next --live asks again.
         found.append(
             Check("key", False, f"HTTP {status} from {url}, nothing said of the key{words}")
         )

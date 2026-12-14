@@ -549,6 +549,7 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.not_reported: "Kimi: no usage figures",
     UsageCause.key_refused: "Kimi refused the key",
     UsageCause.plan_refused: "Kimi: plan lacks Kimi Code",
+    UsageCause.turned_away: "Kimi: could not be read",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
