@@ -54,7 +54,17 @@ Where it finds one of the above:
   matches exactly that: Kimi Code asks the person, in its own approval, with the command;
 - in Never Ask, where nobody answers, it refuses the call and says why;
 - where it cannot read the session's mode or the home's rule, it refuses too, and says
-  which: an ask nobody would see is no ask.
+  which: an ask nobody would see is no ask;
+- where the shell Kimi Code runs it in may be no POSIX shell, it refuses (:func:`shell_unknown`):
+  the mark is a no-op only in one.
+
+The mark is a no-op in every shell Kimi Code 2.9.0's Bash tool runs a command in, read on its
+source: ``<shell> -c "cd '<cwd>' && <command>"``, the command passed whole (no file, no new
+line rewritten; on Windows only ``>NUL`` becomes ``>/dev/null``), in ``/bin/bash``,
+``/usr/bin/bash`` or ``/usr/local/bin/bash``, else ``/bin/sh``, and on Windows in Git Bash
+(``bash.exe`` beside the ``git.exe`` on its ``PATH``), or ``KIMI_SHELL_PATH``'s program,
+which it runs as bash unchecked. The mark's own line is ``: <words> &&`` and a new line,
+written here (the hook's reply is JSON, its new line an escape, so no CR reaches it).
 
 The session's mode is the last ``permission.set_mode`` its agents' wire journals record
 (Kimi Code journals each mode it commits: its flags', its config's, a ``/auto`` mid-session);
@@ -879,9 +889,33 @@ def _invalid_rule(rule: object) -> str | None:
 # ---- the hook ---------------------------------------------------------------------------
 
 
-def decide(payload: Mapping[str, Any], home: Path | None) -> dict[str, Any] | None:
+def shell_unknown(environ: Mapping[str, str], platform: str) -> str | None:
+    """Why the shell Kimi Code runs a Bash command in may be no POSIX shell, where :data:`MARK`
+    is no no-op: on Windows, a ``KIMI_SHELL_PATH`` that names no ``bash`` or ``sh`` (Kimi
+    Code runs it with ``-c`` as it would Git Bash, unchecked). ``None`` where it is one:
+    elsewhere Kimi Code reads no ``KIMI_SHELL_PATH``, and runs bash or ``/bin/sh``."""
+    if platform != "win32":
+        return None
+    named = environ.get("KIMI_SHELL_PATH", "").strip()
+    program = re.split(r"[\\/]", named)[-1].lower().removesuffix(".exe")
+    if not named or program in {"bash", "sh"}:
+        return None
+    return (
+        f"Kimi Code runs its Bash commands in KIMI_SHELL_PATH's {named!r} here, which rlx "
+        "cannot tell is a POSIX shell, where its ask is sure to come first"
+    )
+
+
+def decide(
+    payload: Mapping[str, Any],
+    home: Path | None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    platform: str = sys.platform,
+) -> dict[str, Any] | None:
     """Kimi Code's ``PreToolUse`` reply for ``payload``: ``None`` to let it run as it is, else
-    ``{"hookSpecificOutput": …}`` with the command marked to be asked about, or refused."""
+    ``{"hookSpecificOutput": …}`` with the command marked to be asked about, or refused.
+    ``environ`` and ``platform`` are the hook's (:func:`shell_unknown`)."""
     if payload.get("tool_name") != "Bash":
         return None
     tool_input = payload.get("tool_input")
@@ -922,6 +956,9 @@ def decide(payload: Mapping[str, Any], home: Path | None) -> dict[str, Any] | No
                 f"; `{program.words('agents', 'connect', 'kimi')}` writes the rule"
             ),
         )
+    unknown = shell_unknown(os.environ if environ is None else environ, platform)
+    if unknown is not None:
+        return _refuse(what, unknown)
     if command.startswith(MARK):
         return None  # marked already: the rule asks
     marked = f"{MARK}, {what} &&\n{command}"

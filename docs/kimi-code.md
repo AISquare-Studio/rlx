@@ -565,6 +565,9 @@ asks (see below). When it finds one of the commands above:
 - When rlx can't tell which mode the session runs in, or the ask rule isn't in
   `config.toml` (a `[permission]` that writes `rules = [...]` inline can't take it), the
   hook refuses too, and the reason names what's missing.
+- The no-op line works in bash and sh, which is where Kimi Code runs Bash commands: bash or
+  `/bin/sh`, and Git Bash on Windows. If `KIMI_SHELL_PATH` points Kimi Code at another
+  program on Windows, the hook refuses these commands instead.
 
 A plain `git push`, `git push origin feature`, `gh pr view` and `gh pr create` run as
 before. What it can't know is handled like the commands above, so it may ask about a
