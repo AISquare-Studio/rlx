@@ -742,6 +742,8 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the bus to itself (20,000 events, 32 MiB), so it never pushes another topic's events
   out. A stream that ends with its PTY always says that the process ended before its reply,
   by the `pty.exited` or a screen with `exited: true`, however far behind the client is.
+  What the client asks on the connection is read between the stream's batches, so a key into a
+  program that prints faster than its client reads is not behind the rest of that.
 - **A new size is told** (#89). A resize that changes the size sends every `pty.subscribe`
   stream of the PTY a fresh `pty.snapshot`, after the output printed before it. The first
   comes at once. While a person drags, at most one comes every 100 ms, and the last is the

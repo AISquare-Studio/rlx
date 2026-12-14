@@ -355,17 +355,23 @@ def test_one_whose_process_reads_nothing_holds_nobody_up_and_is_ended(fake: Fake
 
 
 def test_the_tuis_end_waits_for_what_is_still_to_be_written_and_not_for_its_answer(
-    fake: Fake,
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A key typed as the TUI quits: the process that carries it outlives this one, its writer
     does not."""
+    monkeypatch.setattr(rlxd_pipe, "WRITTEN_SECONDS", 20.0)
+    monkeypatch.setattr(rlxd_pipe, "ANSWER_SECONDS", 20.0)
+    monkeypatch.setattr(rlxd_pipe, "ENDED_SECONDS", 30.0)
+    answers: list[Any] = []
     pipe = rlxd_pipe.RlxdPipe(fake.command("silent"))
     _until("hello is answered", lambda: pipe.ready)
-    pipe.ask_on_pipe("pty.write", {"text": "x" * 30_000}, lambda _: None)
+    for _ in range(1000):
+        pipe.ask_on_pipe("pty.write", {"text": "x" * 30_000}, answers.append)
     pipe.finish()
-    asked = time.monotonic()
+    assert not pipe._written.is_set(), "there was nothing to wait for"
     rlxd_pipe.stop_keeping()
-    assert pipe._written.is_set() and time.monotonic() - asked < rlxd_pipe.WRITTEN_SECONDS
+    assert pipe._written.is_set() and answers == [], "it waited for too little, or too much"
+    pipe.let_go()
 
 
 def test_the_tuis_end_ends_it_for_good(fake: Fake) -> None:

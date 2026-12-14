@@ -627,6 +627,28 @@ def test_the_copies_are_read_while_another_comes(control: RlxdControl) -> None:
         adds.join()
 
 
+def test_only_a_copy_made_since_the_press_is_told_as_not_taken(
+    monkeypatch: pytest.MonkeyPatch, clipboard_on: Callable[[bool], None]
+) -> None:
+    """A copy an agent printed by itself is no answer to the click that comes after it."""
+    Pipe.made = []
+    monkeypatch.setattr(rlxd_pipe, "RlxdPipe", Pipe)
+    monkeypatch.setattr(upgrade_daemons, "find_rlxd", lambda *a: upgrade_daemons.Rlxd(("rlxd",)))
+    clipboard_on(False)
+
+    async def drive() -> None:
+        view = rlxd_host.RlxdView("rlxd/pty")
+        app = Host(view, PTY)
+        async with app.run_test(size=(80, 20)):
+            view.copied("by itself")
+            at_the_press = frozenset(view.list_buffers())
+            assert not app.pane._copy_not_taken(view, at_the_press) and app.notices == []
+            view.copied("after a drag")
+            assert app.pane._copy_not_taken(view, at_the_press) and len(app.notices) == 1
+
+    run(drive())
+
+
 def test_with_pane_clipboard_off_a_copy_is_noted_and_its_text_is_kept_nowhere(
     control: RlxdControl, clipboard_on: Callable[[bool], None]
 ) -> None:
