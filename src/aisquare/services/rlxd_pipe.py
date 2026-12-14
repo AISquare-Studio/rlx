@@ -215,7 +215,7 @@ class RlxdPipe:
         so it is ended as it is, however stuck."""
         self._end_waiting()
         self._outbox.put(None)
-        self._end_process()
+        self._kill_pipe()
 
     def finish(self) -> None:
         """Ends the connection once everything asked on it was answered, or after
@@ -230,7 +230,7 @@ class RlxdPipe:
             self._kept_until = min(self._kept_until, time.monotonic() + ANSWER_SECONDS)
         _FINISHING.add(self)
         self._outbox.put(b"")  # the writer looks again: all it was given is written by then
-        overdue = threading.Timer(ENDED_SECONDS, self._end_process)
+        overdue = threading.Timer(ENDED_SECONDS, self._kill_pipe)
         overdue.daemon = True
         self._overdue = overdue
         overdue.start()
@@ -239,7 +239,7 @@ class RlxdPipe:
         """Waits until what was asked before :meth:`finish` is written, ``seconds`` at most."""
         self._written.wait(max(seconds, 0.0))
 
-    def _end_process(self) -> None:
+    def _kill_pipe(self) -> None:
         with contextlib.suppress(OSError):
             self._process.kill()
 
