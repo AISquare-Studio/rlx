@@ -429,13 +429,13 @@ about nothing at all.
 
 **How.** `rlx agents connect kimi`, and every launch, put two things in the home's
 `config.toml`: a `PreToolUse` hook on Bash (`python -E -P -m aisquare hook kimi-asks`), and
-one `[[permission.rules]]` ask rule. The hook splits each command into shell words and reads
-every command in it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`,
-`for`, `case`, functions, `{ }` and `( )`; in `sh -c` and `bash -c`, `eval` and `$(…)`;
-behind variable prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`,
-`setsid` or `flock`, `find -exec`, `script -c`, and `git -C <dir>`. It isn't a shell, so
-where it can't know, it asks (see below). When it finds
-one of the commands above:
+one `[[permission.rules]]` ask rule. The hook joins lines continued with a backslash, drops
+comments as a shell would, splits each command into shell words, and reads every command in
+it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`, `for`, `case`,
+functions, `{ }` and `( )`; in `sh -c` and `bash -c`, `eval` and `$(…)`; behind variable
+prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env`, `sudo`, `setsid` or `flock`,
+`find -exec`, `script -c`, and `git -C <dir>`. It isn't a shell, so where it can't know, it
+asks (see below). When it finds one of the commands above:
 
 - In Always Ask or Ask When Needed, it puts a no-op line in front,
   `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
@@ -455,10 +455,17 @@ before. What it can't know is handled like the commands above, so it may ask abo
 harmless command, but never lets a destructive one it can see through:
 
 - a push word only the shell knows: `git push origin $BRANCH`, `git push "$@"`, or
-  `git push origin "$(git branch --show-current)"` (write the branch, or `HEAD`, instead);
-- `git $CMD` or `gh pr $ACTION`, a git alias or a remote's push refspec set with `-c`,
-  `xargs` or `parallel` feeding `git` or `gh`, a script fed to a shell on stdin, a GraphQL
-  query read from a file or a variable;
+  `git push origin "$(git branch --show-current)"`. This is by design: under Never Ask such a
+  push is refused, and the agent is told to write the branch, or `HEAD`, instead;
+- code only the shell has, where the text names `git push` or `gh pr merge`/`delete`/`api`:
+  `$CMD`, `eval $CMD`, `bash -c "$CMD"`, `eval "$(printf …)"`, `source <(…)`, a shell fed by
+  `xargs`;
+- `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
+  to a shell on stdin, a GraphQL query read from a file or a variable;
+- a setting that makes a later plain push rewrite or delete: an alias that pushes, a
+  remote's push refspecs, or mirroring. That covers one set with `git -c`, in
+  `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by
+  `git remote add --mirror`;
 - shell syntax it doesn't follow (here-documents, a function that runs git by a variable)
   wrapped around a risky word anywhere in the text: `push` with a force, delete, mirror or
   prune flag, a `+`, `:` or `$` refspec, `pr merge`, `mergePullRequest`, `deleteRef`,

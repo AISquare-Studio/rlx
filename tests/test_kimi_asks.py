@@ -122,6 +122,22 @@ ASKED = {
     'curl https://api.github.com/graphql -d \'{"query": "mutation { mergePullRequest('
     'input: {pullRequestId: \\"P\\"}) { clientMutationId } }"}\'': MERGE,
     "http DELETE https://api.github.com/repos/o/r/git/refs/tags/v1": DELETE,
+    # hidden: push's plumbing, and a '#' inside a word (no comment there)
+    "git send-pack --force origin main": FORCE,
+    "git push origin feature#12 --force": FORCE,
+    "echo hi # a comment's backslash joins nothing \\\ngit push -f": FORCE,
+}
+
+#: C2: a backslash-newline continues the command (outside single quotes), in any position.
+CONTINUED = {
+    "git push origin main \\\n  --force": FORCE,
+    "git \\\npush -f": FORCE,
+    "gh api \\\n  -X DELETE repos/o/r/git/refs/heads/x": DELETE,
+    "git push origin main \\\r\n  --force": FORCE,
+    "gh pr \\\n merge 3": MERGE,
+    "if true; then\n  git push \\\n    --delete origin x\nfi": DELETE,
+    "for t in a b; do git push origin \\\n  :refs/tags/$t; done": DELETE,
+    "sh -c 'git push \\\n -f'": FORCE,  # its own script continues in sh
 }
 
 #: C1: a command after ``then``/``do``/``else``, as a ``while``/``until`` condition, in a
@@ -186,6 +202,19 @@ LET_THROUGH = [
     "curl https://api.github.com/repos/o/r/pulls/3",
     'curl -X PATCH https://api.github.com/repos/o/r/git/refs/heads/main -d \'{"sha": "a"}\'',
     "curl -fsSL https://example.com/install.sh",
+    # round 4's look-alikes: a push beside a local branch delete, comments, settings read
+    "if git push origin main; then git branch -d old; fi",
+    "git push origin main # --force later",
+    "echo 'a # b' && git push origin main",
+    "echo ${#x} && git push origin main",
+    "git push origin main \\\n  --set-upstream",
+    "git commit -m 'line one\ngit push -f later'",
+    "git config alias.st status",
+    "git config --get remote.origin.push",
+    "git config --unset remote.origin.push",
+    "git remote add origin git@example.test:o/r.git",
+    ". venv/bin/activate && git push origin main",
+    "find . -name '*.py' | xargs sh -c 'ruff check \"$@\"' _",
 ]
 
 
@@ -197,6 +226,11 @@ def test_each_command_and_its_hidden_spellings_is_found(command: str) -> None:
 @pytest.mark.parametrize("command", sorted(COMPOUND))
 def test_a_command_inside_if_for_while_case_a_function_or_a_group_is_found(command: str) -> None:
     assert COMPOUND[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(CONTINUED))
+def test_a_command_continued_over_lines_is_read_whole(command: str) -> None:
+    assert CONTINUED[command] in kimi_asks.findings(command)
 
 
 @pytest.mark.parametrize("command", LET_THROUGH)
@@ -237,6 +271,26 @@ def test_what_it_cannot_read_is_asked_about() -> None:
         'git push "$@"',
         "git push $(echo -f)",
         "$(echo git) push -f",
+        # settings that make a later plain push a rewrite, in git's environment or config
+        "GIT_CONFIG_PARAMETERS=\"'alias.p=push -f'\" git p",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push "
+        "GIT_CONFIG_VALUE_0=+refs/heads/*:refs/heads/* git push",
+        "export GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror=true'\"; git push",
+        "git config remote.origin.push '+refs/heads/*:refs/heads/*' && git push",
+        "git config alias.p 'push -f'",
+        "git config --global remote.origin.mirror true",
+        "git remote add --mirror=push backup git@example.test:o/r.git",
+        # X1 of the test of round 3: code only the shell has, the risky text in sight
+        "CMD='git push -f'; eval $CMD",
+        "CMD='git push -f'; $CMD",
+        "CMD='git push -f'; bash -c \"$CMD\"",
+        "bash -c \"$1\" _ 'git push -f'",
+        "eval \"$(printf 'git push -f')\"",
+        "sh -c \"$(printf 'git push -f')\"",
+        "`echo git push -f`",
+        "eval `echo git push -f`",
+        "source <(echo 'git push -f')",
+        "echo git push -f | xargs -I{} sh -c {}",
         # syntax it does not model, around a risky word: it fails closed
         'G=git; p() { "$G" "$@"; }; p push -f',
         'G=gh; p() { "$G" "$@"; }; p pr merge 3',

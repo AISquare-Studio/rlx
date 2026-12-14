@@ -21,18 +21,21 @@ Kimi Code (read on its source, ``agent-core-v2``) offers two seams, and neither 
   (``--auto``) every ask is approved by Kimi Code itself, only a deny holds.
 
 So rlx installs both, for every Kimi Code permission mode it offers. Its ``PreToolUse`` hook
-on ``Bash`` (:func:`main`, run as ``python -P -m aisquare hook kimi-asks``) splits the command
-into shell words (``shlex``) and reads each simple command in it: after ``&&``, ``||``, ``;``,
+on ``Bash`` (:func:`main`, run as ``python -P -m aisquare hook kimi-asks``) joins its
+backslash-continued lines and drops its comments as a shell would (:func:`_joined`), splits
+it into shell words (``shlex``) and reads each simple command in it: after ``&&``, ``||``, ``;``,
 ``|`` and new lines, after ``if``/``then``/``else``/``while``/``until``/``do`` and in ``{ }``
 and ``( )`` groups, in ``sh -c``/``bash -c``, ``eval``, ``$(…)`` and backticks, behind
 ``NAME=value`` prefixes and ``env``/``command``/``sudo``/``setsid``-like wrappers, in ``find
 -exec``, ``flock``, ``script -c`` and ``parallel``, ``git -C <dir>``/``-c k=v``, combined
 short flags (``-uf``). It is no shell, and FAILS CLOSED where it cannot know:
 
-- a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``), a ``git -c`` alias or remote
-  push spec, ``xargs`` feeding ``git``/``gh``, a shell reading its script from a pipe, a
-  GraphQL query from a file or a variable, text it cannot split, a hook that fails: each is
-  :data:`UNREAD`, asked about;
+- a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``); code only the shell has
+  (``$CMD``, ``eval $CMD``, ``bash -c "$CMD"``, ``source <(…)``) where the text names a push or
+  a ``gh`` merge; an alias or remote push spec set by ``git -c``, ``GIT_CONFIG_*``, ``git
+  config`` or ``git remote add --mirror``; ``xargs`` feeding ``git``/``gh`` or a shell; a
+  shell reading its script from a pipe; a GraphQL query from a file or a variable; text it
+  cannot split; a hook that fails: each is :data:`UNREAD`, asked about;
 - shell syntax it does not model (``if``/``for``/``while``/``case``, functions, groups,
   here-docs) around a risky word anywhere (:func:`_risky`: ``push`` then a force, delete,
   mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``; ``mergePullRequest``,
@@ -236,6 +239,7 @@ def findings(command: str) -> tuple[str, ...]:
 
 
 def _scan(source: str, found: set[str], depth: int) -> None:
+    source = _joined(source)
     if depth > _DEPTH:
         if _ROUGH.search(source):
             found.add(UNREAD)
@@ -249,6 +253,9 @@ def _scan(source: str, found: set[str], depth: int) -> None:
         if _ROUGH.search(source):
             found.add(UNREAD)
         return
+    for word in words:
+        if _sets_git_config(word):
+            found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
     for simple in _simple_commands(words):
         _command(simple, found, depth, source)
     if not found and _unmodelled(words) and _risky(words):
@@ -259,18 +266,25 @@ def _unmodelled(words: Sequence[str]) -> bool:
     """Whether ``words`` hold shell syntax :func:`_command` does not model: a reserved word,
     a group, a here-document."""
     return any(
-        word in _UNMODELLED or word.startswith("<<") or (word and set(word) <= set("()"))
+        word in _UNMODELLED
+        or word.startswith("<<")
+        or set(word) - {"\n"} in ({"("}, {")"}, {"(", ")"})
         for word in words
     )
 
 
 def _risky(words: Sequence[str]) -> bool:
     """Whether any of ``words`` reads as part of a force push, a remote delete or a merge,
-    wherever it stands: ``push`` (or ``git-push``) and after it a force, delete, mirror or
-    prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge``; a GraphQL mutation
-    that merges or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
+    wherever it stands in its simple command: ``push`` (or ``git-push``) and after it a force,
+    delete, mirror or prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge``; a
+    GraphQL mutation that merges or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
     pushed = pr = refs = rewrite = False
     for word in words:
+        if _separates(word):
+            if refs and rewrite:
+                return True
+            pushed = pr = refs = rewrite = False  # each simple command apart
+            continue
         if word == "push" or os.path.basename(word) in {"git-push", "git-push.exe"}:
             pushed = True
             continue
@@ -303,20 +317,56 @@ def _push_long(word: str) -> frozenset[str]:
     return frozenset().union(*(what for full, what in _PUSH_LONG.items() if full.startswith(name)))
 
 
+def _joined(source: str) -> str:
+    """``source`` as a shell has it before it splits words: each backslash-newline joined
+    (outside single quotes: ``git push origin main \\<NL> --force`` is one command), and each
+    comment dropped, a ``#`` that starts a word outside quotes, to the end of its line (one
+    inside a word, ``feature#12``, is the word's). A comment's backslash joins nothing."""
+    out: list[str] = []
+    quote = ""
+    at, end = 0, len(source)
+    while at < end:
+        char = source[at]
+        if char == "\\" and quote != "'":
+            if source.startswith("\n", at + 1) or source.startswith("\r\n", at + 1):
+                at += 2 if source[at + 1] == "\n" else 3
+                continue
+            out.append(source[at : at + 2])
+            at += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (not out or out[-1][-1:] in " \t\r\n;&|()<>"):
+            line_end = source.find("\n", at)
+            at = end if line_end < 0 else line_end
+            continue
+        out.append(char)
+        at += 1
+    return "".join(out)
+
+
 def _split(source: str) -> list[str]:
-    """``source``'s words and operators, a new line read as ``;``, a comment dropped."""
-    lexer = shlex.shlex(
-        source.replace("\r\n", "\n").replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>"
-    )
+    """``source``'s words and operators (:func:`_joined` first): a new line outside quotes is
+    an operator, as ``;`` is (:func:`_separates`); one inside quotes stays in its word, as a
+    ``sh -c`` script's own."""
+    lexer = shlex.shlex(source.replace("\r\n", "\n"), posix=True, punctuation_chars=";&|()<>\n")
     lexer.whitespace_split = True
-    lexer.commenters = "#"
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
     return list(lexer)
+
+
+def _separates(word: str) -> bool:
+    """Whether ``word`` ends a simple command: ``&&``, ``;``, ``|``, a new line, a group."""
+    return word in _SEPARATORS or (bool(word) and set(word) <= set(";&|()\n"))
 
 
 def _simple_commands(words: Sequence[str]) -> Iterable[list[str]]:
     current: list[str] = []
     for word in words:
-        if word in _SEPARATORS or (word and set(word) <= set(";&|()")):
+        if _separates(word):
             if current:
                 yield current
             current = []
@@ -335,17 +385,26 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         return
     name = os.path.basename(words[0])
     rest = words[1:]
+    rough = _ROUGH.search(source) is not None
+    if _unknowable(words[0]) and rough:
+        found.add(UNREAD)  # `$CMD`, `` `echo git push -f` ``: code only the shell has
     if name in _SHELLS:
         script = _shell_script(rest)
         if script is not None:
             _scan(script, found, depth + 1)
-        elif not any(not word.startswith(("-", "+")) for word in rest) and _ROUGH.search(source):
+            if (_unknowable(script) or xargs) and rough:
+                found.add(UNREAD)  # `bash -c "$CMD"`, `xargs sh -c {}`: a script rlx never sees
+        elif not any(not word.startswith(("-", "+")) for word in rest) and rough:
             found.add(UNREAD)  # a shell reading its script from stdin: a pipe, a heredoc
         return
+    if name in {"source", "."} and rough and (not rest or _unknowable(rest[0]) or "<" in rest[0]):
+        found.add(UNREAD)  # `source <(…)`, `. "$F"`: a script rlx never reads
     if xargs and name in {"git", "git.exe", "git-push", "git-push.exe", "gh", "gh.exe"}:
         found.add(UNREAD)  # xargs adds words rlx never sees
     if name == "eval":
         _scan(" ".join(rest), found, depth + 1)
+        if any(_unknowable(word) for word in rest) and rough:
+            found.add(UNREAD)  # `eval $CMD`, `eval "$(printf …)"`: code only the shell has
         return
     if name == "script":
         script = _shell_script(rest)
@@ -467,7 +526,11 @@ def _git(args: Sequence[str], found: set[str]) -> None:
     if at < len(args) and _unknowable(args[at]):
         found.add(UNREAD)  # `git $CMD …`: a push, for all rlx knows
         return
-    if at >= len(args) or args[at] != "push":
+    sub = args[at] if at < len(args) else ""
+    if sub in {"config", "remote"} and _sets_push(sub, args[at + 1 :]):
+        found.add(UNREAD)  # a setting that makes a later plain push a rewrite
+        return
+    if sub not in {"push", "send-pack"}:  # send-pack: push's plumbing, its flags alike
         return
     plain: list[str] = []
     rest = list(args[at + 1 :])
@@ -552,6 +615,35 @@ def _http(args: Sequence[str], found: set[str]) -> None:
 def _unknowable(word: str) -> bool:
     """Whether ``word`` is only known once the shell expands it: a ``$VAR``, a ``$(…)``."""
     return "$" in word or "`" in word
+
+
+def _sets_push(sub: str, args: Sequence[str]) -> bool:
+    """Whether ``git config …``/``git remote …`` sets what makes a later plain ``git push``
+    rewrite or delete: an alias that pushes, a remote's push refspecs or mirror, a remote
+    added ``--mirror`` (push)."""
+    plain = [word for word in args if not word.startswith("-")]
+    if sub == "remote":
+        return plain[:1] == ["add"] and any(word in {"--mirror", "--mirror=push"} for word in args)
+    for at, word in enumerate(plain):
+        if _rewrites_push(word) and at + 1 < len(plain):  # a key, and a value set for it
+            key = word.lower()
+            return not key.startswith("alias.") or any("push" in w for w in plain[at + 1 :])
+    return False
+
+
+_GIT_CONFIG_ENV = re.compile(r"(GIT_CONFIG_PARAMETERS|GIT_CONFIG_KEY_\d+)=(.*)", re.DOTALL)
+_PARAMETER_PUSH = re.compile(r"alias\.|remote\.[^=\s']*\.(?:push|mirror)\b", re.IGNORECASE)
+
+
+def _sets_git_config(word: str) -> bool:
+    """Whether ``word`` is an assignment that hands git a setting as ``-c`` would
+    (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_<n>``) that could make a push a rewrite."""
+    match = _GIT_CONFIG_ENV.fullmatch(word)
+    if match is None:
+        return False
+    if match.group(1) == "GIT_CONFIG_PARAMETERS":
+        return _PARAMETER_PUSH.search(match.group(2)) is not None
+    return _rewrites_push(match.group(2))
 
 
 def _rewrites_push(setting: str) -> bool:
