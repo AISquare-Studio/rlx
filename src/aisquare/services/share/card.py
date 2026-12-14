@@ -242,7 +242,7 @@ def scene(
     stars and the line of the horizon too, which a preview is too small for. ``thinnest``: the
     least a light's height."""
     canvas = Canvas(width, height)
-    across, radius = sun[0] if inks.across is None else width * inks.across, sun[1] * inks.size
+    across, radius = _sun_at(width, sun, inks)
     reach = sun[1]
     middle = horizon - radius * inks.up
     canvas.down(lambda t: stops(inks.above, t), 0, horizon)
@@ -344,17 +344,45 @@ TRACKING = -0.02
 """The headline's letters, a touch closer than typed."""
 
 
+ROWS = 4
+"""The most rows the headline is set in, until it would be too small to read."""
+
+LEADING = 1.2
+"""From one row of the headline to the next, in its size."""
+
+BELOW = 0.24
+"""How far a letter's tail goes under its row, in its size."""
+
+
+def _sun_at(width: int, sun: tuple[float, float], inks: SkyInks) -> tuple[float, float]:
+    """The sun's middle across, or the moon's, and its radius: a sky may move it and size it."""
+    return sun[0] if inks.across is None else width * inks.across, sun[1] * inks.size
+
+
+def _room(place: Place, inks: SkyInks) -> float:
+    """How far the headline may go down from its first row: to just above the sun where that
+    stands in its columns, so no word is ever set on it, else to the horizon."""
+    at, _most, wide = place.headline
+    across, radius = _sun_at(place.width, place.sun, inks)
+    beside = across - radius >= place.margin + wide
+    ends = place.horizon if beside else place.horizon - radius * (inks.up + 1)
+    return ends - place.small - at
+
+
 def _headline(
-    first: tuple[str, ...], yours: str, *, most: int, wide: int, rows: int
+    first: tuple[str, ...], yours: str, *, most: int, wide: int, tall: float
 ) -> tuple[int, list[str], list[str]]:
     """The size and the rows the two lines are set in: the first as it breaks, yours wrapped when
-    it must be, as large as fits ``wide`` pixels and ``rows`` rows."""
+    it must be, as large as fits ``wide`` pixels across and ``tall`` down, in :data:`ROWS` rows."""
     for size in range(most, 23, -2):
         fits = int(wide / (size * (drawing.advance() + TRACKING)))
         mine = textwrap.wrap(yours, fits) if fits > 0 else [yours]
         longest = max(len(line) for line in [*first, *mine])
         alone = len(mine) > 1 and len(mine[-1]) < ORPHAN and size > most * 0.6
-        if longest <= fits and not alone and (len(first) + len(mine) <= rows or size <= 30):
+        many = len(first) + len(mine)
+        if size * ((many - 1) * LEADING + BELOW) > tall:
+            continue
+        if longest <= fits and not alone and (many <= ROWS or size <= 30):
             return size, list(first), mine
     return 24, list(first), [yours]
 
@@ -374,7 +402,7 @@ def draw_card(
     offered = words.angles(week)
     angle = next((a for a in offered if a.key == picked.angle), offered[0])
     _draw_top(canvas, place, week, angle, picked, shape)
-    _draw_headline(canvas, place, week, angle, picked, inks, shape)
+    _draw_headline(canvas, place, week, angle, picked, inks)
     _draw_foot(canvas, place, week, picked, shape)
     canvas.grain(2)
     return canvas.png(note="rlx")
@@ -424,17 +452,14 @@ def _draw_headline(
     angle: words.Angle,
     picked: CardChoices,
     inks: SkyInks,
-    shape: Shape,
 ) -> None:
     at, most, wide = place.headline
     yours = drawing.drawable(words.second_line(picked.line))
-    size, first, mine = _headline(
-        angle.lines, yours, most=most, wide=wide, rows=3 if shape in ("wide", "square") else 4
-    )
+    size, first, mine = _headline(angle.lines, yours, most=most, wide=wide, tall=_room(place, inks))
     y = float(at)
     for line, colour in [*((line, INK) for line in first), *((line, inks.warm) for line in mine)]:
         canvas.text(place.margin, y, line, size, colour, tracking=TRACKING)
-        y += size * 1.2
+        y += size * LEADING
 
 
 def _draw_foot(

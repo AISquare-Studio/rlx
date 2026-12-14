@@ -265,12 +265,12 @@ def _measure_in(
         if anything_before
         else None,
         notes=notes_of(store, period, this, effort.agent_hours, stretch, now, tz),
-        done=_done(store, read, this, repos),
+        done=_done_by_project(store, read, this, repos),
         roles=_roles(store, this),
     )
 
 
-def _done(
+def _done_by_project(
     store: ContextStore, read: outcomes._Read, this: outcomes.Window, repos: Sequence[OutcomeRepo]
 ) -> tuple[Done, ...]:
     """What got done, project by project, each task once, by its title."""

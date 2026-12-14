@@ -236,6 +236,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ),
     *(("metrics", "share", command) for command in ("on", "off", "status", "preview", "reset-id")),
     *(("power-saver", command) for command in ("on", "off", "status")),  # PS1
+    *(("share", command) for command in ("draft", "open")),  # SHR1, hidden: an agent's
     *(
         ("persona", command)
         for command in (

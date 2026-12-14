@@ -87,4 +87,4 @@ def _copy_words(network: str, version: int) -> bool:
 
     place = maker.place_named(network)
     text = maker.words_of(place, version) if place is not None else None
-    return text is not None and clipboard.write_now(text)
+    return text is not None and clipboard.copy_and_wait(text)

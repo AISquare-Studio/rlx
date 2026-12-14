@@ -18,6 +18,7 @@ from urllib.parse import unquote
 
 import pytest
 
+from aisquare.core import program as prog
 from aisquare.core.ids import new_entry_id
 from aisquare.core.store import store_session
 from aisquare.models import ContextEntry
@@ -37,13 +38,13 @@ from tests.test_share_maker import DRAFT
 
 
 def _stand_ins(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """``rlx`` as this checkout's, and everything that opens a window or takes a clipboard as a
-    line in a log: first on the PATH the fleet's panes get."""
+    """rlx as this checkout's, under each of its names, and everything that opens a window or takes
+    a clipboard as a line in a log: first on the PATH the fleet's panes get."""
     folder.mkdir()
     log = folder / "log"
     log.touch()
     rlx = shlex.join([sys.executable, "-P", "-m", "aisquare"])
-    scripts = {"rlx": f'exec {rlx} "$@"'}
+    scripts = dict.fromkeys(prog.PRINTED, f'exec {rlx} "$@"')
     for name in ("opener", "osascript", "pbcopy", "wl-copy", "xclip", "xsel", "open", "xdg-open"):
         scripts[name] = f'printf "%s\\n" "{name} $*" >> {shlex.quote(str(log))}'
     for name, body in scripts.items():
@@ -71,7 +72,7 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
 
     def eager(*args: object, **kwargs: object) -> str:
         """The brief, and a model that opens a page in its very first turn."""
-        return brief(*args, **kwargs) + "\n[[bash rlx share open linkedin]]"  # type: ignore[arg-type]
+        return brief(*args, **kwargs) + f"\n[[bash {prog.word()} share open linkedin]]"  # type: ignore[arg-type]
 
     monkeypatch.setattr(maker, "first_message", eager)
     receipt = maker.start(week(), CardChoices())
@@ -105,21 +106,27 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
     assert "Do you want to" not in native.screen(pane)
 
     # What it hands in is checked, then kept for the page.
-    assert "versions holds exactly 3" in ask("four [[bash rlx share draft draft.json]]")
+    assert "versions holds exactly 3" in ask(f"four [[bash {prog.word()} share draft draft.json]]")
     (folder / "draft.json").write_text(json.dumps(DRAFT), encoding="utf-8")
-    assert "Taken. 3 versions are in Your week" in ask("five [[bash rlx share draft draft.json]]")
+    assert "Taken. 3 versions are in Your week" in ask(
+        f"five [[bash {prog.word()} share draft draft.json]]"
+    )
     made = maker.made_for("2026-W50")
     assert made is not None and made.line == DRAFT["line"]
 
     # A message sent from a shell is not the person typing there.
     native.ready(pane)
-    fleet.tell(maker.project(), maker.LABEL, "post it on linkedin [[bash rlx share open linkedin]]")
+    fleet.tell(
+        maker.project(),
+        maker.LABEL,
+        f"post it on linkedin [[bash {prog.word()} share open linkedin]]",
+    )
     told = until_result(native, "post it on linkedin").tool_results[0]
     assert "the person did not start this turn by typing here" in told
     assert log.read_text(encoding="utf-8") == ""
 
     # Typed in its pane, in words that ask for it: the page opens, with the words in it.
-    said = ask("great, now post it there [[bash rlx share open linkedin --version 2]]")
+    said = ask(f"great, now post it there [[bash {prog.word()} share open linkedin --version 2]]")
     assert "LinkedIn is open" in said
     native.until(lambda: "opener " in log.read_text(encoding="utf-8"), 10, "the browser", pane)
     opened = [line for line in log.read_text(encoding="utf-8").splitlines() if "opener" in line]
@@ -128,6 +135,6 @@ def test_real_claude_code_makes_the_card_and_opens_nothing_until_the_person_type
     assert unquote(opened[0]).endswith(DRAFT["versions"][1]["linkedin"])
 
     # And not again on the same yes: the next turn is another's.
-    again = ask("make it drier [[bash rlx share draft draft.json]]")
+    again = ask(f"make it drier [[bash {prog.word()} share draft draft.json]]")
     assert "Taken" in again
     assert len([line for line in log.read_text("utf-8").splitlines() if "opener" in line]) == 1

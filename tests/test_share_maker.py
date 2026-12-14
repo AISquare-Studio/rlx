@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
 from aisquare.core import clipboard, folders, paths
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import adapters, default_adapter
 from aisquare.core.ids import new_entry_id, new_trace_id
 from aisquare.core.store import store_session
@@ -130,6 +131,25 @@ def test_rlxs_own_memory_is_kept_from_it() -> None:
 
 
 # --- the start --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("word", prog.PRINTED)
+def test_it_is_told_and_let_run_rlx_by_the_name_that_is_this_install_s(
+    monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    """Where ``rlx`` on PATH is another program's, the agent is not told to run that one, nor let
+    run it unasked: the brief and the allowed commands both take the word hints print."""
+    monkeypatch.setattr(prog, "ours_on_path", lambda _name: word == prog.COMMAND)
+    prog.word.cache_clear()
+    given: dict[str, Any] = {}
+    monkeypatch.setattr(fleet_service, "spawn", lambda _project, _role, **kw: given.update(kw))
+    monkeypatch.setattr(maker, "_start", REAL_START)
+    maker.start(week(), CardChoices())
+    other = next(one for one in prog.PRINTED if one != word)
+    allowed = given["agent_args"][given["agent_args"].index("--allowedTools") + 1]
+    for command in ("share draft", "share open"):
+        assert f"{word} {command}" in given["prompt"] and f"({word} {command}:*)" in allowed
+        assert f"{other} {command}" not in given["prompt"] + allowed
 
 
 def test_it_is_spawned_held_to_two_commands_and_one_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +313,7 @@ def out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     monkeypatch.setattr(places, "_open_url", opener)
     monkeypatch.setattr(clipboard, "write_picture", lambda _file, _png: True)
-    monkeypatch.setattr(clipboard, "write_now", lambda _text: True)
+    monkeypatch.setattr(clipboard, "copy_and_wait", lambda _text: True)
     monkeypatch.setattr(folders, "downloads_dir", lambda: tmp_path / "Downloads")
     monkeypatch.setattr(card, "draw_card", lambda *_args: b"png")
     return opened

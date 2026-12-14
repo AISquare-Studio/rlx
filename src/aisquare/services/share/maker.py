@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
 from aisquare.core import atomic, paths, prompt_origin
+from aisquare.core import program as prog
 from aisquare.core.redaction import redact
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import project_id_for
@@ -149,12 +150,12 @@ RULES
 TO HAND IT IN, write {draft} in this folder:
 {{"first_line": "hours", "line": "...", "sky": "dusk", "shape": "portrait",
  "versions": [{{"name": "...", "linkedin": "...", "x": "...", "story": "..."}}, ...]}}
-then run exactly: rlx share draft {draft}
+then run exactly: {program} share draft {draft}
 It says what to fix, if anything. Once it is taken, tell the person in two sentences what you made,
 that it is in Your week, and that they can ask you for changes here. Then stop.
 
 YOU NEVER OPEN OR POST ANYTHING BY YOURSELF. Only if the person types here, in their own words,
-that you should post or open it, run: rlx share open linkedin (or x, or instagram), with
+that you should post or open it, run: {program} share open linkedin (or x, or instagram), with
 --version 1, 2 or 3. It opens the page with the words in it; they paste the picture and they post.
 If it refuses, tell them what it said, and do not try another way.
 """
@@ -173,6 +174,7 @@ def first_message(week: Highlight, *, names: bool = False) -> str:
         versions=VERSIONS,
         unless=" but the project names above" if names and week.projects else "",
         draft=DRAFT_NAME,
+        program=prog.word(),
         **LIMITS,
     )
 
@@ -212,7 +214,8 @@ def _spawn(message: str, size: tuple[int, int] | None) -> SpawnReceipt:
     place = project()
     adapter = default_adapter()
     confined = adapter.confined_args(
-        ("rlx share draft", "rlx share open"), files=(place.root / DRAFT_NAME,)
+        (prog.words("share", "draft"), prog.words("share", "open")),
+        files=(place.root / DRAFT_NAME,),
     )
     if confined is None:
         raise MakerError("no agent here can be held to its own folder")
@@ -385,7 +388,7 @@ def numbers_not_in(text: str, week: Highlight, *, names: bool = False) -> list[s
     return [n for n in numbers_in(text) if n.replace(",", "") not in figures]
 
 
-def _text(value: object, most: int, what: str, wrong: list[str]) -> str:
+def _words_checked(value: object, most: int, what: str, wrong: list[str]) -> str:
     said = redact(value.strip(), RedactionLevel.strict) if isinstance(value, str) else ""
     if not said:
         wrong.append(f"{what} is missing")
@@ -411,7 +414,7 @@ def made_from(body: object, week: Highlight, choices: CardChoices) -> Made:
     shape = next((key for key in card.SIZES if key == body.get("shape")), None)
     if shape is None:
         wrong.append(f"shape is one of: {', '.join(card.SIZES)}")
-    line = _text(body.get("line"), words.LINE_LIMIT, "line", wrong)
+    line = _words_checked(body.get("line"), words.LINE_LIMIT, "line", wrong)
     rows = body.get("versions")
     versions: list[Version] = []
     if not isinstance(rows, list) or len(rows) != VERSIONS:
@@ -421,9 +424,9 @@ def made_from(body: object, week: Highlight, choices: CardChoices) -> Made:
         found = row if isinstance(row, dict) else {}
         versions.append(
             Version(
-                _text(found.get("name"), NAME_MOST, f"version {at}'s name", wrong),
+                _words_checked(found.get("name"), NAME_MOST, f"version {at}'s name", wrong),
                 *(
-                    _text(found.get(key), most, f"version {at}'s {key}", wrong)
+                    _words_checked(found.get(key), most, f"version {at}'s {key}", wrong)
                     for key, most in LIMITS.items()
                 ),
             )
@@ -582,7 +585,9 @@ def open_for_person(
     week, choices = _making()
     made = made_for(week.key)
     if made is None:
-        raise MakerError(f"nothing is handed in yet: rlx share draft {DRAFT_NAME} first")
+        raise MakerError(
+            f"nothing is handed in yet: {prog.words('share', 'draft', DRAFT_NAME)} first"
+        )
     if not 1 <= version <= len(made.versions):
         raise MakerError(f"--version is 1 to {len(made.versions)}")
     _spend(key)

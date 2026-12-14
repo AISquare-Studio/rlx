@@ -413,6 +413,25 @@ def test_the_card_is_drawn_at_its_networks_size(shape: card.Shape) -> None:
     assert body[0] > 230 and body[0] > body[2] + 60, "a warm sun on the horizon"
 
 
+@pytest.mark.parametrize("shape", list(card.SIZES))
+@pytest.mark.parametrize("sky", list(card.SKIES))
+def test_no_word_is_ever_set_on_the_sun(shape: card.Shape, sky: card.Sky) -> None:
+    """Whatever the line, the sun (the moon, at night) is drawn as it is with no line at all: an
+    orange word across an orange sun cannot be read."""
+    place = card.place_of(shape)
+    across, radius = card._sun_at(place.width, place.sun, card.SKIES[sky])
+    left, right = round(across - radius) * 3, round(across + radius) * 3
+    top = round(place.horizon - radius * (card.SKIES[sky].up + 1))
+
+    def sun(line: str) -> list[bytes]:
+        rows = read_png(card.draw_card(week(), shape, CardChoices(line=line, sky=sky)))[2]
+        return [row[left:right] for row in rows[top : place.horizon]]
+
+    bare = sun("")
+    for line in ("80 of them while I typed nothing.", "Wgjpqy " * 12):
+        assert sun(line) == bare, line
+
+
 def test_the_same_week_is_the_same_picture_and_another_is_not() -> None:
     first = card.draw_card(week(), "wide")
     assert card.draw_card(week(), "wide") == first
@@ -503,13 +522,16 @@ def test_much_work_overnight_is_the_night_shifts_sky() -> None:
 @pytest.mark.parametrize("line", ["I ran.", "I slept through it.", "w" * 44, ""])
 def test_the_headline_fits_and_leaves_no_word_alone(shape: card.Shape, line: str) -> None:
     place = card.place_of(shape)
-    most_rows = 3 if shape in ("wide", "square") else 4
     lines = [line, *(one.line for one in words.suggestions(week()))]
+    tall = min(card._room(place, inks) for inks in card.SKIES.values())
     for angle in words.angles(week()):
         for yours in lines:
             size, first, mine = card._headline(
-                angle.lines, yours, most=place.headline[1], wide=place.headline[2], rows=most_rows
+                angle.lines, yours, most=place.headline[1], wide=place.headline[2], tall=tall
             )
+            deep = (len(first) + len(mine) - 1) * card.LEADING + card.BELOW
+            assert size * deep <= tall
+            assert size > 30 or yours == "w" * 44, "large enough to read in a feed"
             longest = max(len(one) for one in [*first, *mine])
             assert longest * size * (drawing.advance() + card.TRACKING) <= place.headline[2] + 1
             assert " ".join(mine) == yours or yours == "w" * 44
