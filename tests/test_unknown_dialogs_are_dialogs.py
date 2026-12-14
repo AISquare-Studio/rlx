@@ -979,7 +979,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
 ) -> None:
     """Review of #774, NIT 4: a quiet ``working`` row is asked whether its box is idle (#123)
     and whether a dialog Claude Code put up holds it (RA9). One capture serves both on a
-    tick, and the dialog read is not taken again while the pane prints nothing."""
+    tick, and neither read is taken again while the pane prints nothing (#104)."""
     agent = _coder(project)
     _board_session(agent, "working")
     tmux.set_command(agent.pane_id, "claude")
@@ -989,7 +989,7 @@ def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
     assert fleet_service.list_agents(project)[0].state == "attention"
     assert tmux.captured.count(agent.pane_id) == 1, "one capture for both reads"
     assert fleet_service.list_agents(project)[0].state == "attention"
-    assert tmux.captured.count(agent.pane_id) == 2, "the idle read's; the dialog read held"
+    assert tmux.captured.count(agent.pane_id) == 1, "and neither again: nothing was printed"
 
 
 def test_the_session_rating_survey_over_a_ready_box_is_no_need(

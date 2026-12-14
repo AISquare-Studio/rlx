@@ -104,6 +104,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A silent agent's screen is read once, not on every refresh (#104).** An agent the board calls
+  `working` whose pane has printed nothing for 30 s has its screen read, to see whether it sits
+  idle at its prompt. `fleet ls --follow` did that every 2 s and the TUI on each refresh, for up
+  to half an hour; it is now read again only once the pane prints or is resized. With four such
+  agents the follower makes 4 captures in 40 s rather than 80, and takes 0.8 s of CPU rather
+  than 1.4. The look for a dialog no hook reports notices a resize too.
 - **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
   rlxd starts each run with Claude Code's auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`),
   in the run's environment and in the settings rlxd gives it, so Claude Code's memory

@@ -50,7 +50,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType, ModuleType
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import (
@@ -4455,6 +4455,8 @@ class _PaneView:
     pid: int | None = None
     """The pid tmux started in the pane (``WindowInfo.pid``), where the window listing said
     it; ``None`` from a pane's own facts, which do not ask (:func:`_with_suspended`)."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, which lay its screen out (:func:`_look_once`)."""
 
 
 class _Held:
@@ -4777,6 +4779,7 @@ def _observe(
                     window.current_command,
                     output_at.get(pane_id),
                     window.pid,
+                    window.size,
                 )
                 continue
             if placement.row.ended_at is not None and placement.row.id not in also:
@@ -4792,6 +4795,7 @@ def _observe(
                     facts.dead_status,
                     facts.current_command,
                     output_at.get(pane_id),
+                    size=(facts.width, facts.height),
                 )
                 if facts.server_started is not None:
                     said.append(facts.server_started)
@@ -4912,7 +4916,8 @@ def _derive(
     printed within ``quiet`` (``[fleet] busy_quiet_seconds``). Past that, ``idle_box``
     (``services.pane_idle.box_idle_now``, one capture) is asked whether Claude Code sits
     idle at its prompt — a turn ended with Esc fires no Stop — and an idle box reads
-    ``waiting``, "idle (the board said working)". Only rows in that state are captured;
+    ``waiting``, "idle (the board said working)". Only rows in that state are captured,
+    once per change of the pane (:func:`_idle_at_its_box`);
     without ``idle_box`` the row is trusted as before.
 
     And one more (RA9): ``dialog_box`` (:func:`_held_at_dialog`, one capture per change of the
@@ -5066,12 +5071,47 @@ def unread_dialog_detail(asking: str) -> str:
     return f"{UNREAD_DIALOG}: {asking}"
 
 
-_DIALOG_READS: dict[tuple[str, str, str], tuple[datetime, str | None]] = {}
-""":func:`_held_at_dialog`'s last read of each agent's pane, by (its server's address, its pane
-id, the agent's id): the pane's ``last_output`` then, and what it read. A pane that has printed
-nothing since shows what it showed, so it is not captured again."""
-_DIALOG_READS_KEPT = 512
-"""How many panes :data:`_DIALOG_READS` remembers before it starts again."""
+_Said = TypeVar("_Said")
+_Looks = dict[tuple[str, str, str], tuple[tuple[datetime, tuple[int, int] | None], _Said]]
+"""What was last read off each agent's screen, by (its server's address, its pane id, the
+agent's id): the pane's ``last_output`` and its size then, and what it said
+(:func:`_look_once`)."""
+
+_DIALOG_READS: _Looks[str | None] = {}
+""":func:`_held_at_dialog`'s last look at each agent's pane."""
+_IDLE_READS: _Looks[bool] = {}
+""":func:`_idle_at_its_box`'s last look at each agent's pane."""
+_LOOKS_KEPT = 512
+"""How many panes each of these remembers before it starts again."""
+
+
+def _look_once(
+    looks: _Looks[_Said],
+    placement: Placed,
+    last_output: datetime,
+    size: tuple[int, int] | None,
+    rows: Callable[[], list[str] | None],
+    read: Callable[[list[str]], _Said],
+) -> _Said | None:
+    """What ``read`` says of ``placement``'s screen, from one capture (``rows``) per change of
+    it: a pane that has printed nothing since ``last_output``, at the same ``size``, shows what
+    it showed, so what was said then is said again and nothing is captured. Both, as a resize
+    lays a screen out anew with no output of the program's, and one laid out too narrow to read
+    would be said of it at any width. ``None`` when no capture could be made, which is not
+    remembered: the next read tries again."""
+    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    shown = (last_output, size)
+    seen = looks.get(key)
+    if seen is not None and seen[0] == shown:
+        return seen[1]
+    lines = rows()
+    if lines is None:
+        return None
+    said = read(lines)
+    if len(looks) >= _LOOKS_KEPT:
+        looks.clear()
+    looks[key] = (shown, said)
+    return said
 
 
 def _one_capture(placement: Placed) -> Callable[[], list[str] | None]:
@@ -5120,18 +5160,37 @@ def _held_at_dialog(
     holds nothing without one (review of #752 at b5cc800f)."""
     if pane.last_output is None:
         return None
-    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
-    seen = _DIALOG_READS.get(key)
-    if seen is not None and seen[0] == pane.last_output:
-        return seen[1]
-    lines = rows()
-    if lines is None:
-        return None
-    held = pane_screen.unhooked_dialog(placement.agent, lines)
-    if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
-        _DIALOG_READS.clear()
-    _DIALOG_READS[key] = (pane.last_output, held)
-    return held
+    return _look_once(
+        _DIALOG_READS,
+        placement,
+        pane.last_output,
+        pane.size,
+        rows,
+        lambda lines: pane_screen.unhooked_dialog(placement.agent, lines),
+    )
+
+
+def _idle_at_its_box(
+    placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
+) -> bool:
+    """Whether ``placement``'s agent sits idle at its prompt (``_derive``'s ``idle_box``, #123;
+    ``pane_idle.box_idle_in``). One capture, and none again while the pane has printed nothing
+    since (#104): a turn ended with Esc fires no Stop, so its row says ``working`` for the
+    whole of its fresh window, and was captured on every read of it, by every reader.
+
+    A pane whose output time this tick did not read is captured as ever, and not remembered:
+    what it showed last may be long gone. A screen that could not be captured is not idle."""
+    if pane is None or pane.last_output is None:
+        return pane_idle.box_idle_in(placement.agent, rows())
+    idle = _look_once(
+        _IDLE_READS,
+        placement,
+        pane.last_output,
+        pane.size,
+        rows,
+        lambda lines: pane_idle.box_idle_in(placement.agent, lines),
+    )
+    return idle is True
 
 
 def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
@@ -5673,7 +5732,7 @@ def _status(
         now=now,
         screen=(lambda: _screen_of(placement.pane)) if pane is not None else None,
         held=held,
-        idle_box=lambda: pane_idle.box_idle_in(placement.agent, rows()),
+        idle_box=lambda: _idle_at_its_box(placement, pane, rows),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
         dialog_box=_dialog_box(placement, pane, rows),
     )

@@ -357,6 +357,12 @@ def _pty_exit_code(info: Mapping[str, Any]) -> int | None:
     return status if isinstance(status, int) else None
 
 
+def _size(pty: Mapping[str, Any]) -> tuple[int, int] | None:
+    """A PTY's columns and rows as ``pty.list`` says them."""
+    cols, rows = pty.get("cols"), pty.get("rows")
+    return (cols, rows) if isinstance(cols, int) and isinstance(rows, int) else None
+
+
 def _pid(info: Mapping[str, Any]) -> int | None:
     pid = info.get("pid")
     return pid if isinstance(pid, int) and pid > 0 else None
@@ -554,6 +560,7 @@ class RlxdHost(TmuxServer):
                 current_command=self._command(pty, names),
                 activity=False,
                 pid=_pid(pty),
+                size=_size(pty),
             )
             for pty in ptys
         ]
