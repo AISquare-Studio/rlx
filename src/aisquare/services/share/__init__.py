@@ -2,7 +2,7 @@
 post.
 
 What lives here, none of it knowing Textual (the app's half is ``cli.ui.share_ask`` and
-``cli.ui.views.highlight``):
+``cli.ui.views.your_week``):
 
 - ``highlight``: the figures, measured from what this machine already recorded
   (``services.outcomes``' own measure), never asked of anyone;

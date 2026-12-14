@@ -1,14 +1,22 @@
-"""The highlight's figures: one week, or one month, of your agents' work.
+"""What a week, or a month, of your agents' work came to: the figures behind *Your week*.
 
 Measured by ``services.outcomes`` from the turns, tasks and transcripts this machine recorded, the
-same rows and rules ``outcomes`` reports, so the two never disagree. Beside its figures, three it
-does not have, from the same turns:
+same rows and rules ``outcomes`` reports, so the two never disagree: what merged, what got done,
+the hours it took, each against the period before to the same point. Beside those, from the same
+turns:
 
 - **the hours** (:attr:`Highlight.hours`): 7 days by 24 hours, how many agents were at work in
   each, and whether you typed in it: the lights on the card's water;
+- **while you typed nothing** (:attr:`Highlight.unattended_hours`): the agent time in the clock
+  hours you sent no prompt in;
 - **the night**: agent time between :data:`NIGHT_FROM` and :data:`NIGHT_TO`, local;
 - **hands off**: the longest stretch agents kept at it (no gap over :data:`GAP`) between two
-  prompts of yours. An approval is not recorded as a prompt, so it is "without a prompt from you".
+  prompts of yours. An approval is not recorded as a prompt, so it is "without a prompt from you";
+- **records and firsts** (:attr:`Highlight.notes`): said only when they are so.
+
+What got done is listed by project with its tasks' titles (:attr:`Highlight.done`): for the
+person's own screen, and for nothing that leaves it but a copy they ask for. The card and the post
+take none of it.
 
 Times are local. A month is a calendar month; its 7 days are its weekdays, each hour averaged over
 the weeks it had. Read off the UI thread: it reads transcripts and git.
@@ -16,13 +24,15 @@ the weeks it had. Read off the UI thread: it reads transcripts and git.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Literal
 
-from aisquare.core import prompt_origin
-from aisquare.core.store import ContextStore, store_session
+from aisquare.core import paths, prompt_origin
+from aisquare.core.store import MAX_OPEN_TURN, ContextStore, store_session
+from aisquare.models import OutcomeRepo
 from aisquare.services import outcomes, usage_stats
 
 Period = Literal["week", "month"]
@@ -55,6 +65,37 @@ NO_HOURS: Hours = tuple(tuple(Hour() for _ in range(24)) for _ in range(7))
 
 
 @dataclass(frozen=True)
+class Before:
+    """The period before, to the same point when this one is in progress."""
+
+    agent_hours: float = 0.0
+    tasks_done: int = 0
+    prs_merged: int | None = None
+
+
+@dataclass(frozen=True)
+class Done:
+    """What got done in one project: for the person's own screen alone."""
+
+    name: str
+    tasks: tuple[str, ...] = ()
+    """Its finished tasks' titles, the newest first."""
+    prs_merged: int | None = None
+
+
+WEEKS_READ = 26
+"""How many weeks back a record is looked for."""
+WEEKS_FOR_RECORD = 3
+"""How many weeks with work in them a record needs before it."""
+RECORD_HOURS = 10.0
+"""The least agent-hours a week's record is worth saying."""
+ROUND_HOURS = (100, 250, 500, 1000, 2500, 5000, 10000)
+"""The round numbers of agent-hours in all that are worth saying, each once."""
+
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+@dataclass(frozen=True)
 class Highlight:
     """A week's or a month's figures. ``None`` is not measured, never 0."""
 
@@ -76,6 +117,18 @@ class Highlight:
     hours: Hours = NO_HOURS
     projects: tuple[str, ...] = ()
     """The repositories' names, busiest first: on the card only when you turn them on."""
+    unattended_hours: float = 0.0
+    """Agent time in the clock hours you sent no prompt in."""
+    busiest_day: tuple[str, float] | None = None
+    """The day with the most agent time and its hours, when there were two days or more."""
+    before: Before | None = None
+    """``None`` when nothing was recorded then."""
+    notes: tuple[str, ...] = ()
+    """The records and firsts of the period, each a sentence."""
+    done: tuple[Done, ...] = ()
+    roles: tuple[tuple[str, int], ...] = ()
+    """The agents started in it, by rlx's own role names, the most first; a role you made up
+    is counted as ``other``."""
 
     @property
     def label(self) -> str:
@@ -164,10 +217,14 @@ def _measure_in(
     store: ContextStore, period: Period, back: int, now: datetime, tz: tzinfo | None, use_gh: bool
 ) -> Highlight:
     since, end = window(period, now=now, tz=tz, back=back)
-    before, _ = window(period, now=now, tz=tz, back=back + 1)
+    earlier, _ = window(period, now=now, tz=tz, back=back + 1)
     this = outcomes.Window(since, min(end, now))
-    read = outcomes._read_week(store, this, outcomes.Window(before, since), now, use_gh)
+    last = outcomes.Window(
+        earlier, min(since, earlier + (this.until - since)) if now < end else since
+    )
+    read = outcomes._read_week(store, this, last, now, use_gh)
     totals, effort, direction = outcomes._measure_window(read, this, "this")
+    then, then_effort, _ = outcomes._measure_window(read, last, "last")
     turns = [
         Worked(
             turn.session_id or "",
@@ -178,6 +235,12 @@ def _measure_in(
         for turn in outcomes._window_turns(read, this)
     ]
     weeks = max(1.0, (this.until - this.since) / timedelta(days=7)) if period == "month" else 1.0
+    own = str(paths.your_week_dir())
+    repos = [repo for repo in totals.repos if repo.key != own]
+    anything_before = then_effort.agent_hours >= 0.05 or then.tasks_done or then.prs_merged
+    stretch = hands_off(turns)
+    days = days_worked(turns)
+    best = max(days, key=lambda day: days[day], default=None)
     return Highlight(
         period,
         usage_stats._local(since, tz),
@@ -191,10 +254,133 @@ def _measure_in(
         sessions=effort.sessions,
         side_by_side=side_by_side(turns),
         night_hours=night_hours(turns),
-        hands_off=hands_off(turns),
+        hands_off=stretch,
         hours=hours_of(turns, weeks),
-        projects=tuple(repo.name for repo in totals.repos),
+        projects=tuple(repo.name for repo in repos),
+        unattended_hours=unattended_hours(turns),
+        busiest_day=(DAYS[best.weekday()], days[best])
+        if best is not None and len(days) > 1
+        else None,
+        before=Before(then_effort.agent_hours, then.tasks_done, then.prs_merged)
+        if anything_before
+        else None,
+        notes=notes_of(store, period, this, effort.agent_hours, stretch, now, tz),
+        done=_done(store, read, this, repos),
+        roles=_roles(store, this),
     )
+
+
+def _done(
+    store: ContextStore, read: outcomes._Read, this: outcomes.Window, repos: Sequence[OutcomeRepo]
+) -> tuple[Done, ...]:
+    """What got done, project by project, each task once, by its title."""
+    titles: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for event in sorted(read.tasks, key=lambda event: event.created_at, reverse=True):
+        if event.kind != "task_done" or event.task_id is None or not this.holds(event.created_at):
+            continue
+        if event.task_id in seen:
+            continue
+        seen.add(event.task_id)
+        task = store.get_task(event.task_id)
+        if task is not None:
+            key = read.identify(event.project_id).removeprefix("remote:")
+            titles.setdefault(key, []).append(" ".join(task.title.split()))
+    return tuple(
+        Done(repo.name, tuple(titles.get(repo.key, ())), repo.prs_merged)
+        for repo in repos
+        if titles.get(repo.key) or repo.prs_merged
+    )
+
+
+def _roles(store: ContextStore, this: outcomes.Window) -> tuple[tuple[str, int], ...]:
+    """The agents started in the period, by role."""
+    counted: Counter[str] = Counter()
+    for project in store.list_projects(all=True):
+        if project.root == paths.your_week_dir():
+            continue
+        for row in store.fleet_agents(project.id):
+            if this.holds(row.created_at):
+                known = row.role in usage_stats.FLEET_ROLES
+                counted[row.role if known else "other"] += 1
+    return tuple(counted.most_common())
+
+
+# --- records and firsts --------------------------------------------------------------------
+
+
+def turns_on_record(store: ContextStore, until: datetime) -> list[Worked]:
+    """Every closed turn before ``until``, oldest first, in UTC: the rows alone, no transcript."""
+    first = store.first_event_at()
+    since = until - timedelta(days=7 * WEEKS_READ)
+    if first is not None:
+        since = min(since, first if first.tzinfo else first.replace(tzinfo=UTC))
+    human = f"{prompt_origin.HUMAN}:"
+    return [
+        Worked(
+            row.session_id or "",
+            row.started_at,
+            min(row.ended_at - row.started_at, MAX_OPEN_TURN).total_seconds(),
+            (row.origin or "").startswith(human),
+        )
+        for row in store.outcome_turns(since, until)
+        if row.ended_at is not None and row.ended_at > row.started_at
+    ]
+
+
+def hours_between(turns: Sequence[Worked], since: datetime, until: datetime) -> float:
+    return sum(turn.seconds for turn in turns if since <= turn.start < until) / 3600
+
+
+def notes_of(
+    store: ContextStore,
+    period: Period,
+    this: outcomes.Window,
+    hours: float,
+    stretch: timedelta,
+    now: datetime,
+    tz: tzinfo | None,
+) -> tuple[str, ...]:
+    """The period's records and firsts, each true of everything on record before it."""
+    turns = turns_on_record(store, this.until)
+    said: list[str] = []
+    before = hours_between(turns, datetime.min.replace(tzinfo=UTC), this.since)
+    total = before + hours_between(turns, this.since, this.until)
+    passed = [number for number in ROUND_HOURS if before < number <= total]
+    if passed:
+        said.append(f"Your agents passed {passed[-1]:,} hours of work in all.")
+    if period == "week":
+        said += _week_notes(turns, this, hours, stretch, now, tz)
+    return tuple(said)
+
+
+def _week_notes(
+    turns: Sequence[Worked],
+    this: outcomes.Window,
+    hours: float,
+    stretch: timedelta,
+    now: datetime,
+    tz: tzinfo | None,
+) -> list[str]:
+    weeks = [window("week", now=now, tz=tz, back=back) for back in range(WEEKS_READ)]
+    earlier = [
+        [turn for turn in turns if since <= turn.start < until]
+        for since, until in weeks
+        if until <= this.since
+    ]
+    worked = [week for week in earlier if week]
+    if not worked and hours >= RECORD_HOURS:
+        return ["Your agents' first full week on record."]
+    if len(worked) < WEEKS_FOR_RECORD:
+        return []
+    said = []
+    if hours >= RECORD_HOURS and hours > max(
+        sum(turn.seconds for turn in week) / 3600 for week in worked
+    ):
+        said.append("Your agents' biggest week on record.")
+    if stretch >= timedelta(hours=2) and stretch > max(hands_off(week) for week in worked):
+        said.append("Their longest stretch on record with no prompt from you.")
+    return said
 
 
 # --- from the turns ------------------------------------------------------------------------
@@ -232,6 +418,24 @@ def hours_of(turns: Sequence[Worked], weeks: float = 1.0) -> Hours:
         )
         for day in range(7)
     )
+
+
+def days_worked(turns: Sequence[Worked]) -> dict[date, float]:
+    """Agent hours by local day."""
+    days: dict[date, float] = {}
+    for turn in turns:
+        for at, seconds in _pieces(turn):
+            days[at.date()] = days.get(at.date(), 0.0) + seconds / 3600
+    return days
+
+
+def unattended_hours(turns: Sequence[Worked]) -> float:
+    """Agent time in the clock hours you sent no prompt in."""
+    typed = {(turn.start.date(), turn.start.hour) for turn in turns if turn.yours}
+    seconds = sum(
+        piece for turn in turns for at, piece in _pieces(turn) if (at.date(), at.hour) not in typed
+    )
+    return round(seconds / 3600, 2)
 
 
 def night_hours(turns: Sequence[Worked]) -> float:

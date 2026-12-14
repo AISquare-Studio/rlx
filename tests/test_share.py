@@ -1,5 +1,5 @@
-"""``services.share`` (SHR1): the figures, the words, the card, when it is offered, where it goes,
-and the writer.
+"""``services.share`` (SHR1): what a week came to, its words, its card, when rlx points it out, and
+where the card can go. Its agent is ``tests/test_share_maker.py``'s.
 
 The figures are read from made-up turns in the test's own store. No test opens a browser, writes a
 clipboard, starts an agent or asks GitHub: each way out is a stand-in here, and the package's one
@@ -9,8 +9,7 @@ rule, that nothing of the work is named unless the person turned it on, is check
 from __future__ import annotations
 
 import json
-import threading
-from collections.abc import Mapping
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,14 +17,18 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from aisquare.core import atomic, clipboard, drawing, paths
-from aisquare.services import persona_import, star
-from aisquare.services.share import card, highlight, places, state, words, writer
+from aisquare.core import clipboard, drawing, folders, paths
+from aisquare.core.ids import new_task_id
+from aisquare.core.store import store_session
+from aisquare.models import TeamTask
+from aisquare.services import star
+from aisquare.services.share import card, highlight, places, state, words
 from aisquare.services.share.card import CardChoices
-from aisquare.services.share.highlight import Hour, Worked
+from aisquare.services.share.highlight import Before, Highlight, Hour, Worked
 from tests.share_weeks import MONDAY, week
 from tests.test_drawing import read_png
 from tests.test_outcomes import _at, _event, _turn
+from tests.test_ui_shell import seed
 from tests.usage_stats_support import IST
 
 NOW = datetime(2026, 10, 29, 15, 0, tzinfo=IST)
@@ -59,6 +62,86 @@ def test_a_week_is_measured_from_the_turns_and_the_tasks() -> None:
     assert tuesday[23] == Hour(1.0, True)
     assert wednesday[0] == Hour(1.0, False), "past midnight is the next day's"
     assert found.hours[4] == (Hour(),) * 24
+
+
+def test_the_hours_they_worked_while_you_typed_nothing() -> None:
+    """Agent time in the clock hours with no prompt of yours: not 10:00's, which has one."""
+    _turn("s1", "prj_a", _at(26, 10, 30), _at(26, 13), origin="human:typed")
+    _turn("s2", "prj_a", _at(26, 11), _at(26, 12), origin="agent:wake")
+    found = highlight.measure("week", now=NOW, tz=IST)
+    assert found.agent_hours == pytest.approx(3.5)
+    assert found.unattended_hours == pytest.approx(3.0), "11:00 twice over, and 12:00"
+
+
+def test_a_week_still_running_is_held_to_the_same_point_of_the_one_before() -> None:
+    """Thursday 15:00: the week before counts to its own Thursday 15:00, and no further."""
+    _turn("s1", "prj_a", _at(27, 9), _at(27, 14), origin="human:typed")
+    _turn("s1", "prj_a", _at(20, 9), _at(20, 11), origin="human:typed")
+    _turn("s1", "prj_a", _at(23, 9), _at(23, 19), origin="agent:wake")  # its Friday
+    _event("prj_a", "task_done", "tsk_old", _at(20, 13))
+    running = highlight.measure("week", now=NOW, tz=IST)
+    assert running.before == highlight.Before(2.0, 1, None)
+    over = highlight.measure("week", back=1, now=NOW, tz=IST)
+    assert (over.agent_hours, over.before) == (12.0, None), "nothing on record before it"
+
+
+def test_what_got_done_is_listed_by_project_and_by_name(tmp_path: Path) -> None:
+    projects = seed(tmp_path, ("prj_a", "atlas-api", "able-ant"), ("prj_b", "harbor", "brisk-bee"))
+    with store_session() as store:
+        titles = [
+            store.upsert_task(
+                TeamTask(
+                    id=new_task_id(),
+                    project_id=project.id,
+                    key=key,
+                    title=title,
+                    created_at=_at(26, 8),
+                    updated_at=_at(26, 8),
+                )
+            )[0]
+            for project, key, title in (
+                (projects[0], "one", "Rate-limit  the public API"),
+                (projects[0], "two", "Sign in with a passkey"),
+                (projects[1], "three", "Undo for a deleted filter"),
+            )
+        ]
+    for hour, task in enumerate(titles, start=9):
+        _event(task.project_id, "task_done", task.id, _at(26, hour))
+    _event(titles[0].project_id, "task_done", titles[0].id, _at(27, 9))  # reopened, done again
+    found = highlight.measure("week", now=NOW, tz=IST)
+    assert {project.name: project.tasks for project in found.done} == {
+        "atlas-api": ("Rate-limit the public API", "Sign in with a passkey"),
+        "harbor": ("Undo for a deleted filter",),
+    }
+
+
+def test_records_and_firsts_are_said_only_when_they_are_so() -> None:
+    _weeks_of(12)
+    first = highlight.measure("week", now=NOW, tz=IST)
+    assert first.notes == ("Your agents' first full week on record.",)
+    _weeks_of(5, 6, 8, 0)
+    record = highlight.measure("week", now=NOW, tz=IST)
+    assert "Your agents' biggest week on record." in record.notes
+    earlier = highlight.measure("week", back=1, now=NOW, tz=IST)
+    assert earlier.notes == (), "8 hours, above two weeks of 5 and 6: not three to beat, nor 10 h"
+
+
+def test_a_round_number_is_noted_in_the_period_that_passed_it() -> None:
+    _weeks_of(60, 41)
+    assert (
+        "Your agents passed 100 hours of work in all."
+        in highlight.measure("week", now=NOW, tz=IST).notes
+    )
+    assert not any(
+        "passed" in note for note in highlight.measure("week", back=1, now=NOW, tz=IST).notes
+    )
+
+
+def test_the_busiest_day_needs_a_day_to_beat() -> None:
+    _turn("s1", "prj_a", _at(26, 9), _at(26, 10), origin="human:typed")
+    assert highlight.measure("week", now=NOW, tz=IST).busiest_day is None
+    _turn("s1", "prj_a", _at(27, 9), _at(27, 12), origin="human:typed")
+    assert highlight.measure("week", now=NOW, tz=IST).busiest_day == ("Tuesday", 3.0)
 
 
 def test_the_week_before_and_a_month_are_their_own_windows() -> None:
@@ -134,26 +217,108 @@ def test_pull_requests_are_never_said_to_be_the_agents() -> None:
     assert merged.said == "14 pull requests merged."
 
 
+NUMBER = re.compile(r"\d[\d,]*")
+
+
+def _figures(found: Highlight) -> set[str]:
+    """Every whole number the period's figures hold, rounded down as the page rounds them."""
+    values = [
+        found.agent_hours,
+        found.unattended_hours,
+        found.night_hours,
+        found.hands_off.total_seconds() / 3600,
+        found.prompts,
+        found.tasks_done,
+        found.prs_merged or 0,
+        found.busiest_day[1] if found.busiest_day else 0,
+    ]
+    return {str(int(value)) for value in values}
+
+
+@pytest.mark.parametrize("angle", ["hours", "hands-off", "night", "prompt", "tasks", "merged"])
+def test_every_suggestion_is_the_persons_own_figure(angle: str) -> None:
+    """Up to five, each a figure of this period and no number that is not one; none of them what
+    the first line says already."""
+    found = words.suggestions(week(), angle)
+    assert 1 <= len(found) <= words.SUGGESTIONS
+    assert len({one.line for one in found}) == len(found)
+    first = next(a.said for a in words.angles(week()) if a.key == angle)
+    for one in found:
+        assert len(one.line) <= words.LINE_LIMIT, one.line
+        numbers = {number.replace(",", "") for number in NUMBER.findall(one.line)}
+        assert numbers <= _figures(week()), one.line
+        assert "!" not in one.line
+        if angle not in ("hours", "prompt"):
+            assert not numbers & set(NUMBER.findall(first)), one.line
+
+
+def test_the_suggestions_are_made_of_the_week_and_not_of_slogans() -> None:
+    assert [one.line for one in words.suggestions(week())] == [
+        "71 of them while I typed nothing.",
+        "7 hours straight without a prompt from me.",
+        "Their biggest week yet.",
+        "Thursday alone was 20 hours.",
+        "14 pull requests merged.",
+    ]
+    other = week(
+        unattended_hours=0.0, hands_off=timedelta(0), notes=(), busiest_day=None, prs_merged=None
+    )
+    assert [one.line for one in words.suggestions(other)] == [
+        "22 of them overnight.",
+        "23 tasks done.",
+        "I typed 123 prompts.",
+    ]
+
+
+def test_after_another_first_line_a_figure_stands_on_its_own() -> None:
+    """*of them* is of the hours: after *14 pull requests merged.* it would be of those."""
+    assert words.suggestions(week(), "merged")[0].line == "71 hours while I typed nothing."
+
+
 @pytest.mark.parametrize(
-    ("answer", "line"),
+    ("typed", "line"),
     [
-        ("made ramen", "I made ramen."),
-        ("  made   ramen ", "I made ramen."),
-        ("I slept!", "I slept!"),
-        ("I'm at the lake", "I'm at the lake."),
-        ("", "I typed 123 prompts."),
-        ("   ", "I typed 123 prompts."),
+        ("made ramen", "made ramen."),
+        ("  I   made ramen ", "I made ramen."),
+        ("Was it worth it?", "Was it worth it?"),
+        ("", ""),
+        ("   ", ""),
     ],
 )
-def test_your_line_is_yours_and_empty_it_is_still_true(answer: str, line: str) -> None:
-    assert words.your_line(answer, week()) == line
+def test_a_line_of_theirs_is_kept_as_they_typed_it(typed: str, line: str) -> None:
+    assert words.second_line(typed) == line
 
 
-def test_the_hands_off_headline_never_contradicts_itself() -> None:
-    """*7 hours without a prompt from me. I typed 123 prompts.* read as a mistake."""
-    angle = next(a for a in words.angles(week()) if a.key == "hands-off")
-    assert angle.said == "7 hours without a prompt from me."
-    assert words.your_line("", week(), angle.key) == "They kept going."
+# --- the outcomes in words --------------------------------------------------------------------
+
+
+def test_the_outcomes_say_what_got_done_first_and_how_it_stands() -> None:
+    assert [(o.figure, o.what, o.change) for o in words.outcomes_of(week())] == [
+        ("14", "pull requests merged", "3 more than the week before"),
+        ("23", "tasks done", "5 more than the week before"),
+        ("96", "hours of agent work", "18 more than the week before"),
+        ("71", "of those while you typed nothing", ""),
+        ("7", "hours straight with no prompt from you", ""),
+    ]
+
+
+def test_a_quieter_week_is_said_plainly_and_what_was_not_measured_is_not() -> None:
+    quiet = week(
+        tasks_done=1, prs_merged=None, agent_hours=0.6, unattended_hours=0.2,
+        hands_off=timedelta(minutes=20), in_progress=True, before=Before(3.0, 4, None),
+    )  # fmt: skip
+    assert [(o.figure, o.what, o.change) for o in words.outcomes_of(quiet)] == [
+        ("1", "task done", "3 fewer than the week before by now"),
+        ("36", "minutes of agent work", ""),
+    ]
+    assert [o.change for o in words.outcomes_of(week(before=None))] == [""] * 5
+
+
+def test_the_summary_is_the_whole_week_as_text() -> None:
+    said = words.summary(week())
+    assert said.startswith("Week 50\n\n- 14 pull requests merged (3 more than the week before)\n")
+    assert "atlas-api: 9 pull requests merged\n- Rate-limit the public API\n" in said
+    assert "harbor-web: 5 pull requests merged\n- Undo for a deleted filter\n" in said
 
 
 EVERY_POST = [
@@ -162,14 +327,14 @@ EVERY_POST = [
 
 
 @pytest.mark.parametrize(("network", "voice"), EVERY_POST)
-@pytest.mark.parametrize("answer", ["made ramen", "", "x" * words.LINE_LIMIT])
+@pytest.mark.parametrize("line", ["I made ramen.", "", "x" * words.LINE_LIMIT])
 @pytest.mark.parametrize("period", ["week", "month"])
 def test_every_post_fits_its_network_and_names_and_sells_nothing(
-    network: words.Network, voice: words.Voice, answer: str, period: highlight.Period
+    network: words.Network, voice: words.Voice, line: str, period: highlight.Period
 ) -> None:
     for changed in ({}, {"minutes_per_prompt": None, "prompts": 0}, {"hands_off": timedelta(0)}):
         found = week(period=period, **changed)
-        text = words.post(found, network, voice, answer=answer, helped="smaller tasks")
+        text = words.post(found, network, voice, line=line, helped="smaller tasks")
         assert places.left(network, text) >= 0, text
         assert text.endswith(f"\n\n{words.TAG}") and text.count("#") == 1
         assert "atlas-api" not in text and words.LINK not in text
@@ -181,10 +346,11 @@ def test_every_post_fits_its_network_and_names_and_sells_nothing(
 def test_no_post_opens_on_what_the_picture_already_says() -> None:
     """Ten people's posts, the same headline on each picture, must not read as one campaign."""
     found = week()
-    texts = [words.post(found, n, v, answer="made ramen") for n, v in EVERY_POST]
+    texts = [words.post(found, n, v, line="I made ramen.") for n, v in EVERY_POST]
     picture = {angle.said for angle in words.angles(found)}
     assert not any(text.startswith(said) for text in texts for said in picture)
     assert not any(words.QUESTION in text for text in texts), "the picture asks it"
+    assert not any("!" in text for text in texts)
     assert len({text.split("\n")[0] for text in texts}) == len(
         {(n, v) for n, v in EVERY_POST if n != "tiktok"}
     ), "each voice opens in its own way (a caption is the same on both its networks)"
@@ -214,7 +380,7 @@ def test_the_words_say_nothing_of_the_lights_when_the_hours_are_off() -> None:
 
 
 def test_the_alt_text_says_the_card_in_words() -> None:
-    said = words.alt_text(week(), answer="made ramen")
+    said = words.alt_text(week(), line="I made ramen.")
     assert "My agents worked 96 hours. I made ramen." in said
     assert "agents were at work in 91 of its 168 hours, and I typed in 10" in said
 
@@ -239,7 +405,7 @@ def test_a_style_is_a_rule_anyone_can_check(changed: dict[str, object], style: s
 
 @pytest.mark.parametrize("shape", list(card.SIZES))
 def test_the_card_is_drawn_at_its_networks_size(shape: card.Shape) -> None:
-    width, height, rows = read_png(card.draw_card(week(), shape, CardChoices(answer="made ramen")))
+    width, height, rows = read_png(card.draw_card(week(), shape, CardChoices(line="I made ramen.")))
     assert (width, height) == card.SIZES[shape]
     place = card.place_of(shape)
     sun = round(place.sun[0]) * 3
@@ -334,31 +500,46 @@ def test_much_work_overnight_is_the_night_shifts_sky() -> None:
 
 
 @pytest.mark.parametrize("shape", list(card.SIZES))
-@pytest.mark.parametrize(
-    "answer", ["ran", "slept through it", "w" * 44, "watched the sunset with them"]
-)
-def test_the_headline_fits_and_leaves_no_word_alone(shape: card.Shape, answer: str) -> None:
+@pytest.mark.parametrize("line", ["I ran.", "I slept through it.", "w" * 44, ""])
+def test_the_headline_fits_and_leaves_no_word_alone(shape: card.Shape, line: str) -> None:
     place = card.place_of(shape)
     most_rows = 3 if shape in ("wide", "square") else 4
+    lines = [line, *(one.line for one in words.suggestions(week()))]
     for angle in words.angles(week()):
-        yours = words.your_line(answer, week(), angle.key)
-        size, first, mine = card._headline(
-            angle.lines, yours, most=place.headline[1], wide=place.headline[2], rows=most_rows
-        )
-        longest = max(len(line) for line in [*first, *mine])
-        assert longest * size * (drawing.advance() + card.TRACKING) <= place.headline[2] + 1
-        assert " ".join(mine) == yours or answer == "w" * 44
-        if size > place.headline[1] * 0.6 and len(mine) > 1:
-            assert len(mine[-1]) >= card.ORPHAN
+        for yours in lines:
+            size, first, mine = card._headline(
+                angle.lines, yours, most=place.headline[1], wide=place.headline[2], rows=most_rows
+            )
+            longest = max(len(one) for one in [*first, *mine])
+            assert longest * size * (drawing.advance() + card.TRACKING) <= place.headline[2] + 1
+            assert " ".join(mine) == yours or yours == "w" * 44
+            if size > place.headline[1] * 0.6 and len(mine) > 1:
+                assert len(mine[-1]) >= card.ORPHAN
 
 
-def test_a_line_the_font_cannot_draw_falls_back_to_the_measured_one() -> None:
-    assert card.draw_card(week(), "wide", CardChoices(answer="")) != card.draw_card(
-        week(), "wide", CardChoices(answer="made 拉麺")
+def test_what_the_font_cannot_draw_is_left_out_and_the_rest_kept() -> None:
+    assert card.draw_card(week(), "wide", CardChoices(line="I ran 🏃.")) == card.draw_card(
+        week(), "wide", CardChoices(line="I ran .")
     )
-    assert card.draw_card(week(), "wide", CardChoices(answer="ran 🏃")) == card.draw_card(
-        week(), "wide", CardChoices(answer="ran .")
-    )
+
+
+def test_no_second_line_is_a_card_with_one() -> None:
+    bare = card.draw_card(week(), "wide", CardChoices(line=""))
+    assert bare != card.draw_card(week(), "wide", CardChoices(line="I typed 123 prompts."))
+    assert bare == card.draw_card(week(), "wide")
+
+
+def test_without_the_mark_the_card_is_the_persons_alone() -> None:
+    """rlx's sign and address, *Relax.* and the question go together: what is left under the
+    water is the sea."""
+    place = card.place_of("portrait")
+    rows = read_png(card.draw_card(week(), "portrait", CardChoices(mark=False)))[2]
+    foot = [
+        max(row[place.margin * 3 : -place.margin * 3]) for row in rows[place.foot - 50 : place.foot]
+    ]
+    assert max(foot) < 90
+    top = [max(row[place.margin * 3 : 500 * 3]) for row in rows[place.top : place.top + 55]]
+    assert max(top) < 60
 
 
 # --- when it is offered -----------------------------------------------------------------------
@@ -488,9 +669,8 @@ def test_not_now_rests_longer_each_time_and_the_third_is_the_last(clock: list[da
     assert _allowed() == [
         "answered Not now 3 times in a row: rlx does not offer it again",
     ]
-    state.shared("made ramen")
+    state.shared()
     assert _allowed() == [], "a share of your own starts the count over"
-    assert state.load_state().answer == "made ramen"
 
 
 def test_an_offer_unanswered_is_rested_a_month_and_counts_for_nothing(
@@ -531,22 +711,79 @@ def test_a_state_that_cannot_be_read_is_a_fresh_one() -> None:
 # --- where it goes ----------------------------------------------------------------------------
 
 
-def test_a_composer_is_opened_with_the_words_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
-    opened: list[str] = []
+@pytest.fixture
+def out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    """Every way out, a stand-in: the browser, the clipboard, the Downloads folder."""
+    got: dict[str, Any] = {"opened": [], "pictures": [], "browser": True, "clipboard": True}
 
     def opener(url: str) -> bool:
-        opened.append(url)
-        return True
+        got["opened"].append(url)
+        return bool(got["browser"])
+
+    def picture(file: Path, png: bytes) -> bool:
+        got["pictures"].append((file.name, png))
+        return bool(got["clipboard"])
 
     monkeypatch.setattr(places, "_open_url", opener)
-    text = "96 hours & a nap?\n\n#ThenRelax 100% é"
-    assert places.open_composer("linkedin", text)
-    assert places.open_composer("x", text)
-    assert not places.open_composer("instagram", text), "no link opens one there"
-    linkedin, x = (urlsplit(url) for url in opened)
+    monkeypatch.setattr(clipboard, "write_picture", picture)
+    monkeypatch.setattr(folders, "downloads_dir", lambda: tmp_path / "Downloads")
+    return got
+
+
+TEXT = "96 hours & a nap?\n\n#ThenRelax 100% é"
+
+
+def test_linkedin_and_x_open_with_the_words_and_the_picture_is_on_the_clipboard(
+    out: dict[str, Any], tmp_path: Path
+) -> None:
+    for network in ("linkedin", "x"):
+        done = places.take_to(network, TEXT, b"png", "a.png")
+        assert (done.opened, done.copied, done.saved, done.words_wanted) == (
+            True,
+            True,
+            None,
+            False,
+        )
+        assert "Paste it in, then post." in done.said(network)
+    linkedin, x = (urlsplit(url) for url in out["opened"])
     assert (linkedin.netloc, linkedin.path) == ("www.linkedin.com", "/feed/")
-    assert parse_qs(linkedin.query) == {"shareActive": ["true"], "text": [text]}
-    assert (x.netloc, x.path, parse_qs(x.query)) == ("x.com", "/intent/tweet", {"text": [text]})
+    assert parse_qs(linkedin.query) == {"shareActive": ["true"], "text": [TEXT]}
+    assert (x.netloc, x.path, parse_qs(x.query)) == ("x.com", "/intent/tweet", {"text": [TEXT]})
+    assert out["pictures"] == [("a.png", b"png")] * 2
+    assert not (tmp_path / "Downloads").exists()
+
+
+def test_linkedins_next_step_says_what_to_do_the_day_its_link_stops_working(
+    out: dict[str, Any],
+) -> None:
+    said = places.take_to("linkedin", TEXT, b"png", "a.png").said("linkedin")
+    assert "If your words are not there, Copy words brings them." in said
+
+
+def test_an_instagram_story_is_saved_and_its_words_copied(out: dict[str, Any]) -> None:
+    """No page of Instagram's takes a story: the picture is a file, and the rest is the phone's."""
+    done = places.take_to("instagram", TEXT, b"png", "rlx-2026-W50-story.png")
+    assert out["opened"] == ["https://www.instagram.com/"]
+    assert out["pictures"] == []
+    assert done.saved is not None and done.saved.read_bytes() == b"png"
+    assert done.words_wanted
+    said = done.said("instagram")
+    assert "Send the picture to your phone" in said and "rlx-2026-W50-story.png" in said
+
+
+def test_where_no_picture_can_be_copied_it_is_saved_and_said(out: dict[str, Any]) -> None:
+    out["clipboard"] = False
+    done = places.take_to("x", TEXT, b"png", "a.png")
+    assert done.opened and not done.copied and done.words_wanted
+    assert done.saved is not None and done.saved.name == "a.png"
+    assert done.said("x").startswith("X is open with your words, copied too. It is saved at ")
+
+
+def test_where_no_browser_can_be_opened_nothing_is_lost(out: dict[str, Any]) -> None:
+    out["browser"] = False
+    done = places.take_to("linkedin", TEXT, b"png", "a.png")
+    assert not done.opened and done.words_wanted
+    assert done.said("linkedin") == "No browser can be opened from here. Your words are copied."
 
 
 def test_x_counts_a_link_as_23_and_an_emoji_as_2() -> None:
@@ -607,109 +844,3 @@ def test_over_ssh_no_clipboard_is_written(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(clipboard, "picture_command", lambda *_a, **_k: (("tool",), True))
     assert places.copy_picture(b"png", "a.png")
     assert ran == [(("tool",), b"png")]
-
-
-# --- the writer -------------------------------------------------------------------------------
-
-REAL_TURN = writer._turn
-"""The writer's own, taken before ``tests/conftest.py`` replaces it: no test runs a model."""
-
-DRAFT = {
-    "idea": "moment",
-    "linkedin": "96 hours of work. I made ramen. #ThenRelax",
-    "x": "96 hours. Ramen. #ThenRelax",
-    "caption": "Ramen. #ThenRelax",
-    "line": "I made ramen",
-}
-
-
-def _answering(
-    monkeypatch: pytest.MonkeyPatch, answer: object
-) -> list[tuple[str, Path, threading.Event | None]]:
-    sent: list[tuple[str, Path, threading.Event | None]] = []
-
-    def turn(
-        stdin: str, schema: Mapping[str, object], folder: Path, cancel: threading.Event | None
-    ) -> object:
-        assert schema is writer.ANSWER_SCHEMA
-        sent.append((stdin, folder, cancel))
-        return answer
-
-    monkeypatch.setattr(writer, "_turn", turn)
-    return sent
-
-
-def test_the_writer_is_given_the_facts_and_your_lines_and_nothing_else(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sent = _answering(monkeypatch, {"drafts": [DRAFT]})
-    answers = writer.Answers("the migration went out", "made ramen")
-    (draft,) = writer.write(week(), answers)
-    ((stdin, folder, _),) = sent
-    assert folder == paths.share_dir() / "2026-W50"
-    assert '"agent_hours": 96' in stdin and "the migration went out" in stdin
-    assert "atlas-api" not in stdin and "cost" in stdin, "the brief forbids it: no figure of it"
-    assert str(Path.home()) not in stdin
-    assert (draft.line, draft.text("x")) == ("made ramen", DRAFT["x"])
-    assert draft.text("instagram") == draft.text("tiktok") == DRAFT["caption"]
-    assert writer.kept_drafts(week()) == [draft]
-    assert set(json.loads((folder / "facts.json").read_text("utf-8"))) == {"facts", "answers"}
-
-
-def test_every_fact_has_a_label_the_app_shows_before_it_runs() -> None:
-    assert set(writer.facts_for(week(), names=True)) == set(writer.FACT_LABELS)
-    assert "projects" not in writer.facts_for(week())
-    assert "pull_requests_of_mine_merged" not in writer.facts_for(week(prs_merged=None))
-
-
-def test_a_number_it_made_up_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
-    made_up = {**DRAFT, "linkedin": "96 hours, 10,000 users and 3 noodles. #ThenRelax"}
-    _answering(monkeypatch, {"drafts": [made_up]})
-    (draft,) = writer.write(week(), writer.Answers("", "ate 3 noodles"))
-    assert draft.unsure == ("10,000",)
-
-
-def test_a_secret_is_scrubbed_on_the_way_in_and_on_the_way_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    secret = "ghp_" + "a1B2" * 9
-    sent = _answering(monkeypatch, {"drafts": [{**DRAFT, "x": f"look {secret}"}]})
-    (draft,) = writer.write(week(), writer.Answers(f"rotated {secret}", ""))
-    assert secret not in sent[0][0]
-    assert secret not in draft.x
-
-
-@pytest.mark.parametrize(
-    "answer", [None, "words", {}, {"drafts": []}, {"drafts": [{"idea": "moment"}]}, {"drafts": "x"}]
-)
-def test_an_answer_with_no_draft_is_a_failure_with_a_line(
-    monkeypatch: pytest.MonkeyPatch, answer: object
-) -> None:
-    _answering(monkeypatch, answer)
-    with pytest.raises(writer.WriterFailed, match="no draft"):
-        writer.write(week(), writer.Answers())
-
-
-def test_the_engines_failure_and_stop_are_the_writers(monkeypatch: pytest.MonkeyPatch) -> None:
-    def failing(*_args: object, **_kwargs: object) -> object:
-        raise persona_import.EngineUnavailable("manager engine: 'claude' is not on PATH")
-
-    monkeypatch.setattr(writer, "_turn", REAL_TURN)
-    monkeypatch.setattr(persona_import, "headless_turn", failing)
-    with pytest.raises(writer.WriterFailed, match=r"^'claude' is not on PATH$"):
-        writer.write(week(), writer.Answers())
-
-    def stopped(*_args: object, **_kwargs: object) -> object:
-        raise persona_import.ImportCancelled("cancelled")
-
-    monkeypatch.setattr(persona_import, "headless_turn", stopped)
-    with pytest.raises(writer.WriterStopped):
-        writer.write(week(), writer.Answers())
-
-
-def test_kept_drafts_that_cannot_be_read_are_none() -> None:
-    assert writer.kept_drafts(week()) == []
-    folder = writer.folder_for(week())
-    folder.mkdir(parents=True)
-    atomic.write_replacing(folder / "drafts.json", '{"drafts": [{"nope": 1}]}')
-    assert writer.kept_drafts(week()) == []

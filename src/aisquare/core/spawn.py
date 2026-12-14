@@ -46,12 +46,12 @@ otherwise inherit a live identity:
     check entitlement. A real LLM process, but NOT a session: it is a
     yes/no question about the account, and a Run for it is pure noise
     attributed to whoever happened to be probing.
-  * ``services/persona_import.py::headless_turn`` — ``persona import``'s
+  * ``services/persona_import.py::draft_with_manager`` — ``persona import``'s
     manager engine: one headless ``claude -p`` under the manager role's binding
     that turns a source into a persona draft (docs/plans/spawn-personas.md
     §3.9). A real model process but not a session — like the probe, one
     question and one answer — so a Run for it would be attributed to whoever
-    happened to import. The share card's *Write mine* is the same turn (``services.share.writer``).
+    happened to import.
   * ``services/hooks.py::_detach`` — a detached ``aisquare hook hand-over`` of
     our own. A background worker of ours is not an agent session and has no
     business wearing one's identity; it also outlives the pane whose hook
@@ -92,6 +92,8 @@ narrowing their environment would be change without a reason:
     stdin. No model.
   * ``core/clipboard.py::_run_picture`` — the same for a picture (``osascript``,
     PowerShell, ``wl-copy``, ``xclip``): the share card's PNG. No model.
+  * ``core/folders.py::_run_show`` — ``open -R``, ``explorer /select`` or ``xdg-open``:
+    the file manager on a picture the person saved. No model.
   * ``core/clipboard.py::_ask`` — ``tmux show-environment SSH_CONNECTION`` in the
     user's own tmux, and ``ps`` for this process's ancestors: whether the session
     is remote. Strings, no model.
@@ -340,11 +342,11 @@ SEAMS: dict[str, Seam] = {
         "attributed to whoever was probing",
         strips_identity=True,
     ),
-    "aisquare/services/persona_import.py::headless_turn": Seam(
+    "aisquare/services/persona_import.py::draft_with_manager": Seam(
         EXCLUDED,
         "`persona import`'s manager engine runs `claude -p` once to draft a persona; like "
         "the entitlement probe it is a question, not a session, and a Run for it is junk "
-        "attributed to whoever imported; the share card's writer is the same one turn",
+        "attributed to whoever imported",
         strips_identity=True,
     ),
     "aisquare/services/github_prs.py::_run_gh": Seam(
@@ -553,6 +555,9 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/core/clipboard.py::_run_picture": Seam(
         EXCLUDED, "the platform's clipboard tool, handed the share card's picture; no model"
+    ),
+    "aisquare/core/folders.py::_run_show": Seam(
+        EXCLUDED, "the platform's file manager, shown a picture the person saved; no model"
     ),
     "aisquare/core/clipboard.py::_ask": Seam(
         EXCLUDED, "`tmux show-environment` and `ps`, asking whether the session is remote"

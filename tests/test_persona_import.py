@@ -879,7 +879,7 @@ def test_a_manager_whose_agent_has_no_headless_call_is_a_reason_for_the_ladder(
 
 
 def test_the_manager_engine_is_a_ruled_seam_that_strips_identity() -> None:
-    seam = SEAMS["aisquare/services/persona_import.py::headless_turn"]
+    seam = SEAMS["aisquare/services/persona_import.py::draft_with_manager"]
 
     assert seam.decision == EXCLUDED
     assert seam.strips_identity

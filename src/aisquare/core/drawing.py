@@ -50,6 +50,11 @@ def rgb(colour: str) -> RGB:
     return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
 
 
+def hexed(colour: RGB) -> str:
+    """``colour`` as ``#rrggbb``."""
+    return "#{:02x}{:02x}{:02x}".format(*colour)
+
+
 def mix(a: RGB, b: RGB, t: float) -> RGB:
     """``a`` at 0, ``b`` at 1, the straight line between."""
     return (

@@ -109,7 +109,9 @@ from aisquare.cli.ui.save_model import UNDO_SAID
 from aisquare.cli.ui.service_client import ServiceClient
 from aisquare.cli.ui.share_ask import (
     ANSWER_WORKER,
+    MADE_WORKER,
     SHARE_WORKER,
+    MakerStarted,
     ShareAsk,
     ShareOfferOff,
 )
@@ -133,7 +135,6 @@ from aisquare.cli.ui.sidebar import (
     CaptainRequested,
     CloneProject,
     DoctorSelected,
-    HighlightSelected,
     HomeRequested,
     OpenAgentMenu,
     OpenProjectMenu,
@@ -156,6 +157,7 @@ from aisquare.cli.ui.sidebar import (
     UpdateSelected,
     UsageStatsSelected,
     ViewSelected,
+    YourWeekSelected,
     agent_name,
     group_name_refusal,
     power_saver_said,
@@ -1849,7 +1851,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         """The star engine (ST1, ``cli.ui.star_ask``): the asq a person opens has it
         (``run_ui``); an app a test builds has none unless it asks, so no test asks ``gh``."""
         self._share = ShareAsk(self) if star else None
-        """The share card's offer (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
+        """*Your week* pointed out (SHR1, ``cli.ui.share_ask``), in the asq a person opens alone, as
         the star's: never both in one run."""
         self._service_start = service_start
         """Asked once, at the start: start rlx's service when it is meant to run and none does
@@ -2879,7 +2881,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._feed_open_views(self.snapshot)
         if self._star is not None:  # a win or a calm moment, from this frame (ST1)
             self._star.star_frame(agents, read.board_seq, read.tasks_done)
-        if self._share is not None:  # a calm moment, for the share card's offer (SHR1)
+        if self._share is not None:  # a calm moment, for Your week's card (SHR1)
             self._share.share_frame(agents)
         if self._views_stopped_off_screen():
             self.call_later(self._remove_views_left)
@@ -5432,17 +5434,25 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("usage-stats")
 
-    async def on_highlight_selected(self, event: HighlightSelected) -> None:
-        """The hub's *Your week*, or the share card's offer taken (SHR1): the page that shows the
-        week or month as a card to share; *⚙ Settings* stays the highlighted row."""
-        from aisquare.cli.ui.views.highlight import VIEW_ID, HighlightView
+    async def on_your_week_selected(self, event: YourWeekSelected) -> None:
+        """The hub's *Your week*, or the one rlx pointed out (SHR1): what got done in it, and the
+        card of it; *⚙ Settings* stays the highlighted row."""
+        from aisquare.cli.ui.views.your_week import VIEW_ID, YourWeekView
 
         when = event.when or "this-week"
-        await self._show(VIEW_ID, lambda: HighlightView(when=when, id=VIEW_ID))
+        await self._show(VIEW_ID, lambda: YourWeekView(when=when, id=VIEW_ID))
         if event.when is not None:
-            self.query_one(f"#{VIEW_ID}", HighlightView).when = event.when
+            self.query_one(f"#{VIEW_ID}", YourWeekView).when = event.when
         self.sidebar.select(SETTINGS_KEY)
         self._remember_selection("settings")
+
+    def on_maker_started(self, event: MakerStarted) -> None:
+        """*Make it your own* started their agent: its row read now, and what it hands in watched
+        for (``ShareAsk.watch_for_made``)."""
+        event.stop()
+        self.refresh_data()
+        if self._share is not None:
+            self._share.watch_for_made()
 
     async def on_personas_selected(self, event: PersonasSelected) -> None:
         """The hub's *Personas*: yours and the bundled ones, for every project, on a page of
@@ -5671,19 +5681,19 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.notify(said, timeout=4, markup=False)
 
     def person_pressed(self) -> None:
-        """A key or a press: the person is here, which the share card's offer waits for (SHR1,
+        """A key or a press: the person is here, which Your week's card waits for (SHR1,
         ``ShareAsk.person_is_here``)."""
         if self._share is not None:
             self._share.person_is_here()
 
     def on_share_offer_off(self, event: ShareOfferOff) -> None:
-        """The share card's *Don't ask again* (SHR1): ``[ui] ask_to_share`` saved off and applied
+        """Your week's *Don't ask again* (SHR1): ``[ui] offer_your_week`` saved off and applied
         as its Display switch is, which then shows it off too; said in the card itself."""
         event.stop()
         problem = None
         try:
             self.post_message(
-                UiSettingsChanged(settings_service.set_display_choice("ask_to_share", False))
+                UiSettingsChanged(settings_service.set_display_choice("offer_your_week", False))
             )
         except Exception as exc:
             problem = str(exc)
@@ -6095,7 +6105,6 @@ def _writing_workers() -> dict[str, str]:
         clone,
         doctor,
         fleet_bulk,
-        highlight,
         onboard,
         personas_tab,
         project,
@@ -6105,12 +6114,14 @@ def _writing_workers() -> dict[str, str]:
         tmux_page,
         usage_sharing,
         welcome,
+        your_week,
     )
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
-        ANSWER_WORKER: "the share card's answer",
-        highlight.REMEMBER_WORKER: "the share card's line",
+        ANSWER_WORKER: "Your week's answer",
+        your_week.REMEMBER_WORKER: "Your week's count",
+        your_week.MAKER_WORKER: "the start of your agent",
         SERVICE_START_WORKER: "the start of rlx's service",
         settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
@@ -6182,13 +6193,13 @@ def _waited_reads() -> dict[str, str]:
         captain,
         doctor,
         fleet_bulk,
-        highlight,
         resources,
         settings_power_saver,
         settings_tray,
         start_at_login,
         tmux_page,
         welcome,
+        your_week,
     )
 
     return {
@@ -6238,9 +6249,11 @@ def _waited_reads() -> dict[str, str]:
         terminal.WSLPATH_WORKER: "a pasted Windows path's conversion",
         fresh.PLAN_WORKER: "Start fresh's read of the project",
         STAR_WORKER: "the GitHub star ask's look at gh",
-        SHARE_WORKER: "the share card's look at your weeks",
-        highlight.PICTURE_WORKER: "the card's picture",
-        highlight.ACCOUNT_WORKER: "the account Write mine runs on",
+        SHARE_WORKER: "the look at your weeks",
+        your_week.PICTURE_WORKER: "the card's picture",
+        your_week.SHOW_WORKER: "the folder's window",
+        MADE_WORKER: "the look at what your agent made",
+        your_week.ACCOUNT_WORKER: "the account your agent would run on",
     }
 
 
@@ -6261,19 +6274,17 @@ def _cut_off_workers() -> frozenset[str]:
     minutes (round 16 of #257). Welcome's wait for the manager's folder-trust answer, for the
     same reason: it waits on a human for up to half an hour and writes nothing (the coders
     then start in a worker of their own, which is waited for). And the usage sweep and the
-    Usage & stats page's read, the highlight page's of its figures, and *Write mine*'s agent
-    (a minute's turn, whose drafts come back or do not):
+    Usage & stats page's read, and Your week's of its figures:
     the sweep records each session in a transaction of its own and resumes from where
     the record stopped, so a quit mid-way costs the sessions not yet read and nothing
     else, while a first sweep over a long history can take half a minute. Every other
     thread worker is waited for, a new one too.
     """
-    from aisquare.cli.ui.views import accounts, highlight, usage_sharing, usage_stats, welcome
+    from aisquare.cli.ui.views import accounts, usage_sharing, usage_stats, welcome, your_week
 
     return frozenset(
         {
-            highlight.LOAD_WORKER,
-            highlight.WRITE_WORKER,
+            your_week.LOAD_WORKER,
             accounts.SIGN_IN_WORKER,
             welcome.TRUST_WORKER,
             USAGE_SWEEP_WORKER,

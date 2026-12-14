@@ -1,4 +1,4 @@
-"""When rlx may offer the share card, and what an answer does to the next offer.
+"""When rlx may point out *Your week*, and what an answer does to the next time.
 
 **A milestone, never a weekday** (:func:`milestone`). Only a moment with something true to say:
 
@@ -16,7 +16,7 @@ The week's highlight itself is always a click away in the app; it is only never 
 star's ask, nor in the same run. *Not now* rests it :data:`REST`, twice in a row
 :data:`LONG_REST`, and after the third rlx does not offer it again; no answer rests it once, and
 counts for nothing. *Don't ask again* is the
-setting itself, off (``[ui] ask_to_share``, App settings). A share, once made, starts the count
+setting itself, off (``[ui] offer_your_week``, App settings). A share, once made, starts the count
 afresh.
 
 Never a need (RELAX): no bell, no needs-you mark, no phone push. Not while something needs the
@@ -37,9 +37,18 @@ from pathlib import Path
 from typing import Any, Literal
 
 from aisquare.core import atomic, paths
-from aisquare.core.store import MAX_OPEN_TURN, ContextStore, store_session
+from aisquare.core.store import ContextStore, store_session
 from aisquare.services import star
-from aisquare.services.share.highlight import MONTHS, Period, window
+from aisquare.services.share.highlight import (
+    MONTHS,
+    RECORD_HOURS,
+    ROUND_HOURS,
+    WEEKS_FOR_RECORD,
+    WEEKS_READ,
+    Period,
+    turns_on_record,
+    window,
+)
 
 STATE_NAME = "share.json"
 
@@ -64,14 +73,8 @@ FIRST_ASK_AFTER = timedelta(days=7)
 LOOK_EVERY = timedelta(hours=6)
 """How often a good moment looks for a milestone, at most: the look reads every turn's times."""
 
-WEEKS_FOR_RECORD = 3
-RECORD_HOURS = 10.0
 MONTH_HOURS = 20.0
 MONTH_DAYS = 5
-ROUND_HOURS = (100, 250, 500, 1000, 2500, 5000, 10000)
-WEEKS_READ = 26
-"""How many weeks back a record is looked for."""
-
 ASK_SECONDS = 45.0
 """How long the offer stays, its time stopped while the pointer is over it."""
 
@@ -103,8 +106,6 @@ class ShareState:
     rest_until: datetime | None = None
     looked_at: datetime | None = None
     last_shared_at: datetime | None = None
-    answer: str = ""
-    """Your last line, offered again."""
 
 
 _TIMES = ("last_ask_at", "rest_until", "looked_at", "last_shared_at")
@@ -137,9 +138,6 @@ def _state_from(data: Mapping[str, Any]) -> ShareState:
     not_nows = data.get("not_nows")
     if isinstance(not_nows, int) and not isinstance(not_nows, bool) and not_nows >= 0:
         state.not_nows = not_nows
-    answer = data.get("answer")
-    if isinstance(answer, str):
-        state.answer = answer
     return state
 
 
@@ -174,24 +172,15 @@ def save_state(state: ShareState, path: Path | None = None) -> bool:
 # --- the milestones -------------------------------------------------------------------------
 
 
+def _turn_hours(store: ContextStore, now: datetime) -> list[tuple[datetime, float]]:
+    """Every closed turn's start and length, in hours: the rows alone, no transcript read."""
+    return [(turn.start, turn.seconds / 3600) for turn in turns_on_record(store, now)]
+
+
 def _hours_between(
     turns: Sequence[tuple[datetime, float]], since: datetime, until: datetime
 ) -> float:
     return sum(hours for at, hours in turns if since <= at < until)
-
-
-def _turn_hours(store: ContextStore, now: datetime) -> list[tuple[datetime, float]]:
-    """Every closed turn's start and length, in hours: the rows alone, no transcript read."""
-    first = store.first_event_at()
-    since = now - timedelta(days=7 * WEEKS_READ) if first is None else first
-    if since.tzinfo is None:
-        since = since.replace(tzinfo=UTC)
-    since = min(since, now - timedelta(days=7 * WEEKS_READ))
-    return [
-        (row.started_at, min(row.ended_at - row.started_at, MAX_OPEN_TURN).total_seconds() / 3600)
-        for row in store.outcome_turns(since, now)
-        if row.ended_at is not None and row.ended_at > row.started_at
-    ]
 
 
 def milestone(
@@ -397,12 +386,11 @@ def opened() -> None:
     _change(lambda state: setattr(state, "not_nows", 0))
 
 
-def shared(answer: str = "") -> None:
-    """A composer was opened, or the words or the picture taken. Kept here and nowhere else."""
+def shared() -> None:
+    """A place was opened from the page: *Not now* starts over. Kept here and nowhere else."""
 
     def change(state: ShareState) -> None:
         state.not_nows = 0
         state.last_shared_at = _now()
-        state.answer = answer.strip() or state.answer
 
     _change(change)

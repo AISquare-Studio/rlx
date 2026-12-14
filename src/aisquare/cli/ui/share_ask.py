@@ -1,26 +1,32 @@
-"""The share card's offer in asq (SHR1): at a milestone, at a calm moment, a small card in the
-corner shows your own week as a picture, and asks whether you want to see it.
+"""*Your week*, pointed out (SHR1): at a milestone, a small card in the corner says what got done in
+it and asks whether the person wants to see it. And the quiet word when their own agent has made
+something for it.
 
-``services.share.state`` says when it may be offered and what an answer does; this decides when to
-look, from what the app already sees, as ``cli.ui.star_ask`` does for the star: at a **calm
-moment**, the frame where every agent has come to rest, or once :data:`state.START_WAIT` has passed
-since the open with nobody at work. Then, off the UI thread, for a milestone (a record week, a
-round number of hours, a month just over, a first full week); then that period's own hours, for
-the picture. **It shows at the person's next key or click**, never to an empty chair: agents come
-to rest when people are away (:meth:`ShareAsk.person_is_here`).
+``services.share.state`` says when it may and what an answer does; this decides when to look, from
+what the app already sees, as ``cli.ui.star_ask`` does for the star: at a **calm moment**, the frame
+where every agent has come to rest, or once :data:`state.START_WAIT` has passed since the open with
+nobody at work. Then, off the UI thread, for a milestone (a record week, a round number of hours, a
+month just over, a first full week), and for that period's figures. **It shows at the person's next
+key or click**, never to an empty chair: agents come to rest when people are away
+(:meth:`ShareAsk.person_is_here`).
 
 The card (:class:`ShareCard`) is the star's own (``cli.ui.star_card``), so it has all its manners:
-docked in the corner on its own layer, never a modal, never the keyboard, gone by itself. It has
-three answers: *See my card* opens the highlight page, where nothing is sent either; *Not now* rests
-it a month, longer the next time (no answer rests it once, and counts for nothing); *Don't ask
-again* turns the setting off (App settings ▸ Display), and says where to find the card. Its button
-is the theme's primary and its picture the card's own sky, so it is never taken for the star's gold.
+docked in the corner on its own layer, never a modal, never the keyboard, gone by itself. It says
+nothing of sharing. *See your week* opens the page; *Not now* rests it a month, longer the next time
+(no answer rests it once, and counts for nothing); *Don't ask again* turns the setting off (App
+settings ▸ Display), and says where the page is. Its button is the theme's primary and its picture
+the card's own sky, so it is never taken for the star's gold.
 
 On a short screen (under :data:`SHORT_UNDER` rows) it stands at the top of the main pane with no
 picture, clear of the prompt a person may be typing at. Where the screen is too small even for that
-there is no offer: the highlight page is in *⚙ Settings* at any time. Never a need (RELAX): no bell,
-no needs-you mark, no phone push; not while power saver or silence mode is on, nor in a run that
-asked for a star.
+there is none: the page is in *⚙ Settings* at any time.
+
+**What their agent made** (:meth:`ShareAsk.watch_for_made`): while one is at work on the card, a
+look every :data:`MADE_EVERY` seconds at whether it has handed something in. Then one toast, and the
+page shows it, now or when it is next looked at.
+
+Never a need (RELAX): no bell, no needs-you mark, no phone push; not while power saver or silence
+mode is on, nor in a run that asked for a star.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from textual.containers import Horizontal
 from textual.content import Content
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import Static
 
 from aisquare.cli.ui import star_card, toasts
@@ -43,7 +50,7 @@ from aisquare.cli.ui.star_ask import all_at_rest, any_need, any_working
 from aisquare.cli.ui.star_card import CardButton, StarCard, StarCorner
 from aisquare.cli.ui.theme import contrast_ratio
 from aisquare.services import star
-from aisquare.services.share import card, state
+from aisquare.services.share import card, maker, state, words
 from aisquare.services.share.card import CardChoices
 from aisquare.services.share.highlight import Highlight, measure
 
@@ -60,8 +67,13 @@ ANSWER_WORKER = "share-ask-answer"
 """The thread worker that writes an answer down in ``share.json``."""
 
 
+class MakerStarted(Message):
+    """Their agent was started for the card (``views.your_week``): the app watches for what it
+    hands in."""
+
+
 class ShareOfferOff(Message):
-    """*Don't ask again*: the app turns ``[ui] ask_to_share`` off, as a Display switch is saved
+    """*Don't ask again*: the app turns ``[ui] offer_your_week`` off, as a Display switch is saved
     and applied, and tells the offer it did (:meth:`ShareAsk.offer_is_off`)."""
 
 
@@ -70,19 +82,24 @@ PICTURE_ROWS = 6
 
 EYEBROWS = {"week": "your week", "month": "your month"}
 
-WORDS = "It makes a good picture. Want to see it? Nothing is shared unless you share it."
-"""The offer, under the headline, in the muted ink."""
+MADE_WORKER = "your-week-made"
+"""The thread worker that looks whether their agent has handed something in."""
 
-SEE_LABEL = "See my card"
+MADE_EVERY = 3.0
+MADE_FOR = timedelta(hours=2)
+"""How long it is watched for after the start."""
+MADE_SAID = "Your agent made three versions of your card. They are in Your week."
+
+SEE_LABEL = "See your week"
 NOT_NOW_LABEL = "Not now"
 NEVER_LABEL = "Don't ask again"
 
-NEVER_SAID = "Won't ask again. Your week is in Settings whenever you want it."
+NEVER_SAID = "Won't point it out again. Your week stays in Settings."
 
 ROOMY = 52
 """The card's width from which its buttons stand apart; under it, closer together."""
 
-NARROWEST = 6 + len(SEE_LABEL) + 2 + len(NOT_NOW_LABEL) + 2 + len(NEVER_LABEL) + 2
+NARROWEST = 4 + len(SEE_LABEL) + 2 + len(NOT_NOW_LABEL) + 2 + len(NEVER_LABEL) + 2
 """The narrowest card its three answers fit in, on one row."""
 
 FIXED_ROWS = 8
@@ -121,7 +138,7 @@ def _label_on(fill: Color, colours: dict[str, str]) -> str:
 def picture_text(week: Highlight, columns: int, rows: int = PICTURE_ROWS) -> Content:
     """The week's own sky and lights, ``columns`` by ``rows`` cells: the wide card's picture from
     a little above its horizon to the last row of its water."""
-    from aisquare.cli.ui.views.highlight import hexed
+    from aisquare.core.drawing import hexed
 
     place = card.place_of("wide")
     top, bottom = place.horizon / place.height - 0.3, place.water_end / place.height
@@ -140,26 +157,37 @@ def picture_text(week: Highlight, columns: int, rows: int = PICTURE_ROWS) -> Con
     return Content.assemble(*parts)
 
 
-def share_card_rows(width: int, headline: str, *, picture: bool = True) -> int:
+def words_for(week: Highlight) -> str:
+    """Under the headline, in the muted ink: what got done, first, then that there is more."""
+    done = [f"{one.figure} {one.what}" for one in words.outcomes_of(week)[:2]]
+    return f"{' and '.join(done)}. See what got done, and keep a card of it."
+
+
+def side_room(width: int) -> int:
+    """Cells between the card's border and its words."""
+    return 2 if width >= ROOMY else 1
+
+
+def share_card_rows(width: int, headline: str, said: str, *, picture: bool = True) -> int:
     """How many rows the card takes at ``width`` cells."""
-    column = width - 2 - 4
+    column = width - 2 - 2 * side_room(width)
     text_rows = star_card._card_text_rows
-    words = text_rows(headline, column) + text_rows(WORDS, column)
-    return FIXED_ROWS + words + (PICTURE_ROWS + 1 if picture else 0)
+    rows = text_rows(headline, column) + text_rows(said, column)
+    return FIXED_ROWS + rows + (PICTURE_ROWS + 1 if picture else 0)
 
 
 def stands_at_the_top(screen: Screen[Any]) -> bool:
     return screen.size.height < SHORT_UNDER
 
 
-def share_card_fits(screen: Screen[Any], headline: str, main: Any = None) -> bool:
+def share_card_fits(screen: Screen[Any], headline: str, said: str, main: Any = None) -> bool:
     """Whether the card fits on ``screen``: its three answers on one row, and its rows where it
     stands, the prompt clear of it on a short screen."""
     width = star_card.star_card_width(screen, main)
     if width < NARROWEST:
         return False
     short = stands_at_the_top(screen)
-    rows = share_card_rows(width, headline, picture=not short)
+    rows = share_card_rows(width, headline, said, picture=not short)
     room = TOP_AT + PROMPT_ROOM if short else star_card.TOP_ROOM + star_card.BOTTOM_GAP
     return rows + room <= screen.size.height
 
@@ -176,6 +204,7 @@ class ShareCard(StarCard):
     ShareCard > #share-card-words { height: auto; }
     ShareCard > #share-card-buttons { height: 1; margin-top: 1; }
     ShareCard #share-card-not-now, ShareCard #share-card-never { margin-left: 3; }
+    ShareCard.-tight { padding: 1 1; }
     ShareCard.-tight #share-card-see { padding: 0 1; }
     ShareCard.-tight #share-card-not-now, ShareCard.-tight #share-card-never { margin-left: 2; }
     """
@@ -190,7 +219,9 @@ class ShareCard(StarCard):
         never: Callable[[], object],
         timeout: float,
     ) -> None:
-        super().__init__(headline, words=WORDS, pressed=pressed, closed=closed, timeout=timeout)
+        super().__init__(
+            headline, words=words_for(week), pressed=pressed, closed=closed, timeout=timeout
+        )
         self.week = week
         self.never = never
         """*Don't ask again*: the setting turned off."""
@@ -224,7 +255,7 @@ class ShareCard(StarCard):
         self.styles.border = ("solid", inks.line)
         said = EYEBROWS[self.week.period]
         self._eyebrow.update(Content.assemble(("//", inks.eyebrow), (f" {said}", inks.text)))
-        self._picture.update(picture_text(self.week, max(self.card_width - 6, 10)))
+        self._picture.update(picture_text(self.week, self.picture_width(self.card_width)))
         self._paint_card_words()
         for button in (self.star_button, self.not_now_button, self.never_button):
             self.paint_card_button(button)
@@ -241,7 +272,7 @@ class ShareCard(StarCard):
             self._picture.display = False
 
     def paint_card_button(self, button: CardButton) -> None:
-        """*See my card* filled with the theme's primary; the other two quiet."""
+        """*See your week* filled with the theme's primary; the other two quiet."""
         inks = self.inks
         if inks is None:
             return
@@ -262,13 +293,13 @@ class ShareCard(StarCard):
         self._refit_due = False
         if self._gone or not self.is_attached:
             return
-        if not share_card_fits(self.screen, self.headline, self.main_pane):
+        if not share_card_fits(self.screen, self.headline, self.words, self.main_pane):
             self.close_card()
             return
         width = star_card.star_card_width(self.screen, self.main_pane)
         if width != self.card_width:
             self.set_card_width(width)
-            self._picture.update(picture_text(self.week, max(width - 6, 10)))
+            self._picture.update(picture_text(self.week, self.picture_width(width)))
         self.stand(stands_at_the_top(self.screen))
 
     def stand(self, short: bool) -> None:
@@ -278,6 +309,10 @@ class ShareCard(StarCard):
         if isinstance(holder, StarCorner):
             holder.styles.dock = "top" if short else "bottom"
             holder.styles.margin = (TOP_AT, 0, 0, 0) if short else (0, 0, star_card.BOTTOM_GAP, 0)
+
+    @staticmethod
+    def picture_width(width: int) -> int:
+        return max(width - 2 - 2 * side_room(width), 10)
 
     def set_card_width(self, width: int) -> None:
         self.card_width = width
@@ -289,14 +324,14 @@ class ShareCard(StarCard):
     def on_card_button_pressed(self, event: CardButton.Pressed) -> None:
         event.stop()
         if event.button is self.star_button:
-            self.see_my_card()
+            self.see_your_week()
         elif event.button is self.never_button:
             self.never_again()
         else:
             self.card_not_now()
 
-    def see_my_card(self) -> None:
-        """*See my card*: gone, and the highlight page opens."""
+    def see_your_week(self) -> None:
+        """*See your week*: gone, and the page opens."""
         if self.answer is not None or self._gone:
             return
         self.answer = "see"
@@ -326,7 +361,7 @@ def show_share_card(
     """Show the offer on ``app``'s screen; ``None``, and nothing shown, where it does not fit."""
     screen = app.screen
     main = star_card.star_card_main_pane(screen)
-    if not share_card_fits(screen, headline, main):
+    if not share_card_fits(screen, headline, words_for(week), main):
         return None
     shown = ShareCard(headline, week, pressed=pressed, closed=closed, never=never, timeout=timeout)
     shown.set_card_width(star_card.star_card_width(screen, main))
@@ -349,6 +384,9 @@ class ShareAsk:
         """An offer with its figures and when it was found, until the person is here."""
         self.card: ShareCard | None = None
         self._was_working = False
+        self._made_seen: float | None = None
+        self._made_until: datetime | None = None
+        self._made_timer: Timer | None = None
         self._agents: dict[str, list[FleetAgentStatus]] = {}
 
     # --- the good moments -------------------------------------------------------------
@@ -356,6 +394,7 @@ class ShareAsk:
     def share_opened(self) -> None:
         """At the app's start: a look once the first minutes have passed, if nobody works then."""
         self.opened_at = state._now()
+        self._look_for_made(first=True)  # one at work since before this run is watched for too
         wait = state.START_WAIT.total_seconds() + 1.0
         self.app.set_timer(wait, self._after_the_open)
 
@@ -372,10 +411,53 @@ class ShareAsk:
         if calm:
             self.consider()
 
+    # --- what their agent made --------------------------------------------------------
+
+    def watch_for_made(self) -> None:
+        """Their agent was just started: look every :data:`MADE_EVERY` seconds, for
+        :data:`MADE_FOR` at most, whether it has handed something in."""
+        self._made_seen, self._made_until = None, state._now() + MADE_FOR
+        if self._made_timer is None:
+            self._made_timer = self.app.set_interval(MADE_EVERY, self._look_for_made)
+
+    def _look_for_made(self, *, first: bool = False) -> None:
+        def look() -> None:
+            made = maker.made_at()
+            there = first and made is None and maker.at_work() is not None
+            self._on_ui(self._made_looked, made, first, there)
+
+        self.app.run_worker(
+            look, name=MADE_WORKER, group=MADE_WORKER, thread=True, exit_on_error=False
+        )
+
+    def _made_looked(self, made: float | None, first: bool, there: bool) -> None:
+        if first:
+            self._made_seen = made
+            if there:
+                self.watch_for_made()
+            return
+        over = self._made_until is not None and state._now() > self._made_until
+        if made is None or made == self._made_seen:
+            if over:
+                self._stop_the_watch()
+            return
+        self._made_seen = made
+        self._stop_the_watch()
+        self.app.notify(MADE_SAID, severity="information", timeout=8, markup=False)
+        from aisquare.cli.ui.views.your_week import YourWeekView
+
+        for page in self.app.query(YourWeekView):
+            page.made_came()
+
+    def _stop_the_watch(self) -> None:
+        if self._made_timer is not None:
+            self._made_timer.stop()
+            self._made_timer = None
+
     # --- the look ---------------------------------------------------------------------
 
     def _setting_on(self) -> bool:
-        return bool(getattr(getattr(self.app, "ui_shown", None), "ask_to_share", True))
+        return bool(getattr(getattr(self.app, "ui_shown", None), "offer_your_week", True))
 
     def _star_asked(self) -> bool:
         return bool(getattr(getattr(self.app, "_star", None), "asked", False))
@@ -481,12 +563,12 @@ class ShareAsk:
     # --- the answers ------------------------------------------------------------------
 
     def _see(self, found: state.Milestone) -> None:
-        """The highlight page, on the milestone's period."""
-        from aisquare.cli.ui.sidebar import HighlightSelected
+        """The page, on the milestone's period."""
+        from aisquare.cli.ui.sidebar import YourWeekSelected
 
         self._keep(state.opened)
         when = ("last-" if found.back else "this-") + found.period
-        self.app.post_message(HighlightSelected(when))
+        self.app.post_message(YourWeekSelected(when))
 
     def _never(self) -> None:
         self.app.post_message(ShareOfferOff())

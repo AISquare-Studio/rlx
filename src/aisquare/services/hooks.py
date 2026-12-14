@@ -134,7 +134,8 @@ def session_start_context(
                 own=own_process(adapter) if adapter is not None else None,
             )
         project = active_project(store, cwd)
-        entries = store.entries(project_id=project.id)
+        # Your week's own agent is given what the app listed and no more (``services.share.maker``).
+        entries = [] if paths.in_your_week(cwd) else store.entries(project_id=project.id)
         recorded = project_service.tracked(store, project)
         stored = store.get_project(project.id) is not None
     # Not what the agent loads itself: a CLAUDE.md section `agents connect` imported rode

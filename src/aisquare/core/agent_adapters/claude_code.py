@@ -599,6 +599,20 @@ class ClaudeCodeAdapter:
             f"mcp__{server}__*",
         ]
 
+    def confined_args(self, commands: Sequence[str], *, files: Sequence[Path]) -> list[str] | None:
+        """``--tools`` names the only tools there are, ``--allowedTools`` what of them runs
+        without asking: ``Bash(<command>:*)`` each, and ``Edit(//<file>)``, the rule every tool
+        that writes a file answers to. ``--strict-mcp-config`` with no config loads no server."""
+        allowed = [f"Bash({command}:*)" for command in commands]
+        allowed += [f"Edit(/{file.as_posix()})" for file in files]
+        return [
+            "--strict-mcp-config",
+            "--tools",
+            "Bash,Read,Write,Edit",
+            "--allowedTools",
+            ",".join(allowed),
+        ]
+
     def instruction_files(self, home: Path, cwd: Path | None) -> tuple[Path, ...]:
         """Its config dir's ``CLAUDE.md``, then in each folder from ``cwd`` (resolved) up to
         the filesystem's root its ``CLAUDE.md``, ``CLAUDE.local.md`` and ``.claude/CLAUDE.md``:

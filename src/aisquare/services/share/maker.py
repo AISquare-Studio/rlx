@@ -1,0 +1,619 @@
+"""*Make it your own*: an agent of the person's, started for them, that makes the card and the words
+more their own from how they use rlx, and waits.
+
+**What it is.** A real agent in the fleet, in the sidebar like any other, on the account the
+person's agents start on. It works in a project of its own under rlx's home
+(``paths.your_week_dir``), and starts with everything it needs in its first message
+(:func:`first_message`), so nothing has to be typed.
+
+It starts at once: *Start* is the person's yes to that folder too, which rlx made and only it
+writes in, so the agent's own question about it is answered (``claude_accounts.trust_for_start``:
+that folder, on the account it runs on, and nothing else).
+
+**What it is given** (:func:`given`), and the app lists before it starts: the period's figures, its
+days, and the roles of the agents that ran. Never a project, repository, file or person's name
+unless the names were turned on; never code, prompts, board text, accounts or cost. rlx's own
+memory is kept from it too (``services.hooks``). Its tools are its shell for two commands and one
+file in its folder (``AgentAdapter.confined_args``), and what is not allowed is refused, not asked.
+
+**What it may do.** Choose the card's options and write three versions of the words, in
+``draft.json``, and hand them in (:func:`hand_in`, the ``share draft`` command). rlx checks them
+and keeps them beside *Your week*, where the person finds them when they look.
+
+**What it may never do by itself** is open anything. :func:`open_for_person` (``share open``) opens
+a page only when the turn the agent is in was started by the person, typing in this agent's own
+pane, in words that ask for it, within :data:`GO_AHEAD_LASTS` (:func:`go_ahead`). A first message,
+a message sent from elsewhere, a wake, or the agent's own going on is none of those; a go-ahead
+opens each place once; and the command run from anywhere else is refused. So nothing opens at a
+desk because someone came back to it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, get_args
+
+from aisquare.core import atomic, paths, prompt_origin
+from aisquare.core.redaction import redact
+from aisquare.core.store import ContextStore, store_session
+from aisquare.core.workspace import project_id_for
+from aisquare.models import FleetAgent, ProjectInfo, RedactionLevel
+from aisquare.services.share import card, places, words
+from aisquare.services.share.card import CardChoices, Shape, Sky
+from aisquare.services.share.highlight import DAYS, Before, Highlight, Hour, Period
+from aisquare.services.share.words import Network
+
+if TYPE_CHECKING:
+    from aisquare.services.fleet import SpawnReceipt
+
+LABEL = "your-week"
+"""The agent's name in the sidebar."""
+
+VERSIONS = 3
+"""How many versions of the words it writes."""
+
+DRAFT_NAME = "draft.json"
+DRAFT_MOST = 40_000
+"""The most bytes of it that are read."""
+
+GO_AHEAD_LASTS = timedelta(minutes=10)
+"""How long after the person typed it a go-ahead holds."""
+
+PROMPT_NEAR = timedelta(seconds=90)
+"""How far apart a turn's start and its prompt's record may be."""
+
+AGENT_ENV = "AISQUARE_FLEET_AGENT"
+"""The fleet's own mark on every process of an agent's window: its row's id."""
+
+NAME_MOST = 24
+LIMITS: dict[str, int] = {"linkedin": 600, "x": places.NETWORKS["x"].limit, "story": 200}
+"""The most characters of each text it may write."""
+
+
+class MakerError(RuntimeError):
+    """One line on why not, as the app or the agent is told."""
+
+
+class NotAsked(MakerError):
+    """The person has not asked for it, in this agent's pane, just now."""
+
+
+# --- what it is given -------------------------------------------------------------------------
+
+
+def given(week: Highlight, *, names: bool = False) -> list[tuple[str, str]]:
+    """Everything about the person's week it is given, as the app lists it: what is measured, each
+    with its name. Nothing here names a project unless ``names``."""
+    found = [("The period", f"{week.label}, {week.this}")]
+    found += [("Outcome", f"{one.figure} {one.what}") for one in words.outcomes_of(week)]
+    if week.before is not None:
+        then = f"{words.hours_said(week.before.agent_hours)} of agent work"
+        if week.before.tasks_done:
+            then += f", {words.count(week.before.tasks_done, 'task')} done"
+        found.append((f"The {week.period} before", then))
+    found.append(("Prompts you typed", f"{week.prompts:,}"))
+    if week.minutes_per_prompt is not None:
+        found.append(("Work for each prompt", words.minutes_said(week.minutes_per_prompt)))
+    if week.night_hours >= 1:
+        found.append(("Agent work overnight", words.hours_said(week.night_hours)))
+    if week.side_by_side > 1:
+        found.append(("Most agents at once", str(week.side_by_side)))
+    found += [("Worth noting", note) for note in words.notes_for(week)]
+    if week.period == "week":
+        days = [sum(hour.agents for hour in day) for day in week.hours]
+        each = ", ".join(
+            f"{DAYS[at][:3]} {int(hours)}" for at, hours in enumerate(days) if hours >= 1
+        )
+        if each:
+            found.append(("Agent hours by day", each))
+    if week.roles:
+        found.append(("Agents started", ", ".join(f"{role} {many}" for role, many in week.roles)))
+    if names and week.projects:
+        found.append(("Project names", ", ".join(week.projects[:3])))
+    return found
+
+
+BRIEF = """\
+You help one person make a card about their {period} with coding agents, and the words to go with
+it, more their own. You are an agent rlx started for them. They are not waiting: work on your own,
+then stop.
+
+THE FIGURES are all you know of their {period}:
+{given}
+
+THE CARD has two lines over a picture. The first line is measured. Pick which:
+{angles}
+The second line is theirs: at most {line_most} characters, dry and human, from the figures. It
+should sound like something they would say to a friend, not like a slogan.
+The sky: {skies}. The shape: {shapes}.
+
+THE WORDS: write {versions} versions that differ in idea, not in wording. Each has a short name, and
+the same idea at three lengths: linkedin (at most {linkedin} characters), x (at most {x}), story
+(at most {story}).
+
+RULES
+- Use a number only if it is in the figures. Invent nothing: no event, feeling, customer or result.
+- Sound like a developer talking to a friend. Short sentences. The first line works alone.
+- Never write: excited, thrilled, proud to announce, game-changer, 10x, journey, unlock, an
+  exclamation mark, a rocket, an em dash, or "not X but Y".
+- Never say agents replaced anyone. Say nothing of cost or tokens. Name no project, company or
+  person{unless}. Do not advertise rlx.
+
+TO HAND IT IN, write {draft} in this folder:
+{{"first_line": "hours", "line": "...", "sky": "dusk", "shape": "portrait",
+ "versions": [{{"name": "...", "linkedin": "...", "x": "...", "story": "..."}}, ...]}}
+then run exactly: rlx share draft {draft}
+It says what to fix, if anything. Once it is taken, tell the person in two sentences what you made,
+that it is in Your week, and that they can ask you for changes here. Then stop.
+
+YOU NEVER OPEN OR POST ANYTHING BY YOURSELF. Only if the person types here, in their own words,
+that you should post or open it, run: rlx share open linkedin (or x, or instagram), with
+--version 1, 2 or 3. It opens the page with the words in it; they paste the picture and they post.
+If it refuses, tell them what it said, and do not try another way.
+"""
+
+
+def first_message(week: Highlight, *, names: bool = False) -> str:
+    """The message it starts with: the brief, with everything it is given in it."""
+    skies = ", ".join(f"{key} ({inks.name})" for key, inks in card.SKIES.items())
+    return BRIEF.format(
+        period=week.period,
+        given="\n".join(f"- {label}: {value}" for label, value in given(week, names=names)),
+        angles="\n".join(f"- {angle.key}: {angle.said}" for angle in words.angles(week)),
+        line_most=words.LINE_LIMIT,
+        skies=skies,
+        shapes=", ".join(card.SIZES),
+        versions=VERSIONS,
+        unless=" but the project names above" if names and week.projects else "",
+        draft=DRAFT_NAME,
+        **LIMITS,
+    )
+
+
+# --- starting it ------------------------------------------------------------------------------
+
+
+def project() -> ProjectInfo:
+    """The project it works in: a folder of rlx's own, marked as a project so that a home kept in
+    git is not taken for it."""
+    root = paths.your_week_dir()
+    (root / ".aisquare").mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    return ProjectInfo(id=project_id_for(root), root=root)
+
+
+def at_work(store: ContextStore | None = None) -> FleetAgent | None:
+    """The one that is still there, at work or at its prompt; ``None`` when there is none."""
+
+    def look(found: ContextStore) -> FleetAgent | None:
+        where = project_id_for(paths.your_week_dir().resolve())
+        rows = found.fleet_agents(where, live_only=True)
+        return rows[-1] if rows else None
+
+    if store is not None:
+        return look(store)
+    with store_session() as owned:
+        return look(owned)
+
+
+def _spawn(message: str, size: tuple[int, int] | None) -> SpawnReceipt:
+    from aisquare.core import harness
+    from aisquare.core.agent_adapters import default_adapter
+    from aisquare.services import claude_accounts as accounts_service
+    from aisquare.services import fleet
+
+    place = project()
+    adapter = default_adapter()
+    confined = adapter.confined_args(
+        ("rlx share draft", "rlx share open"), files=(place.root / DRAFT_NAME,)
+    )
+    if confined is None:
+        raise MakerError("no agent here can be held to its own folder")
+    with contextlib.suppress(Exception):  # not trusted: its agent asks, in its pane
+        accounts_service.trust_for_start(place.root, role=harness.PLAIN_ROLE, agent=adapter.id)
+    return fleet.spawn(
+        place,
+        harness.PLAIN_ROLE,
+        label=LABEL,
+        worktree=False,
+        agent=adapter.id,
+        permission_mode="dontAsk",
+        prompt=message,
+        agent_args=confined,
+        board_context="none",
+        hub=str(place.root),
+        size=size,
+    )
+
+
+_start: Callable[[str, tuple[int, int] | None], SpawnReceipt] = _spawn
+"""How the agent is started: the fleet's own spawn. Tests replace it: no test starts an agent."""
+
+
+def runs_on() -> str:
+    """Which agent it would be, and on which account, as the app says before it starts:
+    ``Claude Code on work``. It asks the one account resolver, as the spawn does, so off the UI
+    thread only; plain words where that cannot be resolved (the spawn then says why)."""
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.core import harness
+    from aisquare.core.agent_adapters import default_adapter
+    from aisquare.services import claude_accounts as accounts_service
+
+    adapter = default_adapter()
+    try:
+        account = accounts_service.choose(role=harness.PLAIN_ROLE, agent=adapter.id).account
+    except Exception:
+        return adapter.label
+    return (
+        adapter.label if account is None else f"{adapter.label} on {accounts_core.label(account)}"
+    )
+
+
+def start(
+    week: Highlight, choices: CardChoices, *, size: tuple[int, int] | None = None
+) -> SpawnReceipt:
+    """Start it on ``week``: the figures kept for what it hands in, the last draft taken away, then
+    the spawn. Off the UI thread only. Raises :class:`MakerError` or the fleet's own refusal."""
+    if at_work() is not None:
+        raise MakerError("your agent is already there: ask it for changes in its pane")
+    message = first_message(week, names=choices.names)
+    folder = project().root
+    for name in (DRAFT_NAME,):
+        (folder / name).unlink(missing_ok=True)
+    made_path().unlink(missing_ok=True)
+    _write(_kept_path(), {"week": kept(week, choices.names), "choices": asdict(choices)})
+    return _start(message, size)
+
+
+# --- the figures kept for it ------------------------------------------------------------------
+
+
+def _kept_path() -> Path:
+    """The figures it was started on, outside its folder."""
+    return paths.share_dir() / "making.json"
+
+
+def made_path() -> Path:
+    """What it handed in, for the page."""
+    return paths.share_dir() / "made.json"
+
+
+def _write(target: Path, body: Mapping[str, object]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    said = json.dumps(body, ensure_ascii=False, indent=1, default=str) + "\n"
+    atomic.write_replacing(target, said, durable=False)
+
+
+def _read(source: Path) -> dict[str, Any]:
+    try:
+        found = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def kept(week: Highlight, names: bool) -> dict[str, object]:
+    """``week`` as JSON, with what was done, by name, left out; its projects only with ``names``."""
+    body = asdict(replace(week, done=(), projects=week.projects if names else ()))
+    body["since"], body["until"] = week.since.isoformat(), week.until.isoformat()
+    body["hands_off"] = week.hands_off.total_seconds()
+    return body
+
+
+def week_from(body: Mapping[str, Any]) -> Highlight | None:
+    """:func:`kept`'s JSON as figures again; ``None`` when it is not that."""
+    try:
+        fields = dict(body)
+        period: Period = "month" if fields["period"] == "month" else "week"
+        before = fields.get("before")
+        busiest = fields.get("busiest_day")
+        return Highlight(
+            **{
+                **fields,
+                "period": period,
+                "since": datetime.fromisoformat(fields["since"]),
+                "until": datetime.fromisoformat(fields["until"]),
+                "hands_off": timedelta(seconds=fields["hands_off"]),
+                "hours": tuple(tuple(Hour(**hour) for hour in day) for day in fields["hours"]),
+                "projects": tuple(fields["projects"]),
+                "notes": tuple(fields["notes"]),
+                "done": (),
+                "roles": tuple((role, many) for role, many in fields["roles"]),
+                "before": None if before is None else Before(**before),
+                "busiest_day": None if busiest is None else (busiest[0], busiest[1]),
+            }
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+# --- what it hands in -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Version:
+    """One version of the words, at each network's length."""
+
+    name: str
+    linkedin: str
+    x: str
+    story: str
+
+    def text(self, network: Network) -> str:
+        if network == "linkedin":
+            return self.linkedin
+        return self.x if network == "x" else self.story
+
+
+@dataclass(frozen=True)
+class Made:
+    """What it made: the card's options and three versions of the words."""
+
+    key: str
+    """The period it is of (``Highlight.key``)."""
+    first_line: str
+    line: str
+    sky: Sky
+    shape: Shape
+    versions: tuple[Version, ...]
+    at: str = ""
+    check: tuple[str, ...] = ()
+    """What the person should look at before posting: a number their figures do not hold."""
+
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def numbers_in(text: str) -> list[str]:
+    """The numbers ``text`` says, each once, as it says them."""
+    found = (number.rstrip(",") for number in _NUMBER.findall(text))
+    return list(dict.fromkeys(found))
+
+
+def numbers_not_in(text: str, week: Highlight, *, names: bool = False) -> list[str]:
+    """The numbers ``text`` says that the figures do not."""
+    known = " ".join(value for _, value in given(week, names=names))
+    known += " " + " ".join(angle.said for angle in words.angles(week))
+    figures = {number.replace(",", "") for number in numbers_in(known)}
+    return [n for n in numbers_in(text) if n.replace(",", "") not in figures]
+
+
+def _text(value: object, most: int, what: str, wrong: list[str]) -> str:
+    said = redact(value.strip(), RedactionLevel.strict) if isinstance(value, str) else ""
+    if not said:
+        wrong.append(f"{what} is missing")
+    elif len(said) > most:
+        wrong.append(f"{what} is {len(said)} characters: at most {most}")
+    elif "!" in said:
+        wrong.append(f"{what} has an exclamation mark")
+    return said
+
+
+def made_from(body: object, week: Highlight, choices: CardChoices) -> Made:
+    """The draft in ``body``, checked whole. Raises :class:`MakerError` with everything to fix."""
+    if not isinstance(body, dict):
+        raise MakerError(f"{DRAFT_NAME} holds no JSON object")
+    wrong: list[str] = []
+    offered = [angle.key for angle in words.angles(week)]
+    first = body.get("first_line")
+    if first not in offered:
+        wrong.append(f"first_line is one of: {', '.join(offered)}")
+    sky = next((key for key in card.SKIES if key == body.get("sky")), None)
+    if sky is None:
+        wrong.append(f"sky is one of: {', '.join(card.SKIES)}")
+    shape = next((key for key in card.SIZES if key == body.get("shape")), None)
+    if shape is None:
+        wrong.append(f"shape is one of: {', '.join(card.SIZES)}")
+    line = _text(body.get("line"), words.LINE_LIMIT, "line", wrong)
+    rows = body.get("versions")
+    versions: list[Version] = []
+    if not isinstance(rows, list) or len(rows) != VERSIONS:
+        wrong.append(f"versions holds exactly {VERSIONS}")
+        rows = []
+    for at, row in enumerate(rows, start=1):
+        found = row if isinstance(row, dict) else {}
+        versions.append(
+            Version(
+                _text(found.get("name"), NAME_MOST, f"version {at}'s name", wrong),
+                *(
+                    _text(found.get(key), most, f"version {at}'s {key}", wrong)
+                    for key, most in LIMITS.items()
+                ),
+            )
+        )
+    if wrong or sky is None or shape is None or not isinstance(first, str):
+        raise MakerError("; ".join(wrong))
+    said = " ".join([line, *(getattr(one, key) for one in versions for key in LIMITS)])
+    check = tuple(
+        f"{number} is not in your figures"
+        for number in numbers_not_in(said, week, names=choices.names)
+    )
+    return Made(week.key, first, line, sky, shape, tuple(versions), _now().isoformat(), check)
+
+
+def _now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+def _making() -> tuple[Highlight, CardChoices]:
+    body = _read(_kept_path())
+    week = week_from(body.get("week") or {})
+    if week is None:
+        raise MakerError("there is no card being made: it starts from Your week")
+    try:
+        return week, CardChoices(**(body.get("choices") or {}))
+    except TypeError:
+        return week, CardChoices()
+
+
+def hand_in(file: Path) -> Made:
+    """Take the draft in ``file``, which is the agent's own :data:`DRAFT_NAME` and no other file.
+    Raises :class:`MakerError` with everything to fix."""
+    ours = project().root / DRAFT_NAME
+    try:
+        if file.resolve() != ours or file.is_symlink():
+            raise MakerError(f"only {DRAFT_NAME} in its own folder is taken")
+        raw = ours.read_bytes()[: DRAFT_MOST + 1]
+    except OSError as exc:
+        raise MakerError(f"{DRAFT_NAME} cannot be read ({exc.strerror or exc})") from exc
+    if len(raw) > DRAFT_MOST:
+        raise MakerError(f"{DRAFT_NAME} is too long")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise MakerError(f"{DRAFT_NAME} is not JSON ({exc})") from exc
+    week, choices = _making()
+    made = made_from(body, week, choices)
+    _write(made_path(), asdict(made))
+    return made
+
+
+def made_for(key: str) -> Made | None:
+    """What was made for the period ``key``, when there is something."""
+    body = _read(made_path())
+    if body.get("key") != key:
+        return None
+    try:
+        versions = tuple(Version(**row) for row in body["versions"])
+        return Made(**{**body, "versions": versions, "check": tuple(body.get("check", ()))})
+    except (KeyError, TypeError):
+        return None
+
+
+def made_at() -> float | None:
+    """When something was last handed in, as its file says: what the app watches for."""
+    try:
+        return made_path().stat().st_mtime
+    except OSError:
+        return None
+
+
+# --- the person's go-ahead --------------------------------------------------------------------
+
+_ASKS = re.compile(r"\b(post|share|open|publish|upload)\b|\bgo ahead\b", re.IGNORECASE)
+_NOT = re.compile(
+    r"\b(don['\u2019]?t|do not|not|never|no|wait|hold|until|before|later|without|stop)\b",
+    re.IGNORECASE,
+)
+_NAMED: dict[Network, re.Pattern[str]] = {
+    "linkedin": re.compile(r"\blinked ?in\b", re.IGNORECASE),
+    "x": re.compile(r"\b(x|twitter|tweet)\b", re.IGNORECASE),
+    "instagram": re.compile(r"\b(instagram|insta|story)\b", re.IGNORECASE),
+}
+
+
+def asks_for(text: str, network: Network) -> bool:
+    """Whether a person's ``text`` asks for ``network`` to be opened: it asks, it holds nothing
+    that says not to or not yet, and it names this place or none."""
+    if not _ASKS.search(text) or _NOT.search(text):
+        return False
+    named = [place for place, words_for in _NAMED.items() if words_for.search(text)]
+    return not named or network in named
+
+
+def go_ahead(
+    store: ContextStore, network: Network, environ: Mapping[str, str], now: datetime
+) -> str:
+    """The go-ahead this command runs on: the key of the turn the person started by typing in this
+    agent's pane, in words that ask for ``network``. Raises :class:`NotAsked`, saying why, for
+    anything else."""
+    row = store.get_fleet_agent(environ.get(AGENT_ENV, "")) if environ.get(AGENT_ENV) else None
+    if row is None or row.ended_at is not None or row.project_id != project().id:
+        raise NotAsked("only the agent started from Your week can open it, in its own pane")
+    if row.session_id is None:
+        raise NotAsked("the person has typed nothing here yet")
+    turns = [
+        turn
+        for turn in store.outcome_turns(now - GO_AHEAD_LASTS, now + PROMPT_NEAR)
+        if turn.session_id == row.session_id
+    ]
+    ask = 'ask them to type "post it" here if they want it opened'
+    if not turns:
+        raise NotAsked(f"the person has asked for nothing in the last few minutes: {ask}")
+    turn = max(turns, key=lambda one: one.started_at)
+    if turn.origin != prompt_origin.HUMAN_TYPED or turn.ended_at is not None:
+        raise NotAsked(f"the person did not start this turn by typing here: {ask}")
+    near = [
+        prompt
+        for prompt in store.recent_prompts(turn.project_id, limit=10)
+        if abs(prompt.created_at - turn.started_at) <= PROMPT_NEAR
+    ]
+    if not near:
+        raise NotAsked("rlx keeps no prompts here, so it cannot see one: they open it in Your week")
+    said = min(near, key=lambda prompt: abs(prompt.created_at - turn.started_at)).text
+    if not asks_for(said, network):
+        raise NotAsked(f"what they typed does not ask for {places.NETWORKS[network].name}: {ask}")
+    return f"{row.session_id}:{turn.started_at.isoformat()}:{network}"
+
+
+def _spent_path() -> Path:
+    return paths.share_dir() / "opened.json"
+
+
+def _spend(key: str) -> None:
+    """A go-ahead opens a place once."""
+    used = _read(_spent_path()).get("used")
+    kept_keys = [one for one in used if isinstance(one, str)] if isinstance(used, list) else []
+    if key in kept_keys:
+        raise NotAsked("that was opened once already: they ask again for another")
+    _write(_spent_path(), {"used": [*kept_keys, key][-20:]})
+
+
+def place_named(value: str) -> Network | None:
+    return next((place for place in get_args(Network) if place == value.strip().lower()), None)
+
+
+def open_for_person(
+    network: Network, version: int, *, environ: Mapping[str, str] | None = None
+) -> places.Opened:
+    """Open ``network`` with a version of what was handed in, on the person's go-ahead alone
+    (:func:`go_ahead`): the picture on the clipboard, the page with the words. Raises
+    :class:`NotAsked` or :class:`MakerError`."""
+    env = os.environ if environ is None else environ
+    with store_session() as store:
+        key = go_ahead(store, network, env, _now())
+    week, choices = _making()
+    made = made_for(week.key)
+    if made is None:
+        raise MakerError(f"nothing is handed in yet: rlx share draft {DRAFT_NAME} first")
+    if not 1 <= version <= len(made.versions):
+        raise MakerError(f"--version is 1 to {len(made.versions)}")
+    _spend(key)
+    shape = "story" if network == "instagram" else made.shape
+    picked = card_choices(made, choices)
+    png = card.draw_card(week, shape, picked)
+    text = made.versions[version - 1].text(network)
+    return places.take_to(network, text, png, places.picture_name(week, shape))
+
+
+def words_of(network: Network, version: int) -> str | None:
+    """A version's words for ``network``, of what was handed in; ``None`` when there is none."""
+    try:
+        made = made_for(_making()[0].key)
+    except MakerError:
+        return None
+    if made is None or not 1 <= version <= len(made.versions):
+        return None
+    return made.versions[version - 1].text(network)
+
+
+def card_choices(made: Made, choices: CardChoices) -> CardChoices:
+    """The card as it was made: its first line, its second, its sky; the person's own ticks kept."""
+    return replace(choices, angle=made.first_line, line=made.line, sky=made.sky)
+
+
+def summary_of(made: Made) -> Sequence[str]:
+    """What the agent is told it handed in."""
+    lines = [f"Taken. {len(made.versions)} versions are in Your week, with the card."]
+    if made.check:
+        lines.append(
+            f"Check: {'; '.join(made.check)}. Take them out, unless the person gave them to you."
+        )
+    return lines

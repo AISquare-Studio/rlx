@@ -1,0 +1,522 @@
+"""``services.share.maker`` and ``rlx share`` (SHR1): the agent of *Make it your own*.
+
+What it is given is exactly what the app lists; its start is the fleet's own spawn, held to two
+commands and one file; what it hands in is checked whole. And the rule the rest stands on: it opens
+nothing until the person, typing in its pane just now, asks for it. Every way that could go round
+that (its first message, a message from elsewhere, a wake, its own going on, an old go-ahead, the
+command run by anyone else) is tried here and refused.
+
+No test starts an agent, opens a browser or writes the clipboard: each is a stand-in.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app as cli_app
+from aisquare.core import clipboard, folders, paths
+from aisquare.core.agent_adapters import adapters, default_adapter
+from aisquare.core.ids import new_entry_id, new_trace_id
+from aisquare.core.store import store_session
+from aisquare.models import ContextEntry, FleetAgent, TurnMetric
+from aisquare.services import fleet as fleet_service
+from aisquare.services import hooks
+from aisquare.services.share import card, maker, places, words
+from aisquare.services.share.card import CardChoices
+from tests.share_weeks import week
+
+SESSION = "5e551011-0000-0000-0000-000000000001"
+AGENT = "agt_yourweek"
+REAL_START = maker._start
+
+DRAFT: dict[str, Any] = {
+    "first_line": "hands-off",
+    "line": "I was not missed.",
+    "sky": "night",
+    "shape": "square",
+    "versions": [
+        {
+            "name": f"Version {at}",
+            "linkedin": f"7 hours without a prompt from me. 14 pull requests merged. ({'i' * at})",
+            "x": "7 hours without a prompt from me.",
+            "story": "7 hours.",
+        }
+        for at in (1, 2, 3)
+    ],
+}
+
+
+@pytest.fixture(autouse=True)
+def no_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_args: object) -> Any:
+        raise AssertionError("a test started an agent")
+
+    monkeypatch.setattr(maker, "_start", refused)
+
+
+def _start(monkeypatch: pytest.MonkeyPatch, choices: CardChoices | None = None) -> list[str]:
+    """*Start*, the spawn a stand-in: the messages it was given."""
+    sent: list[str] = []
+    monkeypatch.setattr(maker, "_start", lambda message, _size: sent.append(message))
+    maker.start(week(), choices if choices is not None else CardChoices())
+    return sent
+
+
+def _write_draft(**changed: object) -> Path:
+    file = maker.project().root / maker.DRAFT_NAME
+    file.write_text(json.dumps({**DRAFT, **changed}), encoding="utf-8")
+    return file
+
+
+# --- what it is given -------------------------------------------------------------------------
+
+
+def test_the_message_holds_exactly_what_the_app_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    (message,) = _start(monkeypatch)
+    for label, value in maker.given(week()):
+        assert f"- {label}: {value}" in message
+    for private in ("atlas-api", "harbor-web", "Rate-limit", "passkey", str(Path.home())):
+        assert private not in message
+    assert "Project names" not in dict(maker.given(week()))
+
+
+def test_projects_are_named_to_it_only_with_the_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    (message,) = _start(monkeypatch, CardChoices(names=True))
+    assert "- Project names: atlas-api, harbor-web" in message
+    assert "Rate-limit" not in message, "a task's title is never given, tick or none"
+
+
+def test_nothing_it_can_read_in_its_folder_says_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(monkeypatch)
+    folder = maker.project().root
+    assert [entry.name for entry in folder.iterdir()] == [".aisquare"]
+    kept = maker._kept_path().read_text(encoding="utf-8")
+    assert "atlas-api" not in kept and "Rate-limit" not in kept
+
+
+def test_the_figures_kept_for_it_come_back_as_they_were() -> None:
+    body = json.loads(json.dumps(maker.kept(week(), names=True), default=str))
+    back = maker.week_from(body)
+    assert back is not None
+    assert back.done == ()
+    assert card.draw_card(back, "wide") == card.draw_card(week(), "wide")
+    assert maker.given(back, names=True) == maker.given(week(), names=True)
+    assert maker.week_from({"period": "week"}) is None
+
+
+def test_rlxs_own_memory_is_kept_from_it() -> None:
+    """A session start gives every agent the person's preferences; this one is given the list."""
+    with store_session() as store:
+        store.add(
+            ContextEntry(
+                id=new_entry_id(),
+                pool="user",
+                text="call me Sam, and never ship on a Friday",
+                created_at=_now(),
+                updated_at=_now(),
+            )
+        )
+    folder = maker.project().root
+    assert "never ship on a Friday" not in hooks.session_start_context(folder)
+    elsewhere = paths.aisquare_home().parent / "elsewhere"
+    elsewhere.mkdir()
+    assert "never ship on a Friday" in hooks.session_start_context(elsewhere)
+
+
+# --- the start --------------------------------------------------------------------------------
+
+
+def test_it_is_spawned_held_to_two_commands_and_one_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[tuple[Any, str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        fleet_service, "spawn", lambda project, role, **kw: spawned.append((project, role, kw))
+    )
+    monkeypatch.setattr(maker, "_start", REAL_START)
+    maker.start(week(), CardChoices())
+    ((project, role, kw),) = spawned
+    assert project.root == paths.your_week_dir().resolve()
+    assert (role, kw["label"], kw["worktree"]) == ("agent", "your-week", False)
+    assert kw["permission_mode"] == "dontAsk", "what is not allowed is refused, not asked"
+    assert kw["board_context"] == "none" and kw["hub"] == str(project.root)
+    assert kw["prompt"] == maker.first_message(week())
+    args = kw["agent_args"]
+    allowed = args[args.index("--allowedTools") + 1].split(",")
+    draft = (project.root / "draft.json").as_posix()
+    assert allowed == [
+        "Bash(rlx share draft:*)",
+        "Bash(rlx share open:*)",
+        f"Edit(/{draft})",
+    ]
+    assert "--strict-mcp-config" in args
+
+
+def test_an_agent_that_cannot_be_held_to_its_folder_is_not_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(maker, "_start", REAL_START)
+    monkeypatch.setattr(type(default_adapter()), "confined_args", lambda *_a, **_k: None)
+    with pytest.raises(maker.MakerError, match="held to its own folder"):
+        maker.start(week(), CardChoices())
+    others = [one for one in adapters() if one.id != default_adapter().id]
+    assert all(one.confined_args(("x",), files=()) is None for one in others)
+
+
+def _there(**changed: object) -> None:
+    """Its fleet row, live, on :data:`SESSION`."""
+    fields: dict[str, Any] = {
+        "id": AGENT,
+        "project_id": maker.project().id,
+        "label": maker.LABEL,
+        "role": "agent",
+        "pane_id": "%9",
+        "session_id": SESSION,
+        "cwd": maker.project().root,
+        "created_at": _now(),
+    }
+    with store_session() as store:
+        store.onboard_project(maker.project())
+        store.upsert_fleet_agent(FleetAgent(**{**fields, **changed}))
+
+
+def _now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+def test_one_at_a_time() -> None:
+    assert maker.at_work() is None
+    _there()
+    found = maker.at_work()
+    assert found is not None and found.id == AGENT
+    with pytest.raises(maker.MakerError, match="already there"):
+        maker.start(week(), CardChoices())
+
+
+# --- what it hands in -------------------------------------------------------------------------
+
+
+def test_a_draft_is_taken_and_found_by_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(monkeypatch)
+    assert maker.made_at() is None
+    made = maker.hand_in(_write_draft())
+    assert maker.made_for("2026-W50") == made
+    assert maker.made_for("2026-W49") is None
+    assert maker.made_at() is not None
+    assert (made.first_line, made.line, made.sky, made.shape) == (
+        "hands-off",
+        "I was not missed.",
+        "night",
+        "square",
+    )
+    assert [version.name for version in made.versions] == ["Version 1", "Version 2", "Version 3"]
+    assert made.check == ()
+    choices = maker.card_choices(made, CardChoices(hours=False, mark=False))
+    assert choices == CardChoices("I was not missed.", "hands-off", "night", False, False, False)
+
+
+def test_everything_to_fix_is_said_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(monkeypatch)
+    rows = [dict(row) for row in DRAFT["versions"]]
+    rows[0]["x"] = "y" * 281
+    rows[1]["story"] = "Shipped!"
+    del rows[2]["linkedin"]
+    file = _write_draft(sky="pink", first_line="slogan", line="z" * 45, versions=rows)
+    with pytest.raises(maker.MakerError) as refused:
+        maker.hand_in(file)
+    said = str(refused.value)
+    for part in (
+        "first_line is one of: hours, hands-off",
+        "sky is one of: dusk, night",
+        "line is 45 characters: at most 44",
+        "version 1's x is 281 characters: at most 280",
+        "version 2's story has an exclamation mark",
+        "version 3's linkedin is missing",
+    ):
+        assert part in said
+    assert maker.made_at() is None
+
+
+def test_a_number_the_figures_do_not_hold_is_pointed_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(monkeypatch)
+    rows = [dict(row) for row in DRAFT["versions"]]
+    rows[0]["linkedin"] = "96 hours, 14 pull requests and 10,000 users."
+    made = maker.hand_in(_write_draft(versions=rows))
+    assert made.check == ("10,000 is not in your figures",)
+    assert "10,000 is not in your figures" in " ".join(maker.summary_of(made))
+
+
+def test_a_secret_is_scrubbed_from_what_it_hands_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    _start(monkeypatch)
+    secret = "ghp_" + "a1B2" * 9
+    rows = [dict(row) for row in DRAFT["versions"]]
+    rows[0]["story"] = f"look {secret}"
+    maker.hand_in(_write_draft(versions=rows))
+    assert secret not in maker.made_path().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", '"words"', "x" * 50_000])
+def test_a_file_that_is_no_draft_is_refused(monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    _start(monkeypatch)
+    file = maker.project().root / maker.DRAFT_NAME
+    file.write_text(body, encoding="utf-8")
+    with pytest.raises(maker.MakerError):
+        maker.hand_in(file)
+
+
+def test_only_its_own_file_is_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The command reads what it is pointed at with the person's own rights: one file, no link."""
+    _start(monkeypatch)
+    other = tmp_path / "draft.json"
+    other.write_text(json.dumps(DRAFT), encoding="utf-8")
+    with pytest.raises(maker.MakerError, match=r"only draft\.json in its own folder"):
+        maker.hand_in(other)
+    with pytest.raises(maker.MakerError, match="cannot be read"):
+        maker.hand_in(maker.project().root / "draft.json")
+
+
+# --- the go-ahead -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """What was opened; the clipboard and the Downloads folder stand-ins too."""
+    opened: list[str] = []
+
+    def opener(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(places, "_open_url", opener)
+    monkeypatch.setattr(clipboard, "write_picture", lambda _file, _png: True)
+    monkeypatch.setattr(clipboard, "write_now", lambda _text: True)
+    monkeypatch.setattr(folders, "downloads_dir", lambda: tmp_path / "Downloads")
+    monkeypatch.setattr(card, "draw_card", lambda *_args: b"png")
+    return opened
+
+
+@pytest.fixture
+def ready(monkeypatch: pytest.MonkeyPatch, out: list[str]) -> list[str]:
+    """Its agent there, its draft handed in: all that is left is the person."""
+    _start(monkeypatch)
+    _there()
+    maker.hand_in(_write_draft())
+    return out
+
+
+ENV = {maker.AGENT_ENV: AGENT}
+
+
+def _turn(
+    text: str, origin: str = "human:typed", *, ago: float = 0.0, session: str = SESSION,
+    over: bool = False,
+) -> None:  # fmt: skip
+    """A turn of the agent's, as its prompt's hook records it: the prompt, then the turn."""
+    at = _now() - timedelta(minutes=ago)
+    project = maker.project().id
+    with store_session() as store:
+        prompt = store.add_prompt(text, project)
+        store._conn.execute(  # type: ignore[attr-defined]
+            "UPDATE prompt SET created_at = ? WHERE id = ?", (at.isoformat(), prompt.id)
+        )
+        store._conn.commit()  # type: ignore[attr-defined]
+        store.open_turn(
+            TurnMetric(
+                trace_id=new_trace_id(),
+                project_id=project,
+                session_id=session,
+                started_at=at,
+                trigger="prompt_submit",
+                origin=origin,
+            )
+        )
+        if over:
+            store.close_turn(session, ended_at=at + timedelta(seconds=5))
+
+
+def test_the_persons_own_words_open_the_place_they_name(ready: list[str]) -> None:
+    _turn("looks good, post it on LinkedIn")
+    done = maker.open_for_person("linkedin", 2, environ=ENV)
+    assert done.opened and done.copied
+    (url,) = ready
+    assert url == places.composer_link("linkedin", DRAFT["versions"][1]["linkedin"])
+
+
+@pytest.mark.parametrize(
+    ("origin", "why"),
+    [
+        ("human:spawn", "its first message, which the app wrote"),
+        ("human:tell", "sent from a shell or the phone, not typed in its pane"),
+        ("agent:tell", "another agent's"),
+        ("agent:wake", "board news"),
+        ("agent:continuation", "its own going on"),
+        ("agent:notice", "a background task's end"),
+    ],
+)
+def test_nothing_but_the_person_typing_there_opens_anything(
+    ready: list[str], origin: str, why: str
+) -> None:
+    _turn("post it on linkedin", origin)
+    with pytest.raises(maker.NotAsked, match="did not start this turn by typing here"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == [], why
+
+
+def test_a_go_ahead_does_not_outlive_its_own_turn(ready: list[str]) -> None:
+    """Said, answered, and then the agent goes on by itself: nothing opens on the old yes."""
+    _turn("post it", ago=3, over=True)
+    with pytest.raises(maker.NotAsked):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    _turn("rlx: board update", "agent:wake", ago=1)
+    with pytest.raises(maker.NotAsked):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
+
+
+def test_an_old_go_ahead_opens_nothing_when_they_come_back(ready: list[str]) -> None:
+    """*post it*, then they left; the turn ran on. Twenty minutes later a page at their desk
+    would be nobody's click."""
+    _turn("post it on linkedin", ago=20)
+    with pytest.raises(maker.NotAsked, match="nothing in the last few minutes"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
+
+
+def test_one_go_ahead_opens_a_place_once(ready: list[str]) -> None:
+    _turn("open linkedin and x")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    maker.open_for_person("x", 1, environ=ENV)
+    assert len(ready) == 2
+    with pytest.raises(maker.NotAsked, match="opened once already"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    _turn("open linkedin again")
+    maker.open_for_person("linkedin", 1, environ=ENV)
+    assert len(ready) == 3
+
+
+@pytest.mark.parametrize(
+    ("text", "network", "asks"),
+    [
+        ("post it", "x", True),
+        ("Go ahead.", "linkedin", True),
+        ("share this on LinkedIn please", "linkedin", True),
+        ("open X", "x", True),
+        ("put it on my story, open instagram", "instagram", True),
+        ("post it on linkedin", "x", False),
+        ("don't post it yet", "linkedin", False),
+        ("don\u2019t open anything", "linkedin", False),
+        ("do not share this", "linkedin", False),
+        ("wait, make it shorter before you post it", "linkedin", False),
+        ("never open linkedin", "linkedin", False),
+        ("make version 2 drier", "linkedin", False),
+        ("yes", "linkedin", False),
+        ("", "linkedin", False),
+    ],
+)
+def test_only_words_that_ask_for_it_ask_for_it(
+    text: str, network: words.Network, asks: bool
+) -> None:
+    assert maker.asks_for(text, network) is asks
+
+
+def test_words_that_ask_for_something_else_open_nothing(ready: list[str]) -> None:
+    _turn("make the second one drier")
+    with pytest.raises(maker.NotAsked, match="does not ask for LinkedIn"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
+
+
+@pytest.mark.parametrize("environ", [{}, {maker.AGENT_ENV: ""}, {maker.AGENT_ENV: "agt_other"}])
+def test_run_from_anywhere_else_it_is_refused(ready: list[str], environ: dict[str, str]) -> None:
+    _turn("post it")
+    with pytest.raises(maker.NotAsked, match="only the agent started from Your week"):
+        maker.open_for_person("linkedin", 1, environ=environ)
+    assert ready == []
+
+
+def test_another_agents_window_is_not_this_ones(ready: list[str]) -> None:
+    with store_session() as store:
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_coder", project_id="prj_a", label="coder-1", role="coder", pane_id="%2",
+                session_id="other", cwd=Path.cwd(), created_at=_now(),
+            )
+        )  # fmt: skip
+    _turn("post it")
+    with pytest.raises(maker.NotAsked, match="only the agent started from Your week"):
+        maker.open_for_person("linkedin", 1, environ={maker.AGENT_ENV: "agt_coder"})
+
+
+def test_a_go_ahead_typed_to_another_session_is_not_this_ones(ready: list[str]) -> None:
+    _turn("post it", session="another-session")
+    with pytest.raises(maker.NotAsked, match="asked for nothing"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+
+
+def test_where_rlx_keeps_no_prompts_it_opens_nothing(ready: list[str]) -> None:
+    """``[capture] enabled`` off: the turn is there and its words are not."""
+    with store_session() as store:
+        store.open_turn(
+            TurnMetric(
+                trace_id=new_trace_id(), project_id=maker.project().id, session_id=SESSION,
+                started_at=_now(), trigger="prompt_submit", origin="human:typed",
+            )
+        )  # fmt: skip
+    with pytest.raises(maker.NotAsked, match="keeps no prompts"):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+    assert ready == []
+
+
+def test_a_stopped_agents_window_opens_nothing(ready: list[str]) -> None:
+    _turn("post it")
+    with store_session() as store:
+        store.end_fleet_agent(AGENT, ended_by="stopped")
+    with pytest.raises(maker.NotAsked):
+        maker.open_for_person("linkedin", 1, environ=ENV)
+
+
+# --- the command ------------------------------------------------------------------------------
+
+
+def test_the_command_hands_in_and_says_what_to_fix(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    _start(monkeypatch)
+    file = _write_draft()
+    taken = runner.invoke(cli_app, ["share", "draft", str(file)])
+    assert taken.exit_code == 0, taken.output
+    assert "Taken. 3 versions are in Your week" in taken.output
+    _write_draft(sky="pink")
+    refused = runner.invoke(cli_app, ["share", "draft", str(file)])
+    assert refused.exit_code == 1
+    assert "not done: sky is one of:" in refused.output
+    as_json = runner.invoke(cli_app, ["--json", "share", "draft", str(file)])
+    assert json.loads(as_json.output)["ok"] is False
+
+
+def test_the_command_opens_nothing_for_a_person_at_a_shell(
+    ready: list[str], runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(maker.AGENT_ENV, raising=False)
+    _turn("post it")
+    refused = runner.invoke(cli_app, ["share", "open", "linkedin"])
+    assert refused.exit_code == 1
+    assert "only the agent started from Your week can open it" in refused.output
+    assert runner.invoke(cli_app, ["share", "open", "myspace"]).exit_code == 1
+    assert ready == []
+
+
+def test_the_command_opens_on_the_go_ahead_and_says_what_is_left(
+    ready: list[str], runner: CliRunner
+) -> None:
+    _turn("post it on x")
+    done = runner.invoke(cli_app, ["share", "open", "x", "--version", "3"], env=ENV)
+    assert done.exit_code == 0, done.output
+    assert "Paste it in, then post." in " ".join(done.output.split())
+    assert ready == [places.composer_link("x", DRAFT["versions"][2]["x"])]
+    missing = runner.invoke(cli_app, ["share", "open", "instagram"], env=ENV)
+    assert missing.exit_code == 1, "they asked for X alone"

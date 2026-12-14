@@ -1,16 +1,19 @@
-"""The highlight's words: the card's headline and the post's text.
+"""*Your week*'s words: the card's two lines, the summary to copy, and a post to start from.
 
-**The headline is two lines.** The first is measured: what your agents did (:func:`angles`, the
-ones this period's figures bear out, the strongest first). The second is yours: ``I`` and what you
-did meanwhile (:data:`MEANWHILE` to start from, or your own). It answers the question every card
-ends on, :data:`QUESTION`, and is what makes each card its owner's. Left empty it is a true line of
-its own (:func:`typed_line`); nothing is ever made up for you.
+**The card's first line** is measured: what your agents did (:func:`angles`, the ones this period's
+figures bear out, the strongest first).
 
-**The post** (:func:`post`) is a start, yours to change before anything is opened: up to three
-voices a network (:func:`voices_for`), within its length. It adds to the picture and never repeats
-its headline, so ten people's posts do not read as one; it ends on the tag and on nothing that
-sells. It says nothing the figures do not, names no project unless you turned the names on, and
-claims nothing of yours but the lines you wrote.
+**Its second line is yours** to change. It starts as one of :func:`suggestions`: up to five, each
+built from this period's own figures and from nothing else, so no two people's are alike and no
+number in them is made up. Any other words may take its place, or none: an empty line is no line.
+
+**The summary** (:func:`summary`) is the week as plain text, projects and finished tasks by name,
+for a stand-up or a weekly note. It is copied when asked for and goes nowhere else.
+
+**The post** (:func:`post`) is a start: up to three voices a network (:func:`voices_for`), within
+its length. It adds to the picture and never repeats its first line, so ten people's posts do not
+read as one, and it sells nothing. It says nothing the figures do not, and names no project unless
+the names were turned on.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ VOICES: tuple[Voice, ...] = ("calm", "playful", "numbers")
 VOICE_LABELS: dict[Voice, str] = {"calm": "Calm", "playful": "Playful", "numbers": "Numbers"}
 
 QUESTION = "How do you relax at work?"
-"""What every card asks back."""
+"""What a card asks back, beside rlx's mark; it goes with the mark."""
 
 LINK = "aisquare.studio/rlx"
 """Where a reader finds rlx, beside its mark on the card: the post itself sells nothing."""
@@ -37,20 +40,11 @@ TAG = "#ThenRelax"
 """The one tag every post ends on, rlx's own line (*Tell the manager the goal. Then relax.*), so
 they can be found together; the person can delete it."""
 
-MEANWHILE: tuple[str, ...] = (
-    "made ramen",
-    "went for a walk",
-    "took a nap",
-    "read a book",
-    "hit the gym",
-    "played with the dog",
-    "watched the sunset",
-    "had dinner with my family",
-)
-"""What you did meanwhile, to start from: each follows ``I``."""
+SUGGESTIONS = 5
+"""The most lines that are suggested."""
 
 LINE_LIMIT = 44
-"""The most of your line the card has room for."""
+"""The most the card's second line has room for."""
 
 
 @dataclass(frozen=True)
@@ -118,25 +112,55 @@ def angles(week: Highlight) -> list[Angle]:
     return found
 
 
-def typed_line(week: Highlight, angle: str = "hours") -> str:
-    """The second line with none of yours: how often you typed; beside the hours you did not
-    prompt in, that they went on."""
-    if angle == "hands-off":
-        return "They kept going."
-    if week.prompts <= 0:
-        return "I relaxed."
-    return f"I typed {count(week.prompts, 'prompt')}."
+@dataclass(frozen=True)
+class Suggestion:
+    """One second line, from the period's own figures."""
+
+    key: str
+    line: str
 
 
-def your_line(answer: str, week: Highlight, angle: str = "hours") -> str:
-    """``answer`` as the second line: ``I made ramen.``; :func:`typed_line` for none. A line that
-    starts with ``I`` already, or ends in a mark of its own, is left as it is."""
-    said = " ".join(answer.split())
-    if not said:
-        return typed_line(week, angle)
-    if said.split()[0] not in ("I", "I'm", "I\u2019m", "We"):
-        said = f"I {said}"
-    return said if said[-1] in ".!?…" else f"{said}."
+def suggestions(week: Highlight, angle: str = "hours") -> list[Suggestion]:
+    """Up to :data:`SUGGESTIONS` lines for the card's second, the best first: each one a figure of
+    ``week`` as it was measured (an hour is rounded down, as everywhere), none of them what the
+    first line (``angle``) says already."""
+    found: list[Suggestion] = []
+
+    def add(key: str, line: str, *, unless: str = "") -> None:
+        if angle != (unless or key) and len(line) <= LINE_LIMIT:
+            found.append(Suggestion(key, line))
+
+    def part(hours: float, rest: str) -> str:
+        """``71 of them overnight.`` after the hours; ``71 hours overnight.`` after another."""
+        of_them = angle == "hours" and hours < week.agent_hours
+        return f"{int(hours):,} of them {rest}" if of_them else f"{hours_said(hours)} {rest}"
+
+    if week.unattended_hours >= 2:
+        add("unattended", part(week.unattended_hours, "while I typed nothing."))
+    if week.hands_off >= timedelta(hours=2):
+        said = f"{stretch_said(week.hands_off)} straight without a prompt from me."
+        add("stretch", said, unless="hands-off")
+    if any("biggest week" in note for note in week.notes):
+        add("record", "Their biggest week yet.")
+    if week.busiest_day is not None and week.busiest_day[1] >= 2 and week.period == "week":
+        day, hours = week.busiest_day
+        add("day", f"{day} alone was {hours_said(hours)}.")
+    if week.prs_merged is not None and week.prs_merged >= 2:
+        add("merged", f"{week.prs_merged:,} pull requests merged.")
+    if week.night_hours >= 2:
+        add("night", part(week.night_hours, "overnight."))
+    if week.tasks_done >= 2:
+        add("tasks", f"{count(week.tasks_done, 'task')} done.")
+    if week.prompts:
+        add("prompts", f"I typed {count(week.prompts, 'prompt')}.", unless="prompt")
+    return found[:SUGGESTIONS]
+
+
+def second_line(words: str) -> str:
+    """``words`` as the card's second line: as they were typed, with a full stop when they end in
+    no mark of their own; none for none."""
+    said = " ".join(words.split())
+    return said if not said or said[-1] in ".!?\u2026" else f"{said}."
 
 
 def small_line(week: Highlight, angle: str = "hours") -> str:
@@ -148,6 +172,85 @@ def small_line(week: Highlight, angle: str = "hours") -> str:
     if angle != "hours":
         return f"{hours_said(week.agent_hours)} of agent work"
     return f"{count(week.sessions, 'session')}" if week.sessions else ""
+
+
+# --- the outcomes, as the page and the summary say them ----------------------------------------
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One outcome: its figure, what it counts, and how it stands against the period before."""
+
+    figure: str
+    what: str
+    change: str = ""
+
+
+def _change(now: int, then: int | None, week: Highlight) -> str:
+    """``3 more than the week before``; the same point of it while this one runs."""
+    if then is None:
+        return ""
+    last = f"the {week.period} before"
+    point = " by now" if week.in_progress else ""
+    if now == then:
+        return f"as many as {last}{point}"
+    more = "more" if now > then else "fewer"
+    return f"{abs(now - then):,} {more} than {last}{point}"
+
+
+def outcomes_of(week: Highlight) -> list[Outcome]:
+    """What the period came to, what got done first. What was not measured is left out."""
+    then = week.before
+    found: list[Outcome] = []
+    if week.prs_merged:
+        before = then.prs_merged if then is not None else None
+        what = "pull request merged" if week.prs_merged == 1 else "pull requests merged"
+        found.append(Outcome(f"{week.prs_merged:,}", what, _change(week.prs_merged, before, week)))
+    if week.tasks_done:
+        before = then.tasks_done if then is not None else None
+        what = "task done" if week.tasks_done == 1 else "tasks done"
+        found.append(Outcome(f"{week.tasks_done:,}", what, _change(week.tasks_done, before, week)))
+    if week.agent_hours >= 1:
+        before = int(then.agent_hours) if then is not None else None
+        hours = int(week.agent_hours)
+        what = "hour of agent work" if hours == 1 else "hours of agent work"
+        found.append(Outcome(f"{hours:,}", what, _change(hours, before, week)))
+    elif week.agent_hours > 0:
+        figure, unit = hours_said(week.agent_hours).split(" ", 1)
+        found.append(Outcome(figure, f"{unit} of agent work"))
+    if week.unattended_hours >= 1:
+        hours = int(week.unattended_hours)
+        found.append(Outcome(f"{hours:,}", "of those while you typed nothing"))
+    if week.hands_off >= timedelta(hours=1):
+        figure, unit = stretch_said(week.hands_off).split(" ", 1)
+        found.append(Outcome(figure, f"{unit} straight with no prompt from you"))
+    return found
+
+
+def notes_for(week: Highlight) -> list[str]:
+    """What is worth noting in it: its records and firsts, then its busiest day."""
+    said = list(week.notes)
+    if week.busiest_day is not None and week.busiest_day[1] >= 1:
+        day, hours = week.busiest_day
+        said.append(f"{day} was the busiest day: {hours_said(hours)} of agent work.")
+    return said
+
+
+def summary(week: Highlight) -> str:
+    """The period as plain text, with its projects and finished tasks by name: for a stand-up or a
+    weekly note, when the person copies it."""
+    title = week.label[0].upper() + week.label[1:]
+    lines = [title, ""]
+    for outcome in outcomes_of(week):
+        change = f" ({outcome.change})" if outcome.change else ""
+        lines.append(f"- {outcome.figure} {outcome.what}{change}")
+    for project in week.done:
+        merged = (
+            f": {count(project.prs_merged, 'pull request')} merged" if project.prs_merged else ""
+        )
+        lines += ["", f"{project.name}{merged}"]
+        lines += [f"- {task}" for task in project.tasks]
+    return "\n".join(lines) + "\n"
 
 
 # --- the style, and the picture in words ------------------------------------------------------
@@ -172,11 +275,13 @@ def style_of(week: Highlight) -> str:
 
 
 def alt_text(
-    week: Highlight, *, answer: str = "", angle: Angle | None = None, hours: bool = True
+    week: Highlight, *, line: str = "", angle: Angle | None = None, hours: bool = True
 ) -> str:
     """The card in words, for people who hear it: what it says, then what its picture shows."""
     chosen = angle if angle is not None else angles(week)[0]
-    parts = [f"A card from rlx for {week.label}.", chosen.said, your_line(answer, week, chosen.key)]
+    parts = [f"A card for {week.label}.", chosen.said]
+    if line.strip():
+        parts.append(second_line(line))
     if hours:
         worked = sum(1 for day in week.hours for hour in day if hour.agents > 0.02)
         typed = sum(1 for day in week.hours for hour in day if hour.typed)
@@ -214,16 +319,16 @@ def post(
     network: Network = "linkedin",
     voice: Voice = "playful",
     *,
-    answer: str = "",
+    line: str = "",
     helped: str = "",
     names: bool = False,
     hours: bool = True,
 ) -> str:
-    """The post's text to start from. ``answer``: what you did meanwhile, left out when you did not
-    say. ``helped``: what helped most, for LinkedIn's *Numbers*. ``names``: say which projects (you
+    """The post's text to start from. ``line``: the card's second, left out when it is empty.
+    ``helped``: what helped most, for LinkedIn's *Numbers*. ``names``: say which projects (you
     turned it on). ``hours``: the picture shows your hours, so the words may say what its lights
     are."""
-    mine = your_line(answer, week) if answer.strip() else ""
+    mine = second_line(line)
     worked = hours_said(week.agent_hours)
     typed = count(week.prompts, "prompt")
     if voice not in voices_for(network):

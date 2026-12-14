@@ -10,7 +10,7 @@ section, Q18: one obvious way in, #41; the captain's and Remote's switches, #46)
 and the Claude Code and Codex accounts, ``views.accounts``), *Personas* (yours and the
 bundled ones, for every project: ``views.personas_tab`` with no project, R27), *Usage &
 stats* (what all your agents' sessions on this machine spent, ``views.usage_stats``), *Your
-week* (it, or a month, as a card and a post to share, ``views.highlight``), *Agent
+week* (what got done in it, or in a month, and a card to keep, ``views.your_week``), *Agent
 resources* (what each live agent consumes, ``views.resources``), *tmux* (every window on rlx's
 tmux server, ``views.tmux_page``) and *Doctor* (the checks, which opening it runs). A link posts
 the message the app routes (*Remote control* and *tmux* show their pages themselves); the pages
@@ -58,10 +58,10 @@ from aisquare.cli.ui.sidebar import (
     AccountsSelected,
     AppSettingsSelected,
     DoctorSelected,
-    HighlightSelected,
     PersonasSelected,
     ResourcesSelected,
     UsageStatsSelected,
+    YourWeekSelected,
     doctor_badge,
 )
 from aisquare.cli.ui.views import tmux_page
@@ -96,9 +96,9 @@ LINKS: tuple[tuple[str, str, str], ...] = (
         "tokens, cost, repositories and accounts across all your agents' sessions",
     ),
     (
-        "highlight",
+        "your-week",
         "Your week",
-        "what your agents did this week or month, as a card and a post you can share",
+        "what you got done with rlx this week or month, and a card of it to keep",
     ),
     (
         "resources",
@@ -222,7 +222,7 @@ class SettingsHubView(ExplainsSettings, VerticalScroll, can_focus=False):
             "accounts": AccountsSelected(),
             "personas": PersonasSelected(),
             "usage-stats": UsageStatsSelected(),
-            "highlight": HighlightSelected(),
+            "your-week": YourWeekSelected(),
             "resources": ResourcesSelected(),
             "doctor": DoctorSelected(None),
         }.get(stem)

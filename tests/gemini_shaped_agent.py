@@ -1090,6 +1090,9 @@ class GeminiShapedAdapter:
         at = next((i for i, word in enumerate(args) if word == "--resume"), None)
         return args[at + 1] if at is not None and at + 1 < len(args) else None
 
+    def confined_args(self, commands: Sequence[str], *, files: Sequence[Path]) -> list[str] | None:
+        return None
+
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         return None
 

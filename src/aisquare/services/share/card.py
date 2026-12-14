@@ -10,9 +10,10 @@ only water (:func:`_ripples`).
 **The sky** (:data:`SKIES`) is the period's own by default (:func:`sky_of`): *Dusk*; *Night shift*,
 a moon, when much of the work was overnight; or *Dawn*, *Deep blue* if you choose.
 
-**The words** are ``words``' two lines, the size they fit at (:func:`_headline`), one small figure,
-and the signature in the same place on every card: ``Relax`` with its full stop the calm dot, and
-the question. No figure that was not measured, and no name unless ``names`` is on.
+**The words** are ``words``' two lines, the size they fit at (:func:`_headline`), and one small
+figure. *Relax* with its full stop the calm dot, the question, and rlx's sign and address are one
+choice (:attr:`CardChoices.mark`): without them the card is the person's alone. No figure that was
+not measured, and no name unless ``names`` is on.
 
 :func:`draw_card` gives a PNG: no network, and no font or imaging library asked of the system.
 :func:`scene` alone, at a few dozen pixels across, is what the app previews in the terminal.
@@ -165,8 +166,8 @@ def sky_of(week: Highlight) -> Sky:
 class CardChoices:
     """What you chose for the card; each has a default that needs no choosing."""
 
-    answer: str = ""
-    """Your line: what you did meanwhile."""
+    line: str = ""
+    """The second line; none when it is empty."""
     angle: str | None = None
     """The first line's (``words.angles``' key); the strongest with none."""
     sky: Sky | None = None
@@ -175,7 +176,7 @@ class CardChoices:
     names: bool = False
     """The projects' names, under the week's."""
     mark: bool = True
-    """rlx's mark and its address, at the top."""
+    """rlx's mark: its sign and address at the top, *Relax.* and the question at the foot."""
 
 
 @dataclass(frozen=True)
@@ -426,8 +427,7 @@ def _draw_headline(
     shape: Shape,
 ) -> None:
     at, most, wide = place.headline
-    yours = drawing.drawable(words.your_line(picked.answer, week, angle.key))
-    yours = yours or words.typed_line(week, angle.key)
+    yours = drawing.drawable(words.second_line(picked.line))
     size, first, mine = _headline(
         angle.lines, yours, most=most, wide=wide, rows=3 if shape in ("wide", "square") else 4
     )
@@ -451,6 +451,8 @@ def _draw_foot(
         else:
             canvas.text(place.margin, place.foot - size * 1.5, key, place.small * 0.88, INK,
                         weight="medium", alpha=0.72)  # fmt: skip
+    if not picked.mark:
+        return
     canvas.text(place.margin, place.foot, "Relax", size, INK, tracking=TRACKING)
     dot = size * 0.125
     after = place.margin + size * (drawing.advance() + TRACKING) * 5 + dot + size * 0.06

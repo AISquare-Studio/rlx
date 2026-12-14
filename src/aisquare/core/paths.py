@@ -1065,9 +1065,25 @@ def star_state_path() -> Path:
 
 
 def share_dir() -> Path:
-    """The share card's folder (``services.share``): when rlx may offer it (``share.json``), the
-    last picture copied, and each period's drafts from *Write mine*. Kept on this machine alone."""
+    """*Your week*'s folder (``services.share``): when rlx may point it out (``share.json``), the
+    last picture copied, and the folder its own agent works in. Kept on this machine alone."""
     return aisquare_home() / "share"
+
+
+def your_week_dir() -> Path:
+    """Where the agent of *Make it your own* works: a project of its own, holding the figures it
+    was given and what it made (``services.share.maker``)."""
+    return share_dir() / "your-week"
+
+
+def in_your_week(cwd: Path | None) -> bool:
+    """Whether ``cwd`` is :func:`your_week_dir`: the session there is that agent's."""
+    if cwd is None:
+        return False
+    try:
+        return cwd.resolve() == your_week_dir().resolve()
+    except (OSError, RuntimeError):
+        return False
 
 
 def remote_state_path() -> Path:

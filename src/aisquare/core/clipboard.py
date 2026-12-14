@@ -908,3 +908,11 @@ def write_picture(picture: Path, png: bytes) -> bool:
         return False
     argv, piped = command
     return _picture_tool(argv, png if piped else None)
+
+
+def write_now(text: str) -> bool:
+    """Put ``text`` on the clipboard with a native tool and wait for it: for a command, which ends
+    when it is done. Whether one took it; never on a remote session."""
+    if not text or session_is_remote(os.environ):
+        return False
+    return _write_any(text).landed

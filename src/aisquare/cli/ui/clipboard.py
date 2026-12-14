@@ -169,7 +169,7 @@ class ClipboardApp(App[ReturnType]):
 
     def person_pressed(self) -> None:
         """A key or a press arrived: the person is at the app. Nothing here; the fleet's app has
-        something to say then (the share card's offer)."""
+        something to say then (*Your week*'s card)."""
 
     def _refresh_notifications(self) -> None:
         """Show the notifications on the current screen as asq does (``toasts.show_calm``);

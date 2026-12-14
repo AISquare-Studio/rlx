@@ -2039,6 +2039,14 @@ class AgentAdapter(Protocol):
         name."""
         ...
 
+    def confined_args(self, commands: Sequence[str], *, files: Sequence[Path]) -> list[str] | None:
+        """Launch arguments that leave the session its shell for ``commands`` alone (each a
+        command's first words, whatever follows them) and the writing of ``files`` alone, with no
+        MCP server of the operator's, for a session started so that what is not allowed is refused
+        (``dontAsk``): *Your week*'s agent (``services.share.maker``). ``None`` for an agent that
+        cannot be held so, which is then not started for it."""
+        ...
+
     def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
         """Arguments to the agent's binary that queue ``message`` for its RUNNING session,
         delivered as the next turn once the current one ends (``fleet tell`` to a busy

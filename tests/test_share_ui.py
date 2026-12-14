@@ -1,10 +1,11 @@
-"""The share card's offer and the highlight page in asq (SHR1): ``cli.ui.share_ask`` and
-``cli.ui.views.highlight``.
+"""*Your week* in asq (SHR1): the card that points it out (``cli.ui.share_ask``) and the page
+(``cli.ui.views.your_week``).
 
-The offer has the star card's manners (``tests/test_star_card.py`` holds those); what is its own is
-here: when it shows, its three answers, and that it fits at 80x24. The page: what each choice does
-to the card and the words, that an edit of yours is never written over, and what each button lets
-out, each on its click alone. Every way out (a browser, the clipboard, GitHub, an agent) is a
+The card has the star card's manners (``tests/test_star_card.py`` holds those); what is its own is
+here: when it shows, what it says, its three answers, and that it fits at 80x24. The page: that it
+opens on what got done and on nothing about sharing, what each choice does to the card and the
+words, that nothing of the person's is written over, and what each button lets out, each on its
+click alone. Every way out (a browser, the clipboard, GitHub, an agent, a folder's window) is a
 stand-in, and every figure is made up (``tests/share_weeks.py``).
 """
 
@@ -15,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeVar
 
 import pytest
@@ -25,13 +27,14 @@ from textual.widgets import Button, Checkbox, Collapsible, Input, Select, Static
 from aisquare.cli.ui import share_ask
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.share_ask import ShareAsk, ShareCard
-from aisquare.cli.ui.sidebar import HighlightSelected
+from aisquare.cli.ui.sidebar import YourWeekSelected
 from aisquare.cli.ui.star_card import CardButton
-from aisquare.cli.ui.views import highlight as page
-from aisquare.cli.ui.views.highlight import CardPreview, HighlightView, WriteMineScreen
+from aisquare.cli.ui.views import your_week as page
+from aisquare.cli.ui.views.your_week import CardPreview, MakeItYourOwnScreen, YourWeekView
+from aisquare.core import folders
 from aisquare.core.config import PowerSaverSettings, load_config
-from aisquare.services import star
-from aisquare.services.share import card, places, state, words, writer
+from aisquare.models import FleetAgent
+from aisquare.services.share import card, maker, places, state, words
 from aisquare.services.share.card import CardChoices
 from aisquare.services.share.highlight import Highlight, Period
 from tests.share_weeks import week
@@ -42,6 +45,7 @@ from tests.test_star_ask_ui import (
     _row,
     _state,
     drive,
+    said,
     seams,  # noqa: F401
     until,
 )
@@ -85,7 +89,7 @@ async def _asked(app: Host, pilot: Pilot[None], seams: Seams) -> tuple[ShareAsk,
 def test_the_offer_comes_when_the_fleet_comes_to_rest_and_once_a_run(offer: Seams) -> None:
     async def go(app: Host, pilot: Pilot[None]) -> dict[str, Any]:
         asker, shown = await _asked(app, pilot, offer)
-        said = str(shown._headline.render())
+        said = f"{shown._headline.render()} {shown._ask.render()}"
         shown.card_not_now()
         assert await until(pilot, lambda: state.load_state().not_nows == 1)
         offer.clock.move(days=400)
@@ -96,7 +100,11 @@ def test_the_offer_comes_when_the_fleet_comes_to_rest_and_once_a_run(offer: Seam
         return {"said": said, "again": _offers(app), "asked": state.load_state().asked}
 
     got = drive(go)
-    assert got["said"] == FOUND.headline
+    assert got["said"] == (
+        f"{FOUND.headline} 14 pull requests merged and 23 tasks done. See what got done, and keep "
+        "a card of it."
+    )
+    assert "shar" not in got["said"].lower(), "it points out the week; sharing is the page's"
     assert got["again"] == []
     assert got["asked"] == [FOUND.key]
     assert offer.rang == offer.pushed == offer.pages == []
@@ -123,7 +131,7 @@ def test_no_offer_where_a_rule_says_no(
         elif blocked == "need":
             agents = {"prj_a": [_row("waiting"), _row("attention", "coder-2")]}
         elif blocked == "off":
-            app.ui_shown = app.ui_shown.model_copy(update={"ask_to_share": False})
+            app.ui_shown = app.ui_shown.model_copy(update={"offer_your_week": False})
         elif blocked == "silenced":
             app.silenced = True
         elif blocked == "saver":
@@ -175,11 +183,11 @@ def test_an_offer_waits_out_a_need_and_not_for_ever(offer: Seams) -> None:
     drive(go)
 
 
-def test_see_my_card_opens_the_page_on_the_milestones_period(offer: Seams) -> None:
+def test_see_your_week_opens_the_page_on_the_milestones_period(offer: Seams) -> None:
     opened: list[str | None] = []
 
     class Shell(Host):
-        def on_highlight_selected(self, event: HighlightSelected) -> None:
+        def on_your_week_selected(self, event: YourWeekSelected) -> None:
             opened.append(event.when)
 
     async def run() -> None:
@@ -215,11 +223,11 @@ def test_dont_ask_again_turns_the_setting_off_and_says_where_the_card_is(
         shown = _offers(app)[0]
         await pilot.click(shown.never_button)
         assert await until(pilot, lambda: shown.outcome is not None)
-        assert await until(pilot, lambda: app.ui_shown.ask_to_share is False)
+        assert await until(pilot, lambda: app.ui_shown.offer_your_week is False)
         return str(shown._headline.render())
 
     assert _fleet(go, (140, 44)) == share_ask.NEVER_SAID
-    assert load_config().ui.ask_to_share is False
+    assert load_config().ui.offer_your_week is False
     assert state.load_state().not_nows == 0
 
 
@@ -295,8 +303,9 @@ class Out:
     def __init__(self) -> None:
         self.opened: list[str] = []
         self.copied: list[str] = []
-        self.pictures: list[tuple[str, bytes]] = []
+        self.pictures: list[str] = []
         self.saved: list[str] = []
+        self.shown: list[Path] = []
         self.browser = True
         self.clipboard = True
 
@@ -309,17 +318,23 @@ def out(monkeypatch: pytest.MonkeyPatch) -> Out:
         got.opened.append(url)
         return got.browser
 
-    def copy(png: bytes, name: str) -> bool:
-        got.pictures.append((name, png))
+    def copy(_png: bytes, name: str) -> bool:
+        got.pictures.append(name)
         return got.clipboard
 
-    def save(png: bytes, name: str) -> Path:
+    def save(_png: bytes, name: str) -> Path:
         got.saved.append(name)
-        return Path("Downloads") / name
+        return Path.home() / "Downloads" / name
+
+    def show(file: Path) -> bool:
+        got.shown.append(file)
+        return True
 
     monkeypatch.setattr(places, "_open_url", opener)
     monkeypatch.setattr(places, "copy_picture", copy)
     monkeypatch.setattr(places, "save_picture", save)
+    monkeypatch.setattr(folders, "can_show", lambda: True)
+    monkeypatch.setattr(folders, "show_in_folder", show)
     monkeypatch.setattr(
         page, "copy_and_tell", lambda _app, text, _said, **_kwargs: got.copied.append(text)
     )
@@ -334,6 +349,7 @@ class Shelf(Host):
         super().__init__()
         self.weeks = weeks if weeks is not None else {("week", 0): week()}
         self.asked: list[tuple[Period, int, bool]] = []
+        self.went: list[object] = []
 
     def load(self, period: Period, back: int, use_gh: bool) -> Highlight:
         self.asked.append((period, back, use_gh))
@@ -341,11 +357,17 @@ class Shelf(Host):
         return found if use_gh else replace(found, prs_merged=None)
 
     def compose(self) -> Any:
-        yield HighlightView(loader=self.load, id="highlight")
+        yield YourWeekView(loader=self.load, id="your-week")
+
+    def on_maker_started(self, event: object) -> None:
+        self.went.append(event)
+
+    def on_agent_selected(self, event: object) -> None:
+        self.went.append(event)
 
 
 def _page(
-    fn: Callable[[Shelf, Pilot[None], HighlightView], Awaitable[T]],
+    fn: Callable[[Shelf, Pilot[None], YourWeekView], Awaitable[T]],
     *,
     size: tuple[int, int] = (160, 60),
     app: Shelf | None = None,
@@ -354,7 +376,7 @@ def _page(
         shelf = app if app is not None else Shelf()
         async with shelf.run_test(size=size, notifications=True) as pilot:
             await settle_page(shelf)
-            return await fn(shelf, pilot, shelf.query_one(HighlightView))
+            return await fn(shelf, pilot, shelf.query_one(YourWeekView))
 
     return asyncio.run(run())
 
@@ -364,47 +386,137 @@ async def _press(app: App[Any], selector: str) -> None:
     await settle_page(app)
 
 
-def _text(view: HighlightView) -> str:
-    return view.query_one("#highlight-post", TextArea).text
+async def _share(app: App[Any], view: YourWeekView) -> None:
+    """The share part opened, as a person opens it."""
+    view.query_one("#week-share", Collapsible).collapsed = False
+    await settle_page(app)
 
 
-def _next(view: HighlightView) -> str:
-    return str(view.query_one("#highlight-next", Static).render())
+def _text(view: YourWeekView) -> str:
+    return view.query_one("#week-post", TextArea).text
 
 
-def test_opening_the_page_lets_nothing_out(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
+def _said(view: YourWeekView, selector: str) -> str:
+    return str(view.query_one(selector, Static).render())
+
+
+def _line(view: YourWeekView) -> str:
+    return view.query_one("#week-line", Input).value
+
+
+def test_it_opens_on_what_got_done_and_says_nothing_of_sharing(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
         assert app.asked == [("week", 0, False), ("week", 0, True)]
         assert view.week == week(), "the pull requests came with the second read"
-        assert _text(view) == words.post(week())
-        assert view.query_one("#highlight-names", Checkbox).value is False
-        assert view.query_one("#highlight-answer", Input).value == ""
+        figures = _said(view, "#week-figures")
+        assert figures.splitlines()[0].split("   ")[0] == "14  pull requests merged"
+        assert "23  tasks done   5 more than the week before" in figures
+        assert "71  of those while you typed nothing" in figures
+        assert "Your agents' biggest week on record." in _said(view, "#week-notes")
+        done = _said(view, "#week-done")
+        assert "atlas-api   9 pull requests merged, 2 tasks done" in done
+        assert "  Rate-limit the public API" in done
+        fold = view.query_one("#week-share", Collapsible)
+        assert fold.collapsed and fold.title == "Share it, if you like"
+        for hidden in ("#week-open", "#week-post", "#week-make"):
+            assert view.query_one(hidden).region.area == 0
 
     _page(go)
     assert (out.opened, out.copied, out.pictures, out.saved) == ([], [], [], [])
 
 
-def test_your_line_is_on_the_card_and_in_the_words_as_you_type(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        view.query_one("#highlight-answer", Input).value = "planted tomatoes"
-        await settle_page(app)
-        assert "I planted tomatoes." in _text(view)
-        assert view.query_one(CardPreview).choices.answer == "planted tomatoes"
-        await _press(app, "#highlight-chip-2")
-        assert "I took a nap." in _text(view)
+def test_copy_summary_gives_the_week_as_text(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _press(app, "#week-summary")
+
+    _page(go)
+    assert out.copied == [words.summary(week())]
+
+
+def test_the_line_is_filled_in_from_their_figures_and_marked_as_theirs(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        offered = [one.line for one in words.suggestions(week())]
+        assert _line(view) == offered[0]
+        assert view.query_one(CardPreview).choices.line == offered[0]
+        marks = [str(mark.render()) for mark in view.query(".week-edit").results(Static)]
+        assert marks == [page.EDIT_LINE, page.EDIT_WORDS]
+        assert all(mark.startswith(page.EDIT) for mark in marks)
+        select = view.query_one("#week-suggest", Select)
+        rows = [str(label) for label, value in select._options if value is not Select.NULL]
+        assert rows == [*offered[1:], page.NO_LINE_LABEL]
 
     _page(go)
 
 
-def test_last_times_line_is_the_first_chip_and_never_filled_in(out: Out) -> None:
-    """Week two opened on the line of week one, as if it were this week's."""
-    state.shared("planted tomatoes")
+def test_another_line_is_one_pick_away_and_none_is_a_choice(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        select = view.query_one("#week-suggest", Select)
+        select.value = "day"
+        await settle_page(app)
+        assert _line(view) == "Thursday alone was 20 hours."
+        assert view.query_one(CardPreview).choices.line == "Thursday alone was 20 hours."
+        select.value = page.NO_LINE
+        await settle_page(app)
+        assert (_line(view), view.choices.line) == ("", "")
+        view.load_the_period()
+        await settle_page(app)
+        assert _line(view) == "", "left out, it stays out"
 
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        assert view.query_one("#highlight-answer", Input).value == ""
-        assert "tomatoes" not in _text(view)
-        chips = [str(button.label) for button in view.query(".highlight-chip").results(Button)]
-        assert chips == ["planted tomatoes", *words.MEANWHILE[:3]]
+    _page(go)
+
+
+def test_what_they_type_takes_its_place_and_is_never_written_over(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        box = view.query_one("#week-line", Input)
+        box.focus()
+        await settle_page(app)
+        await pilot.press("o", "k")
+        await settle_page(app)
+        assert box.value == "ok", "typing replaces the whole line: it is selected at the focus"
+        view.query_one("#week-angle", Select).value = "tasks"
+        await settle_page(app)
+        assert _line(view) == "ok"
+        assert "ok." in _text(view)
+
+    _page(go)
+
+
+def test_a_line_the_first_one_says_now_gives_way(out: Out) -> None:
+    """The second line was the pull requests; the first is made to say them: another is offered."""
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        view.query_one("#week-suggest", Select).value = "merged"
+        await settle_page(app)
+        view.query_one("#week-angle", Select).value = "merged"
+        await settle_page(app)
+        assert _line(view) == "71 hours while I typed nothing."
+
+    _page(go)
+
+
+def test_the_picture_is_saved_and_shown_where_it_went(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        assert not view.query_one("#week-show").display
+        await _press(app, "#week-save")
+        where = str(Path("~") / "Downloads" / "rlx-2026-W50-portrait.png")
+        assert _said(view, "#week-saved") == f"Saved to {where}"
+        await _press(app, "#week-show")
+
+    _page(go)
+    assert out.saved == ["rlx-2026-W50-portrait.png"]
+    assert out.shown == [Path.home() / "Downloads" / "rlx-2026-W50-portrait.png"]
+
+
+def test_a_picture_that_cannot_be_saved_says_why(out: Out, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(_png: bytes, _name: str) -> Path:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(places, "save_picture", full)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _press(app, "#week-save")
+        assert "No space left on device" in _said(view, "#week-saved")
+        assert not view.query_one("#week-show").display
 
     _page(go)
 
@@ -415,174 +527,163 @@ def test_the_hours_are_said_under_the_picture_while_they_show(
 ) -> None:
     """It says the one private thing the picture shows: never cut, at any width."""
 
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        line = view.query_one("#highlight-white", Static)
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        line = view.query_one("#week-white", Static)
         assert await until(pilot, lambda: laid_out(app))
         assert str(line.render()) == page.WHITE_IS and line.display
-        assert view.query_one("#highlight-left").content_region.contains_region(line.region)
+        assert view.query_one("#week-picture").content_region.contains_region(line.region)
         assert line.region.height == 1
-        view.query_one("#highlight-hours", Checkbox).value = False
+        view.query_one("#week-hours", Checkbox).value = False
         await settle_page(app)
         assert not line.display
 
     _page(go, size=size)
 
 
-def test_numbers_asks_what_helped_and_only_linkedins(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        line = view.query_one("#highlight-helped-line")
-        assert not line.display
-        await _press(app, "#highlight-voice-numbers")
-        assert line.display
-        view.query_one("#highlight-helped", Input).value = "smaller tasks"
+# --- sharing, once they open it -----------------------------------------------------------------
+
+
+def test_the_words_they_edited_are_never_written_over(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        view.query_one("#week-post", TextArea).load_text("my own words")
         await settle_page(app)
-        assert "What helped most: smaller tasks." in _text(view)
-        await _press(app, "#highlight-to-instagram")
-        assert not line.display
-        assert view.voice == "playful", "a caption has no Numbers"
-        assert not view.query_one("#highlight-voice-numbers").display
-
-    _page(go)
-
-
-@pytest.mark.parametrize("size", [(49, 20), (69, 26), (129, 44)])
-def test_open_is_in_view_whatever_is_scrolled(out: Out, size: tuple[int, int]) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        scroll = view.query_one("#highlight-scroll")
-        for at in (0, scroll.max_scroll_y):
-            scroll.scroll_to(y=at, animate=False)
-            assert await until(pilot, lambda: laid_out(app))
-            for selector in ("#highlight-open", "#highlight-copy-picture"):
-                region = view.query_one(selector).region
-                assert region.area and app.screen.region.contains_region(region)
-
-    _page(go, size=size)
-
-
-def test_what_you_edited_is_never_written_over(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        view.query_one("#highlight-post", TextArea).load_text("my own words")
-        await settle_page(app)
-        view.query_one("#highlight-answer", Input).value = "made ramen"
+        view.query_one("#week-suggest", Select).value = "day"
         await settle_page(app)
         assert _text(view) == "my own words"
-        await _press(app, "#highlight-voice-calm")
-        assert _text(view) == words.post(week(), "linkedin", "calm", answer="made ramen")
-        await _press(app, "#highlight-voice-playful")
+        await _press(app, "#week-voice-calm")
+        line = "Thursday alone was 20 hours."
+        assert _text(view) == words.post(week(), "linkedin", "calm", line=line)
+        await _press(app, "#week-voice-playful")
         assert _text(view) == "my own words", "kept for the voice it was written in"
 
     _page(go)
 
 
 def test_the_choices_reach_the_card(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        view.query_one("#highlight-names", Checkbox).value = True
-        view.query_one("#highlight-hours", Checkbox).value = False
-        view.query_one("#highlight-sky", Select).value = "dawn"
-        view.query_one("#highlight-angle", Select).value = "tasks"
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        for field, value in (("names", True), ("hours", False), ("mark", False)):
+            view.query_one(f"#week-{field}", Checkbox).value = value
+        view.query_one("#week-sky", Select).value = "dawn"
+        view.query_one("#week-angle", Select).value = "tasks"
         await settle_page(app)
-        await _press(app, "#highlight-shape-wide")
+        await _press(app, "#week-shape-wide")
         preview = view.query_one(CardPreview)
         assert preview.shape == "wide"
-        assert preview.choices == CardChoices(angle="tasks", sky="dawn", hours=False, names=True)
+        assert preview.choices == CardChoices(
+            "71 hours while I typed nothing.", "tasks", "dawn", hours=False, names=True, mark=False
+        )
         assert "atlas-api" in _text(view)
-        assert "light" not in _text(view)
 
     _page(go)
 
 
-def test_open_linkedin_copies_the_words_and_opens_the_composer_with_them(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        view.query_one("#highlight-answer", Input).value = "made ramen"
-        await settle_page(app)
-        text = _text(view)
-        await _press(app, "#highlight-open")
-        assert out.copied == [text]
-        assert out.opened == [places.composer_link("linkedin", text)]
-        assert out.pictures == [], "the clipboard holds one thing: the words first"
-        assert _next(view) == places.NETWORKS["linkedin"].next_step
-        assert app.focused is view.query_one("#highlight-copy-picture")
-        await _press(app, "#highlight-copy-picture")
-        assert [name for name, _ in out.pictures] == ["rlx-2026-W50-portrait.png"]
-        assert _next(view) == "Picture copied. Paste it into your post."
-
-    _page(go)
-    assert state.load_state().answer == "made ramen"
-
-
-def test_open_x_puts_the_picture_on_the_clipboard_as_its_link_brings_the_words(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-to-x")
-        await _press(app, "#highlight-open")
-        assert [name for name, _ in out.pictures] == ["rlx-2026-W50-portrait.png"]
+@pytest.mark.parametrize("network", ["linkedin", "x"])
+def test_open_puts_the_picture_on_the_clipboard_and_the_words_in_the_page(
+    out: Out, network: words.Network
+) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, f"#week-to-{network}")
+        assert "You paste the picture, and you post." in _said(view, "#week-how")
+        await _press(app, "#week-open")
+        assert out.opened == [places.composer_link(network, _text(view))]
         assert out.copied == [], "the words would take the picture's place"
-        assert out.opened == [places.composer_link("x", _text(view))]
-        assert _next(view) == "Your words are in. Paste the picture, then post."
+        assert _said(view, "#week-next") == places.NETWORKS[network].next_step
 
     _page(go)
+    assert out.pictures == ["rlx-2026-W50-portrait.png"]
+    assert state.load_state().last_shared_at is not None
 
 
-def test_open_x_where_no_picture_can_be_copied_copies_the_words(out: Out) -> None:
-    out.clipboard = False
-
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-to-x")
-        await _press(app, "#highlight-open")
+def test_an_instagram_story_is_saved_with_its_words_copied(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-voice-numbers")
+        await _press(app, "#week-to-instagram")
+        assert (view.shape, view.voice) == ("story", "playful"), "a caption has no Numbers"
+        assert str(view.query_one("#week-open", Button).label) == "Open Instagram"
+        await _press(app, "#week-open")
         assert out.copied == [_text(view)]
-        assert len(out.opened) == 1
-        assert _next(view) == places.words_first("x")
+        assert "Send the picture to your phone" in _said(view, "#week-next")
 
     _page(go)
+    assert (out.saved, out.pictures) == (["rlx-2026-W50-story.png"], [])
+    assert out.opened == ["https://www.instagram.com/"]
 
 
-def test_where_nothing_can_be_opened_or_copied_the_page_says_what_is_left(out: Out) -> None:
+def test_where_nothing_can_be_opened_or_copied_nothing_is_lost(out: Out) -> None:
     out.browser = out.clipboard = False
 
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-to-x")
-        await _press(app, "#highlight-open")
-        assert _next(view).startswith("No browser can be opened from here. The words are copied")
-        await _press(app, "#highlight-copy-picture")
-        assert "Save picture keeps it as a file" in _next(view)
-
-    _page(go)
-
-
-def test_instagram_gets_the_words_copied_and_the_picture_saved(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-to-tiktok")
-        assert view.shape == "story"
-        open_button = view.query_one("#highlight-open", Button)
-        assert str(open_button.label) == "Copy words, save picture"
-        await _press(app, "#highlight-open")
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-open")
         assert out.copied == [_text(view)]
-        assert out.saved == ["rlx-2026-W50-story.png"]
-        assert out.opened == []
-        assert "from your phone" in _next(view)
+        assert "No browser can be opened from here. Your words are copied." in _said(
+            view, "#week-next"
+        )
+        await _press(app, "#week-copy-picture")
+        assert "Save picture keeps it as a file" in _said(view, "#week-next")
 
     _page(go)
+    assert out.saved == ["rlx-2026-W50-portrait.png"]
 
 
 def test_too_long_for_x_cannot_be_opened_and_says_by_how_much(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-to-x")
-        view.query_one("#highlight-post", TextArea).load_text("y" * 287)
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-to-x")
+        view.query_one("#week-post", TextArea).load_text("y" * 287)
         await settle_page(app)
-        assert view.query_one("#highlight-open", Button).disabled
-        assert str(view.query_one("#highlight-count", Static).render()) == "7 too many for X"
+        assert view.query_one("#week-open", Button).disabled
+        assert _said(view, "#week-count") == "7 too many for X"
 
     _page(go)
+
+
+def test_numbers_asks_what_helped_and_only_linkedins(out: Out) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        line = view.query_one("#week-helped-line")
+        assert not line.display
+        await _press(app, "#week-voice-numbers")
+        assert line.display
+        view.query_one("#week-helped", Input).value = "smaller tasks"
+        await settle_page(app)
+        assert "What helped most: smaller tasks." in _text(view)
+        await _press(app, "#week-to-x")
+        assert not line.display
+
+    _page(go)
+
+
+# --- the period --------------------------------------------------------------------------------
 
 
 def test_a_period_with_nothing_in_it_says_so_and_another_is_one_press_away(out: Out) -> None:
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-last-week")
-        assert str(view.query_one("#highlight-status", Static).render()) == page.EMPTY
-        assert not view.query_one("#highlight-body").display
-        await _press(app, "#highlight-this-week")
-        assert view.query_one("#highlight-body").display
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _press(app, "#week-last-week")
+        assert _said(view, "#week-status") == page.EMPTY
+        assert not view.query_one("#week-body").display
+        await _press(app, "#week-this-week")
+        assert view.query_one("#week-body").display
 
     _page(go)
+
+
+def test_another_week_starts_from_its_own_figures(out: Out) -> None:
+    """A line typed for one week is not the next one's."""
+    before = week(since=week().since - timedelta(days=7), unattended_hours=40.0, agent_hours=60.0)
+    shelf = Shelf({("week", 0): week(), ("week", 1): before})
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        view.query_one("#week-line", Input).value = "I planted tomatoes."
+        await settle_page(app)
+        await _press(app, "#week-last-week")
+        assert _line(view) == "40 of them while I typed nothing."
+
+    _page(go, app=shelf)
 
 
 def test_figures_that_cannot_be_read_say_why(out: Out) -> None:
@@ -590,21 +691,24 @@ def test_figures_that_cannot_be_read_say_why(out: Out) -> None:
         def load(self, period: Period, back: int, use_gh: bool) -> Highlight:
             raise OSError("the store is locked")
 
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> str:
-        return str(view.query_one("#highlight-status", Static).render())
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> str:
+        return _said(view, "#week-status")
 
     assert "the store is locked" in _page(go, app=Broken())
 
 
 @pytest.mark.parametrize("size", [(49, 24), (69, 30), (129, 48)])
 def test_every_button_is_whole_at_every_width(out: Out, size: tuple[int, int]) -> None:
-    """The main pane of a terminal 80, 100 and 160 columns wide; the fold open."""
+    """The main pane of a terminal 80, 100 and 160 columns wide; both folds open, and a story,
+    whose button has the longest name."""
 
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        view.query_one("#highlight-change", Collapsible).collapsed = False
-        await settle_page(app)
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        view.query_one("#week-change", Collapsible).collapsed = False
+        await _press(app, "#week-save")
+        await _press(app, "#week-to-instagram")
         assert await until(pilot, lambda: laid_out(app))
-        room = view.query_one("#highlight-scroll").scrollable_content_region
+        room = view.scrollable_content_region
         for button in view.query(Button):
             if not button.region.area:
                 continue
@@ -615,84 +719,169 @@ def test_every_button_is_whole_at_every_width(out: Out, size: tuple[int, int]) -
     _page(go, size=size)
 
 
-# --- Write mine -------------------------------------------------------------------------------
+# --- Make it your own ---------------------------------------------------------------------------
 
-DRAFTS = [
-    writer.Draft("moment", "The migration went out.", "Out.", "Out!", "made ramen"),
-    writer.Draft("joke", "It was me.", "Me.", "Me!", "", ("12",)),
-]
+THEIRS = FleetAgent(
+    id="agt_yw",
+    project_id="prj_yw",
+    label="your-week",
+    role="agent",
+    pane_id="%9",
+    cwd=Path.cwd(),
+    created_at=START,
+)
+MADE = maker.Made(
+    "2026-W50",
+    "hands-off",
+    "I was not missed.",
+    "night",
+    "square",
+    tuple(maker.Version(f"V{at}", f"linkedin {at}", f"x {at}", f"story {at}") for at in (1, 2, 3)),
+    check=("12 is not in your figures",),
+)
 
 
-def test_write_mine_shows_what_is_given_then_its_drafts_join_the_voices(
-    out: Out, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[CardChoices]:
+    """*Start*, the spawn a stand-in: what each was started with."""
+    got: list[CardChoices] = []
+
+    def start(_week: Highlight, choices: CardChoices) -> Any:
+        got.append(choices)
+        return SimpleNamespace(agent=THEIRS)
+
+    monkeypatch.setattr(maker, "start", start)
+    monkeypatch.setattr(maker, "runs_on", lambda: "Claude Code on work")
+    return got
+
+
+def test_make_it_your_own_says_what_happens_before_anything_does(
+    out: Out, started: list[CardChoices]
 ) -> None:
-    given: list[writer.Answers] = []
-
-    def write(_week: Highlight, answers: writer.Answers, **_kwargs: object) -> list[writer.Draft]:
-        given.append(answers)
-        return DRAFTS
-
-    monkeypatch.setattr(writer, "write", write)
-    monkeypatch.setattr(writer, "runs_on", lambda: "Claude Code on work")
-
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-write")
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-make")
         dialog = app.screen
-        assert isinstance(dialog, WriteMineScreen)
-        facts = dialog.facts_text().plain
-        assert "Agent hours: 96" in facts and "atlas-api" not in facts
-        assert "Claude Code on work writes it" in str(
-            dialog.query_one("#write-note", Static).render()
+        assert isinstance(dialog, MakeItYourOwnScreen)
+        given = dialog.given_text().plain
+        for label, value in maker.given(week()):
+            assert f"{label}: {value}" in given
+        assert "atlas-api" not in given and "No project is named" in given
+        what = str(dialog.query_one("#make-what", Static).render())
+        assert "It opens nothing and posts nothing" in " ".join(what.split())
+        assert "It runs as Claude Code on work" in str(
+            dialog.query_one("#make-where", Static).render()
         )
-        assert given == [], "nothing runs before Write it"
-        dialog.query_one("#write-proud", Input).value = "the migration"
-        dialog.query_one("#write-go", Button).press()
-        assert await until(pilot, lambda: app.screen is not dialog)
+        assert started == []
+        dialog.query_one("#make-cancel", Button).press()
         await settle_page(app)
-        assert view.voice == "draft-moment"
-        assert _text(view) == "The migration went out."
-        by = view.query_one("#highlight-by", Static)
-        assert by.display and str(by.render()) == page.BY_AGENT
-        assert view.query_one("#highlight-answer", Input).value == "made ramen"
-        drafts = list(view.query(".highlight-draft").results(Button))
-        assert [str(button.label) for button in drafts] == ["The moment", "The joke"]
-        drafts[1].press()
-        await settle_page(app)
-        assert "Check: 12 is not in your figures" in str(
-            view.query_one("#highlight-count", Static).render()
-        )
+        assert view.query_one("#week-make").display
+        assert app.went == []
 
     _page(go)
-    assert given == [writer.Answers("the migration", "")]
+    assert started == []
 
 
-def test_a_writer_that_fails_keeps_your_lines_and_says_why(
-    out: Out, monkeypatch: pytest.MonkeyPatch
+def test_start_needs_no_typing_and_leaves_them_on_the_page(
+    out: Out, started: list[CardChoices]
 ) -> None:
-    def write(*_args: object, **_kwargs: object) -> list[writer.Draft]:
-        raise writer.WriterFailed("'claude' is not on PATH")
-
-    monkeypatch.setattr(writer, "write", write)
-    monkeypatch.setattr(writer, "runs_on", lambda: "Claude Code")
-
-    async def go(app: Shelf, pilot: Pilot[None], view: HighlightView) -> None:
-        await _press(app, "#highlight-write")
-        dialog = app.screen
-        dialog.query_one("#write-proud", Input).value = "the migration"
-        dialog.query_one("#write-go", Button).press()
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-make")
+        app.screen.query_one("#make-start", Button).press()
         await settle_page(app)
-        assert app.screen is dialog
-        assert "not on PATH" in str(dialog.query_one("#write-note", Static).render())
-        assert dialog.query_one("#write-proud", Input).value == "the migration"
-        assert not dialog.query_one("#write-go", Button).disabled
+        assert started == [view.choices]
+        assert [type(event).__name__ for event in app.went] == ["MakerStarted"]
+        assert _said(view, "#week-maker-says") == page.AT_WORK
+        assert not view.query_one("#week-make").display
+        await _press(app, "#week-agent")
+        assert [type(event).__name__ for event in app.went][1:] == ["AgentSelected"]
 
     _page(go)
+    assert out.opened == []
+
+
+def test_a_start_that_fails_says_why_and_can_be_tried_again(
+    out: Out, started: list[CardChoices], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*_args: object) -> Any:
+        raise maker.MakerError("the fleet is full")
+
+    monkeypatch.setattr(maker, "start", refused)
+
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        await _share(app, view)
+        await _press(app, "#week-make")
+        app.screen.query_one("#make-start", Button).press()
+        await settle_page(app)
+        assert "the fleet is full" in str(app.screen.query_one("#make-where", Static).render())
+        assert not app.screen.query_one("#make-start", Button).disabled
+
+    _page(go)
+
+
+def test_what_it_made_shows_on_the_page_and_opens_nothing(
+    out: Out, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def go(app: Shelf, pilot: Pilot[None], view: YourWeekView) -> None:
+        monkeypatch.setattr(maker, "made_for", lambda key: MADE if key == MADE.key else None)
+        view.made_came()
+        await settle_page(app)
+        assert not view.query_one("#week-share", Collapsible).collapsed
+        assert [str(b.label) for b in view.query(".week-version").results(Button)] == [
+            "V1",
+            "V2",
+            "V3",
+        ]
+        assert _text(view) == "linkedin 1"
+        assert (_line(view), view.shape, view.choices.sky) == (
+            "I was not missed.",
+            "square",
+            "night",
+        )
+        assert view.choices.angle == "hands-off"
+        assert view.query_one("#week-by", Static).display
+        assert _said(view, "#week-by") == page.BY_AGENT
+        assert "12 is not in your figures" in _said(view, "#week-count")
+        view.query(".week-version").last(Button).press()
+        await settle_page(app)
+        await _press(app, "#week-to-x")
+        assert _text(view) == "x 3"
+        await _press(app, "#week-voice-calm")
+        assert not view.query_one("#week-by", Static).display
+
+    _page(go)
+    assert (out.opened, out.copied, out.pictures) == ([], [], [])
+
+
+def test_the_app_says_once_and_quietly_that_it_is_done(
+    offer: Seams, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One toast, no bell, no push: and the look ends with it."""
+    made: list[float | None] = [None]
+    monkeypatch.setattr(share_ask, "MADE_EVERY", 0.02)
+    monkeypatch.setattr(maker, "made_at", lambda: made[0])
+
+    async def go(app: Host, pilot: Pilot[None]) -> list[str]:
+        asker = ShareAsk(app)
+        asker.watch_for_made()
+        await settle_page(app)
+        assert said(app) == []
+        made[0] = 1.0
+        assert await until(pilot, lambda: said(app) == [share_ask.MADE_SAID])
+        assert asker._made_timer is None
+        made[0] = 2.0
+        await settle_page(app)
+        return said(app)
+
+    assert drive(go) == [share_ask.MADE_SAID]
+    assert offer.rang == offer.pushed == []
 
 
 # --- in the app -------------------------------------------------------------------------------
 
 
-def test_settings_opens_the_page_and_the_offer_opens_it_on_its_period(
+def test_settings_opens_the_page_and_the_card_opens_it_on_its_period(
     tmp_path: Path,
     script: Script,  # noqa: F811
     out: Out,
@@ -700,12 +889,12 @@ def test_settings_opens_the_page_and_the_offer_opens_it_on_its_period(
     seed(tmp_path, ("prj_a", "a", "able-ant"))
 
     async def go(app: FleetApp, pilot: Pilot[None]) -> None:
-        app.post_message(HighlightSelected())
-        assert await until(pilot, lambda: bool(app.query(HighlightView)))
+        app.post_message(YourWeekSelected())
+        assert await until(pilot, lambda: bool(app.query(YourWeekView)))
         await settle_page(app)
-        view = app.query_one(HighlightView)
+        view = app.query_one(YourWeekView)
         assert (app.content.current, view.when) == (page.VIEW_ID, "this-week")
-        app.post_message(HighlightSelected("last-month"))
+        app.post_message(YourWeekSelected("last-month"))
         assert await until(pilot, lambda: view.when == "last-month")
         await settle_page(app)
 
@@ -714,4 +903,3 @@ def test_settings_opens_the_page_and_the_offer_opens_it_on_its_period(
 
 def test_an_app_a_test_builds_offers_nothing() -> None:
     assert FleetApp(refresh_seconds=3600, doctor=lambda: [])._share is None
-    assert star.StarState().starred is False

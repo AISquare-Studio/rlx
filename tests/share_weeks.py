@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from aisquare.services.share.highlight import Highlight, Hour
+from aisquare.services.share.highlight import Before, Done, Highlight, Hour
 from tests.usage_stats_support import IST
 
 MONDAY = datetime(2026, 12, 7, tzinfo=IST)
@@ -41,5 +41,14 @@ def week(**changed: object) -> Highlight:
         "hands_off": timedelta(hours=7, minutes=20),
         "hours": hours(),
         "projects": ("atlas-api", "harbor-web"),
+        "unattended_hours": 71.2,
+        "busiest_day": ("Thursday", 20.4),
+        "before": Before(78.2, 18, 11),
+        "notes": ("Your agents' biggest week on record.",),
+        "done": (
+            Done("atlas-api", ("Rate-limit the public API", "Sign in with a passkey"), 9),
+            Done("harbor-web", ("Undo for a deleted filter",), 5),
+        ),
+        "roles": (("coder", 9), ("tester", 4)),
     }
     return Highlight(**{**fields, **changed})  # type: ignore[arg-type]

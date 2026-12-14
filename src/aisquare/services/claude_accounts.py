@@ -7474,6 +7474,29 @@ def trust_everywhere(folder: Path) -> tuple[sharing.TrustScope, list[TrustChange
     return base, changes
 
 
+def trust_for_start(folder: Path, *, role: str, agent: str = AGENT) -> ClaudeAccount | None:
+    """Trust ``folder`` on the one account a start of ``role`` there runs on, when the person has
+    just said to start an agent in it: *Your week*'s own folder, which rlx made and holds only what
+    it wrote (``services.share.maker``; the dialog says so before *Start*). Only that folder, only
+    that account, and never over a no of theirs. The account; ``None`` where none could be given it,
+    and then the agent asks in its pane, as it does of any folder."""
+    trust = core.kind(agent).trust if agent in core.account_agents() else None
+    if trust is None:
+        return None
+    account = choose(role=role, agent=agent).account
+    if account is None:
+        account = _account_of_env(os.environ, _agent_accounts(agent), agent)
+    if account is None:
+        return None
+    scope = trust.scope(sharing.trust_scope(folder))
+    try:
+        if not _decided(trust.read(account), scope):
+            trust.grant(account, scope.key)
+    except sharing.SharingError:
+        return None
+    return account
+
+
 def sync_trust() -> tuple[list[TrustChange], int]:
     """Copy every folder an account trusts into every account of its agent —
     ``accounts trust --sync``.
