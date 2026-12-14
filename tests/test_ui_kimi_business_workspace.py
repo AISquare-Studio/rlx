@@ -61,7 +61,10 @@ def _native(
 ) -> ClaudeAccountStatus:
     """A Kimi Code CLI slot as ``describe`` reads one once ``/me`` and ``/workspaces`` said."""
     account = ClaudeAccount(
-        slot=slot, agent=KIMI, config_dir=Path(f"/h/.aisquare/kimi-accounts/{slot}"), managed=True
+        slot=slot,
+        agent=KIMI,
+        config_dir=Path("/h/.aisquare/kimi-accounts") / str(slot),
+        managed=True,
     )
     return ClaudeAccountStatus(
         account=account,
