@@ -53,6 +53,12 @@ def handle(
     session_id = session_key(adapter, config_dir, event.session_id) if event.session_id else None
     if adapter.capabilities.requires_hook_trust:
         agents.observe_hooks(adapter.id, config_dir, definition)
+    if session_id and event.kind in _TURN_ENDS:
+        # Before anything this end writes (`waiting`, `limited`): a `tool_done` of this turn
+        # landing after it then finds it over (`orders_its_turns`). And before the redelivery
+        # check: a subagent's `Stop` of the same number, landed first, answers the session's
+        # own from the cache (its key is the number alone), and its end is recorded all the same.
+        _end_turn(adapter, session_id, event)
     cacheable = bool(session_id and event.turn_id) and event.kind in {"prompt", "stop"}
     cached_key = f"agent-event:{session_id}:{event.kind}:{event.turn_id}:{event.stop_hook_active}"
     if event.kind == "prompt":
@@ -258,6 +264,8 @@ def _dispatch(
             agent=adapter.id,
         )
     elif event.kind in {"attention", "notification"}:
+        if session_id and _turn_over(adapter, session_id, event):
+            return None  # its turn ended before this landed: no dialog is up for it
         hooks.needs_attention(
             cwd,
             session_id=session_id,
@@ -275,11 +283,86 @@ def _dispatch(
         with store_session() as store:
             session = store.get_session(session_id)
             if session:
-                store.touch_session(session_id, state="working")
+                # The check and the write in one write transaction (`BEGIN IMMEDIATE`), as the
+                # end's record is in its own: either this lands first and the end's `waiting`
+                # follows it, or the end's record is here to read.
+                with store.transaction():
+                    if not _turn_over(adapter, session_id, event, store=store):
+                        store.touch_session(session_id, state="working")
                 store.renew_leases(session_id, harness_lease())
                 owed = _nudge_owed(adapter, store, session.project_id)
         _deliver_owed_nudge(owed)
     return None
+
+
+#: The hooks that end a turn, whose number an agent that orders its turns records.
+_TURN_ENDS = frozenset({"stop", "interrupt"})
+_TURN_ENDED = "turn-ended:"
+"""Store meta ``turn-ended:<session id>``: the highest turn number of the session's own agent
+that has ended (``capabilities.orders_its_turns``). Kept across a resume: Kimi Code 2.9.0
+replays its turn count from the session's journal and goes on from it (turns 0 and 1, then 2
+and 3 after the resume), so a late result of the process before is still over after it."""
+
+
+def _ordered_turn(adapter: AgentAdapter, event: AgentEvent) -> int | None:
+    """``event``'s turn as a number, for an agent whose hooks number its turns in order
+    (``orders_its_turns``) and a hook that says the turn is the session's own agent's
+    (``AgentEvent.own_turn``); ``None`` for every other agent, for a subagent's hook or one
+    that names no agent (Kimi Code's ``Interrupt``), and for an id that is no number."""
+    if not adapter.capabilities.orders_its_turns or not event.own_turn or event.turn_id is None:
+        return None
+    try:
+        number = int(event.turn_id)
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def _last_turn_ended(store: ContextStore, session_id: str) -> int | None:
+    held = store.get_meta(_TURN_ENDED + session_id)
+    try:
+        return int(held) if held is not None else None
+    except ValueError:
+        return None
+
+
+def _end_turn(adapter: AgentAdapter, session_id: str, event: AgentEvent) -> None:
+    """Record that ``event``'s turn of ``session_id`` is over, keeping the highest: only an end
+    that says it is the session's own agent's (:func:`_ordered_turn`). A subagent's, whose
+    number may pass the session's own turn, would have that turn's approvals read as over.
+    Never raises: a record not written costs the ordering of this one turn, never the hook."""
+    number = _ordered_turn(adapter, event)
+    if number is None:
+        return
+    with suppress(Exception), store_session() as store, store.transaction():
+        held = _last_turn_ended(store, session_id)
+        if held is None or number > held:
+            store.set_meta(_TURN_ENDED + session_id, str(number))
+
+
+def _turn_over(
+    adapter: AgentAdapter,
+    session_id: str,
+    event: AgentEvent,
+    *,
+    store: ContextStore | None = None,
+) -> bool:
+    """Whether ``event``'s turn of ``session_id`` had already ended when this hook landed (an
+    agent that ``orders_its_turns``, a hook of the session's own agent): its own ``Stop``, or a
+    later turn's, is recorded. ``False`` for every other agent, for a subagent's hook (its turns
+    are its own count), and wherever the record cannot be read."""
+    number = _ordered_turn(adapter, event)
+    if number is None:
+        return False
+    try:
+        if store is not None:
+            ended = _last_turn_ended(store, session_id)
+        else:
+            with store_session() as opened:
+                ended = _last_turn_ended(opened, session_id)
+    except Exception:
+        return False
+    return ended is not None and number <= ended
 
 
 def _nudge_owed(adapter: AgentAdapter, store: ContextStore, project_id: str) -> str | None:
