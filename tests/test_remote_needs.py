@@ -3302,6 +3302,8 @@ class FakeTmux:
         return SimpleNamespace(
             dead=False,
             dead_status=None,
+            width=120,
+            height=40,
             current_command=self.command,
             server_started=self.started,
             last_output=datetime.fromtimestamp(int(epoch), tz=UTC) if epoch else None,
