@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other. `fleet ls --json` adds `spawn_host` and each row's `host`, with the agent's handle in
   `agent.pty_id` on rlxd or `agent.pane_id` on tmux, the other host's keys null.
   `rlx fleet attach --label <label>` attaches to one agent on its own host, and the TUI shows
-  an agent on rlxd read-only. A host the setting no longer names ends once it holds nothing
+  an agent on rlxd as it shows one on tmux. A host the setting no longer names ends once it holds nothing
   live, and the host itself decides that as it ends, so an agent starting there meanwhile is
   never ended; `fleet ls` and `rlx doctor` say what keeps it. While `config.toml` can't be
   read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
@@ -104,6 +104,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An agent on rlxd is live in the TUI, and you type into it there (#89).** Its pane showed a
+  picture refreshed on a timer, and keys went nowhere. Now keys, pastes, the mouse and scrolling
+  work as they do on tmux, and what it prints is on screen at once rather than up to half a
+  second later. A copy the agent itself makes as you select in its pane reaches your clipboard
+  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it at once; off, the
+  default, the TUI says so once. Shift and drag copies either way. The pane takes its size when
+  you open it or resize your terminal, and for good once you type in it; when rlx.app or another
+  rlx sizes the agent instead, the corner says so, and typing takes it back. If the connection to
+  rlxd goes, the pane says it is read-only, and types again once it is back. Anything typed as it
+  went is never sent twice: the pane asks you to check.
 - **The TUI shows what an agent or a command did at once, not up to 2 seconds later (#89).** An
   agent that starts to wait, a task that is claimed or done, a project renamed in another
   terminal: each is on screen in about a quarter of a second. While nobody writes to the store
@@ -150,6 +160,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A key typed at an agent on rlxd that prints without stopping arrives at once (#89).** rlxd
+  read nothing from a program while it had output left to send it, so a Ctrl-C into a flood
+  waited for the flood to end. An app unpaired meanwhile went on being sent that output; it is
+  cut off now.
 - **An agent on rlxd that is stopped never goes on looking alive (#89).** On Windows, one
   stopped as it was starting took 4 seconds to go, and the app was never told that it had
   ended. Nor was a program that had fallen far behind on an agent's output, on any system. Both

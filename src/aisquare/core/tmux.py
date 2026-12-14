@@ -209,7 +209,7 @@ def bundled_conf(pane_clipboard: bool = False) -> str:
     return BUNDLED_CONF.replace(_CLIPBOARD_OFF, "set -g set-clipboard on\n")
 
 
-def _pane_clipboard_on() -> bool:
+def pane_clipboard_on() -> bool:
     """``[fleet] pane_clipboard``; off when the config cannot be read (the safe side)."""
     from aisquare.core.config import load_config  # lazy: the config pulls in pydantic
 
@@ -1304,7 +1304,7 @@ class TmuxServer:
 
         :func:`bundled_conf` as ``[fleet] pane_clipboard`` says now: a server reads it once,
         when it starts."""
-        wanted = bundled_conf(_pane_clipboard_on())
+        wanted = bundled_conf(pane_clipboard_on())
         try:
             paths.ensure_home()
             path = paths.tmux_conf_path()

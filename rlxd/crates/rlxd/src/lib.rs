@@ -191,6 +191,9 @@ enum Action {
         /// The hello's role.
         #[arg(long, value_name = "R", default_value = "cli", value_parser = ["cli", "tui", "remote"])]
         role: String,
+        /// The hello's client name, which pty.list says of a PTY whose size it claims.
+        #[arg(long, value_name = "NAME", default_value = "rlxd-pipe")]
+        client: String,
     },
     /// Put a PTY in this terminal, as `tmux attach` puts a pane in it. Ctrl-] detaches.
     Attach {
@@ -507,7 +510,7 @@ pub fn main() -> ExitCode {
         Action::Gate(GateAction::Unpair { device, all }) => cli::gate_unpair(device, all),
         #[cfg(windows)]
         Action::PtyShim { job, argv } => pty::shim(&job, &argv),
-        Action::Pipe { role } => pipe::pipe(&role),
+        Action::Pipe { role, client } => pipe::pipe(&role, &client),
         Action::Attach { pty_id, read_only } => {
             attach::attach(attach::AttachArgs { pty_id, read_only })
         }

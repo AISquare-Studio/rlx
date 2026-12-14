@@ -8,7 +8,7 @@
 //! - `pty.resize {pty_id, cols, rows, unless_owned?}` → [`PtyRef`]
 //! - `pty.claim_size {pty_id, cols, rows}` → [`PtyRef`]: sizes it, and owns its size while
 //!   the connection lasts
-//! - `pty.screen {pty_id, scrollback?, keep_trailing_spaces?, include_modes?}` →
+//! - `pty.screen {pty_id, scrollback?, limit?, keep_trailing_spaces?, include_modes?}` →
 //!   [`PtyScreen`]: the screen as `tmux capture-pane -e -p` prints it, byte for byte, or
 //!   as `-e -p -N` prints it with `keep_trailing_spaces: true`; with `include_modes:
 //!   true`, the modes the program set ([`PtyModes`]) and the main screen under an
@@ -344,6 +344,12 @@ pub struct PtyScreenParams {
     /// An rlxd from before this field ignores it, whatever its value, and drops them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep_trailing_spaces: bool,
+    /// Prints only the first `limit` rows of what it would print, history included, 1 to
+    /// 1000: a view scrolled far back shows one screen of it. Absent is all of them. An rlxd
+    /// from before this field ignores it and prints them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
     /// Adds the reply's `modes` and `main_screen`: the modes the program set, which a
     /// terminal showing the screen must take on, and the main screen under an alternate
     /// one. Absent or false, the reply has neither key. An rlxd from before this field
@@ -364,6 +370,12 @@ struct UncheckedScreenParams {
     scrollback: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     keep_trailing_spaces: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    limit: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     include_modes: bool,
 }
@@ -628,6 +640,12 @@ pub struct PtyScreen {
     /// `alternate` is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_screen: Option<Option<PtyMainScreen>>,
+    /// The client that owns the PTY's size, as `pty.list` names it ([`PtyInfo`]), so a view
+    /// that draws the screen says who sizes it without asking again. Absent while no
+    /// connection owns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = label_schema)]
+    pub size_owner: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -673,6 +691,12 @@ struct UncheckedScreen {
         deserialize_with = "present"
     )]
     main_screen: Option<Option<PtyMainScreen>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    size_owner: Option<String>,
 }
 
 /// One PTY, as `pty.list` lists it.
@@ -1211,6 +1235,7 @@ impl PtyScreenParams {
             pty_id: pty_id.into(),
             scrollback: None,
             keep_trailing_spaces: false,
+            limit: None,
             include_modes: false,
         };
         params.validate()?;
@@ -1239,11 +1264,24 @@ impl PtyScreenParams {
         self
     }
 
+    /// These params, for the first `rows` rows alone.
+    #[must_use]
+    pub fn with_limit(mut self, rows: u32) -> Self {
+        self.limit = Some(rows);
+        self
+    }
+
     /// Whether these params keep every rule of `pty-screen.json`.
     pub fn validate(&self) -> Result<(), Invalid> {
         check_id("pty_id", &self.pty_id)?;
         if let Some(lines) = self.scrollback {
             check::at_most("scrollback", u64::from(lines), u64::from(MAX_SCROLLBACK))?;
+        }
+        if let Some(rows) = self.limit {
+            check::at_most("limit", u64::from(rows), u64::from(MAX_SIZE))?;
+            if rows == 0 {
+                return Err(Invalid::new("limit", "is 0: it prints no row"));
+            }
         }
         Ok(())
     }
@@ -1326,6 +1364,7 @@ impl PtyScreen {
             seq,
             modes: None,
             main_screen: None,
+            size_owner: None,
         };
         screen.validate()?;
         Ok(screen)
@@ -1347,6 +1386,13 @@ impl PtyScreen {
     /// This screen, whose process rlxd is ending or has ended itself, for `error`.
     pub fn with_error(mut self, error: Option<String>) -> Result<Self, Invalid> {
         self.error = error;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// This screen, of a PTY whose size the client named `owner` owns, or nobody (`None`).
+    pub fn with_size_owner(mut self, owner: Option<String>) -> Result<Self, Invalid> {
+        self.size_owner = owner;
         self.validate()?;
         Ok(self)
     }
@@ -1385,6 +1431,9 @@ impl PtyScreen {
         )?;
         exit_fields(self.exited, self.status, self.signal)?;
         check_error("error", self.error.as_deref())?;
+        if let Some(owner) = &self.size_owner {
+            check_label("size_owner", owner)?;
+        }
         mode_fields(
             self.rows,
             self.alternate,

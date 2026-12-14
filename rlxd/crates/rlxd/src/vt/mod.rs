@@ -179,16 +179,28 @@ impl Terminal {
     /// trailing spaces kept. A row is not padded out to the screen's width: tmux prints
     /// only the cells a row was allocated, and a blank row it never wrote to is empty.
     pub fn capture_with(&self, scrollback: u32, keep_trailing_spaces: bool) -> String {
+        self.capture_first(scrollback, keep_trailing_spaces, None)
+    }
+
+    /// [`capture_with`](Self::capture_with), its first `limit` rows alone when there is one,
+    /// as `capture-pane`'s `-E` ends it early.
+    pub fn capture_first(
+        &self,
+        scrollback: u32,
+        keep_trailing_spaces: bool,
+        limit: Option<u32>,
+    ) -> String {
         #[cfg(feature = "debug-methods")]
         if self.test_panic == Some(TestPanic::Screen) {
             panic!("debug.pty_panic: the screen model panics printing the screen");
         }
         let grid = &self.screen.grid;
         let top = grid.hsize - scrollback.min(grid.hsize);
-        let bottom = grid.hsize + grid.sy - 1;
+        let whole = grid.hsize + grid.sy - top;
+        let rows = limit.map_or(whole, |limit| limit.min(whole));
         let mut last = grid::Cell::default();
         let mut out = Vec::new();
-        for py in top..=bottom {
+        for py in top..top + rows {
             out.extend(grid::string_cells(
                 grid,
                 py,
@@ -350,6 +362,23 @@ mod tests {
         // read too: its code stays, its space is trimmed.
         let text = capture(80, 2, b"\x1b[41mX\x1b[0m");
         assert_eq!(text, "\x1b[41mX\x1b[49m\n\n");
+    }
+
+    #[test]
+    fn a_limit_prints_the_first_rows_of_the_same_text() {
+        let mut terminal = Terminal::new(8, 3, 100, "test");
+        for n in 0..20 {
+            terminal.feed(format!("\x1b[3{}mline {n}\r\n", n % 8).as_bytes());
+        }
+        for scrollback in [0, 5, 18, 1000] {
+            let whole = terminal.capture_with(scrollback, true);
+            let rows: Vec<&str> = whole.split_inclusive('\n').collect();
+            for limit in [1, 2, 3, 7, 1000] {
+                let first = terminal.capture_first(scrollback, true, Some(limit));
+                let want = rows[..rows.len().min(limit as usize)].concat();
+                assert_eq!(first, want, "{scrollback} back, {limit} rows");
+            }
+        }
     }
 
     #[test]

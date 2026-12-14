@@ -75,8 +75,8 @@ is refused, `no_versioned_form`, with exit 70. Without `--schema-version`, `--js
 | `pty-write.json` | `pty.write`'s params: `{pty_id}` and exactly one of `text`, `keys` (tmux's key names) and `paste` (a bracketed paste) |
 | `pty-resize.json` | `pty.resize`'s params: `{pty_id, cols, rows, unless_owned?}` |
 | `pty-claim-size.json` | `pty.claim_size`'s params: `{pty_id, cols, rows}` |
-| `pty-screen.json` | `pty.screen`'s params: `{pty_id, scrollback?, keep_trailing_spaces?, include_modes?}`, at most 50,000 lines of history; `keep_trailing_spaces: true` prints as `capture-pane -N` does; `include_modes: true` adds the reply's `modes` and `main_screen` |
-| `pty-screen-reply.json` | `pty.screen`'s reply, and a `pty.snapshot`'s data: `{pty_id, text, cursor{x, y, visible}, cols, rows, alternate, history, exited, status?, signal?, error?, seq}`. `text` is byte for byte what `tmux capture-pane -e -p` prints, or `-e -p -N` when the call or stream asked to keep trailing spaces. `status` comes exactly when `exited`. With `include_modes`, and only then, `modes{scroll_region[top, bottom], wrap, insert, origin, cursor_keys_app, keypad_app, mouse{standard, button, any, sgr, utf8}, bracketed_paste, focus_events, extended_keys}` and `main_screen`: `{text, cursor{x, y} or null}` while `alternate`, null otherwise |
+| `pty-screen.json` | `pty.screen`'s params: `{pty_id, scrollback?, limit?, keep_trailing_spaces?, include_modes?}`, at most 50,000 lines of history; `limit` prints the first rows alone, 1 to 1000; `keep_trailing_spaces: true` prints as `capture-pane -N` does; `include_modes: true` adds the reply's `modes` and `main_screen` |
+| `pty-screen-reply.json` | `pty.screen`'s reply, and a `pty.snapshot`'s data: `{pty_id, text, cursor{x, y, visible}, cols, rows, alternate, history, exited, status?, signal?, error?, seq, size_owner?}`. `text` is byte for byte what `tmux capture-pane -e -p` prints, or `-e -p -N` when the call or stream asked to keep trailing spaces. `status` comes exactly when `exited`. With `include_modes`, and only then, `modes{scroll_region[top, bottom], wrap, insert, origin, cursor_keys_app, keypad_app, mouse{standard, button, any, sgr, utf8}, bracketed_paste, focus_events, extended_keys}` and `main_screen`: `{text, cursor{x, y} or null}` while `alternate`, null otherwise |
 | `pty-subscribe.json` | `pty.subscribe`'s params: `{pty_id, read_only, keep_trailing_spaces?, include_modes?}`; with either flag, every snapshot of that stream is printed so |
 | `pty-kill.json` | `pty.kill`'s params: `{pty_id}` |
 | `pty-list-reply.json` | `pty.list`'s reply: `{ptys: [{pty_id, label?, argv, cwd, pid, cols, rows, started_at, exited, status?, signal?, error?, last_output_at?, size_owner?}]}`, in the order they started |
@@ -320,7 +320,7 @@ every connection's `pty.list`.
 - **The size's owner.** `pty.claim_size` resizes the PTY and owns its size until its
   connection ends or another claims it. `pty.resize` with `unless_owned: true` gets
   `size_owned`, with `detail.client`, while another connection owns it; without it, a resize
-  is made whoever does, and the claim stands. `size_owner` in `pty.list` is the owner's
+  is made whoever does, and the claim stands. `size_owner` in `pty.list` and in a screen is the owner's
   `hello` name, for people: its control characters dropped, and cut at 128 characters. An
   rlxd from before these ignores `unless_owned`, and answers `pty.claim_size` with
   `unknown_method`: send it a plain `pty.resize`.
