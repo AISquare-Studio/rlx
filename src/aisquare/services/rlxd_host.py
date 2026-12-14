@@ -48,6 +48,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -73,6 +74,7 @@ from aisquare.core.tmux import (
     WindowInfo,
     check_key_names,
     framed,
+    pane_clipboard_on,
 )
 
 _log = logging.getLogger(__name__)
@@ -103,6 +105,8 @@ START_SECONDS = 60.0
 (up to about 30 s), or one that is starting has yet to answer."""
 COPIES = 5
 """How many of a program's copies a view keeps (:class:`RlxdView`)."""
+NOT_TAKEN = "not-taken"
+"""What a kept copy is named after when ``[fleet] pane_clipboard`` is off: it has no text."""
 WRITE_BYTES = 120 * 1024
 """The most text one ``pty.write`` is given, under rlxd's 128 KiB."""
 
@@ -834,18 +838,26 @@ class RlxdView(RlxdHost):
         self._control = True
         self.copies: deque[tuple[str, str]] = deque(maxlen=COPIES)
         self._copied = 0
+        self._copying = threading.Lock()
+        """``copies`` is added to on the connection's thread, and read on the UI's."""
 
     def copied(self, text: str) -> None:
         """The program copied ``text``: a new buffer each time, as tmux makes one, so the same
-        words copied again are seen to be."""
-        self._copied += 1
-        self.copies.append((f"copy-{self._copied}", text))
+        words copied again are seen to be. With ``[fleet] pane_clipboard`` off, read at each
+        copy, the text is dropped here, and the buffer says only that (:data:`NOT_TAKEN`)."""
+        taken = pane_clipboard_on()
+        with self._copying:
+            self._copied += 1
+            name = "copy" if taken else NOT_TAKEN
+            self.copies.append((f"{name}-{self._copied}", text if taken else ""))
 
     def list_buffers(self) -> list[str]:
-        return [name for name, _ in reversed(self.copies)]
+        with self._copying:
+            return [name for name, _ in reversed(self.copies)]
 
     def show_buffer(self, name: str) -> str | None:
-        return next((text for known, text in self.copies if known == name), None)
+        with self._copying:
+            return next((text for known, text in self.copies if known == name), None)
 
     def send_keys(self, pane_id: str, *keys: str) -> None:
         """Nothing, by process: a pane with no connection types nothing."""

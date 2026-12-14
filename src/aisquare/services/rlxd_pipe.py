@@ -61,8 +61,14 @@ AGAIN_SECONDS = 5.0
 AGAIN_NEVER_SECONDS = 60.0
 """How long after one that never answered."""
 
+BEHIND_SECONDS = 10.0
+"""How long an answer may take on a connection that goes on delivering a stream's events."""
 WRITTEN_SECONDS = 0.2
-"""How long :meth:`RlxdPipe.finish` waits for what is still to be written."""
+"""How long the TUI's end waits for what its finishing connections still have to write
+(:func:`stop_keeping`): they are this process's threads, and end with it."""
+ENDED_SECONDS = 2.0
+"""How long after :meth:`RlxdPipe.finish` its process is ended as it is, when it or rlxd is
+stuck: no pane that left the screen leaves a process or a thread behind it."""
 
 CLIENT = "rlx"
 """The name a connection's ``hello`` gives, unless it is made with one."""
@@ -140,16 +146,20 @@ class RlxdPipe:
         self._on_event = on_event
         self._on_end = on_end
         self._finishing = False
+        self._written = threading.Event()
+        """Everything asked before :meth:`finish` was handed to the process."""
         self.opened_at = time.monotonic()
+        self._heard_at = self.opened_at
+        """When rlxd last said anything on it, an event included."""
         self.ready = False
         """``hello`` was answered, and the connection has not ended."""
         self.answered = False
         """``hello`` was answered, whatever became of it since."""
         self.ended = False
+        self._overdue: threading.Timer | None = None
         self._process = _spawn_pipe(command, client)
         reader = threading.Thread(target=self._hear_replies, name="rlxd-pipe-read", daemon=True)
         writer = threading.Thread(target=self._carry_frames, name="rlxd-pipe-write", daemon=True)
-        self._writer = writer
         reader.start()
         writer.start()
 
@@ -189,31 +199,49 @@ class RlxdPipe:
             return None
 
     def silent_for(self, seconds: float) -> bool:
-        """Whether the oldest question has waited longer than ``seconds``."""
+        """Whether a question waits and rlxd has said nothing at all for ``seconds``. While a
+        program floods the stream its events come first, and an answer behind them is on its way:
+        given up then, the connection took the Ctrl-C into that flood with it. It has
+        :data:`BEHIND_SECONDS`, whatever else is heard."""
         with self._lock:
             sent = [asked.sent for asked in self._waiting.values() if not asked.stream]
-        return bool(sent) and time.monotonic() - min(sent) > seconds
+        if not sent:
+            return False
+        now, oldest = time.monotonic(), min(sent)
+        return now - max(oldest, self._heard_at) >= seconds or now - oldest >= BEHIND_SECONDS
 
     def let_go(self) -> None:
         """Ends the connection: what waits is answered ``None``. Its process holds nothing,
         so it is ended as it is, however stuck."""
         self._end_waiting()
         self._outbox.put(None)
-        with contextlib.suppress(OSError):
-            self._process.kill()
+        self._end_process()
 
     def finish(self) -> None:
         """Ends the connection once everything asked on it was answered, or after
         :data:`ANSWER_SECONDS`: a key typed as its pane leaves the screen still arrives. Returns
-        at once but for what is still to be written, which a TUI that is quitting must not take
-        with it."""
+        at once, whatever is still to be written: a TUI that quits waits for that
+        (:func:`stop_keeping`). A process still there after :data:`ENDED_SECONDS`, its writer
+        stuck in a write or rlxd in an answer, is ended as it is."""
         with self._lock:
-            self._finishing = True
+            over, self._finishing = self._finishing or self.ended, True
+            if over:
+                return
             self._kept_until = min(self._kept_until, time.monotonic() + ANSWER_SECONDS)
-            waits = any(not asked.stream for asked in self._waiting.values())
+        _FINISHING.add(self)
         self._outbox.put(b"")  # the writer looks again: all it was given is written by then
-        if waits and threading.current_thread() is not self._writer:
-            self._writer.join(timeout=WRITTEN_SECONDS)
+        overdue = threading.Timer(ENDED_SECONDS, self._end_process)
+        overdue.daemon = True
+        self._overdue = overdue
+        overdue.start()
+
+    def wait_written(self, seconds: float) -> None:
+        """Waits until what was asked before :meth:`finish` is written, ``seconds`` at most."""
+        self._written.wait(max(seconds, 0.0))
+
+    def _end_process(self) -> None:
+        with contextlib.suppress(OSError):
+            self._process.kill()
 
     def _end_waiting(self) -> None:
         with self._lock:
@@ -239,11 +267,15 @@ class RlxdPipe:
                 continue  # kept on meanwhile, or over: the loop looks again
             if frame is None:
                 break
+            if not frame:
+                self._written.set()  # :meth:`finish`'s, behind all that was asked
+                continue
             try:
                 stdin.write(frame)
                 stdin.flush()
             except (OSError, ValueError):
                 break  # the process is gone; the reader hears its end too
+        self._written.set()
         self._end_waiting()
         with contextlib.suppress(OSError, ValueError):
             stdin.close()  # which ends ``rlxd pipe``
@@ -254,6 +286,7 @@ class RlxdPipe:
         assert stdout is not None
         with contextlib.suppress(OSError, ValueError):
             for line in stdout:
+                self._heard_at = time.monotonic()
                 if not self._heard_reply(line):
                     break
         self._end_waiting()
@@ -263,6 +296,9 @@ class RlxdPipe:
         if self._on_end is not None:
             self._on_end()
         self._process.wait()
+        if self._overdue is not None:
+            self._overdue.cancel()
+        _FINISHING.discard(self)
 
     def _heard_reply(self, line: bytes) -> bool:
         """Whether to go on: not past a refused ``hello``, or a line that is no frame."""
@@ -289,6 +325,10 @@ class RlxdPipe:
         if finishing:
             self._outbox.put(b"")  # the writer looks whether that was the last
         return True
+
+
+_FINISHING: set[RlxdPipe] = set()
+"""The connections that finish: their panes let go of them, and something may be on its way."""
 
 
 class KeptConnection:
@@ -394,8 +434,12 @@ def keep_connection() -> KeptConnection:
 
 
 def stop_keeping() -> None:
-    """The TUI ends: its connection does too, and every question goes by process again."""
+    """The TUI ends: its connection does too, and every question goes by process again. What was
+    typed into a pane last is on its way first, :data:`WRITTEN_SECONDS` at most for them all."""
     global _kept
     kept, _kept = _kept, None
     if kept is not None:
         kept.let_go()
+    until = time.monotonic() + WRITTEN_SECONDS
+    for pipe in list(_FINISHING):
+        pipe.wait_written(until - time.monotonic())

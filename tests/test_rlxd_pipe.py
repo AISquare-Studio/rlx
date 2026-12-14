@@ -39,6 +39,12 @@ if how == "refused":
 if how == "no-hello":
     sys.stdin.read()
 say(id=0, ok=True, data={})
+if how == "reads-nothing":
+    time.sleep(600)
+if how == "floods":
+    while True:
+        say(type="pty.output", data={})
+        time.sleep(0.02)
 kept = []
 for line in sys.stdin:
     asked = json.loads(line)
@@ -310,6 +316,56 @@ def test_one_that_finishes_waits_a_second_for_its_answers_and_no_longer(fake: Fa
     _until("its process ended", lambda: _gone(pipe))
     assert 0.8 < time.monotonic() - asked < 5
     assert answers == [None]
+
+
+def test_one_that_delivers_a_flood_is_not_silent_though_an_answer_is_behind(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = rlxd_pipe.RlxdPipe(fake.command("floods"), on_event=lambda _: None)
+    quiet = rlxd_pipe.RlxdPipe(fake.command("silent"))
+    _until("both are let in", lambda: pipe.ready and quiet.ready)
+    assert not quiet.silent_for(0.0), "nothing was asked of it"
+    for one in (pipe, quiet):
+        one.ask_on_pipe("pty.write", {}, lambda _: None)
+    time.sleep(0.6)
+    assert quiet.silent_for(0.5) and not pipe.silent_for(0.5)
+    monkeypatch.setattr(rlxd_pipe, "BEHIND_SECONDS", 0.5)
+    assert pipe.silent_for(0.5), "an answer that never comes is waited for without end"
+    pipe.let_go()
+    quiet.let_go()
+
+
+def test_one_whose_process_reads_nothing_holds_nobody_up_and_is_ended(fake: Fake) -> None:
+    """Its writer is stuck in a write, where no time limit of its own is looked at."""
+    answers: list[Any] = []
+    pipe = rlxd_pipe.RlxdPipe(fake.command("reads-nothing"))
+    _until("hello is answered", lambda: pipe.ready)
+    for _ in range(4):
+        pipe.ask_on_pipe("status", {"long": "x" * 1_000_000}, answers.append)
+    threads = [t for t in threading.enumerate() if t.name.startswith("rlxd-pipe")]
+    asked = time.monotonic()
+    pipe.finish()
+    assert time.monotonic() - asked < 0.1, "it held who lets go of it up"
+    rlxd_pipe.stop_keeping()
+    assert time.monotonic() - asked < 1.0, "the TUI's end waits a moment, and no longer"
+    _until("its process ended", lambda: _gone(pipe))
+    assert time.monotonic() - asked < rlxd_pipe.ENDED_SECONDS + 3
+    _until("its threads ended", lambda: not any(t.is_alive() for t in threads))
+    assert answers == [None] * 4 and pipe not in rlxd_pipe._FINISHING
+
+
+def test_the_tuis_end_waits_for_what_is_still_to_be_written_and_not_for_its_answer(
+    fake: Fake,
+) -> None:
+    """A key typed as the TUI quits: the process that carries it outlives this one, its writer
+    does not."""
+    pipe = rlxd_pipe.RlxdPipe(fake.command("silent"))
+    _until("hello is answered", lambda: pipe.ready)
+    pipe.ask_on_pipe("pty.write", {"text": "x" * 30_000}, lambda _: None)
+    pipe.finish()
+    asked = time.monotonic()
+    rlxd_pipe.stop_keeping()
+    assert pipe._written.is_set() and time.monotonic() - asked < rlxd_pipe.WRITTEN_SECONDS
 
 
 def test_the_tuis_end_ends_it_for_good(fake: Fake) -> None:

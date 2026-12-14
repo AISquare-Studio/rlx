@@ -22,16 +22,20 @@ must run as a process runs on a thread of its own.
 :data:`SILENT_SECONDS` — the pane is :attr:`RlxdControl.read_only`: its frames come by process
 (:meth:`RlxdControl._frame_by_process`), and it types nothing, which the pane says. Another
 connection is tried after ``rlxd_pipe.AGAIN_SECONDS``, or ``AGAIN_NEVER_SECONDS`` when none was
-ever let in.
+ever let in; and at once when the last was given up for its silence and a frame by process
+shows that rlxd answers again. A new one has ``rlxd_pipe.HELLO_SECONDS`` to be let in: the
+frames come by process once it has taken :data:`SILENT_SECONDS`, and what is typed waits for it.
 
 **Input is never sent twice.** When the connection goes with input unanswered, rlxd can't be
 asked what it ran, as tmux can (``tmux_control.sent_stamp``). It is answered :class:`Lost`, and
 the pane tells its person to look: a second Enter submits twice, where a key missing is seen.
+A long text cut off between its parts is :class:`Cut`: its start arrived, and only that is sure.
 
 **The program's copies.** Outside tmux a program copies with OSC 52, which a terminal acts on.
 The text is kept on the pane's server (``rlxd_host.RlxdView.copies``), where the pane looks for
 a copy after a mouse release it forwarded, as it looks in tmux's paste buffers. A program that
-copies with no such gesture changes no clipboard.
+copies with no such gesture changes no clipboard, and none does while ``[fleet] pane_clipboard``
+is off, its default (``RlxdView.copied``): the text is not kept, only that there was one.
 
 Every method is the UI thread's, and so is every callback: they come through ``deliver``.
 """
@@ -64,6 +68,9 @@ TUI = "rlx-tui"
 """What a TUI's connections are named after: ``rlx-tui:<pid>:<where>``, ``where`` its terminal
 (``ssh``, ``mac`` or ``local``), as ``pty.list``'s ``size_owner`` says it."""
 
+UNKNOWN_METHOD = "unknown_method"
+"""rlxd's refusal of a method it does not have: it is older than the method."""
+
 _OSC52 = b"\x1b]52;"
 
 
@@ -73,6 +80,12 @@ class Lost(Reply):
 
     ran: bool = True
     """Whether rlxd may have run it."""
+
+
+@dataclass(frozen=True)
+class Cut(Reply):
+    """A text longer than one write that stopped between its parts: its start reached the
+    program, the rest did not, or nobody can say."""
 
 
 def _lost(*, ran: bool) -> Lost:
@@ -86,6 +99,17 @@ class _Typing:
     kind: str
     parts: deque[Any]
     done: Done | None
+    began: bool = False
+    """A part of it is in."""
+
+
+@dataclass
+class _Frame:
+    """One frame the pane asked for, answered once: by the connection, or by a process."""
+
+    params: dict[str, Any]
+    done: Callable[[Capture | TmuxError], None]
+    answered: bool = False
 
 
 def tui_name(where: str, pid: int | None = None) -> str:
@@ -124,6 +148,13 @@ class RlxdControl:
         self._again_at = 0.0
         self._failed = False
         """The last connection went, and no other has been let in since."""
+        self._hung = False
+        """The last connection was given up for its silence, so rlxd is thought stuck until a
+        frame by process says otherwise."""
+        self._early: _Frame | None = None
+        """The frame asked of a connection that is not let in yet."""
+        self.claims = True
+        """rlxd knows ``pty.claim_size``, as far as this connection has learnt."""
         self._waking = False
         self._inputs: deque[_Typing] = deque()
         """What is typed and not sent yet: the long text that is going in parts, and what waits
@@ -174,12 +205,32 @@ class RlxdControl:
         """``False``: a silent connection is replaced here, and the pane goes on. Asked at each
         of the pane's ticks, which is when it is looked at, and another is tried."""
         pipe = self._pipe
-        if pipe is not None and pipe.silent_for(SILENT_SECONDS):
-            self._lost(pipe)
-            pipe.let_go()
-        elif pipe is None:
+        if pipe is None:
             self._connect()
+        elif pipe.answered:
+            if pipe.silent_for(SILENT_SECONDS):
+                self._give_up(pipe)
+        elif self._opening_for(pipe) >= rlxd_pipe.HELLO_SECONDS:
+            self._give_up(pipe)
+        elif self._slow(pipe):
+            early, self._early = self._early, None
+            if early is not None and not early.answered:
+                early.answered = True  # the connection's own answer comes too late for it
+                self._frame_by_process(early.params, early.done)
         return False
+
+    @staticmethod
+    def _opening_for(pipe: rlxd_pipe.RlxdPipe) -> float:
+        return time.monotonic() - pipe.opened_at
+
+    def _slow(self, pipe: rlxd_pipe.RlxdPipe) -> bool:
+        """It is not let in yet, after as long as an answer may take."""
+        return not pipe.answered and self._opening_for(pipe) >= SILENT_SECONDS
+
+    def _give_up(self, pipe: rlxd_pipe.RlxdPipe) -> None:
+        self._lost(pipe)
+        self._hung = True
+        pipe.let_go()
 
     def _connect(self) -> None:
         if not self.alive or self._pipe is not None or time.monotonic() < self._again_at:
@@ -202,6 +253,8 @@ class RlxdControl:
             return
         self._pipe = pipe
         self._copying = None
+        self._hung = False
+        self.claims = True
         # Its reply ends the stream: the PTY has gone, or this connection, and a frame says so.
         pipe.ask_on_pipe(
             "pty.subscribe",
@@ -297,24 +350,28 @@ class RlxdControl:
             params["scrollback"] = scrollback
             if height:
                 params["limit"] = height  # one screen of it, however far back
-        answered = partial(self._frame_answered, params, done)
-        if self._pipe is None or not self._pipe.ask_on_pipe(
-            "pty.screen", params, partial(self._deliver_reply, answered)
+        frame, pipe = _Frame(params, done), self._pipe
+        if (
+            pipe is None
+            or self._slow(pipe)
+            or not pipe.ask_on_pipe(
+                "pty.screen",
+                params,
+                partial(self._deliver_reply, partial(self._frame_answered, frame)),
+            )
         ):
             self._frame_by_process(params, done)
+        elif not pipe.answered:
+            self._early = frame
 
-    def _frame_answered(
-        self,
-        params: dict[str, Any],
-        done: Callable[[Capture | TmuxError], None],
-        reply: Mapping[str, Any] | None,
-    ) -> None:
-        if not self.alive:
+    def _frame_answered(self, frame: _Frame, reply: Mapping[str, Any] | None) -> None:
+        if frame.answered or not self.alive:
             return
+        frame.answered = True
         if reply is None:
-            self._frame_by_process(params, done)
+            self._frame_by_process(frame.params, frame.done)
             return
-        done(_frame_of(reply, params))
+        frame.done(_frame_of(reply, frame.params))
 
     def _frame_by_process(
         self, params: dict[str, Any], done: Callable[[Capture | TmuxError], None]
@@ -344,8 +401,12 @@ class RlxdControl:
     def _frame_came(
         self, done: Callable[[Capture | TmuxError], None], result: Capture | TmuxError
     ) -> None:
-        if self.alive:
-            done(result)
+        if not self.alive:
+            return
+        if self._hung and isinstance(result, Capture):
+            self._again_at = 0.0  # rlxd answers again
+            self._connect()
+        done(result)
 
     # --- input -------------------------------------------------------------------------
 
@@ -416,6 +477,7 @@ class RlxdControl:
         if reply is None:
             self._answer_input(one, _lost(ran=pipe.answered), more=more)  # never let in, none ran
         elif more and reply.get("ok"):
+            one.began = True
             self._parting = False
         else:
             self._answer_input(one, _reply_of(reply), more=more)
@@ -428,6 +490,8 @@ class RlxdControl:
         if more:
             self._parting = False
             self._inputs.popleft()
+        if one.began and not said.ok:
+            said = Cut(False, said.lines)
         if one.done is not None:
             self._deliver(partial(one.done, said))
 
@@ -443,8 +507,20 @@ class RlxdControl:
         self._size("pty.resize", width, height, done, unless_owned=True)
 
     def take_size(self, width: int, height: int, done: Done) -> None:
-        """Sizes the PTY, and owns its size from now on."""
-        self._size("pty.claim_size", width, height, done)
+        """Sizes the PTY, and owns its size from now on. An rlxd that has no claims
+        (``unknown_method``) is sent a plain resize, then and from then on."""
+        if not self.claims:
+            self._size("pty.resize", width, height, done)
+            return
+
+        def claimed(reply: Reply) -> None:
+            if not reply.ok and str(reply.failure()).startswith(f"{UNKNOWN_METHOD}:"):
+                self.claims = False
+                self.take_size(width, height, done)
+            else:
+                done(reply)
+
+        self._size("pty.claim_size", width, height, claimed)
 
     def _size(self, method: str, width: int, height: int, done: Done, **more: bool) -> None:
         params = {"pty_id": self._pty_id, "cols": min(width, 1000), "rows": min(height, 1000)}

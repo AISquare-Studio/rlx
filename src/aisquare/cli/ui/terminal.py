@@ -261,8 +261,14 @@ from aisquare.core.tmux_control import (
 )
 from aisquare.services import delivery
 from aisquare.services import fleet as fleet_service
-from aisquare.services.rlxd_control import Lost, RlxdControl, other_tui, tui_name
-from aisquare.services.rlxd_host import NOT_RUNNING, UNKNOWN_PTY, RlxdUnreachable, RlxdView
+from aisquare.services.rlxd_control import Cut, Lost, RlxdControl, other_tui, tui_name
+from aisquare.services.rlxd_host import (
+    NOT_RUNNING,
+    NOT_TAKEN,
+    UNKNOWN_PTY,
+    RlxdUnreachable,
+    RlxdView,
+)
 
 CURSOR = Style(reverse=True)
 UNFOCUSED_CURSOR = Style(underline=True)
@@ -302,6 +308,11 @@ as rlx.app's *Fit*: it stands until something is typed here."""
 RLXD_READ_ONLY = "[read-only]"
 """Row 0's corner of a PTY on rlxd this pane has no connection for: it shows it, and types
 nothing."""
+COPY_NOT_TAKEN = (
+    "the agent copied that itself, and rlx did not pass it to your clipboard: pane_clipboard, "
+    "under [fleet] in config.toml, is off. Hold shift and drag to copy from the pane yourself"
+)
+"""Said once a run, after a click or a drag the program answered with a copy of its own."""
 RLXD_SILENT = "(rlxd is not answering)"
 RLXD_UNAVAILABLE = "(rlxd is not installed)"
 
@@ -1699,6 +1710,11 @@ class TerminalPane(Widget, can_focus=True):
         self._pressed_at: Offset | None = None
         """Where the last press on this pane landed, whoever ran its gesture: a release
         there is a click, which takes the window's size (:meth:`_on_click`)."""
+        self._press_sent = False
+        """That press went to the program."""
+        self._shown_from = 0
+        """The pane's row the widget's first one shows, as the last live frame had it: how far
+        down a row under the pointer is, in a pane taller than the widget."""
         self._clicks = 0
         """This pane's own click chain: presses and releases in one cell, in quick succession."""
         self._last_click: tuple[Offset, float] | None = None
@@ -1824,6 +1840,7 @@ class TerminalPane(Widget, can_focus=True):
         self._resize_retry = self.RESIZE_RETRY
         self._reported_gone = False
         self._marker = None
+        self._shown_from = 0
         self._baseline = None
         self._press = None
         self._pressed_at = None
@@ -1891,6 +1908,10 @@ class TerminalPane(Widget, can_focus=True):
         # Nothing recovers after this widget is gone: the app is ending or the view is,
         # and what the client was sent last it most likely ran.
         self._inflight, self._held = [], None
+        if self._on_rlxd:
+            if self._forwarding is not None and self._last_drag is not None:
+                self._queue_mouse("release", *self._last_drag)  # as a hide owes it
+            self._leave_rlxd()
         self._drop_link()
         for timer in (self._timer, self._mouse_timer, self._resize_timer, self._frame_timer):
             if timer is not None:
@@ -1929,8 +1950,7 @@ class TerminalPane(Widget, can_focus=True):
         if self.text_selection is not None:
             self._clear_own_selection()
         if self._on_rlxd:
-            self._drop_link()  # its connection is this pane's alone, and its size claim with it
-            self._sizing = False  # its answer is for a connection this pane let go of
+            self._leave_rlxd()
         else:
             self._unwatch()
         self._clear_render_cache()
@@ -2054,6 +2074,8 @@ class TerminalPane(Widget, can_focus=True):
         offset = max(0, len(capture.lines) - height)
         if self._on_rlxd and offset and self.scrollback == 0:
             offset = min(offset, self._rows_unused_below(capture, height))
+        if self.scrollback == 0:
+            self._shown_from = offset
         lines = capture.lines[offset : offset + height]
         lines += [""] * (height - len(lines))
         wrapped = (capture.wrapped or [])[offset : offset + height]
@@ -3189,7 +3211,8 @@ class TerminalPane(Widget, can_focus=True):
             self._typing(server, pane_id)
         self._unconfirmed = False  # new input: the notice of the last recovery has been read
         link = self._control_link()  # first: finding the client ended begins a recovery
-        if self._held is not None:
+        if self._held is not None and not self._on_rlxd:
+            # Not a PTY's: what waits is another pane's, on tmux, which this pane showed before.
             self._held.append(_Input(0, server, pane_id, kind, value))
             return True
         if self._on_rlxd and (link is None or link.rlxd is None or link.rlxd.read_only):
@@ -3346,6 +3369,17 @@ class TerminalPane(Widget, can_focus=True):
         #272).
         """
         ran: dict[tuple[_ServerKey, str], int | None] = {}
+        sent = self._inflight
+        on_rlxd = [item for item in sent if isinstance(item.server, RlxdView)]
+        self._inflight = [item for item in sent if not isinstance(item.server, RlxdView)]
+        try:
+            self._recover_on_tmux(ran)
+        finally:
+            # rlxd answers each of these itself, or their connection says they are lost.
+            self._inflight += on_rlxd
+
+    def _recover_on_tmux(self, ran: dict[tuple[_ServerKey, str], int | None]) -> None:
+        """:meth:`_recover_input`'s own part: the inputs tmux can be asked about."""
         for item in self._inflight:
             where = (_server_key(item.server), item.pane_id)
             if where in ran:
@@ -3537,14 +3571,13 @@ class TerminalPane(Widget, can_focus=True):
         (:meth:`_claim_size`) — a press and a release in ONE cell only, whoever the
         mouse goes to. A drag that ends on the pane arrives here too, and a drag is
         reading, as the wheel is: claimed, it resized the agent under the selection
-        it was making, and the reflow wiped it (tester of #463). On rlxd, only a click the
-        program is sent: one that only gives the pane the focus is the TUI's own
-        (:meth:`_size_on_rlxd`).
+        it was making, and the reflow wiped it (tester of #463). On rlxd, only a click whose
+        press the program was sent: one that only gives the pane the focus, or a shift+click,
+        is the TUI's own (:meth:`_size_on_rlxd`).
         """
         self.focus()
-        if self._pressed_at is not None and event.offset == self._pressed_at:
-            if self._on_rlxd and not self._program_owns_mouse():
-                return
+        clicked = self._pressed_at is not None and event.offset == self._pressed_at
+        if clicked and (self._press_sent or not self._on_rlxd):
             self._claim_size()
         if self._program_owns_mouse() and not event.shift:
             # The press and the release already went to the program (#148): a
@@ -3642,6 +3675,7 @@ class TerminalPane(Widget, can_focus=True):
         is a click, which takes the window's size (:meth:`_on_click`).
         """
         self._pressed_at = event.offset
+        self._press_sent = False
         if not self._program_owns_mouse():
             self._press = event.offset
             self._baseline = None
@@ -3667,6 +3701,7 @@ class TerminalPane(Widget, can_focus=True):
             frozenset(self._read_buffers(self.server)) if event.button == 1 else None
         )
         self._queue_mouse("press", code, x, y)
+        self._press_sent = True
         self.capture_mouse()
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
@@ -3918,6 +3953,21 @@ class TerminalPane(Widget, can_focus=True):
         except TmuxError:
             return None
 
+    def _copy_not_taken(self, server: TmuxServer | None, before: frozenset[str] | None) -> bool:
+        """Whether the program on rlxd copied since the buffers named ``before``, with ``[fleet]
+        pane_clipboard`` off: the text went nowhere, and its person, who just selected it, is
+        told once a run. On tmux Claude Code's own copy reaches a paste buffer either way, and a
+        program's OSC 52 is dropped by tmux, unseen."""
+        if not isinstance(server, RlxdView):
+            return False
+        if not any(
+            name.startswith(f"{NOT_TAKEN}-") and name not in (before or ())
+            for name in self._read_buffers(server)
+        ):
+            return False
+        self._tell_once_a_run(COPY_NOT_TAKEN)
+        return True
+
     def _arm_mirror(self, before: frozenset[str] | None) -> None:
         """A forwarded left release: read the paste buffers after the program's copy has run.
 
@@ -3971,6 +4021,9 @@ class TerminalPane(Widget, can_focus=True):
             return
         _, server, before, second = mirror
         text = self._new_copy(server, before)
+        if not text and self._copy_not_taken(server, before):
+            self._mirror = None
+            return
         if not text and not second:
             self._mirror = (token, server, before, True)
             self.set_timer(
@@ -4001,7 +4054,9 @@ class TerminalPane(Widget, can_focus=True):
             return
         self._mirror = None
         _, server, before, _ = mirror
-        self._copy_agent_selection(self._new_copy(server, before))
+        text = self._new_copy(server, before)
+        if text or not self._copy_not_taken(server, before):
+            self._copy_agent_selection(text)
 
     def _copy_agent_selection(self, text: str | None) -> None:
         """Copy what the program copied to the outer clipboard, and say so; nothing for none."""
@@ -4244,9 +4299,12 @@ class TerminalPane(Widget, can_focus=True):
         # widget shows no rows at all — the release a hide owes the program is
         # queued then (``_interrupt_gesture``) — and maps one to one, as the
         # widget the pane was last sized to; measured from no rows, that
-        # release landed a whole pane below the drag.
+        # release landed a whole pane below the drag. One on rlxd can stay taller, and
+        # shows the rows in use: the row it was shown at is the one the person pressed.
         height = self.content_size.height
         offset = max(0, facts.height - height) if height else 0
+        if self._on_rlxd:
+            offset = self._shown_from
         self._mouse_queue.append((kind, code, x + 1, y + 1 + offset))
         if self._mouse_timer is None:
             # One tmux client per FLUSH, not per event: a trackpad flick is 20-50
@@ -4364,6 +4422,16 @@ class TerminalPane(Widget, can_focus=True):
         (``services.rlxd_control``), never by a process on this thread."""
         return isinstance(self.server, RlxdView)
 
+    def _leave_rlxd(self) -> None:
+        """The pane leaves the screen: its connection goes, which is its alone, and its size
+        claim with that. First what the program is owed on it: a release queued behind a timer
+        (:meth:`_queue_mouse`) would find no connection, and leave a button down."""
+        if self._mouse_timer is not None:
+            self._mouse_timer.stop()
+        self._flush_mouse()
+        self._drop_link()
+        self._sizing = False  # its answer is for a connection this pane let go of
+
     def _size_on_rlxd(self, wanted: tuple[str, int, int]) -> None:
         """Size the PTY to this widget, unless another client owns its size: rlxd decides as it
         runs it.
@@ -4394,7 +4462,10 @@ class TerminalPane(Widget, can_focus=True):
             return
         _, width, height = wanted
         now = None if facts is None else (facts.size_owner, facts.width, facts.height)
-        if now == (link.rlxd.name, width, height):
+        mine = link.rlxd.name
+        if now is not None and not link.rlxd.claims:
+            mine = now[0]  # an older rlxd, whose sizes nobody owns: the size alone is asked for
+        if now == (mine, width, height):
             return
         if self._resize_timer is not None:
             self._resize_timer.stop()
@@ -4505,6 +4576,15 @@ class TerminalPane(Widget, can_focus=True):
                 self.set_timer(0.1, partial(self._say_lost_input, name), name="lost-input")
             return
         self.log.warning(f"{self.pane_id}: rlxd refused input: {reply.failure()}")
+        if isinstance(reply, Cut):
+            self.notify(
+                f"only the start of a long text reached {name}: look at what is there before you "
+                "send it again",
+                severity="warning",
+                markup=False,
+                timeout=12,
+            )
+            return
         if not (self.facts is not None and self.facts.dead):
             self._warn_once(
                 f"refused:{self._generation}:{reply.failure()}",

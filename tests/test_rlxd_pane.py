@@ -35,6 +35,7 @@ from textual.widgets import ContentSwitcher
 from aisquare.cli.ui import terminal as terminal_module
 from aisquare.cli.ui.terminal import SelectionHost, TerminalPane
 from aisquare.cli.ui.views.agent import AgentView
+from aisquare.core.config import load_config, save_config
 from aisquare.core.keys import Translation
 from aisquare.core.tmux import BUNDLED_CONF, Capture, TmuxError, TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus
@@ -45,6 +46,7 @@ from tests.test_fleet_on_real_rlxd import _asked_here, _until
 from tests.test_terminal_pane import Host, run, screen_text, wait_until
 
 SOCKET = "rlxd/pty"
+ON_CI = bool(os.environ.get("CI"))
 LIMIT = 15.0
 """Seconds one thing may take on a loaded CI machine."""
 
@@ -107,6 +109,12 @@ class Ptys:
         reply = pipe.ask_rlxd("pty.claim_size", params, LIMIT)
         assert reply is not None and reply["ok"], reply
         return pipe
+
+
+def _pane_clipboard(value: str) -> None:
+    config = load_config()
+    config.fleet.pane_clipboard = value  # type: ignore[assignment]
+    save_config(config)
 
 
 @pytest.fixture
@@ -212,6 +220,8 @@ def test_rlxd_push_a_frame_reaches_the_tui_within_100_ms_of_output(ptys: Ptys) -
     said += f"p95 {ordered[int(len(late) * 0.95) - 1]:.1f} ms, worst {ordered[-1]:.1f} ms"
     warnings.warn(said, PaneCost, stacklevel=1)
     assert statistics.median(late) < 100, said
+    if not ON_CI:  # a shared runner stalls for longer than that with nothing wrong
+        assert ordered[int(len(late) * 0.95) - 1] < 100, said
 
 
 def test_rlxd_push_a_key_is_on_screen_at_once_and_starts_no_process(
@@ -280,7 +290,43 @@ def test_rlxd_push_a_key_is_on_screen_at_once_and_starts_no_process(
         assert statistics.median(latencies) <= 15.0, said
 
 
-@unix_only
+@pytest.mark.parametrize("read", ["at-speed", "slowly"])
+def test_rlxd_push_ctrl_c_stops_a_flood_though_the_pane_reads_slowly(
+    ptys: Ptys, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A program that prints for ever, and a TUI busy with other things: rlxd always has more to
+    send it. The key that ends the flood does not wait for the end of it."""
+    flood = "print('ready', flush=True)\nwhile True: print('a flood of words ' * 4)"
+    pty_id = ptys.python(flood)
+    heard = rlxd_control.RlxdControl._heard_event
+
+    def slowly(self: rlxd_control.RlxdControl, event: dict[str, Any]) -> None:
+        time.sleep(0.002)
+        heard(self, event)
+
+    if read == "slowly":
+        monkeypatch.setattr(rlxd_control.RlxdControl, "_heard_event", slowly)
+    took: list[float] = []
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 12)) as pilot:
+            pane = app.pane
+            pane.focus()
+            await _shown(pilot, pane, "a flood of words")
+            await pilot.pause(1.0)  # well behind by now
+            asked = time.monotonic()
+            await pilot.press("ctrl+c")
+            while not await asyncio.to_thread(ptys.ended, pty_id):
+                assert time.monotonic() - asked < LIMIT, "the flood goes on"
+            took.append(time.monotonic() - asked)
+
+    run(drive())
+    said = f"Ctrl-C into a flood ended it in {took[0] * 1000:.0f} ms, its output read {read}"
+    warnings.warn(said, PaneCost, stacklevel=1)
+    assert took[0] < (LIMIT if ON_CI else 3.0), said
+
+
 def test_a_pane_scrolled_far_back_fetches_one_screen_of_it(ptys: Ptys) -> None:
     program = "for i in range(3000): print('line', i)\nimport time; time.sleep(600)"
     pty_id = ptys.python(program)
@@ -374,6 +420,10 @@ class Tabs(SelectionHost):
     def __init__(self, first: str, second: str) -> None:
         super().__init__()
         self._ptys = first, second
+        self.notices: list[str] = []
+
+    def notify(self, message: str, **how: Any) -> None:
+        self.notices.append(message)
 
     def compose(self) -> ComposeResult:
         with ContentSwitcher(initial="first", id="tabs"):
@@ -418,10 +468,20 @@ def test_a_hidden_pane_has_no_connection_and_owns_no_size(ptys: Ptys) -> None:
 
 # --- input --------------------------------------------------------------------------------
 
-#: Asks for the mouse as it is told, then writes each byte it reads to a file, as it came.
+#: Asks for the mouse as it is told, then writes each byte it reads to a file, as it came. It
+#: says ``ready`` once its terminal is raw: what was typed before that is another mode's.
 RECORDER = r"""
-import os, sys, termios, tty
-tty.setraw(0)
+import os, sys
+if sys.platform == 'win32':
+    import ctypes, msvcrt
+    console = ctypes.WinDLL('kernel32')
+    console.GetStdHandle.restype = ctypes.c_void_p
+    console.SetConsoleMode(ctypes.c_void_p(console.GetStdHandle(-10)), 0x200)  # as VT, raw
+    console.SetConsoleMode(ctypes.c_void_p(console.GetStdHandle(-11)), 0x1 | 0x4)  # VT out
+    msvcrt.setmode(0, os.O_BINARY)
+else:
+    import tty
+    tty.setraw(0)
 os.write(1, sys.argv[2].encode('latin-1').decode('unicode_escape').encode('latin-1') + b'ready')
 with open(sys.argv[1], 'ab', buffering=0) as kept:
     while data := os.read(0, 65536):
@@ -536,22 +596,21 @@ def test_what_is_typed_and_pasted_reaches_the_program(ptys: Ptys) -> None:
             await pilot.press(*"hello there", "enter")
             await _shown(pilot, pane, "got:hello there")
             pane.post_message(events.Paste("pasted words"))
-            await pilot.pause(0.1)
+            await _shown(pilot, pane, "pasted words")  # the terminal's echo of it
             await pilot.press("enter")
-            await _shown(pilot, pane, "pasted words")
-            await _until_so(pilot, lambda: "got:" in "\n".join(screen_text(pane)[2:]))
+            await _shown(pilot, pane, "got:pasted words")
             assert app.notices == []
 
     run(drive())
 
 
-@unix_only
 def test_a_text_longer_than_one_write_arrives_whole_and_before_what_is_typed_after_it(
     ptys: Ptys, tmp_path: Path
 ) -> None:
     kept = tmp_path / "bytes"
     pty_id = ptys.run([sys.executable, "-c", RECORDER, str(kept), r"\x1b[?2004l"])
-    long = "".join(f"{n:07d}\t" for n in range(60_000))  # 480 KB, four writes
+    # 480 KB, four writes; on Windows, whose console takes a key at a time, two.
+    long = "".join(f"{n:07d}," for n in range(60_000 if sys.platform != "win32" else 16_000))
 
     async def drive() -> None:
         app = _pane_on(pty_id)
@@ -561,7 +620,9 @@ def test_a_text_longer_than_one_write_arrives_whole_and_before_what_is_typed_aft
             await _shown(pilot, pane, "ready")
             pane.post_message(events.Paste(long))
             await pilot.press("z", "enter")
-            await _until_so(pilot, lambda: kept.exists() and kept.read_bytes().endswith(b"z\r"))
+            await wait_until(
+                pilot, lambda: kept.exists() and kept.read_bytes().endswith(b"z\r"), timeout=60.0
+            )
 
     run(drive())
     assert kept.read_bytes() == long.encode() + b"z\r"
@@ -569,13 +630,22 @@ def test_a_text_longer_than_one_write_arrives_whole_and_before_what_is_typed_aft
 
 @unix_only
 def test_input_that_went_with_its_connection_is_told_and_never_sent_again(
-    ptys: Ptys, tmp_path: Path
+    ptys: Ptys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """rlxd is stopped with keys on their way to it, and the connection dies. It can't be asked
     what it ran, so nothing is sent again: a second Enter would submit twice."""
     kept = tmp_path / "bytes"
     pty_id = ptys.run([sys.executable, "-c", RECORDER, str(kept), ""])
     rlxd_pid = ptys.host._call("status", {})["pid"]
+    asked: list[str] = []
+    ask = rlxd_pipe.RlxdPipe.ask_on_pipe
+
+    def noted(self: Any, method: str, params: Any, *rest: Any, **more: Any) -> bool:
+        if method == "pty.write":
+            asked.append(str(params.get("text")))
+        return ask(self, method, params, *rest, **more)
+
+    monkeypatch.setattr(rlxd_pipe.RlxdPipe, "ask_on_pipe", noted)
 
     async def drive() -> None:
         app = _pane_on(pty_id)
@@ -583,7 +653,10 @@ def test_input_that_went_with_its_connection_is_told_and_never_sent_again(
             pane = app.pane
             pane.label = "coder-1"
             pane.focus()
+            await _shown(pilot, pane, "ready")
             await _until_so(pilot, _live(pane))
+            pane._forward("text", "a")
+            await _until_so(pilot, lambda: kept.exists() and kept.read_bytes() == b"a")
             _stop(rlxd_pid)
             try:
                 for _ in range(3):
@@ -605,7 +678,9 @@ def test_input_that_went_with_its_connection_is_told_and_never_sent_again(
             await _until_so(pilot, lambda: kept.exists() and kept.read_bytes().endswith(b"\r"))
 
     run(drive())
-    assert kept.read_bytes().count(b"k") <= 3, "a key was sent twice"
+    assert asked.count("k") == 3, "a key was asked of rlxd again"
+    came = kept.read_bytes()
+    assert came.startswith(b"a") and came.count(b"k") <= 3, came
 
 
 @unix_only
@@ -642,7 +717,122 @@ def test_a_stuck_rlxd_never_holds_the_ui_up(ptys: Ptys) -> None:
     run(drive())
     said = f"the UI's longest wait with rlxd stopped for 4 s: {max(gaps) * 1000:.0f} ms"
     warnings.warn(said, PaneCost, stacklevel=1)
-    assert max(gaps) < 0.5, said
+    assert max(gaps) < (0.5 if ON_CI else 0.1), said
+
+
+@unix_only
+@pytest.mark.parametrize("how", ["hidden", "removed"])
+def test_a_pane_that_leaves_a_stuck_rlxd_holds_nothing_up_and_leaves_nothing_behind(
+    ptys: Ptys, how: str
+) -> None:
+    """A tab switched, and the TUI's end, with keys that rlxd will not answer."""
+    one, two = ptys.python(ECHO), ptys.python(ECHO)
+    rlxd_pid = ptys.host._call("status", {})["pid"]
+    gaps: list[float] = []
+
+    async def drive() -> None:
+        app = Tabs(one, two)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane = app.query_one("#first", TerminalPane)
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, _live(pane))
+            pipe = _client(pane)._pipe
+            assert pipe is not None
+
+            async def beat() -> None:
+                while True:
+                    last = time.monotonic()
+                    await asyncio.sleep(0.005)
+                    gaps.append(time.monotonic() - last)
+
+            _stop(rlxd_pid)
+            heart = asyncio.create_task(beat())
+            try:
+                for _ in range(20):
+                    pane._forward("text", "x" * 50_000)  # more than any OS holds for it
+                if how == "hidden":
+                    app.query_one("#tabs", ContentSwitcher).current = "second"
+                else:
+                    await pane.remove()
+                await _until_so(pilot, lambda: pane._link is None)
+                await _until_so(pilot, lambda: pipe._process.poll() is not None)
+                await _until_so(pilot, lambda: pipe not in rlxd_pipe._FINISHING)
+            finally:
+                heart.cancel()
+                _go_on(rlxd_pid)
+
+    run(drive())
+    said = f"the UI waited {max(gaps) * 1000:.0f} ms as a pane left a stuck rlxd ({how})"
+    warnings.warn(said, PaneCost, stacklevel=1)
+    assert max(gaps) < (0.5 if ON_CI else 0.15), said
+
+
+def test_a_connection_that_takes_long_to_open_never_leaves_the_pane_read_only(
+    ptys: Ptys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2 s to open, on a loaded machine: given up after one, the pane typed nothing for 60 s."""
+    pty_id = ptys.python(ECHO)
+    spawn = rlxd_pipe._spawn_pipe
+    late = "import subprocess, sys, time; time.sleep(2); sys.exit(subprocess.call(sys.argv[1:]))"
+    marks: list[str] = []
+
+    def slowly(command: Sequence[str], client: str) -> subprocess.Popen[bytes]:
+        return spawn([sys.executable, "-c", late, *command], client)
+
+    monkeypatch.setattr(rlxd_pipe, "_spawn_pipe", slowly)
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 12)) as pilot:
+            pane = app.pane
+            pane.focus()
+            await _shown(pilot, pane, "ready")  # by process, before it is open
+            first = _client(pane)._pipe
+            assert first is not None and not first.answered, "it opened at once: nothing is shown"
+
+            def live() -> bool:
+                if pane._marker is not None:
+                    marks.append(pane._marker.text)
+                return _live(pane)()
+
+            await _until_so(pilot, live)
+            assert _client(pane)._pipe is first, "the first one was given up"
+            await pilot.press(*"hi", "enter")
+            await _shown(pilot, pane, "got:hi")
+            assert app.notices == []
+
+    run(drive())
+    assert "[read-only]" not in marks
+
+
+def test_a_killed_connection_comes_back_and_types_again(ptys: Ptys) -> None:
+    """On every OS: nothing of rlxd's is stopped here, only the pane's own process."""
+    pty_id = ptys.python(ECHO)
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 12)) as pilot:
+            pane = app.pane
+            pane.focus()
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, _live(pane))
+            await pilot.press(*"one", "enter")
+            await _shown(pilot, pane, "got:one")
+            pipe = _client(pane)._pipe
+            assert pipe is not None
+            pipe._process.kill()
+            await _until_so(pilot, lambda: _client(pane).read_only)
+            await _until_so(pilot, lambda: pane._marker is not None)
+            assert pane._marker is not None and pane._marker.text == "[read-only]"
+            await pilot.press("z")
+            [said] = app.notices
+            assert "nothing was typed" in said, said
+            await _until_so(pilot, lambda: not _client(pane).read_only)  # by itself, 5 s on
+            await pilot.press(*"two", "enter")
+            await _shown(pilot, pane, "got:two")
+            assert ptys.size(pty_id)[2] == _client(pane).name
+
+    run(drive())
 
 
 def test_without_a_connection_the_pane_shows_the_agent_and_says_it_is_read_only(
@@ -743,7 +933,8 @@ def test_the_tuis_own_keys_and_tabs_leave_a_fit_and_a_key_into_the_pane_takes_it
             await _until_so(pilot, _live(pane))
             await pilot.press("a")
             full = tuple(pane.content_size)
-            await _until_so(pilot, lambda: ptys.size(one)[:2] == full and ptys.size(one)[2] != "")
+            me = _client(pane).name
+            await _until_so(pilot, lambda: ptys.size(one) == (*full, me))
             claims = pane._claims
             ptys.resize(one, 50, 12)  # Fit
             await _until_so(pilot, lambda: pane.facts is not None and pane.facts.width == 50)
@@ -795,7 +986,6 @@ def test_a_terminal_resized_behind_another_tab_sizes_the_pty_when_its_tab_is_bac
     run(drive())
 
 
-@unix_only
 def test_a_click_the_program_is_sent_takes_the_size_back(ptys: Ptys, tmp_path: Path) -> None:
     command = [sys.executable, "-c", RECORDER, str(tmp_path / "b"), r"\x1b[?1000h\x1b[?1006h"]
     pty_id = ptys.run(command)
@@ -815,6 +1005,113 @@ def test_a_click_the_program_is_sent_takes_the_size_back(ptys: Ptys, tmp_path: P
             await _until_so(pilot, lambda: ptys.size(pty_id)[:2] == full)
 
     run(drive())
+
+
+MOUSE = r"\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+
+
+async def _read(pilot: Pilot[None], kept: Path, wanted: bytes) -> None:
+    """The program read ``wanted``, and nothing else since the last look."""
+    await _until_so(pilot, lambda: kept.exists() and len(kept.read_bytes()) >= len(wanted))
+    await pilot.pause(0.1)
+    assert kept.read_bytes() == wanted
+    kept.write_bytes(b"")
+
+
+@pytest.mark.parametrize(
+    ("rows", "down", "first"),
+    [
+        pytest.param(60, 0, 0, id="its-top-in-use"),
+        pytest.param(21, 0, 0, id="one-blank-last-row"),
+        pytest.param(60, 30, 11, id="its-middle-in-use"),
+        pytest.param(60, 59, 40, id="its-end-in-use"),
+    ],
+)
+def test_a_click_lands_on_the_row_it_was_made_on_in_a_pty_taller_than_the_pane(
+    ptys: Ptys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: int, down: int, first: int
+) -> None:
+    """Another client keeps the PTY taller. The pane shows the rows in use from ``first`` on, so
+    that is how far down a click's row is, not the whole difference."""
+    kept = tmp_path / "bytes"
+    modes = MOUSE + f"\\x1b[{down + 1};1H"
+    pty_id = ptys.run([sys.executable, "-c", RECORDER, str(kept), modes], width=80, height=rows)
+    other = ptys.claimed(pty_id, "rlxd-attach", 80, rows)
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane = app.pane
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.mouse_on)
+            row = next(y for y, text in enumerate(screen_text(pane)) if "ready" in text)
+            assert row == down - first, screen_text(pane)
+            monkeypatch.setattr(pane, "_claim_size", lambda: None)  # it stays the other's
+            await press(pilot, pane, (5, 4))
+            await release(pilot, pane, (5, 4))
+            at = first + 4 + 1
+            await _read(pilot, kept, b"\x1b[<0;6;%dM\x1b[<0;6;%dm" % (at, at))
+
+    run(drive())
+    other.let_go()
+
+
+def test_a_pane_left_with_a_button_down_tells_the_program_it_came_up(
+    ptys: Ptys, tmp_path: Path
+) -> None:
+    """The connection is the hidden pane's alone: what is owed on it goes before it does."""
+    files = [tmp_path / "one", tmp_path / "two"]
+    ids = [ptys.run([sys.executable, "-c", RECORDER, str(file), MOUSE]) for file in files]
+
+    async def drive() -> None:
+        app = Tabs(ids[0], ids[1])
+        async with app.run_test(size=(80, 20)) as pilot:
+            tabs = app.query_one("#tabs", ContentSwitcher)
+            for name, kept in zip(("first", "second"), files, strict=True):
+                pane = app.query_one(f"#{name}", TerminalPane)
+                await _shown(pilot, pane, "ready")
+                await _until_so(pilot, _live(pane))
+                await _until_so(pilot, lambda p=pane: p.facts.mouse_on)  # type: ignore[misc]
+                await press(pilot, pane, (5, 4))
+                await _read(pilot, kept, b"\x1b[<0;6;5M")
+                if name == "first":
+                    tabs.current = "second"
+                else:
+                    await pane.remove()
+                await _read(pilot, kept, b"\x1b[<0;6;5m")
+            assert app.notices == [], "nothing went missing, and it says so"
+
+    run(drive())
+
+
+def test_a_shift_click_and_a_double_click_are_the_tuis_own_and_leave_a_fit(
+    ptys: Ptys, tmp_path: Path
+) -> None:
+    """rlx-app's condition (#89): a press the program is never sent takes no size. Nor does a
+    double click that selects a word, where the program does not take the mouse."""
+    kept = tmp_path / "bytes"
+    mouse = ptys.run([sys.executable, "-c", RECORDER, str(kept), MOUSE])
+    plain = ptys.python(ECHO)
+
+    async def drive(pty_id: str, shift: bool) -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 20)) as pilot:
+            pane = app.pane
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, _live(pane))
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.mouse_on is shift)
+            ptys.resize(pty_id, 50, 12)  # Fit
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.width == 50)
+            for _ in range(2):
+                await press(pilot, pane, (2, 0), shift=shift)
+                await release(pilot, pane, (2, 0), shift=shift)
+            await _never(pilot, 0.6, lambda: ptys.size(pty_id) == (50, 12, None))
+            assert pane._claims == 0
+            if not shift:
+                assert app.clipboard == "ready", "a double click selects the word, as on tmux"
+
+    run(drive(mouse, True))
+    run(drive(plain, False))
+    assert not kept.exists() or kept.read_bytes() == b""
 
 
 def test_a_pane_opened_on_a_pty_another_client_sizes_leaves_it_and_says_whose_it_is(
@@ -893,6 +1190,7 @@ while data := os.read(0, 4096):
 def test_a_copy_the_program_makes_after_a_drag_reaches_the_clipboard_and_no_other(
     ptys: Ptys,
 ) -> None:
+    _pane_clipboard("on")
     pty_id = ptys.run([sys.executable, "-c", COPIES])
 
     async def drive() -> None:
@@ -911,6 +1209,41 @@ def test_a_copy_the_program_makes_after_a_drag_reaches_the_clipboard_and_no_othe
             await _never(pilot, 0.8, lambda: app.clipboard == before)
             await drag(pilot, pane, (2, 2), (12, 2))
             await _until_so(pilot, lambda: app.clipboard == "copy 2 日")
+
+    run(drive())
+
+
+@unix_only
+def test_with_pane_clipboard_off_a_programs_copy_is_not_taken_and_its_person_is_told_once(
+    ptys: Ptys,
+) -> None:
+    """Off is the default: nothing an agent prints reaches the clipboard, and who selected text
+    in its pane learns why theirs did not, and how to copy it. The setting applies at once."""
+    pty_id = ptys.run([sys.executable, "-c", COPIES])
+
+    async def drive() -> None:
+        app = _pane_on(pty_id)
+        async with app.run_test(size=(80, 10)) as pilot:
+            pane = app.pane
+            pane.focus()
+            await _shown(pilot, pane, "ready")
+            await _until_so(pilot, lambda: pane.facts is not None and pane.facts.mouse_on)
+            view, before = pane.server, app.clipboard
+            assert isinstance(view, rlxd_host.RlxdView)
+            await pilot.press("c")
+            await _until_so(pilot, lambda: len(view.copies) == 1)
+            await _never(pilot, 0.8, lambda: app.notices == [])  # no gesture asked for it
+            for copies in (2, 3):
+                await drag(pilot, pane, (2, 2), (12, 2))
+                await _until_so(pilot, lambda n=copies: len(view.copies) == n)  # type: ignore[misc]
+                await pilot.pause(0.8)
+            assert app.clipboard == before
+            [said] = app.notices
+            assert "pane_clipboard" in said and "shift" in said, said
+            assert all(text == "" for _, text in view.copies)
+            _pane_clipboard("on")
+            await drag(pilot, pane, (2, 2), (12, 2))
+            await _until_so(pilot, lambda: app.clipboard == "copy 4 日")
 
     run(drive())
 
