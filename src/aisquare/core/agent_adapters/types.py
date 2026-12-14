@@ -439,6 +439,11 @@ class AgentCapabilities:
     (``core.spawn.agent_identity_env_vars``), and from the agent ``aisquare launch`` starts.
     A shell holding any of them is that agent's tool shell, whose
     :attr:`AgentAdapter.home_env` is the spawner's own (``core.spawn.tool_shell_homes``)."""
+    tool_child_secrets: tuple[str, ...] = ()
+    """Credentials the agent reads from its own environment and hands on, whole, to every
+    command, MCP server and hook it starts (Kimi Code's ``KIMI_MODEL_API_KEY``, read on its
+    source): ``aisquare launch`` leaves each out of the agent's environment, inherited or
+    bound, and says so, as no other seam keeps one from the commands its agent runs."""
     process_env: str | None = None
     """The variable the agent sets in every process it starts, its hooks included (Claude
     Code's ``CLAUDECODE``): a command run where it is set runs under that agent, so a

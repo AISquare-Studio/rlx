@@ -402,6 +402,53 @@ its home's `default_permission_mode` when no flag names a mode, so a launch that
 is refused while that setting is looser than asking. The refusal names the file and the
 setting, and rlx doesn't change your home's settings itself.
 
+### What it asks you first
+
+A native Kimi Code agent asks a person before any of these, in every mode above, Ask When
+Needed (`--yolo`) included:
+
+- a force push: `git push --force`, `-f`, `--force-with-lease`, `--mirror`, or a `+` refspec
+  (`git push origin +main`);
+- deleting a remote branch or tag: `git push --delete` (or `-d`), a `:` refspec
+  (`git push origin :old`, `git push origin :refs/tags/v1`), `git push --prune`,
+  `gh release delete --cleanup-tag`, or `gh api -X DELETE` on a `git/refs/` path;
+- merging a pull request: `gh pr merge`, or `gh api -X PUT` on a `pulls/<n>/merge` path.
+
+**Why.** None of these can be undone from the agent's side: a force push or a deleted branch
+drops other people's commits from the remote, and a merge ships the change. Claude Code
+agents get these asks from Claude Code's own auto mode. Kimi Code's Ask When Needed decides
+routine commands itself, and a `git push` is routine to it. Kimi Code's Never Ask asks
+about nothing at all.
+
+**How.** `rlx agents connect kimi`, and every launch, put two things in the home's
+`config.toml`: a `PreToolUse` hook on Bash (`python -E -P -m aisquare hook kimi-asks`), and
+one `[[permission.rules]]` ask rule. The hook reads each command the way a shell would:
+through `&&`, `;`, pipes and new lines, `sh -c` and `bash -c`, `eval`, `$(…)`, variable
+prefixes such as `GIT_SSH_COMMAND=…`, wrappers such as `env` or `sudo`, and `git -C <dir>`.
+When it finds one of the commands above:
+
+- In Always Ask or Ask When Needed, it puts a no-op line in front,
+  `: rlx asks a person first, a force push &&`, and the ask rule makes Kimi Code show its
+  own approval with the whole command. rlx shows the agent as needing you, and the command
+  runs only on your yes.
+- In Never Ask (`--auto`), Kimi Code would approve that ask itself, so the hook refuses the
+  command. The agent is told it wasn't run: *rlx asks a person before a force push, and
+  this Kimi Code session runs in Never Ask (--auto), where Kimi Code approves every ask
+  itself and nobody answers.* To let it through, run it yourself, or start the agent in Ask
+  When Needed or Always Ask.
+- When rlx can't tell which mode the session runs in, or the ask rule isn't in
+  `config.toml` (a `[permission]` that writes `rules = [...]` inline can't take it), the
+  hook refuses too, and the reason names what's missing.
+
+A plain `git push`, `git push origin feature`, `gh pr view` and `gh pr create` run as
+before. A command it can't fully read (a script fed to a shell on stdin, a program named by a
+variable, a git alias set with `-c alias.`) is handled like the commands above. It reads the
+commands the agent runs, not the files they run: a push from inside a script the agent wrote,
+another language's process, or a git alias in your git config can still get past it. So keep
+branch protection on the branches that matter. The hook reads only the standard library and runs before rlx's command line loads,
+because Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out
+the hook and the rule together.
+
 ### What rlx does differently for it
 
 - **Its screens.** rlx reads Kimi Code's prompt, a turn running, its approval panel and its
@@ -420,3 +467,9 @@ setting, and rlx doesn't change your home's settings itself.
   doesn't make it safe to type into. To run one of its commands, type it in the agent's pane
   yourself.
 - **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.
+- **Its credentials.** Kimi Code passes its whole environment on to every Bash command, MCP
+  server and hook it starts. So a launch leaves out the Kimi keys Kimi Code reads from the
+  environment (`KIMI_MODEL_API_KEY`, `KIMI_WEB_SEARCH_API_KEY`, `KIMI_WEB_FETCH_API_KEY`,
+  `KIMI_API_KEY`), whether your shell exported them or a role binding sets them, and says
+  which it left out. The agent runs on its home's own sign-in, which stays on disk and
+  never goes into the environment.

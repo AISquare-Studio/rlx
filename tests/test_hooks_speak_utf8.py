@@ -56,7 +56,11 @@ _ARGS: dict[str, list[str]] = {
     "before-limit": ["sid"],
     "auto-stop": ["sid", "--after", "0", "--token", "t"],
     "compact-check": ["sid", "--cursor", "0", "--token", "t"],
+    "kimi-asks": [],
 }
+#: The guards, which answer a tool call alone (``core.kimi_asks``): a payload with none gets
+#: no reply. tests/test_kimi_asks.py runs it on a cp1252 pipe with a command to refuse.
+_GUARDS = {"kimi-asks"}
 #: The detached workers, by the service each runs: they print nothing on stdout, and a
 #: refusal is a line on stderr.
 _DETACHED = {
@@ -107,6 +111,8 @@ def test_every_hook_subcommand_reads_and_writes_utf8_on_cp1252_pipes(
     if command in _DETACHED:
         assert out == ""
         assert REFUSED in err, err  # the fail-open line itself, whole, and no traceback
+    elif command in _GUARDS:
+        assert (out, err) == ("", "")
     else:
         assert "rlx:" not in err, err  # not failed open
         assert out == CONTEXT + "\n"

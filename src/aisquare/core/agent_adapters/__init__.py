@@ -161,7 +161,7 @@ keep, so a second telemetry agent edits nothing there).
 `AgentCapabilities` holds the rest as flags, each documented in `types.py` with the
 service that reads it: `pid_env` (the variable that hands a hook the agent's own pid,
 Claude Code's `CLAUDE_PID`) or `tool_shell_env` (the variable the agent sets in its
-tools' shells and never in its own hooks, Codex's `CODEX_THREAD_ID`, with `tool_shell_vars` the rest it sets there, stripped from every tmux client too) — how a fleet row
+tools' shells and never in its own hooks, Codex's `CODEX_THREAD_ID`, with `tool_shell_vars` the rest it sets there, stripped from every tmux client too; `tool_child_secrets` the credentials it hands to every command it runs, which `aisquare launch` leaves out of its environment) — how a fleet row
 tells its agent's own process from a nested child, across a `/clear` or a `/resume` —
 `process_env` (the variable the agent sets in every process it starts, its hooks included,
 Claude Code's `CLAUDECODE`; `None` for Codex, which sets none of its own there: a tell or a

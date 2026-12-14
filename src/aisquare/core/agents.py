@@ -235,6 +235,11 @@ def _is_aisquare_program(token: str, names: frozenset[str] = _PROGRAM_NAMES) -> 
     return PureWindowsPath(token).stem.lower() in names
 
 
+def quote_hook_word(word: str) -> str:
+    """One word of a hook command, quoted for the shell that will run it (:func:`_quote`)."""
+    return _quote(word)
+
+
 def _quote(path: str) -> str:
     """Quote ``path`` for the shell that will run the hook.
 

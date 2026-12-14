@@ -1063,6 +1063,8 @@ def launch(
         )
     except ValueError as exc:
         fail(str(exc), error="agent_configuration")
+    # Last, so no part puts one back: a credential the agent would hand to every command.
+    launch_notes += agent_launch.drop_tool_child_secrets(selected.adapter, env)
     for note in launch_notes:  # what a part left as the operator's administrator set it
         stderr_console().print(note, markup=False)
     # Remote Control's flag sits between the role's and binding's arguments and the ones this

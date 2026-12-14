@@ -7,7 +7,8 @@ setting it has; :class:`KimiHooksFile` reads and writes them as the document
 and ``config.toml`` take the switches a launch sets where the operator set none
 (:func:`with_defaults`), and its ``mcp.json`` the servers it starts (:func:`with_servers`).
 A slot rlx made has its ``default_permission_mode`` set to ask (:func:`with_value`) before
-a launch that asks.
+a launch that asks. Beside rlx's ``kimi-asks`` hook, its ``[[permission.rules]]`` hold the ask
+rule that hook's mark needs (:func:`with_ask_rule`, ``core.kimi_asks``), and lose it with it.
 """
 
 from __future__ import annotations
@@ -20,9 +21,14 @@ from typing import Any
 
 import tomli_w
 
+from aisquare.core import kimi_asks
+
 #: A ``[[hooks]]`` header line, and any table header at all (what ends one).
 _HOOKS_HEADER = re.compile(r"^\s*\[\[\s*hooks\s*\]\]\s*(#.*)?$")
 _ANY_HEADER = re.compile(r"^\s*\[")
+_RULES_HEADER = re.compile(r"^\s*\[\[\s*permission\s*\.\s*rules\s*\]\]\s*(#.*)?$")
+#: rlx's ``kimi-asks`` hook command, however its program is spelled.
+_ASKS_COMMAND = re.compile(rf"(^|\s)hook\s+{re.escape(kimi_asks.HOOK)}(\s|$)")
 #: The keys of a ``[[hooks]]`` table, in the order its documentation writes them.
 _ORDER = ("event", "matcher", "command", "timeout")
 
@@ -56,7 +62,9 @@ class KimiHooksFile:
     comments too), one it no longer holds is taken out, and a new one is appended, so a
     connect and a disconnect give the operator's file back as it was; where that would
     reorder one event's hooks, every table is taken out and the document's appended in its
-    order. A file whose hooks are not ``[[hooks]]`` tables is refused, never rewritten."""
+    order. A file whose hooks are not ``[[hooks]]`` tables is refused, never rewritten.
+    Where the document holds rlx's ``kimi-asks`` hook, the file holds its ask rule too
+    (:func:`with_ask_rule`); where it no longer does, the rule goes."""
 
     def read(self, text: str) -> dict[str, Any]:
         data = _loads(text)
@@ -105,7 +113,90 @@ class KimiHooksFile:
             or {key: value for key, value in after.items() if key != "hooks"} != others
         ):
             raise ValueError("its hooks are not all [[hooks]] tables aisquare can rewrite")
-        return body
+        return with_ask_rule(body, any(_asks(table) for table in tables))
+
+
+def _asks(table: Mapping[str, Any]) -> bool:
+    """Whether ``table`` is rlx's ``kimi-asks`` hook."""
+    command = table.get("command")
+    return (
+        table.get("event") == "PreToolUse"
+        and isinstance(command, str)
+        and _ASKS_COMMAND.search(command) is not None
+    )
+
+
+def has_ask_rule(text: str) -> bool:
+    """Whether ``text`` (Kimi Code's ``config.toml``) holds ``kimi_asks.ASK_RULE``."""
+    permission = _loads(text).get("permission")
+    rules = permission.get("rules") if isinstance(permission, dict) else None
+    return isinstance(rules, list) and any(kimi_asks.is_ask_rule(rule) for rule in rules)
+
+
+def with_ask_rule(text: str, wanted: bool) -> str:
+    """``text`` with ``kimi_asks.ASK_RULE`` as a ``[[permission.rules]]`` table at its end when
+    ``wanted``, else without each table of that rule; every other line as it was. ``text``
+    as it was where that cannot be said (a ``[permission]`` whose ``rules`` is an inline
+    array): rlx's hook then finds no rule, and refuses what it would have had asked."""
+    if wanted == has_ask_rule(text):
+        return text
+    crlf = "\r\n" in text
+    lines = text.replace("\r\n", "\n").splitlines(keepends=True)
+    if wanted:
+        body = "".join(lines).rstrip()
+        body = (body + "\n\n" if body else "") + "[[permission.rules]]\n"
+        body += _dumps(dict(kimi_asks.ASK_RULE))
+    else:  # its end as the hooks' writer leaves one: the blank line before the rule goes too
+        body = "".join(_without_ask_rules(lines)).rstrip()
+        body = body + "\n" if body else ""
+    if crlf:
+        body = body.replace("\n", "\r\n")
+    try:
+        if has_ask_rule(body) != wanted or _without_rule(body) != _without_rule(text):
+            return text
+    except ValueError:
+        return text
+    return body
+
+
+def _without_rule(text: str) -> dict[str, Any]:
+    """``text``'s settings, without ``kimi_asks.ASK_RULE``'s tables."""
+    data = _loads(text)
+    permission = data.get("permission")
+    if isinstance(permission, dict) and isinstance(permission.get("rules"), list):
+        rules = [rule for rule in permission["rules"] if not kimi_asks.is_ask_rule(rule)]
+        permission = {key: value for key, value in permission.items() if key != "rules"}
+        data["permission"] = {**permission, **({"rules": rules} if rules else {})}
+        if not data["permission"]:
+            del data["permission"]
+    return data
+
+
+def _without_ask_rules(lines: list[str]) -> Iterable[str]:
+    """``lines`` without each ``[[permission.rules]]`` block that holds the ask rule alone (a
+    block: its header to the next header)."""
+    block: list[str] = []
+    for line in lines:
+        if block and _ANY_HEADER.match(line):
+            yield from _kept_rule_block(block)
+            block = []
+        if _RULES_HEADER.match(line):
+            block = [line]
+        elif block:
+            block.append(line)
+        else:
+            yield line
+    yield from _kept_rule_block(block)
+
+
+def _kept_rule_block(block: list[str]) -> list[str]:
+    try:
+        permission = tomllib.loads("".join(block)).get("permission")
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return block
+    rules = permission.get("rules") if isinstance(permission, dict) else None
+    ours = isinstance(rules, list) and len(rules) == 1 and kimi_asks.is_ask_rule(rules[0])
+    return [] if ours else block
 
 
 def _by_event(tables: Iterable[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:

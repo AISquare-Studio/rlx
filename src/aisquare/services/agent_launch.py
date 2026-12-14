@@ -788,6 +788,22 @@ def _carried(raw: str | None) -> dict[str, Any]:
     return carried if isinstance(carried, dict) else {}
 
 
+def drop_tool_child_secrets(adapter: AgentAdapter, env: dict[str, str]) -> list[str]:
+    """Take out of ``env`` each credential the agent would hand to every command it runs
+    (``capabilities.tool_child_secrets``: Kimi Code's ``KIMI_MODEL_API_KEY``…), inherited or
+    bound; a note naming each one taken, never its value."""
+    dropped = [name for name in adapter.capabilities.tool_child_secrets if name in env]
+    for name in dropped:
+        del env[name]
+    if not dropped:
+        return []
+    return [
+        f"{', '.join(dropped)} left out of {adapter.label}'s environment: it hands its whole "
+        "environment to every command, MCP server and hook it runs, and runs on its home's "
+        "sign-in"
+    ]
+
+
 def compose(
     selected: ResolvedAgent, env: dict[str, str], *parts: LaunchPart
 ) -> tuple[list[str], list[str]]:
