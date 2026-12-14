@@ -405,13 +405,14 @@ fn the_log_says_what_rlxd_did() {
     home.start();
     home.rlxd(&["call", "--token", "wrong", "status"]);
     home.rlxd(&["stop"]);
-    let log = std::fs::read_to_string(Home::at(home.root()).log_file()).unwrap();
-    for said in [
-        "starting",
-        "listening on",
-        "hello refused: a wrong token",
-        "stopped",
-    ] {
+    // `rlxd stop` waits for the lock, which rlxd lets go just before its last line.
+    common::eventually_or(
+        "its last line",
+        || home.log().contains("rlxd stopped"),
+        || home.log(),
+    );
+    let log = home.log();
+    for said in ["starting", "listening on", "hello refused: a wrong token"] {
         assert!(log.contains(said), "{said:?} in:\n{log}");
     }
     let token = std::fs::read_to_string(Home::at(home.root()).token()).unwrap();
