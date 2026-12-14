@@ -151,10 +151,14 @@ pub fn play_noisy(fake: &mut Fake, schedule: Schedule, answer: &str) -> i32 {
     play_as(fake, schedule, answer, true)
 }
 
-/// How long a try whose connector is not there goes on before it answers all the same: far
+/// How long a try whose connector is still `pending` goes on before it answers all the same: far
 /// longer than rlxd can take to end it on a slow machine. At 1.5 s it answered first on one, and
 /// the fixture's log then said that the prompt was delivered to a try that missed.
 const MISSED_MS: u64 = 30_000;
+
+/// How long one goes on whose connector is there and can't be used, as it needs a sign-in: a run
+/// that asked for no connector starts with that too, and nobody ends it.
+const UNUSABLE_MS: u64 = 1_500;
 
 fn play_as(fake: &mut Fake, schedule: Schedule, answer: &str, noisy: bool) -> i32 {
     let message = if route_1() {
@@ -195,8 +199,10 @@ fn play_as(fake: &mut Fake, schedule: Schedule, answer: &str, noisy: bool) -> i3
     }
     let status = schedule.status_at(now(fake));
     init(fake, schedule, status);
-    if status != "connected" {
+    if status == "pending" {
         fake.sleep_ms(MISSED_MS);
+    } else if status != "connected" {
+        fake.sleep_ms(UNUSABLE_MS);
     } else if let Ok(tool) = std::env::var(TRY_TOOL_ENV) {
         fake.pre_tool_use(&tool, &json!({"channel": "probe", "text": "probe"}));
     }

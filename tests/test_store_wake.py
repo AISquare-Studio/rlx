@@ -597,6 +597,44 @@ def test_a_board_read_that_a_newer_one_overtook_is_not_shown(home: Home) -> None
     asyncio.run(drive())
 
 
+def test_a_board_read_asked_for_while_one_runs_comes_after_it(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One at a time, however many wakes: and what the last was for is read."""
+    home.wake.close()
+    go = threading.Event()
+    real = _Board._read_board
+
+    def held(self: _Board, ask: Any) -> Any:
+        read = real(self, ask)
+        if threading.current_thread() is not threading.main_thread():
+            go.wait(10)
+        return read
+
+    async def drive() -> None:
+        app, panel = _board_app(home, interval=3600)
+        async with app.run_test(size=(120, 40)):
+            await _until(lambda: panel._follower is not None and panel._follower.quiet)
+            assert panel._follower is not None
+            panel._follower.stop()  # only what is asked here
+            monkeypatch.setattr(_Board, "_read_board", held)
+            before = len(panel.reads)
+            panel._read_in_worker()
+            await _until(lambda: len(panel.reads) == before + 1)
+            await asyncio.to_thread(_line, home, "written meanwhile")
+            for _ in range(3):
+                panel._read_in_worker()
+            go.set()
+            await _until(
+                lambda: any(e.text == "written meanwhile" for e in panel._events_by_id.values())
+            )
+            await asyncio.sleep(0.2)
+            assert len(panel.reads) == before + 2, "one read for the three"
+        app.store_wake.close()
+
+    asyncio.run(drive())
+
+
 def test_a_board_off_screen_is_not_looked_at(home: Home) -> None:
     home.wake.close()
 
