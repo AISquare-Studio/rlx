@@ -210,8 +210,11 @@ pub mod types {
     /// `{pty_id, status, signal?}` ([`PtyExited`](crate::PtyExited)): a PTY's process
     /// ended. The PTY keeps its last screen until `pty.kill`.
     pub const PTY_EXITED: &str = "pty.exited";
+    /// `{pty_id, cols, rows}` ([`PtyResized`](crate::PtyResized)): a PTY has a new size. A
+    /// `pty.subscribe` stream gets a [`PTY_SNAPSHOT`] instead.
+    pub const PTY_RESIZED: &str = "pty.resized";
     /// The screen ([`PtyScreen`](crate::PtyScreen)), first in a `pty.subscribe` stream
-    /// and again after output the client missed. Only that stream carries it: rlxd keeps
+    /// and again after output the client missed or a new size. Only that stream carries it: rlxd keeps
     /// none, and its `seq` is the last event the screen takes in.
     pub const PTY_SNAPSHOT: &str = "pty.snapshot";
     /// The `hook` topic's types (1.5, 7.3), one per hook rlxd-hook hands rlxd, each with

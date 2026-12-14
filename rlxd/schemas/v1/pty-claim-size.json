@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PtyClaimSizeParams",
+  "description": "`pty.claim_size`'s params: the size to give the terminal, and to own.\n\n```json\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"cols\": 120, \"rows\": 40}\n```\n\nClaim it only for something its person did, such as opening the PTY in a view or\nresizing that view. A client that claims in answer to a size it sees change takes it\nstraight back from whoever changed it.",
+  "type": "object",
+  "properties": {
+    "cols": {
+      "description": "The width, in cells.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 1000,
+      "minimum": 1
+    },
+    "pty_id": {
+      "description": "The PTY.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "rows": {
+      "description": "The height, in cells.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 1000,
+      "minimum": 1
+    }
+  },
+  "required": [
+    "pty_id",
+    "cols",
+    "rows"
+  ]
+}

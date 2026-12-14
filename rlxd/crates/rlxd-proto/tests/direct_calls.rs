@@ -9,10 +9,11 @@
 use rlxd_proto::{
     Auth, BrainInput, BrainOutput, DaemonRecord, Data, Envelope, ErrorBody, Event, HelloData,
     HelloParams, HereData, HookEventData, HookParams, InstalledRlx, InstalledRlxd, Paths,
-    PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef, PtyResizeParams,
-    PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request,
-    RequestId, Role, RunScope, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
-    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeParams,
+    PtyClaimSizeParams, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef,
+    PtyResizeParams, PtyResized, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RunScope, Setting, SettingsChanged,
+    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
+    StatusData, SubscribeParams,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -248,6 +249,14 @@ fn serialize_called_by_path_does_not_print_an_invalid_value() {
     assert!(printed(&resize).is_ok());
     resize.rows = 0;
     assert!(printed(&resize).is_err());
+    let mut claim = PtyClaimSizeParams::new(pty, 80, 24).unwrap();
+    assert!(printed(&claim).is_ok());
+    claim.cols = 0;
+    assert!(printed(&claim).is_err());
+    let mut resized = PtyResized::new(pty, 80, 24).unwrap();
+    assert!(printed(&resized).is_ok());
+    resized.cols = 0;
+    assert!(printed(&resized).is_err());
     let mut screen_params = PtyScreenParams::new(pty).unwrap();
     assert!(printed(&screen_params).is_ok());
     screen_params.scrollback = Some(50_001);

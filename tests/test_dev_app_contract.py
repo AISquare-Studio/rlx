@@ -244,6 +244,12 @@ PINS: tuple[Pin, ...] = (
         f"{RUST}::pty_write_and_resize",
     ),
     Pin(
+        "rlxd.pty-size",
+        "a plain pty.resize always works; a new size sends a pty.snapshot; pty.list's size_owner",
+        "#89",
+        f"{RUST}::a_ptys_size_and_who_owns_it",
+    ),
+    Pin(
         "rlxd.codes",
         "unknown_pty, pty_exited, write_too_large, unknown_method, invalid_params, invalid_request",
         "PR 31",

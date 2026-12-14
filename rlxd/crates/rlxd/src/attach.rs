@@ -54,6 +54,9 @@ enum Ended {
     Lost(String),
 }
 
+/// What its `hello`s name it: who owns the PTY's size, as `pty.list` says it.
+const CLIENT: &str = "rlxd-attach";
+
 /// `rlxd attach`.
 pub fn attach(args: AttachArgs) -> ExitCode {
     if let Err(e) = check_pty_id("pty_id", &args.pty_id) {
@@ -66,7 +69,7 @@ pub fn attach(args: AttachArgs) -> ExitCode {
         Ok(home) => home,
         Err(e) => return cli::report_on_stderr(AskError::NotRunning(e.to_string())),
     };
-    let mut input = match cli::open_as(&home, "tui", &cli::Target::default()) {
+    let mut input = match cli::open_as(&home, "tui", CLIENT, &cli::Target::default()) {
         Ok(connection) => connection,
         Err(e) => return cli::report_on_stderr(e),
     };
@@ -76,7 +79,7 @@ pub fn attach(args: AttachArgs) -> ExitCode {
     {
         return code;
     }
-    let stream = match cli::open_as(&home, "tui", &cli::Target::default()) {
+    let stream = match cli::open_as(&home, "tui", CLIENT, &cli::Target::default()) {
         Ok(connection) => connection,
         Err(e) => return cli::report_on_stderr(e),
     };
@@ -362,6 +365,11 @@ fn write(input: &mut Connection, pty_id: &str, mut params: Value) -> Sent {
 
 /// Sizes the PTY to `cols` by `rows`. `first`, at attach's start: one whose process has
 /// ended takes no size, and attach still shows its last screen.
+///
+/// It claims the size, so no view that only looks on takes it from the person at this terminal.
+/// Only for what they do, opening the PTY here or resizing the terminal, and never in answer to
+/// a size attach sees change: that would take it straight back from rlx.app's Fit. An rlxd from
+/// before the claim resizes it all the same.
 fn resize(
     input: &mut Connection,
     pty_id: &str,
@@ -372,7 +380,18 @@ fn resize(
     let params =
         json!({"pty_id": pty_id, "cols": cols.clamp(1, 1000), "rows": rows.clamp(1, 1000)});
     let params: Data = params.as_object().cloned().unwrap_or_default();
-    match input.request(methods::PTY_RESIZE, params) {
+    let claimed = input.request(methods::PTY_CLAIM_SIZE, params.clone());
+    let sized = match claimed {
+        Ok(reply)
+            if reply
+                .error()
+                .is_some_and(|e| e.code == codes::UNKNOWN_METHOD) =>
+        {
+            input.request(methods::PTY_RESIZE, params)
+        }
+        claimed => claimed,
+    };
+    match sized {
         Ok(reply) if reply.is_ok() => Ok(()),
         Ok(reply) if first && reply.error().is_some_and(|e| e.code == codes::PTY_EXITED) => Ok(()),
         Ok(reply) => Err(refused(&reply)),

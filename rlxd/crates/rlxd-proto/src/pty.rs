@@ -5,19 +5,22 @@
 //! - `pty.write {pty_id, text | keys | paste}` → [`PtyRef`]: `text` is typed as it is,
 //!   `keys` are tmux's key names, and `paste` is a bracketed paste, as `paste-buffer -p`
 //!   makes one
-//! - `pty.resize {pty_id, cols, rows}` → [`PtyRef`]
+//! - `pty.resize {pty_id, cols, rows, unless_owned?}` → [`PtyRef`]
+//! - `pty.claim_size {pty_id, cols, rows}` → [`PtyRef`]: sizes it, and owns its size while
+//!   the connection lasts
 //! - `pty.screen {pty_id, scrollback?, keep_trailing_spaces?, include_modes?}` →
 //!   [`PtyScreen`]: the screen as `tmux capture-pane -e -p` prints it, byte for byte, or
 //!   as `-e -p -N` prints it with `keep_trailing_spaces: true`; with `include_modes:
 //!   true`, the modes the program set ([`PtyModes`]) and the main screen under an
 //!   alternate one ([`PtyMainScreen`]) too
 //! - `pty.subscribe {pty_id, read_only, keep_trailing_spaces?, include_modes?}`: a stream
-//!   of the screen ([`PtyScreen`] as `pty.snapshot`), then the PTY's output and its end
+//!   of the screen ([`PtyScreen`] as `pty.snapshot`), then the PTY's output and its end,
+//!   with the screen again each time its size changes
 //! - `pty.kill {pty_id}` → [`PtyRef`]: ends the process and every process in its group or
 //!   job, and frees the PTY
 //! - `pty.list` → [`PtyList`]
-//! - the `pty` topic carries `pty.output` ([`PtyOutput`]) and `pty.exited`
-//!   ([`PtyExited`])
+//! - the `pty` topic carries `pty.output` ([`PtyOutput`]), `pty.resized` ([`PtyResized`])
+//!   and `pty.exited` ([`PtyExited`])
 //!
 //! A `pty_id` is 128 random bits, as 32 lowercase hex digits: a client can't guess one it
 //! was not given. A process that ended keeps its last screen and its exit status until
@@ -252,6 +255,7 @@ pub enum PtyInput<'a> {
 ///
 /// ```json
 /// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "cols": 120, "rows": 40}
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "cols": 120, "rows": 40, "unless_owned": true}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "PtyResizeParams")]
@@ -266,11 +270,50 @@ pub struct PtyResizeParams {
     /// The new height, in cells.
     #[schemars(range(min = 1, max = 1000))]
     pub rows: u16,
+    /// Leaves the size alone, with `size_owned`, while another connection owns it
+    /// (`pty.claim_size`): for a view that shows a PTY and was not asked to take it over.
+    /// Absent or false, the resize is made whoever owns the size, whose claim stands.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unless_owned: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "PtyResizeParams")]
 struct UncheckedResize {
+    pty_id: String,
+    cols: u16,
+    rows: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    unless_owned: bool,
+}
+
+/// `pty.claim_size`'s params: the size to give the terminal, and to own.
+///
+/// ```json
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "cols": 120, "rows": 40}
+/// ```
+///
+/// Claim it only for something its person did, such as opening the PTY in a view or
+/// resizing that view. A client that claims in answer to a size it sees change takes it
+/// straight back from whoever changed it.
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "PtyClaimSizeParams")]
+#[non_exhaustive]
+pub struct PtyClaimSizeParams {
+    /// The PTY.
+    #[schemars(regex(pattern = "^[0-9a-f]{32}$"))]
+    pub pty_id: String,
+    /// The width, in cells.
+    #[schemars(range(min = 1, max = 1000))]
+    pub cols: u16,
+    /// The height, in cells.
+    #[schemars(range(min = 1, max = 1000))]
+    pub rows: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PtyClaimSizeParams")]
+struct UncheckedClaimSize {
     pty_id: String,
     cols: u16,
     rows: u16,
@@ -703,6 +746,15 @@ pub struct PtyInfo {
         regex(pattern = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
     )]
     pub last_output_at: Option<String>,
+    /// The client that owns its size (`pty.claim_size`), by the name its `hello` gave, such
+    /// as `rlx-tui`, for people to read. Absent while no connection owns it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(transform = label_schema)]
+    pub size_owner: Option<String>,
 }
 
 /// `pty.list`'s reply: every PTY of the home, whichever connection spawned it, in the
@@ -756,6 +808,37 @@ pub struct PtyOutput {
 struct UncheckedOutput {
     pty_id: String,
     bytes_b64: String,
+}
+
+/// `pty.resized`'s data, on the `pty` topic: the PTY has a new size, whoever gave it. One
+/// that was given the size it had has none.
+///
+/// ```json
+/// {"pty_id": "6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b", "cols": 120, "rows": 40}
+/// ```
+///
+/// A `pty.subscribe` stream gets the screen at its new size instead, a `pty.snapshot`.
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "PtyResized")]
+#[non_exhaustive]
+pub struct PtyResized {
+    /// The PTY.
+    #[schemars(regex(pattern = "^[0-9a-f]{32}$"))]
+    pub pty_id: String,
+    /// The new width, in cells.
+    #[schemars(range(min = 1, max = 1000))]
+    pub cols: u16,
+    /// The new height, in cells.
+    #[schemars(range(min = 1, max = 1000))]
+    pub rows: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PtyResized")]
+struct UncheckedResized {
+    pty_id: String,
+    cols: u16,
+    rows: u16,
 }
 
 /// `pty.exited`'s data, on the `pty` topic: the process ended. The PTY keeps its last
@@ -1082,12 +1165,39 @@ impl PtyResizeParams {
             pty_id: pty_id.into(),
             cols,
             rows,
+            unless_owned: false,
         };
         params.validate()?;
         Ok(params)
     }
 
+    /// These params, for a resize that leaves a size another connection owns alone.
+    #[must_use]
+    pub fn unless_owned(mut self) -> Self {
+        self.unless_owned = true;
+        self
+    }
+
     /// Whether these params keep every rule of `pty-resize.json`.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_id("pty_id", &self.pty_id)?;
+        check_size(self.cols, self.rows)
+    }
+}
+
+impl PtyClaimSizeParams {
+    /// `pty.claim_size` of `pty_id` at `cols` by `rows`.
+    pub fn new(pty_id: impl Into<String>, cols: u16, rows: u16) -> Result<Self, Invalid> {
+        let params = Self {
+            pty_id: pty_id.into(),
+            cols,
+            rows,
+        };
+        params.validate()?;
+        Ok(params)
+    }
+
+    /// Whether these params keep every rule of `pty-claim-size.json`.
     pub fn validate(&self) -> Result<(), Invalid> {
         check_id("pty_id", &self.pty_id)?;
         check_size(self.cols, self.rows)
@@ -1387,6 +1497,7 @@ impl PtyInfo {
             signal: None,
             error: None,
             last_output_at: None,
+            size_owner: None,
         };
         info.validate()?;
         Ok(info)
@@ -1395,6 +1506,13 @@ impl PtyInfo {
     /// This PTY, which last printed at `at` (RFC 3339 UTC), or has not yet (`None`).
     pub fn with_last_output(mut self, at: Option<String>) -> Result<Self, Invalid> {
         self.last_output_at = at;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// This PTY, whose size the client named `owner` owns, or nobody (`None`).
+    pub fn with_size_owner(mut self, owner: Option<String>) -> Result<Self, Invalid> {
+        self.size_owner = owner;
         self.validate()?;
         Ok(self)
     }
@@ -1436,6 +1554,9 @@ impl PtyInfo {
         check::date_time("started_at", &self.started_at)?;
         if let Some(at) = &self.last_output_at {
             check::date_time("last_output_at", at)?;
+        }
+        if let Some(owner) = &self.size_owner {
+            check_label("size_owner", owner)?;
         }
         exit_fields(self.exited, self.status, self.signal)?;
         check_error("error", self.error.as_deref())
@@ -1481,6 +1602,31 @@ impl PtyOutput {
     pub fn validate(&self) -> Result<(), Invalid> {
         check_id("pty_id", &self.pty_id)?;
         check_base64("bytes_b64", &self.bytes_b64)
+    }
+}
+
+impl PtyResized {
+    /// `pty_id` is `cols` by `rows` now.
+    pub fn new(pty_id: impl Into<String>, cols: u16, rows: u16) -> Result<Self, Invalid> {
+        let resized = Self {
+            pty_id: pty_id.into(),
+            cols,
+            rows,
+        };
+        resized.validate()?;
+        Ok(resized)
+    }
+
+    /// This change as an event's `data`.
+    pub fn to_data(&self) -> Result<Data, Invalid> {
+        self.validate()?;
+        object(serde_json::to_value(self))
+    }
+
+    /// Whether this keeps every rule of `pty-resized.json`.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_id("pty_id", &self.pty_id)?;
+        check_size(self.cols, self.rows)
     }
 }
 
@@ -1654,3 +1800,5 @@ checked_serde!(PtyScreen, UncheckedScreen);
 checked_serde!(PtyList, UncheckedPtyList);
 checked_serde!(PtyOutput, UncheckedOutput);
 checked_serde!(PtyExited, UncheckedExited);
+checked_serde!(PtyClaimSizeParams, UncheckedClaimSize);
+checked_serde!(PtyResized, UncheckedResized);

@@ -729,7 +729,8 @@ rlxd holds processes on pseudo-terminals (handoff 1.4), as tmux held the fleet's
 ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the screen.
 
 - **The methods:** `pty.spawn {argv, cols, rows, cwd?, env?, label?}`, `pty.write
-  {pty_id, text | keys | paste}`, `pty.resize`, `pty.screen {pty_id, scrollback?,
+  {pty_id, text | keys | paste}`, `pty.resize {pty_id, cols, rows, unless_owned?}`,
+  `pty.claim_size {pty_id, cols, rows}`, `pty.screen {pty_id, scrollback?,
   keep_trailing_spaces?, include_modes?}`, `pty.subscribe {pty_id, read_only,
   keep_trailing_spaces?, include_modes?}`, `pty.kill` and `pty.list`, each through
   `rlxd call` but the stream. Their shapes are in `schemas/v1/README.md`.
@@ -737,7 +738,22 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   `pty.output` and `pty.exited`. A client too slow to keep up gets a fresh snapshot
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
   the bus to itself (20,000 events, 32 MiB), so it never pushes another topic's events
-  out.
+  out. A stream that ends with its PTY always says that the process ended before its reply,
+  by the `pty.exited` or a screen with `exited: true`, however far behind the client is.
+- **A new size is told** (#89). A resize that changes the size sends every `pty.subscribe`
+  stream of the PTY a fresh `pty.snapshot`, after the output printed before it. The first
+  comes at once. While a person drags, at most one comes every 100 ms, and the last is the
+  final size. Such a snapshot can be the first to say the process ended, as one after missed
+  output can. A resize to the size the PTY has changes nothing and sends nothing. On the
+  `pty` topic it is `pty.resized {pty_id, cols, rows}`.
+- **The size has an owner** (#89), as a tmux window's has among rlx's TUIs.
+  `pty.claim_size` resizes the PTY and owns its size until that connection ends, however it
+  ends, or another claims it. `pty.resize` with `unless_owned: true`, for a view that only
+  shows the PTY, gets `size_owned` while another connection owns it, `detail.client` naming
+  it. A plain `pty.resize` always works and leaves the claim standing. `pty.list` names the
+  owner in `size_owner`. Claim only for something a person did, never in answer to a size
+  seen to change: that takes it straight back from whoever changed it. `rlxd attach` claims
+  when it starts and when its terminal is resized.
 - **The screen is tmux's.** `pty.screen`'s `text` is what `tmux capture-pane -e -p`
   prints for the same screen, byte for byte. `crate::vt` is tmux 3.8's own grid, screen
   writes and input parser, ported. Each ported file keeps tmux's ISC notice.
@@ -794,9 +810,11 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   pastes as pastes, so rlxd sends them as the program's modes need; the PTY sized to
   this terminal. Ctrl-] detaches. `--read-only` sends nothing and leaves the size alone.
 - **`pty.kill`** ends the process's whole group: SIGHUP and SIGTERM, then SIGKILL after
-  two seconds. It replies once the group is gone.
+  two seconds. It replies once the group is gone. A process that outlives all of it has its
+  `pty.exited` all the same, before the PTY goes: signal 9, or status 1 on Windows.
 - **On Windows** each PTY's processes are in a Job Object that rlxd makes, named with
-  128 random bits, with `KILL_ON_JOB_CLOSE`; `pty.kill` ends the job. The ConPTY's
+  128 random bits, with `KILL_ON_JOB_CLOSE`; `pty.kill` ends the job, and the ConPTY's own
+  process by itself, which is in no job yet while the PTY starts. The ConPTY's
   process is rlxd itself in a hidden mode, `rlxd __pty-shim`, which joins the job before
   it starts the program, so nothing the program starts escapes it, and exits with the
   program's exit code, all 32 bits. The shim lives through Ctrl-C and Ctrl-Break, which
