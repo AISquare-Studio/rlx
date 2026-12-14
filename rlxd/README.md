@@ -738,7 +738,8 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   `pty.output` and `pty.exited`. A client too slow to keep up gets a fresh snapshot
   instead of what it missed; the PTY never waits for it. `pty.output` has a partition of
   the bus to itself (20,000 events, 32 MiB), so it never pushes another topic's events
-  out.
+  out. A stream that ends with its PTY always says that the process ended before its reply,
+  by the `pty.exited` or a screen with `exited: true`, however far behind the client is.
 - **A new size is told** (#89). A resize that changes the size sends every `pty.subscribe`
   stream of the PTY a fresh `pty.snapshot`, after the output printed before it. The first
   comes at once. While a person drags, at most one comes every 100 ms, and the last is the
@@ -809,9 +810,11 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   pastes as pastes, so rlxd sends them as the program's modes need; the PTY sized to
   this terminal. Ctrl-] detaches. `--read-only` sends nothing and leaves the size alone.
 - **`pty.kill`** ends the process's whole group: SIGHUP and SIGTERM, then SIGKILL after
-  two seconds. It replies once the group is gone.
+  two seconds. It replies once the group is gone. A process that outlives all of it has its
+  `pty.exited` all the same, before the PTY goes: signal 9, or status 1 on Windows.
 - **On Windows** each PTY's processes are in a Job Object that rlxd makes, named with
-  128 random bits, with `KILL_ON_JOB_CLOSE`; `pty.kill` ends the job. The ConPTY's
+  128 random bits, with `KILL_ON_JOB_CLOSE`; `pty.kill` ends the job, and the ConPTY's own
+  process by itself, which is in no job yet while the PTY starts. The ConPTY's
   process is rlxd itself in a hidden mode, `rlxd __pty-shim`, which joins the job before
   it starts the program, so nothing the program starts escapes it, and exits with the
   program's exit code, all 32 bits. The shim lives through Ctrl-C and Ctrl-Break, which

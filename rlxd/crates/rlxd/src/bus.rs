@@ -505,6 +505,18 @@ impl Bus {
         r#type: &str,
         data: Data,
     ) -> Result<u64, Refused> {
+        self.publish_line_to(audience, topic, r#type, data)
+            .map(|(seq, _)| seq)
+    }
+
+    /// As [`Bus::publish_to`], and gives back its line too, as subscribers get it.
+    pub fn publish_line_to(
+        &self,
+        audience: Audience,
+        topic: &str,
+        r#type: &str,
+        data: Data,
+    ) -> Result<(u64, Line), Refused> {
         let bit = bit(topic)
             .filter(|_| topic != topics::RUN)
             .ok_or_else(|| Refused::Topic(topic.to_owned()))?;
@@ -513,11 +525,11 @@ impl Bus {
         let event = Event::new(seq, clock::now(), topic, r#type, data).map_err(Refused::Event)?;
         let line = line(&event)?;
         let output = topic == topics::PTY && r#type == event_types::PTY_OUTPUT;
-        let held = Held::new(seq, bit, None, line, audience);
+        let held = Held::new(seq, bit, None, line.clone(), audience);
         let write = self.append_to(&mut state, held, output);
         drop(state);
         self.after_unlock(seq, write);
-        Ok(seq)
+        Ok((seq, line))
     }
 
     /// Publishes an event of `run`, giving it the run's next `run_seq`.

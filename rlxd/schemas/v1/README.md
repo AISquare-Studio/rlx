@@ -297,7 +297,9 @@ every connection's `pty.list`.
   letters and underscores, and a client should take one it doesn't know as "ended by
   rlxd".
 - **`pty.kill`** ends the process and every process in its group (on Windows, its job),
-  and frees the PTY. A process that left the group itself is not ended, as under tmux.
+  and frees the PTY. A process that left the group itself is not ended, as under tmux. Its
+  `pty.exited` always comes first, even for a process that outlives the kill: `signal` 9, or
+  `status` 1 on Windows.
 - **The modes and the main screen** (`include_modes: true`): the modes the program set
   that a terminal showing the screen must take on, each as a tmux format says it of the
   pane (`modes`), and while the alternate screen is on the main screen under it, as
@@ -312,7 +314,8 @@ every connection's `pty.list`.
   never holds the PTY back: what it missed is dropped, and it gets a new `pty.snapshot`. It
   gets one for each new size too, after the output before it, at most one every 100 ms while
   the size goes on changing, the last the final size. A snapshot stands for everything up to
-  its `seq`, so one that says `exited` can be all a stream hears of the process's end.
+  its `seq`, so one that says `exited` can be all a stream hears of the process's end, but a
+  stream that ends with its PTY always says it, one way or the other, before its reply.
   The reply, `{seq}`, ends the stream once the PTY is killed or rlxd stops.
 - **The size's owner.** `pty.claim_size` resizes the PTY and owns its size until its
   connection ends or another claims it. `pty.resize` with `unless_owned: true` gets
