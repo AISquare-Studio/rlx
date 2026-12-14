@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -94,16 +95,31 @@ def spawned_fleet(
     return made
 
 
+def quiet() -> bool:
+    """Whether no pane has printed for longer than ``fleet.ACTIVITY_WINDOW``."""
+    _, printed = fleet_service.server().every_window()
+    now = datetime.now(UTC)
+    return all(now - at > fleet_service.ACTIVITY_WINDOW for at in printed.values())
+
+
 def settle(projects: list[ProjectInfo], seconds: float = 120.0) -> None:
-    """Until two reads of ``projects`` 6 s apart agree: nothing changing."""
+    """Until two reads of ``projects`` 6 s apart agree, the second of them with every pane
+    :func:`quiet`: nothing changing, and nothing left to look at.
+
+    A listing looks once at a waiting agent's screen when its pane drew something after its last
+    hook and has been quiet since, for a dialog no hook tells of (``fleet._derive``). Here the
+    hooks fire at once and the agent prints its line when ``launch`` has started it: on a slow
+    runner the pane's quiet began after the last of these reads, and that look was a test's
+    first read's (#90: twice in CI)."""
     deadline = time.monotonic() + seconds
     before = None
     while True:
+        still = quiet()  # asked first: the read after it is the one that looks
         now = [
             [(s.agent.label, s.state, s.detail) for s in fleet_service.list_agents(p)]
             for p in projects
         ]
-        if now == before:
+        if still and now == before:
             return
         assert time.monotonic() < deadline, now
         before = now

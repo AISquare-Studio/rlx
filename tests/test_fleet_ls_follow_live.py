@@ -42,6 +42,7 @@ from tests.live_fleet import (
     child_env,
     follower_argv,
     hook,
+    quiet,
     read_line,
     rlx,
     spawn,
@@ -383,6 +384,27 @@ def test_one_read_is_one_store_session_and_one_listing_however_many_projects(
     again = asked.taken()  # the store's half taken again
     assert again == (0, listing), again
     assert rlx("--json", "fleet", "ls", "--all", "-P", read.projects[0].id)
+
+
+def test_a_waiting_pane_that_drew_after_its_last_hook_is_looked_at_once(
+    fleet: Fleet, asked: Asked
+) -> None:
+    """For a dialog no hook tells of: one ``capture-pane`` once the pane has gone quiet, and
+    none again until it prints, however many reads follow. A waiting agent costs a follower one
+    look per change of its screen, never one per read."""
+    here = threading.current_thread().name
+    pane = fleet[0][2][0].pane_id
+    fleet_service.server().run("send-keys", "-t", pane, "-l", "x")  # echoed: it drew
+    time.sleep(1)
+    _until("the pane is quiet again", quiet, 20)
+    asked.taken()
+    read = fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False)
+    looked = asked.taken()
+    assert looked == (1, [("list-panes", here), ("capture-pane", here)]), looked
+    for reuse in (None, read):  # the store read again, and not
+        fleet_service.read_fleet(fleet_service.sidebar_projects, live_only=False, reuse=reuse)
+        _, again = asked.taken()
+        assert again == [("list-panes", here)], again
 
 
 def test_ended_rows_are_derived_once_and_read_as_a_fresh_derivation_reads_them(
