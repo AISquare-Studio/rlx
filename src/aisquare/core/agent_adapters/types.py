@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from aisquare.core.pricing import Price, RequestTokens
     from aisquare.core.process_table import PaneProcesses
     from aisquare.core.usage import Usage
-    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage
+    from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, PlanRefusal
 
 
 @dataclass(frozen=True)
@@ -2938,12 +2938,34 @@ class SlotProfile(Protocol):
     files: tuple[str, ...]
     """The files it is kept in, by their names in the slot's home."""
 
-    def refresh(self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch) -> None:
+    def refresh(
+        self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch, force: bool = False
+    ) -> None:
         """Ask the agent's service who ``account``'s login is, when the profile is missing, old
-        or another login's, and keep the answer: what a sign-in that landed runs
+        or another login's (or ``force``: the person just changed the login in the agent), and
+        keep the answer: what a sign-in that landed runs
         (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
         once. Best effort: a refusal, the network or a file that cannot be written leave the
         profile as it was."""
+        ...
+
+    def workspace(self, account: ClaudeAccount) -> str | None:
+        """The name of the workspace ``account``'s login is on (Kimi Code's personal one or a
+        Kimi Business one), for display; ``None`` while unread."""
+        ...
+
+    def refused(self, account: ClaudeAccount, *, ref: str) -> PlanRefusal | None:
+        """Whether ``account``'s login is on a plan or workspace the agent's service refuses
+        to serve it on (Kimi Code's: no Kimi Code), with the fix, which names ``ref`` in its
+        commands, each a shell's (``core.program.shell_advice``); ``None`` otherwise. Such a
+        login is out of every automatic choice (``services.claude_accounts.auto_pickable``)."""
+        ...
+
+    def note_turn(self, account: ClaudeAccount, failure: str | None, *, now: datetime) -> bool:
+        """How a turn on ``account`` ended, from its hooks: ``failure`` is the words it failed
+        with, ``None`` for a turn that ended. The service's refusal of the plan is kept
+        (:meth:`refused` reads it after), and a turn that ends clears it. Whether the turn was
+        that refusal. Reads the slot's own files alone: every turn's end of the agent asks."""
         ...
 
 

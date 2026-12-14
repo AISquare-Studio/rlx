@@ -76,6 +76,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Kimi Code is older than 2.9.0, the oldest rlx drives, with how to upgrade it.
   [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over Claude
   Code on a Kimi account (for unattended work), and how to set it up.
+- **A Kimi Code CLI login says which workspace and plan it is on, for a Kimi Business seat.**
+  Kimi refuses Kimi Business console keys, so a Business seat runs on Kimi Code CLI's own
+  sign-in, which is for one workspace: your personal one or a Business one. `rlx accounts
+  list` shows the plan and the workspace (`Kimi Ultra · Acme Studio`), the Accounts page shows the
+  workspace under the plan, and `rlx accounts workspace <slot>` lists the workspaces the
+  login can switch to, then opens Kimi Code in that home so you can switch with its own
+  `/workspace`. rlx then says where the login landed. A login with no Kimi Code says so with
+  the fix, in the list, its usage and `rlx doctor`: switch to the Business workspace it
+  lists, otherwise the plan. rlx reads a login that way when Kimi refused one of its sessions
+  ("does not have access to Kimi Code"), or when it is on a personal workspace whose plan is
+  Free. Such a login is out of automatic choice until it changes, and its agent shows as
+  having no Kimi Code, not as a turn to retry. rlx never switches the login itself, and
+  never sends Kimi Code CLI's client id or identity headers.
+  [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has the steps and a
+  one-minute live check.
 
 ### For contributors
 

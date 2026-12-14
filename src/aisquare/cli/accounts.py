@@ -39,7 +39,7 @@ from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
 from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
-from aisquare.core import claude_sharing
+from aisquare.core import claude_sharing, kimi_accounts
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     adapters,
@@ -70,7 +70,7 @@ from aisquare.services import settings as settings_service
 
 app = typer.Typer(
     help="Claude Code and Codex accounts rlx manages: list, add, remove, run, usage, "
-    "default, alias, order, move, disable, enable, trust, settings.",
+    "default, alias, order, move, disable, enable, trust, settings, workspace.",
     no_args_is_help=False,
     invoke_without_command=True,
 )
@@ -462,8 +462,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             label,
             who,
             # A Kimi-backed slot's plan is its membership's tier, as every row's is its plan
-            # (``claude_kimi.plan_label``); its model is beside its region.
-            status.subscription or _DASH,
+            # (``claude_kimi.plan_label``); its model is beside its region. A Kimi Code CLI
+            # login's is its tier on the workspace it is on (#5): `Ultra · Acme`.
+            _plan_cell(status),
             Text("✓", style="green") if status.hooks_installed else Text("✗", style="red"),
         ]
         if with_usage:
@@ -490,6 +491,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     for status in overview.accounts:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
+    for status in overview.accounts:
+        if status.refused is not None:
+            console.print(_refused_line(status), markup=False, style="yellow")
     for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
         if ref is not None:
             console.print(
@@ -507,6 +511,21 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             style="dim",
         )
     )
+
+
+def _plan_cell(status: ClaudeAccountStatus) -> str:
+    """The plan column: the plan, and the workspace a Kimi Code CLI login is on beside it."""
+    if status.workspace is None:
+        return status.subscription or _DASH
+    return f"{status.subscription or _DASH} · {status.workspace}"
+
+
+def _refused_line(status: ClaudeAccountStatus) -> str:
+    """``account 4: no Kimi Code — <why>. fix: <fix>`` for a login whose workspace has none."""
+    refused = status.refused
+    if refused is None:
+        return ""
+    return f"{status.label}: {refused.short} — {refused.why}. fix: {refused.fix}"
 
 
 _REFRESH_HELP = (
@@ -1484,9 +1503,13 @@ def add(
     described = accounts_service.complete_sign_in(account)
     name = core.kind(whose).noun
     who = _signed_in_as(described, landed)
+    if described.workspace is not None:  # a Kimi Code CLI login's workspace and plan (#5)
+        who += f" · {_plan_cell(described)}"
     console.print(Text.assemble(("✓ ", "green"), f"Added {name} account {account.slot}: {who}"))
     if described.detail:
         console.print(described.detail, markup=False, style="yellow")
+    if described.refused is not None:
+        console.print(_refused_line(described), markup=False, style="yellow")
     if not described.hooks_installed:
         console.print(
             "  ⚠ rlx's hooks did not install into it — run: "
@@ -2018,6 +2041,163 @@ def share(
             console.print(line, markup=False, style=style)
     if failed:
         raise typer.Exit(1)
+
+
+ListOnlyOpt = Annotated[
+    bool,
+    typer.Option(
+        "--list",
+        help="Only say which workspace the login is on and which it may switch to; open nothing.",
+    ),
+]
+
+
+def _workspace_rows(found: Sequence[kimi_accounts.Workspace]) -> list[str]:
+    rows: list[str] = []
+    for each in found:
+        kind = "Business workspace" if each.business else "personal workspace"
+        state = " (disabled by Kimi)" if each.disabled else ""
+        rows.append(f"  {'●' if each.current else '○'} {each.name} · {kind}{state}")
+    return rows
+
+
+def _workspace_json(
+    account: ClaudeAccount, profile: kimi_accounts.Profile | None, ref: str
+) -> dict[str, Any]:
+    refused = kimi_accounts.no_kimi_code(account, ref=ref)
+    return {
+        "account": _account_json(account),
+        "plan": profile.plan if profile is not None else None,
+        # ``null`` while unread (``/workspaces`` failed, or answered in a shape Kimi Code's own
+        # reader refuses); ``[]`` when Kimi listed none.
+        "workspaces": None
+        if profile is None or profile.workspaces is None
+        else [
+            {"kind": w.kind, "name": w.name, "current": w.current, "disabled": w.disabled}
+            for w in profile.workspaces
+        ],
+        "no_kimi_code": None if refused is None else {"why": refused.why, "fix": refused.fix},
+    }
+
+
+def _on_now(account: ClaudeAccount, ref: str) -> kimi_accounts.Profile | None:
+    """Read the login's workspaces again (``/me`` and ``/workspaces``, rlx's own reads) and say
+    which it is on, on which plan, and whether it has Kimi Code there."""
+    accounts_service.refresh_profile(account, force=True)
+    profile = kimi_accounts.current_profile(account)
+    if profile is None:
+        stderr_console().print(
+            "Kimi did not say which workspace the login is on (its token may have expired: "
+            "a Kimi Code session renews it)",
+            markup=False,
+            style="yellow",
+        )
+        return None
+    console = stderr_console()
+    on = profile.workspace
+    if profile.workspaces is None:
+        where = "a workspace rlx could not read"
+    else:
+        where = on.name if on is not None else "a workspace Kimi did not name"
+    console.print(
+        f"{core.label(account)} ({profile.name}) is on {where} · plan {profile.plan or _DASH}",
+        markup=False,
+    )
+    if profile.workspaces is None:
+        console.print(
+            "  Kimi did not list this login's workspaces to rlx (its /workspaces read failed, or "
+            "answered in a shape Kimi Code's own reader refuses). That says nothing of a "
+            "Business seat: Kimi Code's /workspace lists them itself.",
+            markup=False,
+            style="yellow",
+        )
+    for row in _workspace_rows(profile.workspaces or ()):
+        console.print(row, markup=False)
+    refused = kimi_accounts.no_kimi_code(account, ref=ref)
+    if refused is not None:
+        console.print(
+            f"  no Kimi Code — {refused.why}. fix: {refused.fix}", markup=False, style="yellow"
+        )
+    return profile
+
+
+@app.command("workspace", context_settings=SLOT_ARGS)
+def workspace_(ref: SlotRef, list_only: ListOnlyOpt = False) -> None:
+    """Put a Kimi Code CLI login on another workspace: a Kimi Business one, or its personal one.
+
+    A Kimi Code sign-in is for one workspace. Kimi Code's own ``/workspace`` switches it, in a
+    session: this opens Kimi Code in the slot's home (the plain one too); type ``/workspace``
+    there, pick the workspace, and quit Kimi Code. rlx then says which workspace and plan the
+    login is on. ``--list`` (and ``--json``) only say it.
+    """
+    account = _resolve(ref)
+    if core.kind(account.agent).profile is None:  # no profile, no workspace (SlotProfile)
+        fail(
+            f"{core.label(account)} is a {core.agent_label(account.agent)} account: only a Kimi "
+            "Code CLI login is on a workspace",
+            error="usage",
+            ref=ref,
+        )
+    named = accounts_service.ref_for(account)
+    if not kimi_accounts.signed_in(account):
+        fail(
+            f"{core.label(account)} has no Kimi Code sign-in — sign in first: "
+            f"{prog.words('accounts', 'run', named, 'login')}",
+            error="not_signed_in",
+            ref=ref,
+        )
+    if get_state().json_output:
+        accounts_service.refresh_profile(account, force=True)
+        current = kimi_accounts.current_profile(account)
+        typer.echo(json.dumps(_workspace_json(account, current, named)))
+        return
+    before = _on_now(account, named)
+    if list_only:
+        return
+    listed = before.workspaces if before is not None else None
+    if listed is not None and not any(w.business for w in listed):
+        # Only a list Kimi answered says there is no Business workspace; an unread one opens
+        # Kimi Code all the same, whose own /workspace reads the list.
+        stderr_console().print(
+            "Kimi lists no Kimi Business workspace for this login, so Kimi Code's /workspace has "
+            "nothing to switch to. A Business seat comes from the workspace's admin inviting this "
+            "Kimi account; sign in with the account the seat is for.",
+            markup=False,
+        )
+        return
+    choices = tuple(w.name for w in listed or () if w.business and not w.current and not w.disabled)
+    reason = not_interactive_reason()
+    if reason is not None:
+        fail(
+            f"accounts workspace opens Kimi Code and needs an interactive terminal ({reason}) — "
+            "run it in a terminal, or open Kimi Code yourself: "
+            f"{prog.words('accounts', 'run', named)}, then {kimi_accounts.switch_steps(choices)}",
+            error="not_a_tty",
+            detail=reason,
+        )
+    stderr_console().print(
+        f"Kimi Code opens now on {core.label(account)}: {kimi_accounts.switch_steps(choices)}. "
+        "rlx then reads the workspace it is on.",
+        markup=False,
+    )
+    try:
+        accounts_service.run_session(account, ())
+    except accounts_service.ClaudeNotInstalled as exc:
+        _fail_not_installed(exc, account.agent)
+    after = _on_now(account, named)
+    if (
+        after is not None
+        and before is not None
+        and after.workspaces is not None
+        and before.workspaces is not None
+        and after.workspace == before.workspace
+    ):
+        stderr_console().print(
+            f"The login is still on the same workspace — to switch, run this again and "
+            f"{kimi_accounts.switch_steps(choices)}",
+            markup=False,
+            style="dim",
+        )
 
 
 def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:

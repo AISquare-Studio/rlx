@@ -97,6 +97,13 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
         "re-add its key: rlx accounts add --kimi --slot 2 (until then no automatic choice "
         "takes it)",
     ),
+    # A Kimi Code CLI login whose workspace has no Kimi Code (#5): its own reason and fix, the
+    # plan here (a personal-only Free login), the switch where a Business workspace is listed
+    # (tests/test_kimi_business_workspace.py).
+    UsageCause.plan_refused: (
+        "no Kimi Code: it is on your personal workspace, whose plan is Free",
+        "move the Kimi account to a plan that includes Kimi Code",
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -154,6 +161,13 @@ def _reading(
     if cause is UsageCause.key_refused:  # a Kimi-backed slot whose key Kimi refuses
         _kimi_backed(account)
         return read((401, b'{"error":{"type":"invalid_authentication_error"}}'))
+    if cause is UsageCause.plan_refused:  # a Kimi Code CLI login on its personal Free workspace
+        from tests.test_kimi_business_workspace import KimiApi, _login
+        from tests.test_kimi_cli_accounts import _sign_in as _kimi_sign_in
+
+        _kimi_sign_in(account.config_dir, "dev", expires_at=NOW + timedelta(days=3))
+        api = KimiApi({"dev": _login("free", "personal_only")})
+        return service.usage(account, now=NOW, fetch=api)
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         monkeypatch.setattr(service, "_token_refresh_command", lambda _agent: ["claude"])
@@ -199,7 +213,8 @@ def test_every_cause_has_a_row_here_and_in_the_one_table_of_fixes() -> None:
 def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     cause: UsageCause, fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    account = core.create_account()
+    # A Kimi Code CLI login's own cause is read off a slot of its agent (#5).
+    account = core.create_account("kimi" if cause is UsageCause.plan_refused else core.AGENT)
     reason, fix = CAUSES[cause]
     reading = _reading(cause, account, monkeypatch)
 

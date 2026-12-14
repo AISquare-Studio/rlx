@@ -228,6 +228,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
             "settings",
             "statusline",
             "sessions",
+            "workspace",
         )
     ),
     *(

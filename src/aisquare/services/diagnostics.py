@@ -1784,18 +1784,20 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
     """
     kind = claude_accounts_core.kind(agent)
     managed = claude_accounts_core.managed_accounts(agent)
+    refusals = _account_plan_checks(agent)
     if not managed:
         defaults = _account_default_checks(agent) if _arranges_an_agent_account(agent) else []
-        return [*defaults, *_account_limit_checks(agent)]
+        return [*refusals, *defaults, *_account_limit_checks(agent)]
     statuses = [claude_accounts_service.describe(account) for account in managed]
     parts = [
         f"{status.account.slot} {status.identity.email if status.identity else 'not signed in'}"
+        + _plan_said(status)
         for status in statuses
     ]
     detail = f"{len(statuses)} added beside the {kind.plain_label}: " + " · ".join(parts)
     unsigned = _unsigned_refs(statuses)
     name = f"{agent}-accounts"
-    rest = [*_account_default_checks(agent), *_account_limit_checks(agent)]
+    rest = [*refusals, *_account_default_checks(agent), *_account_limit_checks(agent)]
     if unsigned:
         sign_in = " ".join(("", *kind.sign_in_args()))
         return [
@@ -1808,6 +1810,40 @@ def _agent_accounts_checks(agent: str) -> list[DoctorCheck]:
             *rest,
         ]
     return [_ok(name, detail), *_optional(_accounts_sharing_check(agent, managed)), *rest]
+
+
+def _plan_said(status: ClaudeAccountStatus) -> str:
+    """`` (Ultra · Acme)``: a Kimi Code CLI login's plan and the workspace it is on, once read;
+    ``""`` for every other slot."""
+    if status.workspace is None:
+        return ""
+    return f" ({status.subscription or 'plan unread'} · {status.workspace})"
+
+
+def _account_plan_checks(agent: str) -> list[DoctorCheck]:
+    """A warning for each of ``agent``'s logins, its plain home's among them, that its service
+    will not serve on its plan or workspace (``SlotProfile.refused``: a Kimi Code CLI login whose
+    workspace has no Kimi Code, which no automatic choice takes), with the fix: the switch to
+    the Business workspace it lists, else the plan. Nothing for an agent that keeps no profile.
+    Reads the slots' files alone (what the last usage read, sign-in or refused session left)."""
+    if claude_accounts_core.kind(agent).profile is None:
+        return []
+    checks: list[DoctorCheck] = []
+    accounts = [a for a in claude_accounts_core.list_accounts() if a.agent == agent]
+    for status in claude_accounts_service.describe_all(accounts):
+        refused = status.refused
+        if refused is None:
+            continue
+        who = status.identity.email if status.identity else "not signed in"
+        checks.append(
+            _warn(
+                f"{agent}-account-{status.account.slot}-plan",
+                f"{status.label} ({who}){_plan_said(status)}: {refused.short} — {refused.why}; "
+                "no automatic choice takes it",
+                refused.fix,
+            )
+        )
+    return checks
 
 
 def _arranges_an_agent_account(agent: str) -> bool:

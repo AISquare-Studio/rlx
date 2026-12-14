@@ -319,6 +319,16 @@ class ClaudeAccountRecord(BaseModel):
     created_at: datetime
 
 
+class PlanRefusal(BaseModel):
+    """A login its agent's service will not serve on its plan or workspace
+    (``core.agent_adapters.types.SlotProfile.refused``: a Kimi Code CLI login whose workspace
+    has no Kimi Code): a few words for a cell, why, and the fix."""
+
+    short: str
+    why: str
+    fix: str
+
+
 class AccountProvider(BaseModel):
     """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
     slot's (``core.agent_adapters.claude_provider``). Never the key, nor where it is kept."""
@@ -451,6 +461,11 @@ class UsageCause(StrEnum):
     # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
     # automatic choice until the key is re-added
     key_refused = "key_refused"
+    # the provider took the key and refused the account's plan (a Kimi-backed slot's 403 in
+    # which Kimi says it "does not have access to Kimi Code":
+    # ``agent_adapters.claude_kimi.plan_refused``, a plan or seat without Kimi Code): out of
+    # every automatic choice until Kimi answers it again
+    plan_refused = "plan_refused"
 
 
 class ClaudeUsage(BaseModel):
@@ -848,6 +863,13 @@ class ClaudeAccountStatus(BaseModel):
     """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
     ``None`` for every other slot, which a dump leaves out: an account's JSON on a machine with
     no Kimi slot is 0.10.3's, byte for byte (``tests/test_shown_usage_is_each_accounts_own.py``)."""
+    workspace: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The workspace a Kimi Code CLI login is on (``Personal``, a Kimi Business workspace's
+    name: ``AgentAccounts.profile``), for display; ``None`` for every other slot and while
+    unread, which a dump leaves out."""
+    refused: PlanRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why a Kimi Code CLI login's workspace has no Kimi Code, and the fix
+    (``SlotProfile.refused``); ``None`` otherwise, which a dump leaves out."""
 
 
 class ClaudeInstall(BaseModel):
