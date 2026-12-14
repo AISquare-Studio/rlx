@@ -1028,7 +1028,7 @@ class FleetSettings(BaseModel):
     pane_clipboard: Literal["off", "on"] = "off"
     """Whether a program in an agent's pane may set your clipboard (OSC 52, tmux's
     ``set-clipboard``). Off by default: on, any program a pane runs can write it. On tmux it
-    applies to a server started after the change. For an agent on rlxd it applies at once,
+    applies to a server started after the change. For an agent on rlxd it applies within a second,
     and a program's copy is taken only after your own click or drag in its pane."""
 
 

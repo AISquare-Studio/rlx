@@ -108,7 +108,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   picture refreshed on a timer, and keys went nowhere. Now keys, pastes, the mouse and scrolling
   work as they do on tmux, and what it prints is on screen at once rather than up to half a
   second later. A copy the agent itself makes as you select in its pane reaches your clipboard
-  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it at once; off, the
+  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it within a second; off, the
   default, the TUI says so once. Shift and drag copies either way. The pane takes its size when
   you open it or resize your terminal, and for good once you type in it; when rlx.app or another
   rlx sizes the agent instead, the corner says so, and typing takes it back. If the connection to
