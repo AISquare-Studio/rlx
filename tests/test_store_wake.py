@@ -487,6 +487,9 @@ def test_a_wake_that_raises_is_told_once_the_other_views_are_woken_and_the_next_
     assert not board_view.quiet, "the view it did not wake reads on its own tick"
     assert home.wakes(_do("touch_session", "ses_0000", state="working")) == ["board", "fleet"]
     assert len(_warnings(caplog)) == 1
+    raising.append(RuntimeError("Event loop is closed"))
+    assert home.wakes(_do("touch_session", "ses_0000", state="waiting")) == ["fleet"]
+    assert len(_warnings(caplog)) == 2, "a turn that looked and woke ended the streak"
 
 
 def test_a_turn_that_raises_is_told_once_a_streak_and_leaves_the_views_to_their_ticks(
@@ -539,12 +542,77 @@ def test_a_wake_polled_by_its_owner_lets_go_of_the_store_when_closed(home: Home)
         watch.execute("SELECT 1")
 
 
+def test_a_look_that_raises_at_a_reads_start_is_told_and_the_view_still_wakes(
+    home: Home, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error a look does not expect, as a read begins: it left the view's ``reads`` up for good,
+    so it was never looked at or woken again, and the read itself raised (review of part 5, 7)."""
+    caplog.set_level(logging.DEBUG, logger=store_wake.__name__)
+    look = store_wake.Looker.look
+    raising = [RuntimeError("a bug in a look")]
+
+    def once(self: store_wake.Looker, at: store_wake.Look) -> store_wake.Seen | None:
+        if raising:
+            raise raising.pop()
+        return look(self, at)
+
+    monkeypatch.setattr(store_wake.Looker, "look", once)
+    with home.fleet.reading():
+        pass
+    assert home.fleet.reads == 0 and not home.fleet.quiet
+    assert len(_warnings(caplog)) == 1
+    with home.fleet.reading():  # the view's own tick
+        pass
+    home.settle()
+    assert home.wakes(_do("touch_session", "ses_0000", state="waiting")) == ["fleet"]
+
+
+def test_a_wake_that_keeps_raising_is_told_once_however_quiet_the_turns_between(
+    home: Home, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A turn with nothing to look at ends no streak: a view whose wake raised at every commit
+    warned, traceback and all, at every one (review of part 5, 5)."""
+    home.fleet.stop()
+
+    def broken() -> None:
+        raise RuntimeError("Event loop is closed")
+
+    view = home.wake.follow(FLEET, broken)
+    with view.reading():
+        pass
+    home.settle()
+    caplog.set_level(logging.DEBUG, logger=store_wake.__name__)
+    for state in ("waiting", "working", "waiting"):
+        _do("touch_session", "ses_0000", state=state)()
+        home.settle()  # one turn looks; the rest have nothing to look at
+    assert len(_warnings(caplog)) == 1
+    assert len([r for r in caplog.records if r.levelno == logging.DEBUG]) == 2
+
+
+def test_a_wake_closed_while_a_read_looked_lets_go_of_what_the_look_opened(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remote's scans begin on other threads: one may pass the closed check just before the
+    wake's owner closes it, and its look then opens the store again (review of part 5, 6)."""
+    look = store_wake.Looker.look
+
+    def closing(self: store_wake.Looker, at: store_wake.Look) -> store_wake.Seen | None:
+        home.wake.close()
+        return look(self, at)
+
+    monkeypatch.setattr(store_wake.Looker, "look", closing)
+    with home.fleet.reading():
+        pass
+    assert home.wake._looker._connection is None and home.fleet.seen is None
+
+
 def test_a_read_that_begins_on_a_closed_wake_opens_nothing(home: Home) -> None:
     """Remote's scans run on other threads too: one may begin as the wake's owner closes it."""
     home.wake.close()
+    looks = home.wake.looks
     with home.fleet.reading():
         pass
-    assert home.wake._looker._connection is None
+    assert home.wake._looker._connection is None and home.wake.looks == looks
 
 
 def test_no_store_yet_is_no_error(tmp_path: Path) -> None:

@@ -174,6 +174,9 @@ class Looker:
             except (sqlite3.Error, OSError, ValueError):
                 self._close()  # opened again at the next look: it may be another file by then
                 return None
+            except Exception:
+                self._close()  # and the wake tells it, once a streak
+                raise
 
     def _look(self, at: Look) -> Seen:
         if self._connection is None:
@@ -381,7 +384,8 @@ class StoreWake:
         except Exception:
             self._failure_told()
         else:
-            self._failing = failed
+            if failed is not None:  # a streak ends at a look that worked, not at a quiet turn
+                self._failing = failed
 
     def _failure_told(self) -> None:
         """Tell a failure once a streak; till a turn works, the store counts as not watched."""
@@ -390,8 +394,8 @@ class StoreWake:
         self._failing = True
         log.log(level, "the store's wake failed; it goes on at its next turn", exc_info=True)
 
-    def _turn_taken(self) -> bool:
-        """The turn; whether a view's look or wake failed."""
+    def _turn_taken(self) -> bool | None:
+        """The turn; whether a view's look or wake failed, ``None`` when nothing was looked at."""
         file = _file_at(self._database)
         if file != self._file:
             self._watch.close()
@@ -407,7 +411,7 @@ class StoreWake:
                     follower.pending = follower.news = True
             due = [f for f in followers if f.pending and not f.reads and f.seen is not None]
         if not due or self.clock() - self._looked_at < COALESCE:
-            return False
+            return None
         self._looked_at = self.clock()
         failed = False
         for follower in due:
@@ -446,18 +450,38 @@ class StoreWake:
         return seen
 
     def _read_begins(self, follower: Follower) -> None:
+        """A read's start. It never raises: one that did left ``reads`` up for good, so the view
+        was never woken again, and Remote's scan, which it brackets, ran again at once and on
+        without end. What fails is told once a streak, and the view reads on its own tick."""
         with self._lock:
-            if not self._watch.readable:
-                self._watch.changed()  # its first look: a commit after this read began counts
             follower.reads += 1
             follower.pending = follower.news = False
             follower.read_at = self.clock()
             follower.wrote = frozenset()
-        # Before the read: what lands between is looked at twice. Nothing once closed: a read on
-        # another thread (Remote's) may begin as the wake's owner closes it.
-        seen = None if self._over.is_set() else self._seen(follower.look)
+        try:
+            seen = self._look_before_read(follower)
+        except Exception:
+            self._failure_told()
+            seen = None
         with self._lock:
             follower.seen = seen
+
+    def _look_before_read(self, follower: Follower) -> Seen | None:
+        """The look a read begins with: what lands between it and the read is looked at twice.
+        Nothing once closed: a read on another thread (Remote's) may begin as the wake's owner
+        closes it, and one that closed it while it looked lets go of what the look opened."""
+        with self._lock:
+            if not self._watch.readable:
+                self._watch.changed()  # its first look: a commit after this read began counts
+        if self._over.is_set():
+            return None
+        seen = self._seen(follower.look)
+        if self._over.is_set():
+            self._looker.close()
+            return None
+        if seen is not None:
+            self._failing = False
+        return seen
 
     def _read_ended(self, follower: Follower, wrote: frozenset[object]) -> None:
         with self._lock:

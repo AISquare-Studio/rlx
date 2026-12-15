@@ -13,6 +13,7 @@ On the real store, through the live sources, with a fake tmux, and with no TUI a
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -28,7 +29,14 @@ from aisquare.core import paths
 from aisquare.core.store import store_session
 from aisquare.models import TeamEvent
 from aisquare.services import fleet as fleet_service
-from aisquare.services import remote_needs, remote_server, rlxd_host, rlxd_pipe
+from aisquare.services import (
+    fleet_follow,
+    remote_needs,
+    remote_server,
+    rlxd_host,
+    rlxd_pipe,
+    store_wake,
+)
 from aisquare.services.remote_needs import (
     NEEDS_WOKEN_GAP,
     NeedsItem,
@@ -72,34 +80,40 @@ def no_rlxd(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
 
 class Home:
-    """One project, one agent at work in it, on the real store; its tmux faked."""
+    """One project, ``agents`` agents at work in it (coder-1, coder-2...), on the real store; its
+    tmux faked."""
 
-    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, agents: int = 1) -> None:
         now = datetime.now(UTC)
         self.project = _rooted(root)
         with store_session() as store:
             store.onboard_project(self.project)
-            self.session = _live_agent(
-                store,
-                self.project,
-                "coder-1",
-                state="working",
-                seen=now - timedelta(minutes=1),
-                born=now - timedelta(hours=1),
-            )
+            self.sessions = [
+                _live_agent(
+                    store,
+                    self.project,
+                    f"coder-{n}",
+                    state="working",
+                    seen=now - timedelta(minutes=1),
+                    born=now - timedelta(hours=1),
+                )
+                for n in range(1, agents + 1)
+            ]
+        self.session = self.sessions[0]
         tmux = FakeTmux()
         monkeypatch.setattr(fleet_service, "server_for", lambda socket, config=None: tmux)
         self.asked = 0
 
-    def ask(self, text: str = "Which cache?") -> None:
-        """The agent asks on the board: a card."""
+    def ask(self, text: str = "Which cache?", by: int = 0) -> None:
+        """An agent asks on the board, coder-1 unless ``by`` says another: a card, which its next
+        question replaces."""
         self.asked += 1
         with store_session() as store:
             store.add_team_event(
                 TeamEvent(
                     id=f"evt_q{self.asked}",
                     project_id=self.project.id,
-                    session_id=self.session.id,
+                    session_id=self.sessions[by].id,
                     kind="question",
                     text=text,
                     created_at=datetime.now(UTC),
@@ -331,6 +345,49 @@ def test_a_phone_that_leaves_stops_the_woken_scans_at_the_next_commit(
         watcher.stop_watching()
 
 
+@pytest.mark.parametrize("where", ["the bracket", "the store's folder"])
+def test_a_scan_that_cannot_begin_waits_for_the_next_and_never_spins(
+    where: str, runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read bracket whose entry raised left the scan's end where it was: the loop found the next
+    scan due at once, and scanned 426,763 times in a second (review of part 5, 1). What raised
+    there for real: the look at a store whose folder can't be searched (``Path.exists`` raises
+    ``PermissionError`` on Python 3.11 and 3.12)."""
+    Home(tmp_path / "web", monkeypatch)
+    app = build_app(runtime, sources=_server_sources(), dist_dir=tmp_path)
+    if where == "the bracket":
+
+        def refused(self: object) -> object:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(store_wake.Reading, "__enter__", refused)
+    else:
+
+        def unsearchable(self: object) -> bool:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(fleet_follow.StoreWatch, "changed", unsearchable)
+    tried = [0]
+    scan = RemoteNeedsWatcher.scan_needs_now
+
+    def counted(self: RemoteNeedsWatcher) -> list[NeedsItem]:
+        tried[0] += 1
+        return scan(self)
+
+    monkeypatch.setattr(RemoteNeedsWatcher, "scan_needs_now", counted)
+    watcher = RemoteNeedsWatcher(app.kit, sources=live_needs_sources, interval=30.0)
+    closed = _a_page_open(app, runtime)
+    watcher.start_watching()
+    try:
+        _until(lambda: tried[0] >= 1)
+        time.sleep(2.0)
+        assert tried[0] == 1, f"{tried[0]} scans in 2 s with the next 30 s off"
+        assert watcher.needs_watching()
+    finally:
+        watcher.stop_watching()
+        closed()
+
+
 class _Broken(StoreWake):
     """A wake whose every turn raises inside: a bug in a look."""
 
@@ -389,8 +446,10 @@ class Phone:
     """A socket whose tick is 30 s, so that what reaches it is what a scan sent; the test's own
     watcher, and the scan at :attr:`Scans.hold` held once begun."""
 
-    def __init__(self, runtime: Runtime, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.home = Home(root / "web", monkeypatch)
+    def __init__(
+        self, runtime: Runtime, root: Path, monkeypatch: pytest.MonkeyPatch, agents: int = 1
+    ) -> None:
+        self.home = Home(root / "web", monkeypatch, agents)
         self.runtime = runtime
         self.app = build_app(runtime, sources=_server_sources(), dist_dir=root, tick=30.0)
         self.client = make_client(self.app)  # no lifespan: the watcher is the test's
@@ -408,6 +467,9 @@ class Phone:
 def test_a_phone_that_went_while_a_scan_ran_gets_nothing_of_it(
     gone: str, runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Signed out, Remote turned off and past Remote's end: nothing closes the socket but the
+    checks the scan's own turn makes first. Removed: ``revoke_device`` closes it itself, before
+    the turn runs, so that case holds what the phone gets, not those checks."""
     act, code = GONE[gone]
     phone = Phone(runtime, tmp_path, monkeypatch)
     with phone.client.websocket_connect(phone.url()) as ws:
@@ -464,32 +526,40 @@ def test_a_socket_takes_one_turn_a_scan_and_reads_no_snapshot_in_it(
     assert reads[0] == read_before, "a scan's turn read a snapshot"
 
 
-@pytest.mark.parametrize("how", ["answered", "dismissed"])
+@pytest.mark.parametrize("how", ["answered under its agent's lock", "dismissed"])
 def test_a_card_answered_or_dismissed_while_a_scan_ran_is_not_sent(
     how: str, runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A quick answer, its agent's lock held, or a dismissal, after the scan began: the card goes
-    from the phones, and the scan that read it before does not send it back."""
-    phone = Phone(runtime, tmp_path, monkeypatch)
+    """After the scan began: a quick answer, which holds its agent's lock and answers under it
+    (``remote_agent_held``, the route's own), or a dismissal. The card goes from the phones, and
+    the scan, which read it before, does not send it back. That scan is woken by ANOTHER agent's
+    question, so the card is still in what it read: one agent's next question would replace its
+    card whatever the scan did. And the agent's lock, held through the scan's send, holds up
+    neither."""
+    phone = Phone(runtime, tmp_path, monkeypatch, agents=2)
     with phone.client.websocket_connect(phone.url()) as ws:
         phone.watcher.start_watching()
         try:
             assert _needs(ws) == []
-            phone.home.ask()
+            phone.home.ask("Which cache?")
             (first,) = _needs(ws)
             phone.scans.hold = 2
-            phone.home.ask("And the other one?")
+            phone.home.ask("Which port?", by=1)
             assert phone.scans.holding.wait(5)
-            if how == "answered":
-                phone.watcher.needs_answered(first["id"])
-            else:
-                record_needs_dismissal(first["id"])
-                phone.watcher.needs_forget(first["id"])
-            phone.scans.release.set()
-            (second,) = _needs(ws)
+            with contextlib.ExitStack() as held:
+                if how.startswith("answered"):
+                    lock = remote_server.remote_agent_held(phone.home.project.id, "coder-1")
+                    held.enter_context(lock)
+                    phone.watcher.needs_answered(first["id"])
+                else:
+                    record_needs_dismissal(first["id"])
+                    phone.watcher.needs_forget(first["id"])
+                phone.scans.release.set()
+                items = _needs(ws)
         finally:
             phone.watcher.stop_watching()
-    assert second["id"] != first["id"]
+    assert [item["excerpt"] for item in items] == ["Which port?"], items
+    assert first["id"] not in {item["id"] for item in items}
 
 
 def test_a_quick_answers_second_holds_when_its_own_commit_wakes_a_scan(

@@ -1084,10 +1084,12 @@ def test_a_feed_only_item_is_never_pushed(world: World) -> None:
 
 
 def test_without_a_needs_watcher_nothing_is_pushed(world: World) -> None:
+    """Two scans 3 s apart on the scan's clock, so it is the missing watcher that stops the push:
+    two at one instant stop at the 3 s rule first, and held nothing (review of part 5, 3)."""
     del world.kit.lane_state["needs"]
     item = needs_item(1)
-    world.sender.push_scan_seen([item], world.clock.now)
-    world.sender.push_scan_seen([item], world.clock.now)
+    world.sender.push_scan_seen([item], world.clock.now, 0.0)
+    world.sender.push_scan_seen([item], world.clock.now, remote_push.PUSH_SEEN_SECONDS)
     world.later(5)
     assert world.transport.sent == []
 

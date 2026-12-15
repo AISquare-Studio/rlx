@@ -4499,10 +4499,11 @@ class RemoteNeedsWatcher:
         """
         from aisquare.services import store_wake
 
-        with self._scanning, store_wake.reading(self._follower):
+        with self._scanning:
             self._woken = False  # what changes from here on is looked at once the scan ends
-            try:
-                return self._needs_scan_now()
+            try:  # the bracket's entry too: a scan that can't begin still counts as one
+                with store_wake.reading(self._follower):
+                    return self._needs_scan_now()
             finally:
                 self._scan_ended = time.monotonic()
 
