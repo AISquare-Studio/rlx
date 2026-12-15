@@ -341,12 +341,12 @@ def test_codex_is_in_the_add_menu_installed_or_not_and_says_how_to_install_it() 
 def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(width: int) -> None:
     """N2 of #861: the Kimi-key entry's name (32 cells, decision 134; 39 with RP3c's *(beta)*)
     set the ▾'s name column so wide that, at 100 columns, Codex's not-installed line wrapped,
-    its install page from the menu's left edge. Where the widest line fits, every detail starts in one column, as at 160;
-    where it would not, the column narrows to what lets every detail fit
-    (``account_menus.name_column``) and a name wider than it runs on into its own row, so every
-    entry is still drawn on one line. The Kimi-key entry has that name only beside native Kimi
-    Code's (0.10.5: else it reads *Kimi Code*, as 0.10.5 has it), so the frame lists native Kimi
-    Code; Amazon Ergo's entry is last."""
+    its install page from the menu's left edge. Where the widest line fits, every detail
+    starts in one column, as at 160; where it would not, the column narrows to what lets every
+    detail fit (``account_menus.name_column``) and a name wider than it runs on into its own
+    row, so every entry is still drawn on one line. The Kimi-key entry has that name only
+    beside native Kimi Code's (0.10.5: else it reads *Kimi Code*, as 0.10.5 has it), so the
+    frame lists native Kimi Code; Amazon Ergo's entry is last."""
     from textual.widgets import OptionList
 
     native = ClaudeInstall(installed=True, binary="/opt/bin/kimi", version="2.9.0")
