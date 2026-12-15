@@ -707,14 +707,15 @@ def test_a_stream_that_ends_well_is_read_whole_chunked_or_ended_by_its_connectio
     assert [name for name, _ in events][-2:] == ["message_delta", "message_stop"]
 
 
-@pytest.mark.usefixtures("quick")
 @pytest.mark.parametrize("late", [0.0, 0.3])
 def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(
     bridge: Bridge, late: float
 ) -> None:
     """``late``: Bedrock's head comes that long after the request, as when a busy runner holds
     a thread back (windows-py3.12, run 49606294423 shard 2/10): within the bridge's wait for
-    the head, it is still answered by its status."""
+    the head, it is still answered by its status. So the bridge waits its real
+    :data:`server.HEADERS_GRACE_S` here, never ``quick``'s 0.05 s, which such a runner
+    outlasts: the 400 then went out inside a begun stream."""
     bridge.fake.queue.append(
         Reply(
             status=400, cut=True, delay=late, error={"message": "a refusal whose body never ends"}
