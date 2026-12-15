@@ -120,8 +120,9 @@ def _with(*statuses: ClaudeAccountStatus) -> AccountsOverview:
 def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its row is #106's: its mark ⬢, the name ``/me`` gave, its five-hour window and its month
-    with their resets under them, its week a dim dash as a Kimi key slot's is, and its plan in
+    """Its row is #106's: its mark ⬢, the name ``/me`` gave, ``experimental`` under it as a beta
+    kind's slot says ``beta`` (RP3c's style), its five-hour window and its month with their
+    resets under them, its week a dim dash as a Kimi key slot's is, and its plan in
     the same words as that slot's (``Kimi Ultra``). Its action is *Log in again* (Kimi Code
     signs in by a device code, as Codex does; never *Replace key*, a key slot's). Opted in, its
     figures join the fleet line's: the month counts both Kimi accounts. Narrow, its buttons
@@ -133,7 +134,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     assert table == EVERY_AGENT_TABLE + (
         f"\n↑ ↓ {slot}  ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  "
         "Kimi Ultra Log in again Disable Remove\n"
-        "                                ↻ 2h 05m                    ↻ 18d 16h"
+        "          experimental          ↻ 2h 05m                    ↻ 18d 16h"
     )
     # Its fullest window, the month's 35%, leaves 65 as the Kimi key slot's does: (60 + 29 + 58
     # + 65 + 65) / 5. The month counts both Kimi accounts.
@@ -146,7 +147,7 @@ def test_a_kimi_code_slot_reads_in_every_column_as_the_others_whole_and_narrow(
     narrow, narrow_fleet, _ = _snapshot(overview, width=120)
     assert narrow == EVERY_AGENT_NARROW + (
         "\n↑ ↓ ⬢  owner@kimi.example    ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Ultra ⋯\n"
-        "                             ↻ 2h 05m                    ↻ 18d 16h"
+        "       experimental          ↻ 2h 05m                    ↻ 18d 16h"
     )
     assert narrow_fleet == fleet
 

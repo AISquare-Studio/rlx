@@ -884,13 +884,21 @@ DISABLED_WORD = "disabled"
 BETA_MEANS = "it works, it is new, and it may change"
 """What a beta kind of account is, for a person: the name's hover on its row says it."""
 
+EXPERIMENTAL_MEANS = "it is off until you turn it on, and it may change or go"
+"""What an experimental agent's account is, for a person (native Kimi Code's, behind
+``[experimental] kimi``): the name's hover on its row says it."""
+
+
 def stage_word(status: ClaudeAccountStatus) -> str:
     """``beta`` for an account of a kind rlx ships as beta (a Kimi Code or Amazon Ergo
-    account: its provider row's ``release_stage``), ``""`` for a stable kind's (Claude Code's,
-    Codex's)."""
+    account: its provider row's ``release_stage``), ``experimental`` for an experimental
+    agent's (native Kimi Code's: its adapter's, ``stage_mark_of``), ``""`` for a stable kind's
+    (Claude Code's, Codex's)."""
     provider = status.provider
     found = claude_provider.provider_row(provider.name) if provider is not None else None
-    return found.release_stage if found is not None and found.release_stage != "stable" else ""
+    if found is not None:
+        return found.release_stage if found.release_stage != "stable" else ""
+    return stage_mark_of(status.account.agent).strip().removeprefix("(").removesuffix(")")
 
 
 def name_text(status: ClaudeAccountStatus) -> Text:
@@ -904,7 +912,8 @@ def name_text(status: ClaudeAccountStatus) -> Text:
     An account of a beta kind (Kimi Code, Amazon Ergo: :func:`stage_word`) says ``beta`` on
     that line too, dim, after ``disabled`` where both are said: the word the add menu's
     ``(beta)`` says, where a mark after the name would be cut (``Amazon Bedrock key (beta)``
-    is wider than the column)."""
+    is wider than the column). An experimental agent's account (native Kimi Code's) says
+    ``experimental`` there, in the same way."""
     account = status.account
     text = Text(
         accounts_service.display_name(account, status.identity),
@@ -2001,7 +2010,7 @@ class AccountRow(Vertical, can_focus=True):
                 if not core.auto_selectable(account)
                 else ""
             )
-            name = text.plain.split("\n", 1)[0]  # its first line: the second, disabled or beta
+            name = text.plain.split("\n", 1)[0]  # its first line: the second, disabled or a stage
             said = f"{name}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
             if self.status.workspace is not None:
@@ -2014,6 +2023,10 @@ class AccountRow(Vertical, can_focus=True):
             found = claude_provider.provider_row(provider.name) if provider is not None else None
             stage = stage_word(self.status)
             beta = f"\n{found.label} is in {stage}: {BETA_MEANS}" if found and stage else ""
+            if stage and found is None:  # an agent's own account: its adapter's stage
+                label = core.agent_label(self.status.account.agent)
+                means = EXPERIMENTAL_MEANS if stage == "experimental" else BETA_MEANS
+                beta = f"\n{label} is {stage}: {means}"
             return f"{said}\nslot {self.ref}{plan}{model}{beta}"
         if key in (SESSION_WINDOW, MONTH_WINDOW) and (spent := spend_tooltip(self.usage)):
             return spent  # pay per token: its dollars and how they were reckoned
