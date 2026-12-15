@@ -174,7 +174,8 @@ def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
         )
     return (
         head
-        + "Claude Code runs it on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — "
+        + "Claude Code runs it on a Kimi-backed slot, Kimi Code CLI (experimental) on a slot of "
+        "its own — "
         + prog.shell_advice(
             f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
             f"<slot>; or {prog.words(*ADD_KIMI_CLI)}), or name another model",
@@ -205,7 +206,7 @@ def account_refusal(account: ClaudeAccount, model: str) -> str:
 def agent_refusal(label: str, model: str) -> str:
     """Why the agent ``label`` names cannot run the Kimi model ``model`` (Codex)."""
     runs = (
-        "Claude Code runs one on a Kimi-backed slot, Kimi Code CLI (beta) on its own"
+        "Claude Code runs one on a Kimi-backed slot, Kimi Code CLI (experimental) on its own"
         if _cli_offered()
         else "Claude Code runs one on a Kimi-backed slot"
     )

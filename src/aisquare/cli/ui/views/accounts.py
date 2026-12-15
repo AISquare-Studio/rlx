@@ -1254,13 +1254,14 @@ def add_label(name: str) -> str:
 NATIVE = "native"
 """What the add menu writes after the name of an agent that bears a Claude Code provider's name
 (Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
-parenthesis with its release stage, *Kimi Code (native, beta)* (:func:`native_name`)."""
+parenthesis with its release stage, *Kimi Code (native, experimental)* (:func:`native_name`)."""
 
 
 def native_name(label: str, agent: str) -> str:
     """``label`` with :data:`NATIVE` and ``agent``'s release stage in one parenthesis: ``Kimi
-    Code (native, beta)``, and ``Kimi Code (native)`` once the agent is stable, whose stage mark
-    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
+    Code (native, experimental)``, and ``Kimi Code (native)`` once the agent is stable, whose
+    stage mark is none (``types.stage_mark``). Two parentheses read as two asides (the manager,
+    #861)."""
     stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
     return f"{label} ({', '.join(word for word in (NATIVE, stage) if word)})"
 

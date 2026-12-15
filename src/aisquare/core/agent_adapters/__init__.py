@@ -73,10 +73,10 @@ launch; its transcript is read through its `records`, a record a later line comp
 included, on whichever page that line is; its usage is the windows its plan has (`UsageWindow`), whichever limits shown
 beside its account; its permissions step `auto` down to `ask` without a reviewer of its own
 (`approves_for_me`); its telemetry is its `telemetry_reader`'s; its screen its `screen`'s,
-or none. Its `release_stage` (a `ReleaseStage`, `stable` or `beta`) is how far aisquare's
+or none. Its `release_stage` (a `ReleaseStage`, `stable`, `beta` or `experimental`) is how far aisquare's
 support for it has come: wherever a person chooses or sees an agent (Spawn's agent picker,
 the Accounts page and `aisquare accounts`, doctor's agent rows, Welcome, `aisquare agents`,
-an `--agent` option's help) a `beta` agent's name carries `stage_mark` (`staged_label`,
+an `--agent` option's help) a `beta` or `experimental` agent's name carries `stage_mark` (`staged_label`,
 `stage_mark_of` by id) and a `stable` one's reads as it did, so leaving beta is that one
 line. Welcome offers its `install_routes`,
 `agents connect <id>` is the doctor's one-click fix for it (`onboarding.KNOWN_FIXES`' one
@@ -297,7 +297,8 @@ pasted, `services.captain.screen.typing_refused`, TL1, where the input holding t
 `services.delivery.holds`, is no dialog, and `prompt_on_screen` reads a box a few rows tall or
 an empty prompt. Its shape alone counts for nothing, as a dialog's chosen option can have it,
 and it is never asked before a paste. Claude Code's `claude_screen.input_text`, its box at any
-height; Codex's `codex.input_text`, its composer holding text; `None` reads no input so. Never
+height; Codex's `codex.input_text`, its composer holding text; Kimi Code's
+`kimi_screen.input_text`, its box (`paste_chip` its long paste's); `None` reads no input so. Never
 `AgentScreen.drawn`: the captain's `say` and the hand-over's look read that, and a draft there
 is a person's),
 `composer_on_screen` (what sits in its input box, as typed and joined with a space, `""` for an

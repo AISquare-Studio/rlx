@@ -951,8 +951,9 @@ def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
         listed = json.loads(runner.invoke(app, ["--json", "accounts", "list"]).output)
         return (
             "kimi" in core.offered_agents(),
-            "Kimi Code (beta)" in said,  # its install's line
-            "kimi (beta)]" in said,  # the last line's `[--agent codex | kimi (beta)]`
+            "Kimi Code (experimental)" in said,  # its install's line
+            "kimi (experimental)]"
+            in said,  # the last line's `[--agent codex | kimi (experimental)]`
             "kimi" in listed["installs"],
             "kimi" in handoff.other_agents("codex", which=lambda binary: "/bin/x"),
             "Kimi Code agent" in fleet_service._file_login_agents(),

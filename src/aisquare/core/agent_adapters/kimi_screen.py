@@ -131,6 +131,21 @@ def composer_text(rows: Sequence[str]) -> str | None:
     return " ".join(" ".join(body).split())
 
 
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+"""Every escape a captured row can carry (CSI, OSC, the two-byte ones), as Codex's reader drops
+them: :func:`input_text` is handed the rows as captured."""
+
+
+def input_text(lines: Sequence[str]) -> str | None:
+    """:func:`composer_text` off the rows as captured, escapes kept (``AgentScreen.
+    input_on_screen``, TL1): what the dialog guard (``services.captain.screen.typing_refused``)
+    asks right before the Enter of a line rlx pasted, where Kimi Code's own box holding that
+    text, or read empty, is no dialog. Its empty box with no turn running reads ready
+    (:func:`idle_on_screen`); a box holding the text just pasted reads as no prompt of its own,
+    and without this the guard would look for a menu there instead."""
+    return composer_text([_ESCAPES.sub("", line) for line in lines])
+
+
 def working_on_screen(rows: Sequence[str]) -> bool:
     """Whether ``rows``, Kimi Code's visible screen, show a turn running
     (``AgentScreen.working_on_screen``): its spinner row right above its prompt's box, past a
@@ -263,6 +278,7 @@ SCREEN = AgentScreen(
     screen_prompt=screen_prompt,
     composer_on_screen=composer_text,
     paste_chip=PASTE_CHIP,
+    input_on_screen=input_text,
 )
 """Kimi Code's screen reader (``KimiAdapter.screen``). Ready for a typed line is its empty
 prompt with no turn running (``AgentScreen.ready``'s default), and what a line must not go

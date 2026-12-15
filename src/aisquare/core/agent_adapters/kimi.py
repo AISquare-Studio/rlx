@@ -402,7 +402,8 @@ unpriced. Keyed by ``claude_kimi.canonical_model`` (``kimi-code/k3.1-pro`` is ``
 class KimiAdapter:
     id = AGENT
     label = LABEL
-    release_stage: ReleaseStage = "beta"
+    # Experimental in 0.10.5: behind `[experimental] kimi`, off by default (KM1).
+    release_stage: ReleaseStage = "experimental"
     mark: AgentMark | None = AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D")
     binary = "kimi"
     home_env = HOME_ENV

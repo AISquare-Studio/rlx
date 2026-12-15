@@ -150,17 +150,20 @@ class InstallRoute:
     platforms: frozenset[str] = frozenset()
 
 
-ReleaseStage = Literal["stable", "beta"]
+ReleaseStage = Literal["stable", "beta", "experimental"]
 """How far aisquare's support for an agent has come (:attr:`AgentAdapter.release_stage`):
-``stable``, or ``beta`` while a release asks its users to report what breaks. Leaving beta
-is that one line of the agent's adapter."""
+``stable``; ``beta`` while a release asks its users to report what breaks; or
+``experimental``, an agent behind a switch of its own that is off by default (native Kimi
+Code, ``[experimental] kimi``), which may change or go. Leaving either is that one line of the
+agent's adapter."""
 
 
 def stage_mark(adapter: AgentAdapter) -> str:
     """What every shared surface writes after an agent's name where a person chooses or sees
     that agent (Spawn's agent picker, the Accounts page and ``aisquare accounts``, doctor's
     agent rows, Welcome, ``aisquare agents``, an ``--agent`` option's help, persona Export's
-    destinations): ``" (beta)"`` for a ``beta`` agent, and ``""`` for a ``stable`` one, whose
+    destinations): ``" (beta)"`` for a ``beta`` agent, ``" (experimental)"`` for an
+    ``experimental`` one, and ``""`` for a ``stable`` one, whose
     name reads exactly as it did before the slot (``tests/test_release_stage.py`` holds Claude
     Code's to that)."""
     stage = adapter.release_stage
@@ -1822,8 +1825,9 @@ class AgentAdapter(Protocol):
     id: str
     label: str
     release_stage: ReleaseStage
-    """``stable``, or ``beta`` (:data:`ReleaseStage`): a beta agent's name carries
-    :func:`stage_mark` wherever a person chooses or sees it, a stable one's nothing."""
+    """``stable``, ``beta`` or ``experimental`` (:data:`ReleaseStage`): a beta or experimental
+    agent's name carries :func:`stage_mark` wherever a person chooses or sees it, a stable
+    one's nothing."""
     mark: AgentMark | None
     """Its rows' mark where one table or list holds more than one agent's accounts
     (:class:`AgentMark`: Claude Code's ``✻``, Codex's ``>_``); ``None`` for an agent with

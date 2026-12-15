@@ -453,9 +453,9 @@ def test_off_a_kimi_models_refusals_offer_no_kimi_code_cli(off: None) -> None:
 
 def test_on_a_kimi_models_refusals_offer_both_ways(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ENV, "1")
-    assert "Kimi Code CLI (beta)" in kimi_routing.no_account("k3.1-pro")
+    assert "Kimi Code CLI (experimental)" in kimi_routing.no_account("k3.1-pro")
     assert "rlx accounts add --agent kimi" in kimi_routing.no_account("k3.1-pro")
-    assert "Kimi Code CLI (beta)" in kimi_routing.agent_refusal("Codex", "k3.1-pro")
+    assert "Kimi Code CLI (experimental)" in kimi_routing.agent_refusal("Codex", "k3.1-pro")
 
 
 def test_off_a_kimi_model_is_never_routed_to_kimi_code_cli_by_its_slots(

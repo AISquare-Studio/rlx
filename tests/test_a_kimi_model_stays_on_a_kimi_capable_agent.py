@@ -276,7 +276,7 @@ def test_with_no_kimi_account_a_kimi_model_is_refused_naming_both_ways_to_add_on
     said = _refused(project, tmux)
     assert said.startswith(
         "'k3.1-pro' is a Kimi model, and no enabled account here runs one: Claude Code runs it "
-        "on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — add one ("
+        "on a Kimi-backed slot, Kimi Code CLI (experimental) on a slot of its own — add one ("
     ), said
     for way in ("accounts add --kimi", "accounts enable <slot>", "accounts add --agent kimi"):
         assert way in said, way
@@ -385,7 +385,7 @@ def test_a_kimi_model_never_runs_on_codex_whichever_rung_names_it(
     said = str(refused.value)
     assert said.startswith(
         "Codex does not run Kimi models ('k3.1-pro'): Claude Code runs one on a Kimi-backed "
-        "slot, Kimi Code CLI (beta) on its own"
+        "slot, Kimi Code CLI (experimental) on its own"
     ), said
     with pytest.raises(FleetError) as spawned:
         fleet_service.spawn(project, "coder", worktree=False, model=KIMI_MODEL, **asked)
