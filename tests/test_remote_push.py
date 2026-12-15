@@ -976,6 +976,93 @@ def test_an_item_back_inside_the_window_starts_over(world: World) -> None:
     assert len(world.transport.sent) == 2
 
 
+# --- seen for 3 s, by the scan's clock (#89) ---------------------------------------------------
+
+
+def _seen(world: World, at: float, *items: NeedsItem) -> None:
+    """One scan that ended ``at`` seconds in, on the scan thread's clock."""
+    world.watcher.items = list(items)
+    world.sender.push_scan_seen(list(items), world.clock.now, at)
+    world.sender.push_run_due()
+
+
+def test_scans_a_second_apart_push_nothing_before_the_item_was_seen_for_3_s(world: World) -> None:
+    """Scans the store woke: five in a row within 3 s were "two scans in a row" four times."""
+    item = needs_item(1)
+    for at in (0.0, 1.0, 2.0, 2.5, 2.9):
+        _seen(world, at, item)
+        world.later(5)
+        assert world.transport.sent == [], at
+    _seen(world, 3.0, item)
+    world.later(5)
+    assert len(world.transport.sent) == 2, "one push to each phone, once seen for 3 s"
+
+
+def test_a_clock_that_went_back_ages_no_item(world: World) -> None:
+    item = needs_item(1)
+    _seen(world, 10.0, item)
+    _seen(world, 5.0, item)  # gone back: counted from here
+    _seen(world, 7.0, item)
+    world.later(5)
+    assert world.transport.sent == [], "2 s since the clock went back"
+    _seen(world, 8.0, item)
+    world.later(5)
+    assert len(world.transport.sent) == 2
+
+
+def test_an_item_replaced_within_3_s_is_never_pushed_and_what_replaced_it_once(
+    world: World,
+) -> None:
+    """A card read off a notice, then under another id once the transcript has the call: a
+    scan the notice woke may come between the two."""
+    first, then = needs_item(1), needs_item(2)
+    _seen(world, 0.0, first)
+    for at in (1.0, 2.0, 3.0, 4.0):
+        _seen(world, at, then)
+    world.later(5)
+    assert [payload["ids"] for _, payload in world.pushes()] == [[then.id], [then.id]]
+    world.later(25)
+    _seen(world, 7.0, then)
+    world.later(5)
+    assert len(world.transport.sent) == 2
+
+
+def test_a_push_service_that_held_the_sender_10_s_ages_no_item(world: World) -> None:
+    """The time is the scan's, taken on its thread as it ends (``enqueue_needs_push``). Taken by
+    the sender as it got to the scan, a send held 10 s by a push service aged by 10 s an item
+    the scans had seen for half a second."""
+    ticks = [0.0]
+    sender = RemotePushSender(
+        world.kit, transport=world.transport, clock=world.clock, ticks=lambda: ticks[0]
+    )
+    item = needs_item(1)
+    world.watcher.items = [item]
+
+    def scan_ends_at(at: float) -> None:
+        ticks[0] = at
+        sender.enqueue_needs_push([item], world.clock.now)
+
+    def sender_takes_it_at(at: float) -> None:
+        ticks[0] = at
+        sender._queue.put(remote_push._STOP)
+        sender.push_sender_loop()
+
+    def sender_wakes_at(at: float) -> None:
+        ticks[0] = at
+        sender.push_run_due()
+
+    scan_ends_at(0.0)
+    sender_takes_it_at(0.0)
+    scan_ends_at(0.5)
+    sender_takes_it_at(10.5)  # a send held it 10 s
+    sender_wakes_at(16.0)
+    assert world.transport.sent == [], "seen for half a second"
+    scan_ends_at(16.5)
+    sender_takes_it_at(16.5)
+    sender_wakes_at(22.0)
+    assert len(world.transport.sent) == 2, "seen since 0 s, two scans and more"
+
+
 def test_an_item_whose_push_after_is_ahead_is_pushed_after_it_once(world: World) -> None:
     item = needs_item(1, push_after=T0 + timedelta(minutes=5))
     while world.clock.now < T0 + timedelta(minutes=5) - timedelta(seconds=3):
