@@ -2838,24 +2838,61 @@ fn the_fleet_and_board_events_the_watcher_tells_validate_and_nothing_else_does()
         json!({"schema_version": 1, "seq": 7, "time": "2026-12-15T12:00:00.000Z",
                "topic": topic, "type": r#type, "data": data})
     };
-    let spawned = event("fleet", "fleet.agent_spawned",
-        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": "pty_1"}));
+    let spawned = event(
+        "fleet",
+        "fleet.agent_spawned",
+        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": "pty_1"}),
+    );
     assert_valid("fleet-event.json", &spawned);
     assert_valid("event.json", &spawned);
-    let tmux = event("fleet", "fleet.agent_spawned",
-        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": null}));
+    let tmux = event(
+        "fleet",
+        "fleet.agent_spawned",
+        json!({"agent_id": "agt_1", "project": "prj_1", "role": "coder", "pty_id": null}),
+    );
     assert_valid("fleet-event.json", &tmux);
-    assert_valid("fleet-event.json", &event("fleet", "fleet.agent_ended",
-        json!({"agent_id": "agt_1", "status": null})));
-    assert_valid("board-event.json", &event("board", "board.task_changed",
-        json!({"project": "prj_1", "task_id": "tsk_1", "status": "todo"})));
-    assert_valid("board-event.json", &event("board", "board.note_added",
-        json!({"project": "prj_1", "seq": 41})));
-    let words = event("fleet", "fleet.agent_state",
-        json!({"agent_id": "agt_1", "state": "waiting", "text": "an agent's own words"}));
-    assert!(!validator("fleet-event.json").is_valid(&words), "a field nobody checked");
-    let elsewhere = event("board", "board.note_added", json!({"project": "p", "seq": 1}));
-    assert!(!validator("fleet-event.json").is_valid(&elsewhere), "another topic");
+    assert_valid(
+        "fleet-event.json",
+        &event(
+            "fleet",
+            "fleet.agent_ended",
+            json!({"agent_id": "agt_1", "status": null}),
+        ),
+    );
+    assert_valid(
+        "board-event.json",
+        &event(
+            "board",
+            "board.task_changed",
+            json!({"project": "prj_1", "task_id": "tsk_1", "status": "todo"}),
+        ),
+    );
+    assert_valid(
+        "board-event.json",
+        &event(
+            "board",
+            "board.note_added",
+            json!({"project": "prj_1", "seq": 41}),
+        ),
+    );
+    let words = event(
+        "fleet",
+        "fleet.agent_state",
+        json!({"agent_id": "agt_1", "state": "waiting", "text": "an agent's own words"}),
+    );
+    assert!(
+        !validator("fleet-event.json").is_valid(&words),
+        "a field nobody checked"
+    );
+    let elsewhere = event(
+        "board",
+        "board.note_added",
+        json!({"project": "p", "seq": 1}),
+    );
+    assert!(
+        !validator("fleet-event.json").is_valid(&elsewhere),
+        "another topic"
+    );
     let hello = json!({"type": "hello", "protocol": rlxd_proto::WATCH_PROTOCOL, "pid": 4243,
         "rlx_version": "0.11.0"});
     assert_valid("watch-output.json", &hello);
@@ -2867,7 +2904,10 @@ fn the_fleet_and_board_events_the_watcher_tells_validate_and_nothing_else_does()
         json!({"type": "board.note_added", "data": {"project": "p", "seq": 1}, "more": 1}),
         json!({"type": "board.note_added", "data": {"project": "p", "seq": 1, "more": 1}}),
     ] {
-        assert!(!validator("watch-output.json").is_valid(&refused), "{refused}");
+        assert!(
+            !validator("watch-output.json").is_valid(&refused),
+            "{refused}"
+        );
         assert!(rlxd_proto::WatchOutput::read(refused.to_string().as_bytes()).is_err());
     }
     let topics = json!({"type": "topics", "topics": ["fleet", "board"]});

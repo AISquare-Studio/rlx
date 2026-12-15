@@ -2008,14 +2008,29 @@ mod tests {
         };
         let fleet_gap = (4, json!({"from": 2, "to": 4, "topics": ["fleet"]}));
         let board_gap = (5, json!({"from": 5, "to": 5, "topics": ["board"]}));
-        assert_eq!(gap(&read_all(&bus, &mut fleet_tui)), [fleet_gap.clone()]);
-        assert_eq!(gap(&read_all(&bus, &mut board_cli)), [board_gap.clone()]);
+        assert_eq!(
+            gap(&read_all(&bus, &mut fleet_tui)),
+            std::slice::from_ref(&fleet_gap)
+        );
+        assert_eq!(
+            gap(&read_all(&bus, &mut board_cli)),
+            std::slice::from_ref(&board_gap)
+        );
         assert_eq!(gap(&read_all(&bus, &mut every_app)), [fleet_gap, board_gap]);
         assert_eq!(gap(&read_all(&bus, &mut every_remote)), [], "never remote");
         assert_eq!(gap(&read_all(&bus, &mut gate_app)), [], "not the gate's");
-        assert_eq!(gap(&read_all(&bus, &mut daemon_cli)), [], "not filed under daemon");
+        assert_eq!(
+            gap(&read_all(&bus, &mut daemon_cli)),
+            [],
+            "not filed under daemon"
+        );
         let mut replayed = bus
-            .cursor(topics_of(&[topics::FLEET]), Some(0), false, reader(Role::Cli))
+            .cursor(
+                topics_of(&[topics::FLEET]),
+                Some(0),
+                false,
+                reader(Role::Cli),
+            )
             .unwrap();
         assert_eq!(seqs(&read_all(&bus, &mut replayed)), [4], "replayed too");
     }
@@ -2024,7 +2039,13 @@ mod tests {
     fn a_gap_for_any_other_topic_or_a_wider_audience_is_refused_and_takes_no_seq() {
         let dir = Dir::new();
         let bus = dir.bus(CAPACITY);
-        for topic in [topics::GATE, topics::NEEDS_YOU, topics::DAEMON, topics::PTY, "nope"] {
+        for topic in [
+            topics::GATE,
+            topics::NEEDS_YOU,
+            topics::DAEMON,
+            topics::PTY,
+            "nope",
+        ] {
             assert!(
                 matches!(
                     bus.publish_gap(Audience::LOCAL, topic, 1),

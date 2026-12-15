@@ -296,7 +296,9 @@ async fn serve_until_stopped(
             warning!("connections still not closed after their abort");
         }
     }
-    // The reverse of the start: the service's tray, then its child, then the brain.
+    // The reverse of the start: the fleet watcher, the service's tray, then its child, then
+    // the brain.
+    daemon.watcher().stop().await;
     daemon.service().stop().await;
     daemon.brain().stop().await;
     // No PTY outlives rlxd: each process and its group end before it does.

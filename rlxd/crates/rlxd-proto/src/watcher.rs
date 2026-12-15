@@ -484,7 +484,13 @@ mod tests {
 
     #[test]
     fn no_other_topic_decodes() {
-        for r#type in ["needs_you.raised", "gate.paired", "run.done", "daemon.gap", "fleet.x"] {
+        for r#type in [
+            "needs_you.raised",
+            "gate.paired",
+            "run.done",
+            "daemon.gap",
+            "fleet.x",
+        ] {
             let line = json!({"type": r#type, "data": {"id": "x"}});
             assert!(read(line).is_err(), "{type}");
         }
@@ -492,8 +498,10 @@ mod tests {
 
     #[test]
     fn an_empty_or_long_id_a_zero_seq_and_a_long_line_are_refused() {
-        let state = |agent: &str| json!({"type": "fleet.agent_state", "data": {
-            "agent_id": agent, "state": "working"}});
+        let state = |agent: &str| {
+            json!({"type": "fleet.agent_state", "data": {
+            "agent_id": agent, "state": "working"}})
+        };
         assert!(read(state("")).is_err());
         assert!(read(state(&"a".repeat(ID_MAX))).is_ok());
         assert!(read(state(&"a".repeat(ID_MAX + 1))).is_err());
