@@ -146,23 +146,33 @@ BrowserOpt = Annotated[
     ),
 ]
 
+
+def staged_kind(row: claude_provider.Provider) -> str:
+    """``Kimi Code (beta)``: a kind of account on another provider's key as its option's help
+    opens, by its name and its stage's mark (``types.stage_mark``), as the app's add menu
+    names it."""
+    return row.label + row.stage_mark
+
+
 KimiOpt = Annotated[
     bool,
     typer.Option(
         "--kimi",
-        help="A Claude Code account backed by your Kimi Code subscription: asks for the Kimi "
-        "Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code "
-        "runs on Kimi. Again later: replaces that slot's key in place.",
+        help=f"{staged_kind(claude_provider.KIMI_ROW)}: a Claude Code account backed by your "
+        "Kimi Code subscription. Asks for the Kimi Code Console key (hidden), checks it with "
+        "Kimi, and makes a slot whose Claude Code runs on Kimi. Again later: replaces that "
+        "slot's key in place.",
     ),
 ]
 ErgoOpt = Annotated[
     bool,
     typer.Option(
         "--ergo",
-        help="A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an "
-        "Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with "
-        "Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local "
-        "Bedrock bridge. Again later: replaces that slot's key in place.",
+        help=f"{staged_kind(claude_provider.ERGO_ROW)}: a Claude Code account on Amazon Ergo, "
+        "billed to your AWS account. Asks for an Amazon Bedrock API key (hidden; long-term, "
+        "from the Bedrock console), checks it with Bedrock, and makes a slot whose Claude Code "
+        "runs on Ergo through rlx's own local Bedrock bridge. Again later: replaces that "
+        "slot's key in place.",
     ),
 ]
 KeyFileOpt = Annotated[

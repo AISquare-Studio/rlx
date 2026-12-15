@@ -493,8 +493,12 @@ def account_name(account: ClaudeAccount, statuses: Iterable[ClaudeAccountStatus]
 def account_choice(status: ClaudeAccountStatus) -> str:
     """``2 · me@example.com``, ``3 · work · w@example.com`` for an aliased one: the slot, then
     who it is as the Accounts page and the target picker name it (Q1), never its built-in
-    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one."""
+    ``account 2`` (finding 7 of #4295); ``2 · not signed in`` for one signed in as no one. An
+    account of a beta kind names it with its mark (``4 · Kimi Code key (beta)``,
+    ``AccountProvider.stage_mark``), as the add menu does."""
     who = status.identity.email if status.identity is not None else "not signed in"
+    if status.identity is not None and status.provider is not None:
+        who += status.provider.stage_mark
     named = [status.account.alias, who] if status.account.alias else [who]
     return " · ".join([str(status.account.slot), *named])
 
