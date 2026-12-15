@@ -18,3 +18,4 @@ What it does, the test decides with files in `$RLX_HOME`:
   writes it under another name and renames it into place). Each is said once.
 - `fake-watch-dies`: it exits 1 as it starts, a crash loop rlxd restarts with backoff.
 - `fake-watch-protocol`: the watcher protocol its hello names, instead of 1.
+- `fake-watch.early`: lines it writes before its hello, at each start.

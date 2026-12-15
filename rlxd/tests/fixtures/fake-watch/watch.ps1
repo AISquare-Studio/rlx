@@ -16,6 +16,10 @@ if (Test-Path (Join-Path $dir 'fake-watch-dies')) {
 $protocol = 1
 $named = Join-Path $dir 'fake-watch-protocol'
 if (Test-Path $named) { $protocol = [int]((Get-Content $named -Raw).Trim()) }
+$early = Join-Path $dir 'fake-watch.early'
+if (Test-Path $early) {
+    foreach ($said in [System.IO.File]::ReadAllLines($early)) { $out.WriteLine($said) }
+}
 $out.WriteLine('{"type":"hello","protocol":' + $protocol + ',"pid":' + $PID + ',"rlx_version":"0.0.0"}')
 $out.Flush()
 $queue = Join-Path $dir 'fake-watch.queue'

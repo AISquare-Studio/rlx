@@ -17,6 +17,9 @@ protocol=1
 if [ -f "$home/fake-watch-protocol" ]; then
   protocol="$(cat "$home/fake-watch-protocol")"
 fi
+if [ -f "$home/fake-watch.early" ]; then
+  cat "$home/fake-watch.early"
+fi
 printf '%s\n' "{\"type\":\"hello\",\"protocol\":$protocol,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
 # What the test queues is said as it comes: a file renamed into place, never half written.
 # The loop ends with this script, however it ends: a test may kill the script alone.

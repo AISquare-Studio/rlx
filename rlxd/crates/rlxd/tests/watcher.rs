@@ -340,7 +340,9 @@ fn it_can_say_nothing_but_the_five_types_and_no_line_over_64_kib() {
     ];
     let mut lines: Vec<String> = refused.iter().map(Value::to_string).collect();
     lines.push("not json".to_owned());
-    lines.push(spawned(&"a".repeat(70 * 1024)));
+    // A good line but for its length: 70 KiB of the whitespace JSON allows between fields.
+    let long = spawned("agt_long").replacen(',', &format!(",{}", " ".repeat(70 * 1024)), 1);
+    lines.push(long);
     lines.push(spawned("agt_ok"));
     say(&home, &lines);
     let seen = everything.until("the good line", |e| e["type"] == "fleet.agent_spawned");
@@ -351,6 +353,28 @@ fn it_can_say_nothing_but_the_five_types_and_no_line_over_64_kib() {
         everything.within(Duration::from_millis(500)).is_empty(),
         "something more was published"
     );
+}
+
+#[test]
+fn what_it_says_before_its_hello_is_never_published() {
+    let home = home_lingering(60_000);
+    std::fs::write(
+        home.root().join("fake-watch.early"),
+        format!("{}\n", spawned("agt_early")),
+    )
+    .unwrap();
+    home.start();
+    let fleet = Follower::of(&home, &["fleet"]);
+    let first = fleet.until("fleet's start gap", |e| is_gap_of(e, "fleet"));
+    assert!(
+        of_type(&first, "fleet.agent_spawned").is_empty(),
+        "{first:#?}"
+    );
+    say(&home, &[spawned("agt_after")]);
+    let seen = fleet.until("the line after", |e| e["type"] == "fleet.agent_spawned");
+    let told = of_type(&seen, "fleet.agent_spawned");
+    assert_eq!(told.len(), 1, "{seen:#?}");
+    assert_eq!(told[0]["data"]["agent_id"], "agt_after");
 }
 
 #[test]
