@@ -4438,6 +4438,7 @@ def fleet_headroom(
     readings: Mapping[int, ClaudeUsage],
     *,
     now: datetime | None = None,
+    held_out: bool = False,
 ) -> HeadroomSummary:
     """How much room the fleet has LEFT, from readings already taken. No network; on disk, only
     each slot's marker, which says whether a Kimi slot is in automatic selection
@@ -4468,7 +4469,9 @@ def fleet_headroom(
       accounts at 90 % and 20 % used have 0.9 of 2 left); ``week resets soonest`` the
       account whose week resets first, and when.
 
-    ``accounts`` are the accounts to summarise (disabled ones are skipped);
+    ``accounts`` are the accounts to summarise (disabled ones are skipped, and so is one an
+    automatic pick is held out of until its owner enables it, a Kimi slot not opted in, unless
+    ``held_out``: :func:`read_fleet_headroom` counts those too);
     ``readings`` is slot → reading (:func:`cached_usage`'s, for one agent's accounts, whose
     numbers are their own: ``read_fleet_headroom``), and an account without one has not been
     read yet; :func:`fleet_headroom_by_account` takes readings by agent and number, for every
@@ -4478,7 +4481,7 @@ def fleet_headroom(
     are already empty (``_without_reset_windows``).
     """
     keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
-    return fleet_headroom_by_account(accounts, keyed, now=now)
+    return fleet_headroom_by_account(accounts, keyed, now=now, held_out=held_out)
 
 
 def fleet_headroom_by_account(
@@ -4486,13 +4489,19 @@ def fleet_headroom_by_account(
     readings: Mapping[AccountKey, ClaudeUsage],
     *,
     now: datetime | None = None,
+    held_out: bool = False,
 ) -> HeadroomSummary:
     """:func:`fleet_headroom`, from readings by :data:`AccountKey` (:func:`usage_by_account`'s):
     each account counts on its own, two in one number (a 0.9.2 rollback's) too (#106). The
     per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
     as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
-    and ``week_left_by_account`` give each account's."""
-    enabled = [account for account in accounts if counts_in_fleet(account)]
+    and ``week_left_by_account`` give each account's. ``held_out``: every account that is not
+    disabled counts, one held out of automatic selection too (:func:`counts_in_fleet`)."""
+    enabled = [
+        account
+        for account in accounts
+        if (not account.disabled if held_out else counts_in_fleet(account))
+    ]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4696,6 +4705,12 @@ def read_fleet_headroom(
     ``accounts`` defaults to ``agent``'s accounts in the arranged list (Claude Code's: the
     status line's dot is the room left across the Claude accounts); a slot that is not
     signed in is never fetched, and with none signed in the level is ``empty``.
+
+    Enabled here is not disabled: an account held out of automatic selection until its owner
+    opts it in (a Kimi slot, decision 100) counts, as its usage was always read here. It is
+    one a spawn, a role's preset or a default can name, so the sidebar's line and the tray
+    count it; two signed-in Kimi Code accounts read ``0 accounts`` (the owner, 2026-12-15).
+    What an automatic pick may take is :func:`counts_in_fleet`'s to say, as before.
     """
     listed = (
         [account for account in list_accounts() if account.agent == agent]
@@ -4705,7 +4720,7 @@ def read_fleet_headroom(
     signed = signed_in_slots(listed, now=now)
     candidates = [account for account in listed if not account.disabled and account.slot in signed]
     readings = cached_usage(candidates, max_age=max_age, force=force, now=now, fetch=fetch)
-    summary = fleet_headroom(candidates, readings, now=now)
+    summary = fleet_headroom(candidates, readings, now=now, held_out=True)
     write_statusline_fleet(summary, candidates, now=now, readings=readings)
     return summary
 
