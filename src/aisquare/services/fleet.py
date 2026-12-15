@@ -9220,9 +9220,9 @@ class Hold:
         store, and read as no hold: one far in the future would otherwise hold the project
         for good.
 
-        A busy or power saver hold ends at most :data:`HELD_SPAWN_WAIT` after it began (AD1),
-        however far off the store says: one a build before it wrote for five minutes is read
-        as ending then, so no reader answers by an older reading."""
+        A hold ends at most :data:`HELD_SPAWN_WAIT` after it began (AD1), however far off the
+        store says: one a build before it wrote for minutes is read as ending then, so no
+        agent is told to wait longer, nor answered by an older reading."""
         try:
             said = json.loads(text)
             held_at = datetime.fromisoformat(said["held_at"])
@@ -9244,8 +9244,7 @@ class Hold:
         except (OverflowError, ValueError, OSError):
             return None
         name = name if isinstance(name, str) else ""
-        if not burst:
-            until = min(until, held_at + HELD_SPAWN_WAIT)
+        until = min(until, held_at + HELD_SPAWN_WAIT)
         return cls(project_id, held_at, until, signal, name, burst=burst, saver=saver)
 
 
@@ -9415,10 +9414,11 @@ def _admit_by_load(
 
 
 HELD_SPAWN_WAIT = timedelta(seconds=15)
-"""The longest an agent's held spawn waits (AD1): a busy hold lasts at most this long, so the
-reading a retry is answered by is never older, and its retry never further out. Five minutes
-of ``busy_hold_minutes`` held the owner's own press, with no way past it. A burst hold's retry
-is when its oldest admit ages out (:func:`_admit_by_burst`), read afresh at every spawn."""
+"""The longest an agent's held spawn waits (AD1): a busy, burst or power saver hold lasts at
+most this long, so the reading a retry is answered by is never older, and its retry never
+further out. Five minutes of ``busy_hold_minutes`` held the owner's own press, with no way
+past it. A burst retry is answered by its admits read again (:func:`_admit_by_burst`): the
+guard still admits ``busy_burst`` per window, and holds the next for 15 s at a time."""
 
 
 def _busy_hold(minutes: float) -> timedelta:
@@ -9535,9 +9535,10 @@ def _admit_by_burst(
     project's finished workers are stopped, and a project they take below the floor is
     admitted; else the project is held, as a busy machine holds it (``capacity_busy``, a hold
     with its retry, the watcher's wake), until the oldest admit that fills the burst is
-    ``busy_hold_minutes`` old, before anything is started. A person's press (``press``, AD1)
-    is held in a person's words (:class:`BusyHeld`), or with *Spawn anyway* started,
-    unsettled and logged."""
+    ``busy_hold_minutes`` old, before anything is started. An agent's retry is due at most
+    :data:`HELD_SPAWN_WAIT` out (AD1), and is answered by the admits read again then, as
+    every burst retry is. A person's press (``press``) is held in a person's words
+    (:class:`BusyHeld`), or with *Spawn anyway* started, unsettled and logged."""
     floor, burst = _busy_floor(config), _busy_burst(config)
     if burst <= 0:
         return _Seats(None)
@@ -9560,7 +9561,7 @@ def _admit_by_burst(
         return _spawned_anyway(
             project, press, "burst", live=live, floor=floor, signal=signal, notes=notes
         )
-    fresh = Hold(project.id, now, retry, signal, _name(project), True)
+    fresh = Hold(project.id, now, min(retry, now + HELD_SPAWN_WAIT), signal, _name(project), True)
     try:
         with store_session() as store:
             hold = _hold_project(store, fresh, live=live, floor=floor)
@@ -9611,13 +9612,15 @@ def _verify_burst(store: ContextStore, stored: FleetAgent, seats: _Seats) -> Non
     store.end_fleet_agent(stored.id, ended_by="stopped")  # backed out on purpose
     live = len(_counted_agents(store, stored.project_id))
     signal = _burst_signal(seats.burst, seats.hold_minutes)
-    fresh = Hold(stored.project_id, now, retry, signal, seats.project_name, burst=True)
+    until = min(retry, now + HELD_SPAWN_WAIT)
+    fresh = Hold(stored.project_id, now, until, signal, seats.project_name, burst=True)
     hold = _hold_project(store, fresh, live=live, floor=seats.floor)
     raise CapacityRefused(
         "capacity_busy",
         f"that would be {seats.burst + 1} agents started above busy_floor = {seats.floor} "
         f"in the last {seats.hold_minutes:g} min (busy_burst = {seats.burst}) — another "
-        f"spawn took the burst's last seat while this one was starting; {_retry(hold, now)}",
+        f"spawn took the burst's last seat while this one was starting; "
+        f"{_retry_soon(hold, now)}",
         retry_at=hold.until,
     )
 
@@ -9679,12 +9682,12 @@ def _burst_signal(burst: int, minutes: float) -> str:
 
 
 def _burst_held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime) -> str:
-    """A burst hold's refusal: the admits, the floor, and the earliest retry."""
+    """A burst hold's refusal, as an agent reads it (AD1): the admits, the floor, and the
+    retry, said once and at most :data:`HELD_SPAWN_WAIT` out; no setting to edit."""
     return (
         f"{_name(project)} is held, nothing started: it runs {live} live agents "
         f"(busy_floor = {floor}) and the machine is calm, but {hold.signal} — the load "
-        f"average moves minutes behind a burst of spawns; {_retry(hold, now)}; "
-        "busy_burst = 0 in [fleet] turns the guard off"
+        f"average moves minutes behind a burst of spawns; {_retry_soon(hold, now)}"
     )
 
 
@@ -9759,22 +9762,10 @@ def _held(project: ProjectInfo, live: int, floor: int, hold: Hold, now: datetime
 
 
 def _retry_soon(hold: Hold, now: datetime) -> str:
-    """``retry in 15s``: a busy or power saver hold's retry, at most :data:`HELD_SPAWN_WAIT`
-    out; the exact time is the refusal's ``retry_at`` (``--json``'s ``hint``)."""
+    """``retry in 15s``: a hold's retry, at most :data:`HELD_SPAWN_WAIT` out, said once; the
+    exact time is the refusal's ``retry_at`` (``--json``'s ``hint``)."""
     left = max(math.ceil((hold.until - now).total_seconds()), 0)
     return f"retry in {left}s"
-
-
-def _retry(hold: Hold, now: datetime) -> str:
-    """``retry at <time> or later (in 4m 59s); while `aisquare watch` runs, …``: a hold's
-    retry, read by whoever was refused: the owner, or the project's manager, which auto
-    admission never holds (review of RC092-MI, round 2, M1), so the one it names is never
-    the one it refused."""
-    left = max(int((hold.until - now).total_seconds()), 0)
-    at = hold.until.astimezone().isoformat(timespec="seconds")
-    return f"retry at {at} or later (in {left // 60}m {left % 60:02d}s)" + prog.shell_advice(
-        f"; while `{prog.word()} watch` runs, it wakes this project's manager when a seat frees up"
-    )
 
 
 @dataclass(frozen=True)

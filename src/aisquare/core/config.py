@@ -907,7 +907,9 @@ class FleetSettings(BaseModel):
     calm machine the only per-project bound is ``busy_burst``, the new agents a project
     above the floor is admitted per ``busy_hold_minutes`` (default 2; ``0`` turns the guard
     off), since the load average moves minutes after a burst of spawns does; one more is
-    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old.
+    held as a busy one is (``capacity_busy``), until the oldest of those admits is that old;
+    an agent's retry is due within 15 seconds and counted again then, and a person's press
+    can *Spawn anyway* past it (AD1).
     Busy is any one of: the 5-minute load average per logical CPU at ``busy_load_per_cpu``,
     Linux's CPU pressure (``some avg60``) at ``busy_cpu_psi`` (``0`` turns either off),
     memory pressure at ``busy_memory``, macOS's thermal pressure at ``busy_thermal``

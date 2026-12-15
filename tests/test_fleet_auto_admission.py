@@ -1007,7 +1007,7 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     """REVIEW-485 M2: with the machine calm, auto had no per-project number, and a fan-out was
     admitted in full before load5 moved. The floor's 3 and then ``busy_burst`` (2) more are
     admitted; the next is held like a busy one, until the oldest admit above the floor is
-    ``busy_hold_minutes`` old."""
+    ``busy_hold_minutes`` old: told to retry in 15 s at most (AD1), and counted again then."""
     _three(project)
     now[0] = NOW + timedelta(minutes=1)
     _coder(project)
@@ -1022,11 +1022,11 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     with pytest.raises(fleet_service.CapacityRefused) as held:
         _coder(project)
     assert held.value.code == "capacity_busy"
-    assert held.value.retry_at == NOW + timedelta(minutes=6), "the oldest admit ages out"
+    assert held.value.retry_at == NOW + timedelta(minutes=3, seconds=15), "15 s at most"
     message = str(held.value)
     assert "is held, nothing started: it runs 5 live agents (busy_floor = 3)" in message
     assert "burst: 2 agents started above busy_floor in the last 5 min, busy_burst = 2" in message
-    assert "busy_burst = 0 in [fleet] turns the guard off" in message
+    assert message.endswith("; retry in 15s") and "[fleet]" not in message, message
     assert len(tmux.spawned) == 5, "nothing started"
     [hold] = fleet_service.holds()
     assert hold.burst and hold.until == held.value.retry_at and hold.signal.startswith("burst")
@@ -1038,7 +1038,7 @@ def test_a_calm_machine_admits_busy_burst_past_the_floor_then_holds_the_next(
     assert fleet_service.holds() == [], "admitted: the hold is forgotten"
     with pytest.raises(fleet_service.CapacityRefused) as again:
         _coder(project)
-    assert again.value.retry_at == NOW + timedelta(minutes=7)
+    assert again.value.retry_at == NOW + timedelta(minutes=6, seconds=15)
 
 
 def test_below_the_floor_a_project_is_admitted_while_its_burst_is_full(
@@ -1117,7 +1117,8 @@ def test_spawns_that_race_into_the_burst_back_their_row_out(
     assert raced.value.code == "capacity_busy"
     assert tmux.killed == ["%5"] and len(_live(project)) == 4
     [hold] = fleet_service.holds()
-    assert hold.burst and raced.value.retry_at == hold.until == NOW + timedelta(minutes=5)
+    # AD1: an agent's retry is due in 15 s, its admits counted again then.
+    assert hold.burst and raced.value.retry_at == hold.until == NOW + timedelta(seconds=15)
     assert len(_ledger(project)) == 2, "the backed-out row records no admit"
 
 
@@ -1176,7 +1177,7 @@ def test_spawns_started_in_parallel_below_the_floor_settle_to_the_floor_plus_the
     assert len(tmux.killed) == refused, "each backed-out window is killed"
     if refused:
         [hold] = fleet_service.holds()
-        assert hold.burst and hold.until == NOW + timedelta(minutes=5)
+        assert hold.burst and hold.until == NOW + timedelta(seconds=15)  # AD1: 15 s at most
         with pytest.raises(fleet_service.CapacityRefused):
             _coder(project)  # sequential, at 5 live: held before anything starts
         assert len(tmux.killed) == refused

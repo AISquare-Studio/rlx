@@ -460,6 +460,40 @@ def test_a_hold_an_older_build_wrote_for_minutes_answers_for_15_s_at_most(
     assert _coder(project).label == "coder-4", "calm, read now"
 
 
+def test_an_agents_spawn_held_by_the_burst_guard_retries_in_15_s_and_is_counted_again(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    machine: Machine,
+    now: list[datetime],
+) -> None:
+    """The manager's own case (the contract's ADDED section): a calm machine, five agents,
+    two of them just started. The sixth, an agent's, is told to retry in 15 s, not in
+    minutes, with no setting to edit; retried then, the admits are counted again and it is
+    held again; once the oldest admit ages out of the window, it starts. The guard still
+    admits two per window."""
+    _at_the_floor(project)
+    now[0] = NOW + timedelta(minutes=1)
+    _coder(project)
+    _coder(project)
+    now[0] = NOW + timedelta(minutes=2)
+    with pytest.raises(fleet_service.CapacityRefused) as held:
+        _coder(project)
+    message = str(held.value)
+    assert held.value.retry_at == now[0] + timedelta(seconds=15)
+    assert message.endswith("burst of spawns; retry in 15s"), message
+    assert "[fleet]" not in message and message.count("retry") == 1, message
+    [hold] = fleet_service.holds()
+    assert hold.burst and hold.until == now[0] + timedelta(seconds=15)
+    now[0] += timedelta(seconds=15)
+    with pytest.raises(fleet_service.CapacityRefused) as again:
+        _coder(project)
+    assert again.value.retry_at == now[0] + timedelta(seconds=15), "counted again, held again"
+    now[0] = NOW + timedelta(minutes=6)  # the first admit is five minutes old
+    assert _coder(project).label == "coder-6"
+    assert len(tmux.spawned) == 6
+
+
 def test_the_clis_json_says_a_retry_15_s_out(
     tmux: FakeTmux,
     claude_on_path: Path,
