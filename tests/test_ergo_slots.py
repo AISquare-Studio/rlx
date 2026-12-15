@@ -10,6 +10,7 @@ made in a redirected home (``fake_home``), and every key is a fake.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 import sys
@@ -241,9 +242,10 @@ def test_the_usual_api_key_403_names_the_permissions_aws_named_and_the_call_need
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, key_refused: bool | None
 ) -> None:
     """Round 2, MINOR 2: an API key whose IAM user lacks ``bedrock:CallWithBearerToken`` is the
-    usual 403. The advice named ``InvokeModel`` (never called: the bridge streams) and left out
-    the permission AWS had just named. It says both the call needs, as EG1's Doctor does, whether
-    the bridge read the 403 as IAM or could not tell."""
+    usual 403. The advice left out the permission AWS had just named. It says each one the
+    bridge's calls need, as EG1's Doctor does, whether the bridge read the 403 as IAM or could
+    not tell: the use of the key, the streamed call, and ``InvokeModel`` for a call without a
+    stream (Claude Code asks for one when a stream fails)."""
     _use(
         monkeypatch,
         Bedrock(
@@ -261,7 +263,7 @@ def test_the_usual_api_key_403_names_the_permissions_aws_named_and_the_call_need
     advice = said.split(" — ", 1)[1]  # what follows AWS's own words
     assert "bedrock:CallWithBearerToken" in advice
     assert "bedrock:InvokeModelWithResponseStream" in advice
-    assert "bedrock:InvokeModel " not in advice and "bedrock:InvokeModel)" not in advice
+    assert "bedrock:InvokeModel," in advice
     assert claude_ergo.IAM_ACTIONS in advice
     if key_refused is False:  # read as IAM: the key itself is not in doubt
         assert "wrong, expired or revoked" not in advice, advice
@@ -519,12 +521,12 @@ def test_accounts_add_ergo_with_a_refused_key_exits_non_zero_and_adds_nothing(
     assert core.managed_accounts() == []
 
 
-def test_the_add_help_says_to_make_the_key_with_an_expiry_and_two_permissions(
+def test_the_add_help_says_to_make_the_key_with_an_expiry_and_the_permissions_rlx_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``accounts add --help`` tells the person, in one sentence, to give the key an expiry
-    and its IAM user only the two actions rlx needs; drawn as on a 100-column terminal with no
-    styles (CI forces one), its box and wrapping aside."""
+    and its IAM user only the actions rlx calls, each named, no wildcard; drawn as on a
+    100-column terminal with no styles (CI forces one), its box and wrapping aside."""
     import typer.rich_utils
     from rich.console import Console
 
@@ -546,6 +548,34 @@ def test_the_add_help_says_to_make_the_key_with_an_expiry_and_two_permissions(
     advice = claude_ergo.KEY_ADVICE.split()
     assert any(words[at : at + len(advice)] == advice for at in range(len(words))), words
     assert "expiry" in claude_ergo.KEY_ADVICE and claude_ergo.IAM_ACTIONS in claude_ergo.KEY_ADVICE
+    assert _named_actions(claude_ergo.KEY_ADVICE) == ERGO_ACTIONS
+
+
+ERGO_ACTIONS = {
+    "bedrock:InvokeModel",  # Converse: a call without a stream
+    "bedrock:InvokeModelWithResponseStream",  # ConverseStream: every streamed turn
+    "bedrock:CallWithBearerToken",  # the use of a Bedrock API key at all
+}
+
+
+def _named_actions(text: str) -> set[str]:
+    """The ``bedrock:`` actions a text names, each as written (a wildcard would stay in)."""
+    return set(re.findall(r"bedrock:[A-Za-z*]+", text))
+
+
+def test_every_place_that_says_what_the_key_needs_names_the_same_three_actions() -> None:
+    """The add's advice, its IAM words, the bridge's (and so the Doctor's) and the page in
+    docs name the same actions, each one in full: a key made to the letter of any of them runs
+    every call the bridge makes, a call without a stream too."""
+    from aisquare.services.bedrock_bridge import converse
+
+    assert _named_actions(claude_ergo.IAM_ACTIONS) == ERGO_ACTIONS
+    assert _named_actions(converse.IAM) == ERGO_ACTIONS
+    docs = Path(__file__).resolve().parents[1] / "docs" / "amazon-ergo.md"
+    lines = [line for line in docs.read_text(encoding="utf-8").split("\n\n") if "bedrock:" in line]
+    assert len(lines) == 2, lines  # the key's paragraph and the AccessDenied row
+    for said in lines:
+        assert _named_actions(said) == ERGO_ACTIONS, said
 
 
 def test_the_key_flags_go_with_kimi_or_ergo_and_ergos_model_is_its_profile(

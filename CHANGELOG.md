@@ -20,8 +20,9 @@ account each turn ran on, past moves too; with usage sharing on, changed days ar
   the ▾ beside the Accounts page's add button, or run `rlx accounts add --ergo`. You need an
   AWS account with Bedrock access to Ergo in an AWS Region, and an Amazon Bedrock API key
   made in that Region, a long-term one from the Bedrock console, whose IAM user may call
-  `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. The app asks
-  for the key, its Region and the inference profile; the command asks for the key and takes
+  `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` and
+  `bedrock:CallWithBearerToken`. The app asks for the key, its Region and the inference
+  profile; the command asks for the key and takes
   the other two as `--region` and `--model`. The Region is `us-west-2` unless you name
   another, and the profile *global*, or *us* to keep requests in US Regions at 10% more. rlx
   checks the key with Bedrock before it adds anything: a key Bedrock refuses adds no

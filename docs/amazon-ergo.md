@@ -16,7 +16,7 @@ standard library and truststore, which checks Bedrock's certificate against your
 You need an Amazon Bedrock API key. Make a long-term one in the Bedrock console (API keys) in the
 AWS Region you will call. A key works only in the Region it was made in. AWS advises long-term
 keys for exploration only: give the key an expiry, and its IAM user only what rlx needs,
-`bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`.
+`bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`.
 
 ```sh
 rlx accounts add --ergo                                   # asks for the key (input hidden)
@@ -41,7 +41,7 @@ what it means:
 | --- | --- |
 | `UnrecognizedClientException` | The key is wrong, expired or revoked. |
 | "Credential should be scoped to a valid region" | The key was made in another Region. Name that one with `--region`. |
-| `AccessDeniedException` | The key's IAM user may not call Ergo: it needs `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. Or the model is not enabled for the account. |
+| `AccessDeniedException` | The key's IAM user may not call Ergo: it needs `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` and `bedrock:CallWithBearerToken`. Or the model is not enabled for the account. |
 | `ResourceNotFoundException` | The profile is not served in that Region. |
 | `ThrottlingException` | The key is fine; the per-minute quota is spent right now. The account is added. |
 
