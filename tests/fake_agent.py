@@ -549,6 +549,7 @@ class FakeAccounts:
     keychain_login = False  # a file in its home: SSH may start the fleet's server for it
     plan_units: Mapping[str, float] = MappingProxyType({})
     reserves_for_person = False
+    status_line = False
     # A folder linked like every agent's, and a part merged, which the fake takes by `--notes`.
     share_parts: tuple[SharePart, ...] = (
         SharePart("rules", "rules.d"),

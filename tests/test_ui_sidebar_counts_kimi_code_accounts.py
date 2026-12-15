@@ -110,9 +110,9 @@ def test_the_lines_read_counts_a_kimi_code_account_that_is_not_in_automatic_sele
     assert summary.stale == 0, "a live reading"
     assert summary.limit_by_account == {(KIMI, account.slot): USED}
     assert usage_read == [(KIMI, account.slot)], "the disabled one is never asked"
-    # fleet.json has one rule, whoever writes it: the released one, which `accounts usage`
-    # writes it by. An account not in automatic selection is not in it.
-    assert (fleet_json()["accounts"], fleet_json()["percent_left"]) == (0, None)
+    # fleet.json is Claude Code's status line's: a read of Kimi Code's accounts writes none
+    # (tests/test_fleet_json_is_the_status_lines_agents.py).
+    assert not (accounts_service.statusline_dir() / FLEET_FILE).exists()
     reading = ClaudeUsage(available=True, session_percent=USED)
     page = accounts_service.fleet_headroom([account], {account.slot: reading})
     assert (page.usable, page.level) == (0, "empty"), "the page's sentence counts enabled accounts"
@@ -251,7 +251,7 @@ def test_a_kimi_code_account_whose_token_has_expired_still_counts_with_its_last_
     assert (summary.limit_by_account, summary.left_by_slot) == ({}, {})
     released = accounts_service.fleet_headroom(listed, readings)
     assert (released.usable, released.level) == (0, "empty")
-    assert fleet_json()["accounts"] == 0
+    assert not (accounts_service.statusline_dir() / FLEET_FILE).exists()
 
 
 def test_one_never_read_counts_with_no_figure_and_a_claude_code_account_never_does(

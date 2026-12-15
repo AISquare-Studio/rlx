@@ -636,6 +636,7 @@ class CodexAccounts:
     keychain_login = False  # its login is auth.json in its home: SSH starts a server for it
     plan_units: Mapping[str, float] = MappingProxyType({})  # its plans are not weighed
     reserves_for_person = False
+    status_line = False
 
     def __init__(self, share_parts: tuple[SharePart, ...] = ()) -> None:
         # What it shares is its adapter's to say (``agent_adapters.codex_shared``), handed in.

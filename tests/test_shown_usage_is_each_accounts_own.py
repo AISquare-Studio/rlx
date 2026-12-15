@@ -956,12 +956,15 @@ def test_accounts_usage_counts_and_names_each_account_in_a_shared_number_as_its_
     assert said.startswith(
         "All 2 accounts: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
     ), said
+    # The status line's file is not that line: it is printed in Claude Code's sessions as the
+    # room across Claude Code's accounts, so Codex's account is not weighed into it
+    # (tests/test_fleet_json_is_the_status_lines_agents.py). It read 35.0, 55.0 and 2.
     record = _fleet_record()
     assert record is not None
     assert (record["percent_left"], record["week_percent_left"], record["accounts"]) == (
-        35.0,
-        55.0,
-        2,
+        50.0,
+        70.0,
+        1,
     ), record
 
     summary = json.loads(_cli("--json", "accounts", "usage", "--summary"))

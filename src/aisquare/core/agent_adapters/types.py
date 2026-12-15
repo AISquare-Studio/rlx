@@ -2687,6 +2687,13 @@ class AgentAccounts(Protocol):
     sessions (the status line's, else the agent's first account): Claude Code's, whose
     sessions ``asq-statusline`` reports. ``False`` for an agent whose accounts are all the
     fleet's to spend."""
+    status_line: bool
+    """Its sessions print rlx's status line (``asq-statusline``), which reads the fleet's room
+    from ``fleet.json``: that one file is the room across this agent's accounts, and a read
+    of another agent's accounts never writes it
+    (``services.claude_accounts.statusline_accounts``). Claude Code's. ``False`` for an agent
+    whose sessions print no line of rlx's: its figure in that file would be printed in
+    another agent's sessions as theirs."""
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
         """The service name of the login Keychain item ``account``'s login is kept in on macOS,

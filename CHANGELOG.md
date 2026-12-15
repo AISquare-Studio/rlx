@@ -106,6 +106,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selection yet, which read `0 accounts`, and one whose token has expired, with its last
   figure drawn as an old one (`~97%`).
 
+### Fixed
+
+- **Claude Code's status line shows the room across Claude Code's accounts, never another
+  agent's.** Its `fleet 80% left (6×)` comes from one file, and every agent's usage read wrote
+  that file, so the figure was the agent's that was read last. With Codex or Kimi Code
+  accounts on the machine, a Claude Code session could show their room and their count, and
+  lose its own account's name. Only Claude Code's accounts are in that file now: a read of
+  another agent's accounts leaves it alone, and `rlx accounts usage` writes Claude Code's
+  figure there, not its `all` row.
+
 ### For contributors
 
 - **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`)

@@ -666,6 +666,7 @@ class GeminiShapedAccounts:
     keychain_login = False  # a file in its home: SSH may start the fleet's server for it
     plan_units: Mapping[str, float] = MappingProxyType({})
     reserves_for_person = False
+    status_line = False
     # Its config dir is a ``.gemini`` in each slot's home: a folder of skills and one context
     # file, linked the way every agent's are (``core.account_sharing``); no memory to merge.
     share_parts: tuple[SharePart, ...] = (

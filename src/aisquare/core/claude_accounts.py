@@ -2715,6 +2715,7 @@ class ClaudeCodeAccounts:
     keychain_login = True  # on macOS: the login Keychain's item (`stored_login`)
     plan_units: Mapping[str, float] = PLAN_UNITS
     reserves_for_person = True  # its sessions report to the status line (`asq-statusline`)
+    status_line = True  # and print it: `fleet.json` is the room across its accounts
 
     def __init__(
         self, share_parts: tuple[SharePart, ...] = (), memory: SharedMemory | None = None

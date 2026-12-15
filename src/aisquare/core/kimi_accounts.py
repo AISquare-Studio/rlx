@@ -966,6 +966,7 @@ class KimiAccounts:
     keychain_login = False  # its login is a file in its home
     plan_units: Mapping[str, float] = MappingProxyType({})
     reserves_for_person = False
+    status_line = False
     trust = KimiFolderTrust()
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:

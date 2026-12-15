@@ -725,8 +725,15 @@ def usage_(
     fleet = accounts_service.fleet_headroom_by_account(
         [status.account for status in asked], readings
     )
+    # The status line's file is the room across its own agent's accounts, never the table's
+    # `all` row, which weighs every agent's (`statusline_accounts`).
+    printed = accounts_service.statusline_accounts(status.account for status in asked)
     accounts_service.write_statusline_fleet(
-        fleet, [status.account for status in asked], readings=readings
+        fleet
+        if len(printed) == len(asked)
+        else accounts_service.fleet_headroom_by_account(printed, readings),
+        printed,
+        readings=readings,
     )
     _say_why(statuses)
     if get_state().json_output:

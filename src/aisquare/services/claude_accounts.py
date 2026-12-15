@@ -4774,7 +4774,10 @@ def read_fleet_headroom(
     Kimi Code account counts from its sign-in on, and after its token expired. Claude Code's
     accounts are weighed as released, and so is every agent's for ``fleet.json``, which has one
     rule whoever writes it (this read, ``accounts usage``): :func:`counts_in_fleet`, on
-    readings fresh enough to be the fleet's room.
+    readings fresh enough to be the fleet's room, over the accounts of the agent whose
+    sessions print the status line (:func:`statusline_accounts`). A read of another agent's
+    accounts leaves the file as it is: the sidebar and the service read each agent in turn,
+    and the last of them would leave its figure in Claude Code's status line.
     """
     listed = (
         [account for account in list_accounts() if account.agent == agent]
@@ -4785,13 +4788,16 @@ def read_fleet_headroom(
     candidates = [account for account in listed if not account.disabled and account.slot in signed]
     readings = cached_usage(candidates, max_age=max_age, force=force, now=now, fetch=fetch)
     summary = fleet_headroom(candidates, readings, now=now, once_signed_in=True)
-    # The two rules are one where no account waits for an opt-in of its agent's.
-    released = (
-        fleet_headroom(candidates, readings, now=now)
-        if any(_waits_for_opt_in(account) for account in candidates)
-        else summary
-    )
-    write_statusline_fleet(released, candidates, now=now, readings=readings)
+    printed = statusline_accounts(candidates)
+    if printed:
+        # The two rules are one where no account waits for an opt-in of its agent's.
+        released = (
+            fleet_headroom(printed, readings, now=now)
+            if len(printed) != len(candidates)
+            or any(_waits_for_opt_in(account) for account in candidates)
+            else summary
+        )
+        write_statusline_fleet(released, printed, now=now, readings=readings)
     return summary
 
 
@@ -5049,6 +5055,14 @@ def statusline_sites(
     return sites
 
 
+def statusline_accounts(accounts: Iterable[ClaudeAccount]) -> list[ClaudeAccount]:
+    """The accounts ``fleet.json`` is about: those of an agent whose sessions print rlx's
+    status line (``AgentAccounts.status_line``: Claude Code's). The file is one, and the line
+    prints its figure as the room across the session's own agent's accounts, so no other
+    agent's accounts are weighed into it and no read of theirs alone writes it."""
+    return [account for account in accounts if core.kind(account.agent).status_line]
+
+
 def write_statusline_fleet(
     summary: HeadroomSummary,
     accounts: Sequence[ClaudeAccount],
@@ -5060,13 +5074,17 @@ def write_statusline_fleet(
     each account's name by its directory. Only where the status line has run or been
     installed (its directory exists), and best effort: the line goes without it.
 
+    ``summary`` is the room across ``accounts``, which are :func:`statusline_accounts`' own:
+    given none of those, nothing is written, and another agent's account is never named.
+
     Not written when one of the ``readings`` the summary came from is short for this
     process's locked Keychain alone (:func:`locked_here`): an SSH session's asq would put
     its blind figure over the one the Mac's asq wrote, every agent's status line with it."""
     if readings is not None and any(locked_here(reading) for reading in readings.values()):
         return
+    accounts = statusline_accounts(accounts)
     directory = statusline_dir()
-    if not directory.is_dir():
+    if not accounts or not directory.is_dir():
         return
     labels = {os.path.realpath(account.config_dir): core.label(account) for account in accounts}
     # The plain claude's own directory: Claude Code's number 1, never another agent's account
