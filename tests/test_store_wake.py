@@ -476,9 +476,13 @@ def test_a_wake_that_raises_is_told_once_the_other_views_are_woken_and_the_next_
         pass
     home.fleet = home.follow("fleet", FLEET)  # looked at after the one that raises
     caplog.set_level(logging.DEBUG, logger=store_wake.__name__)
-    waiting = _do("touch_session", "ses_0000", state="waiting")
-    assert home.wakes(waiting) == ["fleet"], "the view after it was not woken"
-    assert len(_warnings(caplog)) == 1
+    home.woken.clear()
+    _do("touch_session", "ses_0000", state="waiting")()
+    home.now += store_wake.COALESCE
+    home.wake.poll()
+    assert home.woken == ["fleet"], "the view after it was not woken in the same turn"
+    home.settle()
+    assert home.woken == ["fleet"] and len(_warnings(caplog)) == 1
     assert not board_view.quiet, "the view it did not wake reads on its own tick"
     assert home.wakes(_do("touch_session", "ses_0000", state="working")) == ["board", "fleet"]
     assert len(_warnings(caplog)) == 1

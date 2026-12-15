@@ -190,6 +190,7 @@ def test_rlxd_push_a_need_is_on_the_phone_within_2_s_of_the_commit_that_raises_i
                 (card,) = items  # an agent's newest question is its card
                 assert card["kind"] == "board_question" and f"Which cache, {n}?" in card["excerpt"]
                 assert arrived < due, "the scan every 3 s brought it, not the store"
+                assert arrived - watcher._scan_ended < 0.5, "it waited for the socket's tick"
                 took.append(arrived - asked)
     said = "commit to phone: " + ", ".join(f"{int(seconds * 1000)} ms" for seconds in took)
     warnings.warn(said, WakeTiming, stacklevel=1)
