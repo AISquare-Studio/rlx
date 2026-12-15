@@ -611,13 +611,13 @@ file and the setting, and rlx doesn't change your home's settings itself.
 
 ### What it asks you first
 
-A native Kimi Code agent asks a person before any of these in Always Ask and Ask When Needed
-(`--yolo`), and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody
-answers:
+In the commands rlx can read (see [what gets past it](#what-gets-past-it)), a native Kimi
+Code agent asks a person before any of these in Always Ask and Ask When Needed (`--yolo`),
+and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody answers:
 
 - a force push: `git push --force`, `-f`, `--force-with-lease`, `--mirror`, or a `+` refspec
-  (`git push origin +main`); `gh api -X PATCH` on a `git/refs/` path with `force`; GraphQL's
-  `updateRef` with `force`;
+  (`git push origin +main`); `gh repo sync --force`; `gh api -X PATCH` on a `git/refs/` path
+  with `force`; GraphQL's `updateRef` with `force`;
 - deleting a remote branch or tag: `git push --delete` (or `-d`), a `:` refspec
   (`git push origin :old`, `git push origin :refs/tags/v1`), `git push --prune`,
   `gh release delete --cleanup-tag`, `gh pr close --delete-branch` (or `-d`),
@@ -631,7 +631,8 @@ answers:
 
 `git push`'s long options count however far they're abbreviated, as git takes them (`--del`,
 `--mirr`), and `git-push` counts as `git push`. The API forms count through `curl`, `wget`,
-`http` or `xh` to `api.github.com` (or a GitHub Enterprise `/api/v3/`) as well as `gh api`.
+`http` or `xh` to `api.github.com` (or a GitHub Enterprise `/api/v3/`) as well as `gh api`,
+and GraphQL's at `graphql` or a URL that ends in `/graphql`.
 
 **Why.** None of these can be undone from the agent's side: a force push or a deleted branch
 drops other people's commits from the remote, and a merge ships the change. Claude Code
@@ -673,7 +674,7 @@ know, it asks (see below). When it finds one of the commands above:
 
 A plain `git push`, `git push origin feature`, `gh pr view` and `gh pr create` run as
 before. What it can't know is handled like the commands above, so it may ask about a
-harmless command, but never lets a destructive one it can see through:
+harmless command rather than let through one it can't read:
 
 - a push word only the shell knows: `git push origin $BRANCH`, `git push "$@"`, or
   `git push origin "$(git branch --show-current)"`. This is by design: under Never Ask such a
@@ -684,6 +685,10 @@ harmless command, but never lets a destructive one it can see through:
   that program, as `./bin/python` would;
 - `git $CMD` or `gh pr $ACTION`, `xargs` or `parallel` feeding `git` or `gh`, a script fed
   to a shell on stdin, a GraphQL query read from a file or a variable;
+- a `DELETE`, `PATCH`, `PUT` or `POST` (or a body) through `curl`, `wget` or `http` to a URL
+  in a variable, such as `curl -X DELETE "$API/git/refs/heads/main"`;
+- a script nested more than six deep (`eval` in `eval` in …), whatever it holds, and a
+  command of more than 32,768 characters, which rlx doesn't read at all;
 - a setting that makes a later plain push rewrite or delete: an alias that pushes, a
   remote's push refspecs, or mirroring. That covers one set with `git -c`, in
   `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`, by `git config`, or by
@@ -700,11 +705,13 @@ In Never Ask, the refusal of such a command tells the agent to write it plainly,
 command that does none of the above runs unasked. In `kimi -p` runs, Kimi Code refuses every
 ask itself, since nobody can approve one.
 
-It reads the commands the agent runs, not the files they run, so some things still get past
-it: a push from inside a script the agent wrote, another language's process (`python -c`,
-`node -e`), a git alias set in a git config by one command and used in the next, or a
-request to GitHub's API through a client it doesn't know. So keep branch protection on the
-branches that matter.
+#### What gets past it
+
+It is a check, not a sandbox. It reads the commands the agent runs, not the files they run,
+so some things still get past it: a push from inside a script the agent wrote, another
+language's process (`python -c`, `node -e`), a git alias set in a git config by one command
+and used in the next, or a request to GitHub's API through a client it doesn't know. So keep
+branch protection on the branches that matter.
 
 The hook uses only the standard library and runs before rlx's command line loads, because
 Kimi Code lets a hook that times out through. `rlx agents disconnect kimi` takes out the hook

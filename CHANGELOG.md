@@ -79,12 +79,14 @@ again.
   `rlx agents disconnect kimi` takes them out. Claude Code on a Kimi key isn't behind the
   switch. [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over
   Claude Code on a Kimi account, and how to set it up.
-- **A native Kimi Code agent never force-pushes, deletes a remote branch, tag or repository,
-  or merges a pull request without you (experimental).** In each Kimi Code mode that asks,
-  Kimi Code shows its own approval with the command. In *Never Ask*, where nobody would
-  answer, rlx refuses the command and tells the agent why. A command rlx cannot read well
-  enough to be sure of is handled the same way: asking about a harmless one costs you one
-  answer.
+- **A native Kimi Code agent asks you before a force push, a remote branch, tag or repository
+  deleted, or a pull request merged, in the commands rlx can read (experimental).** In each
+  Kimi Code mode that asks, Kimi Code shows its own approval with the command. In *Never
+  Ask*, where nobody would answer, rlx refuses the command and tells the agent why. A command
+  rlx cannot read well enough to be sure of is handled the same way: asking about a harmless
+  one costs you one answer. It is a check of the commands the agent runs, not a sandbox: a
+  push from inside a script the agent wrote gets past it, so keep branch protection on the
+  branches that matter.
 - **Native Kimi Code accounts, each signed in with Kimi's own sign-in (experimental).**
   `rlx accounts add --agent kimi`, or *Kimi Code (native, experimental)* from the ▾ beside the
   Accounts page's add button, makes an account with its own Kimi Code home and runs Kimi
