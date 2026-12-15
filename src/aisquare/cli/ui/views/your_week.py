@@ -537,9 +537,18 @@ class YourWeekView(VerticalScroll, can_focus=False):
         self._keep_room(event.rows)
 
     def _keep_room(self, rows: int) -> None:
-        """The page is as long as what stands beside the outcomes, whatever it has grown to."""
+        """The page is as long as what stands beside the outcomes, its margins too, whatever it
+        has grown to; looked at again once the layout has settled, as a resize alone left the page
+        a row short on Windows."""
+        keepsake = self.query_one(Keepsake)
+        margins = keepsake.styles.margin.top + keepsake.styles.margin.bottom
         body = self.query_one("#week-body")
-        body.styles.min_height = rows if self.has_class("-wide") else None
+        wanted = max(rows, keepsake.outer_size.height) + margins
+        if not self.has_class("-wide"):
+            body.styles.min_height = None
+        elif body.styles.min_height is None or body.styles.min_height.value != wanted:
+            body.styles.min_height = wanted
+            self.call_after_refresh(lambda: self._keep_room(keepsake.outer_size.height))
 
     def action_leave_box(self) -> None:
         """Escape in a box: the keyboard to the next button."""

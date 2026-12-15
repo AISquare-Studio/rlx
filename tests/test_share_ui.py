@@ -821,9 +821,18 @@ def test_where_a_picture_went_can_always_be_reached(
                 part.region
             )
 
+        keepsake, body = view.query_one(page.Keepsake), view.query_one("#week-body")
+        margins = keepsake.styles.margin.top + keepsake.styles.margin.bottom
+        assert await until(
+            pilot, lambda: body.outer_size.height >= keepsake.outer_size.height + margins
+        ), (body.outer_size, keepsake.outer_size, margins)
         for part in (saved, button):
             done = functools.partial(reached, part)
-            assert await until(pilot, done), (part, view.scrollable_content_region)
+            assert await until(pilot, done), (
+                part, view.scrollable_content_region, keepsake.outer_size, keepsake.region,
+                body.outer_size, body.styles.min_height, view.max_scroll_y,
+                str(saved.render()),
+            )  # fmt: skip
             for row in range(part.region.y, part.region.bottom):
                 found, _ = app.screen.get_widget_at(part.region.x, row)
                 assert found is part, (part, row)
