@@ -28,6 +28,13 @@ STOP_AND_QUIT_BUTTON = f"Stop agents and quit {PRODUCT_NAME}"
 RESTART_BUTTON = RESTART_AGENTS
 """The confirm's button for *Restart agents*."""
 
+PEOPLE_ONLY = (
+    f"{QUIT_AND_STOP} and {RESTART_AGENTS} are for people: "
+    f"{PRODUCT_NAME} doesn't let an agent stop every agent."
+)
+"""Why the two that stop agents refuse here: this process is an agent's, or one an agent
+started (``services.quit_choices.agent_marks``). Nothing is stopped."""
+
 
 def count_words(count: int, singular: str) -> str:
     """``1 agent``, ``3 agents``."""

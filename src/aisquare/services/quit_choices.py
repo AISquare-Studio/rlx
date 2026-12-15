@@ -4,8 +4,8 @@ The owner: "when i quit rlx i dont get an option to quit tmux and rlx, just rlx 
 running ... i had to reboot system". A reboot
 ended rlx's tmux server and every agent with it, and at the next start each agent came back
 with its session resumed. This module gives a person that outcome without the reboot, from
-the app (``cli.ui.quit_menu``) and from the menu bar (``services.tray``, through the hidden
-``rlx service stop-agents`` and ``restart-agents``), the same functions behind both:
+the app (``cli.ui.quit_menu``) and from the menu bar (``services.tray``, in its own process),
+the same functions behind both:
 
 - :func:`stop_agents`, *Quit rlx and stop agents*: every running agent of every project is
   PAUSED (``fleet.pause_agent``: ``/exit`` as ``fleet stop`` types it, the transcript on disk,
@@ -39,23 +39,33 @@ rule), and today's fleet server (``fleet.server()``, the config's socket), which
 only when no session is left on it. Never another server, a session rlx did not make, or a
 process rlx did not start. A server that still holds another session is left running, and the
 result says so (the restarted agents then run on it, its environment unchanged).
+
+For people only, as *Spawn anyway* (AD1) and *Flush DNS* (NR1) are: one call stops every agent
+on the Mac, the manager's too. :func:`stop_agents` and :func:`restart_agents` refuse
+(:class:`PeopleOnly`) before they read or stop anything when this process carries a mark rlx
+or an agent puts on an agent's processes (:data:`AGENT_MARKS`, :func:`agent_marks`). That
+refusal is the guard. Beside it, no command of the CLI reaches them, nor any board command or
+``fleet tell``: the app's menu and the menu bar's own process are their only callers
+(``tests/test_quit_and_restart.py`` scans for it).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
+from aisquare.core import orchestrator, spawn
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer, TmuxUnavailable
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services import quit_words
+from aisquare.services import quit_words, store_broker
 
 BRING_BACK_KEY = "agents.bring_back"
 """``ui_state``: the agents a *Quit rlx and stop agents* (or a *Restart agents* that did not
@@ -78,6 +88,69 @@ _monotonic = time.monotonic
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+# --- for people only -----------------------------------------------------------------------------
+
+RLX_AGENT_MARKS: tuple[str, ...] = (
+    orchestrator.FLEET_AGENT_ENV_VAR,
+    spawn.TMP_KEY_ENV,
+    "AISQUARE_LAUNCH_ID",
+    spawn.LAUNCH_AGENT_ENV,
+    spawn.LAUNCH_PID_ENV,
+    spawn.AGENT_TREE_ENV,
+    spawn.MANAGER_DIR_ENV,
+    spawn.OUTER_TMPDIR_ENV,
+    store_broker.DIR_ENV,
+    store_broker.NONCE_ENV,
+)
+"""What rlx puts on the processes of an agent it runs, and so on its tools' shells: a fleet
+window's row and temporary directory (``fleet.spawn``'s ``-e`` pairs), every ``aisquare
+launch``'s id, agent, pid, tree, manager folder and outer ``TMPDIR`` (``agent_launch``,
+``agent_tmp``), and a sandboxed launch's broker. Each is an agent's alone: the seat's other
+variables (``AISQUARE_ROLE``, ``AISQUARE_PERSONA``, ``AISQUARE_TEAM_HUB``,
+``AISQUARE_BOARD_CONTEXT``) are a person's shell's to set as well, and every agent rlx starts
+carries the launch's marks anyway."""
+
+
+def _agent_marks_names() -> tuple[str, ...]:
+    """:data:`RLX_AGENT_MARKS`, and the marks each agent puts on its own processes
+    (``core.spawn.agent_identity_env_vars``: Claude Code's ``CLAUDECODE`` on every one, Codex's
+    ``CODEX_THREAD_ID`` on its tools' shells, …), so an agent rlx did not start is one too."""
+    return tuple(dict.fromkeys((*RLX_AGENT_MARKS, *spawn.agent_identity_env_vars())))
+
+
+AGENT_MARKS = _agent_marks_names()
+"""Every mark that makes this process an agent's for :func:`agent_marks`."""
+
+
+def agent_marks(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The marks of an agent (:data:`AGENT_MARKS`) that ``env`` (this process's) carries, set
+    and not blank: none for a person's terminal, the app it opens, or the service's menu bar
+    (``service_login.service_env`` carries none)."""
+    source = os.environ if env is None else env
+    return tuple(name for name in _agent_marks_names() if source.get(name, "").strip())
+
+
+class PeopleOnly(Exception):
+    """*Quit rlx and stop agents* or *Restart agents* asked from an agent's environment:
+    refused before anything was read or stopped (:data:`quit_words.PEOPLE_ONLY`)."""
+
+    def __init__(self, marks: Sequence[str]) -> None:
+        super().__init__(quit_words.PEOPLE_ONLY)
+        self.marks = tuple(marks)
+
+
+def refusal(env: Mapping[str, str] | None = None) -> str | None:
+    """The line the two that stop agents refuse with in ``env`` (this process's), else
+    ``None``: a person's."""
+    return quit_words.PEOPLE_ONLY if agent_marks(env) else None
+
+
+def _for_people_only() -> None:
+    marks = agent_marks()
+    if marks:
+        raise PeopleOnly(marks)
 
 
 # --- the record of who comes back ----------------------------------------------------------------
@@ -185,6 +258,9 @@ class Plan:
     no_tmux: str | None = None
     """Why there is no tmux here (Windows, or none installed): then no agent runs, and none
     is stopped or restarted."""
+    refused: str | None = None
+    """Why the two that stop agents refuse here (:func:`refusal`): this process is an
+    agent's. ``None`` for a person's."""
 
     @property
     def agents(self) -> int:
@@ -231,21 +307,24 @@ def no_tmux() -> str | None:
 
 def plan() -> Plan:
     """What a stop would stop now, and who an earlier one left to bring back. Never raises:
-    a fleet that cannot be read is said in :attr:`Plan.unread`."""
+    a fleet that cannot be read is said in :attr:`Plan.unread`. In an agent's environment, a
+    plan that says so (:attr:`Plan.refused`)."""
+    refused = refusal()
     kept = waiting()
     missing = no_tmux()
     if missing is not None:
-        return Plan(waiting=kept, no_tmux=missing)
+        return Plan(waiting=kept, no_tmux=missing, refused=refused)
     try:
         bulk = fleet_service.bulk_plan("pause")
     except Exception as exc:  # the fleet unread is a line to show, never a crash
-        return Plan(waiting=kept, unread=(f"the fleet: {exc}",))
+        return Plan(waiting=kept, unread=(f"the fleet: {exc}",), refused=refused)
     running = tuple(row.agent for row in bulk.rows if _stops(row))
     ids = {agent.id for agent in running}
     return Plan(
         running=running,
         waiting=tuple(k for k in kept if k.agent_id not in ids),
         unread=tuple(f"{_name(project)}: {why}" for project, why in bulk.unread),
+        refused=refused,
     )
 
 
@@ -388,8 +467,10 @@ def stop_agents(*, on_step: Step | None = None, now: datetime | None = None) -> 
 
     Never raises for one agent or one step: each failure is a line of the result, and the
     rest go on, so a person who asked for everything to stop is never left with half a fleet
-    and no word of it.
+    and no word of it. Raises :class:`PeopleOnly` in an agent's environment, before anything
+    is read or stopped.
     """
+    _for_people_only()
     result = Stopped()
     srv = fleet_service.server()
     missing = no_tmux()
@@ -579,7 +660,9 @@ def restart_agents(*, on_step: Step | None = None, now: datetime | None = None) 
     brought back starts a new one with this process's environment now.
 
     The record is written before anything is brought back and taken just before: a restart
-    cut off between the two leaves every agent for the next start."""
+    cut off between the two leaves every agent for the next start. Raises
+    :class:`PeopleOnly` in an agent's environment, before anything is read or stopped."""
+    _for_people_only()
     old = server_pid()
     stopped = stop_agents(on_step=on_step, now=now)
     kept = take(now)

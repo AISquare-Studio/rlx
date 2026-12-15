@@ -259,6 +259,10 @@ in rlx's blue. Its menu:
   palette). `q` still quits at once, leaving the agents working. Either way, only rlx's own
   agents and its own tmux server are stopped. A tmux server that still holds a session rlx did
   not start keeps running, and rlx says so.
+
+  Both are for people. No rlx command runs them, so an agent cannot ask for them from its
+  shell, and inside an agent (any process carrying the marks rlx or the agent puts on it) they
+  are refused with nothing stopped.
 - Two lines say how many agents are running and how many accounts have room.
 
 **Opening rlx with a double-click.** On Linux, activating the icon opens rlx (a double-click, or

@@ -1,5 +1,5 @@
-"""Quit rlx with or without its agents, and restart the agents (QR1): the service, the menu bar's
-commands and the menu bar's menu.
+"""Quit rlx with or without its agents, and restart the agents (QR1): the service and the menu
+bar.
 
 The owner: there was no way to quit rlx AND its tmux server so both came back at the next
 start, short of a reboot. ``services.quit_choices``
@@ -12,13 +12,19 @@ Over the fleet's fake tmux (``tests/test_fleet_pause_resume.py``'s two projects,
 added): each choice's end state, the confirm's counts, and the reviewer a ``fleet stop`` would
 have lost to reap. On a real tmux on the test's own scratch sockets (``-S``): the fresh
 environment after *Restart agents*, and another server and a session rlx did not make, left
-untouched. The menu bar: its three rows, their questions, and the commands they hand to rlx,
-which run the functions the app runs.
+untouched. The menu bar: its three rows, their questions, and its yeses, which run the
+functions the app runs in the tray's own process.
+
+For people only: from an agent's environment (each mark rlx or an agent puts on an agent's
+processes) both refuse with nothing stopped, in the app's menu and the menu bar too; and a scan
+of the CLI, the board's words and the source finds no path an agent could take to them.
 """
 
 from __future__ import annotations
 
+import ast
 import os
+import re
 import shutil
 import time
 from collections.abc import Iterator
@@ -28,14 +34,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
+import typer
 
 from aisquare.cli.app import app
+from aisquare.core import orchestrator, spawn
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamTask
+from aisquare.services import board_words, quit_choices, quit_words, service_tray, tray
 from aisquare.services import fleet as fleet_service
-from aisquare.services import quit_choices, quit_words, service_tray, tray
 from aisquare.services.tray import (
     QUIT,
     QUIT_AND_STOP,
@@ -424,26 +431,88 @@ def test_on_linux_each_asks_in_a_submenu_with_its_count() -> None:
 
 @pytest.fixture
 def handed(tray_seams: None, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """What the menu bar hands a detached rlx, recorded; its own thread run in place."""
     seen: list[list[str]] = []
     monkeypatch.setattr(tray, "_spawn_rlx", lambda args: seen.append(list(args)))
+    monkeypatch.setattr(tray, "_in_the_background", lambda run: run())
     return seen
 
 
-def test_the_menu_bar_hands_each_yes_to_a_detached_rlx(handed: list[list[str]]) -> None:
+@dataclass
+class Called:
+    stop: int = 0
+    restart: int = 0
+
+
+@pytest.fixture
+def called(monkeypatch: pytest.MonkeyPatch) -> Called:
+    """``quit_choices.stop_agents`` and ``restart_agents``, recorded: the very functions the
+    app's *Quit…* menu calls (``tests/test_ui_quit_menu.py``), never stand-ins of their own."""
+    seen = Called()
+
+    def stop(**kwargs: Any) -> quit_choices.Stopped:
+        seen.stop += 1
+        return quit_choices.Stopped()
+
+    def restart(**kwargs: Any) -> quit_choices.Restarted:
+        seen.restart += 1
+        return quit_choices.Restarted(quit_choices.Stopped(), quit_choices.BroughtBack())
+
+    monkeypatch.setattr(quit_choices, "stop_agents", stop)
+    monkeypatch.setattr(quit_choices, "restart_agents", restart)
+    return seen
+
+
+def test_the_menu_bar_runs_the_app_s_own_functions_in_its_own_process(
+    handed: list[list[str]], called: Called
+) -> None:
+    """Each yes runs what the app runs, in the tray's process: no command of rlx's CLI is
+    handed either. *Quit rlx and stop agents* then stops the service as *Quit rlx* does."""
     shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 1))
 
     for action in (QUIT_AND_STOP, RESTART_AGENTS):  # the backend asks first: nothing here
         shown.act(action)
+    assert (called.stop, called.restart, handed) == (0, 0, [])
     shown.act(QUIT_AND_STOP_NOW)
+    assert (called.stop, called.restart) == (1, 0)
+    assert handed == [["service", "stop"]], "then the service, as Quit rlx stops it"
     shown.act(RESTART_AGENTS_NOW)
+    assert (called.stop, called.restart) == (1, 1)
+    assert handed == [["service", "stop"]], "a restart leaves the service running"
     shown.act(QUIT_NOW)
-
-    assert handed == [
-        ["service", "stop-agents", "--quit"],
-        ["service", "restart-agents"],
-        ["service", "stop"],
-    ]
+    assert handed == [["service", "stop"], ["service", "stop"]]
     assert shown.error is None
+
+
+def test_the_menu_bar_s_quit_and_stop_stops_every_agent_then_the_service(
+    crew: Crew, handed: list[list[str]]
+) -> None:
+    """The real stop, run by the tray: every agent paused and written down for the next start,
+    rlx's tmux server ended, then the service stopped."""
+    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 2))
+
+    shown.act(QUIT_AND_STOP_NOW)
+
+    assert shown.error is None
+    ids = {agent.id for agent in crew.agents.values()}
+    assert {kept.agent_id for kept in quit_choices.waiting()} == ids
+    assert all(_row(agent_id).paused_at is not None for agent_id in ids)
+    assert handed == [["service", "stop"]]
+
+
+def test_the_menu_bar_says_an_agent_the_restart_could_not_bring_back(
+    handed: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def restart(**kwargs: Any) -> quit_choices.Restarted:
+        brought = quit_choices.BroughtBack(resumed=["manager (a)"], failed=[("coder-1", "gone")])
+        return quit_choices.Restarted(quit_choices.Stopped(), brought)
+
+    monkeypatch.setattr(quit_choices, "restart_agents", restart)
+    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 1))
+
+    shown.act(RESTART_AGENTS_NOW)
+
+    assert shown.error == "Restart agents: coder-1: gone" and handed == []
 
 
 def test_the_service_counts_the_projects_for_the_menu_bar() -> None:
@@ -465,55 +534,176 @@ def test_the_service_lister_counts_projects_off_the_running_fleet(
     assert service_tray._running_agents() == (["a (x)", "b (y)"], 2)
 
 
-# --- the commands the menu bar hands over run the app's functions ---------------------------------
+# --- for people only -----------------------------------------------------------------------------
 
 
-@dataclass
-class Called:
-    stop: int = 0
-    restart: int = 0
-    service_stops: int = 0
-
-
-@pytest.fixture
-def called(monkeypatch: pytest.MonkeyPatch) -> Called:
-    """``quit_choices.stop_agents`` and ``restart_agents``, recorded: the very functions the
-    app's *Quit…* menu calls (``tests/test_ui_quit_menu.py``), never stand-ins of their own."""
-    from aisquare.services import service_host
-
-    seen = Called()
-
-    def stop(**kwargs: Any) -> quit_choices.Stopped:
-        seen.stop += 1
-        return quit_choices.Stopped()
-
-    def restart(**kwargs: Any) -> quit_choices.Restarted:
-        seen.restart += 1
-        return quit_choices.Restarted(quit_choices.Stopped(), quit_choices.BroughtBack())
-
-    def service_stop() -> bool:
-        seen.service_stops += 1
-        return True
-
-    monkeypatch.setattr(quit_choices, "stop_agents", stop)
-    monkeypatch.setattr(quit_choices, "restart_agents", restart)
-    monkeypatch.setattr(service_host, "stop_service", service_stop)
-    monkeypatch.setattr(service_host, "mark_stopped_by_you", lambda: None)
-    return seen
-
-
-def test_the_menu_bar_s_quit_and_stop_runs_the_app_s_stop_then_stops_the_service(
-    called: Called,
+def test_the_guard_reads_every_mark_rlx_puts_on_an_agent(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
 ) -> None:
-    result = CliRunner().invoke(app, ["service", "stop-agents", "--quit"])
+    """Every fleet window the crew runs in is an agent's to the guard (its ``-e`` pairs), and
+    each mark an ``aisquare launch`` sets, and each agent's own, is one it reads. A blank one,
+    as a window's ``AISQUARE_LAUNCH_ID`` is until its launch sets it, is no mark."""
+    windows = [entry["env"] for entry in tmux.spawned]
+    assert len(windows) == len(crew.agents), "the premise: a window per agent"
+    for env in windows:
+        assert isinstance(env, dict)
+        assert orchestrator.FLEET_AGENT_ENV_VAR in quit_choices.agent_marks(env), env
+    launch = {
+        "AISQUARE_LAUNCH_ID",
+        spawn.LAUNCH_AGENT_ENV,
+        spawn.LAUNCH_PID_ENV,
+        spawn.AGENT_TREE_ENV,
+        spawn.MANAGER_DIR_ENV,
+        spawn.OUTER_TMPDIR_ENV,
+        spawn.TMP_KEY_ENV,
+    }
+    assert launch | set(spawn.agent_identity_env_vars()) <= set(quit_choices.AGENT_MARKS)
+    assert {"CLAUDECODE", "CODEX_THREAD_ID"} <= set(quit_choices.AGENT_MARKS)
+    assert quit_choices.agent_marks({orchestrator.FLEET_AGENT_ENV_VAR: " "}) == ()
+    assert quit_choices.agent_marks({}) == () and quit_choices.refusal({}) is None
 
-    assert result.exit_code == 0, result.output
-    assert (called.stop, called.restart, called.service_stops) == (1, 0, 1)
-    assert "no agent was running" in result.output and "stopped the rlx service" in result.output
+
+@pytest.mark.parametrize("choice", ["stop", "restart"])
+def test_an_agent_is_refused_both_with_nothing_stopped(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+) -> None:
+    """From an agent's environment, each of its marks alone: refused in plain words before
+    anything is read or stopped. The plan says so for the app's menu, and still counts."""
+    run = quit_choices.stop_agents if choice == "stop" else quit_choices.restart_agents
+    monkeypatch.setattr(quit_choices, "server_pid", lambda srv=None: None)
+    typed = list(tmux.typed)
+    for mark in quit_choices.AGENT_MARKS:
+        monkeypatch.setenv(mark, "set-by-an-agent")
+        with pytest.raises(quit_choices.PeopleOnly) as refused:
+            run()
+        assert refused.value.marks == (mark,), mark
+        assert str(refused.value) == quit_words.PEOPLE_ONLY
+        monkeypatch.delenv(mark)
+    assert quit_words.PEOPLE_ONLY == (
+        "Quit rlx and stop agents and Restart agents are for people: "
+        "rlx doesn't let an agent stop every agent."
+    )
+    monkeypatch.setenv(orchestrator.FLEET_AGENT_ENV_VAR, "agt_of_another_project")
+    plan = quit_choices.plan()
+    assert plan.refused == quit_words.PEOPLE_ONLY and plan.agents == 5
+    # Nothing stopped: no /exit typed, every row live, the server up, nobody written down.
+    assert tmux.typed == typed and tmux.running
+    for agent in crew.agents.values():
+        row = _row(agent.id)
+        assert row.ended_at is None and row.paused_at is None, agent.label
+    assert quit_choices.waiting() == ()
+    assert _task(crew.review).claimed_by == crew.reviewer.session_id
 
 
-def test_the_menu_bar_s_restart_agents_runs_the_app_s_restart(called: Called) -> None:
-    result = CliRunner().invoke(app, ["service", "restart-agents"])
+def test_the_menu_bar_refuses_an_agent_with_nothing_stopped(
+    crew: Crew,
+    tmux: FakeTmux,  # noqa: F811
+    handed: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tray's own yes from an agent's environment (a process Claude Code started): the
+    plain line is the menu's next, nothing stops, and the service is not stopped."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    shown = tray.Tray(read_status=lambda: _status(["coder-1 (a)"], 2))
+    typed = list(tmux.typed)
 
-    assert result.exit_code == 0, result.output
-    assert (called.stop, called.restart, called.service_stops) == (0, 1, 0)
+    shown.act(QUIT_AND_STOP_NOW)
+    assert shown.error == quit_words.PEOPLE_ONLY
+    shown.act(RESTART_AGENTS_NOW)
+    assert shown.error == quit_words.PEOPLE_ONLY
+
+    assert handed == [], "the service runs on"
+    assert tmux.typed == typed and tmux.running and quit_choices.waiting() == ()
+    assert all(_row(agent.id).ended_at is None for agent in crew.agents.values())
+
+
+def test_the_menu_bar_is_a_person_s_its_service_carries_no_agent_mark() -> None:
+    """The tray is the service's child, and the service runs with what its login item gives it
+    (``service_login.service_env``): installed from an agent's own shell, that is none of the
+    agent's marks, so the menu bar is never refused."""
+    from aisquare.services import service_login
+
+    agent_shell = {mark: "set-by-an-agent" for mark in quit_choices.AGENT_MARKS}
+    agent_shell["PATH"] = "/usr/bin:/bin"
+
+    env = service_login.service_env(agent_shell)
+
+    assert env.get("PATH") == "/usr/bin:/bin", "the premise: it carries what it should"
+    assert quit_choices.agent_marks(env) == ()
+
+
+def _every_command(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[Any, Any]]:
+    """Every command under ``command`` (typer's own click), with its path of names."""
+    yield path, command
+    for name, sub in (getattr(command, "commands", None) or {}).items():
+        yield from _every_command(sub, (*path, name))
+
+
+def _imports_quit_choices(node: ast.AST) -> bool:
+    """Whether ``node`` imports ``services.quit_choices``, in any of the forms Python has."""
+    if isinstance(node, ast.ImportFrom):
+        return node.module == "aisquare.services.quit_choices" or (
+            node.module == "aisquare.services"
+            and any(alias.name == "quit_choices" for alias in node.names)
+        )
+    if isinstance(node, ast.Import):
+        return any(alias.name == "aisquare.services.quit_choices" for alias in node.names)
+    return False
+
+
+SRC = Path(quit_choices.__file__).resolve().parents[1]
+"""``src/aisquare``."""
+STOPPERS = {"stop_agents", "restart_agents"}
+
+
+def test_no_agent_path_reaches_the_stop_or_restart_of_every_agent() -> None:
+    """No command of the CLI (``rlx``, ``aisquare``: one app, the board's ``task`` and ``note``
+    and ``fleet tell`` among it) is one or takes an option for one, nor says one in its help;
+    no board word names one; no environment variable asks for one; and the only places in the
+    source that call them are the app's *Quit…* menu and the menu bar's own process."""
+    root = typer.main.get_command(app)
+    commands = list(_every_command(root))
+    reached = {path for path, _ in commands}
+    assert {("fleet", "tell"), ("task", "claim"), ("note",), ("service", "stop")} <= reached, (
+        "the scan reaches the agents' commands"
+    )
+    said = (quit_words.QUIT_AND_STOP.lower(), quit_words.RESTART_AGENTS.lower())
+    for path, command in commands:
+        assert not {"stop-agents", "restart-agents"} & set(path), path
+        helped = " ".join(
+            [command.help or "", *((getattr(p, "help", "") or "") for p in command.params)]
+        ).lower()
+        assert not [words for words in said if words in helped], (path, helped)
+        for param in command.params:
+            named = " ".join([param.name or "", *getattr(param, "opts", ())]).lower()
+            assert "stop-agents" not in named and "restart-agents" not in named, (path, named)
+    words = (*board_words.COMMAND_PAIRS, *board_words.HYPHENATED_COMMANDS)
+    assert not [word for word in words if "stop-agents" in word or "restart-agents" in word]
+    importers: set[str] = set()
+    callers: set[str] = set()
+    for path in sorted(SRC.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        where = path.relative_to(SRC).as_posix()
+        assert not re.search(
+            r"(environ|getenv)[^\n]*(STOP_AGENTS|RESTART_AGENTS|QUIT_AND_STOP)", text
+        ), where
+        for node in ast.walk(ast.parse(text)):
+            if _imports_quit_choices(node):
+                importers.add(where)
+            elif (
+                isinstance(node, ast.Attribute)
+                and node.attr in STOPPERS
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "quit_choices"
+            ):
+                callers.add(where)
+    assert importers == {"cli/ui/app.py", "cli/ui/quit_menu.py", "services/tray.py"}, importers
+    assert callers == {"cli/ui/quit_menu.py", "services/tray.py"}, callers
+    # And there they are the menu's two workers and the tray's two yeses.
+    menu = (SRC / "cli" / "ui" / "quit_menu.py").read_text(encoding="utf-8")
+    assert "quit_choices.stop_agents,\n        name=STOP_WORKER" in menu
+    assert "quit_choices.restart_agents,\n        name=RESTART_WORKER" in menu

@@ -25,11 +25,14 @@ says. It reads that one table with ``tomllib``, not the config's models, which i
   submenu that says what quitting costs and holds *Quit rlx now*.
 
 QR1's two rows ask the same way, each with the one line the app asks too
-(``services.quit_words``): *Quit rlx and stop agents…* (``rlx service stop-agents --quit``: the
-agents stop, rlx's tmux server ends, and the service with it; the next time rlx opens, each
-agent comes back resumed) and *Restart agents…* (``rlx service restart-agents``: the same stop,
-and every agent back at once on a new tmux server). Both run ``services.quit_choices``, the
-functions the app's own *Quit…* menu runs, in the detached rlx, never in this process.
+(``services.quit_words``): *Quit rlx and stop agents…* (the agents stop, rlx's tmux server
+ends, and then the service, as *Quit rlx* stops it; the next time rlx opens, each agent comes
+back resumed) and *Restart agents…* (the same stop, and every agent back at once on a new tmux
+server). Their yes runs ``services.quit_choices``, the functions the app's own *Quit…* menu
+runs, in this process, the person's, in a thread of its own (:meth:`Tray.stop_agents_and_quit`,
+:meth:`Tray.restart_agents`): no command of rlx's CLI reaches them, so no agent does. Those
+functions refuse in an agent's environment all the same, and this process, the service's
+child, carries none of an agent's marks.
 """
 
 from __future__ import annotations
@@ -82,12 +85,9 @@ submenu."""
 COMMANDS: dict[str, tuple[str, ...]] = {
     RESTART: ("service", "restart"),
     QUIT_NOW: ("service", "stop"),
-    QUIT_AND_STOP_NOW: ("service", "stop-agents", "--quit"),
-    RESTART_AGENTS_NOW: ("service", "restart-agents"),
 }
-"""What each action hands a detached rlx (:func:`_spawn_rlx`): QR1's two, ``rlx service
-stop-agents --quit`` and ``restart-agents``, detached as a quit is (the first stops the service
-and with it this tray) and as they take a while."""
+"""What each action hands a detached rlx (:func:`_spawn_rlx`). QR1's two yeses are not here:
+they run in this process (:meth:`Tray.stop_agents_and_quit`, :meth:`Tray.restart_agents`)."""
 POWER_SAVER = "power-saver"
 """Power saver's check item (PS1): turned the other way by a detached ``rlx power-saver on``
 or ``off``, the one command that saves the switch, as App settings' switch saves it."""
@@ -471,6 +471,14 @@ def _spawn_rlx(args: Sequence[str]) -> None:
     )
 
 
+def _in_the_background(run: Callable[[], None]) -> None:
+    """QR1's stop or restart of every agent, off the menu's thread: each agent takes a few
+    seconds to stop and to come back. The suite runs it in place."""
+    import threading
+
+    threading.Thread(target=run, name="tray-quit-choices", daemon=True).start()
+
+
 # --- the tray -----------------------------------------------------------------------------------
 
 
@@ -586,6 +594,50 @@ class Tray:
         """What macOS's alert asks before ``action``'s yes (:data:`ASKS`), counted now."""
         return question_for(action, self.summary())
 
+    def stop_agents_and_quit(self) -> None:
+        """*Quit rlx and stop agents*, said yes to: ``quit_choices.stop_agents``, the app's own
+        stop, in this process, then the service stopped as *Quit rlx* stops it, this tray with
+        it. Refused in an agent's environment (``quit_choices.PeopleOnly``), with nothing
+        stopped and the service left running; what went wrong is the menu's next line."""
+        from aisquare.services import quit_choices  # the fleet: loaded once a person asks
+
+        try:
+            quit_choices.stop_agents()
+        except quit_choices.PeopleOnly as exc:
+            self.error = str(exc)
+            return
+        except Exception as exc:  # in a thread: no one else would hear it
+            _log.exception("the tray's stop of every agent failed")
+            self.error = f"Could not stop the agents: {exc}"
+            return
+        try:
+            _spawn_rlx(list(COMMANDS[QUIT_NOW]))
+        except (OSError, ValueError) as exc:
+            self.error = f"The agents stopped, but {PRODUCT_NAME} could not quit: {exc}"
+
+    def restart_agents(self) -> None:
+        """*Restart agents*, said yes to: ``quit_choices.restart_agents``, the app's own, in
+        this process. Refused in an agent's environment (``quit_choices.PeopleOnly``), with
+        nothing stopped. An agent not stopped or not brought back is the menu's next line."""
+        from aisquare.services import quit_choices  # the fleet: loaded once a person asks
+
+        try:
+            restarted = quit_choices.restart_agents()
+        except quit_choices.PeopleOnly as exc:
+            self.error = str(exc)
+            return
+        except Exception as exc:  # in a thread: no one else would hear it
+            _log.exception("the tray's restart of every agent failed")
+            self.error = f"Could not restart the agents: {exc}"
+            return
+        stopped, brought = restarted.stopped, restarted.brought
+        trouble = [*stopped.failed, *stopped.left, *brought.failed]
+        self.error = (
+            f"{quit_words.RESTART_AGENTS}: " + "; ".join(f"{who}: {why}" for who, why in trouble)
+            if trouble
+            else None
+        )
+
     def act(self, action: str) -> None:
         """Do what a row's ``action`` names; what went wrong is the menu's next line."""
         self.error = None
@@ -594,6 +646,10 @@ class Tray:
                 self.open_rlx()
             elif action in COMMANDS:
                 _spawn_rlx(list(COMMANDS[action]))
+            elif action == QUIT_AND_STOP_NOW:
+                _in_the_background(self.stop_agents_and_quit)
+            elif action == RESTART_AGENTS_NOW:
+                _in_the_background(self.restart_agents)
             elif action in ASKS:
                 return  # the backend asks first, then acts on its yes (COMMANDS)
             elif action == POWER_SAVER:

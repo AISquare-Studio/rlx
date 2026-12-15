@@ -3,7 +3,7 @@ quits at once, and the two choices that stop agents ask in one line before they 
 
 What a choice does is ``services.quit_choices`` (tests/test_quit_and_restart.py); here its three
 functions are recorded where they live, so a test sees the app call the very ones the menu
-bar's commands call, and nothing reaches a fleet. The plan the menu counts is scripted.
+bar calls, and nothing reaches a fleet. The plan the menu counts is scripted.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from aisquare.cli.ui import quit_menu
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.quit_menu import QuitMenu
 from aisquare.models import FleetAgent
-from aisquare.services import quit_choices
+from aisquare.services import quit_choices, quit_words
 from tests import toast_log
 from tests.test_ui_shell import seed, settle, shown, status
 from tests.ui_workers import settle_until
@@ -224,6 +224,58 @@ def test_with_no_tmux_the_two_that_stop_agents_are_greyed_and_say_why(calls: Cal
     (state, disabled), _app = drive(go)
     assert state == quit_menu.NO_TMUX
     assert disabled == [False, True, True]
+
+
+def test_in_an_agent_s_environment_the_two_that_stop_agents_are_greyed_and_refused(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An app an agent runs (a fleet window's mark): the two are for people. The menu greys
+    them with the plain line, and a stop or restart asked all the same is refused with it,
+    nothing called and rlx left open."""
+    monkeypatch.setenv("AISQUARE_FLEET_AGENT", "agt_someone")
+    calls.plan = quit_choices.Plan(running=_agents(), refused=quit_choices.refusal())
+
+    async def go(pilot: Pilot[None]) -> tuple[str, list[bool], list[str], bool]:
+        told = toast_log.record(pilot.app)
+        menu = await _open(pilot)
+        options = menu.query_one(OptionList)
+        disabled = [options.get_option_at_index(i).disabled for i in range(3)]
+        state = shown(menu.query_one("#quit-state", Static))
+        await pilot.press("escape")
+        await settle(pilot.app)  # type: ignore[arg-type]
+        quit_menu.start_stop(pilot.app, calls.plan)
+        quit_menu.start_restart(pilot.app, calls.plan)
+        await settle(pilot.app)  # type: ignore[arg-type]
+        return state, disabled, told, pilot.app.is_running
+
+    (state, disabled, told, running), _app = drive(go)
+    assert state == quit_words.PEOPLE_ONLY
+    assert disabled == [False, True, True]
+    assert told == [quit_words.PEOPLE_ONLY, quit_words.PEOPLE_ONLY]
+    assert (calls.stops, calls.restarts) == (0, 0) and running
+
+
+def test_a_stop_the_service_refuses_is_said_plainly_and_rlx_stays_open(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The function's own refusal (``quit_choices.PeopleOnly``), should the menu's not have
+    caught it: the plain line, not a failure, and rlx does not quit."""
+
+    def refused(**kwargs: Any) -> quit_choices.Stopped:
+        raise quit_choices.PeopleOnly(("CLAUDECODE",))
+
+    monkeypatch.setattr(quit_choices, "stop_agents", refused)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], bool]:
+        told = toast_log.record(pilot.app)
+        menu = await _open(pilot)
+        await _choose(pilot, menu, quit_menu.QUIT_AND_STOP)
+        await pilot.press("enter")
+        await settle_until(pilot.app, lambda: quit_words.PEOPLE_ONLY in told)
+        return told, pilot.app.is_running
+
+    (told, running), _app = drive(go)
+    assert told[-1] == quit_words.PEOPLE_ONLY and running
 
 
 def test_the_palette_offers_quit_and_opens_the_same_menu(calls: Calls) -> None:

@@ -17,7 +17,8 @@ The two that stop agents ask first, in one line that counts the agents and their
 (:data:`PLAN_WORKER`). Their work runs in a thread, one at a time and never beside Settings ▸
 Fleet's restart, stop, pause or resume of many agents; ``q`` waits for it, as it waits for
 those. Where there is no tmux (Windows, none installed) rlx runs no agents, and the two are
-greyed with why.
+greyed with why. They are greyed too in an app an agent runs (``quit_choices.refusal``: they
+are for people), and the functions behind them refuse there all the same.
 """
 
 from __future__ import annotations
@@ -79,6 +80,8 @@ def state_line(plan: quit_choices.Plan | None) -> str:
     """The menu's line under its title: what runs now, and who waits to come back."""
     if plan is None:
         return "reading the agents…"
+    if plan.refused is not None:
+        return plan.refused
     if plan.no_tmux is not None:
         return NO_TMUX
     said = (
@@ -175,7 +178,7 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         else:
             return
         self.query_one("#quit-state", Static).update(Text(state_line(self.plan)))
-        if self.plan.no_tmux is not None:
+        if self.plan.no_tmux is not None or self.plan.refused is not None:
             options = self.query_one(OptionList)
             options.disable_option(QUIT_AND_STOP)
             options.disable_option(RESTART_AGENTS)
@@ -205,6 +208,8 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         plan = self.plan
         if plan is None:
             question = "reading the agents…"
+        elif plan.refused is not None:
+            question = plan.refused
         elif plan.no_tmux is not None:
             question = NO_TMUX
         else:
@@ -213,7 +218,10 @@ class QuitMenu(ModalScreen[QuitChoice | None]):
         detail = quit_words.STOP_DETAIL if stop else quit_words.RESTART_DETAIL
         self.query_one("#quit-detail", Static).update(Text(detail))
         yes.disabled = (
-            plan is None or plan.no_tmux is not None or (not stop and plan.to_restart[0] == 0)
+            plan is None
+            or plan.refused is not None
+            or plan.no_tmux is not None
+            or (not stop and plan.to_restart[0] == 0)
         )
         (self.query_one("#quit-back", Button) if yes.disabled else yes).focus()
         # A relabelled Button keeps its old width until a layout pass is asked for.
@@ -273,6 +281,12 @@ def open_menu(app: App[Any], quit_now: Callable[[], Any]) -> None:
 
 
 def _refused(app: App[Any]) -> bool:
+    """Whether the stop or restart asked for may not run now: in an agent's environment
+    (for people only), or beside another that writes the fleet. Said in a toast."""
+    people_only = quit_choices.refusal()
+    if people_only is not None:
+        app.notify(people_only, severity="warning", timeout=8, markup=False)
+        return True
     running = busy(app)
     if running is None:
         return False
@@ -343,6 +357,9 @@ def worker_done(app: App[Any], event: Worker.StateChanged) -> bool:
     if name not in WORKER_WORDS:
         return False
     if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+        return True
+    if event.state is WorkerState.ERROR and isinstance(event.worker.error, quit_choices.PeopleOnly):
+        app.notify(str(event.worker.error), severity="warning", timeout=8, markup=False)
         return True
     if event.state is WorkerState.ERROR:
         app.notify(
