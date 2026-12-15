@@ -708,9 +708,17 @@ def test_a_stream_that_ends_well_is_read_whole_chunked_or_ended_by_its_connectio
 
 
 @pytest.mark.usefixtures("quick")
-def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(bridge: Bridge) -> None:
+@pytest.mark.parametrize("late", [0.0, 0.3])
+def test_an_error_status_whose_body_is_cut_off_is_answered_by_its_status(
+    bridge: Bridge, late: float
+) -> None:
+    """``late``: Bedrock's head comes that long after the request, as when a busy runner holds
+    a thread back (windows-py3.12, run 49606294423 shard 2/10): within the bridge's wait for
+    the head, it is still answered by its status."""
     bridge.fake.queue.append(
-        Reply(status=400, cut=True, error={"message": "a refusal whose body never ends"})
+        Reply(
+            status=400, cut=True, delay=late, error={"message": "a refusal whose body never ends"}
+        )
     )
     response = bridge.call("POST", "/v1/messages", _ask())
     body = json.loads(response.read())
