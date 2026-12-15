@@ -20,7 +20,7 @@ from textual.color import Color
 from textual.geometry import Region
 from textual.widgets import Button, Input, Select, Static
 
-from aisquare.cli.ui.account_menus import KIMI
+from aisquare.cli.ui.account_menus import KIMI_KEY
 from aisquare.cli.ui.kimi_dialog import (
     ADD_ANOTHER,
     FIND_REGION,
@@ -250,7 +250,7 @@ def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
     async def run(pilot: Any) -> tuple[bool, bool]:
         view = await open_accounts(pilot)
         own_button = bool(view.query("#claude-add-kimi"))
-        await add_account_of(pilot, KIMI)
+        await add_account_of(pilot, KIMI_KEY)
         return own_button, isinstance(pilot.app.screen, KimiAddScreen)
 
     assert drive(run) == (False, True)

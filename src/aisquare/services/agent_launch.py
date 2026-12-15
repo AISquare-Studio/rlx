@@ -18,12 +18,13 @@ from aisquare.core.agent_adapters import (
     DEFAULT_AGENT,
     adapter_for_binary,
     default_adapter,
-    get_adapter,
+    requested_adapter,
 )
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
     BadEffortError,
     LaunchPart,
+    held_secrets,
     merged_settings,
 )
 from aisquare.core.config import AppConfig, config_snapshot, load_config, save_config
@@ -267,6 +268,7 @@ def resolve(
     measure: bool = True,
     family: Callable[[], str | None] | None = None,
     model_agent: str | None = None,
+    named_model: str | None = None,
     folder_default: bool = True,
 ) -> ResolvedAgent:
     """The agent ``role`` launches, its binary and why. ``account`` is the launch's
@@ -296,7 +298,14 @@ def resolve(
     fleet spawn's, ``services.fleet.role_agent``): the rung above the accounts', ``model``,
     which keeps the launch on it, so no other agent's account takes it for its room. A launch
     that names a model no agent claims passes ``measure=False``: the order alone, no
-    crossing (review r29 of #113, m1, and its delta's)."""
+    crossing (review r29 of #113, m1, and its delta's).
+
+    ``named_model`` is the model the launch names itself, for one two agents claim, which
+    :func:`model_owner` names neither of: a Kimi model, which Claude Code runs on a Kimi-backed
+    slot and Kimi Code CLI on its own. Unpinned, its rung is ``agent_adapters.model_runner``
+    (decision 105): the beta agent only where the default agent is it or only a slot of its own
+    is enabled, and ``ValueError`` where no enabled account runs it. An agent that does not run
+    it, by any rung (Codex, a Kimi model), is ``ValueError`` too."""
     profile = harness.resolve_profile(role, env_overrides=env_overrides, extra_args=extra_args)
     chosen_binary = harness.resolve_binary(role, override=binary)
     try:
@@ -335,6 +344,8 @@ def resolve(
     # the one priority order and headroom (owner, PR #113).
     unpinned = not pinned and chosen_binary.source == "default"
     model = model_agent if unpinned and not named else None
+    if model is None and unpinned and not named:
+        model = _shared_model_agent(named_model, config.agents.default)
     pick = (
         accounts_pick(measure=measure, family=family)
         if unpinned and not named and not model
@@ -354,7 +365,12 @@ def resolve(
         (DEFAULT_AGENT, "default"),
     )
     name, source = next((value, origin) for value, origin in choices if value)
-    adapter = get_adapter(name)
+    # A launch asks for its agent, by whichever rung names it: one whose experimental switch
+    # is off is refused here with how to turn it on, a role's binding and a default too.
+    adapter = requested_adapter(name)
+    refused = agent_adapters.model_refusal(adapter, named_model)
+    if refused is not None:  # a Kimi model on Codex, by any rung (decision 105)
+        raise ValueError(refused)
     if chosen_binary.source == "default":
         # The selected agent's own binary, chosen by no rung of the binary's: its source stays
         # "default", as 0.9.2 said it, and why the AGENT was chosen is `source` (agent_source).
@@ -405,6 +421,18 @@ def account_agent(account: str | None, role: str) -> str | None:
         return claude_accounts.account_agent(account, role=role)
     except claude_accounts.AmbiguousAccount as exc:
         raise ValueError(str(exc)) from exc
+
+
+def _shared_model_agent(model: str | None, default: str | None) -> str | None:
+    """:func:`resolve`'s rung for a model two agents claim (``agent_adapters.model_runner``),
+    asked of the accounts as the priority order lists them; ``None`` for any other model."""
+    if model is None or agent_adapters.model_owner(model) is not None:
+        return None
+    from aisquare.services import claude_accounts
+
+    return agent_adapters.model_runner(
+        model, default=default, accounts=claude_accounts.list_accounts()
+    )
 
 
 def model_owner(model: str | None) -> str | None:
@@ -472,7 +500,7 @@ def _undeclared_binding(
 
 
 def use(name: str, *, project: bool = False, cwd: Path | None = None) -> str:
-    get_adapter(name)
+    requested_adapter(name)
     if project:
         target = orchestrator.team_project(cwd)
         with store_session() as store:
@@ -556,11 +584,18 @@ def model_for(
     effort: str | None = None,
     raw_args: list[str] | NativeArguments | None = None,
     env_pins: bool = True,
+    home: Path | None = None,
+    any_home: bool = False,
 ) -> harness.ModelResolution | None:
     """The model and effort ``selected`` runs as ``role``, by its adapter's
     ``resolve_model``, what ``raw_args`` name natively over it. ``env_pins`` off reads it with
     no ``AISQUARE_MODEL_<ROLE>`` / ``AISQUARE_EFFORT_<ROLE>``, in the shell's environment or
-    the binding's: a fleet spawn's (:func:`launch_model_for`)."""
+    the binding's: a fleet spawn's (:func:`launch_model_for`).
+
+    The model rlx starts the agent on in place of its own default is one its home can run
+    (:func:`default_in_home`): ``home`` where the caller knows it (a launch on an account),
+    else the binding's or the shell's. ``any_home`` leaves that to a caller that has not
+    chosen the home yet (a fleet spawn, which asks once its account is chosen)."""
     if effort is not None:
         if not effort.strip():
             raise BadEffortError(
@@ -589,6 +624,8 @@ def model_for(
     )
     if result is None:
         return None
+    if not any_home:
+        result = default_in_home(selected, result, home or _launch_home(selected, effective))
     if model is not None:
         # Report the actual native option value. Literal dash-prefixed prompts
         # need the native CLI's -- separator; guessing intent changes argv.
@@ -663,6 +700,8 @@ def launch_model_for(
     *,
     ladder: bool = False,
     env_pins: bool = True,
+    home: Path | None = None,
+    any_home: bool = False,
 ) -> harness.ModelResolution | None:
     """The model and effort a launch passes, never probing (no paid call at a launch).
 
@@ -675,11 +714,43 @@ def launch_model_for(
     takes its pins at either. ``env_pins`` off is a fleet spawn's, which takes no
     ``AISQUARE_MODEL_<ROLE>`` / ``AISQUARE_EFFORT_<ROLE>`` for any agent, as on main for Claude
     Code (review r28 of #113, M1): ``[agents.models.<agent>]`` alone. What the native
-    arguments already choose wins (:func:`resolved_model_args`)."""
+    arguments already choose wins (:func:`resolved_model_args`). ``home`` and ``any_home``
+    are :func:`model_for`'s."""
     arguments = _arguments(selected, raw_args)
     if selected.adapter.capabilities.model_ladders and not ladder:
         return None
-    return model_for(selected, role, probe=False, raw_args=arguments, env_pins=env_pins)
+    return model_for(
+        selected,
+        role,
+        probe=False,
+        raw_args=arguments,
+        env_pins=env_pins,
+        home=home,
+        any_home=any_home,
+    )
+
+
+def default_in_home(
+    selected: ResolvedAgent, resolution: harness.ModelResolution, home: Path
+) -> harness.ModelResolution:
+    """``resolution`` as ``home`` can run it. The model rlx starts an agent on in place of
+    its own default (source ``default``: ``AgentAdapter.default_model``, Kimi Code's K3.1
+    Pro) is asked again of the home the launch runs under. One that home cannot run (Kimi
+    Code refuses a model its ``config.toml`` does not list) is left out: the agent starts on
+    its own default, and the resolution's last note says so. Any other resolution, a model
+    someone chose, is returned as it is."""
+    if resolution.source != "default":
+        return resolution
+    adapter = selected.adapter
+    if adapter.default_model(home) == resolution.model:
+        return resolution
+    notes: list[str] = []
+    notes.append(
+        f"{adapter.label} in {home} lists no model {resolution.model}: it starts on its own default"
+    )
+    return resolution.model_copy(
+        update={"model": "", "source": "native-default", "notes": [*resolution.notes, *notes]}
+    )
 
 
 def resolved_model_args(
@@ -761,6 +832,36 @@ def _carried(raw: str | None) -> dict[str, Any]:
     except ValueError:
         return {}
     return carried if isinstance(carried, dict) else {}
+
+
+def drop_tool_child_secrets(adapter: AgentAdapter, env: dict[str, str]) -> list[str]:
+    """Take out of ``env`` each credential the agent would hand to every command it runs
+    (``capabilities.tool_child_secrets``: Kimi Code's ``KIMI_MODEL_*``…), inherited or
+    bound; a note naming each one taken, never its value."""
+    dropped = held_secrets(adapter.capabilities.tool_child_secrets, env)
+    for name in dropped:
+        del env[name]
+    return tool_child_secrets_note(adapter, dropped)
+
+
+def tool_child_secrets_note(adapter: AgentAdapter, dropped: Sequence[str]) -> list[str]:
+    """The note :func:`drop_tool_child_secrets` gives for ``dropped``: ``[]`` for none. Where
+    a prefix took them (Kimi Code's ``KIMI_MODEL_*``, the model they define), it says the
+    model went with them."""
+    if not dropped:
+        return []
+    note = (
+        f"{', '.join(dropped)} left out of {adapter.label}'s environment: it hands its whole "
+        "environment to every command, MCP server and hook it runs, and runs on its home's "
+        "sign-in"
+    )
+    prefixes = [p for p in adapter.capabilities.tool_child_secrets if p.endswith("*")]
+    if any(held_secrets(prefixes, dropped)):
+        note += (
+            f"; the model {', '.join(prefixes)} defined goes with them whole, so it runs on "
+            "its home's own model too"
+        )
+    return [note]
 
 
 def compose(

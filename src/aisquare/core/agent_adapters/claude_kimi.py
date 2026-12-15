@@ -354,18 +354,25 @@ class KimiAnswer:
 
 
 def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
-    """THE request to Kimi: ``GET`` the region at ``base_url`` (its Claude-style base,
-    ``…/coding``) for ``path`` under its API base (:data:`USAGES_PATH`, :data:`MODELS_PATH`),
-    with :func:`request_headers` and :data:`TIMEOUT_SECONDS`, through ``fetch``. What came back,
-    or what kept it from coming (an ``OSError``: the network, TLS, a timeout; or the HTTP
-    layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
+    """THE request to Kimi for a region at ``base_url``, its Claude-style base (``…/coding``):
+    :func:`ask_api` under its API base."""
+    return ask_api(api_base(base_url), path, key, fetch=fetch)
+
+
+def ask_api(api: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
+    """THE request to Kimi: ``GET`` ``path`` under the API base ``api`` (``…/coding/v1``:
+    :data:`USAGES_PATH`, :data:`MODELS_PATH`, ``/me``) with :func:`request_headers` and
+    :data:`TIMEOUT_SECONDS`, through ``fetch``, on ``key``: a Console key (a Kimi-backed slot's)
+    or a Kimi Code CLI login's OAuth access token (``core.kimi_accounts``), both a bearer.
+    What came back, or what kept it from coming (an ``OSError``: the network, TLS, a timeout;
+    or the HTTP layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
     (``services.claude_accounts.http_get``) or a test's fake: core opens no socket. The key is
     sent and never said."""
     # Here, not at module scope: http.client pulls in ssl, which the import-cost ratchet keeps
     # out of a plain `rlx` start (tests/test_iam_single_reader.py). Only a request needs it.
     import http.client
 
-    url = api_base(base_url) + path
+    url = api.rstrip("/") + path
     try:
         answer = fetch(url, request_headers(key), TIMEOUT_SECONDS)
     except (OSError, http.client.HTTPException) as exc:
@@ -481,14 +488,8 @@ def usage(
 
     The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
     GET: core opens no socket), and into no reason. A Console key is answered (HTTP 200,
-    measured 2026-12-03), so a refusal of the key (:attr:`KimiAnswer.reading`) is
-    :data:`KEY_REFUSED` (cause ``key_refused``) and a plan without Kimi Code is
-    :data:`PLAN_REFUSED` (cause ``plan_refused``), each with Kimi's words (:func:`kimi_words`);
-    a 404, or an answer with no window, is
-    :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
-    Kimi's other 403s (:data:`TURNED_AWAY`, cause ``turned_away``), an edge's 403, a 5xx or no
-    answer is a reading not taken now, said as what it is (with Kimi's words when it gave
-    some)."""
+    measured 2026-12-03), so a refusal of the key is :data:`KEY_REFUSED` (cause
+    ``key_refused``); the rest of the answer is read as :func:`usage_from` reads it."""
     key = read_key(provider)
     if key is None:
         said = key_file_reason(provider)
@@ -498,6 +499,29 @@ def usage(
             UsageCause.token_missing, f"{said}: nothing was sent — {rekey_fix(slot)}", now
         )
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
+    return usage_from(
+        answer, now=now, refused=UsageCause.key_refused, refused_words=KEY_REFUSED, key=key
+    )
+
+
+def usage_from(
+    answer: KimiAnswer,
+    *,
+    now: datetime | None,
+    refused: UsageCause,
+    refused_words: str,
+    key: str | None = None,
+) -> ClaudeUsage:
+    """THE reading of a ``/usages`` answer (:attr:`KimiAnswer.reading`), the same for a
+    Kimi-backed Claude Code slot's key (:func:`usage`) and a Kimi Code CLI slot's login
+    (``core.kimi_accounts.usage``), which differ only in what a refusal is: ``refused``, said
+    as ``refused_words``. A plan without Kimi Code is :data:`PLAN_REFUSED` (cause
+    ``plan_refused``), each with Kimi's words (:func:`kimi_words`, ``key`` redacted from them:
+    the key or access token sent); a 404, or an answer with no window, is
+    :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
+    Kimi's other 403s (:data:`TURNED_AWAY`, cause ``turned_away``), an edge's 403, a 5xx or no
+    answer is a reading not taken now, said as what it is (with Kimi's words when it gave
+    some)."""
     reading, status = answer.reading, answer.status
     if status is None:
         return _unread(
@@ -507,7 +531,7 @@ def usage(
         )
     words = quoted(kimi_words(answer.body, key))
     if reading == "refused":
-        return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status}){words}", now)
+        return _unread(refused, f"{refused_words} (HTTP {status}){words}", now)
     if reading == "plan_refused":
         return _unread(UsageCause.plan_refused, f"{PLAN_REFUSED} (HTTP {status}){words}", now)
     if reading == "turned_away":
@@ -656,14 +680,24 @@ def refresh_plan(
         atomic.write_replacing(account.config_dir / PLAN_FILE, json.dumps(record), durable=False)
 
 
+def tier_label(tier: str | None) -> str:
+    """How a Kimi Code membership tier reads in a plan column: ``Kimi Ultra`` for the ``Ultra``
+    ``/me`` names (a tier already starting with "Kimi" as it is), ``Kimi Code`` (:data:`LABEL`)
+    for none. One wording for a Kimi-backed Claude Code slot (:func:`plan_label`) and a Kimi Code
+    CLI slot (``core.kimi_accounts``), so the two read alike side by side (#112)."""
+    if tier is None:
+        return LABEL
+    return tier if tier.lower().startswith("kimi") else f"Kimi {tier}"
+
+
 def plan_label(account: ClaudeAccount) -> str:
     """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
     current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
-    slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
+    slot no longer has (:func:`tier_label`). Read from :data:`PLAN_FILE` alone: no request."""
     kept = read_plan(account)
-    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+    if kept is None or kept.digest != _key_digest(account):
         return LABEL
-    return kept.tier if kept.tier.lower().startswith("kimi") else f"Kimi {kept.tier}"
+    return tier_label(kept.tier)
 
 
 # --- limits ------------------------------------------------------------------------------------
@@ -745,19 +779,23 @@ BILLING_CYCLE: Final = "resets with the billing cycle"
 # --- automatic selection ---------------------------------------------------------------------
 
 AUTO_FIELD: Final = "provider_auto"
-"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot into
-automatic selection (``accounts enable``). Absent on a new slot, which only a flag, a role
-binding or a default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not
-know it would spend it. Beside the ``provider`` record, not in it: replacing the slot's key
-(``accounts add --kimi --slot``) writes that record afresh and keeps the rest of the marker, so
-the owner's choice outlives a new key."""
+"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot, or a Kimi Code
+CLI one (decision 100), into automatic selection (``accounts enable``). Absent on a new slot,
+which only a flag, a role binding or a default runs: a Kimi plan's quota is no Anthropic plan's,
+and a pick that does not know it would spend it. Beside the ``provider`` record, not in it:
+replacing the slot's key (``accounts add --kimi --slot``) writes that record afresh and keeps
+the rest of the marker, so the owner's choice outlives a new key."""
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and another provider's (a Kimi-backed one, an Amazon Ergo one)
-    the owner opted in: its plan or its bill is no Anthropic plan's."""
-    if provider_of(account) is None:
+    every slot that needs no opt-in (an Anthropic-backed one, a Codex one), and one the owner
+    opted in (``core.claude_accounts.needs_opt_in``): another provider's Claude Code slot (a
+    Kimi-backed one, an Amazon Ergo one: its plan or its bill is no Anthropic plan's) or a Kimi
+    Code CLI one."""
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
@@ -776,11 +814,14 @@ def _opted(path: Any, text: str) -> bool:
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a provider-backed slot's marker, through
+    """Record the owner's opt-in (``on``) or opt-out on the marker of a slot that needs one (a
+    provider-backed slot, a Kimi Code CLI slot: ``core.claude_accounts.needs_opt_in``), through
     the one locked, atomic marker update (``claude_provider.update_marker``), every other field
     kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
     that is no JSON object when read under the lock."""
-    if provider_of(account) is None:
+    from aisquare.core.claude_accounts import needs_opt_in
+
+    if not needs_opt_in(account):
         return False
     from aisquare.core.agent_adapters.claude_provider import update_marker
 
@@ -824,13 +865,19 @@ KIMI_IDS: tuple[str, ...] = (
     "k3.1-pro",
     "k3.1-pro[1m]",
     "k3.1-pro-highspeed",
-    "k3",
-    "k3-256k",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
 )
 """Kimi Code's model ids for third-party tools (https://www.kimi.com/code/docs/en/kimi-code/
 models.html, 2026-12), ``k3.1-pro[1m]`` being Claude Code's spelling of K3.1 Pro at 1M context."""
+
+RETIRED_IDS: tuple[str, ...] = ("k3", "k3-256k")
+"""K3's ids, which Kimi retires on :data:`K3_RETIRES` (Kimi Code 2.10's banner): no longer
+offered, and refused by name (:func:`model_for`) rather than sent to fail there. Still Kimi's
+by their spelling (:func:`is_kimi_model`), so a session that ran on one reads and prices as
+before. The default, ``k3.1-pro``, is not affected."""
+
+K3_RETIRES: Final = "2026-12-18 at 20:00 UTC+8"
 
 THINKING_ONLY: frozenset[str] = frozenset({"k3.1-pro", "k3.1-pro[1m]", "k3.1-pro-highspeed"})
 """K3.1 Pro answers only with thinking on: a request with it off is rejected."""
@@ -864,8 +911,15 @@ def is_kimi_model(model: str | None) -> bool:
     may be that gateway's alias."""
     if not model or not model.strip():
         return False
-    lowered = _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
+    lowered = canonical_model(model)
     return lowered in KIMI_IDS or bool(_KIMI_FAMILY.match(lowered))
+
+
+def canonical_model(model: str) -> str:
+    """A Kimi model id as one spelling: lower case, without the CLI's ``kimi-code/`` prefix or
+    a context suffix (``kimi-code/K3.1-Pro[1m]`` is ``k3.1-pro``); what Kimi Code's price
+    table keys a model by (``KimiAdapter.price_table``)."""
+    return _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
 
 
 EFFORTS: Mapping[str, str] = {
@@ -902,7 +956,8 @@ def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None
     Pro plans and up), and the slot's settings cap its window at the pin's, so a ``[1m]`` tier
     never upgrades a slot pinned at 256K, nor does ``k3.1-pro[1m]`` named outright: both are
     the pin. Any other Kimi id (or the CLI's ``kimi-code/<id>``): itself. Anything else, a full
-    Anthropic id first among them: :class:`ModelRefused`, never sent."""
+    Anthropic id first among them, and K3's retired ids (:data:`RETIRED_IDS`) with their own
+    sentence: :class:`ModelRefused`, never sent."""
     if requested is None or not requested.strip():
         return provider.model
     text = requested.strip()
@@ -913,6 +968,12 @@ def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None
         return lowered
     if _SUFFIX.sub("", lowered) in _TIERS:
         return provider.model
+    if lowered in RETIRED_IDS:
+        raise ModelRefused(
+            f"{text!r} is K3, which Kimi retires on {K3_RETIRES}. Use one of "
+            + ", ".join(KIMI_IDS)
+            + ", or a tier (opus, sonnet…) for the slot's own model"
+        )
     raise _refusal(text, provider, slot)
 
 
@@ -1234,9 +1295,11 @@ def listed_models(body: Any) -> set[str]:
 __all__ = [
     "CONTEXT_WINDOWS",
     "INCLUDED",
+    "K3_RETIRES",
     "KIMI_IDS",
     "NOT_REPORTED",
     "REKEY_FIX",
+    "RETIRED_IDS",
     "Check",
     "LaunchModel",
     "ModelRefused",

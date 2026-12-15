@@ -132,13 +132,26 @@ rlx accounts enable <slot>                       # let rlx pick it automatically
 
 `rlx accounts usage` shows its 5-hour and monthly windows, and its tokens count as included
 in the Kimi plan. An agent never moves between Kimi and Anthropic accounts mid-conversation:
-a limit hands it over to another Kimi account you opted in (or, with
-`cross_agent_handover` on and those full, starts it fresh on another agent's account).
-Remote Control, explainability tracing and auto mode stand aside on a Kimi account (its
-agents run in `acceptEdits`).
-[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the
-quota, usage, limits and cost, what stands aside and why, troubleshooting, and how to remove
-it.
+a limit hands it over to another Kimi account you opted in (or, with `cross_agent_handover`
+on and those full, starts it fresh on another agent's account). Remote Control,
+explainability tracing and auto mode stand aside on a Kimi account (its agents run in
+`acceptEdits`). [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md)
+has the quota, usage, limits and cost, what stands aside and why, troubleshooting, and how to
+remove it.
+
+### Kimi Code (native)
+
+rlx also runs Kimi's own coding agent, Kimi Code, as a fleet agent. For work nobody watches,
+choose it over Claude Code on a Kimi account: it starts on K3.1 Pro in *Never Ask* and decides
+edits and commands itself, where Claude Code on Kimi asks about shell commands its rules don't
+allow. A reviewer is refused Write and Edit, but its shell can still change files, as Claude Code's can.
+
+```sh
+npm install -g @moonshot-ai/kimi-code && kimi login && rlx agents connect kimi
+rlx fleet spawn coder --agent kimi --task <n>   # or pick it in the Spawn dialog's Agent field
+```
+
+[Kimi Code (native)](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md#kimi-code-native) has the release it needs, its modes, what it asks you first, what rlx does differently, and its gaps.
 
 ### Run Claude Code on Amazon Ergo
 
@@ -229,7 +242,7 @@ turn ends or at its next prompt.
 
 | Page | What is in it |
 | --- | --- |
-| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
+| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it. Kimi Code (native, experimental): running Kimi's own coding agent in the fleet, when to choose it, and its permission modes |
 | [Amazon Ergo](https://github.com/AISquare-Studio/rlx/blob/main/docs/amazon-ergo.md) | Run Claude Code on Amazon Ergo through Amazon Bedrock: the key and its Region, the inference profiles, what Bedrock's refusals mean, what the account runs, usage and cost (an estimate), what stands aside, the Doctor's rows, and removing it |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 

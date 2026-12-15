@@ -211,10 +211,15 @@ class ExperimentalSettings(BaseModel):
     (``core.experimental.remote_enabled``, the one reader, with
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
+
+    ``kimi``: native Kimi Code CLI agents. Off, agent pickers and account lists omit them and
+    an explicit request refuses with how to turn them on. Claude Code accounts on Kimi keys
+    are independent of this switch. ``AISQUARE_EXPERIMENTAL_KIMI`` wins either way.
     """
 
     captain: bool = False
     remote: bool | None = None
+    kimi: bool = False
 
 
 class RoleLaunchProfile(BaseModel):

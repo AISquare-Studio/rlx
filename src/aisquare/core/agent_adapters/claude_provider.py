@@ -91,6 +91,11 @@ REGION_LABELS: Mapping[str, str] = MappingProxyType(
 
 LABEL: Final = "Kimi Code"
 
+MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
+"""What the Accounts page's *+ Add account* ▾ calls the entry that adds a Kimi-backed slot,
+beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native, beta)"
+there (``cli.ui.views.accounts.account_kinds``, #112)."""
+
 IDENTITY: Final = "Kimi Code key"
 """What a Kimi slot reads as where an Anthropic slot shows its email (``ClaudeIdentity.email``):
 it is signed in by a key, not by a person's login."""
@@ -674,6 +679,13 @@ def kimi_region(url: str) -> str | None:
 def region_label(region: str) -> str:
     """``Kimi Code · global (kimi.ai)``: the region as a person reads it."""
     return REGION_LABELS.get(region, f"Kimi Code · {region}")
+
+
+def names_kimi(name: str | None) -> bool:
+    """Whether a provider's name (``AccountProvider.name``, a usage row's key) is Kimi's,
+    :data:`KIMI`: asked here, since Kimi Code the agent goes by the same word, so a shared
+    module's comparison with it would read as one with an agent's id."""
+    return name == KIMI
 
 
 def is_kimi(account: ClaudeAccount) -> bool:

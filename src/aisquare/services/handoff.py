@@ -461,11 +461,15 @@ def crossing_on() -> bool:
 def other_agents(
     agent: str, *, which: Callable[[str], str | None] = shutil.which
 ) -> tuple[str, ...]:
-    """Every agent with account slots but ``agent`` whose binary is installed here."""
+    """Every agent with account slots but ``agent`` whose binary is installed here; an opt-in
+    one's (``AgentAccounts.opt_in``: Kimi Code's) only where it has a slot too, as nothing else
+    of it is somewhere to go (decisions 100 and 103)."""
     return tuple(
         name
         for name in claude_accounts_core.account_agents()
-        if name != agent and which(get_adapter(name).binary)
+        if name != agent
+        and which(get_adapter(name).binary)
+        and (not claude_accounts_core.kind(name).opt_in or claude_accounts_core.has_accounts(name))
     )
 
 

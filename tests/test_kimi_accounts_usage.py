@@ -1238,9 +1238,8 @@ def test_a_model_the_kimi_slot_cannot_run_is_refused_in_plain_words(model: str) 
         claude_kimi.model_for(model, _provider(), slot=8)
     assert str(refused.value) == (
         f"slot 8 runs on Kimi Code (k3.1-pro): {model!r} is not a Kimi model and would not run "
-        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, k3, k3-256k, "
-        "kimi-for-coding, kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own "
-        "model"
+        "there. Use one of k3.1-pro, k3.1-pro[1m], k3.1-pro-highspeed, kimi-for-coding, "
+        "kimi-for-coding-highspeed, or a tier (opus, sonnet…) for the slot's own model"
     )
 
 

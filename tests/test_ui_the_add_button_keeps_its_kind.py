@@ -20,7 +20,7 @@ from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Button, OptionList
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
 from aisquare.cli.ui.kimi_dialog import KimiAddScreen
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView, account_kinds
@@ -50,7 +50,7 @@ KEY = "accounts.add_kind"
 LABELS = {
     CLAUDE: "+ Add Claude Code account",
     CODEX: "+ Add Codex account",
-    KIMI: "+ Add Kimi Code account",
+    KIMI_KEY: "+ Add Kimi Code account",
 }
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -161,13 +161,13 @@ def test_a_fresh_homes_button_says_it_adds_a_claude_code_account_and_does(
     (label, tooltip), entries, at = drive(go, overview=EVERYTHING)
     assert label == LABELS[CLAUDE]
     assert tooltip == "add a new Claude Code account · ▾ changes which kind this button adds"
-    assert list(entries) == [CLAUDE, CODEX, KIMI, ERGO]
+    assert list(entries) == [CLAUDE, CODEX, KIMI_KEY, ERGO]
     assert marked(entries) == [CLAUDE] and at == CLAUDE
     assert started == [CLAUDE]
     assert stored() is None, "nothing was chosen: nothing is kept"
 
 
-@pytest.mark.parametrize("kind", [CODEX, KIMI])
+@pytest.mark.parametrize("kind", [CODEX, KIMI_KEY])
 def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_then_on(
     kind: str, started: list[str]
 ) -> None:
@@ -180,7 +180,7 @@ def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_
 
         def opened() -> str | None:
             if isinstance(app.screen, KimiAddScreen):
-                return KIMI
+                return KIMI_KEY
             return view.login.account.agent if view.login is not None else None
 
         await add_account_of(pilot, kind)
@@ -203,7 +203,7 @@ def test_a_kind_chosen_from_the_menu_starts_at_once_and_is_the_buttons_own_from_
     assert marked(seen["entries"]) == [kind] and seen["at"] == kind
     assert [k for k, words in seen["entries"].items() if words.endswith("· the default")] == [kind]
     assert seen["pressed"] == kind
-    assert started == ([] if kind == KIMI else [kind, kind])
+    assert started == ([] if kind == KIMI_KEY else [kind, kind])
 
 
 def test_the_choice_is_there_in_the_next_start_of_the_app_and_claude_code_can_be_chosen_back() -> (
@@ -225,9 +225,9 @@ def test_the_choice_is_there_in_the_next_start_of_the_app_and_claude_code_can_be
 
     assert drive(choosing(CODEX), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
     assert stored() == CODEX
-    assert drive(choosing(KIMI), overview=EVERYTHING) == (LABELS[CODEX], [CODEX])
-    assert stored() == KIMI
-    assert drive(choosing(CLAUDE), overview=EVERYTHING) == (LABELS[KIMI], [KIMI])
+    assert drive(choosing(KIMI_KEY), overview=EVERYTHING) == (LABELS[CODEX], [CODEX])
+    assert stored() == KIMI_KEY
+    assert drive(choosing(CLAUDE), overview=EVERYTHING) == (LABELS[KIMI_KEY], [KIMI_KEY])
     assert stored() == CLAUDE
     assert drive(choosing(None), overview=EVERYTHING) == (LABELS[CLAUDE], [CLAUDE])
 
@@ -253,7 +253,7 @@ def test_the_button_is_as_wide_as_the_words_of_the_kind_chosen(kept: str, chosen
 def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
     started: list[str],
 ) -> None:
-    remember(KIMI)
+    remember(KIMI_KEY)
 
     async def go(pilot: Pilot[None]) -> tuple[str, str, list[str]]:
         view = await open_accounts(pilot)
@@ -262,8 +262,8 @@ def test_a_choice_whose_agent_is_not_installed_makes_nothing_and_does_not_stick(
 
     said, label, marks = drive(go, overview=_machine(CLAUDE))
     assert said.startswith("Codex is not installed — install it from "), said
-    assert (label, marks) == (LABELS[KIMI], [KIMI]), "the one before it stands"
-    assert started == [] and stored() == KIMI
+    assert (label, marks) == (LABELS[KIMI_KEY], [KIMI_KEY]), "the one before it stands"
+    assert started == [] and stored() == KIMI_KEY
 
 
 def test_a_choice_refused_while_a_sign_in_is_open_does_not_stick(started: list[str]) -> None:
@@ -284,7 +284,7 @@ def test_a_choice_refused_while_a_sign_in_is_open_does_not_stick(started: list[s
 
 @pytest.mark.parametrize(
     ("kept", "installed"),
-    [(CODEX, (CLAUDE,)), (KIMI, (CODEX,)), ("an-agent-rlx-no-longer-offers", (CLAUDE, CODEX))],
+    [(CODEX, (CLAUDE,)), (KIMI_KEY, (CODEX,)), ("an-agent-rlx-no-longer-offers", (CLAUDE, CODEX))],
     ids=["uninstalled", "kimi without claude code", "no longer offered"],
 )
 def test_a_kept_kind_that_cannot_be_added_now_falls_back_to_claude_code(
@@ -333,7 +333,7 @@ def test_a_store_that_cannot_be_read_or_written_costs_the_memory_alone(
 
 
 @pytest.mark.parametrize("columns", [160, 80, 70])
-@pytest.mark.parametrize("kind", [CLAUDE, CODEX, KIMI])
+@pytest.mark.parametrize("kind", [CLAUDE, CODEX, KIMI_KEY])
 def test_the_button_and_its_menu_fit_a_narrow_page_and_take_nothing_from_the_table(
     kind: str, columns: int
 ) -> None:

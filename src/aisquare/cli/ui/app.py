@@ -153,6 +153,7 @@ from aisquare.cli.ui.sidebar import (
     group_name_refusal,
     power_saver_said,
     rename_refusal_words,
+    status_line_text,
 )
 from aisquare.cli.ui.star_ask import STAR_WORKER, StarAsk, read_done
 from aisquare.cli.ui.terminal import (
@@ -233,7 +234,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import clipboard, experimental, feature_use, instances, paths
 from aisquare.core import program as prog
 from aisquare.core import sharing as usage_share_core
-from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters import adapters, get_adapter
 from aisquare.core.config import SILENCE_ALL, PowerSaverSettings, Silence, UiSettings
 from aisquare.core.console import stderr_console
 from aisquare.core.feature_use import view_feature
@@ -315,14 +316,14 @@ AccountsReader = Callable[[], AccountsOverview]
 """What the Accounts page reads: ``claude_accounts.overview`` in production, a stub in tests."""
 
 HeadroomReader = Callable[[Sequence[ClaudeAccount] | None], HeadroomSummary]
-"""What each of the status line's account dots reads, one agent's accounts at a time:
+"""What the status line's count of the accounts reads, one agent's accounts at a time:
 ``claude_accounts.read_fleet_headroom`` (through the five-minute usage cache) in
 production, a stub in tests."""
 
-_AgentHeadroomRead = tuple[str | None, HeadroomSummary, bool]
+_AgentHeadroomRead = tuple[str | None, HeadroomSummary, bool, int]
 """One agent's accounts as the status line read them: the agent (``None`` before the first
-accounts frame, the reader's own default, Claude Code's), the room left across them, and
-whether every enabled one needs a login."""
+accounts frame, the reader's own default, Claude Code's), the room left across them, whether
+every enabled one needs a login, and how many are enabled."""
 
 ReleaseCheck = Callable[[], updates_service.Offer | None]
 """What the ⬆ row asks whether a newer aisquare is out: ``updates.check_for_release`` in
@@ -520,6 +521,19 @@ SHOW_CAPTURED_KEY = "fleet.show_captured"
 ACTIVE_ONLY_KEY = "fleet.active_only"
 """``ui_state`` key for the sidebar's active-only filter (the header's ○/●, ``l``): ``"1"``
 while only the projects with a live agent are listed, no row while every project is."""
+
+
+def _legend_lines() -> tuple[Text, Text, Text]:
+    """The status line as the ``?`` help shows it, drawn by the line's own function: one
+    agent's accounts (``● Accounts: 3 · 58% left``), then two agents', the first two that have
+    a mark, each with its own figure (``● Accounts: ✻3 58% >_1 70%``) and as their counts
+    alone (``● Accounts: ✻3 >_1``), which is the line where the figures do not fit."""
+    first, second = [each.binary for each in adapters() if each.mark is not None][:2]
+    most = HeadroomSummary(level="good", percent_left=58.0, usable=3)
+    other = [AgentHeadroom(second, HeadroomSummary(level="good", percent_left=70.0, usable=1))]
+    figures = status_line_text(most, name=first, more=other)
+    counts = status_line_text(most, name=first, more=other, width=figures.cell_len - 1)
+    return status_line_text(most, name=first), figures, counts
 
 
 def _binary_of(agent: str | None) -> str:
@@ -1174,9 +1188,10 @@ class HelpScreen(ModalScreen[None]):
             text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
-        # The line's own words (Q8), as the sidebar draws them.
-        text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
-        text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
+        # The line's own words (Q8), as the sidebar draws them: its own function's.
+        one, by_agent, counts = (line.plain for line in _legend_lines())
+        text.append(f"  {one}\n", style="bold cyan")
+        text.append("     one agent's usable accounts and the room LEFT across them:\n")
         text.append("     each account 100 - max(session % used, week % used), averaged —\n")
         text.append("     ")
         # The line's own dots, so the legend paints exactly what the line does.
@@ -1197,9 +1212,16 @@ class HelpScreen(ModalScreen[None]):
         text.append("●", style=RED)
         text.append(" and ⚠ — accounts that need a login (signed out, token expired or refused);\n")
         text.append("     the dot is red when every enabled account needs one\n")
-        text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
-        text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
-        text.append("     of their own under the first\n")
+        text.append(f"  {by_agent}\n", style="bold cyan")
+        text.append("     more than one agent's accounts: each agent's count and its own room\n")
+        text.append("     left under its mark, never one figure for two agents' quotas; the\n")
+        text.append("     dot is the agent's with the least room left\n")
+        text.append(f"  {counts}\n", style="bold cyan")
+        text.append("     the counts alone, where the figures do not fit (the line's hover\n")
+        text.append("     says them); one count with Display ▸ Agent marks off\n")
+        text.append("  ~58%", style="bold cyan")
+        text.append("  an old figure: the last reading of an account whose token has\n")
+        text.append("     expired, which its next session renews; it still counts\n")
         text.append("\nEsc closes this", style="dim")
         return text
 
@@ -2998,9 +3020,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             by_agent.setdefault(status.account.agent, []).append(status)
         read_headroom = self._headroom
 
-        def tally(statuses: list[ClaudeAccountStatus] | None) -> tuple[HeadroomSummary, bool]:
+        def tally(
+            statuses: list[ClaudeAccountStatus] | None,
+        ) -> tuple[HeadroomSummary, bool, int]:
             if statuses is None:
-                return read_headroom(None), False
+                return read_headroom(None), False, 0
             summary = read_headroom([status.account for status in statuses])
             enabled = [s for s in statuses if not s.account.disabled]
             signed_out = sum(1 for s in enabled if not s.signed_in)
@@ -3009,11 +3033,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 summary = summary.model_copy(update={"needs_login": needs})
             # Every enabled slot needs a login — the one case the dot is red for want of
             # one; an unreadable slot beside a signed-out one is grey with the ⚠ (N2).
-            return summary, bool(enabled) and summary.needs_login >= len(enabled)
+            return summary, bool(enabled) and summary.needs_login >= len(enabled), len(enabled)
 
         def read() -> list[_AgentHeadroomRead]:
-            # One dot per agent, each over its own accounts: a Codex account's room is
-            # nothing to a Claude Code agent, and the frame lists Claude Code's first.
+            # One read per agent, each over its own accounts (its usage is its own to ask
+            # for), and the frame lists Claude Code's first. The line counts them together.
             if not by_agent:
                 return [(None, *tally(None))]
             return [(agent, *tally(statuses)) for agent, statuses in by_agent.items()]
@@ -3031,19 +3055,25 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         then make the read that was owed while it ran, if one was."""
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
-            (agent, summary, every_needs_login), *others = result
+            (agent, summary, every_needs_login, _enabled), *others = result
+            if others:
+                # One line counts every agent's accounts: its dot is red only when every
+                # enabled account of every agent needs a login (N2, over them all).
+                enabled = sum(count for *_, count in result)
+                needs = sum(read.needs_login for _, read, _, _ in result)
+                every_needs_login = bool(enabled) and needs >= enabled
             # The per-account session use rides this read to the agent rows and every open
             # info line, every agent's accounts, each by agent and number (#106: by number
             # alone, a Codex account in a Claude Code account's number took the other's
             # figure); the views never read usage themselves, and the two-second tick never
             # asks for it. Asked of the switcher that holds the views, as `_forget_views` does,
             # whatever screen is on top (review of #267, 2).
-            self.session_usage = accounts_service.limit_by_account((a, s) for a, s, _ in result)
+            self.session_usage = accounts_service.limit_by_account((a, s) for a, s, *_ in result)
             self.sidebar.show_headroom(
                 summary,
                 every_needs_login=every_needs_login,
                 name=_binary_of(agent),
-                more=[AgentHeadroom(_binary_of(a), s, every) for a, s, every in others],
+                more=[AgentHeadroom(_binary_of(a), s, every) for a, s, every, _ in others],
                 usage=self.session_usage,
             )
             self._show_usage_in_views()
