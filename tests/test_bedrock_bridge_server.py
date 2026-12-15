@@ -1361,6 +1361,41 @@ def test_a_long_request_that_comes_once_a_stop_was_taken_gets_its_503_and_a_clea
     assert bridge.fake.received == []
 
 
+@pytest.mark.parametrize(
+    ("sender", "length", "status"),
+    [
+        pytest.param("no token", "1000000", 401, id="unauthenticated"),
+        pytest.param("another host", "1000000", 403, id="foreign-host"),
+        pytest.param("token", str(server.MAX_BODY_BYTES + 1), 503, id="past-the-bound"),
+        pytest.param("token", "\xb2", 503, id="a-digit-int-refuses"),
+        pytest.param("token", "1" * 5000, 503, id="past-ints-digit-limit"),
+    ],
+)
+def test_a_stopping_bridge_reads_only_a_body_it_would_read_anyway(
+    bridge: Bridge, sender: str, length: str, status: int
+) -> None:
+    """The body before the 503 is read for a request with the slot's token and a length the
+    bridge takes, and for no other: only the head is sent here, so a bridge that waited for
+    the body would answer nothing until this socket's timeout. A length ``str.isdigit`` takes
+    and ``int`` refuses (a superscript digit, or past ``int``'s digit limit) still gets its
+    503, never a connection closed without one."""
+    import socket
+
+    assert bridge.srv.stop_when(idle_only=True)
+    lines = ["POST /v1/messages HTTP/1.1"]
+    lines.append("Host: evil.example" if sender == "another host" else "Host: 127.0.0.1")
+    if sender != "no token":
+        lines.append(f"X-Api-Key: {bridge.token}")
+    lines += ["Content-Type: application/json", f"Content-Length: {length}", "", ""]
+    said = b""
+    with socket.create_connection(("127.0.0.1", bridge.srv.port), timeout=10) as sock:
+        sock.sendall("\r\n".join(lines).encode("latin-1"))  # and never the body
+        while chunk := sock.recv(65536):  # a bridge waiting for the body times this out
+            said += chunk
+    assert said.startswith(f"HTTP/1.1 {status} ".encode())
+    assert bridge.fake.received == []
+
+
 def test_health_says_how_many_requests_are_in_flight(bridge: Bridge) -> None:
     held = threading.Event()
     reply = bedrock_fake.stream_reply(text="held")
