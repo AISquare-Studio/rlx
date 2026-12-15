@@ -119,7 +119,10 @@ from aisquare.models import (
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
+from aisquare.services import store_wake
 from aisquare.services import team as team_service
+from aisquare.services.store_wake import Follower, StoreWake
+from aisquare.services.team import BoardRead, TeamDisabledError
 
 OPEN_STATUSES = ("todo", "doing", "review", "blocked")
 
@@ -135,6 +138,8 @@ LABELS_TTL = 30.0
 LABELS_WORKER = "board-account-labels"
 HISTORY_WORKER = "board-task-history"
 """The reader's history read, off the UI thread: one store query per task opened."""
+BOARD_WORKER = "board-read"
+"""Reads the board, off the UI's thread (:meth:`BoardPanel._read_in_worker`)."""
 TASKS_HIDDEN = "tasks hidden — b shows them"
 """What the feed's title adds while ``b`` has the Work column out of sight (wide)."""
 WIDE_FROM = 120
@@ -1103,6 +1108,17 @@ class BoardPanel(Vertical):
         super().__init__(id=id)
         self.project = project
         self.interval = interval
+        self._follower: Follower | None = None
+        """What wakes this board on the store (``services.store_wake``), in an app that has one:
+        its reads are a worker's then, and a tick with nothing new reads nothing."""
+        self._reads = 0
+        """How many reads began: each one's number."""
+        self._shown = 0
+        """The number of the newest read on screen: one that began before it is not shown over
+        it."""
+        self._worker_reads = False
+        """A worker reads the board now."""
+        self._read_owed = False
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
         an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
@@ -1266,6 +1282,11 @@ class BoardPanel(Vertical):
         self.watch(feed, "scroll_y", self._feed_scrolled, init=False)
         self.query_one("#detailwrap", VerticalScroll).border_title = "detail — click a stream line"
         self._restore_view()
+        wake = getattr(self.app, "store_wake", None)
+        if isinstance(wake, StoreWake) and self.project is not None:
+            self._follower = wake.follow(
+                store_wake.board(self.project.id), lambda: self.call_later(self._woken)
+            )
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
         # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
@@ -1348,9 +1369,60 @@ class BoardPanel(Vertical):
         life of the app, N-1 of them behind ``display: none``. What skipping
         costs: a hidden panel's data is stale, so :meth:`on_show` re-reads the
         moment the tab comes back (as ``TerminalPane`` does for its frames).
+
+        Where the store wakes the board (:attr:`_follower`), nothing is read while nobody writes to
+        it, for ``store_wake.QUIET`` at most: the ages shown go on, from what the panel holds.
         """
-        if self.is_on_screen:
+        if not self.is_on_screen:
+            if self._follower is not None:
+                self._follower.rest()
+            return
+        if self._follower is None:
             self.refresh_data()
+        elif self._follower.quiet:
+            self._paint_team()
+        else:
+            self._read_in_worker()
+
+    def _woken(self) -> None:
+        """The store holds something new of this board."""
+        if self.is_mounted and self.is_on_screen:
+            self._read_in_worker()
+
+    def on_unmount(self) -> None:
+        if self._follower is not None:
+            self._follower.stop()
+
+    def _read_in_worker(self) -> None:
+        """One read off the UI's thread, shown when it is in; one at a time, and one more after it
+        when one was asked for meanwhile."""
+        if self._worker_reads:
+            self._read_owed = True
+            return
+        self._worker_reads = True
+        self.run_worker(
+            functools.partial(self._read_then_show, *self._begins_to_read()),
+            name=BOARD_WORKER,
+            group=BOARD_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _read_then_show(self, turn: int, ask: Mapping[str, Any]) -> None:
+        """In :data:`BOARD_WORKER`."""
+        read = self._read_board(ask)
+        self.call_later(self._read_came, turn, ask, read)
+
+    def _read_came(
+        self, turn: int, ask: Mapping[str, Any], read: BoardRead | TeamDisabledError | None
+    ) -> None:
+        self._worker_reads = False
+        if not self.is_mounted:
+            return
+        self._show_read(turn, ask, read)
+        if self._read_owed:
+            self._read_owed = False
+            self._read_in_worker()
 
     def on_show(self) -> None:
         """A hidden tab came back: catch up on what the skipped ticks missed, and take the keys
@@ -1394,30 +1466,54 @@ class BoardPanel(Vertical):
         The captain's audit is left out of the feed, first read and every tick, as
         ``aisquare board`` leaves it out (``team.CAPTAIN_AUDIT_KINDS``; review of #240,
         finding 11): ``aisquare captain log`` reads it.
+
+        Read here, on this thread, for what a person did: it is on screen when this returns.
+        The board's own ticks and wakes read in a worker (:meth:`_read_in_worker`).
         """
+        turn, ask = self._begins_to_read()
+        self._show_read(turn, ask, self._read_board(ask))
+
+    def _begins_to_read(self) -> tuple[int, dict[str, Any]]:
+        """The next read's number, and what it asks for, from what the panel holds now."""
+        self._reads += 1
         # Paged (#44): the open tasks, the done archive only while it is unfolded, and the
         # sessions something here shows, not every task and session the board ever had. The
         # Stream's lines name the rest: their authors and their tasks' statuses are asked for.
-        closed = "done" not in self.folds
+        return self._reads, {
+            "events": 400 if self._last_seq == 0 else 200,
+            "since_seq": self._last_seq or None,
+            "project": self.project,
+            "exclude_kinds": team_service.CAPTAIN_AUDIT_KINDS,
+            "closed": "done" not in self.folds,
+            "sessions": self._shown_sessions(),
+            "task_ids": {e.task_id for e in self._events_by_id.values() if e.task_id},
+            "known_heads": frozenset(self._heads),
+        }
+
+    def _read_board(self, ask: Mapping[str, Any]) -> BoardRead | TeamDisabledError | None:
+        """The store's half, on any thread; ``None`` while it can't be read."""
         try:
-            read = team_service.board_read(
-                events=400 if self._last_seq == 0 else 200,
-                since_seq=self._last_seq or None,
-                project=self.project,
-                exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS,
-                closed=closed,
-                sessions=self._shown_sessions(),
-                task_ids={e.task_id for e in self._events_by_id.values() if e.task_id},
-                known_heads=self._heads.keys(),
-            )
-            project, sessions, tasks, events, switches = read[:5]
-        except team_service.TeamDisabledError:
+            with store_wake.reading(self._follower):
+                return team_service.board_read(**ask)
+        except TeamDisabledError as off:
+            return off
+        except Exception:  # store briefly unavailable — keep the last frame
+            return None
+
+    def _show_read(
+        self, turn: int, ask: Mapping[str, Any], read: BoardRead | TeamDisabledError | None
+    ) -> None:
+        """Puts one read on screen, unless one that began after it is there already: its tasks
+        would go back to what they were, and its lines are shown."""
+        if read is None or turn < self._shown:
+            return
+        if isinstance(read, TeamDisabledError):
             self.query_one("#sessions", Static).update(
                 Text("orchestrator disabled (AISQUARE_TEAM=0)", style="bold red")
             )
             return
-        except Exception:  # store briefly unavailable — keep the last frame
-            return
+        self._shown = turn
+        project, sessions, tasks, events, switches = read[:5]
         self._roles = {s.id: s.role for s in sessions}
         self._fleet_labels = dict(read.fleet_labels)
         self._rename(
@@ -1438,7 +1534,7 @@ class BoardPanel(Vertical):
         self._heads.update(read.heads)
         self._heads.update((task.id, (task.number, task.title)) for task in tasks)
         self._archive_counts = dict(read.closed)
-        self._closed_read = closed
+        self._closed_read = bool(ask["closed"])
         self._refresh_labels(sessions)
         self._switches = switches
         self._standing = read.standing

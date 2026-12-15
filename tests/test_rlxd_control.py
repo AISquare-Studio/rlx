@@ -652,16 +652,33 @@ def test_only_a_copy_made_since_the_press_is_told_as_not_taken(
 def test_with_pane_clipboard_off_a_copy_is_noted_and_its_text_is_kept_nowhere(
     control: RlxdControl, clipboard_on: Callable[[bool], None]
 ) -> None:
-    """The setting's own words: off, a program a pane runs can't write the clipboard. Read at
-    each copy, so a change needs no restart."""
+    """The setting's own words: off, a program a pane runs can't write the clipboard. A change
+    needs no restart: it counts a second on."""
     view = control.server
     clipboard_on(False)
     _prints(_copy("a secret"))
     [(name, text)] = view.copies
     assert name.startswith(rlxd_host.NOT_TAKEN) and text == ""
     clipboard_on(True)
+    view._asked_at -= rlxd_host.CLIPBOARD_SECONDS
     _prints(_copy("wanted"))
     assert view.show_buffer(view.list_buffers()[0]) == "wanted"
+
+
+def test_a_program_that_only_copies_has_the_setting_read_once_a_second(
+    control: RlxdControl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read parses ``config.toml`` on the thread that reads the stream."""
+    read: list[bool] = []
+
+    def asked() -> bool:
+        read.append(True)
+        return True
+
+    monkeypatch.setattr(rlxd_host, "pane_clipboard_on", asked)
+    for n in range(300):
+        _prints(_copy(f"copy {n}"))
+    assert 1 <= len(read) <= 2 and len(control.server.copies) == rlxd_host.COPIES
 
 
 def _prints(*chunks: bytes) -> None:

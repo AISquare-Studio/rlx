@@ -13,7 +13,7 @@ use common::TestHome;
 #[cfg(unix)]
 mod posix {
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use rlxd_client::proto::{HelloParams, Role};
     use rlxd_client::{Connection, Home};
@@ -245,11 +245,18 @@ mod posix {
         });
         let starts = service(&home)["restarts"].as_u64().unwrap();
         assert_eq!(home.rlxd(&["call", "service.restart"]).code(), Some(0));
-        eventually("started at once, and its backoff over again", || {
-            let now = service(&home);
-            now["restarts"].as_u64().unwrap() > starts
-                && now["backoff_ms"].as_u64().is_some_and(|ms| ms < 1000)
-        });
+        eventually_or(
+            "started at once, and its backoff over again",
+            || {
+                let first = home
+                    .waits("service")
+                    .iter()
+                    .filter(|ms| **ms == 250)
+                    .count();
+                service(&home)["restarts"].as_u64().unwrap() > starts && first == 2
+            },
+            || home.log(),
+        );
 
         assert_eq!(home.rlxd(&["call", "service.stop"]).code(), Some(0));
         let starts = service(&home)["restarts"].clone();
@@ -309,19 +316,16 @@ mod posix {
     fn a_child_that_dies_is_started_again_with_a_growing_backoff() {
         let home = TestHome::new().with_rlx(fake_service("dies"));
         home.start_with(&["--service"]);
-        let mut waits = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while waits.len() < 3 && Instant::now() < deadline {
+        eventually_or(
+            "three waits",
+            || home.waits("service").len() >= 3,
+            || home.log(),
+        );
+        assert_eq!(home.waits("service")[..3], [250, 500, 1000]);
+        eventually("status says the wait it is in, and why", || {
             let now = service(&home);
-            if let Some(wait) = now["backoff_ms"].as_u64()
-                && waits.last() != Some(&wait)
-            {
-                assert_eq!(now["error"]["code"], "service_exited", "{now}");
-                waits.push(wait);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(waits, [250, 500, 1000], "{}", service(&home));
+            now["backoff_ms"].as_u64() >= Some(1000) && now["error"]["code"] == "service_exited"
+        });
         assert!(
             service(&home)["restarts"].as_u64() >= Some(2),
             "{}",
