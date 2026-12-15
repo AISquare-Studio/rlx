@@ -126,7 +126,8 @@ def test_the_sidebar_counts_a_kimi_code_account_added_since_it_started(
 ) -> None:
     """The owner's steps, on the real readers: the TUI is up with no Kimi Code account, one is
     added and signed in (the Accounts page's ``AccountsChanged``), and the line under *Settings*
-    counts it with its room, at 80x24 and 120x40. It read ``● Kimi: 0 accounts``."""
+    counts it under Kimi Code's mark with its room, at 80x24 and 120x40. It read ``● Kimi: 0
+    accounts``, on a line of its own under Claude Code's."""
 
     async def go(pilot: Pilot[None]) -> tuple[list[str], list[str], HeadroomSummary]:
         app = pilot.app
@@ -149,9 +150,11 @@ def test_the_sidebar_counts_a_kimi_code_account_added_since_it_started(
             return await go(pilot)
 
     before, after, kimi = asyncio.run(run())
-    assert not [row for row in before if "Kimi" in row], before
+    # Claude Code's plain account is signed out here: its ⚠, and none usable.
+    assert before == ["● Accounts: 0 ⚠"], before
     assert (kimi.usable, kimi.percent_left) == (1, 100.0 - USED)
-    assert [row for row in after if "Kimi" in row] == ["● Kimi: 1 account · 80% left"], after
+    # Each agent's count under its own mark, and Kimi Code's own figure beside its count.
+    assert after == ["● Accounts: ✻0 ⬢1 80% ⚠"], after
 
 
 # --- Claude Code's line is as released (review of #980, MAJOR 2) --------------------------------
@@ -283,7 +286,8 @@ def test_the_sidebar_counts_kimi_code_accounts_whose_tokens_have_expired(
     """The TUI an hour after the owner's last Kimi session, on the real readers, at 80x24 and
     120x40: one account last read 54 minutes ago (80% left then), one never read, both tokens
     expired. The line under *Settings* counts both and draws the figure as an old one, in the
-    words' tone and never in a band's colour. It read ``● Kimi: 0 accounts``."""
+    words' tone and never in a band's colour, under Kimi Code's mark. It read ``● Kimi: 0
+    accounts``."""
     _read_then_expired("one", ago=timedelta(minutes=54))
     _never_read()
 
@@ -299,10 +303,11 @@ def test_the_sidebar_counts_kimi_code_accounts_whose_tokens_have_expired(
             drawn = line.render()
             at = drawn.plain.index("~80%")
             styles = {str(span.style) for span in drawn.spans if span.start <= at < span.end}
-            words = {str(span.style) for span in drawn.spans if span.start <= at - 3 < span.end}
+            word = drawn.plain.index("Accounts")
+            words = {str(span.style) for span in drawn.spans if span.start <= word < span.end}
             assert styles and styles == words, (styles, words)
             return painted(app), kimi.headroom, drawn.plain
 
     after, kimi, _ = asyncio.run(run())
     assert (kimi.usable, kimi.stale, kimi.percent_left) == (2, 2, 100.0 - USED)
-    assert [row for row in after if "Kimi" in row] == ["● Kimi: 2 accounts · ~80%"], after
+    assert after == ["● Accounts: ✻0 ⬢2 ~80% ⚠"], after
