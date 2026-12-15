@@ -189,8 +189,9 @@ fn a_local_follower_naming_fleet_or_board_starts_the_watcher_and_nothing_else_do
     let all = Follower::of(&home, &[]);
     let needs = Follower::of(&home, &["needs_you", "run"]);
     let remote = connection_following(&home, Role::Remote, &["fleet", "board"]);
-    let replay = home.rlxd(&["events", "--topics", "fleet", "--since", "0"]);
-    assert_eq!(replay.code(), Some(0), "{replay:?}");
+    // A replay holds none, though its stream lasts: 10,000 events to a client that reads none.
+    home.emit(10_000);
+    let replay = replaying(&home, &["fleet", "daemon"]);
     thread::sleep(Duration::from_millis(1500));
     assert_eq!(
         starts(&home),
@@ -229,7 +230,21 @@ fn a_local_follower_naming_fleet_or_board_starts_the_watcher_and_nothing_else_do
     eventually("it heard the topics", || {
         lines_of(&home, "fake-watch.heard") == [r#"{"type":"topics","topics":["fleet"]}"#]
     });
-    drop((all, needs, remote, fleet));
+    drop((all, needs, remote, replay, fleet));
+}
+
+/// A cli connection replaying `topics` from seq 0, without following, that reads nothing:
+/// rlxd's stream to it waits on a full socket for as long as it is held.
+fn replaying(home: &TestHome, topics: &[&str]) -> Connection {
+    let token = std::fs::read_to_string(Home::at(home.root()).token()).unwrap();
+    let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+    let hello = HelloParams::new(token.trim(), "watcher-test", "0", Role::Cli).unwrap();
+    assert!(connection.hello(&hello).unwrap().is_ok());
+    let Value::Object(params) = json!({"topics": topics, "since": 0, "follow": false}) else {
+        unreachable!()
+    };
+    connection.send("events.subscribe", params).unwrap();
+    connection
 }
 
 /// The live records of kind `fleet_watch` in the home's registry.
