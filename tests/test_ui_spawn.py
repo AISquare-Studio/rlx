@@ -2242,8 +2242,9 @@ def teammate(
     task_id: str | None = None,
     slot: int | None = 2,
     persona: str | None = "careful",
+    agent: str | None = None,
 ) -> FleetAgentStatus:
-    agent = FleetAgent(
+    row = FleetAgent(
         id=f"agt_{label.replace('-', '')}",
         project_id=project.id,
         label=label,
@@ -2255,8 +2256,9 @@ def teammate(
         task_id=task_id,
         account_slot=slot,
         persona=persona,
+        agent=agent,
     )
-    return FleetAgentStatus(agent=agent, state=state)
+    return FleetAgentStatus(agent=row, state=state)
 
 
 NO_CHANGE: Kwargs = {
@@ -2337,6 +2339,81 @@ def test_a_teammate_prefills_role_account_and_persona_and_forks_by_default(
     [receipt] = results
     assert isinstance(receipt, fleet_service.SpawnReceipt)
     assert receipt.notes == ["a hand-off note", "a spawn note"]
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["flag off", "flag on"])
+def test_a_teammate_on_an_agent_that_is_switched_off_is_no_hand_off_and_the_form_says_why(
+    git_project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    spawns: SpawnRecorder,
+    hand_offs: HandOffRecorder,
+    teammates: list[FleetAgentStatus],
+    enabled: bool,
+) -> None:
+    """A Kimi Code teammate still running while ``experimental.kimi`` is off is listed, marked
+    as off. Picked, its agent is no option of the Agent field, which raised out of the dialog:
+    the field goes back to ``(none)``, the form stays the plain spawn, and the note says Kimi
+    Code is off and where to turn it on, in rlx's own words (no command to type). The next
+    teammate picked is a hand-off as ever, and the note goes. With the switch on, the Kimi
+    Code teammate is one too."""
+    from aisquare.core import program
+
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
+    teammates.extend(
+        [teammate(git_project, label="kimi-1", agent="kimi", slot=None), teammate(git_project)]
+    )
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        field = select(dialog, "from")
+        seen: list[Any] = [str(prompt) for prompt, _ in field._options][1:2]
+        field.value = teammates[0].agent.id
+        await settle(pilot)
+        seen += [
+            field.value,
+            select(dialog, "agent").value,
+            note(dialog, "#spawn-from-note"),
+            dialog.query_one("#spawn-how-row").display,
+            str(submit(dialog).label),
+        ]
+        field.value = teammates[1].agent.id
+        await settle(pilot)
+        seen += [field.value, note(dialog, "#spawn-from-note"), str(submit(dialog).label)]
+        field.value = teammates[0].agent.id
+        await settle(pilot)
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return seen
+
+    program.enter_app()
+    try:
+        row, chosen, agent, said, how, button, *after = drive(git_project, scenario)
+        off = experimental.kimi_off()
+    finally:
+        program.leave_app()
+    assert after == [teammates[1].agent.id, None, "Fork"]
+    if enabled:
+        assert row == "kimi-1 · working · coder · no task · this shell's"
+        assert (chosen, agent, said, how, button) == (
+            teammates[0].agent.id,
+            "kimi",
+            None,
+            True,
+            "Fork",
+        )
+        sent = {**NO_CHANGE, "agent_id": teammates[0].agent.id}
+        assert hand_offs.calls == [(git_project.id, "kimi-1", sent)] and spawns.calls == []
+        return
+    assert (
+        row == "kimi-1 · working · coder · no task · this shell's · Kimi Code is off (experimental)"
+    )
+    assert (chosen, agent, how, button) == (spawn_module.NO_SOURCE, "", False, "Spawn")
+    assert said == off, "the one refusal the switch gives everywhere"
+    assert said.startswith("native Kimi Code is experimental and off; turn it on with ")
+    assert said.endswith("[experimental] kimi = true in config.toml")
+    # Back on (none) after the second refusal, so the press is the plain spawn, nobody's fork.
+    assert hand_offs.calls == [] and [call[:2] for call in spawns.calls] == [
+        (git_project.id, "coder")
+    ]
 
 
 def test_take_over_locks_the_label_and_task_to_the_teammates_and_asks_first(

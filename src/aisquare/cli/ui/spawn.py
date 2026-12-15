@@ -199,6 +199,7 @@ from aisquare.core.agent_adapters import (
     get_adapter,
     offered,
     recorded_adapter,
+    requested_adapter,
 )
 from aisquare.core.agent_adapters.types import PermissionIntent, staged_label
 from aisquare.core.config import FleetRoleSettings, load_config
@@ -586,10 +587,31 @@ def start_captain(kwargs: dict[str, Any]) -> fleet_service.SpawnReceipt:
 
 
 def source_choice(status: FleetAgentStatus) -> str:
-    """One teammate in *Continue from*: its label, state, role, task and account."""
+    """One teammate in *Continue from*: its label, state, role, task and account; and, for one
+    whose agent's experimental switch is off, that it is (``· Kimi Code is off
+    (experimental)``, the words a role bound to it gets in the Attach picker)."""
     agent = status.agent
     slot = f"slot {agent.account_slot}" if agent.account_slot is not None else "this shell's"
-    return f"{agent.label} · {status.state} · {agent.role} · {agent.task_id or 'no task'} · {slot}"
+    adapter = recorded_adapter(agent.agent)
+    off = (
+        f" · {adapter.label} is off (experimental)"
+        if adapter is not None and not offered(adapter.id)
+        else ""
+    )
+    task = agent.task_id or "no task"
+    return f"{agent.label} · {status.state} · {agent.role} · {task} · {slot}{off}"
+
+
+def source_refused(status: FleetAgentStatus) -> str | None:
+    """Why no hand-off starts from this teammate, or ``None`` for one that may: its agent is
+    one this install does not offer, so the Agent field has no such option to show. For an
+    agent whose experimental switch is off, the registry's own refusal, with how to turn it
+    on (``experimental.kimi_off``); for one this build does not know, the registry's too."""
+    try:
+        requested_adapter(status.agent.agent or DEFAULT_AGENT)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def hand_off(
@@ -2115,6 +2137,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """
         chosen = event.value if isinstance(event.value, str) else NO_SOURCE
         source = next((s for s in self._sources if s.agent.id == chosen), None)
+        refused = source_refused(source) if source is not None else None
+        if refused is not None:
+            # No hand-off from it: the field goes back to (none), and the note says why.
+            source = None
+            with self.prevent(Select.Changed):
+                self.query_one("#spawn-from", Select).value = NO_SOURCE
+        self._note("#spawn-from-note", refused or self._sources_unavailable, style="dim")
         if source is self._source:
             return
         if self._source is None:
