@@ -9,6 +9,7 @@ exited.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -922,7 +923,8 @@ class Forger(Recorder):
     ``other_pid`` (the right HMAC for this port but another pid), ``old_nonce`` (the right
     HMAC for this port and pid, of a nonce asked once before) or ``anything`` (64 hex
     digits). The last two stand for a proof seen once; they are made with the slot's token,
-    which no real listener has, so that only the binding under test refuses them. It keeps
+    which no real listener has, so that only the binding under test refuses them. ``full``
+    answers every request with the 503 a full bridge writes, the proof included. It keeps
     every request it was sent."""
 
     RELAYED = "x-test-relayed"
@@ -988,6 +990,12 @@ class _Forging(_Recording):
 
     def _answer(self) -> None:
         self.server.seen.append((self.command, self.path, dict(self.headers.items())))
+        if self.server.how == "full":
+            from aisquare.services.bedrock_bridge import server
+
+            self.close_connection = True
+            self.wfile.write(server._full_answer())
+            return
         nonce = self.path.partition("nonce=")[2]
         said = {"ok": True, "pid": 1, "slot": "x", "version": "t", "inflight": 0}
         if nonce:
@@ -1428,3 +1436,319 @@ def test_a_frozen_bridge_another_process_started_is_replaced_by_the_helper(
                 os.kill(frozen, signal.SIGKILL)
         starter.kill()
         starter.wait(timeout=10)  # and with it the zombie it never collected
+
+
+# --- follow-ups after round 6 (reviewer seq 11787): rlx's own failed call, the lines no test held
+
+
+OWN_SIDE_ERRORS = ["EADDRNOTAVAIL", "EMFILE", "ENFILE", "ENOBUFS"]
+"""Errors a call of rlx's fails with on rlx's own side: no free port, no free file, no buffer."""
+
+
+def _failing_with(error: OSError) -> Any:
+    """A stand-in for ``socket.create_connection`` that fails every call with ``error``."""
+
+    def connect(*args: object, **kwargs: object) -> Any:
+        raise error
+
+    return connect
+
+
+def _own_side(name: str) -> OSError:
+    code = getattr(errno, name)
+    return OSError(code, os.strerror(code))
+
+
+@pytest.mark.parametrize("name", OWN_SIDE_ERRORS)
+def test_a_call_that_fails_on_rlxs_side_reads_as_a_full_bridge_never_a_gone_one(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import socket
+
+    monkeypatch.setattr(socket, "create_connection", _failing_with(_own_side(name)))
+    assert lifecycle._get(24000, lifecycle.HEALTH_PATH) == lifecycle.FULL_ANSWER
+    assert lifecycle._proven(24000, 4242, "t" * 43) is None  # busy: not proven, not gone
+    assert lifecycle._post(24000, "t" * 43, lifecycle.STOP_PATH) == lifecycle.FULL
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionRefusedError(errno.ECONNREFUSED, "refused"),
+        TimeoutError("timed out"),
+        ConnectionResetError(errno.ECONNRESET, "reset"),
+    ],
+    ids=["refused", "timeout", "reset"],
+)
+def test_a_refused_or_timed_out_call_is_still_no_answer(
+    monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    import socket
+
+    monkeypatch.setattr(socket, "create_connection", _failing_with(error))
+    assert lifecycle._get(24000, lifecycle.HEALTH_PATH) is None
+    assert lifecycle._post(24000, "t" * 43, lifecycle.STOP_PATH) is None
+
+
+def test_a_call_with_no_thread_for_its_deadline_reads_as_a_full_bridge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with _Answers(_http(json.dumps({"ok": True}).encode())) as listener:
+        monkeypatch.setattr(threading.Timer, "start", no_thread)
+        assert lifecycle._get(listener.port, lifecycle.HEALTH_PATH) == lifecycle.FULL_ANSWER
+
+
+@pytest.mark.parametrize("name", OWN_SIDE_ERRORS)
+def test_rlxs_own_failed_calls_end_no_bridge_and_renew_no_token(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import socket
+
+    first = bedrock_bridge.ensure_running(slot)
+    _settings_written(slot, first)
+    token = first.token_path.read_text(encoding="ascii").strip()
+    monkeypatch.setattr(lifecycle, "START_WAIT_S", 2.0)  # a start that cannot be reached
+    with pytest.MonkeyPatch.context() as patch:  # every call fails, longer than both tries
+        patch.setattr(socket, "create_connection", _failing_with(_own_side(name)))
+        status, out, err = lifecycle.helper_token(slot.config_dir)
+        assert lifecycle.alive(first.pid), "a healthy bridge was ended for rlx's own failed call"
+        kept = bedrock_bridge.ensure_running(slot, wait_s=2.0)
+        found = bedrock_bridge.status(slot.config_dir)
+    assert lifecycle.alive(first.pid)
+    assert first.token_path.read_text(encoding="ascii").strip() == token
+    # kept as a full bridge its start token proves is: the token it has, never a new one
+    assert (status, out.strip(), err) == (0, token, "")
+    assert kept.pid == first.pid
+    assert (found.state, found.pid) == ("running", first.pid)
+    assert bedrock_bridge.status(slot.config_dir).state == "running"  # and it answers as before
+
+
+def _helper_ready(slot: bedrock_bridge.BridgeSlot, port: int) -> Path:
+    """The slot as the provider leaves it, its settings naming ``port``; its real directory."""
+    config_dir = lifecycle.real(slot.config_dir)
+    slot_files.write_config(config_dir, lifecycle._config(slot))
+    slot_files.ensure_token(config_dir)
+    settings = {"env": {BASE_URL_VAR: f"http://127.0.0.1:{port}"}}
+    (config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return config_dir
+
+
+FULL_HTTP = (
+    b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\n"
+    b"content-length: 2\r\nconnection: close\r\n\r\n{}"
+)
+
+
+@pytest.mark.parametrize("how", ["full", "own_side"])
+def test_a_process_rlx_cannot_tell_gets_no_token_from_the_helper_when_full_or_unreached(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    import socket
+
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: None)  # as on Windows
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    other = _sleeper()
+    try:
+        with _Answers(FULL_HTTP) as listener:
+            config_dir = _helper_ready(slot, listener.port)
+            token = slot_files.read_token(config_dir)
+            _state_naming(config_dir, other.pid, listener.port, "")  # no start token to tell by
+            with pytest.MonkeyPatch.context() as patch:
+                if how == "own_side":
+                    patch.setattr(socket, "create_connection", _failing_with(_own_side("EMFILE")))
+                status, out, err = lifecycle.helper_token(slot.config_dir)
+        assert (status, out) == (1, ""), "the token went to a process rlx cannot tell"
+        assert token is not None and token not in err
+        assert other.poll() is None, "a process rlx cannot tell was ended"
+    finally:
+        _ended(other)
+
+
+class _Proving(Recorder):
+    """A listener that answers rlx as the slot's bridge, process ``pid``, would: the proof made
+    with the slot's token; health with ``health`` (``None``: the 503 a full bridge gives); and
+    a stop with ``stop_status``. It keeps every request it was sent."""
+
+    def __init__(
+        self,
+        config_dir: Path,
+        pid: int,
+        health: dict[str, Any] | None,
+        stop_status: int = 200,
+    ) -> None:
+        self.config_dir, self.pid = config_dir, pid
+        self.health, self.stop_status = health, stop_status
+        super().__init__(handler=_Proves)
+
+
+class _Proves(_Recording):
+    server: _Proving
+
+    def _said(self, status: int, said: dict[str, Any]) -> None:
+        body = json.dumps(said).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _answer(self) -> None:
+        from aisquare.services.bedrock_bridge import server
+
+        self.server.seen.append((self.command, self.path, dict(self.headers.items())))
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        if self.command == "POST":
+            self._said(self.server.stop_status, {})
+        elif self.path.startswith(server.PROOF):
+            token = slot_files.read_token(self.server.config_dir) or ""
+            nonce = self.path.partition("nonce=")[2]
+            proof = server.proof(token, nonce, self.server.port, self.server.pid)
+            self._said(200, {"proof": proof})
+        elif self.server.health is None:
+            self._said(503, {"type": "error"})
+        else:
+            self._said(200, self.server.health)
+
+    do_GET = do_POST = _answer
+
+
+class _Ended(Exception):
+    """Raised by a test's stand-in for ``lifecycle._end``: the bridge would be ended here."""
+
+
+def _never_ended(config_dir: Path, state: slot_files.State, *, asked: bool = False) -> None:
+    raise _Ended(f"asked={asked}")
+
+
+def _proven_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process the slot's state names is its bridge by its start token and command line;
+    ending it raises :class:`_Ended` instead."""
+    monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: True)
+    monkeypatch.setattr(lifecycle, "_bridge_of", lambda state, where: True)
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    monkeypatch.setattr(lifecycle, "_end", _never_ended)
+
+
+def test_a_bridge_that_proves_itself_then_answers_health_full_is_kept(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _proven_bridge(monkeypatch)
+    other = _sleeper()
+    try:
+        with _Proving(lifecycle.real(slot.config_dir), other.pid, health=None) as full:
+            config_dir = _helper_ready(slot, full.port)
+            token = slot_files.read_token(config_dir)
+            assert token is not None
+            _state_naming(config_dir, other.pid, full.port, "")
+            assert lifecycle._health(config_dir, full.port, other.pid, token) == {"full": True}
+            found = bedrock_bridge.status(config_dir)
+            assert (found.state, found.pid) == ("running", other.pid)
+            assert bedrock_bridge.ensure_running(slot).pid == other.pid
+            status, out, _ = lifecycle.helper_token(slot.config_dir)
+            assert (status, out.strip()) == (0, token)
+        assert other.poll() is None
+    finally:
+        _ended(other)
+
+
+@pytest.mark.parametrize("said", [409, 503, 200])
+def test_an_older_idle_bridge_is_asked_to_stop_only_if_still_idle_and_kept_when_it_refuses(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, said: int
+) -> None:
+    _proven_bridge(monkeypatch)
+    config_dir = lifecycle.real(slot.config_dir)
+    other = _sleeper()
+    try:
+        health = {"slot": str(config_dir), "pid": other.pid, "version": "0.0.0-older"}
+        health["inflight"] = 0  # idle when asked: asked to stop, if it still is
+        with _Proving(config_dir, other.pid, health=health, stop_status=said) as older:
+            _helper_ready(slot, older.port)
+            _state_naming(config_dir, other.pid, older.port, "")
+            if said == 200:  # it agreed: ended as asked, then replaced
+                with pytest.raises(_Ended, match="asked=True"):
+                    bedrock_bridge.ensure_running(slot)
+            else:  # 409: a request came in since; 503: it is full. Either way: busy, kept
+                assert bedrock_bridge.ensure_running(slot).pid == other.pid
+        stops = [path for method, path, _ in older.seen if method == "POST"]
+        assert stops == [lifecycle.STOP_PATH + "?if_idle=1"]
+        assert other.poll() is None
+    finally:
+        _ended(other)
+
+
+def test_a_settings_file_nested_past_pythons_depth_names_no_bridge_and_raises_nothing(
+    slot: bedrock_bridge.BridgeSlot,
+) -> None:
+    config_dir = _helper_ready(slot, 24000)
+    (config_dir / "settings.json").write_text("[" * 10_000, encoding="utf-8")
+    assert lifecycle.settings_port(config_dir) is None
+    status, out, err = lifecycle.helper_token(slot.config_dir)
+    assert (status, out) == (1, "")
+    assert "settings name no bridge" in err
+
+
+# --- follow-ups after tester round 5 (seq 11824): a 503 to the proof, R5-10 and R5-11 --------
+
+
+@pytest.mark.parametrize("told", ["start_token", "cannot_tell"])
+def test_a_listener_that_answers_full_to_everything_never_sees_the_token(
+    slot: bedrock_bridge.BridgeSlot, monkeypatch: pytest.MonkeyPatch, told: str
+) -> None:
+    """A 503 to the proof is a full bridge's: busy, never proven, so health is never asked
+    with the token. Kept, its token handed out, only where the start token proves the pid is
+    the slot's bridge (here a live bridge whose port the forger holds, as when a bridge has
+    closed its listener and not yet exited). Where rlx cannot tell the pid (Windows: no
+    command line, no start token), status says it does not answer, a start ends nothing and
+    the helper prints no token."""
+    monkeypatch.setattr(lifecycle, "HEALTH_RETRY_S", 0.05, raising=False)
+    config_dir = lifecycle.real(slot.config_dir)
+    other: subprocess.Popen[bytes] | None = None
+    try:
+        with Forger("full", config_dir) as forger:
+            if told == "start_token":
+                pid = bedrock_bridge.ensure_running(slot).pid
+                _helper_ready(slot, forger.port)
+                _named_at(config_dir, forger.port)
+            else:
+                monkeypatch.setattr(lifecycle, "_ours", lambda pid, where: None)  # as on Windows
+                other = _sleeper()
+                pid = other.pid
+                _helper_ready(slot, forger.port)
+                _state_naming(config_dir, pid, forger.port, "")  # no start token to tell by
+            token = slot_files.read_token(config_dir)
+            assert token is not None
+
+            found = bedrock_bridge.status(config_dir)  # the doctor
+            row = doctor.row(config_dir, 9)
+            assert row is not None
+            if told == "start_token":
+                assert (found.state, found.pid) == ("running", pid)  # full is running
+                assert row.ok
+                assert bedrock_bridge.ensure_running(slot).pid == pid  # kept, never ended
+                status, out, err = lifecycle.helper_token(slot.config_dir)
+                assert (status, out.strip(), err) == (0, token, "")  # the token it already has
+                assert bedrock_bridge.stop(config_dir) is True  # by its start token
+                assert not lifecycle.alive(pid)
+            else:
+                assert (found.state, found.pid) == ("unresponsive", pid)
+                assert not row.ok and row.fix == doctor.UNRESPONSIVE_FIX
+                assert "not answering" in row.detail
+                with pytest.raises(bedrock_bridge.BridgeError) as raised:
+                    bedrock_bridge.ensure_running(slot)
+                assert str(pid) not in str(raised.value)
+                status, out, err = lifecycle.helper_token(slot.config_dir)
+                assert (status, out) == (1, "") and token not in err
+                assert bedrock_bridge.stop(config_dir) is False  # cannot tell: nothing ended
+                assert other is not None and other.poll() is None
+            assert slot_files.read_token(config_dir) == token  # no start: no new token
+        assert not forger.carried(token), "the token went to a listener that proved nothing"
+        assert forger.seen, "the listener was never asked to prove itself"
+        asked = sorted({(method, path.partition("?")[0]) for method, path, _ in forger.seen})
+        assert asked == [("GET", "/_bridge/proof")], asked
+        assert forger.turned_away == 0
+    finally:
+        if other is not None:
+            _ended(other)
