@@ -38,6 +38,7 @@ from aisquare.core import (
     harness,
     insights,
     launch_seal,
+    netcheck,
     orchestrator,
     paths,
     procs,
@@ -4340,6 +4341,7 @@ def hook_stop(
         store.set_session_model(
             session.id, harness.clean_model_id(model), harness.clean_effort(effort)
         )
+        _forget_network_failure(store, session.id)  # a turn ended well (NR1)
         if session.state == HANDOVER_STATE:
             # `fleet switch`, or `fleet restart` of a running agent, marked it and typed
             # `/exit`, which an agent mid-turn runs once the turn is over. `waiting`
@@ -4746,6 +4748,95 @@ def hook_notification(
             )
 
 
+NET_WAIT: Final = "net-wait:"
+"""``team_meta`` ``net-wait:<session id>``: the session's newest turn failed on the network
+(``netcheck.network_failure``) and no turn has ended well since (NR1): its line, how many
+failures that line folds, and the continues ``services.net_back`` typed for it
+(:class:`NetWait`). Written by :func:`hook_stop_failure`; gone at the session's next good Stop
+(:func:`hook_stop`), at a failure that is not the network's, and with the agent's row."""
+NET_FOLD_WINDOW: Final = timedelta(hours=1)
+"""How long after an agent's last network failure the next one is folded into the same line:
+an outage that failed one agent 90 times wrote 90 lines."""
+NET_COUNT_META: Final = "network_failures"
+"""A folded ``turn_failed`` line's ``meta``: how many failures it stands for."""
+
+
+@dataclass(frozen=True)
+class NetWait:
+    """What :data:`NET_WAIT` keeps for one session: the ``turn_failed`` line's ``seq``, how many
+    failures it folds (``count``), the count the last continue was typed at (``told``, 0 for
+    none) and how many continues were typed for the line (``tries``)."""
+
+    seq: int
+    count: int = 1
+    told: int = 0
+    tries: int = 0
+
+    def dumps(self) -> str:
+        return json.dumps(
+            {"seq": self.seq, "count": self.count, "told": self.told, "tries": self.tries},
+            sort_keys=True,
+        )
+
+    @classmethod
+    def loads(cls, raw: str | None) -> NetWait | None:
+        """The mark ``raw`` holds; ``None`` for none, or one that does not read."""
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+            return cls(
+                int(data["seq"]),
+                int(data.get("count", 1)),
+                int(data.get("told", 0)),
+                int(data.get("tries", 0)),
+            )
+        except (ValueError, TypeError, KeyError):
+            return None
+
+
+def _record_network_failure(store: ContextStore, session: TeamSession, line: str) -> None:
+    """Write a network failure's ``turn_failed`` line, folded into the session's last one when
+    that was the network's too, within :data:`NET_FOLD_WINDOW` and with no good turn between
+    (its :data:`NET_WAIT` mark stands): the line then says how many times, and takes this
+    failure's text and time, which keeps the fleet's failed-turn read finding it after the
+    session's last hook. Then the mark, for ``services.net_back``."""
+    key = NET_WAIT + session.id
+    now = _now()
+    wait = NetWait.loads(store.get_meta(key))
+    folded = store.get_event_by_seq(wait.seq) if wait is not None else None
+    if (
+        wait is not None
+        and folded is not None
+        and folded.kind == "turn_failed"
+        and now - folded.created_at < NET_FOLD_WINDOW
+    ):
+        count = wait.count + 1
+        meta = {**(folded.meta or {}), NET_COUNT_META: count}
+        store.fold_team_event(folded.seq, text=f"{line} ({count} times)", created_at=now, meta=meta)
+        wait = NetWait(folded.seq, count, wait.told, wait.tries)
+    else:
+        event = _emit(
+            store,
+            session.project_id,
+            "turn_failed",
+            line,
+            session_id=session.id,
+            meta={NET_COUNT_META: 1},
+        )
+        assert event.seq is not None  # the store's read-back stamps it
+        wait = NetWait(event.seq)
+    store.set_meta(key, wait.dumps())
+
+
+def _forget_network_failure(store: ContextStore, session_id: str) -> None:
+    """The session's turn ended well, or failed on something else: no network failure of it
+    waits (:data:`NET_WAIT`). One read when there is none."""
+    key = NET_WAIT + session_id
+    if store.get_meta(key):
+        store.delete_meta(key)
+
+
 @dataclass(frozen=True)
 class TurnFailure:
     """What :func:`hook_stop_failure` recorded: the session, the error, and — for a
@@ -4791,6 +4882,12 @@ def hook_stop_failure(
     with a ``turn_failed`` feed line naming it, so the board does not show a
     session as mid-turn for thirty minutes because its turn died.
 
+    A failure that was the network's (``netcheck.network_failure``: the API's name not found,
+    no route, the connection refused or lost) is folded into the session's last such line while
+    no turn has ended well since and its last one is under :data:`NET_FOLD_WINDOW` old: one line
+    with a count, not a line a failure (NR1). It leaves the session's :data:`NET_WAIT` mark,
+    which ``services.net_back`` reads to pick the agent back up once the API can be found.
+
     ``handing_over`` is the hook's decision (``services.hooks.turn_failed``) that the
     automatic hand-over will move this agent: the ``limited`` line then says so
     (:data:`HANDING_OVER_SAID`) instead of naming ``fleet switch``, and no manager is
@@ -4801,10 +4898,14 @@ def hook_stop_failure(
         return None
     kind = (error or "unknown").strip() or "unknown"
     text = (message or details or kind).strip()
+    line = f"{kind}: {text}"
+    network = kind != "rate_limit" and netcheck.network_failure(line)
     with store_session() as store:
         session = store.get_session(session_id)
         if session is None:
             return None
+        if not network:
+            _forget_network_failure(store, session.id)
         if kind != "rate_limit":
             # Not over a hand-over's mark either (the `rate_limit` branch below
             # keeps it too): an `overloaded` landing while `fleet switch` waits
@@ -4813,9 +4914,10 @@ def hook_stop_failure(
             # (review of #205, fourth round). The feed line still goes out.
             if session.state != HANDOVER_STATE:
                 store.touch_session(session.id, state="waiting")
-            _emit(
-                store, session.project_id, "turn_failed", f"{kind}: {text}", session_id=session.id
-            )
+            if network:  # after the touch: the line's time is later than the session's last hook
+                _record_network_failure(store, session, line)
+            else:
+                _emit(store, session.project_id, "turn_failed", line, session_id=session.id)
             refreshed = store.get_session(session.id) or session
             return TurnFailure(refreshed, kind, None)
         if notice is None:

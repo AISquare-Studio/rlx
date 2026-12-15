@@ -504,6 +504,13 @@ SEAMS: dict[str, Seam] = {
         "detached `rlx power-saver on` or `off` (PS1); aisquare's own command (#34)",
         strips_identity=True,
     ),
+    "aisquare/core/netcheck.py::_run_flush": Seam(
+        EXCLUDED,
+        "Flush DNS (NR1): the OS's own DNS flush (`osascript`'s password prompt over "
+        "`dscacheutil` and `killall -HUP mDNSResponder` on macOS, `ipconfig /flushdns` on "
+        "Windows), which a person runs from the app or the menu bar; never a model process",
+        strips_identity=True,
+    ),
     "aisquare/services/service_login.py::_service_manager": Seam(
         EXCLUDED,
         "`launchctl`, `systemctl --user`, `loginctl` and `busctl`: the rlx service's login item "
