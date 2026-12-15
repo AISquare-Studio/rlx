@@ -9,9 +9,8 @@ quota instead of an Anthropic plan.
 rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
 choose that one: see [Kimi Code (native)](#kimi-code-native).
 
-On a Kimi Business seat, use Kimi Code CLI. As of 2026-12-14, Kimi refuses Business console
-keys for every client (401 "The API Key appears to be invalid or may have expired"), but a
-Business account works in Kimi Code CLI after its own sign-in.
+A Kimi Business seat works both ways: a key made in the Business workspace's console runs
+Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
 [Kimi Code CLI agents on a Kimi Business seat](kimi-code-beta.md) walks through the
 install, the sign-in and workspace steps, a one-minute check that the seat works, and the
 spawn.
@@ -137,9 +136,10 @@ are "included in the Kimi plan", not priced.
 **Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
 role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claude Code's tiers
 (`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
-`k3.1-pro-highspeed`, `k3`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot added with
-it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model id first,
-is refused before anything starts, with the ids the slot can run. Effort maps to K3.1 Pro's
+`k3.1-pro-highspeed`, `kimi-for-coding`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot
+added with it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model
+id first, is refused before anything starts, with the ids the slot can run. So are K3's own
+ids, `k3` and `k3-256k`: Kimi retires K3 on 2026-12-18 at 20:00 UTC+8. Effort maps to K3.1 Pro's
 three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
 `xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
 `MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
@@ -361,13 +361,33 @@ permission modes, not Claude Code.
 
 - **For unattended work, choose native Kimi Code.** On a Kimi account, Claude Code's auto
   mode stands aside (see above), so any shell command your allow rules don't cover waits
-  for a person. Kimi Code's own *Ask When Needed* mode decides routine edits and commands
-  itself and asks only about the rest, so an agent can work through a task with no one
-  watching.
+  for a person. Kimi Code's own *Never Ask* mode, which rlx starts it in, decides every edit
+  and command itself, so an agent can work through a task with no one watching. Its *Ask
+  When Needed* mode decides the routine ones and asks about the rest.
 - **Choose Claude Code on a Kimi account** to keep Claude Code's tools, skills and
   settings. It suits work someone is around to answer.
 
 ### Set it up
+
+Native Kimi Code is experimental and off until you turn it on:
+
+```sh
+rlx config set experimental.kimi true
+```
+
+While it's off, rlx offers no Kimi Code agent or account: not in an agent picker, the Spawn
+dialog, `rlx accounts add` or the sidebar. Asking for it by name is refused with that command:
+`--agent kimi`, a role bound to it, `rlx team bind <role> --agent kimi` and
+`rlx agents connect kimi`.
+`AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
+`rlx doctor`'s `experimental` row says which it is. Claude Code on a Kimi account
+(`rlx accounts add --kimi`, above) isn't behind the switch.
+
+The switch decides what rlx offers and starts, not what already runs. A Kimi Code agent
+that is running when you turn it off stays on the board and is handled as before: its hooks
+still report, and rlx still types no `/` or `!` line into it. A role bound to Kimi Code keeps
+its binding, and its row in the target picker says Kimi Code is off. `rlx agents disconnect
+kimi` and `rlx uninstall` take rlx's hooks out of Kimi Code, on or off.
 
 rlx drives Kimi Code 2.9.0 or newer:
 
@@ -397,9 +417,15 @@ starts fresh with a hand-off brief.
 
 ### On a Kimi Business seat
 
-Kimi refuses Kimi Business console keys: every client gets a 401 "The API Key appears to be
-invalid or may have expired" (measured 2026-12-14, Claude Code included). A Business seat
-works through Kimi Code CLI's own sign-in, so on a Business seat run Kimi Code natively.
+A Business seat works both ways. A Kimi API key made in the Business workspace's console
+runs Claude Code on Kimi (`rlx accounts add --kimi`; a Business-plan key passed rlx's live
+check on 2026-12-15). Kimi Code CLI's own sign-in runs Kimi Code natively, which the steps
+below set up.
+
+A key Kimi refuses with a 401 "The API Key appears to be invalid or may have expired" was
+made outside the Business workspace, or belongs to a seat without Kimi Code. Make the key in
+the Business workspace's console, or ask the workspace's admin for a seat that includes Kimi
+Code.
 
 A Kimi Code sign-in is for one **workspace**: your personal one, or a Kimi Business workspace
 your account is a member of. A login on the wrong one looks exactly like a seat without Kimi
@@ -495,29 +521,60 @@ rlx fleet spawn coder --agent kimi --task <n>
 rlx team bind coder --agent kimi        # every coder from now on
 ```
 
-In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field. Its Permission field
-then lists Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's
-*Permission mode*:
+In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field, or pick a Kimi Code
+account in its Account field: that field lists every agent's accounts, each marked by its agent
+(⬢ for Kimi Code), and the one you pick sets the Agent field. The Permission field then lists
+Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's *Permission
+mode*:
 
 | rlx permission | Kimi Code mode |
 | --- | --- |
-| `workspace:auto`, every role's default | Ask When Needed (`--yolo`) |
-| `read_only:auto`, a reviewer's default | Plan, Ask When Needed (`--plan --yolo`) |
+| `full:never`, every role's default | Never Ask (`--auto`) |
+| `read_only:never`, a reviewer's default | Read-only, Never Ask (`--auto`) |
+| `workspace:auto`, `full:auto` | Ask When Needed (`--yolo`) |
+| `read_only:auto` | Read-only, Ask When Needed (`--yolo`) |
 | `workspace:ask`, `full:ask` | Always Ask |
-| `read_only:ask` | Plan, Always Ask (`--plan`) |
-| `full:never` | Never Ask (`--auto`) |
+| `read_only:ask` | Read-only, Always Ask |
 
-Kimi Code's Never Ask runs every command, inside the workspace or not, so it is `full:never`
-alone: `rlx fleet spawn coder --agent kimi --permission-mode workspace:never` is refused, and
-the refusal says what to use instead (`workspace:auto`, or `full:never`). Kimi Code starts in
-its home's `default_permission_mode` when no flag names a mode, so a launch that should ask
-is refused while that setting is looser than asking. The refusal names the file and the
-setting, and rlx doesn't change your home's settings itself.
+**What a Kimi agent starts with.** Where nothing says otherwise, rlx starts a Kimi agent on
+K3.1 Pro (`--model kimi-code/k3.1-pro`) in Never Ask (`--auto`). Each is a default only:
+
+- The Spawn dialog's Model and Permission fields, `rlx fleet spawn --model` and
+  `--permission-mode`, the spawn's own arguments after `--`, a role's
+  `fleet.roles.<role>.agent_args.kimi` and `fleet.roles.<role>.permission`, and
+  `[agents.models.kimi]` each win over it.
+- Kimi Code takes no thinking effort at a launch. A model runs at its home's
+  `[thinking] effort` in `config.toml`, and at the model's own default without one. K3.1
+  Pro's own default is high. Kimi Code's own default model after a `kimi login`, K2.8
+  Preview, thinks at max.
+- A home whose `config.toml` doesn't list `kimi-code/k3.1-pro` starts on its own default
+  model, and the spawn's receipt says so. Kimi Code lists the models of the account a home is
+  signed in to, and refuses to run on one it doesn't list. A restart asks the home again, and
+  so does a hand-over to another account on a quota: K3.1 Pro is rlx's default, never
+  recorded as the agent's own choice, so each start is on it only where its home lists it.
+
+**Read-only.** A reviewer's brief says never to change files, and rlx refuses the two tools
+that write them. That is not a sandbox: a Kimi reviewer can still change files through its
+shell, the same as a Claude Code reviewer, which is denied Edit and Write and keeps Bash.
+Kimi Code's own read-only state is its Plan mode, and a plan there always waits for a person
+to approve it ("Ready to build with this plan?"), in every permission mode. So rlx starts no
+agent in Plan mode. It marks a read-only agent in its environment
+(`AISQUARE_KIMI_READ_ONLY=1`), and its hook (below) refuses that agent's Write and Edit
+tools, the two Plan mode refuses. The agent is told: *rlx started this agent read-only, so
+its Write tool changes no file.* Its shell runs as its mode has it, as it does in Plan mode.
+
+Kimi Code's Never Ask runs every command, inside the workspace or not, so there is no
+`workspace:never`: `rlx fleet spawn coder --agent kimi --permission-mode workspace:never` is
+refused, and the refusal says what to use instead (`workspace:auto`, or `full:never`). Kimi
+Code starts in its home's `default_permission_mode` when no flag names a mode, so a launch
+that should ask is refused while that setting is looser than asking. The refusal names the
+file and the setting, and rlx doesn't change your home's settings itself.
 
 ### What it asks you first
 
-A native Kimi Code agent asks a person before any of these, in every mode above, Ask When
-Needed (`--yolo`) included:
+A native Kimi Code agent asks a person before any of these in Always Ask and Ask When Needed
+(`--yolo`), and is refused them in Never Ask (`--auto`), the mode it starts in, where nobody
+answers:
 
 - a force push: `git push --force`, `-f`, `--force-with-lease`, `--mirror`, or a `+` refspec
   (`git push origin +main`); `gh api -X PATCH` on a `git/refs/` path with `force`; GraphQL's
@@ -544,8 +601,11 @@ routine commands itself, and a `git push` is routine to it. Kimi Code's Never As
 about nothing at all.
 
 **How.** `rlx agents connect kimi`, and every launch, put two things in the home's
-`config.toml`: a `PreToolUse` hook on Bash (`python -E -P -m aisquare hook kimi-asks`), and
-one `[[permission.rules]]` ask rule. The hook joins lines continued with a backslash, drops
+`config.toml`: a `PreToolUse` hook on Bash, Write and Edit
+(`python -E -P -m aisquare hook kimi-asks`), and one `[[permission.rules]]` ask rule. Write
+and Edit go through it for a read-only agent alone (above); a home connected by an earlier
+rlx has the hook on Bash only, and its next launch adds the other two. The hook joins lines
+continued with a backslash, drops
 comments as a shell would, splits each command into shell words, and reads every command in
 it: after `&&`, `;`, pipes and new lines; inside `if`, `while`, `until`, `for`, `case`,
 functions, `{ }` and `( )`; in `sh -c` and `bash -c`, `eval` and `$(…)`; behind variable

@@ -678,7 +678,9 @@ def test_connect_installs_the_hook_and_its_rule_and_disconnect_takes_both(
     guards = [t for t in data["hooks"] if t["event"] == "PreToolUse"]
     assert len(guards) == 1, guards
     guard = guards[0]
-    assert guard["matcher"] == "^Bash$" and guard["timeout"] == kimi_asks.TIMEOUT
+    # Its shell, and the two tools that write a file (a read-only agent's are refused).
+    assert guard["matcher"] == "^(Bash|Write|Edit)$" == kimi_asks.MATCHER
+    assert guard["timeout"] == kimi_asks.TIMEOUT
     words = guard["command"].split()
     assert words[1:7] == ["-E", "-P", "-m", "aisquare", "hook", "kimi-asks"], words
     assert words[7:] == ["--config-dir", str(home)]

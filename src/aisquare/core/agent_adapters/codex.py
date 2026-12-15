@@ -1656,6 +1656,12 @@ class CodexAdapter:
                 )
         return None
 
+    def default_model(self, home: Path | None = None) -> str | None:
+        return None  # its own default
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        return None  # every agent's (``PermissionIntent.for_role``)
+
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:

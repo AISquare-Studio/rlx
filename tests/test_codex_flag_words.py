@@ -1112,6 +1112,10 @@ READ_ELSEWHERE: dict[str, Made] = {
         ((f"{_LAUNCH}::launch_model_for", "via"), (f"{_LAUNCH}::model_for", "gathers")),
         "the launch's model resolution's notes",
     ),
+    f"{_FLEET}::spawn::model_resolution.notes[-1]": Made(
+        ((f"{_LAUNCH}::default_in_home", "gathers"),),
+        "the home's answer for the model rlx starts an agent on in place of its own default",
+    ),
     f"{_FLEET}::spawn::kept": Made(
         ((f"{_KIMI}::KimiHomeMode.resume_note", "returns"),),
         "the mode a resumed session keeps (``AgentHomeMode.resume_note``, #110 round 4): Kimi's",

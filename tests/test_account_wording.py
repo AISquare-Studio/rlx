@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from aisquare.cli.ui.views.settings_hub import LINKS
+from aisquare.cli.ui.views.settings_hub import links
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.claude_accounts import account_agents
 from tests.cli_tree import all_nodes
@@ -22,7 +22,7 @@ def _option_help(path: tuple[str, ...], option: str) -> str:
 
 
 def test_the_settings_hubs_accounts_line_names_every_agent_with_accounts() -> None:
-    (about,) = [line for stem, _label, line in LINKS if stem == "accounts"]
+    (about,) = [line for stem, _label, line in links() if stem == "accounts"]
     assert len(account_agents()) > 1
     for agent in account_agents():
         assert get_adapter(agent).label in about, about

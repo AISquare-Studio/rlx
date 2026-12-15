@@ -142,16 +142,16 @@ remove it.
 ### Kimi Code (native)
 
 rlx also runs Kimi's own coding agent, Kimi Code, as a fleet agent. For work nobody watches,
-choose it over Claude Code on a Kimi account: its *Ask When Needed* mode decides routine edits
-and commands itself, where Claude Code on Kimi asks about shell commands its rules don't allow.
+choose it over Claude Code on a Kimi account: it starts on K3.1 Pro in *Never Ask* and decides
+edits and commands itself, where Claude Code on Kimi asks about shell commands its rules don't
+allow. A reviewer is refused Write and Edit, but its shell can still change files, as Claude Code's can.
 
 ```sh
 npm install -g @moonshot-ai/kimi-code && kimi login && rlx agents connect kimi
 rlx fleet spawn coder --agent kimi --task <n>   # or pick it in the Spawn dialog's Agent field
 ```
 
-[Kimi Code (native)](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md#kimi-code-native)
-has the release it needs, its modes, what it asks you first, what rlx does differently, and its gaps.
+[Kimi Code (native)](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md#kimi-code-native) has the release it needs, its modes, what it asks you first, what rlx does differently, and its gaps.
 
 ## Over SSH
 

@@ -29,7 +29,7 @@ from typing import Any
 
 from aisquare.core import atomic, paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -1156,7 +1156,7 @@ def hook_timeout_shortfall(name: str, config_dir: Path | None = None) -> list[st
 
 
 #: Each agent's switch for every hook, as messages that name it without a file write it.
-HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in adapters()}
+HOOKS_OFF_SETTINGS = {adapter.id: adapter.hooks_off_setting for adapter in registered()}
 
 
 def hooks_switch(

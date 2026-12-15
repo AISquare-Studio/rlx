@@ -14,8 +14,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rlx's MCP server in its `mcp.json`. A fleet window reaches its prompt with no dialog of its
   own (folder trust, auto-update, fullscreen notice, feedback survey), has its kickoff typed,
   joins the board with its first message, and takes `tell`, `stop` (`/exit`) and `restart`,
-  which resumes the same session (`kimi -S <id>`). A coder runs Ask When Needed (`--yolo`);
-  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. An
+  which resumes the same session (`kimi -S <id>`). Where nothing says otherwise, an agent
+  starts on K3.1 Pro (`--model kimi-code/k3.1-pro`, thinking high: Kimi Code takes no effort
+  at a launch, and high is K3.1 Pro's own) in Never Ask (`--auto`), so it works with no one
+  watching. The Spawn dialog's Model and Permission fields, `--model`, `--permission-mode`,
+  a role's `agent_args.kimi` and `permission`, and `[agents.models.kimi]` each win over that,
+  and a home that doesn't list K3.1 Pro starts on its own default model, which the spawn
+  says; a restart, and a hand-over to another account on a quota, ask the home they start
+  in. A reviewer runs in the same mode with its Write and Edit tools refused by rlx's hook,
+  and rlx starts no agent in Kimi Code's Plan mode, whose plan waits for a person in every
+  mode. A Kimi reviewer can still change files through its shell, the same as a Claude Code
+  reviewer, which is denied Edit and Write and keeps Bash: its brief, and the rules that
+  refuse a force push, a remote delete, a merge and a repo delete, are what stand there.
+  After you update, restarting a Kimi agent that is already running moves it to Never Ask,
+  and a reviewer out of Plan mode, onto K3.1 Pro where its home lists it: rlx's defaults
+  were never recorded as the agent's own choice. To keep a coder on Ask When Needed, give
+  its restart the mode (`rlx fleet restart <label> --permission-mode workspace:auto`). Ask
+  When Needed is `--yolo` (`workspace:auto`). An
   intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
   it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
   a spawn there refuses, naming the file and the line, when your home sets another mode, or
@@ -69,8 +84,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no longer types a spawn's first prompt or a `fleet tell` into it, and the agent shows as at
   that dialog, with its words, until you choose in its pane. With Kimi Code picked, the Spawn
   dialog's Permission field lists the permissions Kimi Code runs, each by its own mode's name
-  (`workspace:auto — Ask When Needed (--yolo)`), leaves out the two it refuses
-  (`workspace:never`, `read_only:never`), and hides Claude Code's *Permission mode*, which no
+  (`workspace:auto — Ask When Needed (--yolo)`), the role's own first
+  (`full:never — Never Ask (--auto)`), leaves out the one it refuses (`workspace:never`),
+  and hides Claude Code's *Permission mode*, which no
   longer reaches a Kimi Code spawn (a mode chosen there before switching agents made the
   spawn fail). `rlx doctor` gains a `kimi-version` row and Welcome a line when the installed
   Kimi Code is older than 2.9.0, the oldest rlx drives, with how to upgrade it.
@@ -91,6 +107,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never sends Kimi Code CLI's client id or identity headers.
   [On a Kimi Business seat](docs/kimi-code.md#on-a-kimi-business-seat) has the steps and a
   one-minute live check.
+
+### Changed
+
+- **One line for every agent's accounts in the sidebar.** The line under Settings was a line
+  an agent (`● Claude: 6 accounts · 80% left`, then Codex's, then Kimi's). It's one now. With
+  one agent's accounts it reads `● Accounts: 6 · 80% left`. With more than one agent's, each
+  agent keeps its own count and its own room left under its mark, `● Accounts: ✻6 80% >_1
+  10%`, and no figure ever blends two agents' quotas. Where the figures don't fit, the line
+  says the counts alone (`● Accounts: ✻6 >_1 ⬢2`) and its hover says the figures in words;
+  with Display ▸ *Agent marks* off it says one count. The dot is the band of the agent with
+  the least room left, red only when every enabled account of every agent needs a login, and
+  the `⚠` reads as before. It also counts a signed-in Kimi account that isn't in automatic
+  selection yet, which read `0 accounts`, and one whose token has expired, with its last
+  figure drawn as an old one (`~97%`).
 
 ### For contributors
 

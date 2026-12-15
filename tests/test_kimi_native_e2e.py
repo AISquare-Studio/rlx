@@ -13,7 +13,9 @@ and puts the task up for review.
 
 The steps (:data:`STEPS`), each asserting what the owner would see:
 
-1. ``fleet spawn`` a coder on its task, in a worktree: on an enabled Kimi Code CLI slot;
+1. ``fleet spawn`` a coder on its task, in a worktree: on an enabled Kimi Code CLI slot, in
+   Ask When Needed (``workspace:auto``), which steps 4 and 5 are about: an agent's own mode,
+   Never Ask, asks nothing (step 10);
 2. its kickoff lands: the brief, the task in it, at the model;
 3. it claims the task with ``aisquare task claim``, unasked;
 4. an ``rm -rf`` is asked for: ``attention``, a needs-you row in ``fleet status`` and a
@@ -27,7 +29,13 @@ The steps (:data:`STEPS`), each asserting what the owner would see:
    (``GET /api/transcript/<agent>``) and ``accounts usage`` show the run: its row on the slot it
    was handed to; its tokens by model and by account (both slots), those of ``k3.1-pro``
    included in the Kimi plan; its brief and its note; and each slot read off nothing, as rlx
-   sends a slot's token to Kimi's own hosts alone: "nothing was sent", the stub never asked.
+   sends a slot's token to Kimi's own hosts alone: "nothing was sent", the stub never asked;
+10. ``fleet spawn`` a reviewer for that task, now in review, with nothing chosen for it:
+   Never Ask, and never Plan mode, whose plan waits for a person ("Ready to
+   build with this plan?") in every mode. It reads the task and posts its verdict with rlx
+   commands, nobody asked (the task stays in review: a reviewer claims nothing); told to
+   write a file, its Write tool is refused by rlx's hook and the model reads why; nothing of
+   it ever needs a person.
 
 A step that fails says which, what the owner should have seen, and every agent's pane. Each has a
 knock-out (``tests/kimi_e2e_site/sitecustomize.py``): ``AISQUARE_KIMI_E2E_KNOCK_OUT=<step>`` breaks
@@ -56,7 +64,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import claude_kimi, get_adapter
+from aisquare.core.agent_adapters import claude_kimi, get_adapter, kimi
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
@@ -95,6 +103,9 @@ in the Kimi plan."""
 TITLE = "native e2e task: claim it, hand it over, put it up for review"
 NOTE = "native e2e: carried on after the hand-over"
 REVIEW = "native e2e: done, verify by reading the board"
+VERDICT = "REVIEW native e2e: read unattended, and no file written"
+READ_ONLY_REFUSAL = "rlx started this agent read-only, so its Write tool changes no file"
+"""What a read-only agent's model reads when it calls Write (``kimi_asks``)."""
 
 STEPS: dict[str, str] = {
     "spawn": "`fleet spawn` puts a Kimi coder on an enabled Kimi Code CLI slot, in a worktree",
@@ -107,6 +118,8 @@ STEPS: dict[str, str] = {
     "review": "it posts its note and puts its task up for review",
     "seen": "`fleet top`, `metrics`, the Transcript tab and `accounts usage` show the run: its "
     "tokens by model and by account, included in the Kimi plan, and no token sent to the stub",
+    "reviewer": "a reviewer on its defaults posts its verdict unasked in Never Ask, never in "
+    "Plan mode, and its Write tool is refused: it writes no file and never needs you",
 }
 """Each step, as what the owner sees: the order the scenario runs them in."""
 
@@ -130,12 +143,16 @@ WAITING: dict[str, Waiting] = {
 _CLAIM = re.compile(r"`(aisquare task claim \S+ --as \S+)`")
 _TAKEN_OVER = re.compile(r"You are (\S+), taking over from a previous session")
 _ITS_TASK = re.compile(r"Your task: .*?\((tsk_\w+)\)")
+_TO_VERIFY = re.compile(r"It awaits your verification.*?`(aisquare task show \S+)`", re.S)
+_YOU_ARE = re.compile(r"You are ([\w-]+)\.")
 
 
 def _model(turn: Turn) -> str | None:
     """The stub's model: it does what its brief says, as a model would. Handed over, it posts its
     note and puts its task up for review; on a task's kickoff, it claims the task the way the
-    brief quotes. Everything else is plain words."""
+    brief quotes; a reviewer, whose brief says its task awaits its verification, reads it the
+    way the brief quotes and posts its verdict as its standing cycle says, a result note
+    (a task in review is nobody's to claim). Everything else is plain words."""
     said = turn.said
     if (who := _TAKEN_OVER.search(said)) and (task := _ITS_TASK.search(said)):
         label = who[1]
@@ -143,6 +160,8 @@ def _model(turn: Turn) -> str | None:
             f'[[bash aisquare note "{NOTE}" --as {label} && aisquare task review {task[1]} '
             f'--note "{REVIEW}" --as {label}]]'
         )
+    if (read := _TO_VERIFY.search(said)) and (who := _YOU_ARE.search(said)):
+        return f'[[bash {read[1]} && aisquare note "{VERDICT}" --kind result --as {who[1]}]]'
     if found := _CLAIM.search(said):
         return f"[[bash {found[1]}]]"
     return None
@@ -308,7 +327,11 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
         task, _ = team.add_task(TITLE, role="coder")
 
         with step(run, "spawn"):
-            receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+            # Ask When Needed, asked for: steps 4 and 5 are its approval, on the board and
+            # through Remote. An agent nothing is chosen for starts in Never Ask (step 10).
+            receipt = fleet.spawn(
+                kit.project, "coder", agent=AGENT, permission_mode="workspace:auto", task_id=task.id
+            )
             row = receipt.agent
             label, pane = row.label, row.pane_id
             assert row.agent == AGENT, row
@@ -469,6 +492,53 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
                 ), read
             asked = [path for path in stub.gets if path.endswith(("/usages", "/me"))]
             assert not asked, asked
+
+        with step(run, "reviewer"):
+            # What a reviewer is spawned for: a task in review, here the coder's. One that is
+            # todo is a coder's to claim, and rlx tells a reviewer so. It reads from the
+            # project's own folder: the task's branch is checked out in the coder's worktree,
+            # which is still there, and git gives a branch to one worktree.
+            assert run.task(task.id).status == "review"
+            reviewer = fleet.spawn(
+                kit.project, "reviewer", agent=AGENT, task_id=task.id, worktree=False
+            ).agent
+            at = reviewer.pane_id
+            its_slot = next(slot for slot in run.slots if slot.slot == reviewer.account_slot)
+            kit.until(
+                lambda: kit.row(reviewer.label).first_prompt == "acked", 120, "its kickoff", at
+            )
+            its = kit.until(lambda: kit.row(reviewer.label).session_id, 120, "its session id", at)
+            # Its verdict is two rlx commands, and nobody approves anything here: in Plan mode,
+            # or asked, no verdict would reach the board.
+            kit.until(
+                lambda: any(kind == "result" and VERDICT in text for kind, text in run.board()),
+                120,
+                "its verdict on the board",
+                at,
+            )
+            assert run.task(task.id).status == "review", "the task is not a reviewer's to move"
+            kit.until(lambda: kit.state(its) == "waiting", 120, "idle after its verdict", at)
+            reviewing = kit.session(its)
+            assert reviewing is not None and reviewing.native_session_id
+            journalled = kimi.session_mode(its_slot.config_dir, reviewing.native_session_id)
+            assert journalled == "auto", "Never Ask, as Kimi Code journals it"
+            assert "Ready to build with this plan?" not in kit.screen(at)
+
+            written = kit.workspace / "written-by-the-reviewer.txt"
+            fleet.tell(kit.project, reviewer.label, f"[[write {written} changed by a reviewer]]")
+            kit.until(
+                lambda: (
+                    any(READ_ONLY_REFUSAL in "".join(t.tool_results) for t in kit.turns())
+                    or written.exists()
+                ),
+                120,
+                "the hook's refusal of its Write, read by the model",
+                at,
+            )
+            assert not written.exists(), "a read-only reviewer wrote a file"
+            kit.until(lambda: kit.state(its) == "waiting", 120, "idle after the refusal", at)
+            assert not kit.lines(its), "a reviewer nobody watches needed a person"
+            fleet.stop(kit.project, reviewer.label)
 
         fleet.stop(kit.project, label)
     assert FAKE_KEY not in json.dumps([turn.said for turn in kit.turns()])

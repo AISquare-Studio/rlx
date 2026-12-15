@@ -355,6 +355,8 @@ def event(
     from aisquare.core.agent_adapters import get_adapter
 
     try:
+        # By the hook's own word, whatever the agent's experimental switch says now: a
+        # session that is running is its agent's, and the board goes on following it.
         adapter = get_adapter(agent)
         payload = _payload()
         if hook_event:

@@ -101,6 +101,12 @@ def _seen(put: Set) -> None:
     put(_module("core.pricing"), "included_in_plan", _no)
 
 
+def _reviewer(put: Set) -> None:
+    """A read-only launch marks its environment under a name its hook does not read: the
+    reviewer's Write tool is refused by nothing."""
+    put(_module("core.agent_adapters.kimi_asks"), "READ_ONLY_ENV", "AISQUARE_KIMI_READ_ONLY_OFF")
+
+
 KNOCK_OUTS: dict[str, Callable[[Set], None]] = {
     "spawn": _spawn,
     "kickoff": _kickoff,
@@ -111,6 +117,7 @@ KNOCK_OUTS: dict[str, Callable[[Set], None]] = {
     "hand-over": _hand_over,
     "review": _review,
     "seen": _seen,
+    "reviewer": _reviewer,
 }
 """Each step of the scenario, and the product piece it stands on, broken."""
 

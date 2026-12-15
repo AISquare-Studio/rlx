@@ -124,9 +124,10 @@ keep, so a second telemetry agent edits nothing there).
 | `decode_event(payload)` | The payload as an `AgentEvent` of one kind: `session_start`, `prompt`, `stop`, `session_end`, `interrupt`, `attention`, `tool_done`, `turn_failed`, `notification`; `None` for one AISquare ignores. Its `session_id` is the agent's own id for the session (`None`: the payload carries none), beside `cwd` and `transcript_path`; the rest is what the kind uses: `prompt`, `source` (`startup|resume|clear|compact`) for `session_start`, `reason` for `session_end`, `stop_hook_active` (the loop guard) and `permission_mode` (plan mode is no quiet point to compact at) for `stop`, `error`, `message` and `details` for `turn_failed`, `message` and `notification_type` for `attention` and `notification`, and `turn_id`, where the agent has one, by which a redelivered prompt or stop answers as it did the first time. Its `model` and `effort` are what the session runs with, wherever the agent records them: Claude Code's payloads carry both; Codex's carry no effort and its `Stop` no model, so its `prompt` and `stop` take them from the rollout's newest `turn_context` (`codex.turn_settings`, measured on 0.162.1). |
 | `encode_reply(kind, reply)` | What the hook prints: context for `session_start`/`prompt`, a "keep going" decision for `stop`, `""` for nothing. |
 | `model_args`, `resolve_model`, `native_args`, `native_choice`, `validate`, `effort_alias` | Model and reasoning effort: the flags, the configured choice, the native spelling (`native_args`: Codex's takes rlx's `--effort <level>`, a Claude Code binding's or a role's, as its `-c model_reasoning_effort`), what a native argv already chose. `native_choice(args)` is a `types.NativeChoice` the adapter builds: the `model` and `effort` the argv chooses, the last winning, and `effort_index`, where an effort AISquare validates was given (Claude Code's `--effort`, on AISquare's scale), `None` where the native CLI validates its own (Codex's `-c model_reasoning_effort`). `validate(model, effort)` raises `types.BadEffortError` (a `ValueError`; the adapter raises it, as does `services.agent_launch` for an empty `--effort`) for an effort the agent cannot take, which `aisquare launch` and `team` report as `bad_effort`. |
+| `default_model(home)` | The model rlx starts the agent on where nothing names one, in place of its own default: the lowest rung, under a launch's own arguments, the spawn's pick, `[agents.models.<agent>]` and the user's last pick (`services.fleet`'s `default` source; `native_models.resolve_model`'s `default`). Kimi Code's is K3.1 Pro (`kimi-code/k3.1-pro`), where its own is its home's `default_model`. Asked again with the config dir the window runs under (`home`) once the account is chosen: `None` there for a model that home cannot run (Kimi Code refuses one its `config.toml` does not list), which the spawn then leaves out, saying so. `None` for an agent that starts on its own default (Claude Code, Codex). |
 | `model_flags`, `claims_model(model)`, `effort_levels` | Every spelling of its model option (Codex's `-m` beside `--model`), by which `harness.model_arg` reads the model a spawn names whichever agent it is for; where none names one, each agent's own reader (`native_choice`: Codex's `-c model=…`) is asked, and the one model they find is the spawn's. Whether a model name is the agent's own, by its families as much as its price table (Claude Code's ladders' families, `harness.model_family`; Codex's `gpt-*`, `o<digit>*`, `codex-*` and the catalog 0.164.0 bundles, `codex.BUNDLED_MODELS`), which `agent_adapters.model_owner` asks every agent: the one agent that claims a model a launch names keeps the launch on it (`services.agent_launch`'s `model` rung), and a model one agent claims is never another's remembered pick (`services.model_memory`). A Kimi model is Claude Code's (on a Kimi-backed slot) and Kimi Code CLI's alike, so it is no one's: `kimi_routing` places it (decision 105: Claude Code on an enabled Kimi-backed slot first, the beta agent only where named or where only its own slot is enabled, never an Anthropic or a Codex account). And the efforts it takes, lowest first, by its own names: what the Spawn dialog's Effort offers while it follows the agent, and what its pick keeps (Claude Code's `harness.EFFORT_SCALE` and `ultracode`; Codex's `minimal` to `ultra`). |
 | `merged_args(under, over)` | A role's (or its binding's) arguments `under` less each option the agent takes once that the spawn's own `over` name, by its own reading (`types.without_options_named`): the spawn's win, and none is passed twice (Codex 0.164.0 does not start on `--model` given twice; each `-c` key is merged too). Claude Code's are left as they are, its model choice replacing the role's `--model` and `--effort` (`services.fleet`). The adapters read their own options as that does, through `types.option_occurrences(args, *options)`, which stops at the native `--` and yields each value as a `types.OptionValue` it builds: the option's `index`, its value's `value_index` (the same where both are one word), the `prefix` before the value in that word (`--opt=`, `-m` for `-mfoo`, `""` for a value of its own) and the `value`. |
-| `permission_args(intent, role, native)` | A `types.PermissionArgs(args, notes, named)`: the flags for a `PermissionIntent` (below), less what the `native` arguments already settle, with `store_access` for its write scope, and what the spawn's receipt says of them; `ValueError` for one it cannot express. `named` is the agent's own name for the mode those flags run it in, for an agent whose permission is a mode of its own (Kimi Code's `Ask When Needed (--yolo)`): the Spawn dialog's Permission field then offers it the intents it takes, by those names, in place of Claude Code's modes (`None` for Claude Code and Codex). An agent with no reviewer of its own (`capabilities.approves_for_me` False) runs `auto` approvals as `ask` (`types.stepped_down`), so the built-in `workspace:auto` is not refused for every role, and the receipt and the Settings page's launch line say "<agent> has no reviewer of its own: workspace:auto runs as workspace:ask"; Claude Code's `auto` mode and Codex's `--approve-for-me` are reviewers. `fleet.roles.<role>.permission` and `--permission-mode WRITE:APPROVALS` reach every agent through it (`services.fleet.permission_flags`). |
+| `permission_args(intent, role, native)`, `default_intent(role)` | A `types.PermissionArgs(args, notes, named, env)`: the flags for a `PermissionIntent` (below), less what the `native` arguments already settle, with `store_access` for its write scope, and what the spawn's receipt says of them; `ValueError` for one it cannot express. `env` is what the intent sets in the agent's environment where it has no flag for a part of it, which a fleet spawn carries into the window (Kimi Code's `read_only`: its only read-only flag is a Plan mode that waits for a person, so its `PreToolUse` hook reads `AISQUARE_KIMI_READ_ONLY` and refuses its file-writing tools). `default_intent(role)` is the intent a spawn runs the agent with where neither the role's settings nor the spawn names a permission, for an agent whose own is not every agent's (`PermissionIntent.for_role`): Kimi Code's Never Ask (`full:never`, a reviewer's `read_only:never`); `None` for that one. `named` is the agent's own name for the mode those flags run it in, for an agent whose permission is a mode of its own (Kimi Code's `Ask When Needed (--yolo)`): the Spawn dialog's Permission field then offers it the intents it takes, by those names, in place of Claude Code's modes (`None` for Claude Code and Codex). An agent with no reviewer of its own (`capabilities.approves_for_me` False) runs `auto` approvals as `ask` (`types.stepped_down`), so the built-in `workspace:auto` is not refused for every role, and the receipt and the Settings page's launch line say "<agent> has no reviewer of its own: workspace:auto runs as workspace:ask"; Claude Code's `auto` mode and Codex's `--approve-for-me` are reviewers. `fleet.roles.<role>.permission` and `--permission-mode WRITE:APPROVALS` reach every agent through it (`services.fleet.permission_flags`). |
 | `store_access(write, store)` | The launch arguments that hold the aisquare store in `store` (`types.store_dir()`) read-only in a session sandboxed at `write`, all of it (`types.store_read_only(store)`), made first by `types.prepare_store` (the sandbox and the store (`core.launch_seal`)). `[]` without `sandboxes_tools` and for a scope run unsandboxed. |
 | `sandbox_writes(args, cwd, home)` | What the sandbox of a session launched with `args` in `cwd` may write (a `types.SandboxWrites`: its `writable` roots, the `read_only` paths within them, its `workspace` and `temporary` roots; `root_of(path)` is the most specific root holding a path and `may_write(path)` whether a write there is allowed), read as the agent reads its settings: its config in `home`, the profile `args` select, then `args`, whatever chose the sandbox (`store_access`'s profile, a native flag or setting, the directories added). `None` only where the session runs unsandboxed. `services.store_broker.refuse_inside` refuses a launch whose sandbox may write an aisquare its hooks or broker run, or a directory inside one, from this answer alone; the conformance suite fails an agent with `sandboxes_tools` that answers `None` for a sandboxed scope. |
 | `broker_access(args, store, inbox, *, protect=(), writable=())` | `args` with the launch's broker inbox the one writable path under `store` (and its `reports/`, handed in as one more `writable` path: where a sandboxed `asq exec` saves), `protect` (the launch inputs of every tree the launch touches, the other worktrees, the tmux sockets: `services.store_broker.launch_paths`) read-only and `writable` (the agent's own worktree, for a seat that writes its workspace; a manager's own state directory, the one its cycle names, whatever the seat: `services.store_broker.own_state_dir` decides it from the role, never the agent) writable, the rest of `store` read-only whatever `args` recorded, applied by every launch (`services.store_broker.start_for_launch`); `None` where `args` run no sandbox of `store_access`'s. An adapter with `sandboxes_tools` declares one, and the conformance suite fails one that does not. |
@@ -303,19 +304,21 @@ A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and a
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`
 (`PermissionIntent.parse` reads one, `written` says a value is one). Its `for_role` is the
 built-in one: a reviewer's seats are `read_only:auto`, every other role `workspace:auto`;
-an explicit native flag still wins.
+an explicit native flag still wins. An agent with an intent of its own for a role
+(`default_intent`) runs that where nothing names one: Kimi Code's `full:never`, a
+reviewer's `read_only:never`.
 
 | Intent | Claude Code | Codex | Kimi Code |
 |--------|-------------|-------|-----------|
-| `read_only:ask` | `--permission-mode manual --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval on-request -c approvals_reviewer="user"`, store profile over `:read-only` | `--plan` |
-| `read_only:auto` (reviewer) | `--permission-mode auto --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval on-request -c approvals_reviewer="auto_review"`, store profile over `:read-only` | `--plan --yolo` |
-| `read_only:never` | `--permission-mode dontAsk --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval never`, store profile over `:read-only` | refused: its Never Ask (`--auto`) keeps to no plan |
+| `read_only:ask` | `--permission-mode manual --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval on-request -c approvals_reviewer="user"`, store profile over `:read-only` | none (Always Ask), read-only by `AISQUARE_KIMI_READ_ONLY` in its environment: its hook refuses its Write and Edit tools. Never `--plan`, whose plan waits for a person in every mode |
+| `read_only:auto` (reviewer) | `--permission-mode auto --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval on-request -c approvals_reviewer="auto_review"`, store profile over `:read-only` | `--yolo`, read-only as above |
+| `read_only:never` | `--permission-mode dontAsk --disallowedTools=Edit Write NotebookEdit` | `--ask-for-approval never`, store profile over `:read-only` | `--auto`, read-only as above (its reviewer's own) |
 | `workspace:ask` | `--permission-mode manual` | `--ask-for-approval on-request -c approvals_reviewer="user"`, store profile over `:workspace` | none: its Always Ask, the home's `default_permission_mode`, which a spawn sets to `"manual"` in a slot rlx made and refuses to launch on in a home of yours set otherwise (`home_mode`) |
 | `workspace:auto` (default) | `--permission-mode auto` | `--approve-for-me`, store profile over `:workspace` | `--yolo` (Ask When Needed) |
 | `workspace:never` | `--permission-mode dontAsk` | `--ask-for-approval never`, store profile over `:workspace` | refused: its Never Ask keeps to no workspace |
 | `full:ask` | `--permission-mode manual` | `--ask-for-approval on-request -c approvals_reviewer="user" --sandbox danger-full-access` | none, as `workspace:ask` |
 | `full:auto` | `--permission-mode auto` | refused: `--approve-for-me` runs only in workspace-write | `--yolo` |
-| `full:never` | `--permission-mode bypassPermissions` | `--ask-for-approval never --sandbox danger-full-access` | `--auto` (Never Ask) |
+| `full:never` | `--permission-mode bypassPermissions` | `--ask-for-approval never --sandbox danger-full-access` | `--auto` (Never Ask; its own for every role but the reviewer's) |
 
 The store profile is the one of the sandbox and the store (`core.launch_seal`).
 
@@ -448,8 +451,11 @@ counted), offered by Welcome with their own installers, and found, connected and
 first run, with no edit to a shared file.
 """  # noqa: E501
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
+from aisquare.core import experimental
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.codex import CodexAdapter
 from aisquare.core.agent_adapters.kimi import KimiAdapter
@@ -474,17 +480,88 @@ def unregister(name: str) -> None:
     _ADAPTERS.pop(name, None)
 
 
+_EVERY_AGENT: ContextVar[bool] = ContextVar("aisquare_every_agent", default=False)
+
+
+@contextmanager
+def every_agent() -> Iterator[None]:
+    """Within it, an agent whose experimental switch is off is in :func:`adapters`' walk too.
+    For a removal alone: ``rlx uninstall`` takes rlx's hooks out of Kimi Code, and counts its
+    account homes, whatever ``experimental.kimi`` says now. They were written while it was on,
+    and a hook left behind would call a program that is gone. Nothing that offers an agent
+    runs within it."""
+    token = _EVERY_AGENT.set(True)
+    try:
+        yield
+    finally:
+        _EVERY_AGENT.reset(token)
+
+
+def _on(adapter: AgentAdapter) -> bool:
+    """Whether ``adapter`` is one this install offers: each but Kimi Code CLI's while its
+    experimental switch is off (``experimental.kimi_enabled``, asked at every call, so a
+    switch turned in another shell holds in an app already open), :func:`every_agent` aside.
+
+    The switch decides what a person is offered and may ask for: the walk every picker, listing
+    and connect goes by (:func:`adapters`), and a choice of the agent by name
+    (:func:`requested_adapter`). It never decides what a thing that already exists is: a
+    session that is running, its pane, its hooks, a role's binding and a stored account are
+    still the agent's they name (:func:`get_adapter`, :func:`recorded_adapter`). Read by the
+    switch instead, a Kimi Code pane was typed into as Claude Code's, its ``/`` and ``!``
+    lines unguarded."""
+    return adapter.id != KimiAdapter.id or _EVERY_AGENT.get() or experimental.kimi_enabled()
+
+
+def switch_environment(adapter: AgentAdapter) -> dict[str, str]:
+    """The experimental switch of ``adapter``'s agent as THIS process has it, as the pair its
+    fleet window is started with (``experimental.kimi_environment`` says why): nothing for an
+    agent that has no switch, and nothing while the variable is unset here."""
+    return experimental.kimi_environment() if adapter.id == KimiAdapter.id else {}
+
+
 def adapters() -> tuple[AgentAdapter, ...]:
+    """Every agent this install offers, in registration order: what each picker, listing,
+    connect and doctor walks. Without one whose experimental switch is off (:func:`_on`)."""
+    return tuple(adapter for adapter in _ADAPTERS.values() if _on(adapter))
+
+
+def registered() -> tuple[AgentAdapter, ...]:
+    """Every adapter this build has, one whose experimental switch is off too: for a table
+    read by an agent's id and built once (``core.agents.HOOKS_OFF_SETTINGS``), never for what
+    a person is offered (:func:`adapters`)."""
     return tuple(_ADAPTERS.values())
 
 
 def get_adapter(name: str) -> AgentAdapter:
-    try:
-        return _ADAPTERS[name]
-    except KeyError:
+    """The adapter registered as ``name``: what a record, a home, a hook or a binding that
+    names it goes by, whatever its experimental switch says now (:func:`_on`). ``ValueError``
+    for a name no adapter has. A person's choice of an agent to start, add or connect is
+    :func:`requested_adapter`'s."""
+    adapter = _ADAPTERS.get(name)
+    if adapter is None:
         raise ValueError(
-            f"unknown terminal agent {name!r}; choose {', '.join(_ADAPTERS)}"
-        ) from None
+            f"unknown terminal agent {name!r}; choose {', '.join(a.id for a in adapters())}"
+        )
+    return adapter
+
+
+def requested_adapter(name: str) -> AgentAdapter:
+    """The adapter of the agent someone asks for by ``name``: a launch's agent by whatever
+    names it (``--agent``, a role's binding, a default), an account to add, a role to bind,
+    an agent to connect. :func:`get_adapter`'s, and ``experimental.ExperimentalAgentOff`` (a
+    ``ValueError`` too) with how to turn it on for one whose experimental switch is off."""
+    adapter = get_adapter(name)
+    if not _on(adapter):
+        raise experimental.ExperimentalAgentOff(experimental.kimi_off())
+    return adapter
+
+
+def offered(name: str | None) -> bool:
+    """Whether the agent ``name`` is the id of is one this install offers (:func:`_on`;
+    :data:`DEFAULT_AGENT` for ``None``): what a listing of things to choose from keeps, where
+    it lists by a record's agent (the Spawn dialog's accounts). ``False`` for no adapter's."""
+    adapter = _ADAPTERS.get(name or DEFAULT_AGENT)
+    return adapter is not None and _on(adapter)
 
 
 def default_adapter() -> AgentAdapter:
@@ -500,7 +577,9 @@ def default_binary() -> str:
 
 def recorded_adapter(name: str | None) -> AgentAdapter | None:
     """The adapter a recorded ``agent`` names: :data:`DEFAULT_AGENT`'s for ``None`` (a
-    record from before adapters), ``None`` for one this install does not know."""
+    record from before adapters), ``None`` for one this build does not know. One whose
+    experimental switch is off is still the record's (:func:`_on`): the session it names runs
+    that agent, and is read, typed into and ended as that agent's."""
     return _ADAPTERS.get(name or DEFAULT_AGENT)
 
 
@@ -515,7 +594,7 @@ def adapter_for_binary(binary: str) -> AgentAdapter | None:
     and the cost of being wrong is one unknown flag on a program the operator named after
     it. Anything else (``claude2``, ``claude-next``, ``aider``) is no agent's by name."""
     name = executable_name(binary)
-    return next((adapter for adapter in adapters() if name == adapter.binary), None)
+    return next((adapter for adapter in _ADAPTERS.values() if name == adapter.binary), None)
 
 
 def stage_mark_of(name: str) -> str:
@@ -548,7 +627,10 @@ def model_owner(model: str | None) -> str | None:
     CLI's), which :func:`model_runner` places."""
     if not model or not model.strip():
         return None
-    owners = [adapter.id for adapter in adapters() if adapter.claims_model(model)]
+    # Every adapter's claim, one whose experimental switch is off too: whose a model is does
+    # not turn on a switch. Asked of the offered alone, a Kimi model read as Claude Code's own
+    # with Kimi Code off, and skipped the rung that names the Kimi slot to enable.
+    owners = [adapter.id for adapter in _ADAPTERS.values() if adapter.claims_model(model)]
     return owners[0] if len(owners) == 1 else None
 
 

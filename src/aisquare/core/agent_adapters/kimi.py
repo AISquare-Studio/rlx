@@ -206,14 +206,23 @@ read and measured on 2.9.0; an older one is the doctor's and Welcome's warning."
 #: ``--auto``), as :data:`MODE_KEY` and its ``/permission`` name them.
 _MODE_OF: Mapping[str, str] = MappingProxyType({"ask": ASKS, "auto": "yolo", "never": "auto"})
 
+DEFAULT_MODEL = "kimi-code/k3.1-pro"
+"""The model rlx starts it on where nothing names one (:meth:`KimiAdapter.default_model`): K3.1
+Pro, by the alias a signed-in home's ``config.toml`` lists it under (``[models."kimi-code/
+k3.1-pro"]``, 2.10.0), passed as ``--model``. Its own default is its home's ``default_model``,
+``kimi-code/kimi-for-coding`` (K2.8 Preview, thinking max) after a ``kimi login``. It takes no
+thinking effort at a launch (no flag; ``KIMI_MODEL_THINKING_EFFORT`` is its env-defined
+model's alone): a model runs at its home's ``[thinking] effort``, else at its own
+``default_effort``, which is ``high`` for K3.1 Pro."""
+
 
 def mode_words(intent: PermissionIntent, flags: Sequence[str]) -> str:
     """Its own name for the mode ``intent`` runs it in, with the flags it takes for it
-    (``Always Ask``, ``Ask When Needed (--yolo)``, ``Plan, Never Ask (--plan --auto)``): what
+    (``Always Ask``, ``Ask When Needed (--yolo)``, ``Read-only, Never Ask (--auto)``): what
     the Spawn dialog's Permission field calls each intent it offers a Kimi Code spawn."""
     name = MODE_NAMES[_MODE_OF[intent.approvals]]
     if intent.write == "read_only":
-        name = f"Plan, {name}"
+        name = f"Read-only, {name}"
     return f"{name} ({' '.join(flags)})" if flags else name
 
 
@@ -553,7 +562,20 @@ class KimiAdapter:
     ) -> harness.ModelResolution:
         from aisquare.core.agent_adapters.native_models import resolve_model
 
-        return resolve_model(self.id, role, env=env, effort=effort)
+        return resolve_model(self.id, role, env=env, effort=effort, default=self.default_model())
+
+    def default_model(self, home: Path | None = None) -> str | None:
+        """:data:`DEFAULT_MODEL`; in ``home``, only where its ``config.toml`` lists it. Kimi
+        Code lists the models of the account a home is signed in to, and refuses to run a
+        prompt on one it does not list (2.10.0, measured: ``Model "kimi-code/k3.1-pro" is not
+        configured in config.toml.``), so a home without it starts on its own default."""
+        if home is None:
+            return DEFAULT_MODEL
+        try:
+            models = kimi_config.settings((home / CONFIG).read_text(encoding="utf-8")).get("models")
+        except (OSError, UnicodeError, ValueError):
+            return None
+        return DEFAULT_MODEL if isinstance(models, dict) and DEFAULT_MODEL in models else None
 
     def mcp_args(
         self, executable: str, args: list[str], env_vars: list[str] | None = None
@@ -647,27 +669,38 @@ class KimiAdapter:
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:
         flags = self._permission_flags(intent, native)
+        # Read-only is no mode of its own: whichever mode runs, the launch's own flag's too,
+        # its hook refuses its file-writing tools where this is set (``kimi_asks``).
+        env = {kimi_asks.READ_ONLY_ENV: "1"} if intent.write == "read_only" else {}
         if any(word in _MODE_FLAGS for word in native):
-            return PermissionArgs(tuple(flags))  # the launch's own flag names its mode
-        return PermissionArgs(tuple(flags), named=mode_words(intent, flags))
+            return PermissionArgs(tuple(flags), env=env)  # the launch's own flag names its mode
+        return PermissionArgs(tuple(flags), named=mode_words(intent, flags), env=env)
+
+    def default_intent(self, role: str) -> PermissionIntent | None:
+        """Never Ask (``--auto``), so an agent nobody watches never waits on an ask: a
+        reviewer's read-only (``read_only:never``), any other role's ``full:never``. Its deny
+        rules hold there as in every mode: a force push, a remote delete, a merge and a
+        repository delete are refused (``kimi_asks``), as nobody answers an ask."""
+        write: WriteScope = "read_only" if harness.base_role(role) == "reviewer" else "full"
+        return PermissionIntent(write, "never")
 
     def _permission_flags(self, intent: PermissionIntent, native: Sequence[str]) -> list[str]:
         """Its mode for the intent: ``ask`` no flag (Always Ask, its home's
         ``default_permission_mode``, which a spawn keeps at asking: :class:`KimiHomeMode`),
-        ``auto`` Ask When Needed (``--yolo``: it judges
-        what is routine), ``never`` Never Ask (``--auto``), which runs everything a deny rule
-        does not refuse and so is ``full`` alone; ``read_only`` is its Plan mode beside it.
-        Refused where it has no mode: ``workspace:never`` and ``read_only:never`` (its
-        Never Ask keeps to no workspace and no plan). A mode flag of the launch's own wins."""
-        if intent.approvals == "never" and intent.write != "full":
+        ``auto`` Ask When Needed (``--yolo``: it judges what is routine), ``never`` Never Ask
+        (``--auto``), which runs everything a deny rule does not refuse. ``read_only`` is no
+        flag: every mode takes it (:meth:`permission_args`'s ``env``), never its Plan mode
+        (``--plan``), which waits for a person to approve a plan in every mode. Refused
+        where it has no mode: ``workspace:never`` (its Never Ask keeps to no workspace). A
+        mode flag of the launch's own wins."""
+        if intent.approvals == "never" and intent.write == "workspace":
             raise ValueError(
                 f"{self.label}'s Never Ask (--auto) runs every command, inside the workspace "
-                f"or not: {intent} has no mode of its; use {intent.write}:auto, or full:never"
+                f"or not: {intent} has no mode of its; use workspace:auto, or full:never"
             )
         if any(word in _MODE_FLAGS for word in native):
             return []
-        mode = {"ask": [], "auto": ["--yolo"], "never": ["--auto"]}[intent.approvals]
-        return ["--plan", *mode] if intent.write == "read_only" else mode
+        return {"ask": [], "auto": ["--yolo"], "never": ["--auto"]}[intent.approvals]
 
     def store_access(self, write: WriteScope, store: Path) -> list[str]:
         return []  # no sandbox: its tools run as the user
@@ -701,11 +734,8 @@ class KimiAdapter:
     ) -> list[str]:
         if sandbox or approval or approve_for_me:
             raise ValueError(f"{self.label} takes a permission intent, not a sandbox")
-        intent = (
-            PermissionIntent.parse(permission_mode)
-            if permission_mode
-            else PermissionIntent.for_role(role)
-        )
+        intent = PermissionIntent.parse(permission_mode) if permission_mode else None
+        intent = intent or self.default_intent(role) or PermissionIntent.for_role(role)
         return list(self.permission_args(intent, role, native).args)
 
     def args_refusal(
@@ -760,7 +790,11 @@ class KimiAdapter:
         """Its home's own files, for it has no layer of a launch's: each of ``config.toml``'s
         and ``tui.toml``'s keys written where the operator's file sets none (a note for each
         it keeps), ``mcp.json``'s servers by name, and its legacy migration's marker. A file
-        it cannot keep as it was is left, with a note."""
+        it cannot keep as it was is left, with a note. First, rlx's own ``kimi-asks`` hook in
+        ``config.toml`` is given today's matcher where a release wrote an older one
+        (:meth:`_asks_hook_current`); a read-only agent (``env``'s
+        ``kimi_asks.READ_ONLY_ENV``) is refused where that hook would not see its
+        file-writing tools, as nothing else keeps it from writing."""
         from aisquare.core import agents
 
         unknown = set(settings) - {CONFIG, TUI, MCP}
@@ -768,6 +802,19 @@ class KimiAdapter:
             raise ValueError(f"{self.label} has no settings layer for {sorted(unknown)}")
         notes: list[str] = []
         home.mkdir(parents=True, exist_ok=True)
+        current = self._asks_hook_current(home, notes)
+        if kimi_asks.read_only(env) and not current:
+            from aisquare.core import program
+
+            raise ValueError(
+                f"{self.label} is not started read-only in {home}: rlx's hook there, which "
+                "keeps a read-only agent's Write and Edit tools from changing a file, is "
+                "missing or does not match them"
+                + program.shell_advice(
+                    f"; `{program.words('agents', 'connect', self.id)} --config-dir {home}` "
+                    "installs it"
+                )
+            )
         for name in (CONFIG, TUI):
             wanted = settings.get(name)
             if not wanted:
@@ -798,6 +845,28 @@ class KimiAdapter:
                 marker.touch()
         # The session reads the very files written here.
         return LaunchPart(env={HOME_ENV: str(home)}, notes=tuple(notes))
+
+    def _asks_hook_current(self, home: Path, notes: list[str]) -> bool:
+        """Whether ``home``'s ``config.toml`` holds rlx's ``kimi-asks`` hook with today's
+        matcher (``kimi_asks.MATCHER``), after writing that matcher into one a release
+        installed with an older (``^Bash$``, before a read-only agent's Write and Edit went
+        through it): rlx's own table, in a home that is connected already, so no home is
+        connected here that was not. ``False`` for no such hook, or a file left as it was."""
+        from aisquare.core import agents
+
+        path = home / CONFIG
+        try:
+            text = path.read_text(encoding="utf-8")
+            body = kimi_config.with_asks_matcher(text, kimi_asks.MATCHER)
+            if body != text:
+                agents.write_settings_text(path, body.encode("utf-8"))
+                notes.append(
+                    f"{self.label}'s hook in {path} now matches its Write and Edit tools too"
+                )
+        except (OSError, UnicodeError, ValueError):
+            return False
+        matchers = kimi_config.asks_matchers(body)
+        return bool(matchers) and all(matcher == kimi_asks.MATCHER for matcher in matchers)
 
     def unattended_env(self) -> Mapping[str, str]:
         """None beyond every launch's (:data:`LAUNCH_ENV`): its survey and cache-expired
