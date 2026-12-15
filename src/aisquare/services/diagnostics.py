@@ -2537,12 +2537,17 @@ def _check_api_dns() -> DoctorCheck:
             f"no name could be found: {where} looks offline",
             "Agents whose turn failed on the network are picked up once it is back",
         )
-    command = netcheck.flush_command()
     return _warn(
         "api-dns",
         f"{where} still remembers {_TLS_PROBE_HOST} as not found, from an outage",
-        (f"Flush the DNS cache: {command}; or turn Wi-Fi off and on" if command else "")
-        or "Turn Wi-Fi off and on, or flush the DNS cache",
+        (
+            "Flush the DNS cache: sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; "
+            "or turn Wi-Fi off and on"
+            if sys.platform == "darwin"
+            else "Flush the DNS cache: ipconfig /flushdns; or turn Wi-Fi off and on"
+            if sys.platform == "win32"
+            else "Turn Wi-Fi off and on, or flush the DNS cache"
+        ),
         ui_fix="Turn Wi-Fi off and on, so it forgets",
     )
 

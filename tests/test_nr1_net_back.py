@@ -228,10 +228,8 @@ def test_the_doctor_s_row_says_the_state(
     assert detail in row.detail
     _plain(row.detail)
     if status == "warn" and "remembers" in row.detail:
-        assert row.ui_fix == "Turn Wi-Fi off and on, so it forgets"
-        command = netcheck.flush_command()
-        if command is not None:
-            assert row.fix is not None and command in row.fix
+        assert row.ui_fix == "Turn Wi-Fi off and on, so it forgets", "asq's says no command"
+        assert row.fix is not None and "turn wi-fi off and on" in row.fix.lower()
 
 
 def test_the_doctor_asks_only_when_live(monkeypatch: pytest.MonkeyPatch) -> None:

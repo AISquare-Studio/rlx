@@ -212,16 +212,6 @@ def said(state: str, platform: str = sys.platform) -> str | None:
     return None
 
 
-def flush_command(platform: str = sys.platform) -> str | None:
-    """What a person types in a terminal to flush the DNS cache (``rlx doctor``'s fix); ``None``
-    where rlx knows none."""
-    if platform == "darwin":
-        return "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
-    if platform == "win32":
-        return "ipconfig /flushdns"
-    return None
-
-
 # --- the flush (people only) ----------------------------------------------------------------------
 
 FLUSH_PROMPT: Final = (
