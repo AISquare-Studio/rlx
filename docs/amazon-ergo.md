@@ -60,7 +60,7 @@ when they name none, and keeps one already there. Nothing is pinned, so `/effort
 session and `--effort` at a launch still change it.
 
 The account's settings tell Claude Code a context window of 1,000,000 tokens and an output limit
-of 32,000. Claude Code's web search is denied: it is a tool only Anthropic's API runs.
+of 32,000. Claude Code's web search is denied.
 
 ## Usage, limits and cost
 
