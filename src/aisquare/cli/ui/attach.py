@@ -248,8 +248,12 @@ def account_prompt(status: ClaudeAccountStatus, *, agent: bool = False, dark: bo
     plan = status.subscription or "plan unknown"
     if status.identity is not None and status.provider is not None:
         who = status.provider.shown
-        plan = plan.removeprefix(f"{status.provider.label} · ")  # Ergo's names the kind again
-    parts = [Text(str(status.account.slot)), Text(who), Text(plan)]
+        # The kind is said once: Ergo's plan names it again, a Kimi slot's with no tier read
+        # yet is the kind alone.
+        plan = plan.removeprefix(f"{status.provider.label} · ")
+        if plan == status.provider.label:
+            plan = ""
+    parts = [Text(str(status.account.slot)), Text(who), *([Text(plan)] if plan else [])]
     if status.account.alias:  # the name the Accounts page gives it, before its email (Q1)
         parts.insert(1, Text(status.account.alias))
     if agent:
@@ -306,10 +310,14 @@ def _account_text(agent: str, slot: int, statuses: list[ClaudeAccountStatus]) ->
     """``me@example.com``, or ``work · me@example.com`` for an aliased one: ``agent``'s
     account in ``slot`` as the Accounts page names it (the 0.10.2 UX audit's Q1), whose
     number another agent's account may hold too after a rollback (#100); ``account 3`` for
-    one signed in as no one, or not read."""
+    one signed in as no one, or not read. A provider's slot by its kind in the add menu's
+    words (``Amazon Ergo (beta)``, ``aws · Amazon Ergo (beta)``), as the picker names it."""
     for status in statuses:
         if (status.account.agent, status.account.slot) == (agent, slot):
             account, identity = status.account, status.identity
+            if identity is not None and status.provider is not None:
+                kind = status.provider.shown
+                return f"{account.alias} · {kind}" if account.alias else kind
             if identity is not None and account.alias:
                 return f"{account.alias} · {identity.email}"
             return accounts_service.display_name(account, identity)

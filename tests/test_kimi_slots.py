@@ -1137,13 +1137,14 @@ def test_accounts_add_kimi_without_a_terminal_asks_for_a_key_file(fake_home: Pat
 
 
 def test_app_settings_preset_account_names_a_kimi_slot_by_its_kind_with_its_mark(
-    fake_home: Path, kimi: Kimi
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
     """App settings' preset account select names a Kimi Code slot as the add menu does,
     ``Kimi Code (beta)``, where an email would be (RP3c, 0.10.5); a plain slot as before."""
     from aisquare.cli.ui.views.app_settings import account_options
     from aisquare.models import ClaudeAccount
 
+    _installed(monkeypatch)  # Claude Code found by the test, not by PATH: Windows has no stand-in
     account = kimi_slots.add(FAKE_KEY).status.account
     plain = ClaudeAccount(slot=1, config_dir=fake_home / ".claude")
     shown = {value: label.plain for label, value in account_options([plain, account], None)}

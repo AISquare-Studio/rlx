@@ -25,11 +25,12 @@ from textual.widgets import Button, OptionList
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.cli.ui.attach import account_text
+from aisquare.cli.ui.attach import account_text, bind_text
 from aisquare.cli.ui.spawn import account_choice, default_account_label
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import adapters, claude_provider
 from aisquare.core.agent_adapters.types import stage_mark
+from aisquare.core.config import RoleLaunchProfile
 from aisquare.models import (
     AccountProvider,
     AccountsOverview,
@@ -210,8 +211,24 @@ def test_the_target_picker_names_a_beta_kind_as_the_add_menu_does() -> None:
     mark, once: Ergo's plan, ``Amazon Ergo · pay per token``, does not say the kind again."""
     assert account_text(_ergo(5)) == "5 · Amazon Ergo (beta) · pay per token"
     assert account_text(_ergo(5, alias="aws")) == "5 · aws · Amazon Ergo (beta) · pay per token"
-    assert account_text(_kimi(4)).startswith("4 · Kimi Code (beta) · "), account_text(_kimi(4))
+    assert account_text(_kimi(4)) == "4 · Kimi Code (beta) · Kimi Ultra"
+    # a Kimi slot with no tier read yet: its plan is the kind alone, said once
+    assert account_text(_kimi(4, tier=claude_provider.LABEL)) == "4 · Kimi Code (beta)"
     assert account_text(_status(2, "two@example.com")).startswith("2 · two@example.com · ")
+
+
+def test_a_bind_row_names_a_beta_kind_as_the_add_menu_does() -> None:
+    """A bind's row in *Pick…* (``bind_text``) names the account it launches on as the
+    picker does: a provider slot by its kind with its mark, never ``Amazon Bedrock key``."""
+    statuses = [_status(2, "two@example.com"), _kimi(4), _ergo(5), _ergo(6, alias="aws")]
+
+    def row(account: str) -> str:
+        return bind_text("coder", RoleLaunchProfile(account=account), statuses)
+
+    assert row("5") == "coder · claude · Amazon Ergo (beta)"
+    assert row("4") == "coder · claude · Kimi Code (beta)"
+    assert row("aws") == "coder · claude · aws · Amazon Ergo (beta)"
+    assert row("2") == "coder · claude · two@example.com"
 
 
 def test_accounts_add_help_opens_kimi_and_ergo_with_their_beta_mark(
