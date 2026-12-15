@@ -581,7 +581,12 @@ def test_a_newer_hook_cancels_the_continue(
     session = _agent(board, 1)
     _fails(session)
     with store_session() as store:
-        store.touch_session(session, state="waiting")  # a hook since the failure
+        [failed] = [e for e in store.events_since(board, 0) if e.kind == "turn_failed"]
+        row = store.get_session(session)
+        assert row is not None
+        # A hook since the failure, stamped a second after it: never a tie on Windows' clock.
+        later = failed.created_at + timedelta(seconds=1)
+        store.upsert_session(row.model_copy(update={"last_seen_at": later, "state": "waiting"}))
     assert net_back.tick_net_back(check=Counting(netcheck.OK)).told == []
     assert panes.typed == []
 
