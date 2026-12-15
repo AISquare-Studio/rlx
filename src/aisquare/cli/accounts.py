@@ -163,7 +163,7 @@ ErgoOpt = Annotated[
         help="A Claude Code account on Amazon Ergo, billed to your AWS account: asks for an "
         "Amazon Bedrock API key (hidden; long-term, from the Bedrock console), checks it with "
         "Bedrock, and makes a slot whose Claude Code runs on Ergo through rlx's own local "
-        f"Bedrock bridge. Again later: replaces that slot's key in place. "
+        "Bedrock bridge. Again later: replaces that slot's key in place. "
         f"{claude_ergo.KEY_ADVICE}",
     ),
 ]
