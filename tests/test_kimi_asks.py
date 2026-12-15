@@ -184,6 +184,49 @@ COMPOUND = {
     '{pullRequestId: \\"$n\\"}) { clientMutationId } }"; done': MERGE,
 }
 
+#: A here-document's body is text its command reads, no words of the command: an apostrophe
+#: in one body must not pair with the next body's and quote the commands between the two.
+BETWEEN_BODIES = {
+    "cat > a.md <<'EOF'\nDon't ship\nEOF\ngit push --force origin main\n"
+    "cat > b.md <<'EOF'\nIt's done\nEOF": FORCE,
+    "cat > a.md <<'EOF'\nDon't ship\nEOF\ngh pr merge 5\ncat > b.md <<'EOF'\nIt's done\nEOF": MERGE,
+    "cat > a.md <<EOF\nDon't\nEOF\ngit push origin :old\ncat > b.md <<EOF\nIt's done\nEOF": DELETE,
+    "cat <<-EOF\n\tDon't\n\tEOF\ngit push -f\ncat <<-EOF\n\tIt's\n\tEOF": FORCE,
+    "cat <<\"A\" <<\\B\nDon't\nA\nx\nB\ngh pr merge 3\ncat << 'C'\nIt's\nC": MERGE,
+    "cat <<'EOF'\r\nDon't\r\nEOF\r\ngit push -f\r\ncat <<'EOF'\r\nIt's\r\nEOF\r\n": FORCE,
+    # inside "$(…)", where the shell starts over: a double quote in each body
+    'git commit -m "$(cat <<\'EOF\'\nsay "hi\nEOF\n)" && git push --force origin main && '
+    'git commit --allow-empty -m "$(cat <<\'EOF\'\nsay "bye\nEOF\n)"': FORCE,
+    # a body is still read as the script it may be: fed to a shell, or to another machine's
+    "bash <<'EOF'\ngit push -f\nEOF": FORCE,
+    "ssh host <<EOF\ncd repo && gh pr merge 3\nEOF": MERGE,
+}
+
+#: A launcher rlx does not model runs the command among its words; ``env -S`` splits one
+#: string into its command; ``gh pr close --delete-branch`` deletes the remote branch.
+BEHIND = {
+    "uv run git push --force origin main": FORCE,
+    "uv run --with rich -- gh pr merge 3": MERGE,
+    "uv run bash -c 'git push --force'": FORCE,
+    "poetry run git push origin :old": DELETE,
+    "npx --yes some-tool gh repo delete o/r --yes": REPO_DELETE,
+    "script -q /dev/null git push -f origin x": FORCE,
+    "env -S 'git push --force origin main'": FORCE,
+    "env -S'git push --force origin main'": FORCE,
+    "env --split-string='git push --force origin main'": FORCE,
+    "env --split 'gh pr merge 3'": MERGE,
+    "env -iS 'git push -f'": FORCE,
+    "env -S 'git push' --force origin main": FORCE,  # the words after the string follow its own
+    "/usr/bin/env -S 'A=1 git push origin :old'": DELETE,
+    "env -S 'git\\_push\\_-f'": FORCE,  # env's own blank
+    "sudo env -S '-u X git push -f'": FORCE,  # env's options, in the string
+    "gh pr close 5 --delete-branch": DELETE,
+    "gh pr close 5 -d": DELETE,
+    "gh pr close 5 -dc 'superseded'": DELETE,
+    "gh -R o/r pr close 5 --delete-branch=true": DELETE,
+    "if true; then gh pr close 5 --delete-branch; fi": DELETE,
+}
+
 #: Look-alikes that must still run as they are (A2).
 LET_THROUGH = [
     "git push",
@@ -249,6 +292,29 @@ LET_THROUGH = [
     '"$VENV/bin/python" -m pytest && git push origin main',
     "$HOME/bin/lint && git push origin main",
     "${VENV}/bin/ruff check && git push origin main",
+    # a here-document with no risky command, beside a plain push or none
+    "cat > notes.md <<'EOF'\nDon't forget: it's done\nEOF",
+    "git commit -F - <<'EOF'\nIt's a fix\nEOF\ngit push origin topic",
+    "git commit -m \"$(cat <<'EOF'\nDon't merge yet\nEOF\n)\" && git push -u origin topic",
+    "python3 - <<'EOF'\nprint(\"it's\")\nEOF\ngit push origin main",
+    "cat <<EOF | sh\necho it's fine\nEOF",
+    "x=$((1<<2)); git push origin main",
+    # a launcher with no risky command behind it, and words that are only text
+    "uv run pytest",
+    "uv run python -m pytest tests/test_git.py -k push",
+    "uv run git status",
+    "uv run gh pr view 3",
+    "docker run -it ubuntu bash && git push origin main",
+    "apt-get install -y git gh",
+    'for tool in git $EXTRA; do command -v "$tool"; done',
+    "env -S 'pytest -q'",
+    "env -u S git push origin main",
+    "env -uS git push origin main",
+    # a pull request closed, its branch kept
+    "gh pr close 5",
+    "gh pr close 5 --comment 'superseded'",
+    "gh pr close 5 -c done",
+    "gh pr close 5 --delete-branch=false",
 ]
 
 
@@ -275,6 +341,49 @@ def test_a_repository_delete_or_a_branch_merge_through_the_api_is_asked_or_refus
 @pytest.mark.parametrize("command", sorted(CONTINUED))
 def test_a_command_continued_over_lines_is_read_whole(command: str) -> None:
     assert CONTINUED[command] in kimi_asks.findings(command)
+
+
+@pytest.mark.parametrize("command", sorted(BETWEEN_BODIES))
+def test_a_command_between_here_documents_is_read_and_a_body_as_a_script_of_its_own(
+    tmp_path: Path, command: str
+) -> None:
+    """Bash and sh run the command between the two bodies whatever quotes the bodies hold, so
+    it is asked about where a person answers and refused where nobody does."""
+    assert BETWEEN_BODIES[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {BETWEEN_BODIES[command]}")
+
+
+def test_a_here_documents_body_is_no_word_of_its_command() -> None:
+    """The body leaves the command's words, and the lines after its delimiter stay commands;
+    a here-string keeps its word, and a body nothing closes runs to the end."""
+    text, bodies = kimi_asks._joined("cat <<'A' <<-B && true\na's\nA\n\tb\n\tB\ngit status")
+    assert (text, bodies) == ("cat <<'A' <<-B && true\ngit status", ["a's", "\tb"])
+    assert kimi_asks._joined("sh <<< 'x'\ngit status") == ("sh <<< 'x'\ngit status", [])
+    assert kimi_asks._joined("cat <<EOF\nit's\ngit push -f") == (
+        "cat <<EOF\n",
+        ["it's\ngit push -f"],
+    )
+    assert kimi_asks.findings("cat <<EOF\nit's\ngit push -f") == (kimi_asks.UNREAD,)
+
+
+@pytest.mark.parametrize("command", sorted(BEHIND))
+def test_a_command_behind_a_launcher_or_in_env_s_or_a_pr_closed_with_its_branch_is_asked(
+    tmp_path: Path, command: str
+) -> None:
+    assert BEHIND[command] in kimi_asks.findings(command)
+    _marked(kimi_asks.decide(_payload(command), _home(tmp_path / "y", "yolo")))
+    reason = _refused(kimi_asks.decide(_payload(command), _home(tmp_path / "a", "auto")))
+    assert reason.startswith(f"Not run. rlx asks a person before {BEHIND[command]}")
+
+
+def test_words_only_the_shell_knows_behind_a_launcher_are_asked_about() -> None:
+    assert kimi_asks.findings("uv run git $CMD -f") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings("echo -f | xargs uv run git push") == (kimi_asks.UNREAD,)
+    assert kimi_asks.findings('p() { gh pr "$@"; }; p close 5 --delete-branch') == (
+        kimi_asks.UNREAD,
+    )
 
 
 @pytest.mark.parametrize("command", LET_THROUGH)

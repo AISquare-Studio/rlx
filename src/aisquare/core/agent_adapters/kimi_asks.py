@@ -3,9 +3,10 @@
 What it asks first: a force push (``--force``, ``-f``, ``--force-with-lease``, a ``+``
 refspec, ``--mirror``, ``gh api -X PATCH …/git/refs/… -F force=true``, GraphQL's
 ``updateRef`` with ``force``), a remote branch or tag deleted (``--delete``, ``-d``, a ``:``
-refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh api -X DELETE …/git/refs/…``,
-GraphQL's ``deleteRef``) and a pull request merged (``gh pr merge``, ``gh api -X PUT
-…/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and ``enablePullRequestAutoMerge``); and,
+refspec, ``--prune``, ``gh release delete --cleanup-tag``, ``gh pr close --delete-branch``,
+``gh api -X DELETE …/git/refs/…``, GraphQL's ``deleteRef``) and a pull request merged (``gh
+pr merge``, ``gh api -X PUT …/pulls/<n>/merge``, GraphQL's ``mergePullRequest`` and
+``enablePullRequestAutoMerge``); and,
 as destructive, a repository deleted (``gh repo delete``, ``gh api -X DELETE repos/<o>/<r>``,
 GraphQL's ``deleteRepository``) and branches merged through the API (a POST to ``…/merges``
 or ``…/merge-upstream``, GraphQL's ``mergeBranch``).
@@ -29,9 +30,12 @@ backslash-continued lines and drops its comments as a shell would (:func:`_joine
 it into shell words (``shlex``) and reads each simple command in it: after ``&&``, ``||``, ``;``,
 ``|`` and new lines, after ``if``/``then``/``else``/``while``/``until``/``do`` and in ``{ }``
 and ``( )`` groups, in ``sh -c``/``bash -c``, ``eval``, ``$(…)`` and backticks, behind
-``NAME=value`` prefixes and ``env``/``command``/``sudo``/``setsid``-like wrappers, in ``find
--exec``, ``flock``, ``script -c`` and ``parallel``, ``git -C <dir>``/``-c k=v``, combined
-short flags (``-uf``). It is no shell, and FAILS CLOSED where it cannot know:
+``NAME=value`` prefixes and ``env``/``command``/``sudo``/``setsid``-like wrappers, in the
+string ``env -S`` splits, in ``find -exec``, ``flock``, ``script -c`` and ``parallel``, behind
+a launcher it does not model (``uv run git push -f``: :func:`_launched`), ``git -C
+<dir>``/``-c k=v``, combined short flags (``-uf``). A here-document's body is taken out of its
+command's words, as a shell takes it, and read as a script of its own (:func:`_joined`). It
+is no shell, and FAILS CLOSED where it cannot know:
 
 - a ``git push`` word it cannot know (a ``$VAR``, a ``$(…)``); code only the shell has
   (``$CMD``, ``eval $CMD``, ``bash -c "$CMD"``, ``source <(…)``) where the text names a push or
@@ -40,11 +44,12 @@ short flags (``-uf``). It is no shell, and FAILS CLOSED where it cannot know:
   shell reading its script from a pipe; a GraphQL query from a file or a variable; text it
   cannot split; a hook that fails: each is :data:`UNREAD`, asked about;
 - shell syntax it does not model (``if``/``for``/``while``/``case``, functions, groups,
-  here-docs) around a risky word anywhere (:func:`_risky`: ``push`` then a force, delete,
-  mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``; ``mergePullRequest``,
-  ``deleteRef``, ``updateRef``; ``git/refs`` with ``DELETE`` or ``PATCH``): :data:`UNREAD` too,
-  when nothing else was found. Asking about a harmless command costs a person one answer;
-  letting a destructive one through costs what cannot be taken back.
+  here-docs and their bodies) around a risky word anywhere (:func:`_risky`: ``push`` then a
+  force, delete, mirror or prune flag, a ``+``/``:``/``$`` refspec; ``gh pr merge``, ``gh pr``
+  with ``--delete-branch``; ``mergePullRequest``, ``deleteRef``, ``updateRef``; ``git/refs``
+  with ``DELETE`` or ``PATCH``): :data:`UNREAD` too, when nothing else was found. Asking
+  about a harmless command costs a person one answer; letting a destructive one through
+  costs what cannot be taken back.
 
 Where it finds one of the above:
 
@@ -203,6 +208,11 @@ _FLOCK_VALUED = frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-c
 #: Programs that run a command given among their own words: ``find -exec <command> ;``,
 #: ``script -c <script>``, ``flock <file> -c <script>``, ``parallel <command> ::: <args>``.
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+#: ``git`` and ``gh`` by their program's name, git's dashed push too.
+_GIT_OR_GH = frozenset({"git", "git.exe", "git-push", "git-push.exe", "gh", "gh.exe"})
+#: What takes its words as text, never as a command to run: ``echo git push -f`` prints, and
+#: ``for t in git gh`` lists.
+_TEXT_ONLY = frozenset({"echo", "printf", "for", "case", "select"})
 #: HTTP clients a request to GitHub's API may go through (``curl -X DELETE …/git/refs/…``).
 _HTTP = frozenset({"curl", "wget", "http", "https", "xh", "xhs"})
 #: ``git``'s own options before its subcommand that take the next word as their value.
@@ -286,12 +296,18 @@ def findings(command: str) -> tuple[str, ...]:
     )
 
 
-def _scan(source: str, found: set[str], depth: int) -> None:
-    source = _joined(source)
+def _scan(source: str, found: set[str], depth: int, body: bool = False) -> None:
+    """Read ``source``, a script: its commands, and each here-document's body as a script of
+    its own (``body``), which the program it feeds may run (``sh <<EOF``, ``ssh host <<EOF``)."""
+    whole = source
+    source, bodies = _joined(source)
     if depth > _DEPTH:
-        if _ROUGH.search(source):
+        if _ROUGH.search(whole):
             found.add(UNREAD)
         return
+    said = "\n".join([source, *bodies])  # what a command's `_ROUGH` is asked of: bodies too
+    for text in bodies:
+        _scan(text, found, depth + 1, body=True)
     for match in _SUBSTITUTION.finditer(source):
         inner = next(group for group in match.groups() if group is not None)
         _scan(inner, found, depth + 1)
@@ -305,8 +321,8 @@ def _scan(source: str, found: set[str], depth: int) -> None:
         if _sets_git_config(word):
             found.add(UNREAD)  # GIT_CONFIG_* in the environment: as `git -c`, an alias or more
     for simple in _simple_commands(words):
-        _command(simple, found, depth, source)
-    if not found and _unmodelled(words) and _risky(words):
+        _command(simple, found, depth, said)
+    if not found and (body or _unmodelled(words)) and _risky(words):
         found.add(UNREAD)  # syntax it does not model, around a risky word: asked (fails closed)
 
 
@@ -324,8 +340,9 @@ def _unmodelled(words: Sequence[str]) -> bool:
 def _risky(words: Sequence[str]) -> bool:
     """Whether any of ``words`` reads as part of a force push, a remote delete or a merge,
     wherever it stands in its simple command: ``push`` (or ``git-push``) and after it a force,
-    delete, mirror or prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge``; a
-    GraphQL mutation that merges or rewrites; ``git/refs`` beside a ``DELETE`` or ``PATCH``."""
+    delete, mirror or prune flag or a ``+``, ``:`` or ``$`` refspec; ``pr`` then ``merge`` or
+    ``--delete-branch``; a GraphQL mutation that merges or rewrites; ``git/refs`` beside a
+    ``DELETE`` or ``PATCH``."""
     pushed = pr = repo = refs = rewrite = False
     for word in words:
         if _separates(word):
@@ -339,6 +356,8 @@ def _risky(words: Sequence[str]) -> bool:
         if pushed and _risky_push_word(word):
             return True
         if _RISKY_WORD.search(word) or (pr and word == "merge") or (repo and word == "delete"):
+            return True
+        if pr and word.split("=", 1)[0] == "--delete-branch":
             return True
         pr = pr or word == "pr"
         repo = repo or word == "repo"
@@ -366,34 +385,98 @@ def _push_long(word: str) -> frozenset[str]:
     return frozenset().union(*(what for full, what in _PUSH_LONG.items() if full.startswith(name)))
 
 
-def _joined(source: str) -> str:
-    """``source`` as a shell has it before it splits words: each backslash-newline joined
-    (outside single quotes: ``git push origin main \\<NL> --force`` is one command), and each
-    comment dropped, a ``#`` that starts a word outside quotes, to the end of its line (one
-    inside a word, ``feature#12``, is the word's). A comment's backslash joins nothing."""
+_HEREDOC = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\])+)")
+"""A here-document's operator and its delimiter, quoted or not: ``<<EOF``, ``<<-EOF``,
+``<< 'EOF'``, ``<<"EOF"``, ``<<\\EOF``."""
+
+
+def _joined(source: str) -> tuple[str, list[str]]:
+    """``source`` as a shell has it before it splits words, and its here-documents' bodies.
+
+    Each backslash-newline is joined (outside single quotes: ``git push origin main \\<NL>
+    --force`` is one command), and each comment dropped, a ``#`` that starts a word outside
+    quotes, to the end of its line (one inside a word, ``feature#12``, is the word's). A
+    comment's backslash joins nothing.
+
+    Each here-document's body is taken out, the lines after its command's to its delimiter's
+    (to the end where none closes it, as a shell reads it): a body is text its command reads,
+    no words of the command. Left in, an apostrophe in one body paired with the next body's,
+    and the commands between the two read as one quoted word.
+
+    A ``$(…)`` is read as the commands it holds inside double quotes too, where the shell
+    starts over: the body of ``-m "$(cat <<'EOF' … EOF)"`` is taken out as any other."""
     out: list[str] = []
-    quote = ""
+    bodies: list[str] = []
+    awaited: list[tuple[str, bool]] = []  # here-documents whose bodies start at the next line
+    inside: list[str] = []  # each `"`, `$(` and `(` open here, the outermost first
     at, end = 0, len(source)
     while at < end:
         char = source[at]
-        if char == "\\" and quote != "'":
+        if char == "\\":
             if source.startswith("\n", at + 1) or source.startswith("\r\n", at + 1):
                 at += 2 if source[at + 1] == "\n" else 3
                 continue
             out.append(source[at : at + 2])
             at += 2
             continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "#" and (not out or out[-1][-1:] in " \t\r\n;&|()<>"):
+        if source.startswith("$(", at):
+            inside.append("$(")
+            out.append("$(")
+            at += 2
+            continue
+        if inside[-1:] == ['"']:
+            if char == '"':
+                inside.pop()
+            out.append(char)
+            at += 1
+            continue
+        if char == "'":  # to its closing quote, as it is; to the end where none closes it
+            close = source.find("'", at + 1)
+            close = end if close < 0 else close + 1
+            out.append(source[at:close])
+            at = close
+            continue
+        if char == "#" and (not out or out[-1][-1:] in " \t\r\n;&|()<>"):
             line_end = source.find("\n", at)
             at = end if line_end < 0 else line_end
             continue
+        if source.startswith("<<<", at):  # a here-string: one word, no body
+            out.append("<<<")
+            at += 3
+            continue
+        heredoc = _HEREDOC.match(source, at) if char == "<" else None
+        if heredoc is not None:
+            awaited.append((re.sub(r"['\"\\]", "", heredoc.group(2)), bool(heredoc.group(1))))
+            out.append(heredoc.group())
+            at = heredoc.end()
+            continue
+        if char in '"(':
+            inside.append(char)
+        elif char == ")" and inside:
+            inside.pop()
         out.append(char)
         at += 1
-    return "".join(out)
+        if char == "\n" and awaited:
+            for delimiter, tabs in awaited:
+                text, at = _heredoc_body(source, at, delimiter, tabs)
+                bodies.append(text)
+            awaited.clear()
+    return "".join(out), bodies
+
+
+def _heredoc_body(source: str, at: int, delimiter: str, tabs: bool) -> tuple[str, int]:
+    """The here-document body that starts at ``at``, and where the text goes on after it:
+    each line to the one that is ``delimiter`` alone (after its leading tabs for ``<<-``)."""
+    lines: list[str] = []
+    end = len(source)
+    while at < end:
+        stop = source.find("\n", at)
+        line = source[at : end if stop < 0 else stop].removesuffix("\r")
+        at = end if stop < 0 else stop + 1
+        if (line.lstrip("\t") if tabs else line) == delimiter:
+            break
+        lines.append(line)
+    return "\n".join(lines), at
 
 
 def _split(source: str) -> list[str]:
@@ -448,7 +531,7 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         return
     if name in {"source", "."} and rough and (not rest or _unknowable(rest[0]) or "<" in rest[0]):
         found.add(UNREAD)  # `source <(…)`, `. "$F"`: a script rlx never reads
-    if xargs and name in {"git", "git.exe", "git-push", "git-push.exe", "gh", "gh.exe"}:
+    if xargs and name in _GIT_OR_GH:
         found.add(UNREAD)  # xargs adds words rlx never sees
     if name == "eval":
         _scan(" ".join(rest), found, depth + 1)
@@ -490,6 +573,22 @@ def _command(words: list[str], found: set[str], depth: int, source: str) -> None
         _gh(rest, found)
     elif name.startswith("$") and ("push" in rest or {"pr", "merge"} <= set(rest)):
         found.add(UNREAD)  # a program named by a variable: git or gh, for all rlx can tell
+    elif name not in _TEXT_ONLY:
+        for launched in _launched(rest):
+            if xargs:
+                found.add(UNREAD)  # xargs adds words rlx never sees
+            _command(launched, found, depth + 1, source)
+
+
+def _launched(args: Sequence[str]) -> Iterable[list[str]]:
+    """The commands a program rlx does not model may run from its own words (``uv run git push
+    -f``, ``poetry run``, ``npx``, ``docker exec <c>``): its words from each ``git`` or ``gh``
+    on, and from each shell handed a ``-c`` script. No launcher's options are listed here:
+    the command behind one is found by its own name."""
+    for at, word in enumerate(args):
+        name = os.path.basename(word)
+        if name in _GIT_OR_GH or (name in _SHELLS and _shell_script(args[at + 1 :]) is not None):
+            yield list(args[at:])
 
 
 def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
@@ -506,6 +605,8 @@ def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
         valued = _WRAPPERS.get(name)
         if valued is None:
             return words, xargs
+        if name == "env":
+            words = _env_split(words)
         xargs = xargs or name == "xargs"
         at, plain_taken = 1, name not in _WRAPPER_ARG
         while at < len(words):
@@ -525,6 +626,52 @@ def _unwrapped(words: list[str]) -> tuple[list[str], bool]:
             break
         words = words[at:]
     return words, xargs
+
+
+#: ``env``'s short options that take a value: the rest of their word, or the next one.
+_ENV_VALUED = frozenset("uCPa")
+
+
+def _env_split(words: list[str]) -> list[str]:
+    """``env``'s words with each string it splits itself put in as the words it makes of it:
+    ``-S '<words>'``, ``-S'<words>'``, ``--split-string=<words>`` (or any prefix, as env takes
+    one), and ``-S`` last among its short options (``-iS``). ``env -S 'git push' -f`` runs
+    ``git push -f``, and the string may hold env's own options and assignments first."""
+    at = 1
+    while at < len(words) and words[at].startswith("-") and words[at] not in {"-", "--"}:
+        word = words[at]
+        if word.startswith("--"):
+            option, attached, value = word.partition("=")
+            if "split-string".startswith(option[2:]):
+                string = value if attached else "".join(words[at + 1 : at + 2])
+                words = [*words[:at], *_env_words(string), *words[at + (1 if attached else 2) :]]
+                continue
+            at += 1 if attached or option not in _WRAPPERS["env"] else 2
+            continue
+        for n, letter in enumerate(word[1:], 1):
+            if letter == "S":
+                string = word[n + 1 :] or "".join(words[at + 1 : at + 2])
+                before = [word[:n]] if n > 1 else []
+                after = words[at + (1 if word[n + 1 :] else 2) :]
+                words = [*words[:at], *before, *_env_words(string), *after]
+                at += len(before)
+                break
+            if letter in _ENV_VALUED:
+                at += 1 if word[n + 1 :] else 2
+                break
+        else:
+            at += 1
+    return words
+
+
+def _env_words(string: str) -> list[str]:
+    """``string`` as ``env -S`` splits it: at blanks outside quotes, ``\\_`` a blank too; at
+    every blank where its quotes do not pair (env runs nothing of that one)."""
+    string = string.replace("\\_", " ")
+    try:
+        return shlex.split(string)
+    except ValueError:
+        return string.split()
 
 
 _REDIRECTION = re.compile(r"[<>&]*[<>][<>&|]*-?")
@@ -777,7 +924,9 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
         found.add(UNREAD)  # `gh $SUB …`, `gh pr $ACTION`: a merge, for all rlx knows
     elif plain[:2] == ["pr", "merge"]:
         found.add(MERGE)
-    elif plain[:2] == ["release", "delete"] and "--cleanup-tag" in args:
+    elif (plain[:2] == ["release", "delete"] and "--cleanup-tag" in args) or (
+        plain[:2] == ["pr", "close"] and _deletes_branch(args)
+    ):
         found.add(DELETE)
     elif plain[:2] == ["repo", "delete"]:
         found.add(REPO_DELETE)
@@ -805,6 +954,24 @@ def _gh(args: Sequence[str], found: set[str]) -> None:
             found.add(MERGE)
         elif method in {"DELETE", "PATCH", "PUT"} and _unknowable(endpoint):
             found.add(UNREAD)  # a rewrite of an endpoint rlx cannot read
+
+
+def _deletes_branch(args: Sequence[str]) -> bool:
+    """Whether ``gh pr close``'s words hold ``--delete-branch``, which deletes the pull
+    request's branch on the remote too: by its name, or ``-d``, alone or among its other short
+    flags (``-dc <comment>``; after ``-c``, ``-r`` or ``-R`` a word's letters are a value)."""
+    for word in args:
+        option, _, value = word.partition("=")
+        if option == "--delete-branch":
+            if value.lower() not in {"false", "f", "0"}:
+                return True
+        elif word.startswith("-") and not word.startswith("--"):
+            for letter in word[1:]:
+                if letter == "d":
+                    return True
+                if letter in "crR=":
+                    break
+    return False
 
 
 # ---- the session and the home -----------------------------------------------------------
