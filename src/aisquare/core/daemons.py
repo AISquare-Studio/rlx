@@ -62,8 +62,9 @@ crashed on: ``core.registry``).
 - ``id`` (string): its file's name without ``.json``, twelve lower-case hex digits. Another
   id makes the record unreadable; no path is ever built from it.
 - ``kind`` (string): what the daemon is, one of :data:`KINDS` (``rlxd``, ``brain``,
-  ``watch``, ``serve``, ``remote``, ``board_watch``). A kind this release does not know is
-  read and kept as said: a later release's daemon is still a running rlx process.
+  ``watch``, ``serve``, ``remote``, ``board_watch``, ``service``, ``fleet_watch``). A kind
+  this release does not know is read and kept as said: a later release's daemon is still a
+  running rlx process.
 - ``pid`` (integer): its process id, ``1`` to ``2**31 - 1`` (``core.registry.PID_MAX``).
   Outside that range the record is unreadable: no OS hands out such a pid, and ``os.kill``
   (and ``ctypes``' default conversion in ``core.procs`` on Windows) takes a C ``int``, though
@@ -112,7 +113,7 @@ from aisquare.core import registry
 from aisquare.core.registry import Unreadable
 from aisquare.core.version import release_name
 
-Kind = Literal["rlxd", "brain", "watch", "serve", "remote", "board_watch", "service"]
+Kind = Literal["rlxd", "brain", "watch", "serve", "remote", "board_watch", "service", "fleet_watch"]
 """What a daemon is."""
 
 KINDS: tuple[Kind, ...] = (
@@ -123,11 +124,14 @@ KINDS: tuple[Kind, ...] = (
     "remote",
     "board_watch",
     "service",
+    "fleet_watch",
 )
 """Every kind this release knows. 4.1a registers ``watch`` and ``serve``; ``remote`` and
 ``board_watch`` come with 4.1b, ``rlxd`` and ``brain`` with rlxd. ``service`` is the rlx
 service's child, which rlxd runs and registers (#19, SP1), and ``remote`` its Remote while
-it serves (``services.service_rlxd``)."""
+it serves (``services.service_rlxd``). ``fleet_watch`` is rlxd's fleet watcher, ``rlx fleet
+watch --under-rlxd``, which rlxd runs and registers while clients follow its ``fleet`` or
+``board`` topic (#105)."""
 
 HEARTBEAT_SECONDS = 5.0
 """How often a registered daemon rewrites its record (handoff §4.1)."""

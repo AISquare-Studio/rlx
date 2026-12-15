@@ -102,7 +102,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use rlxd_client::Home;
-use rlxd_proto::{Data, Event, Invalid, Role, RunScope, event_types, topics};
+use rlxd_proto::{Data, Event, Invalid, Role, RunScope, WATCH_TOPICS, event_types, topics};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -248,6 +248,10 @@ pub enum Refused {
         /// The run's last.
         last: u64,
     },
+    /// [`Bus::publish_gap`] for a topic the fleet watcher does not speak for: the topic.
+    GapTopic(String),
+    /// [`Bus::publish_gap`] for an audience wider than [`Audience::LOCAL`].
+    GapAudience,
 }
 
 impl fmt::Display for Refused {
@@ -268,6 +272,12 @@ impl fmt::Display for Refused {
                 "run_seq {run_seq} is not above the run's last, {last}: each run's events \
                  are numbered once, in order"
             ),
+            Self::GapTopic(topic) => write!(
+                f,
+                "a gap is filed under fleet or board alone, never {topic:?}: the gate topic and \
+                 every other keep their own"
+            ),
+            Self::GapAudience => f.write_str("a gap is published for app, cli and tui at most"),
         }
     }
 }
@@ -530,6 +540,47 @@ impl Bus {
         drop(state);
         self.after_unlock(seq, write);
         Ok((seq, line))
+    }
+
+    /// Publishes `daemon.gap {from, to, topics: [topic]}` for `topic`'s followers alone, and
+    /// returns its seq, which is its `to` (#105). Held under `topic`, not under `daemon`, as
+    /// the `pty.output` partition's gap reaches `pty` cursors alone: a cursor following
+    /// `topic` reads it, live or replayed, whatever else it follows, and no other does. It
+    /// says what `topic` told from `from` to it is missing (its fleet watcher was down, or
+    /// flooded), so a follower reads again. A `from` past the gap's own seq is its seq.
+    ///
+    /// It is the one path that files an event under a topic not its own, so it takes
+    /// [`WATCH_TOPICS`] alone, refusing the gate topic and every other
+    /// ([`Refused::GapTopic`]), and an `audience` within [`Audience::LOCAL`]
+    /// ([`Refused::GapAudience`]): in every build, not only a test's.
+    pub fn publish_gap(&self, audience: Audience, topic: &str, from: u64) -> Result<u64, Refused> {
+        if !WATCH_TOPICS.contains(&topic) {
+            return Err(Refused::GapTopic(topic.to_owned()));
+        }
+        if !Audience::LOCAL.holds(audience) {
+            return Err(Refused::GapAudience);
+        }
+        let bit = bit(topic).ok_or_else(|| Refused::Topic(topic.to_owned()))?;
+        let mut state = self.lock_for_a_seq()?;
+        let seq = state.head + 1;
+        let mut data = Data::new();
+        data.insert("from".to_owned(), Value::from(from.min(seq)));
+        data.insert("to".to_owned(), Value::from(seq));
+        data.insert("topics".to_owned(), Value::from(vec![topic]));
+        let event = Event::new(
+            seq,
+            clock::now(),
+            topics::DAEMON,
+            event_types::DAEMON_GAP,
+            data,
+        )
+        .map_err(Refused::Event)?;
+        let line = line(&event)?;
+        let held = Held::new(seq, bit, None, line, audience);
+        let write = self.append_to(&mut state, held, false);
+        drop(state);
+        self.after_unlock(seq, write);
+        Ok(seq)
     }
 
     /// Publishes an event of `run`, giving it the run's next `run_seq`.
@@ -1929,6 +1980,89 @@ mod tests {
                 .unwrap();
         }
         last
+    }
+
+    #[test]
+    fn a_watchers_gap_reaches_that_topics_local_followers_alone() {
+        let dir = Dir::new();
+        let bus = dir.bus(CAPACITY);
+        let reader = Audience::reader;
+        let topics_of = |names: &[&str]| Topics::of(names.iter().copied()).unwrap();
+        let follow = |of: Topics, as_: Audience| bus.cursor(of, Some(0), true, as_).unwrap();
+        let mut fleet_tui = follow(topics_of(&[topics::FLEET]), reader(Role::Tui));
+        let mut board_cli = follow(topics_of(&[topics::BOARD]), reader(Role::Cli));
+        let mut every_app = follow(Topics::ALL, reader(Role::App));
+        let mut every_remote = follow(Topics::ALL, reader(Role::Remote));
+        let mut gate_app = follow(topics_of(&[topics::GATE]), reader(Role::App));
+        let mut daemon_cli = follow(topics_of(&[topics::DAEMON]), reader(Role::Cli));
+        emit(&bus, 3);
+        let fleet = bus.publish_gap(Audience::LOCAL, topics::FLEET, 2).unwrap();
+        let board = bus.publish_gap(Audience::LOCAL, topics::BOARD, 9).unwrap();
+        assert_eq!((fleet, board), (4, 5));
+        let gap = |lines: &[Line]| {
+            events(lines)
+                .into_iter()
+                .filter(|e| e["type"] == event_types::DAEMON_GAP)
+                .map(|e| (e["seq"].as_u64().unwrap(), e["data"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let fleet_gap = (4, json!({"from": 2, "to": 4, "topics": ["fleet"]}));
+        let board_gap = (5, json!({"from": 5, "to": 5, "topics": ["board"]}));
+        assert_eq!(
+            gap(&read_all(&bus, &mut fleet_tui)),
+            std::slice::from_ref(&fleet_gap)
+        );
+        assert_eq!(
+            gap(&read_all(&bus, &mut board_cli)),
+            std::slice::from_ref(&board_gap)
+        );
+        assert_eq!(gap(&read_all(&bus, &mut every_app)), [fleet_gap, board_gap]);
+        assert_eq!(gap(&read_all(&bus, &mut every_remote)), [], "never remote");
+        assert_eq!(gap(&read_all(&bus, &mut gate_app)), [], "not the gate's");
+        assert_eq!(
+            gap(&read_all(&bus, &mut daemon_cli)),
+            [],
+            "not filed under daemon"
+        );
+        let mut replayed = bus
+            .cursor(
+                topics_of(&[topics::FLEET]),
+                Some(0),
+                false,
+                reader(Role::Cli),
+            )
+            .unwrap();
+        assert_eq!(seqs(&read_all(&bus, &mut replayed)), [4], "replayed too");
+    }
+
+    #[test]
+    fn a_gap_for_any_other_topic_or_a_wider_audience_is_refused_and_takes_no_seq() {
+        let dir = Dir::new();
+        let bus = dir.bus(CAPACITY);
+        for topic in [
+            topics::GATE,
+            topics::NEEDS_YOU,
+            topics::DAEMON,
+            topics::PTY,
+            "nope",
+        ] {
+            assert!(
+                matches!(
+                    bus.publish_gap(Audience::LOCAL, topic, 1),
+                    Err(Refused::GapTopic(named)) if named == topic
+                ),
+                "{topic}"
+            );
+        }
+        for wide in [Audience::EVERYONE, Audience::reader(Role::Remote)] {
+            assert!(matches!(
+                bus.publish_gap(wide, topics::FLEET, 1),
+                Err(Refused::GapAudience)
+            ));
+        }
+        assert_eq!(bus.head(), 0);
+        assert!(bus.publish_gap(Audience::APP, topics::BOARD, 1).is_ok());
+        assert_eq!(bus.head(), 1);
     }
 
     #[test]

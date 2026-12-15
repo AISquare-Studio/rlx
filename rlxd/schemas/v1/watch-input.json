@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WatchInput",
+  "description": "A line rlxd writes on the watcher's stdin.\n\n```json\n{\"type\": \"topics\", \"topics\": [\"fleet\", \"board\"]}\n```",
+  "oneOf": [
+    {
+      "description": "The topics clients follow now, from [`WATCH_TOPICS`]: what the watcher reads for. Sent\nat once, and whenever it changes.",
+      "type": "object",
+      "properties": {
+        "topics": {
+          "description": "The topics, in [`WATCH_TOPICS`]'s order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "topics"
+        }
+      },
+      "required": [
+        "type",
+        "topics"
+      ]
+    }
+  ]
+}

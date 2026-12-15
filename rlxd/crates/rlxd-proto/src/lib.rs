@@ -233,6 +233,7 @@ mod settings;
 mod space;
 mod status;
 mod subscribe;
+mod watcher;
 
 pub use brain::{
     BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, brain_methods, codes as brain_codes,
@@ -316,6 +317,11 @@ pub use space::{
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
 pub use subscribe::{SubscribeData, SubscribeParams};
+pub use watcher::{
+    BoardEvent, BoardNoteAdded, BoardTaskChanged, FleetAgentEnded, FleetAgentSpawned,
+    FleetAgentState, FleetEvent, WATCH_LINE_MAX, WATCH_PROTOCOL, WATCH_TOPICS, WatchInput,
+    WatchOutput, Watcher, codes as watcher_codes, types as watch_types,
+};
 
 /// The protocol version this crate speaks: `hello`'s `protocol_version`.
 pub const PROTOCOL_VERSION: u32 = 1;

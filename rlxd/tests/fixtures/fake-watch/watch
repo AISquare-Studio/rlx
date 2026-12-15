@@ -1,0 +1,42 @@
+#!/bin/sh
+# fake-watch/watch: rlx as rlxd runs it for the fleet watcher (#105), `rlx fleet watch
+# --under-rlxd`, and as the brain that says a good hello and waits. watch.cmd and watch.ps1
+# are the same for Windows. See README.md.
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$$ $RLXD_WATCH_PARENT $*" >> "$home/fake-watch.starts"
+if [ -f "$home/fake-watch-dies" ]; then
+  echo "fake-watch/watch: dying at start" >&2
+  exit 1
+fi
+protocol=1
+if [ -f "$home/fake-watch-protocol" ]; then
+  protocol="$(cat "$home/fake-watch-protocol")"
+fi
+if [ -f "$home/fake-watch.early" ]; then
+  cat "$home/fake-watch.early"
+fi
+printf '%s\n' "{\"type\":\"hello\",\"protocol\":$protocol,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+# What the test queues is said as it comes: a file renamed into place, never half written.
+# The loop ends with this script, however it ends: a test may kill the script alone.
+parent=$$
+(
+  while kill -0 "$parent" 2>/dev/null; do
+    if [ -f "$home/fake-watch.queue" ]; then
+      mv "$home/fake-watch.queue" "$home/fake-watch.saying"
+      cat "$home/fake-watch.saying"
+      rm -f "$home/fake-watch.saying"
+    fi
+    sleep 0.05
+  done
+) &
+saying=$!
+while IFS= read -r line; do
+  echo "$line" >> "$home/fake-watch.heard"
+done
+kill "$saying" 2>/dev/null
+echo "ended $$" >> "$home/fake-watch.order"

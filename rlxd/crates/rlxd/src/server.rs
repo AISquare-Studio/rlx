@@ -137,6 +137,8 @@ pub struct Daemon {
     secrets: Arc<Secrets>,
     /// The rlx service, which rlxd runs when asked (#19, SP1).
     service: Arc<crate::service::Service>,
+    /// The fleet watcher, which rlxd runs while clients follow `fleet` or `board` (#105).
+    watcher: Arc<crate::watcher::Watcher>,
 }
 
 /// What a connection was let in as.
@@ -237,6 +239,9 @@ struct Subscription {
     cursor: Cursor,
     /// For `pty.subscribe`: the PTY, and the snapshot that starts the stream.
     pty: Option<PtyWatch>,
+    /// For a followed stream that names `fleet` or `board`: its hold on the fleet watcher,
+    /// which runs while one is held (#105). Dropped with the stream.
+    _interest: Option<crate::watcher::Interest>,
 }
 
 /// A `pty.subscribe` stream's PTY.
@@ -336,6 +341,7 @@ impl Daemon {
         );
         let gate = Arc::new(gate);
         gate.publish_on(Arc::clone(&bus));
+        let watcher = crate::watcher::Watcher::start(&home, env.subscribe(), Arc::clone(&bus));
         runner.follow_apps(gate.apps());
         let map = ConnectorMap::new(
             Arc::clone(&runner),
@@ -384,6 +390,7 @@ impl Daemon {
             brain,
             secrets,
             service,
+            watcher,
         })
     }
 
@@ -395,6 +402,11 @@ impl Daemon {
     /// The rlx service (#19, SP1).
     pub fn service(&self) -> &crate::service::Service {
         &self.service
+    }
+
+    /// The fleet watcher (#105).
+    pub fn watcher(&self) -> &crate::watcher::Watcher {
+        &self.watcher
     }
 
     /// The home's event bus.
@@ -1032,10 +1044,18 @@ impl Daemon {
                 Audience::reader(session.role),
             )
             .map_err(|head| ErrorBody::since_ahead(params.since.unwrap_or_default(), head))?;
+        // A followed stream that names fleet or board holds the fleet watcher, for app, cli
+        // and tui alone: never one of every topic, a replay, or remote's (#105).
+        let interest = params
+            .topics
+            .as_deref()
+            .filter(|_| params.follow)
+            .and_then(|named| self.watcher.interest(named, Audience::reader(session.role)));
         Ok(Subscription {
             id,
             cursor,
             pty: None,
+            _interest: interest,
         })
     }
 
@@ -1268,6 +1288,7 @@ impl Daemon {
         Ok(Subscription {
             id,
             cursor,
+            _interest: None,
             pty: Some(PtyWatch {
                 id: params.pty_id,
                 screen,
@@ -1394,6 +1415,7 @@ impl Daemon {
         status.claude = self.claude().await;
         status.brain = self.brain.status();
         status.service = self.service.status();
+        status.watcher = self.watcher.status();
         status.autostart = self.service.autostart();
         (status.runs.live, status.runs.queued) = self.runner.counts();
         status.jobs = match &self.scheduler {

@@ -103,6 +103,15 @@
       "description": "rlxd's version, which is rlx's.",
       "type": "string",
       "minLength": 1
+    },
+    "watcher": {
+      "description": "The fleet watcher, which rlxd runs while clients follow `fleet` or `board` (#105).\nAbsent from the status of an rlxd before it, which reads as none running.",
+      "$ref": "#/$defs/Watcher",
+      "default": {
+        "restarts": 0,
+        "running": false,
+        "topics": []
+      }
     }
   },
   "required": [
@@ -566,6 +575,60 @@
       "required": [
         "wanted",
         "restarts"
+      ]
+    },
+    "Watcher": {
+      "description": "`status.watcher`: the fleet watcher, while clients follow `fleet` or `board`.",
+      "type": "object",
+      "properties": {
+        "backoff_ms": {
+          "description": "While rlxd waits to start it again: how long, in milliseconds, which doubles with\neach start that fails, up to 30 s.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "error": {
+          "description": "Why none runs while clients follow, or why the last one ended:\n`watcher_not_found`, `watcher_start_failed`, `watcher_exited` or\n`watcher_incompatible`. A client ignores codes it does not know.",
+          "$ref": "#/$defs/Error"
+        },
+        "pid": {
+          "description": "Its process id, `rlx fleet watch --under-rlxd`, while one runs: from 1 to 2147483647.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "restarts": {
+          "description": "How many times rlxd started it again after it ended while clients followed.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "running": {
+          "description": "Whether a watcher runs and said its hello.",
+          "type": "boolean"
+        },
+        "since": {
+          "description": "The seq from which its topics are told: that of the `daemon.gap`s its start\npublished. A client reads the state after it. Absent while none runs.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        },
+        "topics": {
+          "description": "The topics clients follow now, which it reads for; empty when none does.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "running"
       ]
     }
   }

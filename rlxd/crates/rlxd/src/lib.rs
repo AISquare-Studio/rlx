@@ -92,6 +92,7 @@ mod supervise;
 mod test_hook;
 mod token;
 pub mod vt;
+mod watcher;
 #[cfg(windows)]
 mod windows;
 
