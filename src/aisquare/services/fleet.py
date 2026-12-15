@@ -82,6 +82,8 @@ from aisquare.core.agent_adapters import (
     adapters,
     get_adapter,
     recorded_adapter,
+    requested_adapter,
+    switch_environment,
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
@@ -6862,6 +6864,10 @@ def spawn(
     # What its permission sets in its environment, where it has no flag for it
     # (`PermissionArgs.env`: a read-only Kimi Code agent's, which its hook reads).
     env.update(permission_env)
+    # An experimental agent's switch as THIS process has it, when it has it: set for one
+    # shell only, the window's own `launch` read the tmux server's and the config, and
+    # refused the agent this spawn had just allowed (`experimental.kimi_environment`).
+    env.update(switch_environment(selected.adapter))
     if experimental.captain_role(role):
         flags += _the_captains_environment(project)
         # The launcher activates a board BEFORE it hands the agent its `-e` pairs,
@@ -16754,7 +16760,7 @@ def _handover_target(
 
     if agent is not None:
         try:
-            whose = get_adapter(agent).id
+            whose = requested_adapter(agent).id
         except ValueError as exc:
             raise FleetError(str(exc)) from exc
         return among(to, whose, strict=automatic), whose
@@ -18587,7 +18593,7 @@ def _crossing_to(record: launch_seal.LaunchRecord, to_agent: str | None, label: 
     if to_agent is None:
         return None
     try:
-        onto = get_adapter(to_agent).id
+        onto = requested_adapter(to_agent).id
     except ValueError as exc:
         raise FleetError(f"{exc} — nothing was done") from exc
     if not handoff.crosses(record, onto):

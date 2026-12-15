@@ -9,9 +9,8 @@ quota instead of an Anthropic plan.
 rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
 choose that one: see [Kimi Code (native)](#kimi-code-native).
 
-On a Kimi Business seat, use Kimi Code CLI. As of 2026-12-14, Kimi refuses Business console
-keys for every client (401 "The API Key appears to be invalid or may have expired"), but a
-Business account works in Kimi Code CLI after its own sign-in.
+A Kimi Business seat works both ways: a key made in the Business workspace's console runs
+Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
 [Kimi Code CLI agents on a Kimi Business seat](kimi-code-beta.md) walks through the
 install, the sign-in and workspace steps, a one-minute check that the seat works, and the
 spawn.
@@ -137,9 +136,10 @@ are "included in the Kimi plan", not priced.
 **Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
 role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claude Code's tiers
 (`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
-`k3.1-pro-highspeed`, `k3`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot added with
-it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model id first,
-is refused before anything starts, with the ids the slot can run. Effort maps to K3.1 Pro's
+`k3.1-pro-highspeed`, `kimi-for-coding`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot
+added with it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model
+id first, is refused before anything starts, with the ids the slot can run. So are K3's own
+ids, `k3` and `k3-256k`: Kimi retires K3 on 2026-12-18 at 20:00 UTC+8. Effort maps to K3.1 Pro's
 three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
 `xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
 `MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
@@ -369,6 +369,26 @@ permission modes, not Claude Code.
 
 ### Set it up
 
+Native Kimi Code is experimental and off until you turn it on:
+
+```sh
+rlx config set experimental.kimi true
+```
+
+While it's off, rlx offers no Kimi Code agent or account: not in an agent picker, the Spawn
+dialog, `rlx accounts add` or the sidebar. Asking for it by name is refused with that command:
+`--agent kimi`, a role bound to it, `rlx team bind <role> --agent kimi` and
+`rlx agents connect kimi`.
+`AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
+`rlx doctor`'s `experimental` row says which it is. Claude Code on a Kimi account
+(`rlx accounts add --kimi`, above) isn't behind the switch.
+
+The switch decides what rlx offers and starts, not what already runs. A Kimi Code agent
+that is running when you turn it off stays on the board and is handled as before: its hooks
+still report, and rlx still types no `/` or `!` line into it. A role bound to Kimi Code keeps
+its binding, and its row in the target picker says Kimi Code is off. `rlx agents disconnect
+kimi` and `rlx uninstall` take rlx's hooks out of Kimi Code, on or off.
+
 rlx drives Kimi Code 2.9.0 or newer:
 
 ```sh
@@ -397,9 +417,15 @@ starts fresh with a hand-off brief.
 
 ### On a Kimi Business seat
 
-Kimi refuses Kimi Business console keys: every client gets a 401 "The API Key appears to be
-invalid or may have expired" (measured 2026-12-14, Claude Code included). A Business seat
-works through Kimi Code CLI's own sign-in, so on a Business seat run Kimi Code natively.
+A Business seat works both ways. A Kimi API key made in the Business workspace's console
+runs Claude Code on Kimi (`rlx accounts add --kimi`; a Business-plan key passed rlx's live
+check on 2026-12-15). Kimi Code CLI's own sign-in runs Kimi Code natively, which the steps
+below set up.
+
+A key Kimi refuses with a 401 "The API Key appears to be invalid or may have expired" was
+made outside the Business workspace, or belongs to a seat without Kimi Code. Make the key in
+the Business workspace's console, or ask the workspace's admin for a seat that includes Kimi
+Code.
 
 A Kimi Code sign-in is for one **workspace**: your personal one, or a Kimi Business workspace
 your account is a member of. A login on the wrong one looks exactly like a seat without Kimi
@@ -495,9 +521,11 @@ rlx fleet spawn coder --agent kimi --task <n>
 rlx team bind coder --agent kimi        # every coder from now on
 ```
 
-In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field. Its Permission field
-then lists Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's
-*Permission mode*:
+In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field, or pick a Kimi Code
+account in its Account field: that field lists every agent's accounts, each marked by its agent
+(⬢ for Kimi Code), and the one you pick sets the Agent field. The Permission field then lists
+Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's *Permission
+mode*:
 
 | rlx permission | Kimi Code mode |
 | --- | --- |

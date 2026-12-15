@@ -2530,7 +2530,61 @@ def offered(dialog: SpawnDialog, name: str) -> list[str]:
     return [str(value) for _prompt, value in select(dialog, name)._options]
 
 
-def test_the_agent_select_offers_that_agents_accounts_and_the_spawn_names_both(
+def test_the_account_field_offers_every_agents_accounts_and_a_pick_brings_its_agent(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        initial = [(str(prompt), value) for prompt, value in select(dialog, "account")._options]
+        select(dialog, "account").value = "5"
+        await settle(pilot)
+        codex = select(dialog, "agent").value
+        select(dialog, "account").value = "2"
+        await settle(pilot)
+        claude = select(dialog, "agent").value
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [initial, codex, claude]
+
+    initial, codex, claude = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
+    assert [value for _prompt, value in initial] == ["", "2", "5"]
+    # Each by its agent's mark, as the Accounts page's rows carry it, padded to the widest.
+    assert [prompt for prompt, _value in initial[1:]] == [
+        "✻  2 · slot2@example.com",
+        ">_ 5 · slot5@example.com",
+    ]
+    assert (codex, claude) == ("codex", "claude-code")
+    [(_, role, kwargs)] = spawns.calls
+    assert role == "coder"
+    assert kwargs == {**UNTOUCHED, "agent": "claude-code", "account": "2"}
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["flag off", "flag on"])
+def test_kimi_agents_and_accounts_follow_the_experimental_flag(
+    git_project: ProjectInfo, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setenv("AISQUARE_EXPERIMENTAL_KIMI", "1" if enabled else "0")
+    slots = (*MIXED, (8, "kimi"))
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        agents = [value for _prompt, value in select(dialog, "agent")._options]
+        accounts = {value: str(prompt) for prompt, value in select(dialog, "account")._options}
+        if enabled:  # the owner's case: its account picked from a role that is Claude Code's
+            select(dialog, "account").value = "8"
+            await settle(pilot)
+        return [agents, accounts, select(dialog, "agent").value]
+
+    agents, accounts, agent = drive(git_project, scenario, accounts=lambda: agents_overview(*slots))
+    assert ("kimi" in agents) is enabled
+    assert ("8" in accounts) is enabled
+    assert "kimi:8" not in accounts
+    if enabled:
+        assert accounts["8"] == "⬢  8 · slot8@example.com"
+        assert agent == "kimi", "the account picked brought its agent"
+    else:
+        assert list(accounts) == ["", "2", "5"], "Claude Code's and Codex's, as ever"
+
+
+def test_the_agent_select_keeps_every_agents_accounts_and_the_spawn_names_both(
     git_project: ProjectInfo, spawns: SpawnRecorder
 ) -> None:
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
@@ -2549,8 +2603,8 @@ def test_the_agent_select_offers_that_agents_accounts_and_the_spawn_names_both(
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
     assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex", "Kimi Code (beta)"]
-    assert seen[1:3] == [["", "2"], "claude"]  # the role's agent: Claude Code's slot alone
-    assert seen[3:] == [["", "5"], "codex"]  # Codex picked: its slot, its binary
+    assert seen[1:3] == [["", "2", "5"], "claude"]
+    assert seen[3:] == [["", "2", "5"], "codex"]  # Agent picked: its binary; accounts stay
     [(_, role, kwargs)] = spawns.calls
     assert role == "coder" and kwargs == {**UNTOUCHED, "agent": "codex", "account": "5"}
 
@@ -2749,7 +2803,7 @@ def test_the_roles_own_agent_is_named_and_followed_and_sent_as_none(
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen == ["", "(role's: Codex)", ["", "5"], True]
+    assert seen == ["", "(role's: Codex)", ["", "2", "5"], True]
     assert spawns.calls == [(git_project.id, "coder", UNTOUCHED)]  # the role decides
 
 
@@ -2873,9 +2927,9 @@ def test_opening_the_dialog_reads_no_usage_on_the_ui_thread_and_says_it_is_picki
     assert held[1] is True, "Spawn waits for the agent its controls follow"
     assert "picking…" in held[2]
     assert held[3] is False, "no permission controls for an agent not yet known"
-    assert held[4] == [""], "no account of an agent not yet known"
+    assert held[4] == ["", "2", "5"], "every agent's accounts need no role-agent answer"
     assert threads and ui_thread not in threads, "usage was read on the UI thread"
-    assert filled == ["(role's: Codex)", False, True, ["", "5"]]
+    assert filled == ["(role's: Codex)", False, True, ["", "2", "5"]]
 
 
 def test_a_picked_agent_needs_no_wait_for_the_roles_own(
@@ -3070,7 +3124,7 @@ def test_a_preset_agent_is_honoured_and_a_preset_account_brings_its_agent(
         accounts=lambda: agents_overview(*MIXED),
         presets={"agent": "codex", "persona": "skeptic"},
     )
-    assert seen == ["codex", ["", "5"]]
+    assert seen == ["codex", ["", "2", "5"]]
     [(_, _, kwargs)] = spawns.calls
     assert kwargs["agent"] == "codex" and kwargs["persona"] == "skeptic"
     spawns.calls.clear()
@@ -3133,7 +3187,11 @@ def test_the_accounts_are_read_once_off_the_ui_thread_whatever_the_agent_or_role
 
     labels = drive(git_project, scenario, accounts=accounts)
     assert len(readers) == 1 and threading.main_thread() not in readers
-    assert labels == ["(this shell's)", "2 · slot2@example.com"]
+    assert labels == [
+        "(this shell's)",
+        "✻  2 · slot2@example.com",
+        ">_ 5 · slot5@example.com",
+    ]
 
 
 def test_a_codex_teammate_hands_off_on_its_own_agent_and_accounts_until_another_is_picked(
@@ -3163,7 +3221,7 @@ def test_a_codex_teammate_hands_off_on_its_own_agent_and_accounts_until_another_
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen == ["codex", False, "5", ["", "5"], "", ["", "2"]]
+    assert seen == ["codex", False, "5", ["", "2", "5"], "", ["", "2", "5"]]
 
 
 @pytest.mark.parametrize("take_over", [False, True])
@@ -3173,8 +3231,8 @@ def test_another_agent_picked_for_a_hand_off_starts_it_fresh_there_with_the_brie
     teammates: list[FleetAgentStatus],
     take_over: bool,
 ) -> None:
-    """Task #15: a Codex teammate handed off onto Claude Code. The Account offers Claude
-    Code's accounts, Start fresh is checked and locked (no conversation moves between
+    """Task #15: a Codex teammate handed off onto Claude Code. Every agent's accounts stay
+    offered, Start fresh is checked and locked (no conversation moves between
     agents), the note says the brief goes instead, and the hand-off sends the agent. Its own
     agent picked again gives Start fresh back as the owner left it."""
     mate = teammate(git_project, slot=5)
@@ -3213,7 +3271,7 @@ def test_another_agent_picked_for_a_hand_off_starts_it_fresh_there_with_the_brie
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
     accounts, checked, locked, said, *given_back = seen
-    assert accounts == ["", "2"] and (checked, locked) == (True, True)
+    assert accounts == ["", "2", "5"] and (checked, locked) == (True, True)
     assert said is not None and "Claude Code" in said
     assert "a conversation does not move between agents" in said and "brief" in said
     assert given_back == [False, False]

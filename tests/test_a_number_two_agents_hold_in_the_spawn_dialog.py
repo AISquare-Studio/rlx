@@ -94,7 +94,7 @@ def test_the_pickers_accounts_list_both_and_each_picks_its_own(
     assert two == Target("account", "2", agent=CLAUDE, account="2"), "an unshared one as it was"
 
 
-def test_the_dialog_offers_each_agent_its_own_and_spawns_on_the_one_picked(
+def test_the_dialog_offers_both_agents_slots_and_spawns_on_the_one_picked(
     git_project: ProjectInfo,  # noqa: F811
     spawns: SpawnRecorder,  # noqa: F811
 ) -> None:
@@ -110,8 +110,9 @@ def test_the_dialog_offers_each_agent_its_own_and_spawns_on_the_one_picked(
 
     claude, codex = drive(git_project, scenario, accounts=collided)
 
-    assert claude == ["", "2", "claude-code:5"], "the role's agent: Claude Code's, 5 named as its"
-    assert codex == ["", "codex:5"]
+    expected = ["", "2", "codex:5", "claude-code:5"]
+    assert claude == expected, "both agents' accounts; each shared 5 qualified as its own"
+    assert codex == expected
     [(_, role, kwargs)] = spawns.calls
     assert role == "coder" and kwargs == {**UNTOUCHED, "agent": CODEX, "account": "codex:5"}
 

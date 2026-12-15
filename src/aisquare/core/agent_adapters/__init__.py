@@ -451,8 +451,11 @@ counted), offered by Welcome with their own installers, and found, connected and
 first run, with no edit to a shared file.
 """  # noqa: E501
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
+from aisquare.core import experimental
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.codex import CodexAdapter
 from aisquare.core.agent_adapters.kimi import KimiAdapter
@@ -477,17 +480,88 @@ def unregister(name: str) -> None:
     _ADAPTERS.pop(name, None)
 
 
+_EVERY_AGENT: ContextVar[bool] = ContextVar("aisquare_every_agent", default=False)
+
+
+@contextmanager
+def every_agent() -> Iterator[None]:
+    """Within it, an agent whose experimental switch is off is in :func:`adapters`' walk too.
+    For a removal alone: ``rlx uninstall`` takes rlx's hooks out of Kimi Code, and counts its
+    account homes, whatever ``experimental.kimi`` says now. They were written while it was on,
+    and a hook left behind would call a program that is gone. Nothing that offers an agent
+    runs within it."""
+    token = _EVERY_AGENT.set(True)
+    try:
+        yield
+    finally:
+        _EVERY_AGENT.reset(token)
+
+
+def _on(adapter: AgentAdapter) -> bool:
+    """Whether ``adapter`` is one this install offers: each but Kimi Code CLI's while its
+    experimental switch is off (``experimental.kimi_enabled``, asked at every call, so a
+    switch turned in another shell holds in an app already open), :func:`every_agent` aside.
+
+    The switch decides what a person is offered and may ask for: the walk every picker, listing
+    and connect goes by (:func:`adapters`), and a choice of the agent by name
+    (:func:`requested_adapter`). It never decides what a thing that already exists is: a
+    session that is running, its pane, its hooks, a role's binding and a stored account are
+    still the agent's they name (:func:`get_adapter`, :func:`recorded_adapter`). Read by the
+    switch instead, a Kimi Code pane was typed into as Claude Code's, its ``/`` and ``!``
+    lines unguarded (the review of #982)."""
+    return adapter.id != KimiAdapter.id or _EVERY_AGENT.get() or experimental.kimi_enabled()
+
+
+def switch_environment(adapter: AgentAdapter) -> dict[str, str]:
+    """The experimental switch of ``adapter``'s agent as THIS process has it, as the pair its
+    fleet window is started with (``experimental.kimi_environment`` says why): nothing for an
+    agent that has no switch, and nothing while the variable is unset here."""
+    return experimental.kimi_environment() if adapter.id == KimiAdapter.id else {}
+
+
 def adapters() -> tuple[AgentAdapter, ...]:
+    """Every agent this install offers, in registration order: what each picker, listing,
+    connect and doctor walks. Without one whose experimental switch is off (:func:`_on`)."""
+    return tuple(adapter for adapter in _ADAPTERS.values() if _on(adapter))
+
+
+def registered() -> tuple[AgentAdapter, ...]:
+    """Every adapter this build has, one whose experimental switch is off too: for a table
+    read by an agent's id and built once (``core.agents.HOOKS_OFF_SETTINGS``), never for what
+    a person is offered (:func:`adapters`)."""
     return tuple(_ADAPTERS.values())
 
 
 def get_adapter(name: str) -> AgentAdapter:
-    try:
-        return _ADAPTERS[name]
-    except KeyError:
+    """The adapter registered as ``name``: what a record, a home, a hook or a binding that
+    names it goes by, whatever its experimental switch says now (:func:`_on`). ``ValueError``
+    for a name no adapter has. A person's choice of an agent to start, add or connect is
+    :func:`requested_adapter`'s."""
+    adapter = _ADAPTERS.get(name)
+    if adapter is None:
         raise ValueError(
-            f"unknown terminal agent {name!r}; choose {', '.join(_ADAPTERS)}"
-        ) from None
+            f"unknown terminal agent {name!r}; choose {', '.join(a.id for a in adapters())}"
+        )
+    return adapter
+
+
+def requested_adapter(name: str) -> AgentAdapter:
+    """The adapter of the agent someone asks for by ``name``: a launch's agent by whatever
+    names it (``--agent``, a role's binding, a default), an account to add, a role to bind,
+    an agent to connect. :func:`get_adapter`'s, and ``experimental.ExperimentalAgentOff`` (a
+    ``ValueError`` too) with how to turn it on for one whose experimental switch is off."""
+    adapter = get_adapter(name)
+    if not _on(adapter):
+        raise experimental.ExperimentalAgentOff(experimental.kimi_off())
+    return adapter
+
+
+def offered(name: str | None) -> bool:
+    """Whether the agent ``name`` is the id of is one this install offers (:func:`_on`;
+    :data:`DEFAULT_AGENT` for ``None``): what a listing of things to choose from keeps, where
+    it lists by a record's agent (the Spawn dialog's accounts). ``False`` for no adapter's."""
+    adapter = _ADAPTERS.get(name or DEFAULT_AGENT)
+    return adapter is not None and _on(adapter)
 
 
 def default_adapter() -> AgentAdapter:
@@ -503,7 +577,9 @@ def default_binary() -> str:
 
 def recorded_adapter(name: str | None) -> AgentAdapter | None:
     """The adapter a recorded ``agent`` names: :data:`DEFAULT_AGENT`'s for ``None`` (a
-    record from before adapters), ``None`` for one this install does not know."""
+    record from before adapters), ``None`` for one this build does not know. One whose
+    experimental switch is off is still the record's (:func:`_on`): the session it names runs
+    that agent, and is read, typed into and ended as that agent's."""
     return _ADAPTERS.get(name or DEFAULT_AGENT)
 
 
@@ -518,7 +594,7 @@ def adapter_for_binary(binary: str) -> AgentAdapter | None:
     and the cost of being wrong is one unknown flag on a program the operator named after
     it. Anything else (``claude2``, ``claude-next``, ``aider``) is no agent's by name."""
     name = executable_name(binary)
-    return next((adapter for adapter in adapters() if name == adapter.binary), None)
+    return next((adapter for adapter in _ADAPTERS.values() if name == adapter.binary), None)
 
 
 def stage_mark_of(name: str) -> str:
@@ -551,7 +627,10 @@ def model_owner(model: str | None) -> str | None:
     CLI's), which :func:`model_runner` places."""
     if not model or not model.strip():
         return None
-    owners = [adapter.id for adapter in adapters() if adapter.claims_model(model)]
+    # Every adapter's claim, one whose experimental switch is off too: whose a model is does
+    # not turn on a switch. Asked of the offered alone, a Kimi model read as Claude Code's own
+    # with Kimi Code off, and skipped the rung that names the Kimi slot to enable.
+    owners = [adapter.id for adapter in _ADAPTERS.values() if adapter.claims_model(model)]
     return owners[0] if len(owners) == 1 else None
 
 

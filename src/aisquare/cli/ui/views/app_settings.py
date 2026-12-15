@@ -159,7 +159,7 @@ from aisquare.cli.ui.views.settings_captain import ExperimentalSection
 from aisquare.cli.ui.views.start_at_login import StartAtLogin
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import experimental, paths, personas
-from aisquare.core.agent_adapters import adapters, get_adapter
+from aisquare.core.agent_adapters import adapters, get_adapter, registered
 from aisquare.core.agent_adapters.codex import APPROVAL_POLICIES
 from aisquare.core.agent_adapters.types import (
     AgentAdapter,
@@ -587,14 +587,17 @@ fields', :data:`ROLE_ID_PREFIX`) and never a fixed id (those are ``bindings-…`
 CALLED_OUT = tuple(
     dict.fromkeys(
         name
-        for adapter in adapters()
+        for adapter in registered()
         if adapter.accounts is not None
         for name in (adapter.accounts.home_env, *adapter.accounts.extra_env)
     )
 )
 """The binding variables the section shows with their values: which directory the role's
 agent runs (each agent's home variable) and where it keeps its temp files (its accounts'
-``extra_env``): the doctor's ``role bindings`` row names the same."""
+``extra_env``): the doctor's ``role bindings`` row names the same. Every agent's this build
+has (``registered``), one behind an experimental switch that is off too: a binding that names
+its home is that agent's whatever the switch says, and a table built at import asks no switch
+(that reads the config)."""
 
 
 def binding_widget_id(kind: str, role: str) -> str:

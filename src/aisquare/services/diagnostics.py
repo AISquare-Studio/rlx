@@ -4614,26 +4614,47 @@ def _check_code_index(cwd: Path | None = None) -> DoctorCheck:
 
 
 def _experimental_check() -> DoctorCheck:
-    """``experimental: captain off, remote on``: both switches of Settings' *Experimental*
-    (#46), each with what decides it when that is not the config alone.
+    """``experimental: captain off, remote on, kimi off``: the switches of
+    ``core.experimental`` (the captain's and Remote's are Settings' *Experimental*, #46;
+    native Kimi Code's is the config's alone), each with what decides it when that is not the
+    config alone.
 
-    Ok either way: off is how each ships (``core.experimental``). While one is off, the row
-    says how to turn it on: by command at a shell, by Settings in rlx (R13).
+    Ok either way: off is how each ships. While one is off, the row says how to turn it on: by
+    command at a shell; in rlx (R13) by Settings, and for Kimi Code, which has no box there,
+    by its line of the config.
     """
     captain = experimental.captain_enabled()
     remote = experimental.remote_enabled()
+    kimi = experimental.kimi_enabled()
     detail = (
         f"captain {_switch_state(captain, experimental.captain_forced(), experimental.CAPTAIN_ENV)}"
         f", remote {_switch_state(remote, experimental.remote_forced(), experimental.REMOTE_ENV)}"
     )
     if remote and experimental.remote_forced() is None and _remote_undecided():
         detail += " (set up before it had a switch)"
-    if not (captain and remote):
-        names = [name for name, on in (("captain", captain), ("remote", remote)) if not on]
+    detail += f", kimi {_switch_state(kimi, experimental.kimi_forced(), experimental.KIMI_ENV)}"
+    keys = [
+        key
+        for key, on in (
+            ("experimental.captain", captain),
+            ("experimental.remote", remote),
+            ("experimental.kimi", kimi),
+        )
+        if not on
+    ]
+    if keys:
+        settings = "in Settings > App settings > Experimental"
+        config = f"with {experimental.KIMI_IN_CONFIG}"
+        if captain and remote:
+            in_rlx = f" — turn it on {config}"
+        elif kimi:
+            in_rlx = f" — turn one on {settings}"
+        else:
+            in_rlx = f" — turn one on {settings}, or native Kimi Code {config}"
         detail += prog.detail_advice(
             " — turn one on with: "
-            + " or ".join(f"{prog.word()} config set experimental.{name} true" for name in names),
-            app=" — turn one on in Settings > App settings > Experimental",
+            + " or ".join(f"{prog.word()} config set {key} true" for key in keys),
+            app=in_rlx,
         )
     return _ok("experimental", detail)
 

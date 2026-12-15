@@ -39,7 +39,7 @@ from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
 from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
-from aisquare.core import claude_sharing, kimi_accounts
+from aisquare.core import claude_sharing, experimental, kimi_accounts
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import (
     adapters,
@@ -47,6 +47,8 @@ from aisquare.core.agent_adapters import (
     claude_provider,
     default_adapter,
     get_adapter,
+    registered,
+    requested_adapter,
     stage_mark_of,
 )
 from aisquare.core.agent_adapters.types import held_secrets, stage_mark
@@ -99,12 +101,17 @@ def whose_account_help() -> str:
     claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
     Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
     (:func:`_other_agents_choice`), and a help is drawn before anything is looked at
-    (decision 103). ``--agent`` takes it all the same."""
+    (decision 103). ``--agent`` takes it all the same.
+
+    Drawn as this module is imported, so from the agents this build has (``registered``),
+    never the ones offered (``adapters``): that walk asks an experimental agent's switch,
+    which reads the config, and an import reads no file of a home. The two say the same
+    here: an agent behind a switch is an opt-in one."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
-        for each in adapters()
+        for each in registered()
         if each.accounts is not None and each is not first and not each.accounts.opt_in
     ]
     return f"Whose account: {' or '.join(named)}."
@@ -252,6 +259,12 @@ def _agent(raw: str | None) -> str:
     """``--agent``'s value as an adapter id with account slots (``claude-code`` unless given)."""
     if raw is None:
         return core.AGENT
+    try:
+        requested_adapter(raw)
+    except experimental.ExperimentalAgentOff as exc:
+        fail(str(exc), error="usage", ref=raw, hint=str(exc))
+    except ValueError:
+        pass  # a name no adapter has: refused below, with the agents that have accounts
     agents = core.account_agents()
     if raw not in agents:
         fail(
@@ -1930,8 +1943,9 @@ def _part_word(change: accounts_service.PartChange) -> str:
 def _share_help() -> str:
     """The ``share`` command's help, from what each agent's adapter declares
     (``AgentAccounts.share_parts``): its parts, the merged one's directory and which are
-    experimental."""
-    agents = core.account_agents()
+    experimental. Drawn as this module is imported, so from the agents this build has, as
+    :func:`whose_account_help` is; an agent that declares no part is not named."""
+    agents = [adapter.id for adapter in registered() if adapter.accounts is not None]
     declared = [
         f"{core.agent_label(agent)}: {', '.join(part.name for part in parts)}"
         for agent in agents
