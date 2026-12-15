@@ -1,11 +1,11 @@
-# Kimi Code CLI agents on a Kimi Business seat (beta)
+# Kimi Code CLI agents on a Kimi Business seat (experimental)
 
 This page is for a developer whose team gave them a seat in a Kimi Business workspace and
 who wants rlx's agents to run on it. It takes about fifteen minutes, start to finish.
 
-The route is rlx's native Kimi Code agent: rlx runs Kimi's own `kimi` binary, which signs
-in with Kimi's own `kimi login`. That agent lives on the `rc/kimi-cli` branch and is in beta.
-It is not in a release yet.
+The route is rlx's native Kimi Code agent: rlx runs Kimi's own `kimi` binary, which signs in
+with Kimi's own `kimi login`. That agent is experimental in rlx 0.10.5: it works, it is new,
+and it may change. It is off until you turn it on.
 
 **A Business seat works both ways.** A Kimi API key made in your Business workspace's
 console runs Claude Code on Kimi (`rlx accounts add --kimi`, see [Kimi Code](kimi-code.md)):
@@ -17,34 +17,27 @@ invalid or may have expired"), the key was made outside the Business workspace, 
 has no Kimi Code. Make the key in the Business workspace's console, or ask your admin for a
 seat that includes Kimi Code.
 
-## 1. Install rlx from rc/kimi-cli, and turn Kimi Code on
+## 1. Turn Kimi Code on
 
-rlx installs as a uv tool, as the one-line installer makes it. Reinstall it from the
-branch, then turn the native Kimi Code agent on:
+With rlx 0.10.5 or newer installed, turn the native Kimi Code agent on:
 
 ```sh
-uv tool install --force --python 3.13 --with tiktoken \
-  "aisquare-cli @ git+https://github.com/AISquare-Studio/rlx@rc/kimi-cli"
-uv tool list --show-version-specifiers    # aisquare-cli v0.10.4 [required: git+…@rc/kimi-cli]
 rlx config set experimental.kimi true
 rlx doctor                                # experimental: … kimi on
 ```
 
-On macOS, write `aisquare-cli[tray]` in place of `aisquare-cli` to keep the menu-bar icon.
-
 - **Native Kimi Code is experimental, and off until you turn it on.** While it's off, rlx
   offers no Kimi Code agent or account anywhere, and `--agent kimi` is refused with the
-  command above. If you ran this branch before it had the switch, your Kimi Code accounts
-  are hidden and no new Kimi Code agent starts until you run it. An agent that is already
-  running stays on the board and is handled as before. `rlx config set experimental.kimi
-  false` turns it off again. Claude Code on a Kimi key (`rlx accounts add --kimi`) isn't
-  behind the switch.
+  command above. If you ran the `rc/kimi-cli` branch before it had the switch, your Kimi
+  Code accounts are hidden and no new Kimi Code agent starts until you run it. An agent that
+  is already running stays on the board and is handled as before.
+  `rlx config set experimental.kimi false` turns it off again. Claude Code on a Kimi key
+  (`rlx accounts add --kimi`) isn't behind the switch.
 
-- `rlx --version` reads 0.10.4 for the branch and the release alike. `uv tool list
-  --show-version-specifiers` says which one you have.
-- **To go back to the release:** run `uv tool install --force --python 3.13 --with tiktoken
-  aisquare-cli==0.10.4`. `rlx upgrade --version 0.10.4` won't do it, because it reads the
-  branch as 0.10.4 already.
+- **Coming from the `rc/kimi-cli` branch,** installed from git: rlx 0.10.5 answers the hooks
+  that branch wrote into Kimi Code's `config.toml`, switch on or off, and
+  `rlx agents disconnect kimi` takes them out. Turn the switch on to keep your Kimi Code
+  accounts and agents in view.
 
 ## 2. Install Kimi Code CLI
 
@@ -57,7 +50,7 @@ kimi --version
 
 rlx drives Kimi Code 2.9.0 or newer. 2.9.0 is the oldest rlx drives and the release its
 native tests run on. It has `/workspace`, the command that moves a login to a Business
-workspace. The beta has been used on 2.10.0, but rlx's full native tests haven't
+workspace. It has been used on 2.10.0, but rlx's full native tests haven't
 been run on it yet. 2.10.0 fixes "valid `config.toml` configurations causing errors during
 sign-in, sign-out, or workspace switching". rlx writes its hooks into that file, which is why
 step 3 comes before step 5.
@@ -152,8 +145,8 @@ rlx fleet spawn coder --agent kimi --task <n>
 rlx fleet ls
 ```
 
-- **In the TUI:** pick *Kimi Code (beta)* in the Spawn dialog's Agent field. Its Permission
-  field then lists Kimi Code's own modes.
+- **In the TUI:** pick *Kimi Code (experimental)* in the Spawn dialog's Agent field. Its
+  Permission field then lists Kimi Code's own modes.
 - **Every coder on Kimi:** `rlx team bind coder --agent kimi` makes every later coder a Kimi
   agent. `rlx team bind coder --clear` undoes it.
 - **What it starts with:** K3.1 Pro (thinking high) in *Never Ask* (`--auto`), so it works
@@ -164,7 +157,7 @@ rlx fleet ls
   role.
   [Kimi Code (native)](kimi-code.md#kimi-code-native) has the whole table.
 
-What to expect from a Kimi agent in this beta:
+What to expect from a Kimi agent while it is experimental:
 
 - **With no Kimi Code accounts of rlx's own, every Kimi agent runs on your one home,** on
   its login, workspace and plan quota, and stops as limited when that quota runs out. Add and
@@ -189,7 +182,7 @@ What to expect from a Kimi agent in this beta:
 - **A forced *Upgrade Required* screen holds the agent.** rlx doesn't type its first prompt
   into that screen. The agent shows as at a dialog of its own until you choose in its pane.
 
-## What's left before rc/kimi-cli ships in a release
+## What's left while it is experimental
 
 - **KB4, the hand-over resumes the same Kimi Code session** instead of starting fresh with
   a brief. Its draft branch, `fleet/solar-sparrow/01m933cf-kimi-kb4-carry`, isn't in a PR yet.
@@ -198,9 +191,6 @@ What to expect from a Kimi agent in this beta:
   `[experimental]`, which isn't this switch: that route is released, and never behind one)
   and [#772](https://github.com/AISquare-Studio/rlx/pull/772). Task #6 posted a decision on
   each for the owner, who closes them.
-- **Kimi's real refusal reasons:** [#958](https://github.com/AISquare-Studio/rlx/pull/958)
-  (task #2) is in rc/0.10.5 and reaches this branch with the 0.10.5 sync; the workspace
-  reporting reuses its wording.
 - **Measured live, on a Business seat:**
   - a sign-in and a usage read on a throwaway slot;
   - Kimi's access-token lifetime;
@@ -211,7 +201,5 @@ What to expect from a Kimi agent in this beta:
 - **Still to decide:** whether a Kimi agent whose Kimi accounts are full may start fresh on a
   Claude Code or Codex account (`[accounts] cross_agent_handover`), and the reverse. The
   agent ships behind `[experimental] kimi`, off by default.
-- **The release itself:** the branch moves onto a release train, with its CHANGELOG entries
-  and the full Linux, macOS and Windows matrix and install checks green.
 - **Console keys:** settled. A key made in a Business workspace's console runs Claude Code
   on Kimi: a Business-plan key passed rlx's live check on 2026-12-15.

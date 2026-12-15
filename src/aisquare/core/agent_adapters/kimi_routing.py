@@ -169,7 +169,8 @@ def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
             + prog.shell_advice(
                 f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
                 "<slot>), or name another model",
-                app="add one (Accounts, + Add account: Kimi), or choose another Model",
+                app="add one (the ▾ beside + Add, then Kimi Code, on the Accounts page), or "
+                "choose another Model",
             )
         )
     return (
@@ -179,7 +180,7 @@ def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
         + prog.shell_advice(
             f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
             f"<slot>; or {prog.words(*ADD_KIMI_CLI)}), or name another model",
-            app="add one (Accounts, + Add account: Kimi), or choose another Model",
+            app="add one (the ▾ beside + Add, on the Accounts page), or choose another Model",
         )
     )
 

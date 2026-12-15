@@ -6,8 +6,8 @@ on it as they do on any account. Its requests go to Kimi Code's Anthropic-compat
 endpoint, signed with your Kimi Code Console key, and draw on your Kimi Code membership
 quota instead of an Anthropic plan.
 
-rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
-choose that one: see [Kimi Code (native)](#kimi-code-native).
+rlx can also run Kimi Code CLI itself as a fleet agent, as an experiment you turn on. For
+work nobody watches, choose that one: see [Kimi Code (native)](#kimi-code-native).
 
 A Kimi Business seat works both ways: a key made in the Business workspace's console runs
 Claude Code on Kimi (this page), and Kimi's own sign-in runs Kimi Code CLI.
@@ -392,8 +392,8 @@ with `rlx accounts add --kimi`.
 ## Kimi Code (native)
 
 rlx also runs Kimi Code CLI (`kimi`, from npm's `@moonshot-ai/kimi-code`) as a fleet agent
-of its own, in beta. The agent is then Kimi's harness, with its own tools and its own
-permission modes, not Claude Code.
+of its own, experimental in this release: it works, it is new, and it may change. The agent
+is then Kimi's harness, with its own tools and its own permission modes, not Claude Code.
 
 ### Which one to choose
 
@@ -418,8 +418,8 @@ dialog, `rlx accounts add` or the sidebar. Asking for it by name is refused with
 `--agent kimi`, a role bound to it, `rlx team bind <role> --agent kimi` and
 `rlx agents connect kimi`.
 `AISQUARE_EXPERIMENTAL_KIMI=1` turns it on for one shell, and `0` turns it off there.
-`rlx doctor`'s `experimental` row says which it is. Claude Code on a Kimi account
-(`rlx accounts add --kimi`, above) isn't behind the switch.
+`rlx doctor`'s `experimental` row says `kimi on` while it is on. Claude Code on a Kimi
+account (`rlx accounts add --kimi`, above) isn't behind the switch.
 
 The switch decides what rlx offers and starts, not what already runs. A Kimi Code agent
 that is running when you turn it off stays on the board and is handled as before: its hooks
@@ -448,10 +448,10 @@ rlx accounts enable <slot>       # let rlx pick it automatically too
 The sign-in is on kimi.ai unless you add `--region china` (kimi.com). A new account stays
 out of automatic selection until you enable it; `--account <slot>` runs it before that.
 `rlx accounts list` and the Accounts page show its 5-hour and monthly windows, the name it
-signed in as and its plan. In the TUI, the Accounts page's *+ Add account* ▾ lists *Kimi Code
-(native, beta)* beside *Kimi (Claude Code on a Kimi key)*. When an agent's account reaches its
-monthly quota, rlx moves the agent to another enabled Kimi Code account with room, where it
-starts fresh with a hand-off brief.
+signed in as and its plan. In the TUI, the ▾ beside the Accounts page's add button lists
+*Kimi Code (native, experimental)* beside *Kimi (Claude Code on a Kimi key)*. When an
+agent's account reaches its monthly quota, rlx moves the agent to another enabled Kimi Code
+account with room, where it starts fresh with a hand-off brief.
 
 ### On a Kimi Business seat
 
@@ -559,11 +559,11 @@ rlx fleet spawn coder --agent kimi --task <n>
 rlx team bind coder --agent kimi        # every coder from now on
 ```
 
-In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field, or pick a Kimi Code
-account in its Account field: that field lists every agent's accounts, each marked by its agent
-(⬢ for Kimi Code), and the one you pick sets the Agent field. The Permission field then lists
-Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's *Permission
-mode*:
+In the TUI, pick *Kimi Code (experimental)* in the Spawn dialog's Agent field, or pick a
+Kimi Code account in its Account field: while native Kimi Code is on, that field lists every
+agent's accounts, each marked by its agent (⬢ for Kimi Code), and the one you pick sets the
+Agent field. The Permission field then lists Kimi Code's own modes for each rlx permission
+it can run, and hides Claude Code's *Permission mode*:
 
 | rlx permission | Kimi Code mode |
 | --- | --- |

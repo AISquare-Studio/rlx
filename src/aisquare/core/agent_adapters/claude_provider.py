@@ -92,7 +92,7 @@ REGION_LABELS: Mapping[str, str] = MappingProxyType(
 LABEL: Final = "Kimi Code"
 
 MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
-"""What the Accounts page's *+ Add account* ▾ calls the entry that adds a Kimi-backed slot,
+"""What the ▾ beside the Accounts page's add button calls the entry that adds a Kimi-backed slot,
 beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native,
 experimental)" there (``cli.ui.views.accounts.account_kinds``, #112)."""
 

@@ -377,8 +377,17 @@ def test_every_hint_that_names_the_button_is_true_whichever_kind_it_adds() -> No
     """The Doctor's fix, Welcome's step 2 and first run name the ▾ and the entry to choose from
     it: the button itself may be any kind's by then. Each entry they name is on the ▾, and
     nothing left in the app or its docs names a bare *+ Add account*, or a *+ Add Claude
-    account*, which the page no longer has."""
-    listed = {entry.kind: Text(entry.name).plain for entry in account_kinds(EVERYTHING)}
+    account*, which the page no longer has. An opt-in agent (Kimi Code's) is on the ▾ only
+    where it is installed, so the ▾ is read on a machine with every agent installed."""
+    every = AccountsOverview(
+        claude=EVERYTHING.claude,
+        accounts=EVERYTHING.accounts,
+        installs={
+            agent: ClaudeInstall(installed=True, binary=f"/opt/bin/{agent}", version="1.2.3")
+            for agent in core.account_agents()
+        },
+    )
+    listed = {entry.kind: Text(entry.name).plain for entry in account_kinds(every)}
     for agent in core.account_agents():
         way = agents_service.add_own_account(agent, app=True)
         assert "the ▾ beside + Add, then " in way and way.endswith(", on the Accounts page"), way
