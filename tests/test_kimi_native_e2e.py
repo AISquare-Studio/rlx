@@ -30,10 +30,12 @@ The steps (:data:`STEPS`), each asserting what the owner would see:
    was handed to; its tokens by model and by account (both slots), those of ``k3.1-pro``
    included in the Kimi plan; its brief and its note; and each slot read off nothing, as rlx
    sends a slot's token to Kimi's own hosts alone: "nothing was sent", the stub never asked;
-10. ``fleet spawn`` a reviewer with nothing chosen for it (#9, items 0 and 5): Never Ask, and
-   never Plan mode, whose plan waits for a person ("Ready to build with this plan?") in every
-   mode. It claims its task with an rlx command, nobody asked; told to write a file, its Write
-   tool is refused by rlx's hook and the model reads why; nothing of it ever needs a person.
+10. ``fleet spawn`` a reviewer for that task, now in review, with nothing chosen for it (#9,
+   items 0 and 5): Never Ask, and never Plan mode, whose plan waits for a person ("Ready to
+   build with this plan?") in every mode. It reads the task and posts its verdict with rlx
+   commands, nobody asked (the task stays in review: a reviewer claims nothing); told to
+   write a file, its Write tool is refused by rlx's hook and the model reads why; nothing of
+   it ever needs a person.
 
 A step that fails says which, what the owner should have seen, and every agent's pane. Each has a
 knock-out (``tests/kimi_e2e_site/sitecustomize.py``): ``AISQUARE_KIMI_E2E_KNOCK_OUT=<step>`` breaks
@@ -101,7 +103,7 @@ in the Kimi plan."""
 TITLE = "native e2e task: claim it, hand it over, put it up for review"
 NOTE = "native e2e: carried on after the hand-over"
 REVIEW = "native e2e: done, verify by reading the board"
-REVIEWING = "native e2e task: review it, unattended, and write no file"
+VERDICT = "REVIEW native e2e: read unattended, and no file written"
 READ_ONLY_REFUSAL = "rlx started this agent read-only, so its Write tool changes no file"
 """What a read-only agent's model reads when it calls Write (``kimi_asks``)."""
 
@@ -116,8 +118,8 @@ STEPS: dict[str, str] = {
     "review": "it posts its note and puts its task up for review",
     "seen": "`fleet top`, `metrics`, the Transcript tab and `accounts usage` show the run: its "
     "tokens by model and by account, included in the Kimi plan, and no token sent to the stub",
-    "reviewer": "a reviewer on its defaults claims its task unasked in Never Ask, never in Plan "
-    "mode, and its Write tool is refused: it writes no file and never needs you",
+    "reviewer": "a reviewer on its defaults posts its verdict unasked in Never Ask, never in "
+    "Plan mode, and its Write tool is refused: it writes no file and never needs you",
 }
 """Each step, as what the owner sees: the order the scenario runs them in."""
 
@@ -141,12 +143,16 @@ WAITING: dict[str, Waiting] = {
 _CLAIM = re.compile(r"`(aisquare task claim \S+ --as \S+)`")
 _TAKEN_OVER = re.compile(r"You are (\S+), taking over from a previous session")
 _ITS_TASK = re.compile(r"Your task: .*?\((tsk_\w+)\)")
+_TO_VERIFY = re.compile(r"It awaits your verification.*?`(aisquare task show \S+)`", re.S)
+_YOU_ARE = re.compile(r"You are ([\w-]+)\.")
 
 
 def _model(turn: Turn) -> str | None:
     """The stub's model: it does what its brief says, as a model would. Handed over, it posts its
     note and puts its task up for review; on a task's kickoff, it claims the task the way the
-    brief quotes. Everything else is plain words."""
+    brief quotes; a reviewer, whose brief says its task awaits its verification, reads it the
+    way the brief quotes and posts its verdict as its standing cycle says, a result note
+    (a task in review is nobody's to claim). Everything else is plain words."""
     said = turn.said
     if (who := _TAKEN_OVER.search(said)) and (task := _ITS_TASK.search(said)):
         label = who[1]
@@ -154,6 +160,8 @@ def _model(turn: Turn) -> str | None:
             f'[[bash aisquare note "{NOTE}" --as {label} && aisquare task review {task[1]} '
             f'--note "{REVIEW}" --as {label}]]'
         )
+    if (read := _TO_VERIFY.search(said)) and (who := _YOU_ARE.search(said)):
+        return f'[[bash {read[1]} && aisquare note "{VERDICT}" --kind result --as {who[1]}]]'
     if found := _CLAIM.search(said):
         return f"[[bash {found[1]}]]"
     return None
@@ -486,19 +494,30 @@ def test_a_kimi_coder_claims_asks_is_handed_over_on_its_quota_and_puts_its_task_
             assert not asked, asked
 
         with step(run, "reviewer"):
-            reviewed, _ = team.add_task(REVIEWING, role="reviewer")
-            reviewer = fleet.spawn(kit.project, "reviewer", agent=AGENT, task_id=reviewed.id).agent
+            # What a reviewer is spawned for: a task in review, here the coder's. One that is
+            # todo is a coder's to claim, and rlx tells a reviewer so. It reads from the
+            # project's own folder: the task's branch is checked out in the coder's worktree,
+            # which is still there, and git gives a branch to one worktree.
+            assert run.task(task.id).status == "review"
+            reviewer = fleet.spawn(
+                kit.project, "reviewer", agent=AGENT, task_id=task.id, worktree=False
+            ).agent
             at = reviewer.pane_id
             its_slot = next(slot for slot in run.slots if slot.slot == reviewer.account_slot)
             kit.until(
                 lambda: kit.row(reviewer.label).first_prompt == "acked", 120, "its kickoff", at
             )
             its = kit.until(lambda: kit.row(reviewer.label).session_id, 120, "its session id", at)
-            # Its claim is an rlx command, and nobody approves anything here: in Plan mode, or
-            # asked, it would never be claimed.
-            kit.until(lambda: run.task(reviewed.id).status == "doing", 120, "its task claimed", at)
-            assert run.task(reviewed.id).claimed_by == its
-            kit.until(lambda: kit.state(its) == "waiting", 120, "idle after its claim", at)
+            # Its verdict is two rlx commands, and nobody approves anything here: in Plan mode,
+            # or asked, no verdict would reach the board.
+            kit.until(
+                lambda: any(kind == "result" and VERDICT in text for kind, text in run.board()),
+                120,
+                "its verdict on the board",
+                at,
+            )
+            assert run.task(task.id).status == "review", "the task is not a reviewer's to move"
+            kit.until(lambda: kit.state(its) == "waiting", 120, "idle after its verdict", at)
             reviewing = kit.session(its)
             assert reviewing is not None and reviewing.native_session_id
             journalled = kimi.session_mode(its_slot.config_dir, reviewing.native_session_id)
