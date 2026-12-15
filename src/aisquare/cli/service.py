@@ -164,6 +164,89 @@ def service_stop() -> None:
     _say({"stopped": stopped}, f"stopped the {SERVICE}" if stopped else f"no {SERVICE} runs")
 
 
+@app.command("stop-agents", hidden=True)
+def service_stop_agents(
+    quit_service: Annotated[
+        bool,
+        typer.Option(
+            "--quit",
+            help="Stop the service too, once the agents have stopped: the menu bar's "
+            "'Quit rlx and stop agents'.",
+        ),
+    ] = False,
+) -> None:
+    """Stop every agent rlx runs and end its tmux server; the next time rlx opens, each one
+    comes back with its session resumed (QR1: ``services.quit_choices.stop_agents``, what the
+    app's 'Quit rlx and stop agents' runs). The menu bar hands it to a detached rlx."""
+    from aisquare.services import quit_choices
+
+    stopped = quit_choices.stop_agents(on_step=_step)
+    data: dict[str, Any] = {
+        "stopped": [agent.label for agent in (*stopped.paused, *stopped.stopped)],
+        "failed": [list(pair) for pair in stopped.failed],
+        "left": [list(pair) for pair in stopped.left],
+        "server": stopped.server.state,
+        "to_bring_back": len(stopped.recorded),
+    }
+    if not get_state().json_output:
+        for line in stopped.lines():
+            stdout_console().print(line, markup=False, highlight=False)
+    if quit_service:
+        service_stop_quietly(data)
+    if get_state().json_output:
+        typer.echo(json.dumps(data))
+
+
+@app.command("restart-agents", hidden=True)
+def service_restart_agents() -> None:
+    """Stop every agent rlx runs, end its tmux server, and bring every one back at once, its
+    session resumed, on a new tmux server whose environment is taken now (QR1:
+    ``services.quit_choices.restart_agents``, what the app's 'Restart agents' runs)."""
+    from aisquare.services import quit_choices
+
+    restarted = quit_choices.restart_agents(on_step=_step)
+    data: dict[str, Any] = {
+        "stopped": restarted.stopped.count,
+        "resumed": restarted.brought.resumed,
+        "fresh": restarted.brought.fresh,
+        "failed": [list(pair) for pair in (*restarted.stopped.failed, *restarted.brought.failed)],
+        "server": restarted.stopped.server.state,
+        "new_server": restarted.new_server,
+        "pid": restarted.new_pid,
+    }
+    if get_state().json_output:
+        typer.echo(json.dumps(data))
+        return
+    for line in restarted.lines():
+        stdout_console().print(line, markup=False, highlight=False)
+
+
+def _step(line: str) -> None:
+    """One agent stopped or brought back, said as it happens (not under ``--json``)."""
+    if not get_state().json_output:
+        stdout_console().print(f"  {line}", markup=False, highlight=False)
+
+
+def service_stop_quietly(data: dict[str, Any]) -> None:
+    """``service stop``'s own steps, its outcome put on ``data`` rather than printed alone."""
+    from aisquare.services import service_host
+
+    with contextlib.suppress(OSError):
+        service_host.mark_stopped_by_you()
+    try:
+        data["service_stopped"] = service_host.stop_service()
+    except service_host.ServiceError as exc:
+        data["service_stopped"] = False
+        data["service_error"] = str(exc)
+    if not get_state().json_output:
+        line = (
+            f"stopped the {SERVICE}"
+            if data["service_stopped"]
+            else data.get("service_error", f"no {SERVICE} runs")
+        )
+        stdout_console().print(line, markup=False, highlight=False)
+
+
 @app.command("restart")
 def service_restart() -> None:
     """Stop the service if it runs, and start it again."""

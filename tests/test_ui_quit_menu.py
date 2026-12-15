@@ -1,0 +1,296 @@
+"""asq's *Quit…* menu (QR1), through the real app: ``Q`` and the palette open it, ``q`` still
+quits at once, and the two choices that stop agents ask in one line before they act.
+
+What a choice does is ``services.quit_choices`` (tests/test_quit_and_restart.py); here its three
+functions are recorded where they live, so a test sees the app call the very ones the menu
+bar's commands call, and nothing reaches a fleet. The plan the menu counts is scripted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, TypeVar
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import Button, OptionList, Static
+
+from aisquare.cli.ui import quit_menu
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.quit_menu import QuitMenu
+from aisquare.models import FleetAgent
+from aisquare.services import quit_choices
+from tests import toast_log
+from tests.test_ui_shell import seed, settle, shown, status
+from tests.ui_workers import settle_until
+
+T = TypeVar("T")
+SIZE = (120, 40)
+
+
+def _agents() -> tuple[FleetAgent, ...]:
+    return (
+        status("prj_a", "manager", "manager", "working").agent,
+        status("prj_a", "reviewer-1", "reviewer", "waiting").agent,
+        status("prj_b", "manager", "manager", "waiting").agent,
+    )
+
+
+@dataclass
+class Calls:
+    """The service's three functions, recorded: what the app asked of each."""
+
+    plan: quit_choices.Plan = field(default_factory=lambda: quit_choices.Plan(running=_agents()))
+    stops: int = 0
+    restarts: int = 0
+    brought: int = 0
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Calls:
+    seed(tmp_path, ("prj_a", "alpha", "amber-otter"), ("prj_b", "beta", "blue-heron"))
+    seen = Calls()
+
+    def stop(**kwargs: Any) -> quit_choices.Stopped:
+        seen.stops += 1
+        return quit_choices.Stopped(
+            paused=list(_agents()),
+            server=quit_choices.ServerEnd("ended"),
+            recorded=tuple(quit_choices._kept(a, paused=True) for a in _agents()),
+        )
+
+    def restart(**kwargs: Any) -> quit_choices.Restarted:
+        seen.restarts += 1
+        brought = quit_choices.BroughtBack(resumed=["manager (alpha)"])
+        stopped = quit_choices.Stopped(
+            paused=list(_agents()[:1]), server=quit_choices.ServerEnd("ended")
+        )
+        return quit_choices.Restarted(stopped, brought, old_pid=1, new_pid=2)
+
+    monkeypatch.setattr(quit_choices, "plan", lambda: seen.plan)
+    monkeypatch.setattr(quit_choices, "stop_agents", stop)
+    monkeypatch.setattr(quit_choices, "restart_agents", restart)
+    return seen
+
+
+def drive(fn: Callable[[Pilot[None]], Awaitable[T]], **options: Any) -> tuple[T, FleetApp]:
+    async def run() -> tuple[T, FleetApp]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], **options)
+        async with app.run_test(size=SIZE, notifications=True) as pilot:
+            await pilot.pause()
+            await settle(app)
+            return await fn(pilot), app
+
+    return asyncio.run(run())
+
+
+async def _open(pilot: Pilot[None]) -> QuitMenu:
+    app = pilot.app
+    await pilot.press("Q")
+    await settle_until(
+        app, lambda: isinstance(app.screen, QuitMenu) and app.screen.plan is not None
+    )
+    menu = app.screen
+    assert isinstance(menu, QuitMenu)
+    return menu
+
+
+async def _choose(pilot: Pilot[None], menu: QuitMenu, choice: str) -> None:
+    options = menu.query_one(OptionList)
+    options.highlighted = options.get_option_index(choice)
+    await pilot.press("enter")
+    await settle(pilot.app)  # type: ignore[arg-type]
+
+
+def _words(menu: QuitMenu) -> list[str]:
+    options = menu.query_one(OptionList)
+    return [str(options.get_option_at_index(i).prompt).split("\n")[0] for i in range(3)]
+
+
+def test_q_still_quits_at_once_with_no_menu(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> bool:
+        await pilot.press("q")
+        await pilot.pause()
+        return any(isinstance(screen, QuitMenu) for screen in pilot.app.screen_stack)
+
+    menu_seen, app = drive(go)
+    assert not menu_seen and not app.is_running
+    assert (calls.stops, calls.restarts) == (0, 0)
+
+
+def test_shift_q_opens_the_three_choices_counting_what_runs(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[list[str], str, str]:
+        menu = await _open(pilot)
+        return (
+            _words(menu),
+            shown(menu.query_one("#quit-state", Static)),
+            shown(menu.query_one("#quit-title", Static)),
+        )
+
+    (words, state, title), _app = drive(go)
+    assert title == "Quit rlx"
+    assert words == ["Quit rlx", "Quit rlx and stop agents", "Restart agents"]
+    assert state == "3 agents in 2 projects running."
+    assert (calls.stops, calls.restarts) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("choice", "question", "button"),
+    [
+        (
+            quit_menu.QUIT_AND_STOP,
+            "Stop 3 agents in 2 projects and quit rlx?",
+            "Stop agents and quit rlx",
+        ),
+        (quit_menu.RESTART_AGENTS, "Restart 3 agents in 2 projects?", "Restart agents"),
+    ],
+    ids=["stop", "restart"],
+)
+def test_each_choice_that_stops_agents_asks_one_line_first_and_escape_goes_back(
+    calls: Calls, choice: str, question: str, button: str
+) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[str, str, bool, bool, bool]:
+        menu = await _open(pilot)
+        await _choose(pilot, menu, choice)
+        asked = shown(menu.query_one("#quit-question", Static))
+        label = str(menu.query_one("#quit-yes", Button).label)
+        await pilot.press("escape")
+        await settle(pilot.app)  # type: ignore[arg-type]
+        back = menu.query_one(OptionList).display and not menu.query_one("#quit-ask").display
+        await pilot.press("escape")
+        await settle(pilot.app)  # type: ignore[arg-type]
+        return asked, label, back, isinstance(pilot.app.screen, QuitMenu), pilot.app.is_running
+
+    (asked, label, back, still_open, running), _app = drive(go)
+    assert (asked, label) == (question, button)
+    assert back and not still_open and running, "escape: back to the three, then closed"
+    assert (calls.stops, calls.restarts) == (0, 0), "nothing acted on"
+
+
+def test_quit_and_stop_runs_the_stop_then_quits_and_says_who_comes_back(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        menu = await _open(pilot)
+        await _choose(pilot, menu, quit_menu.QUIT_AND_STOP)
+        await pilot.press("enter")  # the yes has the focus
+        await settle_until(pilot.app, lambda: not pilot.app.is_running or calls.stops)
+
+    _, app = drive(go)
+    assert calls.stops == 1 and calls.restarts == 0
+    assert not app.is_running, "rlx quit once the agents had stopped"
+    assert app.quit_line is not None
+    assert app.quit_line.splitlines() == [
+        "rlx quit: stopped 3 agents in 2 projects; rlx's tmux server ended",
+        "3 agents come back, resumed, the next time rlx opens",
+    ]
+
+
+def test_restart_agents_runs_the_restart_and_rlx_stays_open(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[list[str], bool]:
+        told = toast_log.record(pilot.app)
+        menu = await _open(pilot)
+        await _choose(pilot, menu, quit_menu.RESTART_AGENTS)
+        await pilot.press("enter")
+        await settle_until(pilot.app, lambda: len(told) >= 2)
+        return told, pilot.app.is_running
+
+    (told, running), _app = drive(go)
+    assert calls.restarts == 1 and calls.stops == 0
+    assert running
+    assert told[0] == "Restarting 3 agents in 2 projects"
+    assert "brought back 1 agent" in told[1] and "is new (pid 2)" in told[1]
+
+
+def test_quit_rlx_from_the_menu_quits_as_q_does(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> None:
+        menu = await _open(pilot)
+        await _choose(pilot, menu, quit_menu.QUIT)
+
+    _, app = drive(go)
+    assert not app.is_running and (calls.stops, calls.restarts) == (0, 0)
+
+
+def test_with_no_tmux_the_two_that_stop_agents_are_greyed_and_say_why(calls: Calls) -> None:
+    calls.plan = quit_choices.Plan(no_tmux="tmux is not installed")
+
+    async def go(pilot: Pilot[None]) -> tuple[str, list[bool]]:
+        menu = await _open(pilot)
+        options = menu.query_one(OptionList)
+        disabled = [options.get_option_at_index(i).disabled for i in range(3)]
+        return shown(menu.query_one("#quit-state", Static)), disabled
+
+    (state, disabled), _app = drive(go)
+    assert state == quit_menu.NO_TMUX
+    assert disabled == [False, True, True]
+
+
+def test_the_palette_offers_quit_and_opens_the_same_menu(calls: Calls) -> None:
+    async def go(pilot: Pilot[None]) -> tuple[list[str], bool]:
+        app = pilot.app
+        assert isinstance(app, FleetApp)
+        commands = {command.title: command for command in app.get_system_commands(app.screen)}
+        commands["Quit…"].callback()
+        await settle_until(app, lambda: isinstance(app.screen, QuitMenu))
+        return sorted(commands), isinstance(app.screen, QuitMenu)
+
+    (titles, opened), _app = drive(go)
+    assert "Quit…" in titles and opened
+
+
+def test_the_start_brings_back_the_agents_the_last_quit_stopped(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    told = toast_log.record_from_start(monkeypatch, FleetApp)
+
+    def bring_back() -> quit_choices.BroughtBack:
+        asked.append(1)
+        return quit_choices.BroughtBack(resumed=["manager (alpha)", "reviewer-1 (alpha)"])
+
+    async def go(pilot: Pilot[None]) -> None:
+        await settle_until(pilot.app, lambda: told)
+
+    drive(go, bring_back=bring_back)
+    assert asked == [1], "once, at the start"
+    assert told == ["brought back 2 agents"]
+
+
+def test_an_app_a_test_builds_brings_nothing_back(calls: Calls) -> None:
+    """Only the asq a person opens (``run_ui``) brings agents back: a test's app has none."""
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        return [w.name for w in pilot.app.workers]
+
+    names, _app = drive(go)
+    assert quit_menu.BRING_BACK_WORKER not in names
+
+
+def test_q_waits_for_a_stop_of_every_agent(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    gate = threading.Event()
+
+    def slow_restart(**kwargs: Any) -> quit_choices.Restarted:
+        gate.wait(10)
+        return quit_choices.Restarted(quit_choices.Stopped(), quit_choices.BroughtBack())
+
+    monkeypatch.setattr(quit_choices, "restart_agents", slow_restart)
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, list[str]]:
+        told = toast_log.record(pilot.app)
+        menu = await _open(pilot)
+        await _choose(pilot, menu, quit_menu.RESTART_AGENTS)
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("q")
+        await pilot.pause()
+        running = pilot.app.is_running
+        gate.set()
+        await settle(pilot.app)  # type: ignore[arg-type]
+        return running, told
+
+    (running, told), _app = drive(go)
+    assert running, "q refused while the restart runs"
+    assert any("the restart of every agent is still running" in line for line in told)

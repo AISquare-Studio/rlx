@@ -10,8 +10,9 @@ The part, every :data:`TRAY_SECONDS`:
 
 - starts the child when the tray is wanted (``[tray] enabled``, an OS with a tray in this
   release, the ``tray`` extra installed, a session with a place for an icon) and none runs;
-- says, in the child's health, which agents run, for the menu's line and *Quit rlx*'s
-  question: the one count upgrade and uninstall act on (``lifecycle.running_fleet``);
+- says, in the child's health, which agents run and in how many projects, for the menu's line
+  and the questions of *Quit rlx*, *Quit rlx and stop agents* and *Restart agents* (QR1): the
+  one count upgrade and uninstall act on (``lifecycle.running_fleet_tally``);
 - starts it again after a crash, but starts it at most :data:`TRAY_TRIES` times per service
   start, the first start included; and never again after an exit that means there is no tray
   here (``tray.NO_TRAY_EXITS``), but for Linux's *no place for an icon*, which a login may
@@ -391,11 +392,12 @@ def _tray_shown(pid: int) -> bool:
     return False
 
 
-def _running_agents() -> list[str]:
+def _running_agents() -> tuple[list[str], int]:
+    """The running agents' names, and how many projects they run in (QR1's question)."""
     from aisquare.services import lifecycle
 
-    live, _unlistened, _error = lifecycle.running_fleet()
-    return list(live)
+    live, projects = lifecycle.running_fleet_tally()
+    return list(live), projects
 
 
 class TrayPart:
@@ -410,7 +412,7 @@ class TrayPart:
         *,
         why_not: Callable[[Callable[[], Mapping[str, str]]], str | None] = _why_not_in,
         spawn: Callable[[Sequence[str], Mapping[str, str]], subprocess.Popen[bytes]] | None = None,
-        agents: Callable[[], list[str]] = _running_agents,
+        agents: Callable[[], list[str] | tuple[list[str], int]] = _running_agents,
         settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
         session: Callable[[], dict[str, str]] = session_env,
         host_here: Callable[[Mapping[str, str]], bool | None] = _host_here,
@@ -423,6 +425,8 @@ class TrayPart:
         self._spawn = spawn
         self._list_agents = agents
         self._agents: list[str] = []
+        self._projects: int | None = None
+        """How many projects :attr:`_agents` run in, when the lister says (QR1)."""
         self._listed_at = 0.0
         """The running agents the menu names, and when they were listed: every
         :data:`TRAY_SECONDS`, never on a look for the icon alone (one ``tmux`` call per server,
@@ -493,10 +497,12 @@ class TrayPart:
         elif not shown and now - self._started_at < SHOWN_LOOK_UNTIL:
             self.every = SHOWN_LOOK_SECONDS  # the child's own wait: said soon after it ends
         if not soon or now - self._listed_at >= TRAY_SECONDS:  # the menu's names, every 30 s
-            self._agents, self._listed_at = self._listed(), now
+            (self._agents, self._projects), self._listed_at = self._listed(), now
         agents = self._agents
         detail = f"the tray runs (pid {running.pid})"
         extra: dict[str, Any] = {"agents": agents[:AGENTS_KEPT], "agents_running": len(agents)}
+        if self._projects is not None:
+            extra["projects_running"] = self._projects
         if self._linux:  # macOS's menu bar takes its icon as it starts: its status is as it was
             extra["shown"] = shown
         return PartHealth(
@@ -576,12 +582,16 @@ class TrayPart:
         # its Open rlx starts, are the desktop's, never the service's from before it.
         return spawn(selfcli.argv_for(args, module=TRAY_MODULE), session)
 
-    def _listed(self) -> list[str]:
+    def _listed(self) -> tuple[list[str], int | None]:
+        """The running agents' names, and the projects they run in when the lister says."""
         try:
-            return self._list_agents()
+            listed = self._list_agents()
         except Exception:  # the fleet unreadable: the menu says no names, the tray runs on
             _log.warning("the tray part could not list the running agents", exc_info=True)
-            return []
+            return [], None
+        if isinstance(listed, tuple):
+            return list(listed[0]), listed[1]
+        return list(listed), None
 
     def stop_part(self) -> None:
         child, self._child = self._child, None

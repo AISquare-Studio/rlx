@@ -138,12 +138,14 @@ def test_the_menu_opens_rlx_first_then_restarts_quits_and_says_how_things_are() 
         ("Open rlx", OPEN),
         ("Restart rlx", RESTART),
         ("Quit rlx…", QUIT),
+        ("Quit rlx and stop agents…", tray.QUIT_AND_STOP),
+        ("Restart agents…", tray.RESTART_AGENTS),
         ("", None),
         ("2 agents running", None),
         ("Accounts with room: 2 of 3", None),
     ]
     assert rows[0].default and not any(row.default for row in rows[1:])
-    assert rows[3].separator
+    assert rows[5].separator
 
 
 def test_on_linux_quit_is_a_submenu_that_asks() -> None:
@@ -819,6 +821,8 @@ def test_the_menu_is_laid_out_and_its_clicks_act() -> None:
         "Open rlx",
         "Restart rlx",
         "Quit rlx…",
+        "Quit rlx and stop agents…",
+        "Restart agents…",
         "-",
         "2 agents running",
         "Accounts with room: 2 of 3",
@@ -860,7 +864,7 @@ def test_the_menu_is_laid_out_and_its_clicks_act() -> None:
         (children[1][0], "clicked", ("s", ""), 0),
     )
     assert recorder.acted == [RESTART, QUIT_NOW]
-    status_line = rows[4][0]
+    status_line = rows[6][0]
     (prop,) = _replies(
         item,
         tray_linux.MENU_PATH,
@@ -1093,21 +1097,30 @@ def test_the_macos_menu_is_built_from_the_rows_with_the_quit_alert_asked_first(
         "Open rlx",
         "Restart rlx",
         "Quit rlx…",
+        "Quit rlx and stop agents…",
+        "Restart agents…",
         "",
         "1 agent running",
         "Accounts with room: 2 of 3",
     ]
-    assert not menu.itemAtIndex_(4).isEnabled() and menu.itemAtIndex_(0).isEnabled()
-    answers = iter([False, True])
+    assert not menu.itemAtIndex_(6).isEnabled() and menu.itemAtIndex_(0).isEnabled()
+    answers = iter([False, True, True, True])
     asked: list[str] = []
 
-    def ask(tray_shown: Tray) -> bool:
-        asked.append(tray_shown.question()[0])
+    def ask(tray_shown: Tray, action: str = QUIT) -> bool:
+        asked.append(tray_shown.question_for(action).title)
         return next(answers)
 
     monkeypatch.setattr(tray_macos, "asked", ask)
     delegate.clicked_(menu.itemAtIndex_(2))  # Quit, cancelled
     delegate.clicked_(menu.itemAtIndex_(2))  # Quit, confirmed
+    delegate.clicked_(menu.itemAtIndex_(3))  # Quit and stop agents, confirmed (QR1)
+    delegate.clicked_(menu.itemAtIndex_(4))  # Restart agents, confirmed (QR1)
     delegate.clicked_(menu.itemAtIndex_(0))  # Open
-    assert asked == ["Quit rlx?", "Quit rlx?"]
-    assert shown.acted == [QUIT_NOW, OPEN]
+    assert asked == [
+        "Quit rlx?",
+        "Quit rlx?",
+        "Stop 1 agent and quit rlx?",
+        "Restart 1 agent?",
+    ], "a status with no project count counts the agents alone"
+    assert shown.acted == [QUIT_NOW, tray.QUIT_AND_STOP_NOW, tray.RESTART_AGENTS_NOW, OPEN]

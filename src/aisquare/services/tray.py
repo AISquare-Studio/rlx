@@ -23,6 +23,13 @@ says. It reads that one table with ``tomllib``, not the config's models, which i
 - Linux: the host's activation (a double-click, or a click, as the desktop has it) opens rlx;
   the menu is the context menu. A StatusNotifierItem has no dialog, so *Quit rlx* opens a
   submenu that says what quitting costs and holds *Quit rlx now*.
+
+QR1's two rows ask the same way, each with the one line the app asks too
+(``services.quit_words``): *Quit rlx and stop agents…* (``rlx service stop-agents --quit``: the
+agents stop, rlx's tmux server ends, and the service with it; the next time rlx opens, each
+agent comes back resumed) and *Restart agents…* (``rlx service restart-agents``: the same stop,
+and every agent back at once on a new tmux server). Both run ``services.quit_choices``, the
+functions the app's own *Quit…* menu runs, in the detached rlx, never in this process.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ from typing import Any, Protocol
 
 from aisquare.core import glyph, selfcli, terminal_app
 from aisquare.core.version import PRODUCT_NAME
+from aisquare.services import quit_words
 from aisquare.services.service_tray import (
     EXIT_NO_EXTRA,
     EXIT_NOT_HERE,
@@ -57,6 +65,29 @@ RESTART = "restart"
 QUIT = "quit"
 """Ask first: macOS's alert. On Linux *Quit rlx* is the submenu that holds :data:`QUIT_NOW`."""
 QUIT_NOW = "quit-now"
+QUIT_AND_STOP = "quit-and-stop"
+"""Ask first, as *Quit rlx* does (QR1): the agents stop and rlx's tmux server ends, then the
+service quits; the next time rlx opens, each agent comes back resumed."""
+QUIT_AND_STOP_NOW = "quit-and-stop-now"
+RESTART_AGENTS = "restart-agents"
+"""Ask first (QR1): every agent stops and comes back at once, on a new tmux server."""
+RESTART_AGENTS_NOW = "restart-agents-now"
+ASKS: dict[str, str] = {
+    QUIT: QUIT_NOW,
+    QUIT_AND_STOP: QUIT_AND_STOP_NOW,
+    RESTART_AGENTS: RESTART_AGENTS_NOW,
+}
+"""Each row that asks before it acts, and the action its yes takes: macOS's alert, Linux's
+submenu."""
+COMMANDS: dict[str, tuple[str, ...]] = {
+    RESTART: ("service", "restart"),
+    QUIT_NOW: ("service", "stop"),
+    QUIT_AND_STOP_NOW: ("service", "stop-agents", "--quit"),
+    RESTART_AGENTS_NOW: ("service", "restart-agents"),
+}
+"""What each action hands a detached rlx (:func:`_spawn_rlx`): QR1's two, ``rlx service
+stop-agents --quit`` and ``restart-agents``, detached as a quit is (the first stops the service
+and with it this tray) and as they take a while."""
 POWER_SAVER = "power-saver"
 """Power saver's check item (PS1): turned the other way by a detached ``rlx power-saver on``
 or ``off``, the one command that saves the switch, as App settings' switch saves it."""
@@ -85,6 +116,9 @@ class Summary:
     running: bool
     agents: tuple[str, ...] = ()
     """The running agents' names, as many as the service keeps (``service_tray.AGENTS_KEPT``)."""
+    projects: int | None = None
+    """How many projects they run in (``projects_running``, QR1); ``None`` from a service
+    that does not say."""
     room: int | None = None
     accounts: int | None = None
     running_count: int | None = None
@@ -106,12 +140,14 @@ def summary_of(record: Mapping[str, Any] | None) -> Summary:
     usage = parts.get("usage") if isinstance(parts.get("usage"), Mapping) else {}
     agents = tray.get("agents") if isinstance(tray, Mapping) else None
     names = tuple(str(name) for name in agents) if isinstance(agents, list) else ()
+    projects = tray.get("projects_running") if isinstance(tray, Mapping) else None
     room = usage.get("room") if isinstance(usage, Mapping) else None
     accounts = usage.get("accounts") if isinstance(usage, Mapping) else None
     total = tray.get("agents_running") if isinstance(tray, Mapping) else None
     return Summary(
         running=True,
         agents=names,
+        projects=_whole(projects),
         room=_whole(room),
         accounts=_whole(accounts),
         running_count=_whole(total),
@@ -161,6 +197,36 @@ def quit_question(agents: Sequence[str], count: int | None = None) -> tuple[str,
         f"{named(agents, count)} {verb} running in tmux, without rlx: no handovers at their "
         "limits, and no Remote."
     )
+
+
+@dataclass(frozen=True)
+class Question:
+    """What a row that asks first asks (:data:`ASKS`): its one line, what it costs, and the
+    button that says yes."""
+
+    title: str
+    detail: str
+    button: str
+
+
+def question_for(action: str, summary: Summary) -> Question:
+    """The question ``action`` (one of :data:`ASKS`) asks, as ``summary`` counts the agents:
+    the same line the app's *Quit…* menu asks (``services.quit_words``)."""
+    agents, projects = summary.count, summary.projects or 0
+    if action == QUIT_AND_STOP:
+        return Question(
+            quit_words.stop_question(agents, projects),
+            quit_words.STOP_DETAIL,
+            quit_words.STOP_AND_QUIT_BUTTON,
+        )
+    if action == RESTART_AGENTS:
+        return Question(
+            quit_words.restart_question(agents, projects),
+            quit_words.RESTART_DETAIL,
+            quit_words.RESTART_BUTTON,
+        )
+    title, detail = quit_question(summary.agents, summary.count)
+    return Question(title, detail, f"Quit {PRODUCT_NAME}")
 
 
 # --- what App settings says: [tray] -----------------------------------------------------------
@@ -260,17 +326,10 @@ def menu_items(
     rows = [
         MenuItem(f"Open {PRODUCT_NAME}", OPEN, default=True),
         MenuItem(f"Restart {PRODUCT_NAME}", RESTART),
+        _asking(f"Quit {PRODUCT_NAME}…", QUIT, summary, ask_in_menu),
+        _asking(f"{quit_words.QUIT_AND_STOP}…", QUIT_AND_STOP, summary, ask_in_menu),
+        _asking(f"{quit_words.RESTART_AGENTS}…", RESTART_AGENTS, summary, ask_in_menu),
     ]
-    if ask_in_menu:
-        _, detail = quit_question(summary.agents, summary.count)
-        rows.append(
-            MenuItem(
-                f"Quit {PRODUCT_NAME}…",
-                children=(MenuItem(detail), MenuItem(f"Quit {PRODUCT_NAME} now", QUIT_NOW)),
-            )
-        )
-    else:
-        rows.append(MenuItem(f"Quit {PRODUCT_NAME}…", QUIT))
     rows.append(SEPARATOR)
     if power_saver is not None:
         rows += [MenuItem(POWER_SAVER_LABEL, POWER_SAVER, checked=power_saver), SEPARATOR]
@@ -278,6 +337,18 @@ def menu_items(
     if error:
         rows.append(MenuItem(error))
     return rows
+
+
+def _asking(label: str, action: str, summary: Summary, ask_in_menu: bool) -> MenuItem:
+    """A row that asks first (:data:`ASKS`): *Quit rlx…*, and QR1's *Quit rlx and stop
+    agents…* and *Restart agents…* after it. On Linux a submenu holding its question and its
+    yes (*Quit rlx* says what quitting costs, the others their one line), on macOS the row
+    whose alert asks."""
+    if not ask_in_menu:
+        return MenuItem(label, action)
+    asked = question_for(action, summary)
+    line = asked.detail if action == QUIT else asked.title
+    return MenuItem(label, children=(MenuItem(line), MenuItem(f"{asked.button} now", ASKS[action])))
 
 
 # --- Open rlx -----------------------------------------------------------------------------------
@@ -511,16 +582,20 @@ class Tray:
         summary = self.summary()
         return quit_question(summary.agents, summary.count)
 
+    def question_for(self, action: str) -> Question:
+        """What macOS's alert asks before ``action``'s yes (:data:`ASKS`), counted now."""
+        return question_for(action, self.summary())
+
     def act(self, action: str) -> None:
         """Do what a row's ``action`` names; what went wrong is the menu's next line."""
         self.error = None
         try:
             if action == OPEN:
                 self.open_rlx()
-            elif action == RESTART:
-                _spawn_rlx(["service", "restart"])
-            elif action == QUIT_NOW:
-                _spawn_rlx(["service", "stop"])
+            elif action in COMMANDS:
+                _spawn_rlx(list(COMMANDS[action]))
+            elif action in ASKS:
+                return  # the backend asks first, then acts on its yes (COMMANDS)
             elif action == POWER_SAVER:
                 on = self.power_saver()
                 if on is None:

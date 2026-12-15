@@ -241,8 +241,9 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "project switch", "project unpin", "remote allow-write", "remote install-page", "remote needs",
     "remote regenerate-password", "remote revoke", "remote serve", "remote status", "reports list",
     "reports prune", "reports seal", "reports show", "reports stats", "service install",
-    "service refresh", "service restart", "service run", "service start", "service status",
-    "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
+    "service refresh", "service restart", "service restart-agents", "service run",
+    "service start", "service status", "service stop", "service stop-agents", "service sweep",
+    "service tray", "service uninstall", "share off", "share on",
     "share preview", "share reset-id", "share status", "star reset", "star status", "task add",
     "task block", "task claim",
     "task done", "task drop", "task list", "task next", "task release", "task reopen",
@@ -263,8 +264,8 @@ HYPHENATED_COMMANDS = (
     "allow-write", "app-entry", "auto-stop", "before-limit", "compact-check", "hand-over",
     "install-page", "manager-policy", "move-home", "post-root", "power-saver", "read-env-file",
     "refresh-hooks",
-    "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
-    "user-prompt-submit",
+    "regenerate-password", "reset-id", "restart-agents", "session-end", "session-start",
+    "stop-agents", "stop-failure", "user-prompt-submit",
 )  # fmt: skip
 """Every hyphenated name in rlx's CLI (``regenerate-password``, ``read-env-file``): a word no
 prose has, a command wherever it stands. A test holds this to the CLI."""

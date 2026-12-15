@@ -247,6 +247,18 @@ in rlx's blue. Its menu:
 - **Quit rlx…** stops the service, after asking. Your agents keep running in tmux. The question
   names them, and says what they lose while the service is stopped: hand-overs at their limits,
   and Remote.
+- **Quit rlx and stop agents…** stops every agent rlx runs, ends rlx's tmux server, then stops
+  the service, after asking how many agents in how many projects will stop. The next time rlx
+  opens, each agent comes back with its session resumed, as after a reboot. An agent in the
+  middle of a turn loses only that turn.
+- **Restart agents…** stops every agent rlx runs and brings each one back at once, its session
+  resumed, on a new tmux server whose environment is taken now. The service keeps running. It
+  asks first, with the same count.
+
+  The app has the same three choices: press `Q` from the sidebar (or *Quit…* in the command
+  palette). `q` still quits at once, leaving the agents working. Either way, only rlx's own
+  agents and its own tmux server are stopped. A tmux server that still holds a session rlx did
+  not start keeps running, and rlx says so.
 - Two lines say how many agents are running and how many accounts have room.
 
 **Opening rlx with a double-click.** On Linux, activating the icon opens rlx (a double-click, or
@@ -360,12 +372,16 @@ whose fleet is live.
 4. **Quit rlx…**: the question names the running agents. Cancel keeps the service; Quit stops
    it. The icon goes, `rlx service status` says it isn't running, and the agents' tmux panes are
    still there.
-5. In App settings ▸ User preferences ▸ Tray, pick the `r\x` mark, then each colour: the icon
+5. With two agents running, **Restart agents…**: the question counts them. Restart: each comes
+   back with its session resumed, and `tmux -L asq display -p '#{pid}'` names a new server.
+   **Quit rlx and stop agents…**: the agents stop, the icon goes, and no `asq` server runs. Open
+   rlx: each agent comes back resumed.
+6. In App settings ▸ User preferences ▸ Tray, pick the `r\x` mark, then each colour: the icon
    redraws at once, where it was. On macOS, with **Match the menu bar**, switch macOS between
    light and dark: the icon follows. Switch it off: it goes.
-6. GNOME without the AppIndicator extension: no icon, and `rlx service status` says the session
+7. GNOME without the AppIndicator extension: no icon, and `rlx service status` says the session
    has no place for a tray icon.
-7. Note the tray process's memory and CPU, and its idle wakeups, over ten minutes (`ps` and
+8. Note the tray process's memory and CPU, and its idle wakeups, over ten minutes (`ps` and
    `top`, as in the table above), with the real menu bar or tray this time.
 
 ## rlx in your installed apps

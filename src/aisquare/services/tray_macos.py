@@ -4,7 +4,8 @@ Through pyobjc's AppKit, in the ``tray`` extra, as an accessory app: no Dock ico
 of its own. A status item with a menu opens it on any click, and the menu bar has no
 double-click, so *Open rlx* is the menu's first item (the ruling on #34, Q2). The menu is
 rebuilt when it is about to open (``menuNeedsUpdate:``), from the service's status: nothing
-polls while it is closed. *Quit rlx…* asks in an alert that names the agents it leaves.
+polls while it is closed. *Quit rlx…* asks in an alert that names the agents it leaves, and
+*Quit rlx and stop agents…* and *Restart agents…* (QR1) in one that counts the agents they stop.
 
 The glyph is ``core.glyph``'s PNG at 18 pt, 1x and 2x, in ``[tray] colour``, and a template
 when that is ``auto`` (macOS then paints it as its other menu bar icons, dark on a light bar
@@ -53,7 +54,7 @@ from PyObjCTools import AppHelper
 from aisquare.core import glyph
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services import tray_watch
-from aisquare.services.tray import QUIT, QUIT_NOW, Look, MenuItem, Tray
+from aisquare.services.tray import ASKS, QUIT, Look, MenuItem, Tray
 
 _log = logging.getLogger(__name__)
 
@@ -125,13 +126,14 @@ def menu_item(row: MenuItem, target: Any) -> Any:
     return item
 
 
-def asked(tray: Tray) -> bool:
-    """*Quit rlx…*'s alert: whether the person chose to quit."""
-    title, detail = tray.question()
+def asked(tray: Tray, action: str = QUIT) -> bool:
+    """The alert of a row that asks first (``tray.ASKS``: *Quit rlx…*, *Quit rlx and stop
+    agents…*, *Restart agents…*): whether the person said yes."""
+    question = tray.question_for(action)
     alert = NSAlert.new()
-    alert.setMessageText_(title)
-    alert.setInformativeText_(detail)
-    alert.addButtonWithTitle_(f"Quit {PRODUCT_NAME}")
+    alert.setMessageText_(question.title)
+    alert.setInformativeText_(question.detail)
+    alert.addButtonWithTitle_(question.button)
     alert.addButtonWithTitle_("Cancel")
     NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
     return bool(alert.runModal() == NSAlertFirstButtonReturn)
@@ -148,9 +150,9 @@ class _Menu(NSObject):  # type: ignore[misc]
 
     def clicked_(self, sender: Any) -> None:
         action = sender.representedObject()
-        if action == QUIT:
-            if asked(self.tray):
-                self.tray.act(QUIT_NOW)
+        if action in ASKS:
+            if asked(self.tray, str(action)):
+                self.tray.act(ASKS[str(action)])
             return
         if action:
             self.tray.act(str(action))

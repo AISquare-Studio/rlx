@@ -1,0 +1,587 @@
+"""Quit rlx with or without its agents, and restart the agents (QR1).
+
+The owner: "when i quit rlx i dont get an option to quit tmux and rlx, just rlx with tmux
+running ... i had to reboot system". A reboot
+ended rlx's tmux server and every agent with it, and at the next start each agent came back
+with its session resumed. This module gives a person that outcome without the reboot, from
+the app (``cli.ui.quit_menu``) and from the menu bar (``services.tray``, through the hidden
+``rlx service stop-agents`` and ``restart-agents``), the same functions behind both:
+
+- :func:`stop_agents`, *Quit rlx and stop agents*: every running agent of every project is
+  PAUSED (``fleet.pause_agent``: ``/exit`` as ``fleet stop`` types it, the transcript on disk,
+  its claims, worktree, branch and session kept), the project's manager first. Then the
+  fleet's own off switch, ``fleet.shutdown`` of every project, stops what the pause leaves
+  running (the captain, an agent started meanwhile) and takes down the fleet's ``asq-``
+  sessions, the dead windows of agents that ended earlier among them. A tmux server with no
+  session left ends by itself (:func:`end_server` makes sure, and ends one only when it holds
+  nothing). Every agent stopped is written down (:data:`BRING_BACK_KEY`), each project's.
+- :func:`bring_back`, at the next start of the app (``FleetApp``'s ``bring_back``): each agent
+  written down is started again under its label, pinned to its row, its session resumed when
+  its transcript is on disk (``fleet.restart``, the way ``fleet resume`` brings a paused agent
+  back), its team first and its manager last, so the manager is told of no teammate this
+  brings back.
+- :func:`restart_agents`, *Restart agents*: both at once. The agents that run now are stopped
+  and rlx's tmux server ends, then every one is brought back: the first restart starts a NEW
+  server, whose global environment is this process's now (``core.tmux._tmux`` hands tmux
+  ``tmux_client_env()`` of ``os.environ``), never the old server's. It does not mend what
+  lies outside rlx: a fresh agent asks the same Mac for the network as the old one did (NR1).
+
+Why a pause and not a plain ``fleet stop``: a stopped agent's row ends ``stopped`` on purpose,
+so a Restart all leaves it, its claims are released for any other session to take, and
+``rlx tidy`` (reap's rule) removes its worktree and fleet branch once they hold no unpushed
+work, after which it can never be restarted: the "stopped reviewer that cannot restart" of
+0.10.5's own fleets. A paused row keeps all of that until it is resumed (``fleet.ended_trees``
+never offers a paused agent's tree), which is what a bring-back needs. Its ``/exit`` is the
+same one.
+
+Only rlx's own: the agents its fleet rows name, the fleet's ``asq-`` sessions (shutdown's
+rule), and today's fleet server (``fleet.server()``, the config's socket), which is ended
+only when no session is left on it. Never another server, a session rlx did not make, or a
+process rlx did not start. A server that still holds another session is left running, and the
+result says so (the restarted agents then run on it, its environment unchanged).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Literal
+
+from aisquare.core.store import store_session
+from aisquare.core.tmux import TmuxError, TmuxServer, TmuxUnavailable
+from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import fleet as fleet_service
+from aisquare.services import project as project_service
+from aisquare.services import quit_words
+
+BRING_BACK_KEY = "agents.bring_back"
+"""``ui_state``: the agents a *Quit rlx and stop agents* (or a *Restart agents* that did not
+finish) stopped, for the next start to bring back (:func:`record`, :func:`take`)."""
+
+BRING_BACK_KEEPS = fleet_service.DEAD_RESTART_WITHIN
+"""How long the record holds: a Restart all's own reach for a dead agent, so a quit before a
+long weekend is covered and one weeks old brings nothing back unasked."""
+
+ACTOR = "user"
+"""Who stops and brings back, on the board: the person, as Settings ▸ Fleet's actions are."""
+
+SERVER_GONE_SECONDS = 5.0
+"""How long :func:`end_server` waits for a server with no session left to go."""
+_POLL = 0.05
+
+_sleep = time.sleep
+_monotonic = time.monotonic
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# --- the record of who comes back ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Kept:
+    """One agent a stop wrote down: its row, its project, and its label and role to say."""
+
+    agent_id: str
+    project_id: str
+    label: str
+    role: str
+    paused: bool = True
+    """Paused (:func:`stop_agents`' own) or stopped by the shutdown after it (the captain, an
+    agent started meanwhile): the first comes back only while its pause still holds."""
+
+
+def _kept(agent: FleetAgent, *, paused: bool) -> Kept:
+    return Kept(agent.id, agent.project_id, agent.label, agent.role, paused)
+
+
+def record(agents: Iterable[Kept], now: datetime | None = None) -> tuple[Kept, ...]:
+    """Write ``agents`` down for the next start, beside any a stop before wrote and no start
+    took yet; the whole record, as written. An empty one is no record."""
+    with store_session() as store:
+        merged = {kept.agent_id: kept for kept in _read(store.ui_state(BRING_BACK_KEY), now)}
+        merged.update((kept.agent_id, kept) for kept in agents)
+        rows = tuple(merged.values())
+        if not rows:
+            store.set_ui_state(BRING_BACK_KEY, None)
+            return ()
+        payload = {
+            "at": (now or _now()).isoformat(),
+            "agents": [
+                {
+                    "id": kept.agent_id,
+                    "project": kept.project_id,
+                    "label": kept.label,
+                    "role": kept.role,
+                    "paused": kept.paused,
+                }
+                for kept in rows
+            ],
+        }
+        store.set_ui_state(BRING_BACK_KEY, json.dumps(payload))
+    return rows
+
+
+def _read(raw: str | None, now: datetime | None = None) -> tuple[Kept, ...]:
+    """The agents ``raw`` (the record) names; none when it is missing, unreadable, or older
+    than :data:`BRING_BACK_KEEPS`."""
+    if raw is None:
+        return ()
+    try:
+        payload = json.loads(raw)
+        at = datetime.fromisoformat(str(payload["at"]))
+        rows = tuple(
+            Kept(
+                str(row["id"]),
+                str(row["project"]),
+                str(row["label"]),
+                str(row["role"]),
+                row.get("paused") is not False,
+            )
+            for row in payload["agents"]
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ()
+    if at.tzinfo is None or (now or _now()) - at > BRING_BACK_KEEPS:
+        return ()
+    return rows
+
+
+def waiting(now: datetime | None = None) -> tuple[Kept, ...]:
+    """The agents the record holds, left where they are: what the next start brings back."""
+    with store_session() as store:
+        return _read(store.ui_state(BRING_BACK_KEY), now)
+
+
+def take(now: datetime | None = None) -> tuple[Kept, ...]:
+    """The record, forgotten as it is read, so one start brings its agents back: none when
+    there is none (or it is too old, or unreadable, which is forgotten all the same)."""
+    with store_session() as store:
+        raw = store.ui_state(BRING_BACK_KEY)
+        if raw is not None:
+            store.set_ui_state(BRING_BACK_KEY, None)
+    return _read(raw, now)
+
+
+# --- what a stop would stop ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What a stop would stop, read now: the confirm's counts (``quit_words``)."""
+
+    running: tuple[FleetAgent, ...] = ()
+    """Every agent with a process rlx can reach, in every project: what stops."""
+    waiting: tuple[Kept, ...] = ()
+    """The agents an earlier stop wrote down that are not running now: a restart brings them
+    back with the rest."""
+    unread: tuple[str, ...] = ()
+    """The projects whose agents could not be read, each with why."""
+    no_tmux: str | None = None
+    """Why there is no tmux here (Windows, or none installed): then no agent runs, and none
+    is stopped or restarted."""
+
+    @property
+    def agents(self) -> int:
+        return len(self.running)
+
+    @property
+    def projects(self) -> int:
+        return len({agent.project_id for agent in self.running})
+
+    @property
+    def to_restart(self) -> tuple[int, int]:
+        """``(agents, projects)`` a restart brings back: the running and the waiting."""
+        ids = {agent.id for agent in self.running}
+        extra = [kept for kept in self.waiting if kept.agent_id not in ids]
+        projects = {agent.project_id for agent in self.running} | {k.project_id for k in extra}
+        return len(self.running) + len(extra), len(projects)
+
+    def stop_question(self) -> str:
+        return quit_words.stop_question(self.agents, self.projects)
+
+    def restart_question(self) -> str:
+        return quit_words.restart_question(*self.to_restart)
+
+
+def _stops(row: fleet_service.BulkRow) -> bool:
+    """Whether a stop stops ``row``'s agent: it has a process, on a server rlx reaches, and it
+    is not the caller's own window. The captain too, which the pause leaves to the shutdown."""
+    status = row.status
+    return (
+        status.state in fleet_service.PROCESS_STATES
+        and not status.held
+        and row.skip != fleet_service.THIS_SESSION
+    )
+
+
+def no_tmux() -> str | None:
+    """Why rlx's fleet has no tmux here, else ``None``."""
+    try:
+        fleet_service.server().binary()
+    except TmuxUnavailable as exc:
+        return str(exc)
+    return None
+
+
+def plan() -> Plan:
+    """What a stop would stop now, and who an earlier one left to bring back. Never raises:
+    a fleet that cannot be read is said in :attr:`Plan.unread`."""
+    kept = waiting()
+    missing = no_tmux()
+    if missing is not None:
+        return Plan(waiting=kept, no_tmux=missing)
+    try:
+        bulk = fleet_service.bulk_plan("pause")
+    except Exception as exc:  # the fleet unread is a line to show, never a crash
+        return Plan(waiting=kept, unread=(f"the fleet: {exc}",))
+    running = tuple(row.agent for row in bulk.rows if _stops(row))
+    ids = {agent.id for agent in running}
+    return Plan(
+        running=running,
+        waiting=tuple(k for k in kept if k.agent_id not in ids),
+        unread=tuple(f"{_name(project)}: {why}" for project, why in bulk.unread),
+    )
+
+
+# --- the stop ------------------------------------------------------------------------------------
+
+ServerState = Literal["ended", "none", "left", "no-tmux", "unknown"]
+
+
+@dataclass(frozen=True)
+class ServerEnd:
+    """What became of rlx's tmux server (today's: ``fleet.server()``)."""
+
+    state: ServerState
+    """``ended``: it ran and is gone. ``none``: none was running. ``left``: it still holds
+    sessions rlx did not take down (:attr:`sessions`), so it runs on. ``no-tmux``: no tmux
+    here. ``unknown``: tmux could not be asked (:attr:`detail`)."""
+    sessions: tuple[str, ...] = ()
+    detail: str | None = None
+
+    @property
+    def gone(self) -> bool:
+        """Whether no server of rlx's runs now: the next agent starts a new one."""
+        return self.state in ("ended", "none")
+
+    def said(self) -> str:
+        if self.state == "ended":
+            return "rlx's tmux server ended"
+        if self.state == "none":
+            return "rlx's tmux server was not running"
+        if self.state == "left":
+            held = ", ".join(self.sessions)
+            return f"rlx's tmux server keeps running: it holds sessions rlx did not stop ({held})"
+        if self.state == "no-tmux":
+            return f"no tmux here ({self.detail})"
+        return f"rlx's tmux server could not be asked ({self.detail})"
+
+
+def server_pid(srv: TmuxServer | None = None) -> int | None:
+    """The pid of rlx's tmux server, or ``None`` when none answers (or tmux cannot be asked)."""
+    srv = fleet_service.server() if srv is None else srv
+    try:
+        said = srv.run("display-message", "-p", "#{pid}").strip()
+    except (TmuxError, OSError):
+        return None
+    return int(said) if said.isdigit() else None
+
+
+def end_server(
+    srv: TmuxServer | None = None, *, was_running: bool = True, wait: float = SERVER_GONE_SECONDS
+) -> ServerEnd:
+    """See rlx's tmux server end once its sessions are down; what became of it.
+
+    A tmux server with no session ends by itself, at once. One that still answers then holds
+    nothing (only possible with ``exit-empty off``) and is ended here. One that still holds a
+    session is left running, with that session named: it is not rlx's, or it holds an agent
+    the stop had to leave, and either way is not this function's to end. ``was_running``:
+    whether a server answered before the stop, so a gone one reads ``ended`` or ``none``.
+    """
+    srv = fleet_service.server() if srv is None else srv
+    try:
+        srv.binary()
+    except TmuxUnavailable as exc:
+        return ServerEnd("no-tmux", detail=str(exc))
+    deadline = _monotonic() + wait
+    killed = False
+    while True:
+        try:
+            if not srv.reachable():
+                return ServerEnd("ended" if was_running or killed else "none")
+            sessions = srv.sessions_or_raise()
+            if sessions:
+                return ServerEnd("left", sessions=tuple(sessions))
+            if not killed:
+                # Nothing of anyone's is on it: the end it would come to by itself.
+                srv.kill_server()
+                killed = True
+        except TmuxError as exc:
+            return ServerEnd("unknown", detail=str(exc))
+        if _monotonic() >= deadline:
+            return ServerEnd("unknown", detail="it still answers with no session on it")
+        _sleep(_POLL)
+
+
+@dataclass
+class Stopped:
+    """What :func:`stop_agents` did."""
+
+    paused: list[FleetAgent] = field(default_factory=list)
+    stopped: list[FleetAgent] = field(default_factory=list)
+    """Stopped by the shutdown after the pause: the captain, one started meanwhile."""
+    failed: list[tuple[str, str]] = field(default_factory=list)
+    """``(agent, why)`` for each one that could not be stopped, or a step that failed."""
+    left: list[tuple[str, str]] = field(default_factory=list)
+    """``(agent, why)`` for each the shutdown left running (a server rlx cannot reach)."""
+    server: ServerEnd = field(default_factory=lambda: ServerEnd("none"))
+    recorded: tuple[Kept, ...] = ()
+    """The whole record now: these, and any an earlier stop left."""
+
+    @property
+    def count(self) -> int:
+        return len(self.paused) + len(self.stopped)
+
+    def lines(self) -> list[str]:
+        """What it did, in a few lines, for the terminal and the toasts."""
+        projects = {agent.project_id for agent in (*self.paused, *self.stopped)}
+        said = [
+            f"stopped {quit_words.agents_in_projects(self.count, len(projects))}"
+            if self.count
+            else "no agent was running"
+        ]
+        said += [f"not stopped: {who}: {why}" for who, why in self.failed]
+        said += [f"left running: {who}: {why}" for who, why in self.left]
+        said.append(self.server.said())
+        return said
+
+
+Step = Callable[[str], None]
+
+
+def _say(step: Step | None, line: str) -> None:
+    if step is not None:
+        step(line)
+
+
+def _name(project: ProjectInfo) -> str:
+    try:
+        return project_service.display_name(project)
+    except Exception:
+        return project.id
+
+
+def _who(agent: FleetAgent, project: ProjectInfo | None = None) -> str:
+    return f"{agent.label} ({_name(project)})" if project is not None else agent.label
+
+
+def stop_agents(*, on_step: Step | None = None, now: datetime | None = None) -> Stopped:
+    """*Quit rlx and stop agents*, the stop half of *Restart agents*: pause every running
+    agent, shut the fleet down for what is left, see rlx's tmux server end, and write down
+    every agent stopped (:func:`record`). ``on_step`` hears a line as each agent stops.
+
+    Never raises for one agent or one step: each failure is a line of the result, and the
+    rest go on, so a person who asked for everything to stop is never left with half a fleet
+    and no word of it.
+    """
+    result = Stopped()
+    srv = fleet_service.server()
+    missing = no_tmux()
+    was_running = missing is None and srv.answers()
+    if missing is not None:
+        result.server = ServerEnd("no-tmux", detail=missing)
+        result.recorded = waiting(now)
+        return result
+    try:
+        bulk = fleet_service.bulk_plan("pause")
+    except Exception as exc:  # the shutdown below still takes down what it finds
+        bulk = None
+        result.failed.append(("the fleet", f"could not be read: {exc}"))
+    not_paused: dict[str, tuple[str, str]] = {}
+    for row in bulk.targets if bulk is not None else ():
+        agent, project = row.agent, row.project
+        try:
+            receipt = fleet_service.pause_agent(
+                project, agent.label, agent_id=agent.id, actor=ACTOR
+            )
+        except fleet_service.NoSuchAgent:
+            continue  # it ended meanwhile: nothing runs to stop
+        except Exception as exc:  # the shutdown below stops it the plain way
+            not_paused[agent.id] = (_who(agent, project), str(exc) or type(exc).__name__)
+            continue
+        result.paused.append(receipt.agent)
+        _say(on_step, f"stopped {_who(agent, project)}")
+    # The paused agents' rows are ended, so the shutdown leaves them; it stops what still runs.
+    _shutdown(result, not_paused, on_step)
+    result.failed += list(not_paused.values())
+    result.server = end_server(srv, was_running=was_running)
+    stopped = [_kept(agent, paused=True) for agent in result.paused]
+    stopped += [_kept(agent, paused=False) for agent in result.stopped]
+    try:
+        result.recorded = record(stopped, now)
+    except Exception as exc:
+        result.failed.append(("the list of agents to bring back", f"not written: {exc}"))
+    return result
+
+
+def _shutdown(
+    result: Stopped, not_paused: dict[str, tuple[str, str]], on_step: Step | None
+) -> None:
+    """``fleet.shutdown`` of every project: what the pause left running, and every ``asq-``
+    session, taken down. One the pause could not stop and the shutdown did is taken off
+    ``not_paused``; one it left running is on ``result.left``."""
+    try:
+        report = fleet_service.shutdown(None, actor=ACTOR)
+    except fleet_service.FleetInterrupted as exc:
+        report = exc.report
+        result.failed.append(("the shutdown", str(exc)))
+    except Exception as exc:
+        result.failed.append(("the shutdown", str(exc) or type(exc).__name__))
+        return
+    paused = {agent.id for agent in result.paused}
+    for agent in report.stopped:
+        if agent.id in paused:
+            continue
+        result.stopped.append(agent)
+        not_paused.pop(agent.id, None)
+        _say(on_step, f"stopped {agent.label}")
+    for row in report.failed:
+        why = not_paused.pop(row.agent.id, None)
+        reason = row.reason if why is None else f"{why[1]}; {row.reason}"
+        result.left.append((row.agent.label, reason))
+    for session in report.sessions_failed:
+        result.failed.append((f"session {session}", "tmux would not take it down"))
+
+
+# --- the bring-back ------------------------------------------------------------------------------
+
+
+@dataclass
+class BroughtBack:
+    """What :func:`bring_back` did, agent by agent."""
+
+    resumed: list[str] = field(default_factory=list)
+    """Back with its session resumed."""
+    fresh: list[str] = field(default_factory=list)
+    """Back, but started afresh (no transcript on disk to resume)."""
+    running: list[str] = field(default_factory=list)
+    """Already running: nothing to do."""
+    left: list[tuple[str, str]] = field(default_factory=list)
+    """``(agent, why)``: left as it is, on purpose (started again, or stopped, since)."""
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def back(self) -> int:
+        return len(self.resumed) + len(self.fresh)
+
+    def lines(self) -> list[str]:
+        said: list[str] = []
+        if self.back:
+            how = f", {len(self.fresh)} started afresh" if self.fresh else ""
+            said.append(f"brought back {quit_words.count_words(self.back, 'agent')}{how}")
+        said += [f"left: {who}: {why}" for who, why in self.left]
+        said += [f"not brought back: {who}: {why}" for who, why in self.failed]
+        return said
+
+
+def _manager_last(kept: Sequence[Kept]) -> list[Kept]:
+    """The team before its manager, as a resume brings them back: the manager's first line
+    then names no teammate this is about to bring back."""
+    return sorted(kept, key=lambda k: k.label == fleet_service.MANAGER_LABEL)
+
+
+def bring_back(kept: Sequence[Kept], *, on_step: Step | None = None) -> BroughtBack:
+    """Start each agent of ``kept`` again under its label, pinned to its row, its session
+    resumed when its transcript is on disk (``fleet.restart``; ``resume`` for a paused one,
+    as ``fleet resume`` brings it back). One whose label was started again since, or whose
+    pause someone ended since, is left; one that runs already is counted so. Never raises."""
+    result = BroughtBack()
+    for want in _manager_last(kept):
+        try:
+            with store_session() as store:
+                row = store.get_fleet_agent(want.agent_id)
+            if row is None:
+                result.failed.append((want.label, "its row is gone"))
+                continue
+            project = fleet_service.project_of(row)
+            who = _who(row, project)
+            if row.ended_at is None:
+                if fleet_service.status_of(row).state in fleet_service.PROCESS_STATES:
+                    result.running.append(who)
+                    continue
+            elif want.paused and row.paused_at is None:
+                result.left.append((who, "its pause was ended since"))
+                continue
+            receipt = fleet_service.restart(
+                project,
+                row.label,
+                agent_id=row.id,
+                spawned_by=ACTOR,
+                verb="resume" if row.paused_at is not None else "restart",
+                team=(),
+            )
+        except fleet_service.NoSuchAgent as exc:
+            result.left.append((want.label, str(exc)))
+            continue
+        except Exception as exc:  # one agent's refusal is its line, never the rest's
+            result.failed.append((want.label, str(exc) or type(exc).__name__))
+            continue
+        (result.resumed if receipt.resumed else result.fresh).append(who)
+        _say(on_step, f"{'resumed' if receipt.resumed else 'started afresh'}: {who}")
+    return result
+
+
+def take_and_bring_back(*, on_step: Step | None = None) -> BroughtBack | None:
+    """What the app does at its start: the record taken, and its agents brought back; ``None``
+    when there was none."""
+    kept = take()
+    if not kept:
+        return None
+    return bring_back(kept, on_step=on_step)
+
+
+# --- both at once --------------------------------------------------------------------------------
+
+
+@dataclass
+class Restarted:
+    """What :func:`restart_agents` did: the stop, the bring-back, and the server's pids."""
+
+    stopped: Stopped
+    brought: BroughtBack
+    old_pid: int | None = None
+    new_pid: int | None = None
+
+    @property
+    def new_server(self) -> bool:
+        """Whether the agents run on a tmux server started by this restart."""
+        return (
+            self.stopped.server.gone and self.new_pid is not None and self.new_pid != self.old_pid
+        )
+
+    def lines(self) -> list[str]:
+        said = [*self.stopped.lines(), *self.brought.lines()]
+        if self.new_server:
+            said.append(f"rlx's tmux server is new (pid {self.new_pid}), its environment taken now")
+        return said
+
+
+def restart_agents(*, on_step: Step | None = None, now: datetime | None = None) -> Restarted:
+    """*Restart agents*: :func:`stop_agents`, then every agent written down brought back at
+    once (:func:`bring_back`), those an earlier quit left among them. rlx's tmux server has
+    ended in between (unless it holds a session that is not rlx's, said), so the first agent
+    brought back starts a new one with this process's environment now.
+
+    The record is written before anything is brought back and taken just before: a restart
+    cut off between the two leaves every agent for the next start."""
+    old = server_pid()
+    stopped = stop_agents(on_step=on_step, now=now)
+    kept = take(now)
+    brought = bring_back(kept, on_step=on_step) if kept else BroughtBack()
+    return Restarted(stopped, brought, old, server_pid() if brought.back else None)
