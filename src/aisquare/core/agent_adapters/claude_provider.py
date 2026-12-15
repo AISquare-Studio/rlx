@@ -59,11 +59,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlparse
 
 from aisquare.core import atomic, locking, parsed_files
 from aisquare.models import AccountProvider, ClaudeAccount
+
+if TYPE_CHECKING:
+    from aisquare.core.agent_adapters.types import ReleaseStage
 
 KIMI: Final = "kimi"
 """The provider name of a Kimi Code-backed slot (``AccountProvider.name``)."""
@@ -369,6 +372,27 @@ class Provider:
     where the file names none, so one a person set there holds through every later launch and
     re-key; ``None`` writes none (Kimi's, whose effort is pinned). It pins nothing: ``/effort``
     and a launch's ``--effort`` still change it (Ergo's: :data:`ERGO_EFFORT`)."""
+    release_stage: ReleaseStage = "stable"
+    """How far rlx's support for this kind of account has come, as an agent's
+    (``types.ReleaseStage``): ``beta`` while it works, is new, and may change. A label only:
+    a beta kind is added, picked and run as a stable one is. Where a person chooses or sees
+    the kind, its name carries :attr:`stage_mark` (the owner, 2026-12-15: Kimi Code and Amazon
+    Ergo ship as beta in 0.10.5)."""
+
+    @property
+    def stage_mark(self) -> str:
+        """``" (beta)"`` after a beta kind's name, ``""`` after a stable one's: the agents' own
+        mark (``types.stage_mark``)."""
+        from aisquare.core.agent_adapters.types import stage_mark
+
+        return stage_mark(self)
+
+    @property
+    def shown(self) -> str:
+        """``Amazon Ergo (beta)``: the kind as the add menu names it, with its mark; how a
+        picker names a slot of it (Spawn's account list and default, the target picker,
+        App settings' preset account), where an email would be."""
+        return self.label + self.stage_mark
 
     def base_url(self, region: str) -> str | None:
         """Where this provider's requests for ``region`` go (Kimi: the region's own base URL;
@@ -410,6 +434,7 @@ KIMI_ROW: Final = Provider(
     key_source="the Kimi Code Console",
     short="Kimi",
     key_noun="Kimi key",
+    release_stage="beta",
 )
 
 ERGO_ROW: Final = Provider(
@@ -429,6 +454,7 @@ ERGO_ROW: Final = Provider(
     key_noun="Bedrock key",
     records_place=True,
     default_effort=ERGO_EFFORT,
+    release_stage="beta",
 )
 
 PROVIDERS: Mapping[str, Provider] = MappingProxyType({KIMI: KIMI_ROW, ERGO: ERGO_ROW})
@@ -438,6 +464,13 @@ PROVIDERS: Mapping[str, Provider] = MappingProxyType({KIMI: KIMI_ROW, ERGO: ERGO
 def provider_row(name: str) -> Provider | None:
     """The table's row for provider ``name``, else ``None``."""
     return PROVIDERS.get(name)
+
+
+def provider_stage_mark(name: str | None) -> str:
+    """The :attr:`Provider.stage_mark` of provider ``name`` (``" (beta)"``), ``""`` for no
+    provider (an Anthropic-backed slot) and for a name the table has no row for."""
+    row = PROVIDERS.get(name) if name is not None else None
+    return row.stage_mark if row is not None else ""
 
 
 def provider_named(recorded: str | None) -> str | None:

@@ -28,7 +28,7 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from aisquare.cli.common import USAGE_ERROR, fail, format_reset, refuse_conflicting_scope
+from aisquare.cli.common import USAGE_ERROR, fail, refuse_conflicting_scope
 from aisquare.cli.native_args import NativeForwardingCommand, PassthroughCommand
 from aisquare.core import harness
 from aisquare.core import program as prog
@@ -1910,7 +1910,7 @@ def capacity() -> None:
         )
         burst = (
             f"at most {report.busy_burst} new agents per project per "
-            f"{report.busy_hold_minutes:g} min above busy_floor (busy_burst)"
+            f"{fleet_service.span_said(report.busy_hold_minutes)} above busy_floor (busy_burst)"
             if report.busy_burst
             else "off (busy_burst = 0): no per-project limit while the machine is calm"
         )
@@ -1930,15 +1930,15 @@ def capacity() -> None:
             markup=False,
         )
     for name, hold in report.holds:
-        retry = format_reset(hold.until, now=report.read_at)
+        retry = fleet_service.retry_said(hold.until, report.read_at)
         out.print(f"held:     {name}, retry {retry} ({hold.signal})", markup=False)
     shown = {name for name, hold in report.holds if hold.burst}
     for name, started, at in report.bursts:
         if name not in shown:
-            retry = format_reset(at, now=report.read_at)
+            retry = fleet_service.retry_said(at, report.read_at)
             out.print(
                 f"held:     {name}, retry {retry} (burst: {started} agents started above "
-                f"busy_floor in the last {report.busy_hold_minutes:g} min)",
+                f"busy_floor in the last {fleet_service.span_said(report.busy_hold_minutes)})",
                 markup=False,
             )
     holding = report.auto and (report.busy is not None or bool(report.holds) or bool(report.bursts))
