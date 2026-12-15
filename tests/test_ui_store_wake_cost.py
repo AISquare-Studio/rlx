@@ -23,7 +23,6 @@ said on every run, as a warning.
 from __future__ import annotations
 
 import asyncio
-import resource
 import sys
 import threading
 import time
@@ -54,6 +53,8 @@ class StoreWakeCost(UserWarning):
 def _cpu() -> float:
     if sys.platform == "win32":  # LIVE skips there; this says so to mypy
         raise NotImplementedError
+    import resource  # not at the top: Windows has no such module, and collection would fail there
+
     mine, waited = (
         resource.getrusage(resource.RUSAGE_SELF),
         resource.getrusage(resource.RUSAGE_CHILDREN),
