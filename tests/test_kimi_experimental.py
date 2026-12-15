@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -37,7 +38,7 @@ from aisquare.core.config import RoleLaunchProfile, load_config
 from aisquare.models import ClaudeAccount, ProjectInfo
 from aisquare.services import agent_launch, delivery, diagnostics
 from aisquare.services import fleet as fleet_service
-from tests import fakebin
+from tests import fakebin, rendered
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     claude_on_path,
@@ -184,15 +185,26 @@ def test_the_accounts_help_lists_workspace_only_while_it_is_on(
     off: None, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``accounts workspace`` is for Kimi Code CLI logins: off, the group's help is 0.10.5's
-    and does not list it (KM1); named, it still runs, for a slot made while it was on."""
+    and does not list it (KM1); named, it still runs, for a slot made while it was on. Read by
+    the commands its panel lists, its escapes stripped: on GitHub Actions typer draws a
+    terminal's colours, so a command's name had no plain space beside it (the review of #993,
+    6a; ``GITHUB_ACTIONS=true`` reproduces it)."""
+
+    def commands(output: str) -> list[str]:
+        # `│ add         Add an account: …`: a command's name, one space in from the border;
+        # its description's next lines start further in.
+        return re.findall(r"^│ ([a-z][a-z-]*) ", rendered.ANSI.sub("", output), re.MULTILINE)
+
     listed = runner.invoke(app, ["accounts", "--help"], terminal_width=120)
-    assert listed.exit_code == 0 and " workspace " not in listed.output
-    assert "list, add, remove" in listed.output
+    assert listed.exit_code == 0 and "workspace" not in commands(listed.output)
+    assert {"list", "add", "remove"} <= set(commands(listed.output))
+    assert "list, add, remove" in rendered.plain(listed.output)
     named = runner.invoke(app, ["accounts", "workspace", "--help"], terminal_width=120)
-    assert named.exit_code == 0 and "Kimi Code CLI login" in named.output
+    assert named.exit_code == 0 and "Kimi Code CLI login" in rendered.plain(named.output)
     monkeypatch.setenv(ENV, "1")
     on = runner.invoke(app, ["accounts", "--help"], terminal_width=120)
-    assert on.exit_code == 0 and " workspace " in on.output
+    assert on.exit_code == 0 and "workspace" in commands(on.output)
+    assert set(commands(on.output)) - set(commands(listed.output)) == {"workspace"}
 
 
 # --- what the registry's every ask costs ------------------------------------------------------
