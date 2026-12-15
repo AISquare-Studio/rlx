@@ -742,11 +742,12 @@ def default_in_home(
     adapter = selected.adapter
     if adapter.default_model(home) == resolution.model:
         return resolution
-    note = (
+    notes: list[str] = []
+    notes.append(
         f"{adapter.label} in {home} lists no model {resolution.model}: it starts on its own default"
     )
     return resolution.model_copy(
-        update={"model": "", "source": "native-default", "notes": [*resolution.notes, note]}
+        update={"model": "", "source": "native-default", "notes": [*resolution.notes, *notes]}
     )
 
 
