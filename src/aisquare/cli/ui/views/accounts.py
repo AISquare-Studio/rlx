@@ -1139,6 +1139,16 @@ def problem_tooltip(
     return f"{said}\n{accounts_service.fix_line(problem)}"
 
 
+def hover_text(said: str | None) -> Text | None:
+    """``said`` as a row's hover shows it: a ``Text``, never a ``str``. Textual's tooltip reads
+    a ``str`` as markup, and these words are not rlx's own: a problem's reason relays what the
+    provider said (Kimi's refusal, #958), and the name's hover the alias its owner typed. So
+    the marker for a key Kimi echoed, ``[the key]``, was read as a style tag and vanished, and
+    words holding ``[/…]`` raised ``MarkupError`` on hover, which took asq down (review of
+    #958, item 2). ``None`` stays ``None``: no hover."""
+    return None if said is None else Text(said)
+
+
 def _sign_in_opens(agent: str) -> str:
     """What a *Log in* window opens, for its tooltip: the agent's sign-in, or the agent itself
     where it signs in from its TUI, with what to type there if it does not ask
@@ -1803,15 +1813,16 @@ class AccountRow(Vertical, can_focus=True):
             cell.update(cells[column.key])
             if column.key == "name" or column.key in WINDOWS:
                 # The whole value, for the cell that cut it short with an ellipsis, and a
-                # window's whole reset.
-                cell.tooltip = self._cell_tooltip(column.key, cells[column.key])
+                # window's whole reset. As text, never markup: the name's says the alias, and
+                # a kept reading's says why the newer try failed (hover_text).
+                cell.tooltip = hover_text(self._cell_tooltip(column.key, cells[column.key]))
             elif column.key == "agent":
                 cell.tooltip = core.agent_label(account.agent) + stage_mark_of(account.agent)
         # No usage to show: why in words across the usage cells, the whole and the fix on hover.
         why = problem_tooltip(self.status, self.usage)
         problem = self.cell(PROBLEM_COLUMN.key)
         problem.update(cells[SESSION_WINDOW] if why is not None else Text())
-        problem.tooltip = why
+        problem.tooltip = hover_text(why)  # the provider's own words: never markup
         problem.display = why is not None
         self.query_one(f"#account-problem-{self.key}", Horizontal).display = why is not None
         for key in WINDOWS:
