@@ -696,13 +696,19 @@ KIMI_IDS: tuple[str, ...] = (
     "k3.1-pro",
     "k3.1-pro[1m]",
     "k3.1-pro-highspeed",
-    "k3",
-    "k3-256k",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
 )
 """Kimi Code's model ids for third-party tools (https://www.kimi.com/code/docs/en/kimi-code/
 models.html, 2026-12), ``k3.1-pro[1m]`` being Claude Code's spelling of K3.1 Pro at 1M context."""
+
+RETIRED_IDS: tuple[str, ...] = ("k3", "k3-256k")
+"""K3's ids, which Kimi retires on :data:`K3_RETIRES` (Kimi Code 2.10's banner): no longer
+offered, and refused by name (:func:`model_for`) rather than sent to fail there. Still Kimi's
+by their spelling (:func:`is_kimi_model`), so a session that ran on one reads and prices as
+before. The default, ``k3.1-pro``, is not affected."""
+
+K3_RETIRES: Final = "2026-12-18 at 20:00 UTC+8"
 
 THINKING_ONLY: frozenset[str] = frozenset({"k3.1-pro", "k3.1-pro[1m]", "k3.1-pro-highspeed"})
 """K3.1 Pro answers only with thinking on: a request with it off is rejected."""
@@ -781,7 +787,8 @@ def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None
     Pro plans and up), and the slot's settings cap its window at the pin's, so a ``[1m]`` tier
     never upgrades a slot pinned at 256K, nor does ``k3.1-pro[1m]`` named outright: both are
     the pin. Any other Kimi id (or the CLI's ``kimi-code/<id>``): itself. Anything else, a full
-    Anthropic id first among them: :class:`ModelRefused`, never sent."""
+    Anthropic id first among them, and K3's retired ids (:data:`RETIRED_IDS`) with their own
+    sentence: :class:`ModelRefused`, never sent."""
     if requested is None or not requested.strip():
         return provider.model
     text = requested.strip()
@@ -792,6 +799,12 @@ def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None
         return lowered
     if _SUFFIX.sub("", lowered) in _TIERS:
         return provider.model
+    if lowered in RETIRED_IDS:
+        raise ModelRefused(
+            f"{text!r} is K3, which Kimi retires on {K3_RETIRES}. Use one of "
+            + ", ".join(KIMI_IDS)
+            + ", or a tier (opus, sonnet…) for the slot's own model"
+        )
     raise _refusal(text, provider, slot)
 
 
@@ -1113,6 +1126,7 @@ def listed_models(body: Any) -> set[str]:
 __all__ = [
     "CONTEXT_WINDOWS",
     "INCLUDED",
+    "K3_RETIRES",
     "KIMI_IDS",
     "NOT_REPORTED",
     "REKEY_FIX",

@@ -137,9 +137,10 @@ are "included in the Kimi plan", not priced.
 **Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
 role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claude Code's tiers
 (`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
-`k3.1-pro-highspeed`, `k3`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot added with
-it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model id first,
-is refused before anything starts, with the ids the slot can run. Effort maps to K3.1 Pro's
+`k3.1-pro-highspeed`, `kimi-for-coding`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot
+added with it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model
+id first, is refused before anything starts, with the ids the slot can run. So are K3's own
+ids, `k3` and `k3-256k`: Kimi retires K3 on 2026-12-18 at 20:00 UTC+8. Effort maps to K3.1 Pro's
 three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
 `xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
 `MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
