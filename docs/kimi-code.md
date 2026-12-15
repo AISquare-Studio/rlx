@@ -521,7 +521,9 @@ K3.1 Pro (`--model kimi-code/k3.1-pro`) in Never Ask (`--auto`). Each is a defau
   Preview, thinks at max.
 - A home whose `config.toml` doesn't list `kimi-code/k3.1-pro` starts on its own default
   model, and the spawn's receipt says so. Kimi Code lists the models of the account a home is
-  signed in to, and refuses to run on one it doesn't list.
+  signed in to, and refuses to run on one it doesn't list. A restart asks the home again, and
+  so does a hand-over to another account on a quota: K3.1 Pro is rlx's default, never
+  recorded as the agent's own choice, so each start is on it only where its home lists it.
 
 **Read-only.** A reviewer may not change files. Kimi Code's own read-only state is its Plan
 mode, and a plan there always waits for a person to approve it ("Ready to build with this

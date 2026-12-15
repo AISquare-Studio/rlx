@@ -20,7 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   watching. The Spawn dialog's Model and Permission fields, `--model`, `--permission-mode`,
   a role's `agent_args.kimi` and `permission`, and `[agents.models.kimi]` each win over that,
   and a home that doesn't list K3.1 Pro starts on its own default model, which the spawn
-  says. A reviewer is read-only in the same mode: rlx refuses its Write and Edit tools
+  says; a restart, and a hand-over to another account on a quota, ask the home they start
+  in. A reviewer is read-only in the same mode: rlx refuses its Write and Edit tools
   through its hook, and starts no agent in Kimi Code's Plan mode, whose plan waits for a
   person in every mode. Ask When Needed is `--yolo` (`workspace:auto`). An
   intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:

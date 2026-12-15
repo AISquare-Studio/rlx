@@ -265,6 +265,95 @@ def test_a_home_that_does_not_list_k31_pro_starts_on_its_own_default_and_the_rec
     assert KIMI.default_model(_account(K31).config_dir) == K31
 
 
+def _replayed(
+    project: ProjectInfo,  # noqa: F811
+    tmux: FakeTmux,  # noqa: F811
+    label: str,
+    onto: ClaudeAccount | None,
+) -> tuple[list[str], list[str]]:
+    """``label`` restarted where it is, or moved ``onto`` another account as a hand-over on a
+    quota moves it: its new window's command, and what the receipt says."""
+    receipt = (
+        fleet_service.restart(project, label)
+        if onto is None
+        else fleet_service.switch(project, label, to=str(onto.slot))
+    )
+    assert receipt.started.agent == "kimi"
+    return _command(tmux), receipt.notes
+
+
+def test_a_hand_over_to_a_home_without_k31_pro_starts_there_on_that_homes_own_default(
+    tmux: FakeTmux,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """A hand-over on a quota moves an agent to another account, and so to another home. The
+    model rlx starts it on is asked of that home again: Kimi Code would not start a session on
+    one it does not list ("is not configured in config.toml"), and the agent would sit at an
+    empty prompt. Moved back to a home that lists it, it is on K3.1 Pro again: rlx's default
+    was never recorded as the agent's own choice."""
+    listed, bare, again = _account(K31, K28), _account(K28), _account(K31)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(listed.slot)
+    )
+    assert _models(_command(tmux)) == [K31]
+    label = spawned.agent.label
+
+    command, notes = _replayed(project, tmux, label, bare)
+
+    assert _models(command) == [], command
+    assert _modes(command) == ["--auto"]
+    assert [note for note in notes if K31 in note] == [
+        f"Kimi Code in {bare.config_dir} lists no model {K31}: it starts on its own default"
+    ]
+
+    command, notes = _replayed(project, tmux, label, again)
+
+    assert _models(command) == [K31], command
+    assert [note for note in notes if "lists no model" in note] == []
+
+
+@pytest.mark.parametrize("lists_it", [True, False])
+def test_a_restart_asks_the_agents_home_for_k31_pro_as_its_spawn_did(
+    tmux: FakeTmux,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    lists_it: bool,
+) -> None:
+    account = _account(K31, K28) if lists_it else _account(K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(account.slot)
+    )
+    first = _models(_command(tmux))
+
+    command, notes = _replayed(project, tmux, spawned.agent.label, None)
+
+    assert first == _models(command) == ([K31] if lists_it else []), command
+    assert bool([note for note in notes if "lists no model" in note]) is not lists_it, notes
+
+
+def test_a_model_someone_chose_is_replayed_to_any_home_as_it_was(
+    tmux: FakeTmux,  # noqa: F811
+    kimi_on_path: Path,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """Only rlx's own default is asked of the home. A model the Spawn dialog picked is the
+    person's choice, and a hand-over replays it as recorded, as before."""
+    listed, other = _account(K31, K28), _account(K31, K28)
+    spawned = fleet_service.spawn(
+        project, "coder", agent="kimi", worktree=False, account=str(listed.slot), model=K28
+    )
+    assert _models(_command(tmux)) == [K28]
+
+    command, notes = _replayed(project, tmux, spawned.agent.label, other)
+
+    assert _models(command) == [K28], command
+    assert [note for note in notes if "lists no model" in note] == []
+
+
 # --- the permission's mapping ----------------------------------------------------------------
 
 

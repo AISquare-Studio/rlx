@@ -6296,6 +6296,7 @@ def spawn(
         model_resolution = agent_launch.launch_model_for(
             selected, role, arguments, env_pins=False, any_home=True
         )
+        replays_default = False
         if spec is None and model_resolution is not None:
             # An agent that keeps its own models: the pick, this spawn's or its last, through
             # its own model slot (SCOPE #113 091, item 2).
@@ -6312,6 +6313,9 @@ def spawn(
             }
             if recorded:
                 model_resolution = model_resolution.model_copy(update=recorded)
+            # No model recorded and none this restart names: the replay starts the agent on
+            # the model rlx starts it on in place of its own default, as its spawn did.
+            replays_default = "model" not in recorded
         # Arguments that name a model are the caller's: a caller who chose the model chose
         # the effort too, and the ladder adds neither (#129 b).
         model_args = (
@@ -6610,16 +6614,20 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
-    if (
-        spec is None
-        and model_resolution is not None
+    # The model is the one rlx starts the agent on in place of its own default
+    # (`AgentAdapter.default_model`): nobody's pick, no pin, nothing a spawn recorded.
+    starts_on_default = (
+        model_resolution is not None
         and model_resolution.source == "default"
-        and models.why.model == "default"
-    ):
+        and arguments.model is None
+        and (models.why.model == "default" if spec is None else replays_default)
+    )
+    if model_resolution is not None and starts_on_default:
         # The model rlx starts the agent on in place of its own default, asked again of the
         # home its window runs under now that its account is chosen: one that home cannot run
         # (Kimi Code refuses a model its config.toml does not list) is left out, and the
-        # agent starts on its own default, which the receipt says.
+        # agent starts on its own default, which the receipt says. A replay asks too: a
+        # restart is in its spawn's home, and a hand-over on a quota is in another account's.
         runs_in = choice.account.config_dir if choice.account is not None else selected.config_dir
         in_home = agent_launch.default_in_home(selected, model_resolution, runs_in)
         if in_home is not model_resolution:
@@ -7103,9 +7111,11 @@ def spawn(
             # What was added beside the arguments, where they named none: what a restart
             # starts. The owner's pick or a replay's keep for an agent with ladders
             # (``models``); another agent's pin (``model_resolution``). (An agent's own
-            # default reads "" there: nothing recorded.)
+            # default reads "" there: nothing recorded. Nor is the model rlx starts it on in
+            # place of that default, ``starts_on_default``: a replay asks the home it runs
+            # under then, which a hand-over on a quota changes.)
             model=(
-                model_resolution.model or None
+                (None if starts_on_default else model_resolution.model or None)
                 if model_resolution is not None and arguments.model is None
                 else models.added.model
             ),
