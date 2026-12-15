@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from aisquare.core.tmux import TmuxServer
     from aisquare.services.fleet import PaneWrite
     from aisquare.services.remote_server import Device, RemoteKit
+    from aisquare.services.store_wake import Follower, StoreWake
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +110,12 @@ NEEDS_KINDS = (
 """Every kind of item, in rank order: the feed sorts by this, then by ``since``."""
 
 NEEDS_SCAN_SECONDS = 3.0
-"""How often the watcher scans, while a device exists to show it to."""
+"""How often the watcher scans, while a device exists to show it to: counted from the end of the
+last scan, whatever began it."""
+
+NEEDS_WOKEN_GAP = 1.0
+"""The fewest seconds from the end of one scan to the start of one the store woke (#89): a store
+whose needs change every second costs a scan a second, and no more."""
 
 DIALOG_SETTLE_SECONDS = 3.0
 """How long an action waits, after one Escape, for a dialog to close or a prompt to show."""
@@ -3866,6 +3872,15 @@ def live_needs_sources() -> NeedsSources:
     )
 
 
+def _needs_store_wake() -> StoreWake:
+    """The store's wake, as the TUI's: the ended rows looked at as long as the fleet shows them."""
+    from aisquare.core import paths
+    from aisquare.services.fleet import RECENTLY_ENDED
+    from aisquare.services.store_wake import StoreWake
+
+    return StoreWake(paths.db_path(), RECENTLY_ENDED)
+
+
 def _needs_with_board_sessions(
     statuses: list[FleetAgentStatus], looked_up: Mapping[str, TeamSession | None] | None = None
 ) -> list[FleetAgentStatus]:
@@ -4242,11 +4257,21 @@ class RemoteNeedsWatcher:
         sources: Callable[[], NeedsSources] = live_needs_sources,
         interval: float = NEEDS_SCAN_SECONDS,
         clock: Callable[[], datetime] = _needs_now,
+        wake: Callable[[], StoreWake] | None = None,
     ) -> None:
         self._kit = kit
         self._sources = sources
         self._interval = interval
         self._clock = clock
+        self._make_wake = wake or _needs_store_wake
+        self._wake: StoreWake | None = None
+        """The store's wake while anyone hears of a scan, polled by the thread between its scans
+        (:meth:`_needs_woken_until_due`); ``None`` meanwhile, so nothing holds the store open."""
+        self._follower: Follower | None = None
+        self._woken = False
+        """What the needs are made from changed since the latest scan began."""
+        self._scan_ended = -math.inf
+        """When the latest scan ended, on ``time.monotonic``."""
         self._lock = threading.Lock()
         self._scanning = threading.RLock()
         """One scan at a time: the watcher's own, a route's, the one after a quick answer."""
@@ -4287,7 +4312,8 @@ class RemoteNeedsWatcher:
         """The scan after the latest quick answer, until it runs (:meth:`needs_rescan_soon`)."""
 
     def start_watching(self) -> None:
-        """Start the daemon thread ``asq-remote-needs``; its first scan runs at once."""
+        """Start the daemon thread ``asq-remote-needs``; its first scan runs at once, once anyone
+        would hear of it."""
         if self._thread is None:
             self._thread = threading.Thread(  # its cards are a phone's (prog.phone_lane)
                 target=prog.phone_lane(self._needs_loop), name="asq-remote-needs", daemon=True
@@ -4311,11 +4337,71 @@ class RemoteNeedsWatcher:
         return self._thread is not None and self._thread.is_alive()
 
     def _needs_loop(self) -> None:
-        while not self._stopping.is_set():
-            self._heard = self._needs_heard()
-            if self._heard:
+        """While anyone hears of a scan: one every :data:`NEEDS_SCAN_SECONDS`, and one as soon as
+        the store says the needs may have changed (#89, handoff 1.9). Nobody: no scan, and the
+        store let go of."""
+        try:
+            while not self._stopping.is_set():
+                self._heard = self._needs_heard()
+                if not self._heard:
+                    self._needs_unwatched()
+                    self._stopping.wait(self._interval)
+                    continue
+                self._needs_watched()
                 self._needs_scan_told()
-            self._stopping.wait(self._interval)
+                self._needs_woken_until_due()
+        finally:
+            self._needs_unwatched()
+
+    def _needs_watched(self) -> None:
+        """The store's wake, made as anyone starts to hear of a scan. One that can't be made
+        leaves the scan every :data:`NEEDS_SCAN_SECONDS`."""
+        from aisquare.services import store_wake
+
+        if self._wake is not None:
+            return
+        try:
+            wake = self._make_wake()
+            self._follower = wake.follow(store_wake.NEEDS, self._needs_woke)
+        except Exception as exc:
+            _needs_failed("the store's wake", exc, self._failing, "wake")
+            return
+        self._failing.discard("wake")
+        self._wake = wake
+
+    def _needs_unwatched(self) -> None:
+        wake, self._wake, self._follower = self._wake, None, None
+        if wake is not None:
+            wake.close()
+
+    def _needs_woke(self) -> None:
+        """The wake's: a commit changed what the needs are made from. Called on this thread."""
+        self._woken = True
+
+    def _needs_woken_until_due(self) -> None:
+        """Until the next scan is due, ask the store every ``store_wake.POLL`` whether anybody
+        committed, and scan when the needs may have changed, :data:`NEEDS_WOKEN_GAP` after the
+        last scan at the soonest, if anyone still hears of it.
+
+        This thread looks and scans, and neither stops the scan that is due: a turn of the wake
+        never raises (``StoreWake.poll``), nor does a scan here (:meth:`_needs_scan_told`)."""
+        from aisquare.services.store_wake import POLL
+
+        while not self._stopping.is_set():
+            left = self._scan_ended + self._interval - time.monotonic()
+            wake = self._wake
+            if left <= 0:
+                return
+            self._stopping.wait(left if wake is None else min(POLL, left))
+            if wake is None or self._stopping.is_set():
+                continue
+            wake.poll()
+            if not self._woken or time.monotonic() - self._scan_ended < NEEDS_WOKEN_GAP:
+                continue
+            self._heard = self._needs_heard()
+            if not self._heard:
+                return
+            self._needs_scan_told()
 
     def _needs_scan_told(self) -> Exception | None:
         """:meth:`scan_needs_now`, its failure told once a streak, and its recovery once; the
@@ -4407,47 +4493,61 @@ class RemoteNeedsWatcher:
         scan publishes too, until a scan that read it from the file has published. A card
         answered (:meth:`needs_answered`) is, until a scan that began long enough after the
         answer for the agent to have acted on it publishes, whatever that scan finds.
+
+        Whoever asks for it, it is a read of the store's wake (``store_wake.reading``): what
+        changes while it runs is looked at once it ends, and wakes the next.
         """
+        from aisquare.services import store_wake
+
         with self._scanning:
-            began = time.perf_counter()
-            now = self._clock()
-            sources = self._sources()
-            projects = sources.list_projects()
-            if self._first_seen_kept is None:
-                kept = _needs_first_seen_kept()
-                self._first_seen = {**kept, **self._first_seen}
-                self._first_seen_kept = _needs_stamps(kept)
-            dismissed = load_needs_dismissals()
-            everything = scan_needs_you(
-                replace(sources, list_projects=lambda: projects),
-                now=now,
-                dismissed=(),
-                first_seen=self._first_seen,
-                failing=self._failing_projects,
-                kept=self.needs_items_now(),
-                posted=self._posted,
-            )
-            scanned = [item for item in everything if item.id not in dismissed]
-            with self._lock:
-                self._answered = {
-                    key: at
-                    for key, at in self._answered.items()
-                    if began - at < NEEDS_RESCAN_AFTER_ANSWER
-                }
-                hidden = self._forgotten.union(self._answered)
-                items = [item for item in scanned if item.id not in hidden]
-                self._forgotten.difference_update(dismissed)
-                payload = [item.needs_item_json() for item in items]
-                self._latest, self._latest_json, self._scanned_at = items, payload, now
-                self._projects = {project.id: project for project in projects}
-            for listener in list(self._kit.needs_listeners):
-                try:
-                    listener(list(items), now)
-                except Exception as exc:
-                    _needs_failed("a needs listener", exc, self._failing, listener)
-                else:
-                    self._failing.discard(listener)
-            self._needs_keep_what_it_saw(everything, dismissed, now)
+            self._woken = False  # what changes from here on is looked at once the scan ends
+            try:  # the bracket's entry too: a scan that can't begin still counts as one
+                with store_wake.reading(self._follower):
+                    return self._needs_scan_now()
+            finally:
+                self._scan_ended = time.monotonic()
+
+    def _needs_scan_now(self) -> list[NeedsItem]:
+        """:meth:`scan_needs_now`'s scan, the lock held."""
+        began = time.perf_counter()
+        now = self._clock()
+        sources = self._sources()
+        projects = sources.list_projects()
+        if self._first_seen_kept is None:
+            kept = _needs_first_seen_kept()
+            self._first_seen = {**kept, **self._first_seen}
+            self._first_seen_kept = _needs_stamps(kept)
+        dismissed = load_needs_dismissals()
+        everything = scan_needs_you(
+            replace(sources, list_projects=lambda: projects),
+            now=now,
+            dismissed=(),
+            first_seen=self._first_seen,
+            failing=self._failing_projects,
+            kept=self.needs_items_now(),
+            posted=self._posted,
+        )
+        scanned = [item for item in everything if item.id not in dismissed]
+        with self._lock:
+            self._answered = {
+                key: at
+                for key, at in self._answered.items()
+                if began - at < NEEDS_RESCAN_AFTER_ANSWER
+            }
+            hidden = self._forgotten.union(self._answered)
+            items = [item for item in scanned if item.id not in hidden]
+            self._forgotten.difference_update(dismissed)
+            payload = [item.needs_item_json() for item in items]
+            self._latest, self._latest_json, self._scanned_at = items, payload, now
+            self._projects = {project.id: project for project in projects}
+        for listener in list(self._kit.needs_listeners):
+            try:
+                listener(list(items), now)
+            except Exception as exc:
+                _needs_failed("a needs listener", exc, self._failing, listener)
+            else:
+                self._failing.discard(listener)
+        self._needs_keep_what_it_saw(everything, dismissed, now)
         return items
 
     def _needs_keep_what_it_saw(
@@ -4928,6 +5028,7 @@ __all__ = [
     "NEEDS_ANSWER_KEYS",
     "NEEDS_KINDS",
     "NEEDS_SCAN_SECONDS",
+    "NEEDS_WOKEN_GAP",
     "OWNER_ROLES",
     "QUESTION_HORIZON",
     "AgentNow",

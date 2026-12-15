@@ -119,6 +119,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   terminal: each is on screen in about a quarter of a second. While nobody writes to the store
   the board reads it once in 30 seconds instead of every 2, and its reads no longer hold the
   screen up.
+- **Remote shows what needs you within 2 seconds, not up to 4 (#89).** An agent that asks on
+  the board or stops at a prompt, a task closed: once an agent's hook or a command has written
+  it, the phone's list has it in about a second. Remote scans again only when something a need is
+  made from changed, at most once a second, and its scan every 3 seconds goes on beside it. A
+  phone notification still waits until the scans have seen an item for 3 seconds, so a prompt
+  that comes and goes at once is not pushed.
 - **A terminal rlxd holds tells every view of it when its size changes, and one client owns the
   size (#89).** Two programs showing one agent no longer disagree on its width: each gets the
   screen again at the new size, at most ten times a second while someone drags a window.

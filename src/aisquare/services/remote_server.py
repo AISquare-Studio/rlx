@@ -6330,6 +6330,13 @@ def build_remote_app(
         reading held its stream in a send for good, auto-off and sign-out checks and all.
         Its connection, still holding what it could not send, is cut once the server stops
         (:func:`_remote_cut_stuck`).
+
+        A needs scan that ends before the next tick is due takes a turn of its own (#89): the
+        same checks as a tick's first, then the frames that need no read (``remote``,
+        ``needs_you``, ``action``). The snapshots, the heartbeat and the next tick keep the
+        tick's time. A scan the store woke is on the phone in a fraction of a second, not on
+        the next tick; a phone signed out, removed or past Remote's end between the scan's
+        start and the turn is closed by those checks before any of it goes.
         """
         device = kit.kit_device(websocket)  # the gate refused a socket without one
         await websocket.accept()
@@ -6376,6 +6383,13 @@ def build_remote_app(
         """The lane seams that raised on this socket. The first failure of each is a warning
         with its traceback, any later one only a debug line: a lane broken for good would
         otherwise log a traceback on every tick of every socket."""
+        scanned = asyncio.Event()
+        """A needs scan ended since this socket's last turn began."""
+
+        def needs_scanned(_items: list[NeedsItem], _at: datetime) -> None:
+            """The needs watcher's listener, called on the scan's thread."""
+            with contextlib.suppress(RuntimeError):  # the loop closed under the socket's end
+                loop.call_soon_threadsafe(scanned.set)
 
         async def close_with(code: int) -> None:
             with contextlib.suppress(Exception):  # TimeoutError: a phone that is not reading
@@ -6431,8 +6445,30 @@ def build_remote_app(
             del pending[kind]
             return _read_outcome(began)
 
-        async def tick_once(ends: float) -> None:
+        async def lane_frames() -> None:
+            """The frames that need no read: ``remote``, then the lanes', each guarded as board
+            and fleet are, since one lane's bug, raised here on every tick, would otherwise end
+            every phone's live view."""
+            await push_if_changed("remote", runtime.remote_json())
+            try:
+                for kind, payload in remote_needs.needs_ws_frames(kit):
+                    await push_if_changed(kind, payload)
+            except Exception:
+                lane_frame_skipped("needs_ws_frames")
+            try:
+                actions = kit.ledger.ledger_recent(device.id)
+                if actions:
+                    await push_if_changed("action", {"actions": actions})
+            except Exception:
+                lane_frame_skipped("ledger_recent")
+
+        async def tick_once(ends: float, *, woken: bool = False) -> None:
+            """One turn. ``woken``: a needs scan ended before the tick was due, and the frames
+            that need no read go out alone (:func:`lane_frames`)."""
             nonlocal next_heartbeat, first_tick
+            if woken:
+                await lane_frames()
+                return
             # Every snapshot is read at once and waited for a tick at most. Read in turn and
             # awaited, one that hung held every frame behind it: a tmux that stops answering
             # waits out its 30 s, and the heartbeat, needs-you and every other pane waited
@@ -6472,20 +6508,7 @@ def build_remote_app(
                     log.debug("remote: fleet frame unread: %s", fleet)
                     fleet = remote_fleet_unread(fleet_ref, fleet)
                 await push_if_changed("fleet", fleet)
-            await push_if_changed("remote", runtime.remote_json())
-            # The lanes' frames, each guarded as board and fleet are: one lane's bug,
-            # raised here on every tick, would otherwise end every phone's live view.
-            try:
-                for kind, payload in remote_needs.needs_ws_frames(kit):
-                    await push_if_changed(kind, payload)
-            except Exception:
-                lane_frame_skipped("needs_ws_frames")
-            try:
-                actions = kit.ledger.ledger_recent(device.id)
-                if actions:
-                    await push_if_changed("action", {"actions": actions})
-            except Exception:
-                lane_frame_skipped("ledger_recent")
+            await lane_frames()
             now = time.monotonic()
             if first_tick:
                 first_tick = False
@@ -6562,13 +6585,18 @@ def build_remote_app(
 
         runtime.register_socket(device.id, closer)
         kit.kit_socket_opened(device.id, closer)
+        kit.needs_listeners.append(needs_scanned)
         reading = asyncio.ensure_future(reader())
+        ends = loop.time()
         try:
             while not reading.done():
-                ends = loop.time() + tick
-                # One check of remote.json a tick, for everything the tick reads of it.
+                woken = loop.time() < ends  # a scan ended before the tick was due
+                if not woken:
+                    ends = loop.time() + tick
+                scanned.clear()
+                # One check of remote.json a turn, for everything the turn reads of it.
                 with runtime.remote_state_checked():
-                    # By id, every tick: Remote off (auto-off included) is 4410, a device that
+                    # By id, every turn: Remote off (auto-off included) is 4410, a device that
                     # is gone, expired or idle past the limit is 4401, whatever the cookie said.
                     if runtime.auto_off_passed(_remote_now()):
                         await close_with(WS_CLOSE_REMOTE_OFF)
@@ -6576,8 +6604,14 @@ def build_remote_app(
                     if not runtime.device_is_live(device.id):
                         await close_with(WS_CLOSE_UNAUTHORIZED)
                         break
-                    await tick_once(ends)
-                await asyncio.wait([reading], timeout=max(0.0, ends - loop.time()))
+                    await tick_once(ends, woken=woken)
+                news = asyncio.ensure_future(scanned.wait())
+                await asyncio.wait(
+                    [reading, news],
+                    timeout=max(0.0, ends - loop.time()),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                news.cancel()
         except WebSocketDisconnect:
             pass
         except _RemoteSocketStalled as exc:  # its close would wait as long: none is sent
@@ -6588,6 +6622,8 @@ def build_remote_app(
             # without a close leaves the phone an abnormal 1006 and no reason.
             await close_with(WS_1011_INTERNAL_ERROR)
         finally:
+            with contextlib.suppress(ValueError):
+                kit.needs_listeners.remove(needs_scanned)
             kit.kit_socket_closed(device.id, closer)
             runtime.unregister_socket(device.id, closer)
             for began in pending.values():
