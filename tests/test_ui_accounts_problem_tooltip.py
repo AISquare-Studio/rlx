@@ -28,7 +28,7 @@ from textual.widgets._tooltip import Tooltip
 
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.core.agent_adapters import claude_kimi
-from aisquare.models import ClaudeAccountStatus, ClaudeUsage, UsageCause
+from aisquare.models import SESSION_WINDOW, ClaudeAccountStatus, ClaudeUsage, UsageCause
 from aisquare.services import claude_accounts as service
 from tests.test_kimi_accounts_usage import _kimi_slot
 from tests.test_kimi_refusal_reasons import Kimi, _error, _serve
@@ -131,7 +131,7 @@ def test_a_kept_readings_hover_says_why_the_newer_try_failed_as_kimi_said_it(
         last_failed_cause=UsageCause.turned_away,
     )
 
-    said = _hovered(service.describe(slot), reading, accounts_view.SESSION_WINDOW)
+    said = _hovered(service.describe(slot), reading, SESSION_WINDOW)
 
     assert why in " ".join(said.split()), said
 
