@@ -117,6 +117,43 @@ def test_explicit_agent_requests_refuse_off_with_the_hint(off: None, runner: Cli
     assert "experimental.kimi" in "".join(added.output.split())
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["--region", "global", "--model", "x"],
+        ["--model", "x", "--region", "global"],
+        ["--agent", "codex", "--region", "china", "--new"],
+        ["--agent", "no-such-agent", "--region", "global"],  # the flags first, as 0.10.5
+        ["--agent", "kimi", "--key-file", "k", "--region", "global"],
+    ],
+)
+def test_off_flags_that_go_with_a_key_are_named_as_0_10_5_names_them(
+    off: None, runner: CliRunner, words: list[str]
+) -> None:
+    """n2 of the review of #993: off, ``accounts add`` names stray key flags in 0.10.5's order
+    (``--region`` before ``--model``), before it reads ``--agent``, with no word of the agent
+    that takes ``--region`` of its own. On, Kimi Code's slots take it, and the line says so."""
+    flags = [word for word in ("--key-file", "--region", "--model", "--new") if word in words]
+    added = runner.invoke(app, ["accounts", "add", *words])
+    assert added.exit_code != 0
+    said = " ".join(added.output.split())
+    assert f"{', '.join(flags)} go with --kimi only, or with --ergo" in said, said
+    assert "--agent kimi" not in said and "experimental" not in said
+
+
+def test_on_region_goes_with_kimi_code_s_slots_and_the_line_says_so(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    monkeypatch.setenv(ENV, "1")
+    added = runner.invoke(app, ["accounts", "add", "--region", "global", "--model", "x"])
+    said = " ".join(added.output.split())
+    assert added.exit_code != 0
+    assert (
+        "--region, --model go with --kimi only, or with --ergo (--region also with --agent kimi)"
+        in said
+    ), said
+
+
 def test_explicit_agent_requests_work_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(ENV, "1")
     assert agent_launch.resolve(agent="kimi").adapter.id == "kimi"

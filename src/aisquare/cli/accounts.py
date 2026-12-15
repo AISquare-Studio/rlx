@@ -1480,6 +1480,7 @@ def add(
     """
     key_only = {
         "--key-file": key_file is not None,
+        "--region": region is not None,
         "--model": model is not None,
         "--slot": slot is not None,
         "--new": new,
@@ -1494,17 +1495,19 @@ def add(
             agent, browser, key_file=key_file, region=region, profile=model, slot=slot, new=new
         )
         return
+    # An agent that signs in by region takes --region of its own (native Kimi Code's slots):
+    # none where it is off, so the flags, their order and the check's place are 0.10.5's.
+    regional = [a for a in core.account_agents() if core.kind(a).regions]
+    if agent in regional:
+        key_only["--region"] = False
     stray = [flag for flag, given in key_only.items() if given]
-    whose = _agent(agent)
-    slots = core.kind(whose)
-    if region is not None and not slots.regions:
-        stray.append("--region")
     if stray:
-        regional = [f"--agent {a}" for a in core.account_agents() if core.kind(a).regions]
         also = ""
         if "--region" in stray and regional:
-            also = f" (--region also with {' or '.join(regional)})"
+            also = f" (--region also with {' or '.join(f'--agent {a}' for a in regional)})"
         fail(f"{', '.join(stray)} go with --kimi only, or with --ergo{also}", error="usage")
+    whose = _agent(agent)
+    slots = core.kind(whose)
     if region is not None and region not in slots.regions:
         fail(
             f"--region is {' or '.join(slots.regions)} for {core.agent_label(whose)}",
