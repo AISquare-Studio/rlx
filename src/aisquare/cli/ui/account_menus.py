@@ -31,6 +31,8 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
+from aisquare.core import experimental
+
 KIMI_KEY = "kimi-key"
 """The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
 so an id no agent has (Kimi Code the agent, whose slots it lists beside this one, is
@@ -222,8 +224,11 @@ class AddAccountMenu(_AnchoredMenu):
         return [(entry.kind, kind_line(entry, name_width=width)) for entry in self.kinds]
 
     def compose(self) -> ComposeResult:
-        # The screen's width is known now: the name column fits it (`name_column`).
-        self.options = self._entries(room=self.app.size.width - MENU_FRAME)
+        # The screen's width is known now: the name column fits it (`name_column`), where
+        # native Kimi Code is on. Off, the menu is 0.10.5's at every width, its column the
+        # widest name (n1 of the review of #993): no entry there is wide enough to wrap one.
+        if experimental.kimi_enabled():
+            self.options = self._entries(room=self.app.size.width - MENU_FRAME)
         yield from super().compose()
 
 

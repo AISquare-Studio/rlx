@@ -22,7 +22,7 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
-from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY
+from aisquare.cli.ui.account_menus import ERGO, KIMI_KEY, kind_line
 from aisquare.cli.ui.views.accounts import (
     account_cells,
     account_kinds,
@@ -30,6 +30,7 @@ from aisquare.cli.ui.views.accounts import (
     reading_age,
 )
 from aisquare.core import claude_accounts as core
+from aisquare.core import experimental
 from aisquare.core.tmux import TmuxServer, WindowInfo
 from aisquare.models import (
     AccountsOverview,
@@ -387,6 +388,50 @@ def test_the_add_menu_draws_codex_s_install_page_on_one_line_at_100_columns(widt
         assert claude.index("2.1.266") == codex.index("not installed") == ergo.index("Claude")
         assert key.endswith("Kimi (Claude Code on a Kimi key) (beta)  a Kimi Code Console key")
         assert kimi.endswith("Kimi Code (native, experimental)  2.9.0 · /opt/bin/kimi")
+
+
+@pytest.mark.parametrize("width", [80, 100, 160])
+def test_with_native_kimi_off_the_add_menu_is_0_10_5_s_at_every_width(
+    width: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """n1 of the review of #993: with native Kimi Code off, the ▾ is the one 0.10.5 draws at
+    every width, its name column the widest name as shown, where narrowing it to the screen
+    (``account_menus.name_column``, for the Kimi-key entry's long name beside native Kimi
+    Code's) ran Codex's not-installed line on from its name at 80 columns."""
+    from textual.widgets import OptionList
+
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
+    overview = AccountsOverview(
+        claude=INSTALLED[core.AGENT],
+        accounts=[],
+        installs={core.AGENT: INSTALLED[core.AGENT], CODEX: ClaudeInstall(installed=False)},
+    )
+    kinds = account_kinds(overview)
+    assert [kind.shown for kind in kinds] == [
+        "Claude Code",
+        "Codex",
+        "Kimi Code (beta)",
+        "Amazon Ergo (beta)",
+    ]
+    # 0.10.5's own column (`AddAccountMenu.__init__` there): the widest name, as shown.
+    column = max(len(kind.shown) for kind in kinds)
+    released = [str(kind_line(kind, name_width=column)).rstrip() for kind in kinds]
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(width, 24)
+        await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        return [
+            str(options.get_option_at_index(index).prompt).rstrip()
+            for index in range(options.option_count)
+        ]
+
+    prompts = drive(go, overview=overview)
+    assert prompts == released
+    assert f"{'Codex':18}  not installed · install it from https://" in prompts[1]
 
 
 # --- the page ----------------------------------------------------------------------------------
