@@ -352,6 +352,7 @@ fn a_release_build_names_no_test_variable() {
         "RLXD_TEST_GATE_REQUIREMENT",
         "RLXD_TEST_X",
         "RLXD_TEST_SECRET_STORE",
+        "RLXD_TEST_WATCH_LINGER_MS",
     ] {
         assert!(names.contains_key(name), "{name} not found: {names:?}");
     }
