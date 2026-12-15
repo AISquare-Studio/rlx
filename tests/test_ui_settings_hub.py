@@ -923,6 +923,74 @@ def test_the_line_paints_the_injected_headroom() -> None:
     assert _drive(go, headroom=lambda accounts: critical) == "● Accounts: 2 · 3% left ⚠"
 
 
+# --- native Kimi Code off: the line and its legend as 0.10.5 drew them (KM1) ------------------
+
+KIMI_SWITCH = "AISQUARE_EXPERIMENTAL_KIMI"
+CODEX_LINE = AgentHeadroom("codex", HeadroomSummary(level="good", percent_left=70.0, usable=1))
+
+
+def test_off_the_line_is_a_line_an_agent_word_for_word_as_in_0105() -> None:
+    """The one line came with native Kimi Code. ``one_line`` off, the function draws 0.10.5's
+    lines: an agent's dot, name, count and share left, a line each, and in the cells it has
+    `` left`` gives way, then the figure, never the ``⚠``."""
+    due = HeadroomSummary(level="good", percent_left=58.0, usable=2, needs_login=1)
+    assert (
+        status_line_text(GOOD, more=[CODEX_LINE], one_line=False).plain
+        == "● Claude: 3 accounts · 80% left\n● Codex: 1 account · 70% left"
+    )
+    assert status_line_text(due, one_line=False, width=33).plain == (
+        "● Claude: 2 accounts · 58% left ⚠"
+    )
+    assert status_line_text(due, one_line=False, width=28).plain == "● Claude: 2 accounts · 58% ⚠"
+    assert status_line_text(due, one_line=False, width=27).plain == "● Claude: 2 accounts ⚠"
+    assert status_line_text(None, one_line=False).plain == "● Claude"
+    assert status_line_text(GOOD, more=[CODEX_LINE]).plain.startswith("● Accounts: ")
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_the_sidebar_line_and_its_hover_follow_the_switch(
+    on: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off, the sidebar's line is 0.10.5's, a line an agent, with no hover; on, the one line
+    and its hover. Read as drawn, from the line's own widget."""
+    monkeypatch.setenv(KIMI_SWITCH, "1" if on else "0")
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str | None]:
+        app = _app(pilot)
+        await to_the_sidebar(app)
+        app.sidebar.show_headroom(GOOD, more=[CODEX_LINE])
+        await pilot.pause()
+        line = app.query_one(StatusLine)
+        tip = line.tooltip
+        return _shown(line), None if tip is None else str(tip)
+
+    shown, tip = _drive(go)
+    if on:
+        assert shown.startswith("● Accounts: ") and "\n" not in shown, shown
+        assert tip is not None and tip.startswith("Claude Code: 3 accounts, 80% left"), tip
+    else:  # in the sidebar's 28 cells, `` left`` gives way, as in 0.10.5
+        assert shown == "● Claude: 3 accounts · 80%\n● Codex: 1 account · 70%"
+        assert tip is None
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_the_help_legend_follows_the_switch(on: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``?`` help's legend of the line reads as the line does: 0.10.5's two rows off, the
+    one line's three on."""
+    monkeypatch.setenv(KIMI_SWITCH, "1" if on else "0")
+    text = HelpScreen("f12").keys_text().plain
+    legend = text[
+        text.index(f"The line under {icons.SETTINGS_NAME}") : text.index("Esc closes this")
+    ]
+    rows = [row for row in legend.splitlines() if row.lstrip().startswith("● ") and ": " in row]
+    if on:
+        assert [row.split(":")[0] for row in rows] == ["  ● Accounts"] * 3, legend
+        assert "~58%" in legend
+    else:
+        assert rows == ["  ● Claude: 3 accounts · 58% left", "  ● Codex: 1 account · 70% left"]
+        assert "~58%" not in legend and "under its mark" not in legend
+
+
 def _delta_e(one: Color, other: Color) -> float:
     """CIE76: the distance in Lab, where about 2.3 is the least an eye tells apart."""
     a, b = rgb_to_lab(one), rgb_to_lab(other)

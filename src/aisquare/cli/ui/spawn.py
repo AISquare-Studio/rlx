@@ -52,7 +52,8 @@ follows it: the one picked, else the one a spawn of the role (and the Binary typ
 model it names) runs in this project (``fleet.role_agent``), which the field's *(role's: …)*
 names. Every agent's accounts are offered, each marked by its agent where they are of more
 than one, and an account preset or picked brings its own agent with it (slots are one
-ladder, and a launch refuses another agent's slot). Only the followed agent's
+ladder, and a launch refuses another agent's slot); with native Kimi Code off, only the
+followed agent's, unmarked, as 0.10.5 offered them (KM1). Only the followed agent's
 permission controls show: Claude Code's mode, or the sandbox and approval policy
 of an agent whose permissions are a sandbox (Codex). *Permission* is the one
 ``WRITE:APPROVALS`` value every agent maps to its own flags; chosen, it replaces the
@@ -1049,10 +1050,14 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         agent (:meth:`_account_changed`). Only ``agent``'s were listed, and an account of
         another agent's could not be found from a role whose agent it is not. None of an
         agent this install does not offer: Kimi Code's while its
-        experimental switch is off. ``agent`` still decides whether a preset belongs."""
+        experimental switch is off. ``agent`` still decides whether a preset belongs.
+
+        Every agent's came with native Kimi Code: while it is off, only ``agent``'s, unmarked,
+        as 0.10.5 lists them (KM1), none while the agent is being asked."""
+        every = experimental.kimi_enabled()
         listed = [status for status in statuses if offered(status.account.agent)]
         accounts = [status.account for status in listed]
-        marked, dark = marks_shown(listed), self.app.current_theme.dark
+        marked, dark = every and marks_shown(listed), self.app.current_theme.dark
         options: list[tuple[str | Text, str]] = [(self._default_label, THIS_SHELL)]
         options += [
             (
@@ -1062,6 +1067,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
                 accounts_core.ref_among(status.account, accounts),
             )
             for status in listed
+            if every or (agent is not None and status.account.agent == agent)
         ]
         preset = self._preset_account
         qualified = accounts_core.qualified_slot(preset or "")

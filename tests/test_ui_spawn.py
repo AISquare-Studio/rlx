@@ -2581,7 +2581,9 @@ def test_kimi_agents_and_accounts_follow_the_experimental_flag(
         assert accounts["8"] == "⬢  8 · slot8@example.com"
         assert agent == "kimi", "the account picked brought its agent"
     else:
-        assert list(accounts) == ["", "2", "5"], "Claude Code's and Codex's, as ever"
+        # Every agent's accounts came with native Kimi Code: off, the role's agent's alone,
+        # unmarked, as 0.10.5 lists them (KM1).
+        assert accounts == {"": "(this shell's)", "2": "2 · slot2@example.com"}, accounts
 
 
 def test_the_agent_select_keeps_every_agents_accounts_and_the_spawn_names_both(

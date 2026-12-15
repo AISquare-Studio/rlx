@@ -102,6 +102,7 @@ from aisquare.cli.ui.theme import (
     theme_tones,
 )
 from aisquare.cli.ui.views.accounts import agent_mark
+from aisquare.core import experimental
 from aisquare.core.agent_adapters import adapters, default_binary, recorded_adapter
 from aisquare.core.config import PowerSaverSettings
 from aisquare.core.version import PRODUCT_LOGO
@@ -1020,6 +1021,7 @@ def status_line_text(
     palette: StatusPalette | None = None,
     marks: bool = True,
     dark: bool = True,
+    one_line: bool = True,
 ) -> Text:
     """``● Accounts: ✻6 80% >_1 10%``, under *⚙ Settings*: every agent's accounts in one line.
 
@@ -1048,8 +1050,18 @@ def status_line_text(
     (something to do), nor a number cut in two. In the sidebar's 28 cells two
     agents' figures fit (``● Accounts: ✻6 80% >_1 10% ⚠``); three agents' do not, and the
     line's hover says them (:func:`status_line_tooltip`).
+
+    ``one_line`` off: the line as 0.10.5 draws it, a line an agent (:func:`_append_agent`),
+    which is what rlx shows while native Kimi Code is off (``StatusLine``, KM1): the one line
+    came with it, and a person who has not turned it on sees 0.10.5's sidebar.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
+    if not one_line:
+        _append_agent(text, name or default_binary(), headroom, every_needs_login, width, palette)
+        for other in more:
+            text.append("\n")
+            _append_agent(text, other.name, other.headroom, other.every_needs_login, width, palette)
+        return text
     words = palette.muted if palette is not None else "dim"
     listed = [AgentHeadroom(name or default_binary(), headroom), *more] if headroom else []
     dot, colour = accounts_dot(
@@ -1071,6 +1083,51 @@ def status_line_text(
     if warning:
         text.append(warning, style=palette.warning if palette is not None else "yellow")
     return text
+
+
+def _append_agent(
+    text: Text,
+    name: str,
+    headroom: HeadroomSummary | None,
+    every_needs_login: bool,
+    room: int | None,
+    palette: StatusPalette | None = None,
+) -> None:
+    """One agent's line in words (Q8 of the UX audit), at the end of ``text``'s last line:
+    ``● Claude: 2 accounts · 58% left ⚠``, its dot, the agent, its usable accounts, the room
+    LEFT across them in the dot's colour, and a ``⚠`` when one needs a login. ``room`` is the
+    cells the line has: `` left`` gives way first, then the figure, never the ``⚠`` (something to
+    do). Before the first reading, the agent's name alone."""
+    line = Text()
+    dot, colour = headroom_dot(headroom, every_needs_login=every_needs_login)
+    words = palette.muted if palette is not None else "dim"
+    figured = palette.ink(colour) if palette is not None else colour
+    dotted = colour
+    if palette is not None and colour and not colour.startswith("#"):
+        # The grey of nothing read, no band of its own: the muted tone, which reads (dracula's
+        # grey was 2.85:1). A band's dot keeps its colour, ΔE 35 from the next band's.
+        dotted = figured = palette.muted
+    line.append(f"{dot} ", style=dotted)
+    word = name[:1].upper() + name[1:]
+    if headroom is None:
+        line.append(word, style=words)
+        text.append_text(line)
+        return
+    accounts = "account" if headroom.usable == 1 else "accounts"
+    line.append(f"{word}: {headroom.usable} {accounts}", style=words)
+    warning = " ⚠" if headroom.needs_login else ""
+    if headroom.percent_left is not None:
+        # The figure the dot's band stands for (#287): percent LEFT, in the dot's colour.
+        figure = f"{round(headroom.percent_left)}%"
+        for said in (" left", ""):
+            if room is None or line.cell_len + cell_len(f" · {figure}{said}{warning}") <= room:
+                line.append(" · ", style=words)
+                line.append(figure, style=figured)
+                line.append(said, style=words)
+                break
+    if warning:
+        line.append(warning, style=palette.warning if palette is not None else "yellow")
+    text.append_text(line)
 
 
 def _toned(colour: str, palette: StatusPalette | None, *, figure: bool = False) -> str:
@@ -2989,6 +3046,8 @@ class StatusLine(Static):
         ``width``); before the first layout, whole."""
         headroom, every_needs_login, name, more = self.facts
         theme = self.app.current_theme
+        # The one line came with native Kimi Code: off, the sidebar is 0.10.5's (KM1).
+        one_line = experimental.kimi_enabled()
         self.update(
             status_line_text(
                 headroom,
@@ -2999,10 +3058,11 @@ class StatusLine(Static):
                 palette=status_palette(theme),
                 marks=self.marks,
                 dark=theme.dark,
+                one_line=one_line,
             )
         )
         # A Text: a hover's words are never markup (an agent's label is the adapter's own).
-        self.tooltip = Text(status_line_tooltip(headroom, name, more))
+        self.tooltip = Text(status_line_tooltip(headroom, name, more)) if one_line else None
         self._painted_in = self.app.theme
 
     _painted_in: str | None = None

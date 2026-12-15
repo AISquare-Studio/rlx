@@ -1188,10 +1188,16 @@ class HelpScreen(ModalScreen[None]):
             text.append("              (App settings ▸ Display can hide it)\n")
         text.append(f"\nThe line under {icons.SETTINGS_NAME}", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
-        # The line's own words (Q8), as the sidebar draws them: its own function's.
-        one, by_agent, counts = (line.plain for line in _legend_lines())
-        text.append(f"  {one}\n", style="bold cyan")
-        text.append("     one agent's usable accounts and the room LEFT across them:\n")
+        # The line's own words (Q8), as the sidebar draws them: its own function's. Native
+        # Kimi Code off, the line is 0.10.5's, a line an agent, and so is this (KM1).
+        one_line = experimental.kimi_enabled()
+        if one_line:
+            one, by_agent, counts = (line.plain for line in _legend_lines())
+            text.append(f"  {one}\n", style="bold cyan")
+            text.append("     one agent's usable accounts and the room LEFT across them:\n")
+        else:
+            text.append("  ● Claude: 3 accounts · 58% left\n", style="bold cyan")
+            text.append("     the usable Claude accounts and the room LEFT across them; the dot:\n")
         text.append("     each account 100 - max(session % used, week % used), averaged —\n")
         text.append("     ")
         # The line's own dots, so the legend paints exactly what the line does.
@@ -1212,6 +1218,12 @@ class HelpScreen(ModalScreen[None]):
         text.append("●", style=RED)
         text.append(" and ⚠ — accounts that need a login (signed out, token expired or refused);\n")
         text.append("     the dot is red when every enabled account needs one\n")
+        if not one_line:
+            text.append("  ● Codex: 1 account · 70% left\n", style="bold cyan")
+            text.append("     another agent's accounts (Codex's), read the same way, on a line\n")
+            text.append("     of their own under the first\n")
+            text.append("\nEsc closes this", style="dim")
+            return text
         text.append(f"  {by_agent}\n", style="bold cyan")
         text.append("     more than one agent's accounts: each agent's count and its own room\n")
         text.append("     left under its mark, never one figure for two agents' quotas; the\n")
@@ -3056,9 +3068,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
             (agent, summary, every_needs_login, _enabled), *others = result
-            if others:
+            if others and experimental.kimi_enabled():
                 # One line counts every agent's accounts: its dot is red only when every
-                # enabled account of every agent needs a login (N2, over them all).
+                # enabled account of every agent needs a login (N2, over them all). Off
+                # (KM1), a line an agent, each dot over its own as in 0.10.5.
                 enabled = sum(count for *_, count in result)
                 needs = sum(read.needs_login for _, read, _, _ in result)
                 every_needs_login = bool(enabled) and needs >= enabled

@@ -34,6 +34,7 @@ from typing import Annotated, Any, Literal, NoReturn
 import typer
 from rich.table import Table
 from rich.text import Text
+from typer.core import TyperGroup
 
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
@@ -71,9 +72,27 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import settings as settings_service
 
+KIMI_ONLY_COMMANDS = frozenset({"workspace"})
+"""The subcommands native Kimi Code brought, for its logins alone: listed in the group's help
+only while it is on (:class:`_Accounts`). Off, they still run when named."""
+
+
+class _Accounts(TyperGroup):
+    """``rlx accounts``: its help lists :data:`KIMI_ONLY_COMMANDS` only while native Kimi Code
+    is on, so a person who has not turned it on reads 0.10.5's help (KM1). Asked when the help
+    is drawn, never at import (``test_what_is_drawn_at_import_asks_no_switch``)."""
+
+    def list_commands(self, ctx: Any) -> list[str]:
+        names: list[str] = super().list_commands(ctx)
+        if experimental.kimi_enabled():
+            return names
+        return [name for name in names if name not in KIMI_ONLY_COMMANDS]
+
+
 app = typer.Typer(
+    cls=_Accounts,
     help="Claude Code and Codex accounts rlx manages: list, add, remove, run, usage, "
-    "default, alias, order, move, disable, enable, trust, settings, workspace.",
+    "default, alias, order, move, disable, enable, trust, settings.",
     no_args_is_help=False,
     invoke_without_command=True,
 )

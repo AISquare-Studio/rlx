@@ -130,14 +130,32 @@ def test_claude_code_on_a_kimi_key_is_not_gated(off: None) -> None:
 
 
 def test_doctor_says_whether_native_kimi_is_on(off: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On, the row says so; off, it is 0.10.5's row word for word, naming no Kimi Code (KM1):
+    a person who never turned it on reads what they read before this merge."""
     row = diagnostics._experimental_check()
-    assert "kimi off" in row.detail
-    assert HINT in row.detail
+    assert "kimi" not in row.detail.lower()
+    assert HINT not in row.detail
+    assert row.detail.startswith("captain ") and ", remote " in row.detail
 
     monkeypatch.setenv(ENV, "1")
     row = diagnostics._experimental_check()
     assert "kimi on" in row.detail
     assert HINT not in row.detail
+
+
+def test_the_accounts_help_lists_workspace_only_while_it_is_on(
+    off: None, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``accounts workspace`` is for Kimi Code CLI logins: off, the group's help is 0.10.5's
+    and does not list it (KM1); named, it still runs, for a slot made while it was on."""
+    listed = runner.invoke(app, ["accounts", "--help"], terminal_width=120)
+    assert listed.exit_code == 0 and " workspace " not in listed.output
+    assert "list, add, remove" in listed.output
+    named = runner.invoke(app, ["accounts", "workspace", "--help"], terminal_width=120)
+    assert named.exit_code == 0 and "Kimi Code CLI login" in named.output
+    monkeypatch.setenv(ENV, "1")
+    on = runner.invoke(app, ["accounts", "--help"], terminal_width=120)
+    assert on.exit_code == 0 and " workspace " in on.output
 
 
 # --- what the registry's every ask costs ------------------------------------------------------
