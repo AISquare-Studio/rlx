@@ -56,6 +56,11 @@ SHARED: dict[str, tuple[int, str]] = {
         "(#76 rounds 3 and 4)",
     ),
     "core/launch_seal.py": (1, "dir= explicit: a probe beside the record"),
+    "services/rlxd_install.py": (
+        1,
+        "dir= explicit: the new rlxd beside the one it replaces in uv's tool bin dir, renamed "
+        "over it",
+    ),
     "services/explainability_ops.py": (1, "dir= explicit: doctor's scratch beside its target"),
     "services/personas.py": (3, "dir= explicit beside the destination; two docstring lines"),
     "services/remote_server.py": (2, "dir= explicit beside the destination; a docstring line"),
@@ -64,6 +69,9 @@ SHARED: dict[str, tuple[int, str]] = {
     "core/agent_adapters/codex.py": (2, "Codex's writable roots: /tmp and $TMPDIR"),
     "services/store_broker.py": (3, "the dirs the broker does not hold read-only"),
     "core/sandbox_roots.py": (1, "temp roots are not recorded as repositories"),
+    # Names, not uses: the brain's allowlist of what rlxd forwards from each hook (0.11.0's
+    # 1.5), TMPDIR, TEMP and TMP among them, and their reasons; the brain sets the hook's own.
+    "services/brain.py": (6, "the forwarded names TMPDIR, TEMP and TMP, each with its reason"),
     # The per-agent directory itself, and the rules around it.
     "services/agent_tmp.py": (2, "sets TMPDIR (TEMP, TMP), keeping the outer one"),
     "core/spawn.py": (2, "a tmux server started from an agent gets the outer TMPDIR back"),

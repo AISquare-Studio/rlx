@@ -9,8 +9,10 @@ It refuses, by raising a ``PermissionError`` before anything runs or opens:
   ``test_persona_import``'s Ctrl-C test did, through the ``aisquare`` child it starts (#52,
   tester note #3183).
 - **the other credential stores' tools**, ``secret-tool`` (libsecret) and ``cmdkey`` (Windows'
-  Credential Manager), by name, wherever they are. The product runs neither today (#52's audit,
-  #3381); the guard is there before anyone adds one.
+  Credential Manager), by name, wherever they are, but a stand-in in the run's own roots (the
+  temp dir, the checkout), as a stand-in agent is let through. 0.11.0's ``core.secret_store``
+  (#52) runs ``secret-tool`` on Linux, and its tests run a fake one of their own
+  (``tests/test_secret_store.py``); conftest points the product's at no program for the rest.
 - **a real agent binary**: a ``claude`` or ``codex`` that resolves outside the run's stand-in
   roots (the temp dir and the checkout, where the tests write theirs). The real ``claude`` reads
   the Keychain itself, out of reach of any Python hook. The native suites, which exist to run
@@ -376,7 +378,10 @@ def refusal_kind(program: object, env: object = None) -> str | None:
         return "keychain"
     base = _program_name(name)
     if base in CREDENTIAL_TOOLS:
-        return "credential-tool"
+        # Refused unless it resolves to the run's own stand-in: a real one, or none at all.
+        found = name if _has_separator(name) else shutil.which(name, path=_env_path(env))
+        if found is None or not os.path.isfile(found) or not _is_stand_in(found):
+            return "credential-tool"
     if base in AGENT_BINARIES and not _State.agents_allowed:
         found = name if _has_separator(name) else shutil.which(name, path=_env_path(env))
         if found is not None and os.path.isfile(found) and not _is_stand_in(found):

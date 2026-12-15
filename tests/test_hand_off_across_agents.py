@@ -67,6 +67,7 @@ from tests.test_usage_aware_accounts import (
     _slot,
     _Usage,
     claude_code_notice,
+    resetting_at,
 )
 
 
@@ -519,8 +520,10 @@ def test_either_versions_five_hour_notice_marks_its_account_and_the_hand_over_cr
 
     monkeypatch.setattr(accounts_service, "http_get", unreachable)
     codex = _codex_slot(10)
-    payload, _ = claude_code_notice(version, "five_hour")
     now = datetime.now(tz=UTC)
+    # Fired on the real clock, the notice names a reset three hours from now, as the stub's
+    # refusal did, not the 6:08am it recorded (task #76: `resetting_at`).
+    payload = resetting_at(claude_code_notice(version, "five_hour")[0], now + timedelta(hours=3))
     with store_session() as store:  # a session run by hand on the other account
         store.upsert_session(
             TeamSession(

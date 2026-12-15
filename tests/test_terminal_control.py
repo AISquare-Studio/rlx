@@ -117,6 +117,7 @@ def _serving(pane: TerminalPane) -> bool:
 def _client(pane: TerminalPane) -> ControlClient:
     link = pane._serving()
     assert link is not None, "the pane is not served by a control client"
+    assert isinstance(link.client, ControlClient)
     return link.client
 
 
@@ -795,7 +796,7 @@ def test_real_tmux_a_stalled_client_killed_waits_out_the_retry_before_another_st
             for _ in range(15):  # 1.5 s: three idle ticks, each of which could start one
                 await pilot.pause(0.1)
                 link = pane._link
-                seen.append(link.client.pid if link is not None else None)
+                seen.append(_client(pane).pid if link is not None else None)
             key = terminal_module._server_key(live)
             return first, seen, terminal_module._CONTROL_RETRY_AT.get(key, 0.0) - killed
 

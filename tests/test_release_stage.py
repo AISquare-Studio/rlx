@@ -37,6 +37,7 @@ from typer.testing import CliRunner
 from aisquare.cli import accounts as accounts_cli
 from aisquare.cli import common
 from aisquare.cli.app import app
+from aisquare.cli.global_flags import SCHEMA_VERSION_HELP
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views import app_settings
 from aisquare.cli.ui.views.doctor import render_checks
@@ -409,15 +410,19 @@ def test_the_accounts_add_help_page_reads_as_the_head_but_for_codexs_browser() -
     # Kimi's options widen the metavar column, so the page is compared word for word under
     # either typer: the head's, Kimi's two lines after its text, Codex's --browser after
     # --agent and Kimi's options after it. --agent's row too: no mark (0.10.0 drew one).
+    # And #7's --schema-version after --no-color: the sixth global flag, on every page.
     text_end = next(i for i, line in enumerate(head) if "hooks are connected after" in line)
     agent = next(i for i, line in enumerate(head) if "--agent  " in line)
+    no_color = next(i for i, line in enumerate(head) if "--no-color" in line)
     expected = [
         *head[: text_end + 1],
         *KIMI_DOC_LINES,
         *head[text_end + 1 : agent + 1],
         *BROWSER_OPTION_ROWS,
         *KIMI_OPTION_ROWS,
-        *head[agent + 1 :],
+        *head[agent + 1 : no_color + 1],
+        f"--schema-version N {SCHEMA_VERSION_HELP}",
+        *head[no_color + 1 :],
     ]
     assert _words(now) == _words(expected), result.output
     at = next(i for i, line in enumerate(now) if "--browser" in line)

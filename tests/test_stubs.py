@@ -65,6 +65,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("logout",),
     ("whoami",),
     ("instances",),
+    ("daemon", "install"),
     ("tidy",),
     ("star",),  # the GitHub star ask's state (ST1): tests/test_star_engine.py
     ("auth", "status"),
@@ -99,6 +100,7 @@ IMPLEMENTED: set[tuple[str, ...]] = {
     ("code", "similar"),
     ("code", "index"),
     ("accounts", "share"),
+    ("connectors", "list"),
     ("explainability", "status"),
     ("explainability", "doctor"),
     ("explainability", "env"),

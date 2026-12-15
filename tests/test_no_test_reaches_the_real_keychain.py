@@ -394,6 +394,20 @@ def test_a_credential_stores_tool_is_refused_by_name(line: str, own_log: Path) -
     assert [entry["kind"] for entry in entries] == ["credential-tool"]
 
 
+def test_a_credential_tools_stand_in_in_the_runs_roots_is_let_through(tmp_path: Path) -> None:
+    """0.11.0's ``core.secret_store`` runs ``secret-tool`` on Linux (#52), and its tests run a
+    fake one in their temp dir: that one is no credential store. The name alone, or one outside
+    the run's roots, still is."""
+    fake = tmp_path / "secret-tool"
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake.chmod(0o755)
+    assert guard.refusal_kind(str(fake)) is None
+    assert guard.refusal_kind("/usr/bin/secret-tool") == "credential-tool"
+    assert guard.refusal_kind("secret-tool", {"PATH": str(tmp_path / "nothing-here")}) == (
+        "credential-tool"
+    )
+
+
 def test_a_windows_command_line_is_read_without_backslash_escapes() -> None:
     """``subprocess`` audits one command line on Windows: its backslashes are path separators."""
     line = r'C:\Windows\System32\cmd.exe /c "C:\Windows\System32\cmdkey.exe /list"'

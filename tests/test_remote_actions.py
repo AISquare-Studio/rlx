@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
@@ -1009,6 +1010,14 @@ def _item(project: ProjectInfo, item_id: str, kind: str = "limited") -> NeedsIte
     )
 
 
+class Answer(httpx.Response):
+    """A response that says its body where a failed assert shows it: ``409 == 400`` alone left
+    out which of a write's 409s it was."""
+
+    def __repr__(self) -> str:
+        return f"<{self.status_code} {self.text[:600]}>"
+
+
 class Phone:
     """An unlocked phone posting to one app."""
 
@@ -1018,15 +1027,26 @@ class Phone:
         self.client = _unlocked(app, runtime)
 
     def post(self, name: str, **body: object) -> Any:
-        return self.client.post(f"{base(self.runtime)}/api/{name}", json=body)
+        answer = self.client.post(f"{base(self.runtime)}/api/{name}", json=body)
+        answer.__class__ = Answer
+        return answer
 
     def audit(self) -> list[tuple[str, str]]:
         return _writes_audited()
 
 
 @pytest.fixture
-def phone(runtime: Runtime, tmp_path: Path, project: ProjectInfo) -> Phone:
-    """A phone with writes on, on an app whose writes are the real ones."""
+def phone(
+    runtime: Runtime, tmp_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> Phone:
+    """A phone with writes on, on an app whose writes are the real ones.
+
+    Its keys may take as long as the runner does. The stale-key rule (keys whose request reached
+    the server 2 s before they got their agent's lock are refused, 409 ``busy``) is
+    tests/test_remote_agent_pane.py's, on its own clock. A loaded runner took longer than that
+    to bring a request to a free lock, and what the test was about never happened: once on
+    windows (#107), once on Linux."""
+    monkeypatch.setattr(remote_server, "SEND_KEYS_LOCK_WAIT_SECONDS", 60.0)
     app = build_app(runtime, sources=_sources(), writes=live_writes(), dist_dir=tmp_path)
     runtime.set_allow_write(True)
     return Phone(app, runtime)
@@ -2498,11 +2518,6 @@ def test_every_write_tmux_did_not_answer_in_time_says_it_may_still_land_and_audi
     off the trail or ``delivered=no``. Every path says it the one way
     (``fleet.PaneWrite.late``), types nothing after it, and audits it as ``maybe``."""
     _row(project)
-    # The stale-key rule (a send-keys whose request reached the server 2 s before its lock is
-    # refused, "the machine was busy with other actions for 2 s") is not this test's: a loaded
-    # windows-latest runner took longer than that to bring the request to the lock, and the
-    # tmux call this is about was never made (#107, CI 42284663137, shard 10/10).
-    monkeypatch.setattr(remote_server, "SEND_KEYS_LOCK_WAIT_SECONDS", 60.0)
     needs.at_prompt = write.shows == "prompt"
     needs.dialog = write.shows == "dialog"
     if write.shows == "working":
@@ -3712,6 +3727,9 @@ def _fleet_switch_itself(
         raise fleet_service.FleetError("tmux went away")
 
     monkeypatch.setattr(fleet_service, "stop", stop)
+    # Its host, asked before the stop (#88): no window opens here, and this machine may have
+    # no tmux.
+    monkeypatch.setattr(fleet_service, "host_server", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         fleet_service,
         "_refuse_a_replay_that_cannot_start",

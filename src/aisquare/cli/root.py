@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from aisquare.cli import auth as auth_cli
+from aisquare.cli import envelope
 from aisquare.cli import install as install_cli
 from aisquare.cli.common import (
     emit_block,
@@ -205,6 +206,7 @@ def status() -> None:
     emit_status(diagnostics_service.status())
 
 
+@envelope.versioned_command()
 def doctor(
     live: Annotated[
         bool,
@@ -222,18 +224,43 @@ def doctor(
         bool,
         typer.Option("--yes", "-y", help="Accepted and ignored: --fix asks nothing."),
     ] = False,
+    only: Annotated[
+        diagnostics_service.DoctorOnly | None,
+        typer.Option(
+            "--only",
+            help="Run these checks alone, reading no account and running no agent: the rows "
+            "of the fleet's hosts that run. Not with --live or --fix.",
+        ),
+    ] = None,
 ) -> None:
     """Run diagnostics and suggest fixes for common problems."""
+    if only is not None and (live or fix):
+        raise typer.BadParameter(
+            f"{'--live' if live else '--fix'} is the whole doctor's: --only runs its checks alone",
+            param_hint="--only",
+        )
     # --fix creates the aisquare home when it is missing (looking never does), then checks
     # again. It asks nothing, so --yes changes nothing; it stays because the fleet UI's
     # one-click fix (services.onboarding.KNOWN_FIXES), scripts and the runbooks pass it.
     del yes
+    # Under --schema-version 1 the fixes are data.fixes, so stdout is the one envelope (#7);
+    # bare --json keeps its `fix:` lines before the rows, as every reader of it has them.
+    fixes: list[str] = []
     if fix:
         for action in diagnostics_service.apply_fixes():
-            typer.echo(f"fix: {action}")
-    checks = diagnostics_service.doctor(live=live)
-    emit_doctor(checks)
-    if any(check.status is CheckStatus.fail for check in checks):
+            if envelope.on():
+                fixes.append(action)
+            else:
+                typer.echo(f"fix: {action}")
+    checks = (
+        diagnostics_service.doctor(live=live)
+        if only is None
+        else diagnostics_service.doctor_only(only)
+    )
+    emit_doctor(checks, fixes=fixes)
+    # Under --schema-version 1 the exit follows ok (#7): the diagnosis ran, and its failing
+    # checks are data. Bare --json and the human form keep exit 1 for one, as always.
+    if not envelope.on() and any(check.status is CheckStatus.fail for check in checks):
         raise typer.Exit(1)
 
 

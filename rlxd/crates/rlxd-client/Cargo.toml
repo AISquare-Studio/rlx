@@ -1,0 +1,44 @@
+[package]
+name = "rlxd-client"
+description = "The library rlxapp depends on to talk to rlxd: connect, call, subscribe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rlxd-proto.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+# The app contract's socket rows (tests/contract.rs, handoff 0.11.0, 7.1) share rlxd's
+# test harness (crates/rlxd/tests/common), which reads rlxd's registry and validates
+# against the v1 schemas: rlxd, with the features its own tests turn on, and the JSON
+# Schema validator rlxd's tests use (MIT; dev-dependencies ship in nothing).
+[features]
+# Development and CI builds only (handoff 0.11.0 rev 7, #2284): the test client's kept
+# gate credential, `<home>/test-gate-credential`, which only `rlxd call --as-app` uses.
+# rlxd's own gate-dev-mode feature turns it on; a release build has neither the path nor
+# its name (rlxd's tests/release_build.rs checks).
+gate-dev-mode = []
+
+[dev-dependencies]
+jsonschema = { version = "0.63", default-features = false }
+rlxd = { path = "../rlxd", features = ["debug-methods", "gate-dev-mode", "fake-claude"] }
+
+[lints]
+workspace = true

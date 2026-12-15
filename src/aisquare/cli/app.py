@@ -18,6 +18,7 @@ from aisquare.cli import (
     agents,
     app_entry,
     auth,
+    brain,
     brief,
     captain,
     capture,
@@ -26,6 +27,7 @@ from aisquare.cli import (
     connectors,
     context,
     enforce,
+    envelope,
     explainability,
     fleet,
     home,
@@ -43,6 +45,7 @@ from aisquare.cli import (
     watcher,
 )
 from aisquare.cli import config as config_cli
+from aisquare.cli import daemon as daemon_cli
 from aisquare.cli import instances as instances_cli
 from aisquare.cli import metrics as metrics_cli
 from aisquare.cli import outcomes as outcomes_cli
@@ -50,7 +53,7 @@ from aisquare.cli import power_saver as power_saver_cli
 from aisquare.cli import star as star_cli
 from aisquare.cli import tidy as tidy_cli
 from aisquare.cli.common import fail
-from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
+from aisquare.cli.global_flags import DISPATCHED_WORDS, SCHEMA_VERSION_HELP, GlobalFlagsGroup
 from aisquare.core import feature_use, sharing
 from aisquare.core.state import RuntimeState, get_state, set_state
 from aisquare.core.version import release_name
@@ -101,6 +104,10 @@ def main_callback(
         str, typer.Option("--profile", help="Configuration profile to use.", metavar="NAME")
     ] = "default",
     no_color: Annotated[bool, typer.Option("--no-color", help="Disable coloured output.")] = False,
+    schema_version: Annotated[
+        str | None,
+        typer.Option("--schema-version", metavar="N", help=SCHEMA_VERSION_HELP),
+    ] = None,
 ) -> None:
     """rlx is a manager for your AI coding agents. Tell it the goal: it runs Claude Code
     and Codex on accounts with room. Then relax.
@@ -114,6 +121,7 @@ def main_callback(
         json_output=json_output,
         profile=profile,
         no_color=no_color,
+        schema_version=schema_version,
     )
     set_state(state)
     ctx.obj = state
@@ -272,6 +280,8 @@ def command_path(ctx: typer.Context) -> str | None:
         rest = rest[rest.index(words[0]) + 1 :]
         command = child
     path = "cli." + ".".join(names)
+    if path == "cli.doctor" and any(word.partition("=")[0] == "--only" for word in rest):
+        return None  # rlx.app's own look at the fleet's hosts, which writes nothing (#103)
     return _COMMAND_ALIASES.get(path, path)
 
 
@@ -343,7 +353,10 @@ def _no_arguments(ctx: typer.Context) -> None:
     command or option — same key, same exit code, one line.
     """
     if get_state().json_output:
-        typer.echo(json.dumps({"error": "usage", "message": "Missing command."}))
+        if envelope.given():
+            envelope.echo(envelope.refused("usage", "Missing command."))
+        else:
+            typer.echo(json.dumps({"error": "usage", "message": "Missing command."}))
         raise typer.Exit(2)
     if not fleet.interactive_terminal():
         typer.echo(ctx.get_help())
@@ -354,15 +367,19 @@ def _no_arguments(ctx: typer.Context) -> None:
 
 root.register(app)
 
-# Roadmap groups (connectors, capture, policy, enforce) are hidden: every
-# leaf still reports the not-implemented contract when invoked, but listing them
-# in --help alongside working commands made a third of the surface look real.
+# Roadmap groups (capture, policy, enforce) are hidden: every leaf still reports
+# the not-implemented contract when invoked, but listing them in --help alongside
+# working commands made a third of the surface look real. connectors is shown for
+# its list, rlxd's (0.11.0, 2.4); its roadmap leaves stay hidden.
 app.add_typer(auth.app, name="auth")
 app.add_typer(agents.app, name="agents")
 app.add_typer(accounts.app, name="accounts")
-app.add_typer(connectors.app, name="connectors", hidden=True)
+app.add_typer(connectors.app, name="connectors")
 app.add_typer(context.app, name="context")
 app.add_typer(context.app, name="ctx", hidden=True, help="Alias of 'context'.")
+app.add_typer(daemon_cli.app, name="daemon")  # rlxd on this machine (0.11.0, 1.2)
+app.add_typer(brain.app, name="brain", hidden=True)  # rlxd's resident brain (0.11.0, 1.6)
+_NOT_FEATURES |= {"brain"}  # rlxd starts it, never a person: no count, no active ping
 app.add_typer(project.app, name="project")
 app.add_typer(project.app, name="workspace", hidden=True, help="Alias of 'project'.")
 app.add_typer(capture.app, name="capture", hidden=True)

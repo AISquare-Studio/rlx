@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SubscribeData",
+  "description": "The reply that ends a stream, `events.subscribe`'s and `pty.subscribe`'s: `{seq}`, the\nlast seq the stream covered, whatever its topics. Keep it as the `since` to resume\nfrom. Without `follow` it comes once the replay is done; with it, when rlxd stops (or,\nfor a PTY's stream, once the PTY is gone).\n\n```json\n{\"seq\": 42}\n```",
+  "type": "object",
+  "properties": {
+    "seq": {
+      "description": "The last seq the stream covered: resume after it.",
+      "type": "integer",
+      "format": "uint64",
+      "maximum": 18446744073709551615,
+      "minimum": 0
+    }
+  },
+  "required": [
+    "seq"
+  ]
+}

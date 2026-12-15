@@ -382,6 +382,18 @@ class FakeTmux(TmuxServer):
             raise TmuxError(f"error connecting to /fake/tmux-0/{self.socket} (Permission denied)")
         return self._read()
 
+    def kill_dead_panes(self) -> None:
+        """The panes ``remain-on-exit`` keeps, and nothing live: a window goes with its pane, a
+        session with its last window, and the server with its last session (``exit-empty``)."""
+        self._require_server()
+        for pane_id in [pane for pane, facts in self.facts.items() if facts.dead]:
+            self.vanish(pane_id)
+        self._forget_empty_sessions()
+        self.running = bool(self.sessions)
+
+    def end_when_empty(self) -> None:
+        """``exit-empty`` on, which the fake's server always has."""
+
     def kill_server(self) -> None:
         """As the real one: ``run("kill-server")``, which FAILS with no server up.
 
@@ -498,6 +510,7 @@ class FakeTmux(TmuxServer):
             # on a detached session, so it must not be what the service reads.
             activity=True,
             server_started=self.started,  # asked in the same `list-panes`, as the real one
+            size=(facts.width, facts.height),
         )
 
     def pane_facts(self, pane_id: str) -> PaneFacts | None:
@@ -18436,6 +18449,7 @@ def test_spawn_and_stop_on_a_real_tmux_server(
     monkeypatch.setattr(fleet_service, "server", lambda config=None: real)
     try:
         receipt = fleet_service.spawn(project, "coder", worktree=False)
+        assert receipt.tmux_session is not None  # on tmux: its session
         pane = receipt.agent.pane_id
         assert pane.startswith("%")
         deadline = time.monotonic() + 60
@@ -25194,6 +25208,7 @@ def test_fleet_ls_reads_a_quiet_idle_agent_waiting_within_busy_quiet_seconds(
     assert (idle.state, idle.detail) == ("waiting", "idle (the board said working)")
 
     tmux.screens[agent.pane_id] = REAL_WORKING  # mid-turn, a long tool call: still working
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=45))  # it drew that (#104)
     [busy] = fleet_service.list_agents(project)
     assert busy.state == "working"
 
@@ -25218,6 +25233,7 @@ def test_tell_types_into_a_quiet_idle_agent_the_board_calls_working(
     assert tmux.typed == []
 
     tmux.screens[agent.pane_id] = REAL_IDLE
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=45))  # its turn ended, and it drew that
     idle = fleet_service.tell(project, "coder-1", "second")
     assert idle.delivered and "typed" in idle.how
     assert tmux.typed == [(agent.pane_id, "paste", "second"), (agent.pane_id, "key", "Enter")]

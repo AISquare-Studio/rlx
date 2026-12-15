@@ -50,7 +50,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from aisquare.core import selfcli
 from aisquare.core.version import PRODUCT_NAME
@@ -391,11 +391,36 @@ def _tray_shown(pid: int) -> bool:
     return False
 
 
+def in_rlxd() -> list[dict[str, str]]:
+    """Every terminal that runs in this home's rlxd, which a quit ends (#101): ``{id, name}`` each,
+    for the question that names them. Raises when rlxd would not say."""
+    from aisquare.services import service_rlxd
+
+    rlxd = service_rlxd.find(service_rlxd.STATUS_TIMEOUT_SECONDS)
+    return [] if rlxd is None else [one._asdict() for one in service_rlxd.live_in(rlxd)]
+
+
 def _running_agents() -> list[str]:
     from aisquare.services import lifecycle
 
     live, _unlistened, _error = lifecycle.running_fleet()
     return list(live)
+
+
+class TrayChild(Protocol):
+    """The tray process as the part holds it: a ``Popen`` it started, or under rlxd (#19), the
+    one rlxd started for it (``service_rlxd.RlxdTray``)."""
+
+    pid: int
+    returncode: int | Any
+
+    def poll(self) -> int | None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
 
 
 class TrayPart:
@@ -409,19 +434,25 @@ class TrayPart:
         self,
         *,
         why_not: Callable[[Callable[[], Mapping[str, str]]], str | None] = _why_not_in,
-        spawn: Callable[[Sequence[str], Mapping[str, str]], subprocess.Popen[bytes]] | None = None,
+        spawn: Callable[[Sequence[str], Mapping[str, str]], TrayChild] | None = None,
         agents: Callable[[], list[str]] = _running_agents,
+        in_rlxd: Callable[[], list[dict[str, str]]] | None = None,
         settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
         session: Callable[[], dict[str, str]] = session_env,
         host_here: Callable[[Mapping[str, str]], bool | None] = _host_here,
         shown: Callable[[int], bool] = _tray_shown,
         platform: str = sys.platform,
         clock: Callable[[], float] = time.monotonic,
+        service_pid: int | None = None,
+        lifeline: bool = False,
     ) -> None:
         self._why_not = why_not
         """Why no tray, handed the session (read at most once a try, :meth:`_try`)."""
         self._spawn = spawn
         self._list_agents = agents
+        self._list_in_rlxd = in_rlxd
+        """Under rlxd (#101): what runs in it, which a quit ends, for the question to name."""
+        self._in_rlxd: list[dict[str, str]] = []
         self._agents: list[str] = []
         self._listed_at = 0.0
         """The running agents the menu names, and when they were listed: every
@@ -433,12 +464,17 @@ class TrayPart:
         self._shown = shown
         self._linux = platform.startswith("linux")
         self._clock = clock
+        self._service_pid = service_pid
+        """The pid the tray ends with: this service's, or under rlxd (#19), rlxd's, its
+        parent."""
+        self._lifeline = lifeline
+        """Under rlxd: the tray also ends as its stdin, rlxd's pipe, does (``--lifeline``)."""
         self.every = TRAY_SECONDS
         """How long until the next tick, as the host reads it after each (``ServiceHost``):
         :data:`LOOK_SECONDS` while Linux has no desktop, the wait for the next try while it
         has no tray host, :data:`SHOWN_LOOK_SECONDS` while a new Linux tray has not said its
         icon shows, else :data:`TRAY_SECONDS`."""
-        self._child: subprocess.Popen[bytes] | None = None
+        self._child: TrayChild | None = None
         self._child_env: Mapping[str, str] = {}
         self._started_at = 0.0
         self._crashes = 0
@@ -494,16 +530,19 @@ class TrayPart:
             self.every = SHOWN_LOOK_SECONDS  # the child's own wait: said soon after it ends
         if not soon or now - self._listed_at >= TRAY_SECONDS:  # the menu's names, every 30 s
             self._agents, self._listed_at = self._listed(), now
+            self._in_rlxd = self._listed_in_rlxd()
         agents = self._agents
         detail = f"the tray runs (pid {running.pid})"
         extra: dict[str, Any] = {"agents": agents[:AGENTS_KEPT], "agents_running": len(agents)}
+        if self._in_rlxd:
+            extra["in_rlxd"] = self._in_rlxd
         if self._linux:  # macOS's menu bar takes its icon as it starts: its status is as it was
             extra["shown"] = shown
         return PartHealth(
             "ok", detail if shown else f"{detail}, {WAITING_FOR_A_PLACE}", extra=extra
         )
 
-    def _try(self, now: float) -> PartHealth | subprocess.Popen[bytes]:
+    def _try(self, now: float) -> PartHealth | TrayChild:
         """No tray running: why not, or the tray started. While Linux waits to try again, the
         wait is said until the try, at no cost but App settings' switch, an in-process read
         (MAJOR 1 of #874's review: a GNOME desktop with no tray host read systemd's manager
@@ -557,7 +596,7 @@ class TrayPart:
         self.every = min(wait, TRAY_SECONDS)
         return self._waiting
 
-    def _start(self, session: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    def _start(self, session: Mapping[str, str]) -> TrayChild:
         from aisquare.core import paths
         from aisquare.core.spawn import place_env_vars
         from aisquare.services import service_host
@@ -567,7 +606,10 @@ class TrayPart:
         args += ["--status", str(service_host.status_path())]
         args += ["--folder", str(service_host.service_dir())]
         args += ["--config", str(paths.config_path())]  # which it follows, at once (#93)
-        args += ["--service-pid", str(os.getpid())]  # the parent it ends with, passed (m2)
+        # The parent it ends with, passed (m2): this service, or rlxd, which starts it (#19).
+        args += ["--service-pid", str(self._service_pid or os.getpid())]
+        if self._lifeline:
+            args.append("--lifeline")
         # What Open rlx's .command carries of this service's environment: the tray loads no
         # adapter to read their names off (RB1 of 0.10.2).
         args += ["--carry", ",".join(place_env_vars())]
@@ -575,6 +617,17 @@ class TrayPart:
         # In the session as it is now (SV3): the tray's bus, and the display of the terminal
         # its Open rlx starts, are the desktop's, never the service's from before it.
         return spawn(selfcli.argv_for(args, module=TRAY_MODULE), session)
+
+    def _listed_in_rlxd(self) -> list[dict[str, str]]:
+        """What runs in rlxd now; none where it would not say: a quit then names none, and so
+        ends none (``service_host.stop_the_service``)."""
+        if self._list_in_rlxd is None:
+            return []
+        try:
+            return self._list_in_rlxd()
+        except Exception:
+            _log.warning("the tray part could not list what runs in rlxd", exc_info=True)
+            return []
 
     def _listed(self) -> list[str]:
         try:

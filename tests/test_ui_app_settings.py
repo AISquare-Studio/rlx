@@ -1278,7 +1278,8 @@ def test_unset_key_and_clear_write_what_team_bind_writes() -> None:
 
 def test_the_role_bindings_section_fits_80_columns() -> None:
     """The fleet UI runs in an 80-column tmux pane as often as not: a binding's row, its
-    called-out paths and its three buttons stay inside it, its Clear armed too."""
+    called-out paths and its three buttons stay inside it, its Clear armed too.
+    """
     _bind_cli("reviewer", "--env", "CLAUDE_CONFIG_DIR=/srv/claude-accounts/2", "--arg", "-v")
 
     async def run() -> tuple[int, list[int], int]:

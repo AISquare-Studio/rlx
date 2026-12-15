@@ -1,0 +1,14 @@
+#!/bin/sh
+# fake-service/ends-slowly: as ends, but its exit a second after its why: rlxd reads the why
+# as it comes, not only once the child has ended.
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$$ $RLXD_SERVICE_PARENT" >> "$home/fake-service.starts"
+printf '%s\n' "{\"hello\":{\"pid\":$$,\"rlx_version\":\"0.0.0\"}}"
+printf '%s\n' '{"ended":"asked to quit"}'
+sleep 1
+exit 0

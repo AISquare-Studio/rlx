@@ -19,8 +19,8 @@ Limit hand-overs, the watcher and the captain never needed a window, and still d
 ```sh
 rlx service start      # start it in the background, unless it already runs
 rlx service status     # whether it runs, its version, uptime, and how each part is
-rlx service stop       # stop it: Remote and ngrok are wound down cleanly
-rlx service restart
+rlx service stop       # stop it: Remote and ngrok are wound down cleanly; --force ends rlxd's agents too
+rlx service restart    # the service alone: every agent runs on
 rlx service run        # run it in this terminal instead (Ctrl-C stops it)
 rlx service install    # start it at each login (on by default), and now
 rlx service uninstall  # stop starting it at login, and stop the one the OS started
@@ -112,7 +112,8 @@ Claude Code logins answers only inside your login session, and the usage reads n
   recorded.
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
-`rlx service run --at-login`, with the PATH of the shell that installed it, and the variable that
+`rlx service run --at-login`, or, where rlxd is installed beside it, `rlxd serve --at-login`,
+which runs the service as its child (0.11.0), with the PATH of the shell that installed it, and the variable that
 names the home when one does. A named home's item also keeps where that home's rlx runs: its
 tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
 `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
@@ -141,6 +142,12 @@ not a crash, so it stays stopped, also when rlx opens again, until you start it 
 start`, or the start in the Doctor or App settings), an install, an update or the home's move
 starts it, or your next login does. The Doctor says it was stopped by you. If a service already runs
 when you log in, the one at login exits quietly, and is not started again either.
+
+**No stop ends an agent you weren't told of.** Where rlxd runs the service, your fleet's agents may
+run in the same rlxd. `rlx service restart` restarts the service alone, and so do an install and an
+upgrade. `rlx service stop` stops the service, and rlxd only if it then holds nothing else.
+Otherwise rlxd runs on, and the command names the agents in it and says that `rlxd stop` ends them.
+`rlx service stop --force` ends them too, naming each one first.
 
 ### Which homes
 
@@ -244,9 +251,11 @@ in rlx's blue. Its menu:
   kitty ask before they run rlx, and Alacritty doesn't run it at all. WezTerm opens a window in
   the WezTerm already open, or starts it. Ghostty's copy quits when you quit rlx.
 - **Restart rlx** restarts the service.
-- **Quit rlx…** stops the service, after asking. Your agents keep running in tmux. The question
-  names them, and says what they lose while the service is stopped: hand-overs at their limits,
-  and Remote.
+- **Quit rlx…** stops the service, and rlxd with it, after asking. Your agents in tmux keep
+  running, and the question says what they lose while the service is stopped: hand-overs at their
+  limits, and Remote. Agents that run inside rlx (in rlxd) stop with it, and the question names
+  every one. If another has started there since you were asked, nothing stops: the menu says which,
+  and the next question names it too.
 - Two lines say how many agents are running and how many accounts have room.
 
 **Opening rlx with a double-click.** On Linux, activating the icon opens rlx (a double-click, or
@@ -359,7 +368,7 @@ whose fleet is live.
    activate the icon: rlx opens.
 4. **Quit rlx…**: the question names the running agents. Cancel keeps the service; Quit stops
    it. The icon goes, `rlx service status` says it isn't running, and the agents' tmux panes are
-   still there.
+   still there. With an agent on rlxd, the question says that one stops, and it does.
 5. In App settings ▸ User preferences ▸ Tray, pick the `r\x` mark, then each colour: the icon
    redraws at once, where it was. On macOS, with **Match the menu bar**, switch macOS between
    light and dark: the icon follows. Switch it off: it goes.

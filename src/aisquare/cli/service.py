@@ -20,12 +20,13 @@ import typer
 
 from aisquare.cli.common import expected_config_write_errors, fail
 from aisquare.core import paths
+from aisquare.core import program as prog
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
-    from aisquare.services.service_host import ServiceStatus
+    from aisquare.services.service_host import ServiceStatus, Stopped
     from aisquare.services.service_login import AtLogin
 
 app = typer.Typer(
@@ -60,10 +61,24 @@ def service_run(
             "exits 0, so the OS does not take it for a crash and start it again.",
         ),
     ] = False,
+    under_rlxd: Annotated[
+        bool,
+        typer.Option(
+            "--under-rlxd",
+            hidden=True,
+            help="The service as rlxd runs it, its child: started by rlxd only (#19).",
+        ),
+    ] = False,
 ) -> None:
     """Run the service in this terminal until it is stopped (Ctrl-C, `rlx service stop`)."""
-    from aisquare.services import service_host
+    from aisquare.services import service_host, service_rlxd
 
+    if under_rlxd:
+        _run_under_rlxd()
+        return
+    # Where rlxd is installed, the service is rlxd's (#19, SP1): this process becomes
+    # `rlxd serve --service` (`--at-login`), which the OS that started it keeps.
+    service_rlxd.hand_over(at_login=at_login)
     service_host.log_to_file()
     try:
         service_host.run_service()
@@ -78,6 +93,25 @@ def service_run(
         if at_login:  # what launchd and systemd do not keep: its traceback, in the log
             logging.getLogger(__name__).exception("the %s at login ended", SERVICE)
         raise
+
+
+def _run_under_rlxd() -> None:
+    """``rlx service run --under-rlxd``: the service as rlxd's child, speaking to rlxd on its
+    stdin and stdout. Run by anything but rlxd, it refuses (exit 2). A refusal to start (another
+    release, another service) is said to rlxd, which does not start it again, and exits 0."""
+    from aisquare.services import service_host, service_rlxd
+
+    try:
+        rlxd_pid = service_rlxd.supervisor()
+    except service_rlxd.NotUnderRlxd as exc:
+        fail(str(exc), error="not_under_rlxd", exit_code=service_rlxd.NOT_UNDER_RLXD_EXIT)
+    pipe = service_rlxd.Pipe.of_stdio()
+    service_host.log_to_file()
+    try:
+        service_host.run_service(under_rlxd=pipe, rlxd_pid=rlxd_pid)
+    except service_host.ServiceError as exc:
+        logging.getLogger(__name__).info("the %s under rlxd did not start: %s", SERVICE, exc)
+        pipe.ended(str(exc))
 
 
 @app.command("start")
@@ -148,25 +182,73 @@ def service_tray() -> None:
 
 
 @app.command("stop")
-def service_stop() -> None:
-    """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start."""
+def service_stop(
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Stop rlxd with it, and end every agent that runs in rlxd, each named first.",
+        ),
+    ] = False,
+    quit_naming: Annotated[
+        str | None,
+        typer.Option(
+            "--quit-naming",
+            hidden=True,
+            help="The tray's Quit: --force, for the terminals its question named (their ids, "
+            "by commas). Another in rlxd stops the quit, and is said in the tray's menu.",
+        ),
+    ] = None,
+) -> None:
+    """Stop the service: Remote and ngrok wound down, Remote's switch kept for its next start.
+
+    The rlxd that runs it stops too, unless it holds an agent of the fleet or anything else: it
+    then runs on, and what it holds is said. --force ends those as well."""
     from aisquare.services import service_host
 
+    def ending(name: str) -> None:
+        if not get_state().json_output:
+            stdout_console().print(f"ending {name}", markup=False, highlight=False)
+
+    named = None if quit_naming is None else [one for one in quit_naming.split(",") if one]
     # Recorded as it is asked (the tray's Quit rlx now asks here too): it stays stopped until a
     # start someone asks for, an install's, an update's or the home's move's, or the next login;
     # asq's start honours it (SV2). One that cannot be written stops the service all the same.
+    before = service_host.stopped_by_you()
     with contextlib.suppress(OSError):
         service_host.mark_stopped_by_you()
     try:
-        stopped = service_host.stop_service()
+        stopped = service_host.stop_the_service(
+            force=force or quit_naming is not None, named=named, say=ending
+        )
+    except service_host.NotNamed as exc:  # nothing was stopped, so no stop is recorded
+        if not before:
+            service_host.forget_the_stop()
+        service_host.say_the_quit(exc)
+        fail(str(exc), error="agent_not_named", detail=str(exc))
     except service_host.ServiceError as exc:
         fail(str(exc), error="service_not_stopped", detail=str(exc))
-    _say({"stopped": stopped}, f"stopped the {SERVICE}" if stopped else f"no {SERVICE} runs")
+    _say(stopped.to_json(), "\n".join(stopped_lines(stopped)))
+
+
+def stopped_lines(stopped: Stopped) -> list[str]:
+    """What ``rlx service stop`` did, for a person: that rlxd runs on, why, and what ends it."""
+    lines = [f"stopped the {SERVICE}" if stopped.ran else f"no {SERVICE} runs"]
+    if stopped.ended:
+        lines.append(f"ended in rlxd: {', '.join(stopped.ended)}")
+    if stopped.rlxd_runs:
+        who = f" ({', '.join(stopped.agents)})" if stopped.agents else ""
+        lines.append(
+            f"rlxd runs on: {stopped.holds}{who}. `rlxd stop` ends it with everything in it, and "
+            f"so does `{prog.words('service', 'stop')} --force`"
+        )
+    return lines
 
 
 @app.command("restart")
 def service_restart() -> None:
-    """Stop the service if it runs, and start it again."""
+    """Stop the service if it runs, and start it again. The rlxd that runs it goes on, with every
+    agent in it."""
     from aisquare.services import service_host
 
     try:
@@ -185,7 +267,7 @@ def service_status() -> None:
     whether it starts at login. Exits 3 when none runs."""
     from aisquare.services import service_host, service_login
 
-    found = service_host.service_status()
+    found = service_host.service_status(supervisor=True)
     at_login = service_login.at_login_state()
     if get_state().json_output:
         typer.echo(json.dumps({**found.to_json(), "at_login": at_login.to_json()}))
@@ -278,6 +360,25 @@ def _ask_to_linger() -> bool:
     )
 
 
+@app.command("reconcile", hidden=True)
+def service_reconcile() -> None:
+    """Start at login as it stands, the choice written off when the OS took the item away while
+    it said on (#19, SP2; handoff addendum 7.2): never added back. What rlxd's ``autostart``
+    and ``status.autostart`` read, ``{"autostart": {"choice", "registered"}, "reconciled"}``."""
+    from aisquare.services import service_login
+
+    try:
+        with expected_config_write_errors():
+            autostart, wrote = service_login.reconcile_the_choice()
+    except service_login.LoginError as exc:
+        fail(str(exc), error="service_not_reconciled", detail=str(exc))
+    chosen = {True: "on", False: "off", None: "not chosen (on by default)"}[autostart.choice]
+    line = f"start at login: {chosen}; {'registered' if autostart.registered else 'not registered'}"
+    if wrote:
+        line += "; turned off, as its login item was taken away outside rlx"
+    _say({"autostart": autostart.to_json(), "reconciled": wrote}, line)
+
+
 @app.command("refresh", hidden=True)
 def service_refresh() -> None:
     """The upgrade's step, run by the install it put in place: this home's login item rewritten
@@ -324,13 +425,17 @@ def service_uninstall() -> None:
 
     try:
         with expected_config_write_errors():
-            state = service_login.unregister_at_login()
+            state, still = service_login.unregister_at_login()
     except service_login.NotHere as exc:
         _say({"at_login": None, "said": str(exc)}, str(exc))  # nothing there, nothing recorded
         return
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_uninstalled", detail=str(exc))
-    _say({"at_login": state.to_json()}, f"the {SERVICE} no longer starts at login")
+    done = f"the {SERVICE} no longer starts at login"
+    if still is not None:  # launchd had not finished stopping it: said, not failed
+        _say({"at_login": state.to_json(), "said": still}, f"{done}; {still}")
+        return
+    _say({"at_login": state.to_json()}, done)
 
 
 def at_login_line(state: AtLogin) -> str:
@@ -345,10 +450,11 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     """``rlx service status``'s lines, for a person."""
     instance = found.instance
     if instance is None:
-        return [f"the {SERVICE} is not running"]
+        return [f"the {SERVICE} is not running", *supervisor_lines(found.supervisor)]
     uptime = _duration(found.uptime(now or datetime.now(UTC)) or 0.0)
     lines = [
-        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}"
+        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}",
+        *supervisor_lines(found.supervisor),
     ]
     if found.mismatch is not None:
         lines.append(f"⚠ {found.mismatch}")
@@ -361,6 +467,22 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     if not parts:
         lines.append("  (its parts have not said how they are yet)")
     return lines
+
+
+def supervisor_lines(supervisor: dict[str, Any] | None) -> list[str]:
+    """What rlxd says of the service it runs (#19, SP1), in a line: none without rlxd."""
+    if not supervisor:
+        return []
+    service = supervisor.get("service") or {}
+    said = f"  rlxd runs it (rlxd pid {supervisor.get('rlxd_pid')}"
+    restarts = service.get("restarts")
+    said += f", started again {restarts} time(s))" if restarts else ")"
+    error = service.get("error")
+    if isinstance(error, dict) and service.get("pid") is None:
+        wait = service.get("backoff_ms")
+        when = f"; it starts again in {wait / 1000:.1f} s" if isinstance(wait, int) else ""
+        said += f": {error.get('message')}{when}"
+    return [said]
 
 
 def _duration(seconds: float) -> str:

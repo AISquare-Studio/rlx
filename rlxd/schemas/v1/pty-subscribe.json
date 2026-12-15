@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PtySubscribeParams",
+  "description": "`pty.subscribe`'s params: which PTY to stream, whether this connection may still\nwrite to it, and how its snapshots print the screen.\n\n```json\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"read_only\": true}\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"read_only\": true, \"keep_trailing_spaces\": true}\n{\"pty_id\": \"6f1c2e0a9b8d4f3e2a1b0c9d8e7f6a5b\", \"read_only\": true, \"include_modes\": true}\n```\n\nThe stream that follows carries, in order:\n\n1. `pty.snapshot`, the screen as [`PtyScreen`], whose `seq` the stream goes on from;\n2. the PTY's `pty.output` events, then its `pty.exited` when its process ends.\n\nA client that reads too slowly to keep up never holds the PTY back: the output it\nmissed is dropped, and it gets a new `pty.snapshot` instead. The reply, `{seq}`, comes\nlast, once the PTY is killed or rlxd stops.",
+  "type": "object",
+  "properties": {
+    "include_modes": {
+      "description": "Every `pty.snapshot` this stream sends, its first and any after output it missed,\ncarries `modes` and `main_screen`, as `pty.screen`'s `include_modes` does. It holds\nfor this stream alone: another of the same PTY gets neither unless it asked.",
+      "type": "boolean"
+    },
+    "keep_trailing_spaces": {
+      "description": "Every `pty.snapshot` this stream sends, its first and any after output it missed,\nkeeps each line's trailing spaces, as `pty.screen`'s `keep_trailing_spaces` does.\nIt holds for this stream alone: another of the same PTY prints as it asked.",
+      "type": "boolean"
+    },
+    "pty_id": {
+      "description": "The PTY.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "read_only": {
+      "description": "Watch only: this connection's `pty.write` to the PTY gets `read_only`. An `app`\nor `remote` connection must say `true`.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "pty_id",
+    "read_only"
+  ]
+}

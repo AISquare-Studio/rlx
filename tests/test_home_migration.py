@@ -36,7 +36,15 @@ from aisquare.core import launch_seal, locking, paths
 from aisquare.core import program as prog
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
-from aisquare.services import diagnostics, home_migration, install_route, lifecycle, updates, watch
+from aisquare.services import (
+    diagnostics,
+    home_migration,
+    install_route,
+    lifecycle,
+    updates,
+    upgrade_daemons,
+    watch,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services.install_route import Captured, Facts, InstallRoute, LatestRelease
 from aisquare.services.lifecycle import UpgradePlan
@@ -1257,6 +1265,41 @@ def test_a_failed_add_still_moves_the_home_with_the_release_kept(
         assert terminal.prompts == [] and terminal.reopened == []
 
 
+@pytest.mark.parametrize("exit_code", [1, 0], ids=["uv-fails", "receipt-lacks-tray"])
+def test_a_failed_add_fails_the_daemons_install_step_and_starts_nothing_before_the_move(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+) -> None:
+    """The 0.10.3 sync: 0.11.0's daemons' part (``upgrade_daemons.Around``, 4.2) around this
+    failed add. Its install step fails with the add's problem, no rlxd is swapped, and what it
+    stopped is not started on the home the move then leaves: the caller starts it after."""
+    _a_0_10_1_jumper(installed, monkeypatch, exit_code=exit_code, records=False)
+    said: list[object] = []
+    moved = lifecycle.move_home_in
+
+    def move(*args: Any, **kwargs: Any) -> lifecycle.HomeMove:
+        said.append("move")
+        return moved(*args, **kwargs)
+
+    class Around:  # the calls lifecycle.upgrade makes of upgrade_daemons.Around
+        def before_install(self) -> None:
+            said.append("stop")
+
+        def installed(
+            self, version: str | None, problem: str | None, *, start: bool = True
+        ) -> None:
+            said.append(("installed", version, problem, start))
+
+    monkeypatch.setattr(lifecycle, "move_home_in", move)
+    report = lifecycle.upgrade(lifecycle.upgrade_plan(), around=Around())  # type: ignore[arg-type]
+
+    assert report.tray_problem is not None and report.home is not None and report.home.moved
+    assert said == ["stop", ("installed", "0.10.2", report.tray_problem, False), "move"]
+
+
 def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinstalling(
     old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1502,6 +1545,50 @@ def test_the_move_stops_the_service_first_and_starts_it_again_after(
     assert "rename" in a_service[1:-1], "every rename between the stop and the start"
     assert "the rlx service runs again (pid 4321)" in moved.notes
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+@pytest.fixture
+def rlxd_runs_the_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """rlxd installed and running the service (#19, SP1; a fake from
+    ``tests/test_service_under_rlxd``), the service's record its child writes kept here."""
+    from aisquare.core import instances
+    from aisquare.services import service_rlxd
+    from tests.test_service_under_rlxd import FakeRlxd
+
+    held: list[Any] = []
+
+    def child_registers() -> None:
+        with instances.gate():
+            held.append(instances.register(instances.describe_this_process(kind="service")))
+
+    fake = FakeRlxd(up=True, runs=True, on_serve=child_registers)
+    monkeypatch.setattr(service_rlxd, "find", lambda timeout=0.0: fake)
+    yield fake
+    for registration in held:
+        registration.deregister()
+
+
+def test_under_rlxd_the_move_stops_rlxd_and_asks_it_to_run_the_service_after(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any
+) -> None:
+    moved = home_migration.move_home()
+
+    assert moved is not None
+    assert rlxd_runs_the_service.calls == ["stop", "serve --detach --service"]
+    assert any(note.startswith("the rlx service runs again (pid ") for note in moved.notes)
+
+
+def test_under_rlxd_a_move_left_part_way_keeps_the_service_stopped(
+    old_home: Path, user_home: Path, rlxd_runs_the_service: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def part_way(found: Any, *, drop_cache: bool, say: Any) -> Any:
+        raise home_migration.MigrationFailed("a rename failed", rolled_back=False)
+
+    monkeypatch.setattr(home_migration, "_move_locked", part_way)
+    with pytest.raises(home_migration.MigrationFailed):
+        home_migration.move_home()
+
+    assert rlxd_runs_the_service.calls == ["stop"], "nothing starts on a home half moved"
 
 
 def test_a_refused_move_starts_the_service_again_and_says_so(
@@ -2072,6 +2159,112 @@ def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_s
     assert "it is as it was" not in said
 
 
+def test_the_daemons_the_upgrade_stopped_are_held_while_its_move_goes_on_by_itself(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75: past the wait, the move goes on by itself, so the daemons the upgrade stopped are
+    not started again under it (``Around.hold_for_the_move``); a move that answered in time
+    holds nothing."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+
+    class Running:
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+    clock = iter([0.0, lifecycle.HOME_MOVE_TIMEOUT_SECONDS + 1])
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Running())
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: next(clock))
+    monkeypatch.setattr(lifecycle, "_mover_sleep", lambda seconds: None)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code == 1, result.output
+    assert "is still running after 30 minutes" in result.output.replace("\n", " ")
+    assert held == ["held"]
+
+
+@pytest.mark.parametrize(
+    ("landed", "holds", "wanted"),
+    [
+        ("following", "paused", ["held"]),
+        ("following", None, ["held"]),
+        ("after it ended", "part-way", ["held"]),
+        ("after it ended", None, []),
+        ("before its start", None, []),
+    ],
+)
+def test_an_upgrade_interrupted_as_it_follows_the_move_holds_what_it_stopped_for_it(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    monkeypatch: pytest.MonkeyPatch,
+    landed: str,
+    holds: str | None,
+    wanted: list[str],
+) -> None:
+    """#75's MINOR 2 and MINOR A: Ctrl-C (or SIGTERM) while the upgrade follows the detached
+    mover, which goes on: what the upgrade stopped is held for the move, never started under
+    it, whether or not the mover has written its record yet (in its first second it has not:
+    MINOR A). Once the mover is seen to end, it is held only while a move holds the home (its
+    pause record, its journal); with no mover started, nothing is held."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+
+    class Mover:
+        returncode: int | None = None if landed == "following" else 0
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+    def interrupted(*args: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Mover())
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: 0.0)
+    monkeypatch.setattr(lifecycle, "_mover_sleep", interrupted)
+    if landed == "after it ended":
+        monkeypatch.setattr(lifecycle, "_last_json_object", interrupted)
+    if landed == "before its start":
+        monkeypatch.setattr(home_migration, "mover_log_path", interrupted)
+    monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: holds)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code != 0, result.output
+    assert held == wanted
+
+
+def test_what_the_upgrade_stopped_is_held_when_its_move_is_left_part_way(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75: the mover ended, but left the move part-way (refused with its journal unfinished,
+    which keeps what it paused paused): what the upgrade stopped is held for the move's next
+    run too, never started on the home half moved."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+    part_way = lifecycle.HomeMove(
+        moved=False, problem="its journal could not be written", rolled_back=False
+    )
+    monkeypatch.setattr(lifecycle, "move_home_in", lambda script, **kwargs: part_way)
+    monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: "part-way")
+
+    CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert held == ["held"]
+
+
 def test_after_a_move_at_a_terminal_the_cache_is_offered_and_can_be_dropped(
     old_home: Path,
     user_home: Path,
@@ -2376,6 +2569,8 @@ EXECS_OF_NO_AGENT = {
     "`upgrade --reopen`), which the move's guard and lock hold to as any rlx command",
     "services/install_route.py::exec_replace": "the package manager removing rlx, "
     "uninstall's last step: no agent and no rlx left running",
+    "services/service_rlxd.py::_exec_rlxd": "`rlx service run` becoming `rlxd serve --service` "
+    "(#19): rlxd, which registers and holds its own lock, as the move's guard reads it",
 }
 
 

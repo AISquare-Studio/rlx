@@ -17,7 +17,7 @@ from typing import Annotated, Any, NoReturn
 
 import typer
 
-from aisquare.cli import board_names
+from aisquare.cli import board_names, envelope
 from aisquare.cli.common import expected_config_write_errors, fail, local_time, parse_since
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import harness, orchestrator, selfcli
@@ -1774,6 +1774,7 @@ def board_json(
     }
 
 
+@envelope.versioned_command()
 def board(
     watch: Annotated[
         bool, typer.Option("--watch", "-w", help="Full-screen live board; Ctrl-C exits.")
@@ -1811,7 +1812,7 @@ def board(
     if named is None:
         warn_board_scope(None)
     if get_state().json_output:
-        typer.echo(json.dumps(board_json(project, sessions, tasks, events)))
+        envelope.emit(board_json(project, sessions, tasks, events))
         return
     if not sessions and not tasks:
         stdout_console().print(

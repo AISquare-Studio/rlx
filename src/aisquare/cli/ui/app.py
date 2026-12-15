@@ -264,7 +264,9 @@ from aisquare.services import (
     first_run_mark,
     install_route,
     project_groups,
+    rlxd_pipe,
     service_host,
+    store_wake,
 )
 from aisquare.services import fleet as fleet_service
 from aisquare.services import fresh as fresh_service
@@ -273,6 +275,7 @@ from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import updates as updates_service
 from aisquare.services import usage_stats as usage_service
+from aisquare.services.store_wake import StoreWake
 
 if TYPE_CHECKING:
     # Imported where each is first opened (#45, :func:`_opened`): here for annotations alone.
@@ -687,6 +690,8 @@ class _FleetRead:
     tasks_done: int = 0
     """How many tasks reached done on any board after the event the star engine asked from:
     its win (ST1, ``star.WIN``)."""
+    wrote: frozenset[str] = frozenset()
+    """What the read wrote itself (``fleet.written_by``): no news to the frame that shows it."""
 
 
 def _read_frame(
@@ -858,6 +863,7 @@ def _read_fleet(
         fleet_paused=fleet_paused,
         board_seq=board_seq,
         tasks_done=tasks_done,
+        wrote=fleet_service.written_by(listings, many),
     )
 
 
@@ -1787,9 +1793,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
         star: bool = False,
+        wakes: bool = False,
     ) -> None:
         super().__init__()
         register_themes(self)  # rlx, offered and restored like every built-in theme
+        self.store_wake = (
+            StoreWake(paths.db_path(), fleet_service.RECENTLY_ENDED) if wakes else None
+        )
+        """Reads the fleet, and a board on screen, as soon as the store holds something new of it
+        (#89), beside the tick. ``None`` in an app a test builds, unless it asks: what it writes
+        is read when it says."""
+        self._fleet_follower = (
+            None
+            if self.store_wake is None
+            else self.store_wake.follow(
+                store_wake.FLEET, lambda: self.call_later(self.refresh_data)
+            )
+        )
         self._sharing = sharing
         """How the sharing switch, its dialogs and the shipper reach ``services.usage_share``
         (``None``: the real service); a test hands in a fake."""
@@ -2046,6 +2066,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def on_mount(self) -> None:
         feature_use.record("tui.launch")
+        # Before the first read: an agent on rlxd is then looked at on one kept connection,
+        # not by a process a look. With none there it opens nothing (#89).
+        rlxd_pipe.keep_connection()
         restore_theme(self)
         self._theme_restored = True
         self.watch(self.content, "current", self._content_switched, init=False)
@@ -2057,10 +2080,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # reopened from it below. Every frame after it is read in a thread (`refresh_data`).
         # Power saver's tick is never picked here (``first``), let alone run: a frame read in
         # a thread picks it, and a worker of its own runs it.
-        self._paint_fleet(
-            _read_frame(self.show_captured, self.captain_on, scope=self.scope, first=True)
-        )
+        with store_wake.reading(self._fleet_follower) as reading:
+            frame = _read_frame(self.show_captured, self.captain_on, scope=self.scope, first=True)
+            reading.wrote = frame.wrote
+        self._paint_fleet(frame)
         self.set_interval(self.refresh_seconds, self.refresh_data)
+        if self.store_wake is not None:
+            self.store_wake.open()
         # The status line's headroom is the usage cache's, on its own slow clock: never
         # on the two-second tick, which would ask the network as often as it went stale.
         # Its first read waits for the first accounts frame, whose signed-out slots it
@@ -2582,6 +2608,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         registration = instances.this_registration()
         if registration is not None:
             registration.deliver_quits_to(None)
+        rlxd_pipe.stop_keeping()
+        if self.store_wake is not None:
+            self.store_wake.close()
         # The TUI is leaving: no ngrok may outlive it. The saved switches stay, so a
         # Remote that was on comes back on at the next start (restore()). It stops on a
         # thread of its own, started first so the saves below overlap it; run_ui waits
@@ -2713,19 +2742,22 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
         power_saves = self._power_saver_saves  # and power saver's switch (QT1)
         done_after = None if self._star is None else self._star.done_after()  # ST1's win
-        self._fleet_worker = self.run_worker(
-            lambda: replace(
-                _read_frame(
+
+        def read() -> _FleetRead:
+            with store_wake.reading(self._fleet_follower) as reading:
+                frame = _read_frame(
                     self.show_captured,
                     self.captain_on,
                     self._fleet_viewed,
                     self.scope,
                     sweep_folded=sweep,
                     done_after=done_after,
-                ),
-                ui_saves=saves,
-                power_saver_saves=power_saves,
-            ),
+                )
+                reading.wrote = frame.wrote
+            return replace(frame, ui_saves=saves, power_saver_saves=power_saves)
+
+        self._fleet_worker = self.run_worker(
+            read,
             name=FLEET_WORKER,
             group=FLEET_WORKER,
             thread=True,
@@ -6164,6 +6196,7 @@ def _waited_reads() -> dict[str, str]:
         agent.LABELS_WORKER: "an agent's account names",
         agent.TASK_WORKER: "an agent's task",
         agent.OFFER_WORKER: "the account a limited agent can move to",
+        board.BOARD_WORKER: "a board's read",
         board.LABELS_WORKER: "a board's account names",
         board.HISTORY_WORKER: "a board's task history",
         fleet_bulk.PLAN_WORKER: "Settings ▸ Fleet's read of the running agents",
@@ -6171,6 +6204,7 @@ def _waited_reads() -> dict[str, str]:
         tmux_page.READ_WORKER: "Settings ▸ tmux's read of the windows",
         app_settings.ACCOUNTS_WORKER: "App settings' accounts",
         app_settings.SIZE_WORKER: "App settings' disk size",
+        app_settings.HOST_WORKER: "whether the fleet's other host is empty",
         welcome.worker_name("look"): "Welcome's checks",
         welcome.worker_name("candidates"): "Welcome's folder list",
         welcome.worker_name("validate"): "Welcome's folder check",
@@ -6330,12 +6364,14 @@ def _run_registered(
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
     # start's record of the release it runs, which says once after an update to restart agents,
     # the start of rlx's service when it is meant to run and none does (SV2), and the star
-    # engine (ST1), whose look asks gh: no test asks it unless it passes one.
+    # engine (ST1), whose look asks gh: no test asks it unless it passes one. And so does the
+    # wake on the store (#89): a test reads what it wrote when it says, not a moment later.
     app = FleetApp(
         **{
             "release_check": updates_service.check_for_release,
             "restart_check": updates_service.restart_after_update,
             "star": True,
+            "wakes": True,
             "service_start": service_host.start_when_meant,
             **options,
         }

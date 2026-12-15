@@ -10,3 +10,7 @@ plugins/codex/scripts/aisquare-hook text eol=lf
 # and 7 both read LF; `irm … | iex` runs the string it is given either way.
 install.sh text eol=lf
 install.ps1 text eol=lf
+
+# The CLI's bare --json as rc/0.11.0 printed it (tests/test_cli_envelope.py, #7): compared byte
+# for byte with what rlx prints now, so LF in every checkout too.
+tests/fixtures/cli_envelope/*.json text eol=lf

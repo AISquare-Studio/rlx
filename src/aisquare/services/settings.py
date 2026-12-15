@@ -386,9 +386,29 @@ def set_value(key: str, value: str) -> str:
     try:
         config = AppConfig.model_validate(data)
     except ValidationError as exc:
-        raise ValueError(f"invalid value for {key!r}: {value!r}") from exc
+        why = _allowed(key, exc)
+        raise ValueError(f"invalid value for {key!r}: {value!r}{why}") from exc
+    if key == "fleet.host" and config.fleet.host == "tmux" and core_config.native_windows():
+        # Native Windows has no tmux (#88): refused as any bad value is, and never read back.
+        raise ValueError(f"invalid value for {key!r}: {value!r}{_ON_WINDOWS}")
     save_config(config, chosen=[key])
     return get_value(key)
+
+
+_ON_WINDOWS = " (native Windows has no tmux, so it is 'rlxd')"
+
+
+def _allowed(key: str, exc: ValidationError) -> str:
+    """What a key that takes one of a few words takes, as its own type says them, for the end of
+    the refusal: `` (it is 'tmux' or 'rlxd')``. Nothing for any other key, one that takes a
+    number too (``auto``, or how many) included: its type refuses each kind, and the words alone
+    would be half of it."""
+    if key == "fleet.host" and core_config.native_windows():
+        return _ON_WINDOWS
+    errors = exc.errors()
+    if len(errors) == 1 and errors[0]["type"] in ("literal_error", "enum"):
+        return f" (it is {errors[0]['ctx']['expected']})"
+    return ""
 
 
 def _owners_key(key: str) -> None:

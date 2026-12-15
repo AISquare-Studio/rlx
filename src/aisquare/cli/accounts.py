@@ -35,6 +35,7 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
+from aisquare.cli import envelope
 from aisquare.cli.common import expected_config_write_errors, fail, format_reset
 from aisquare.cli.fleet import not_interactive_reason
 from aisquare.cli.native_args import PassthroughCommand
@@ -338,14 +339,35 @@ def _short(path: object) -> str:
     return "~" + text[len(home) :] if home and text.startswith(home) else text
 
 
-def _overview_json(overview: AccountsOverview) -> str:
-    """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
-    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
-    data = overview.model_dump(mode="json")
-    for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
+def _keychain_codes(overview: AccountsOverview) -> list[core.KeychainCode]:
+    """Each slot's ``keychain`` (``core.keychain_code``: ``none`` off macOS), for an app that
+    never reads the Keychain, from the reads :func:`accounts_service.overview` just made.
+    Asked before ``--usage``, whose forced refresh forgets them and asks again only for the
+    signed-in slots, and whose fetch can outlast their memo: asked after it, an unsigned
+    slot's item was asked twice (a second unlock dialog), and a row's code could disagree
+    with its ``signed_in`` and ``token_state`` (review of #583, and its tester's note)."""
+    return [core.keychain_code(status.account) for status in overview.accounts]
+
+
+def _overview_json(overview: AccountsOverview, keychain: Sequence[core.KeychainCode]) -> str:
+    """``accounts list --json``'s text: :func:`_overview_payload`, as bare ``--json`` prints it."""
+    return json.dumps(_overview_payload(overview, keychain))
+
+
+def _overview_payload(
+    overview: AccountsOverview, keychain: Sequence[core.KeychainCode]
+) -> dict[str, Any]:
+    """``accounts list --json``: the overview, each slot with its ``keychain`` beside it; a
+    Kimi-backed slot out of automatic selection carries the command that opts it in
+    (``provider.enable``), as the table's line says it (R1 S10). Under ``--schema-version 1``
+    it is the envelope's ``data`` (#7)."""
+    payload = overview.model_dump(mode="json")
+    refs = _held_out_refs(overview)
+    for row, code, ref in zip(payload["accounts"], keychain, refs, strict=True):
+        row["keychain"] = code
         if ref is not None:
             row["provider"]["enable"] = prog.words("accounts", "enable", ref)
-    return json.dumps(data)
+    return payload
 
 
 def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
@@ -600,6 +622,7 @@ def _kept_lines(statuses: list[ClaudeAccountStatus]) -> list[Text]:
 
 
 @app.command("list")
+@envelope.versioned_command()
 def list_(
     usage: Annotated[
         bool,
@@ -613,6 +636,7 @@ def list_(
 ) -> None:
     """List the accounts: slot, who is signed in, plan, hooks; --usage adds the limits."""
     overview = accounts_service.overview()
+    keychain = _keychain_codes(overview) if get_state().json_output else []
     if usage:
         # One concurrent, RECORDING read for every signed-in slot that has no
         # reading younger than five minutes (#146; review of #205, third round):
@@ -628,7 +652,7 @@ def list_(
         accounts_service.reread_plans(signed)
         _say_why(overview.accounts)
     if get_state().json_output:
-        typer.echo(_overview_json(overview))
+        envelope.emit(_overview_payload(overview, keychain))
         return
     _emit_overview(overview, with_usage=usage)
     if usage:
@@ -1355,6 +1379,7 @@ def enable(ref: SlotRef) -> None:
 
 
 @app.command("add")
+@envelope.refuses_json
 def add(
     agent: AgentOpt = None,
     browser: BrowserOpt = False,
@@ -1997,6 +2022,7 @@ def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
     os.execve(binary, argv, env)
 
 
+@envelope.refuses_json
 def run(ctx: typer.Context, slot: SlotRef) -> None:
     """Open the agent on one account — what a c1/c2 alias did. Extra arguments go to it.
 

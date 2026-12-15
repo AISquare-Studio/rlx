@@ -126,6 +126,18 @@ DOCUMENTED = (
     "docs/kimi-code.md",
 )
 
+# Documents that show commands in a fenced block, which this guard deliberately does not
+# check. Each is named by its exact path, never by its directory, so the next page beside
+# it is still swept and gets its own decision.
+NOT_CHECKED = (
+    # A plan proposes commands that don't exist yet. Its sections are work a train has still
+    # to build, and its Accept checks call the commands that work adds. Checked against
+    # today's CLI, it would fail for doing its job, and this guard's usual remedy (correct
+    # the document) is the wrong one for a plan. Its one fenced block today, 1.5's seed
+    # step, does resolve, but the next revision's need not.
+    "docs/plans/0.11.0-handoff.md",
+)
+
 #: Directories the staleness sweep never enters. Everything else under the repo
 #: is swept, because "which directories hold documentation" is precisely the
 #: judgement that was wrong before: `.github/ISSUE_TEMPLATE` holds a page that
@@ -1095,7 +1107,7 @@ def _staleness_sweep(root: Path) -> list[str]:
     unlisted: list[str] = []
     for path in _swept_markdown(root):
         relative = path.relative_to(root).as_posix()
-        if relative in DOCUMENTED:
+        if relative in DOCUMENTED or relative in NOT_CHECKED:
             continue
         if _from_text(relative, path.read_text(encoding="utf-8")):
             unlisted.append(relative)
@@ -1198,6 +1210,37 @@ def test_the_staleness_detector_skips_the_fleets_worktrees(tmp_path: Path) -> No
     assert _staleness_sweep(tmp_path) == ["docs/guide.md"], (
         "the repo's own unlisted page must still be reported — skipping worktrees "
         "must not blind the detector"
+    )
+
+
+def test_a_document_left_unchecked_is_skipped_by_its_exact_path_while_it_needs_it(
+    tmp_path: Path,
+) -> None:
+    """NOT_CHECKED skips a page by its exact path, and only while the page shows commands.
+
+    By path, not by directory: a sibling page with the same fenced command is still
+    reported. And an entry whose page has gone, or shows no fenced command any more, has
+    nothing left to skip; it would go on hiding whatever page takes that path next, so it
+    fails here and should be deleted.
+    """
+    for relative in NOT_CHECKED:
+        assert relative not in DOCUMENTED, f"{relative} is listed as checked and as not"
+        page = REPO / relative
+        assert page.is_file(), f"{relative} is gone: delete it from NOT_CHECKED"
+        assert _from_text(relative, page.read_text(encoding="utf-8")), (
+            f"{relative} no longer shows a command in a fenced block: delete it from NOT_CHECKED"
+        )
+
+    siblings = []
+    for relative in NOT_CHECKED:
+        page = tmp_path / relative
+        sibling = page.with_name(f"{page.stem}-next.md")
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(_FENCED_COMMAND, encoding="utf-8")
+        sibling.write_text(_FENCED_COMMAND, encoding="utf-8")
+        siblings.append(sibling.relative_to(tmp_path).as_posix())
+    assert _staleness_sweep(tmp_path) == sorted(siblings), (
+        "a page left unchecked must be skipped, and only that page: its siblings are swept"
     )
 
 

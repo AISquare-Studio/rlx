@@ -216,23 +216,31 @@ def _move(*, drop_cache: bool, say: Any) -> None:
         moved = home_migration.move_home(drop_cache=drop_cache, say=say, pause=True)
     except home_migration.MigrationRefused as exc:
         named = "; ".join(exc.running)
+        # Read from the home too, as `rlx upgrade` reads it: a refusal as a run took up a
+        # move left part-way leaves it so, whatever the refusal was (#75's MINOR C).
+        part_way = exc.part_way or paths.unfinished_home_move() is not None
+        said = home_migration.STILL_PART_WAY if part_way else home_migration.NOT_MOVED
         _stopped(
-            f"the home was not moved: {exc.reason}" + (f": {named}" if named else ""),
+            said + exc.reason + (f": {named}" if named else ""),
             error="home_move_refused",
             running=exc.running,
-            rolled_back=True,
+            rolled_back=not part_way,
+            part_way=part_way,
             resumed=exc.resumed,
         )
     except home_migration.MigrationFailed as exc:
         then = (
-            "it was rolled back, and the home is as it was"
+            " (it was rolled back, and the home is as it was)"
             if exc.rolled_back
-            else "run it again to finish it"
+            else ""
+            if exc.part_way  # its reason says what stays stopped until the next run
+            else " (run it again to finish it)"
         )
         _stopped(
-            f"the home's move stopped: {exc.reason} ({then})",
+            f"the home's move stopped: {exc.reason}{then}",
             error="home_move_failed",
             rolled_back=exc.rolled_back,
+            part_way=not exc.rolled_back,
             resumed=exc.resumed,
         )
     if moved is None:
@@ -251,12 +259,15 @@ def _stopped(
     *,
     error: str,
     rolled_back: bool,
+    part_way: bool = False,
     running: tuple[str, ...] = (),
     resumed: list[str] | None = None,
 ) -> NoReturn:
     """The move refused or stopped: said whole under ``--json`` too, its words, what runs,
-    what it resumed and whether the home is as it was, which ``rlx upgrade`` reads back from
-    the new install (``fail`` puts only the error's name there)."""
+    what it resumed, whether the home is as it was (``rolled_back``) and whether its move is
+    part-way (``part_way``: half moved, every command refused on it until the next run of the
+    move finishes it), which ``rlx upgrade`` reads back from the new install (``fail`` puts
+    only the error's name there)."""
     if get_state().json_output:
         _echo_home_json(
             {
@@ -264,6 +275,7 @@ def _stopped(
                 "message": message,
                 "running": list(running),
                 "rolled_back": rolled_back,
+                "part_way": part_way,
                 "resumed": list(resumed or []),
             }
         )

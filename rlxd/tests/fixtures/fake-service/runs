@@ -1,0 +1,21 @@
+#!/bin/sh
+# fake-service/runs: the rlx service's child as rlxd sees it: a hello, the tray it asks for
+# when $RLX_HOME/fake-service-wants-tray exists, every line rlxd writes on its stdin noted,
+# and its end when that stdin closes (a quit request, or rlxd gone).
+if [ "$1" = brain ]; then
+  read -r hello
+  printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+  exec cat > /dev/null
+fi
+home="${RLX_HOME:-$AISQUARE_HOME}"
+echo "$$ $RLXD_SERVICE_PARENT" >> "$home/fake-service.starts"
+printf '%s\n' "{\"hello\":{\"pid\":$$,\"rlx_version\":\"0.0.0\"}}"
+printf '%s\n' '{"autostart":{"choice":true,"registered":true}}'
+if [ -f "$home/fake-service-wants-tray" ]; then
+  tray="$(cd "$(dirname "$0")" && pwd)/tray"
+  printf '%s\n' "{\"tray\":{\"argv\":[\"$tray\"],\"env\":{\"PATH\":\"$PATH\",\"RLX_HOME\":\"$home\"}}}"
+fi
+while IFS= read -r line; do
+  echo "$line" >> "$home/fake-service.heard"
+done
+echo "service $$" >> "$home/fake-service.order"

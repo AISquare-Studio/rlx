@@ -33,6 +33,7 @@ from typer.testing import CliRunner
 import aisquare
 from aisquare.core import agents as agent_core
 from aisquare.core import code_index, experimental, insights, instance_scan, login_session, program
+from aisquare.core import config as core_config
 from aisquare.core.paths import HOME_ENV_VAR
 from aisquare.core.spawn import (
     LAUNCH_PID_ENV,
@@ -46,7 +47,7 @@ from aisquare.models import ProjectInfo
 from aisquare.services import ci_client, explainability_ops, store_broker
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
-from tests import private_fleets, shards
+from tests import private_fleets, real_rlxd, shards
 from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
@@ -1187,6 +1188,40 @@ def at_the_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(login_session, "remote_session", lambda: False)
 
 
+_REAL_FLEET_DEFAULT = core_config.default_fleet_host
+
+
+@pytest.fixture(autouse=True)
+def the_suites_fleet_is_tmuxs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``[fleet] host`` is ``tmux`` for a test that does not say, on every platform (#88): the
+    suite's fleet is a fake tmux (``tests.test_fleet_service.FakeTmux``), and on native Windows,
+    where the default is rlxd, each of its spawns asked for an rlxd (2,578 tests, on the run at
+    932bbd8f8). The default alone is pinned, with no ``config.toml`` written: a test may say its
+    home is not there yet, or write the whole file. :func:`real_fleet_default` gives a test the
+    platform's own, and :func:`native_windows_here` native Windows' on any platform."""
+    monkeypatch.setattr(core_config, "default_fleet_host", lambda: "tmux")
+
+
+@pytest.fixture
+def real_fleet_default(the_suites_fleet_is_tmuxs: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """This platform's own default host, as rlx has it."""
+    monkeypatch.setattr(core_config, "default_fleet_host", _REAL_FLEET_DEFAULT)
+
+
+@pytest.fixture
+def native_windows_here(real_fleet_default: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fleet's host as on native Windows, which has no tmux (``config.native_windows``):
+    its default, its refusal of ``tmux`` and its fixes."""
+    monkeypatch.setattr(core_config, "native_windows", lambda: True)
+
+
+@pytest.fixture
+def both_hosts_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both hosts can be chosen, as anywhere but native Windows: for a test that sets one and
+    then the other, which runs there too."""
+    monkeypatch.setattr(core_config, "native_windows", lambda: False)
+
+
 @pytest.fixture(autouse=True)
 def hints_print_rlx(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Every hint a test reads starts its command with ``rlx`` (``core.program.word``),
@@ -1535,11 +1570,14 @@ def real_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 class LoginOs:
     """The OS's login tools as a test sees them (``service_login._service_manager``): every call
     kept in :attr:`calls`, each answered by the last :meth:`reply` its words start with, else
-    exit 0 with nothing said."""
+    exit 0 with nothing said, but for ``launchctl print`` of a label booted out since, which is
+    launchd's "not found" (113) until a ``launchctl bootstrap``: a bootout taken away waits for
+    exactly that (``service_login._unloaded``)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self._replies: list[tuple[tuple[str, ...], int, str]] = []
+        self.booted_out: set[str] = set()
 
     def reply(self, *words: str, code: int = 0, said: str = "") -> None:
         self._replies.insert(0, (words, code, said))
@@ -1551,9 +1589,15 @@ class LoginOs:
 
         call = tuple(str(word) for word in argv)
         self.calls.append(call)
+        if call[:2] == ("launchctl", "bootout") and len(call) > 2:
+            self.booted_out.add(call[2])
+        elif call[:2] == ("launchctl", "bootstrap"):
+            self.booted_out.clear()
         for words, code, said in self._replies:
             if call[: len(words)] == words:
                 return OsReply(code, said)
+        if call[:2] == ("launchctl", "print") and len(call) > 2 and call[2] in self.booted_out:
+            return OsReply(113, f'Could not find service "{call[2]}" in domain')
         return OsReply(0, "")
 
     def changes(self) -> list[tuple[str, ...]]:
@@ -2146,6 +2190,32 @@ def no_real_keychain(
 
 
 @pytest.fixture(autouse=True)
+def no_real_secret_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never reach the machine's own credential store (#52): not its Keychain, its Secret
+    Service or its Credential Manager. A test of the store installs a fake of its own
+    (tests/test_secret_store.py)."""
+    from aisquare.core import secret_store
+
+    def no_windows_api() -> Any:
+        raise secret_store.SecretStoreError("the suite reaches no Credential Manager")
+
+    monkeypatch.setattr(secret_store, "SECURITY_TOOL", os.devnull)
+    monkeypatch.setattr(secret_store, "SECRET_TOOL", "rlx-suite-has-no-secret-tool")
+    monkeypatch.setattr(secret_store, "_windows_api", no_windows_api)
+
+
+@pytest.fixture(autouse=True)
+def no_real_releases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx daemon install`` never downloads rlxd from GitHub: its releases URL is a port on
+    this machine nothing listens on, for the test and every child it starts, so a sweep of
+    every command (tests/test_no_traceback_*.py) refuses no network. A test of the install
+    serves its own (tests/stub_releases.py) and sets the URL to it."""
+    from aisquare.services import rlxd_install
+
+    monkeypatch.setenv(rlxd_install.RELEASES_URL_ENV, "http://127.0.0.1:9")
+
+
+@pytest.fixture(autouse=True)
 def no_native_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never write the clipboard of the machine the suite runs on.
 
@@ -2455,13 +2525,25 @@ def pytest_configure(config: pytest.Config) -> None:
         f"{PROXY_PORT_MARK}: serves its own stand-in on the explainability proxy's port, so "
         "the proxy's health read is not stubbed and the network guard lets that port through",
     )
+    config.addinivalue_line(
+        "markers",
+        f"{real_rlxd.INTEROP}: runs the real rlxd binary that RLXD_BIN names (tests/real_rlxd.py); "
+        "skipped without one, but for rlxd.yml's interop step, which must have it",
+    )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).
     shards.register(config)
 
 
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    real_rlxd.note_the_marker(item)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """In a captain-OFF run, skip what needs the captain on, with the reason."""
+    """Mark what runs the real rlxd (``tests.real_rlxd``), before ``-m`` chooses. And in a
+    captain-OFF run, skip what needs the captain on, with the reason."""
+    for item in items:
+        real_rlxd.mark_if_it_runs_rlxd(item)
     if not SUITE_CAPTAIN_OFF:
         return
     skip = pytest.mark.skip(
@@ -2470,6 +2552,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker(NEEDS_CAPTAIN) is not None:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def a_confirm_stays_armed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A button that asks in place (``cli.ui.confirm_button``) stays armed until its second
+    press, however long a runner takes to get there.
+
+    It disarms after ``ARMED_FOR``, 3 s. A test that lets the app go quiet between its two
+    presses can outlast that on a loaded runner, and its second press then only armed the
+    button again: a Clear cleared nothing (CI 49200958071), and *Reset all* reset nothing (CI
+    49228409680). With the time cut to 0.01 s, 37 tests in 10 files failed that way. The lapse
+    itself is ``tests/test_confirm_button.py``'s, which sets its own time.
+
+    Where no test imports the UI, nothing is imported for this.
+    """
+    if "textual" in sys.modules:
+        from aisquare.cli.ui import confirm_button
+
+        monkeypatch.setattr(confirm_button, "ARMED_FOR", 600.0)
 
 
 @pytest.fixture(autouse=True)

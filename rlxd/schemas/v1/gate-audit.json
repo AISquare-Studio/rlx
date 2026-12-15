@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GateAuditParams",
+  "description": "`gate.audit`'s params: how many of the latest records to read.\n\n```json\n{\"limit\": 20}\n```",
+  "type": "object",
+  "properties": {
+    "limit": {
+      "description": "At most this many records, the latest: 100 when absent, at most 1000.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 1
+    }
+  }
+}

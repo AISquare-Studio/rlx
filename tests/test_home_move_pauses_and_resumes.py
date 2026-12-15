@@ -175,7 +175,7 @@ class Service:
     def running(self) -> bool:
         return (paths.instances_dir() / f"{SERVICE_ID}.json").is_file()
 
-    def stop(self, *, timeout: float = 0) -> bool:
+    def stop(self, *, timeout: float = 0, rlxd: str = "end") -> bool:
         self.calls.append("stop")
         ran = self.running
         (paths.instances_dir() / f"{SERVICE_ID}.json").unlink(missing_ok=True)
@@ -793,10 +793,12 @@ def test_a_later_release_s_process_holding_its_lock_on_the_home_refuses_it_with_
     kin register (review of #758, MINOR 7): it paused the fleet and moved the home under them.
     Now each held lock there is found before anything pauses, named in plain words from its
     record where one can be read, and the move refused; it neither stops nor starts such a
-    process. A lock no process holds (one a crash left) refuses nothing."""
+    process. A lock no process holds (one a crash left) refuses nothing. In 0.11.0, whose own
+    registry that is, the later release's process is one of a kind 0.11.0 does not know (#75:
+    its own kinds are named as such, and rlxd is stopped and started by the move)."""
     folder = home.old / "daemons"
     folder.mkdir()
-    record = {"id": "0123456789ab", "kind": "rlxd", "pid": 4343, "version": "0.11.0"}
+    record = {"id": "0123456789ab", "kind": "scheduler", "pid": 4343, "version": "0.12.0"}
     (folder / "0123456789ab.json").write_text(json.dumps(record), encoding="utf-8")
     (folder / "ba9876543210.lock").write_text("", encoding="utf-8")  # a crash's: free
     (folder / ".gate.lock").write_text("", encoding="utf-8")
@@ -806,7 +808,7 @@ def test_a_later_release_s_process_holding_its_lock_on_the_home_refuses_it_with_
     ]
     try:
         for fd in holders:
-            locking.acquire(fd, wait_s=0)  # as a running rlxd holds its own
+            locking.acquire(fd, wait_s=0)  # as a later release's process holds its own
         blocked = home_migration.what_pauses().blocked
         with pytest.raises(home_migration.MigrationRefused) as refused:
             home_migration.move_home(pause=True)
@@ -815,8 +817,8 @@ def test_a_later_release_s_process_holding_its_lock_on_the_home_refuses_it_with_
             os.close(fd)
 
     assert blocked == (
-        "rlxd (pid 4343), an rlx process from rlx 0.11.0 this release does not know, runs on "
-        "the home: quit it",
+        "scheduler (pid 4343), an rlx process from rlx 0.12.0 this release does not know, runs "
+        "on the home: quit it",
         "an rlx process this release does not know (it holds daemons/cdef01234567.lock) runs "
         "on the home: quit it",
     )
@@ -845,20 +847,20 @@ def test_a_later_release_s_process_that_starts_during_the_pause_refuses_the_move
     (``running_on_home``): the move is refused there, and everything it paused resumes."""
     folder = home.old / "daemons"
     folder.mkdir()
-    record = {"id": "0123456789ab", "kind": "rlxd", "pid": 4343, "version": "0.11.0"}
+    record = {"id": "0123456789ab", "kind": "scheduler", "pid": 4343, "version": "0.12.0"}
     (folder / "0123456789ab.json").write_text(json.dumps(record), encoding="utf-8")
     holders: list[int] = []
     end_sessions = home_migration._end_sessions
 
     def starts_meanwhile() -> list[str]:
         fd = locking.open_lock_file(folder / "0123456789ab.lock")
-        locking.acquire(fd, wait_s=0)  # as a running rlxd holds its own
+        locking.acquire(fd, wait_s=0)  # as a later release's process holds its own
         holders.append(fd)
         return end_sessions()
 
     monkeypatch.setattr(home_migration, "_end_sessions", starts_meanwhile)
-    named = "rlxd (pid 4343), an rlx process from rlx 0.11.0 this release does not know, runs on "
-    named += "the home"
+    named = "scheduler (pid 4343), an rlx process from rlx 0.12.0 this release does not know, "
+    named += "runs on the home"
     try:
         with pytest.raises(home_migration.MigrationRefused) as refused:
             home_migration.move_home(pause=True)
@@ -1690,7 +1692,7 @@ def test_one_server_spelled_two_ways_is_counted_once(monkeypatch: pytest.MonkeyP
         def live_panes_or_raise(self) -> dict[str, set[str]]:
             return {"rlxs": {f"%{n}" for n in range(11)}}
 
-    window = SimpleNamespace(tmux_socket="asq", socket_path="/tmp/tmux-501/asq")
+    window = SimpleNamespace(tmux_socket="asq", socket_path="/tmp/tmux-501/asq", host="tmux")
     monkeypatch.setattr(tmux_module, "asking_server", Server)
     monkeypatch.setattr(launch_seal, "recorded_windows", lambda: [("d1", window), ("d2", window)])
     monkeypatch.delenv("TMUX_PANE", raising=False)

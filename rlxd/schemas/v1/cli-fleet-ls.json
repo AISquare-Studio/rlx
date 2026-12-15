@@ -1,0 +1,522 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CliFleetLs",
+  "description": "`rlx --json --schema-version 1 fleet ls [--all] [--project P]`: one envelope, its data one project's fleet agents and their live state.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "description": "The schema version this document follows.",
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "anyOf": [
+    {
+      "description": "It worked: the process exits 0. The exit follows `ok`, so a `doctor` that ran exits 0\nwith its failing checks in its data (its bare `--json` exits 1 for one, as before), and\nso does `upgrade --check`.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "What the command printed.",
+          "$ref": "#/$defs/FleetLsData"
+        },
+        "ok": {
+          "description": "`true`.",
+          "const": true
+        }
+      },
+      "not": {
+        "required": [
+          "error"
+        ]
+      },
+      "required": [
+        "ok",
+        "data"
+      ]
+    },
+    {
+      "description": "It was refused or failed: exit 1, 2 on a usage error (`usage`, `unknown_command`,\n`unsupported_schema_version`), or 70 when not implemented. A command with no v1 form\nyet is refused before it runs, `no_versioned_form`, with 70; one with no `--json` form\nat all refuses itself, `no_json_form`, with 1. `rlx` may put a `ref` beside the\nerror's fields, naming what it refers to (an agent's label, a setting).",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong.",
+          "$ref": "#/$defs/Error"
+        },
+        "ok": {
+          "description": "`false`.",
+          "const": false
+        }
+      },
+      "not": {
+        "required": [
+          "data"
+        ]
+      },
+      "required": [
+        "ok",
+        "error"
+      ]
+    }
+  ],
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "CliProject": {
+      "description": "A project rlx tracks.",
+      "type": "object",
+      "properties": {
+        "codename": {
+          "description": "Its fleet codename (`amber-otter`), once it has entered the fleet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "nickname": {
+          "description": "What a person calls it, when they named it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onboarded_at": {
+          "description": "When it was added on purpose; `null` for a folder a session merely ran in.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "root": {
+          "description": "Its folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "root"
+      ]
+    },
+    "Error": {
+      "title": "Error",
+      "description": "Why a request was refused or failed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A stable, machine-readable code, such as `unauthorized`, `unknown_method`,\n`incompatible_protocol`, `not_gate` or `not_a_tty`. A client also accepts codes it\ndoes not know.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "More about what went wrong: a string, such as an underlying error's text, or an\nobject whose fields the code defines, such as `incompatible_protocol`'s\n`{\"supported\": [1]}` or `denied`'s `{\"by\": …}`. Never `null`: absent instead.",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "hint": {
+          "description": "What to do about it, for a person.",
+          "type": "string"
+        },
+        "message": {
+          "description": "What went wrong, for a person.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "incompatible_protocol"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "supported": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "maximum": 4294967295,
+                      "minimum": 1
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "supported"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "since_ahead"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "head": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  },
+                  "since": {
+                    "type": "integer",
+                    "maximum": 18446744073709551615,
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "head"
+                ]
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        }
+      ],
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "FleetAgent": {
+      "description": "A fleet agent's row.",
+      "type": "object",
+      "properties": {
+        "account_slot": {
+          "description": "The account slot it runs on, when rlx chose one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "branch": {
+          "description": "Its branch, when rlx recorded one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "description": "When it started.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "cwd": {
+          "description": "Its folder.",
+          "type": "string"
+        },
+        "ended_at": {
+          "description": "When it ended, once it has.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "exit_status": {
+          "description": "Its exit status, once it has ended.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "id": {
+          "description": "Its id: its `fleet_agent` row's, which each of its processes carries as\n`AISQUARE_FLEET_AGENT`, its stdio MCP servers too. A restart, resume or switch makes a\nnew row under the same label, with a new id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "Its label (`manager`, `coder-auth`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "pane_id": {
+          "description": "Its tmux pane: its handle on the tmux host; `null` for an rlxd agent (#88), whose\nhandle is `pty_id`. The key is always there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paused_at": {
+          "description": "When it was paused, while it is.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "persona": {
+          "description": "Its persona's name, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pty_id": {
+          "description": "Its rlxd PTY: its handle on the rlxd host; `null` for a tmux agent (#88).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "role": {
+          "description": "Its role.",
+          "type": "string"
+        },
+        "socket_path": {
+          "description": "The tmux socket's path, when rlx recorded one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_id": {
+          "description": "The board task it is for, when it is for one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tmux_socket": {
+          "description": "The tmux socket's name it runs on; `null` for an rlxd agent (#88).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "description": "Whether it runs in a worktree of its own.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "role",
+        "cwd",
+        "worktree",
+        "created_at"
+      ]
+    },
+    "FleetLsData": {
+      "description": "`fleet ls`'s data: one project's fleet agents (every form: the default, `--all`,\n`--project P`). `fleet ls --follow` (#91) prints one envelope of this per line, each a\nwhole snapshot; `--every-project`'s lines are [`FleetLsEveryProjectLine`]s.",
+      "type": "object",
+      "properties": {
+        "agents": {
+          "description": "Its agents.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FleetRow"
+          }
+        },
+        "codename": {
+          "description": "Its fleet codename, once it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, as rlx shows it.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The fleet's project.",
+          "$ref": "#/$defs/CliProject"
+        },
+        "spawn_host": {
+          "description": "The host newly spawned agents run on, `fleet.host` now: `tmux` or `rlxd` (#88).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tmux_session": {
+          "description": "Its tmux session (`asq-<codename>`), once it has a codename.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "name",
+        "agents"
+      ]
+    },
+    "FleetRow": {
+      "description": "One fleet agent and its live state.",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "description": "The agent.",
+          "$ref": "#/$defs/FleetAgent"
+        },
+        "detail": {
+          "description": "More about its state, when there is more.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_command": {
+          "description": "What a stop types into it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "held": {
+          "description": "Whether it is held: started, waiting on its account's limit.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "The host it runs on, `tmux` or `rlxd`; absent or `null` is tmux, to a reader from\nbefore 0.11.0 (#88).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "remote_control": {
+          "description": "Whether it was spawned with Claude Code's Remote Control asked for.",
+          "type": "boolean"
+        },
+        "session": {
+          "description": "Its board session, when it has one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamSessionRow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "socket_at": {
+          "description": "The tmux socket it was found on, while it runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Its live state (`working`, `waiting`, `exited`, …).",
+          "type": "string"
+        },
+        "tmux_session": {
+          "description": "The tmux session its pane is in, while it runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "state",
+        "held",
+        "remote_control"
+      ]
+    },
+    "TeamSessionRow": {
+      "description": "One session on a board: an agent's, or a person's.",
+      "type": "object",
+      "properties": {
+        "effort": {
+          "description": "Its effort, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "Its label, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit_resets_at": {
+          "description": "When its account's limit resets, while it is held by one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "model": {
+          "description": "Its model, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persona": {
+          "description": "Its persona's name, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "Its role (`manager`, `coder`, …, `unassigned`).",
+          "type": "string"
+        },
+        "state": {
+          "description": "What it is doing (`working`, `waiting`, …).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "state"
+      ]
+    }
+  }
+}

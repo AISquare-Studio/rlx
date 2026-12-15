@@ -181,6 +181,7 @@ rlx fleet ls                         # this project's agents and their live stat
 rlx fleet top                        # what each live agent consumes: CPU, memory, tokens
 rlx fleet relabel coder-1 login fix  # give an agent a name you chose: login-fix
 rlx fleet pause --all                # every project's agents stop, kept for resume
+rlx fleet pause coder-1              # one agent alone; fleet restart coder-1 resumes it
 rlx fleet resume --all               # ...and come back where they were
 rlx fleet attach                     # the same session in raw tmux, full fidelity
 rlx instances                        # every rlx open on this home: at the Mac, over SSH
@@ -200,9 +201,21 @@ Within this project, `rlx fleet ls` and `rlx fleet tell <label> "done"` are enou
 waiting agent has the message typed at its prompt; a busy one gets it later, when its
 turn ends or at its next prompt.
 
+A program that reads rlx should ask for a versioned document: `rlx --json
+--schema-version 1 <command>` prints exactly one `{"schema_version": 1, "ok": true,
+"data": …}` (or `"ok": false` with an `error`), whatever happens, with a schema in
+[rlxd/schemas/v1](https://github.com/AISquare-Studio/rlx/blob/main/rlxd/schemas/v1/README.md),
+one file per command. `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check`
+have one so far; any other command refuses the flag rather than print something
+unversioned. For a live view, `rlx --json --schema-version 1 fleet ls --all --every-project
+--follow` stays running and prints a project's line each time its agents change.
+
 ## Requirements
 
 - macOS, Linux, or Windows through WSL2.
+- On Linux, rlx's app pairs with rlxd on the same machine on Linux 5.3 or later only.
+  On an older kernel (RHEL 8's 4.18, say) the app can't pair yet: pairing it over SSH is
+  a later item. The command line and the TUI work on any kernel.
 - Python 3.11+ if you install by hand (the one-liner brings its own 3.13).
 - [Claude Code](https://claude.com/claude-code) or
   [Codex](https://developers.openai.com/codex/cli) (0.164.0 or newer, tested

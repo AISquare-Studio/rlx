@@ -59,6 +59,28 @@ MADE: dict[str, dict[str, str]] = {
         "_address": "the recorded socket's name, to compare its path with this shell's",
         "_require_usable_tmux": "today's socket (the version is asked, nothing named)",
         "spawn": "today's socket, where this spawn starts its window",
+        "view_server": "a listed status's socket and path: placed by the resolver (#88)",
+        "_wind_down_tmux": (
+            "today's socket (the config's), the asq server #88's cleanup ends when it holds no "
+            "live pane; nothing named"
+        ),
+        "_ready_host": (
+            "today's socket, as `restart` and `switch` ask it: the SSH rules of a replacement on "
+            "tmux, never asked for an agent on rlxd (#88); nothing named"
+        ),
+        "_shutdown_sockets": (
+            "today's socket, asked only whether a tmux is installed: none is needed for a fleet "
+            "wholly on rlxd (#88); nothing named"
+        ),
+        "_shutdown_tmux": "as `_shutdown_sockets`: whether a tmux is installed; nothing named",
+        "other_host_kept": (
+            "today's socket (the config's), asked how many live panes keep it up for "
+            "`fleet ls` and the doctor (#88); nothing named"
+        ),
+        "host_server": (
+            "today's socket (the config's), asked `require` alone before a window starts on "
+            "tmux, a new agent's or a replay's (#88); nothing named"
+        ),
         "attach_argv": "today's socket, for `require` before a record's session is asked",
         "_cannot_run": "today's socket, for a socket probe only (ACTS)",
         "_refuse_a_replay_that_cannot_start": (
@@ -123,6 +145,11 @@ ACTS: dict[str, dict[str, str]] = {
             "makes a NEW session (`spawn_window(create=True)` never joins one); a name is "
             "only probed for being free, so no name read from the store chooses a session a "
             "window lands in (review r7 of #113, finding 2)"
+        ),
+        "view_server": (
+            "the path a listed status's server is asked at (``FleetAgentStatus.socket_at``, its "
+            "launch record's, placed by the resolver), as the UI's views asked it themselves "
+            "before #88 moved it here"
         ),
         "_kill_unrecorded": (
             "kills the window this spawn's own `spawn_window` just made, by the pane tmux "
@@ -246,7 +273,8 @@ ACTS: dict[str, dict[str, str]] = {
 #: ``(site, class made)`` → the source of the pane id or the session target each mint
 #: takes, as written there (``None``: ``_address``, whose callers CALLERS restricts).
 MINTS: dict[tuple[str, str], str | None] = {
-    ("resolve_place", "PlacedPane"): "place.pane_id",
+    # The record's pane on tmux, its PTY on rlxd (#88, ``WindowPlace.handle``): the record's.
+    ("resolve_place", "PlacedPane"): "place.handle",
     ("resolve_place", "PlacedSession"): "place.session_id",
     ("_indexed_sessions", "PlacedSession"): "place.session_id",
     ("_legacy_panes", "PlacedPane"): "place.pane_id",
@@ -498,7 +526,7 @@ def test_the_check_sees_every_shape_of_the_breach() -> None:
         ),
         (
             FLEET,
-            "def resolve_place(row, place, config):\n    PlacedPane(a, place.pane_id, t, config)",
+            "def resolve_place(row, place, config):\n    PlacedPane(a, place.handle, t, config)",
         ),
         (
             FLEET,
@@ -521,7 +549,8 @@ def test_the_control_mode_client_is_made_only_for_a_pane_a_view_attached() -> No
     ``TerminalPane`` on screen (``cli/ui/terminal.py``, ``_Control``), and is asked only
     about that pane and the panes that join it on that server (``watch_pane``): each one a
     view attached (``shown_pane``: a listed status's, placed by the resolver), or a sign-in
-    window the Accounts view made itself. A client made anywhere else fails here."""
+    window the Accounts view made itself. rlxd's (``services.rlxd_control.RlxdControl``, #89)
+    is made beside it, for the one PTY on screen. A client made anywhere else fails here."""
     made = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -532,7 +561,12 @@ def test_the_control_mode_client_is_made_only_for_a_pane_a_view_attached() -> No
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == "ControlClient"
+                    and node.func.id in ("ControlClient", "RlxdControl")
                 ):
-                    made.append(f"{path.relative_to(SRC).as_posix()}:{owner.name}")
-    assert sorted(set(made)) == ["cli/ui/terminal.py:_Control", "cli/ui/terminal.py:__init__"], made
+                    made.append(f"{path.relative_to(SRC).as_posix()}:{owner.name}:{node.func.id}")
+    assert sorted(set(made)) == [
+        "cli/ui/terminal.py:_Control:ControlClient",
+        "cli/ui/terminal.py:_Control:RlxdControl",
+        "cli/ui/terminal.py:on_rlxd:RlxdControl",
+        "cli/ui/terminal.py:started_for:ControlClient",
+    ], made

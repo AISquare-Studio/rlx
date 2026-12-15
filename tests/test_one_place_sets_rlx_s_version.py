@@ -196,6 +196,7 @@ def release_literals(tree: ast.Module, release: str = RELEASE) -> list[tuple[int
 NOT_A_RELEASE = {
     ("cli/common.py", "verb"): "the home that was made or moved: ✓ rlx moved at ~/.rlx",
     ("services/first_run.py", "' '.join(argv)"): "a command line: rlx doctor --fix",
+    ("core/registry.py", "self.name"): "a registry's kind (0.11.0): not an rlx daemons id",
 }
 """The f-strings that write "rlx " and then a value that is no release, with what they say."""
 

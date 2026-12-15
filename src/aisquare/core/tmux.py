@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import logging
 import os
 import re
 import shutil
@@ -91,7 +92,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from aisquare.core import paths
+from aisquare.core import paths, responsible
 from aisquare.core.memory import _sysctl
 from aisquare.core.spawn import spawn_close_fds, tmux_client_env
 
@@ -208,7 +209,7 @@ def bundled_conf(pane_clipboard: bool = False) -> str:
     return BUNDLED_CONF.replace(_CLIPBOARD_OFF, "set -g set-clipboard on\n")
 
 
-def _pane_clipboard_on() -> bool:
+def pane_clipboard_on() -> bool:
     """``[fleet] pane_clipboard``; off when the config cannot be read (the safe side)."""
     from aisquare.core.config import load_config  # lazy: the config pulls in pydantic
 
@@ -284,6 +285,8 @@ _WINDOW_FIELDS = (
     "window_activity_flag",
     "start_time",
     "pane_pid",
+    "pane_width",
+    "pane_height",
 )
 _WINDOW_FORMAT = _SEP.join(f"#{{{name}}}" for name in _WINDOW_FIELDS)
 #: :meth:`TmuxServer.every_window`'s line: the session (its name, then tmux's own id for it), a
@@ -446,6 +449,8 @@ def _tmux(argv: Sequence[str], stdin: bytes | None, *, timeout: float | None = N
 
 
 #: Where Linux names this boot: a random UUID the kernel draws as it boots.
+_log = logging.getLogger(__name__)
+
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 #: Where Linux says when it booted (``btime``, seconds since the epoch).
 _PROC_STAT = Path("/proc/stat")
@@ -868,6 +873,11 @@ class WindowInfo:
     """The pid tmux started in the pane (``#{pane_pid}``), asked in the same ``list-panes``:
     what a listing reads a stopped agent's tree from (``services.suspended``, CZ1) at no
     tmux call of its own. ``None`` when tmux did not say, and on a spawned window."""
+    size: tuple[int, int] | None = None
+    """The pane's columns and rows, asked in the same ``list-panes``. A resize lays the screen
+    out anew and is no output: tmux's activity time does not move for it (measured on 3.8), so
+    a listing that remembers what a screen said needs both (``services.fleet._look_once``).
+    ``None`` as :attr:`pid` is."""
 
 
 @dataclass(frozen=True)
@@ -888,6 +898,12 @@ def _int(value: str, default: int = 0) -> int:
         return int(value)
     except ValueError:
         return default
+
+
+def _size(width: str, height: str) -> tuple[int, int] | None:
+    """A pane's columns and rows as a listing says them; ``None`` when either is not said."""
+    columns, rows = _optional_int(width), _optional_int(height)
+    return None if columns is None or rows is None else (columns, rows)
 
 
 def _optional_int(value: str) -> int | None:
@@ -1288,7 +1304,7 @@ class TmuxServer:
 
         :func:`bundled_conf` as ``[fleet] pane_clipboard`` says now: a server reads it once,
         when it starts."""
-        wanted = bundled_conf(_pane_clipboard_on())
+        wanted = bundled_conf(pane_clipboard_on())
         try:
             paths.ensure_home()
             path = paths.tmux_conf_path()
@@ -1646,12 +1662,21 @@ class TmuxServer:
                 "-c", _data_arg(str(cwd)), *env_flags, "--", *args,
             )  # fmt: skip
         else:
-            out = self.run(
-                "new-session", "-d", "-P", "-F", fmt, "-s", _data_arg(session), "-n",
-                _data_arg(name), "-c", _data_arg(str(cwd)),
-                "-x", str(width), "-y", str(height), *env_flags,
-                "--", *args,
-            )  # fmt: skip
+            # macOS (#88): a server this window would start, started first, its own responsible
+            # process; the window then opens on it as on any server.
+            started = self.start_disclaimed()
+            try:
+                out = self.run(
+                    "new-session", "-d", "-P", "-F", fmt, "-s", _data_arg(session), "-n",
+                    _data_arg(name), "-c", _data_arg(str(cwd)),
+                    "-x", str(width), "-y", str(height), *env_flags,
+                    "--", *args,
+                )  # fmt: skip
+            finally:
+                # `-D` turned exit-empty off; on again, as every other server has it, whether
+                # or not a session came: with none, the server ends by it.
+                if started:
+                    self.end_when_empty()
             self._forget_session_environment(session, env)
         window_id, pane_id, session_id, session_name = [*out.strip().split(_SEP, 3), "", "", ""][:4]
         refused: str | None = None
@@ -1680,6 +1705,92 @@ class TmuxServer:
             resize_refused=refused,
             session_id=session_id if _SESSION_ID.fullmatch(session_id) else None,
         )
+
+    def start_disclaimed(self) -> bool:
+        """macOS (#88, the host start rlx-app's point 1 binds): when no server listens here,
+        start one in the foreground (``tmux -D``) with its responsibility disclaimed
+        (``core.responsible.spawn_disclaimed``), so it is its own responsible process, never
+        this process's starter's (rlx.app, a terminal), and a force-quit of that cannot take it
+        and its agents down. ``True`` when one was started; ``-D`` turns ``exit-empty`` off, which
+        the caller turns on again (:meth:`end_when_empty`).
+
+        ``False`` and nothing started anywhere else, for a fake runner, a server already
+        listening, a tmux before 3.2 (no ``-D``), or a macOS without the two functions (one log
+        line, as rlxd's #869 says it): the caller's ``new-session`` then starts the server as
+        before, its starter's. A start that fails is said the same way.
+
+        One that does not answer in 3 s is said, and left alone: it may be up the moment after,
+        with another rlx's agents in it, so nothing here ever signals it. tmux's lock on the
+        socket lets one server have it, so the caller's ``new-session`` joins this one or
+        starts the only other, and a server with no session ends by ``exit-empty``."""
+        if sys.platform != "darwin" or self._runner is not _tmux or self.path is not None:
+            return False
+        if not self.server_absent():
+            return False
+        version = self.version()
+        what = f"the tmux server {self.socket}"
+        if version is not None and version < (3, 2):
+            _log.warning(
+                "responsibility: tmux %s.%s has no -D, so %s starts as before", *version, what
+            )
+            return False
+        try:
+            pid = responsible.spawn_disclaimed(self.argv("-D"), tmux_client_env())
+        except LookupError as exc:
+            _log.warning(responsible.missing_line(what, str(exc)))
+            return False
+        except OSError as exc:
+            _log.warning(
+                "responsibility: %s could not be started disclaimed (%s), so it starts as before",
+                what,
+                exc,
+            )
+            return False
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if self.answers():
+                _log.info("responsibility: %s is its own responsible process (pid %s)", what, pid)
+                return True
+            time.sleep(0.05)
+        _log.warning(
+            "responsibility: %s started disclaimed (pid %s) did not answer in 3 s; the window "
+            "opens on whichever server does",
+            what,
+            pid,
+        )
+        return True
+
+    def server_pid(self) -> int | None:
+        """The running server's pid (``#{pid}``), as the doctor asks who is responsible for it
+        (#88); ``None`` when no server answers."""
+        try:
+            said = self.run("display-message", "-p", "#{pid}").strip()
+        except TmuxError:
+            return None
+        return int(said) if said.isdigit() else None
+
+    def end_when_empty(self) -> None:
+        """``exit-empty`` on, as tmux has it but for a ``-D`` server: this server ends once it
+        holds no session, now if it holds none. tmux decides it as it runs, so a session that
+        comes first keeps it: no server is ever killed on the answer to an earlier question."""
+        with contextlib.suppress(TmuxError):
+            self.run("set-option", "-s", "exit-empty", "on")
+
+    def kill_dead_panes(self) -> None:
+        """Kill every pane whose process has ended and ``remain-on-exit`` keeps: each by its
+        id, which this server never gives again, and only if tmux finds it dead as it runs the
+        kill (``if-shell -F``, no shell). A pane that started since the list was read is not in
+        it, so nothing live is ever killed. A window goes with its last pane, and a session
+        with its last window. One that is gone already is as killed; a list that could not be
+        read raises."""
+        listed = self.run("list-panes", "-a", "-F", f"#{{pane_id}}{_SEP}#{{pane_dead}}")
+        for line in listed.splitlines():
+            pane_id, _, dead = line.partition(_SEP)
+            if dead == "1":
+                with contextlib.suppress(TmuxError):
+                    self.run(
+                        "if-shell", "-F", "-t", pane_id, "#{pane_dead}", f"kill-pane -t {pane_id}"
+                    )
 
     def _forget_session_environment(self, session: str, env: Mapping[str, str] | None) -> None:
         """Take the first window's ``-e`` pairs back out of the SESSION environment.
@@ -1730,6 +1841,7 @@ class TmuxServer:
                     server_started=_epoch(values["start_time"]),
                     session_id=session_id,
                     pid=_optional_int(values["pane_pid"]),
+                    size=_size(values["pane_width"], values["pane_height"]),
                 )
             )
         return windows

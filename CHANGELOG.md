@@ -6,6 +6,220 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Choose where new agents run: tmux or rlxd (`fleet.host`, #88).** `rlx config set
+  fleet.host rlxd` starts each new agent in a PTY of rlxd's instead of a tmux window; `tmux`
+  stays the default, and native Windows runs the fleet on rlxd alone. Only a spawn reads the
+  setting: every agent keeps its own host, so restart, resume, pause, tell, stop and attach act
+  on it where it runs, a lost or paused one comes back there, and a flip moves nobody. A host
+  that cannot be used is `host_unavailable` with the fix as its `hint`, never a start on the
+  other. `fleet ls --json` adds `spawn_host` and each row's `host`, with the agent's handle in
+  `agent.pty_id` on rlxd or `agent.pane_id` on tmux, the other host's keys null.
+  `rlx fleet attach --label <label>` attaches to one agent on its own host, and the TUI shows
+  an agent on rlxd as it shows one on tmux. A host the setting no longer names ends once it holds nothing
+  live, and the host itself decides that as it ends, so an agent starting there meanwhile is
+  never ended; `fleet ls` and `rlx doctor` say what keeps it. While `config.toml` can't be
+  read, no agent starts and no host is ended on the defaults. On macOS, the tmux server rlx starts is
+  its own responsible process, as rlxd is, so quitting the app that spawned an agent cannot
+  end it, and the doctor names who each running host belongs to.
+- **`rlx doctor --only fleet-hosts` runs the fleet host checks alone.** It prints the
+  doctor's `fleet host tmux` and `fleet host rlxd` rows, word for word, and does nothing else:
+  no account or Keychain read, no connection, no agent started, nothing written. `--only`
+  refuses any other name, `--live` and `--fix` as usage errors.
+- **`config set` says what a refused value may be.** `--json`'s `invalid_value` has a `detail`
+  now, and a key that takes one of a few words names them: `invalid value for 'fleet.host':
+  'screen' (it is 'tmux' or 'rlxd')`. `error` and `ref` are as they were.
+- **Stopping the rlx service never ends an agent nobody was told of (#101).** The service runs in
+  rlxd, and so may the fleet's agents. `rlx service restart` now restarts the service alone.
+  `rlx service stop` stops it, and rlxd only when that holds nothing else; otherwise it says
+  which agents run on and that `rlxd stop` ends them. `--force` ends them too, each named first,
+  and `--json` says what rlxd still runs or what was ended, by name. The tray's *Quit rlx* says
+  which agents stop and which keep running in tmux; if another agent has started since, it stops
+  nothing, and its menu says so. An install's and an upgrade's restart of the service leave
+  every agent running.
+- **`rlx fleet pause <label>` pauses one agent.** It exits as the fleet view's Pause does,
+  keeping its label, task claim, worktree, account and session, and reads `paused`; the
+  fleet is not marked paused. `fleet restart <label>` resumes it. `--json` prints the receipt
+  `fleet stop <label>` prints, `--force` skips the graceful exit, and an agent that isn't
+  running is `no_such_agent`. Without a label, `fleet pause` pauses the fleet as before.
+- **The login item runs rlxd (#19, the second step).** Where rlxd is installed, this home's
+  LaunchAgent or user unit runs `rlxd serve --at-login`: the same item 0.10.2 made, the same
+  names, every other word of it unchanged, so an upgrade's refresh moves it to rlxd in place
+  and adds no second one. `rlxd autostart on|off` turns start at login on or off through
+  rlx's own `service install` and `uninstall`, and `rlxd status` says it, `autostart:
+  {choice, registered}`. When the OS took the item away (its file removed, off in Login Items,
+  its unit disabled or masked), the next read writes `start_at_login = false` and never adds
+  it back. rlxd's settings refuse any start-at-login key: `config.toml` holds the one choice.
+  The OS gives rlxd's stop its 30 s (`ExitTimeOut`, `TimeoutStopSec`) rather than killing it
+  midway, and `rlx service uninstall` on macOS returns once launchd has finished stopping it.
+- **`rlx --json fleet ls --follow` keeps one cheap process running for an app's live fleet.**
+  It prints the fleet at once, then a new line only when an agent starts, ends or changes
+  state, detail, host or handle, at most one per project every 0.5 s. With
+  `--every-project`, one process covers every project in `rlx ui`'s sidebar, with a line for a
+  project that goes and a `synced` line after the first batch. It writes nothing: a dead
+  agent reads exited from its pane, and its exit status fills in once `fleet ls`, `reap` or
+  `rlx ui` records it. It never starts tmux or rlxd, and it ends when its parent or its reader
+  goes, or on SIGTERM. A limited agent's countdown (`limit resets in 2h 10m`) prints no line
+  by itself: show the time from its session's `limit_resets_at`. Under `--schema-version 1`
+  each line is one envelope (`cli-fleet-ls.json`, `cli-fleet-ls-every-project.json`). Over
+  15 quiet agents it uses about 0.6% of a core, however long their history.
+- **rlxd runs the rlx service, where rlxd is installed (#19, the first step).** `rlx service
+  start` asks rlxd to run it (`rlxd serve --detach --service`), `rlx service stop` is `rlxd
+  stop`, and the login item's `rlx service run --at-login` becomes `rlxd serve --at-login`,
+  so the OS keeps rlxd. rlxd runs the service's parts as its child (`rlx service run
+  --under-rlxd`), starts it again after a crash with the brain's backoff, ends it with
+  itself, and starts the one tray the child asks for: the child never starts a tray of its
+  own. The child keeps its instance record and `status.json`, so the TUI, the Doctor and
+  `rlx service status --json` read it as before; that status adds `supervisor`, rlxd's pid
+  and `status.service`. rlxd registers the child as kind `service`, and the child's Remote
+  as `remote` while it serves, and an upgrade or the home's move stops and starts it with
+  rlxd. 0.10.2's service still running at an upgrade is stopped first, by its quit request.
+  A move left part-way no longer starts the service on the home half moved. Without rlxd,
+  and on native Windows, the service is 0.10.2's, unchanged.
+- **`--json --schema-version 1` prints one versioned document, with a published schema.**
+  `accounts list`, `board`, `doctor`, `fleet ls` and `upgrade --check` then print
+  `{"schema_version": 1, "ok": true, "data": …}`, where `data` is what bare `--json`
+  prints, or `{"schema_version": 1, "ok": false, "error": {"code", "message", "hint",
+  "detail"}}`. Each has a schema in `rlxd/schemas/v1/cli-<command>.json`. Errors now carry
+  their `message`. `doctor --fix` puts its fixes in `data.fixes`, so stdout holds just the
+  one document; `doctor`'s checks are `data.checks`. The exit follows `ok`: a `doctor`
+  that ran exits 0, its failing checks in its data. A usage error is one such document
+  with exit 2, a version other than 1 is `unsupported_schema_version`, and any other
+  command under the flag is refused before it runs, `no_versioned_form`, with exit 70. The
+  flag needs `--json` and works anywhere on the line. Without it, `--json` prints exactly
+  what it printed before, with the same exit codes.
+- **rlxd can print a terminal's screen with its trailing spaces kept.** `pty.screen` and
+  `pty.subscribe` take `keep_trailing_spaces: true` and then give the text `tmux
+  capture-pane -e -p -N` prints, so a coloured cell at the end of a line is no longer
+  dropped with the spaces. For `pty.subscribe` it holds for every snapshot of that one
+  stream. Without it the text is unchanged.
+- **rlxd can report a terminal's modes and the screen under a full-screen program.**
+  `pty.screen` and `pty.subscribe` take `include_modes: true` and then also give the
+  modes the program set (mouse tracking, the scroll region, the keypad and cursor keys,
+  bracketed paste, focus events, extended keys), as tmux reports them, and, while the
+  program uses the alternate screen, the main screen under it. A view opened while such
+  a program runs can then take the mouse and draw as it expects. Without the flag the
+  reply is unchanged.
+
+### Changed
+
+- **An agent on rlxd is live in the TUI, and you type into it there (#89).** Its pane showed a
+  picture refreshed on a timer, and keys went nowhere. Now keys, pastes, the mouse and scrolling
+  work as they do on tmux, and what it prints is on screen at once rather than up to half a
+  second later. A copy the agent itself makes as you select in its pane reaches your clipboard
+  through rlx only with `[fleet] pane_clipboard = "on"`, which applies to it within a second; off, the
+  default, the TUI says so once. Shift and drag copies either way. The pane takes its size when
+  you open it or resize your terminal, and for good once you type in it; when rlx.app or another
+  rlx sizes the agent instead, the corner says so, and typing takes it back. If the connection to
+  rlxd goes, the pane says it is read-only, and types again once it is back. Anything typed as it
+  went is never sent twice: the pane asks you to check.
+- **The TUI shows what an agent or a command did at once, not up to 2 seconds later (#89).** An
+  agent that starts to wait, a task that is claimed or done, a project renamed in another
+  terminal: each is on screen in about a quarter of a second. While nobody writes to the store
+  the board reads it once in 30 seconds instead of every 2, and its reads no longer hold the
+  screen up.
+- **A terminal rlxd holds tells every view of it when its size changes, and one client owns the
+  size (#89).** Two programs showing one agent no longer disagree on its width: each gets the
+  screen again at the new size, at most ten times a second while someone drags a window.
+  `pty.claim_size` takes the size for as long as its connection lasts, `pty.resize` with
+  `unless_owned` leaves another's alone, and `pty.list` names the owner. `rlxd attach` takes it
+  when it opens a terminal and when yours is resized.
+- **The TUI looks at agents on rlxd without starting a process for each look (#89).** It keeps
+  one connection to rlxd open while such an agent runs or is on screen. Drawing one took two
+  processes and about 11 ms, and now takes 0.1 ms. With no agent on rlxd it opens none; with no
+  connection it asks as before; and it never keeps rlxd running. The connection is a new
+  command, `rlxd pipe`: `hello`'s reply, then requests in and replies and events out, until
+  either side ends.
+- **A silent agent's screen is read once, not on every refresh (#104).** An agent the board calls
+  `working` whose pane has printed nothing for 30 s has its screen read, to see whether it sits
+  idle at its prompt. `fleet ls --follow` did that every 2 s and the TUI on each refresh, for up
+  to half an hour; it is now read again only once the pane prints or is resized. With four such
+  agents the follower makes 4 captures in 40 s rather than 80, and takes 0.8 s of CPU rather
+  than 1.4. The look for a dialog no hook reports notices a resize too.
+- **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
+  rlxd starts each run with Claude Code's auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`),
+  in the run's environment and in the settings rlxd gives it, so Claude Code's memory
+  folder, its memory store and its memory sync are off for the space's runs. A space keeps
+  it only when the app turns on *Let Claude Code keep its own memory* for it (off by
+  default). Only settings your organization manages can still turn it back on; a memory
+  setting in the space's own Claude Code settings can't, but rlxd then doesn't vouch for
+  the space's memory either, and erasing the space says some data may remain. A run may
+  still read account-level memory when your account's recall is on. rlx's own memory, `rlx remember` and
+  `rlx context`, is the continuity across runs, which rlx can show and erase. Your
+  interactive Claude Code, the TUI's and the fleet's agents are unchanged: they keep their
+  memory.
+- **Erasing a space can now be complete when Claude Code's memory is vouched for.** rlxd
+  reads the space's Claude Code memory before each run starts and after it ends. When every
+  run had memory off on a Claude Code version checked for it (2.1.318 to 2.1.332 on macOS,
+  2.1.332 everywhere), the memory read the same each time, nothing else wrote beside it, no
+  setting could have turned it back on, and no memory folder is left, the erase says it is
+  complete rather than that some data may remain. A space inside a git repository is never
+  complete yet: Claude Code keeps its memory under the repository's root, which rlxd
+  doesn't work out.
+
+### Fixed
+
+- **A key typed at an agent on rlxd that prints without stopping arrives at once (#89).** rlxd
+  read nothing from a program while it had output left to send it, so a Ctrl-C into a flood
+  waited for the flood to end. An app unpaired meanwhile went on being sent that output; it is
+  cut off now.
+- **An agent on rlxd that is stopped never goes on looking alive (#89).** On Windows, one
+  stopped as it was starting took 4 seconds to go, and the app was never told that it had
+  ended. Nor was a program that had fallen far behind on an agent's output, on any system. Both
+  are told now, and the stop is as quick as any other.
+- **On a busy machine, rlxd no longer restarts its Python helper over and over.** The first
+  account-usage answer of a new helper process could take longer than the 2 seconds rlxd
+  allows, so rlxd replaced it with another that was just as slow, up to five times, and runs
+  started meanwhile without knowing which account had room. The helper now gets ready before
+  it says it is, and one that is late with its first answer may finish it, within 10 seconds
+  (#99).
+- **An app run's first tool call is no longer refused as a tool the run never loaded
+  when it comes fast.** Claude Code names a run's tools as it starts, and rlx checks
+  each call against that list; a call could reach rlx before rlx had read the list, and
+  be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
+  time limit, and still refuses a call whose tool isn't on it.
+- **A run the app stops as it denies a call now always ends waiting for you.** rlx ends
+  Claude Code soon after such a deny. When that came before Claude Code had answered
+  the deny, rlx reported the run as failed instead of as waiting for you.
+- **Turning telemetry off in rlxd's environment now reaches the rlx it runs.** rlxd
+  starts everything from a cleared environment, and `DO_NOT_TRACK` and
+  `AISQUARE_NO_TELEMETRY` were left out, so the rlx it runs for the app never saw them.
+  Both now pass through. A CI run, with `CI` set in rlxd's environment, now turns
+  telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
+  `[sharing]` settings in rlx's config always applied.
+
+### Security
+
+- **What rlxd starts for the app is bound by rlx's board rule, as every agent rlx starts
+  is.** Since 0.10.3 an agent's board commands read files only in its own folders and act
+  only as itself. The Claude Code that rlxd starts, for an app's run, a connector call, or
+  its own check of your connectors, carried neither of the two markers that rule reads, so
+  a board command run below it, such as through an MCP server the run mounted, counted as
+  yours: it could read any file into the board with `--detail-file` and speak as any
+  session with `--as`. Each now gets a launch id of its own, and its own folder (the
+  run's space) as the only place it may read from; it may act as no other session. A
+  terminal you open through rlxd is still yours.
+- **rlxd and rlxd-client require serde_json 1.0.157 or later**, for RUSTSEC-2026-0649
+  (a `RawValue` read from a JSON map or value skipped its check). rlxd reads its raw
+  values only from JSON text, so it was not exposed; the floor makes every program
+  built on rlxd-client take a fixed serde_json too.
+- **An unsigned rlx.app installed where you can write it is pinned to its program.** On the
+  Mac's `/Applications`, the Windows per-user install and a Linux AppImage, rlxd records the
+  hash of the app's program when it pairs, and only a program with that hash holds the
+  gate. It shows as "unsigned (weaker)". After an update of the app it asks to pair again,
+  and you confirm it in a terminal with `rlxd gate approve` and the code the app shows, or
+  on a paired device that isn't the same app: the app never confirms itself. It is the
+  weaker guarantee: a program of yours that asks to pair can send its own code to rlxd,
+  and code injected into the genuine app (a library loaded into it, a DLL planted beside
+  it) keeps its hash. An app paired by an earlier build of this release has no pin, and
+  pairs again once. A signed rlx.app, and one installed where only root or an
+  administrator writes, are never pinned.
+
+### For contributors
+
+- **rlxd's `Cargo.lock` takes serde 1.0.230,** since 1.0.229 was yanked.
+
 ## [0.10.4] - 2026-12-11
 
 **After upgrading:** a coder whose pull request is in review now stops itself after 5 idle

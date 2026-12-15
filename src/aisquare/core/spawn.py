@@ -56,6 +56,13 @@ otherwise inherit a live identity:
     our own. A background worker of ours is not an agent session and has no
     business wearing one's identity; it also outlives the pane whose hook
     started it, which is the whole point of detaching it.
+  * ``services/upgrade_daemons.py::spawn_detached`` — one of rlx's own daemons
+    (rlxd, ``watch``, ``serve``) started again from its recorded argv after
+    ``upgrade --restart-daemons``, or the helper that starts one again once it
+    has stopped. Not an agent session, and it outlives the upgrade.
+  * ``services/upgrade_daemons.py::_run`` — rlxd's own command line
+    (``rlxd status``, ``rlxd call``, ``rlxd stop``) asked by ``upgrade``. The
+    engine's CLI talking to its daemon, no model process.
   * ``services/claude_accounts.py::_run_token_refresh`` — ``claude mcp get``
     of a server no one has, on an account whose token went stale: Claude
     Code's own startup refreshes the token. No model request; a chore on the
@@ -105,6 +112,8 @@ narrowing their environment would be change without a reason:
     every process at once, for ``fleet top``, asq's Agent resources page, a stopped agent's tree
     (``services.suspended``) and auto-stop's look for an agent's own running work (AS1). A
     listing, no model.
+  * ``cli/connectors.py::run_rlxd`` — ``rlxd call connectors.list``, one request to
+    this machine's rlxd; no model.
   * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
     the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
     (#92). A listing, no model.
@@ -126,8 +135,8 @@ narrowing their environment would be change without a reason:
     ``aisquare upgrade`` replacing its own install. A package manager, not a
     model process.
   * ``services/install_route.py::run_captured`` — the NEW install after an
-    upgrade, asked ``--version`` and ``agents refresh-hooks``. Our own CLI, like
-    ``core/selfcli.py::run`` below.
+    upgrade, asked ``--version``, ``agents refresh-hooks`` and ``daemon install``.
+    Our own CLI, like ``core/selfcli.py::run`` below.
   * ``services/lifecycle.py::_spawn_mover`` — ``rlx --json move-home --yes``, the home's
     mover, started detached by ``rlx upgrade`` (0.10.2.1): it pauses the fleet it may run
     beside, so it outlives the terminal that started it. Stripped, its fleet row too.
@@ -149,6 +158,8 @@ Excluded, the fleet's own plumbing (docs/plans/fleet-tui.md §3.4):
   * ``core/tmux_control.py::_spawn_client`` — the UI's one long-lived ``tmux -C`` client
     per server, which carries the pane on screen's commands; stripped, since its
     ``attach-session`` starts a server when none runs.
+  * ``services/rlxd_pipe.py::_spawn_pipe`` — the UI's one long-lived ``rlxd pipe``, its kept
+    connection to this home's rlxd; no model process, stripped as rlxd's command line is.
   * ``core/selfcli.py::run`` — our own CLI as a subprocess for the fleet UI's
     onboarding (``init``, ``doctor``); no model process; not stripped, for the
     same reason ``sdk_doctor`` is not.
@@ -404,6 +415,12 @@ SEAMS: dict[str, Seam] = {
         "`/usr/bin/security find-generic-password` on macOS — reads the login Claude Code keeps "
         "in an account's Keychain item, for its usage; a string, no model",
     ),
+    "aisquare/core/secret_store.py::_run": Seam(
+        EXCLUDED,
+        "the system's credential store (#52): `/usr/bin/security` on macOS, `secret-tool` on "
+        "Linux, keeping or reading a provider key the brain was handed; the value on stdin, "
+        "never argv; a string, no model",
+    ),
     "aisquare/core/claude_accounts.py::_run_security": Seam(
         EXCLUDED,
         "`/usr/bin/security` on macOS, for the home's move (#31): an account's Keychain item "
@@ -453,6 +470,13 @@ SEAMS: dict[str, Seam] = {
         "`rlx service run` of ours in the background: the headless rlx that keeps Remote, the "
         "usage reads and the held-back nudges going for the home; a worker, not an agent "
         "session, and it outlives the command (or the upgrade) that started it (#32)",
+        strips_identity=True,
+    ),
+    "aisquare/services/service_rlxd.py::_exec_rlxd": Seam(
+        EXCLUDED,
+        "`rlx service run` (and the login item's `--at-login`) replaced by `rlxd serve "
+        "--service`, where rlxd is installed: the OS that started the service keeps rlxd, which "
+        "runs it (#19); rlx's own daemon, not an agent session",
         strips_identity=True,
     ),
     "aisquare/services/service_host.py::_detached": Seam(
@@ -562,6 +586,11 @@ SEAMS: dict[str, Seam] = {
         "top`, asq's Agent resources page, a stopped agent's tree and auto-stop's look for an "
         "agent's own running work (AS1). A listing, no model",
     ),
+    "aisquare/cli/connectors.py::run_rlxd": Seam(
+        EXCLUDED,
+        "`rlxd call connectors.list`: one request to this machine's rlxd over its socket, "
+        "for `connectors list`. rlxd answers from its cache; no model",
+    ),
     "aisquare/cli/watch.py::action_open_transcript": Seam(
         EXCLUDED, "a pager/viewer on a transcript file"
     ),
@@ -591,8 +620,22 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/install_route.py::run_captured": Seam(
         EXCLUDED,
-        "the upgraded install asked `--version` and `agents refresh-hooks`: our own CLI as "
-        "a subprocess, no model process; not stripped, like `core/selfcli.py::run`",
+        "the upgraded install asked `--version`, `agents refresh-hooks` and `daemon install`: "
+        "our own CLI as a subprocess, no model process; not stripped, like "
+        "`core/selfcli.py::run`",
+    ),
+    "aisquare/services/upgrade_daemons.py::_run": Seam(
+        EXCLUDED,
+        "rlxd's own command line (`rlxd status`, `rlxd call`, `rlxd stop`) asked by "
+        "`upgrade` (4.2): the engine's CLI talking to its daemon, no model process",
+        strips_identity=True,
+    ),
+    "aisquare/services/upgrade_daemons.py::spawn_detached": Seam(
+        EXCLUDED,
+        "one of rlx's own daemons (rlxd, `watch`, `serve`) started again from its recorded "
+        "argv after `upgrade --restart-daemons` (4.2), or the helper that starts one again "
+        "once it has stopped: not an agent session, and it outlives the upgrade",
+        strips_identity=True,
     ),
     "aisquare/services/install_route.py::exec_replace": Seam(
         EXCLUDED,
@@ -626,6 +669,12 @@ SEAMS: dict[str, Seam] = {
         "the fleet UI's one long-lived `tmux -C` control client per server — a tmux "
         "client, not an agent. Stripped like `_tmux`: its `attach-session` starts the "
         "server when none is running, and the server hands its environment to every window",
+        strips_identity=True,
+    ),
+    "aisquare/services/rlxd_pipe.py::_spawn_pipe": Seam(
+        EXCLUDED,
+        "the fleet UI's one long-lived `rlxd pipe`, its connection to this home's rlxd: "
+        "rlxd's own command line, as `upgrade` and the fleet's host run it, and no model process",
         strips_identity=True,
     ),
     "aisquare/core/selfcli.py::run": Seam(
@@ -767,6 +816,23 @@ def untraced_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
         and key not in (AGENT_TREE_ENV, MANAGER_DIR_ENV)
         and not key.startswith("AISQUARE_BROKERED")
     }
+
+
+def rlxd_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment of every rlxd rlx runs (its command line, or ``serve`` started again):
+    ``base`` (default the current environment) with the home this rlx resolves from it
+    (:func:`aisquare.core.paths.home_of`) named in ``RLX_HOME`` and ``AISQUARE_HOME``.
+
+    rlxd resolves the home by the same rule (``rlxd_client::Home``, #74), held to the same
+    cases (``rlxd/tests/fixtures/home-rule.json``). Named, the two cannot part even if a
+    rule drifts: an rlx on the default home, with no variable to pass on, would otherwise
+    leave rlxd to find the home on its own. The home is named whole (``.absolute()``): a
+    relative variable is read from this rlx's folder, not from wherever rlxd runs."""
+    from aisquare.core import paths
+
+    source = dict(os.environ if base is None else base)
+    home = str(paths.home_of(source)[0].absolute())
+    return {**source, paths.RLX_HOME_ENV: home, paths.HOME_ENV_VAR: home}
 
 
 GIT_REPOSITORY_VARS: tuple[str, ...] = (
