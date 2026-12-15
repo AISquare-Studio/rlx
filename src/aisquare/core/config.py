@@ -900,8 +900,10 @@ class FleetSettings(BaseModel):
     ``max_agents_per_project`` is a number of at least 1, refused at as it always was, or
     ``"auto"`` (in any case), the default: a spawn is admitted unless the machine is busy,
     and while it is, a spawn into a project that already runs ``busy_floor`` live agents is
-    held (refused, ``capacity_busy``) for ``busy_hold_minutes``, without probing again; a
-    project below the floor is always admitted. Auto has no fixed per-project number: on a
+    held (refused, ``capacity_busy``) for ``busy_hold_minutes`` and at most 15 seconds,
+    without probing again (AD1: an agent's retry is never answered by an older reading); a
+    person's press in the app's Spawn dialog reads the machine afresh, and can *Spawn anyway*;
+    a project below the floor is always admitted. Auto has no fixed per-project number: on a
     calm machine the only per-project bound is ``busy_burst``, the new agents a project
     above the floor is admitted per ``busy_hold_minutes`` (default 2; ``0`` turns the guard
     off), since the load average moves minutes after a burst of spawns does; one more is
